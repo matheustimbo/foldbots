@@ -285,9 +285,9 @@ fn deliver(text: &str, calls: &mut Calls) -> Result<(), CallError> {
                         )));
                     }
                     *unacked += 1;
-                    if chunks.send(Ok(values)).is_err() {
-                        calls.remove(&id);
-                    }
+                    // A failed send means the stream was dropped, and its `Cancel` is queued. That
+                    // `Cancel` removes the stream and interrupts it.
+                    let _ = chunks.send(Ok(values));
                 }
             }
             ServerFrame::Exit { request_id, exit } => {

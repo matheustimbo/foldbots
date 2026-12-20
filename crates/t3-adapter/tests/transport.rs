@@ -243,6 +243,66 @@ async fn a_dropped_subscription_interrupts_its_stream_and_acks_nothing_more() {
     assert_eq!(within(reports.recv()).await, Some(("acked after", false)));
 }
 
+/// Starts a fake on a thread and runtime of its own, so it keeps sending while the test's runtime
+/// is blocked and the client's socket task cannot read.
+fn fake_on_own_thread<S, F>(socket: S) -> Endpoint
+where
+    S: Fn(Socket) -> F + Send + Sync + 'static,
+    F: Future<Output = ()> + Send + 'static,
+{
+    let (endpoint, started) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async move {
+            let _ = endpoint.send(with_socket(socket).await);
+            std::future::pending::<()>().await;
+        });
+    });
+    started.recv().expect("the fake started")
+}
+
+/// The chunk after a dropped subscription's last one can reach the client's socket task before
+/// the drop does. The stream must still be interrupted. Each round leaves both waiting for the
+/// task, which picks between them at random, so twenty rounds hit the race with near certainty.
+#[tokio::test]
+async fn a_dropped_subscription_is_interrupted_when_its_next_chunk_comes_first() {
+    const ROUNDS: usize = 20;
+    let (sent, chunk_sent) = std::sync::mpsc::channel();
+    let (report, mut reports) = mpsc::unbounded_channel();
+    let endpoint = fake_on_own_thread(move |mut ws| {
+        let (sent, report) = (sent.clone(), report.clone());
+        async move {
+            while let Some((id, _)) = next_request(&mut ws).await {
+                send(&mut ws, chunk(&id, json!([1]))).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                send(&mut ws, chunk(&id, json!([2]))).await;
+                let _ = sent.send(());
+                let interrupted = expect(&mut ws, QUIET, is("Interrupt", &id)).await;
+                let _ = report.send(interrupted);
+            }
+        }
+    });
+    let client = connect(&endpoint, LIMIT).await;
+    for round in 0..ROUNDS {
+        let stream = client.subscribe(Watch {}).await.expect("subscribe");
+        // Blocks this runtime, so the client's socket task holds chunk 2 unread.
+        chunk_sent
+            .recv_timeout(LIMIT)
+            .expect("the fake sent chunk 2");
+        // Lets the runtime see the socket readable before the drop queues its `Cancel`.
+        tokio::task::yield_now().await;
+        drop(stream);
+        assert_eq!(
+            within(reports.recv()).await,
+            Some(true),
+            "round {round}: no Interrupt"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_subscribe_that_times_out_interrupts_its_stream() {
     let (report, mut reports) = mpsc::unbounded_channel();
