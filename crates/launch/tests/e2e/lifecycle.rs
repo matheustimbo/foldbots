@@ -143,3 +143,65 @@ pub fn leftover_mount() {
     assert!(lab.project.join(".lab-ran").exists());
     assert_nothing_left(&lab);
 }
+
+/// Programs the bot names in its own git directory: in its config, as hooks, and through a
+/// hooks path. The control is what the launcher must never do: run the host's git with that
+/// directory as `GIT_DIR`.
+const PLANT: &str = r#"
+cd "$P" || exit 90
+printf '#!/bin/sh\nprintf "restart\\t%%s\\t%%s\\n" "${0##*/}" "${LAB_ACTOR:-host}" >>"%s"\n' "$MARK" >.lab-prog.sh
+chmod 755 .lab-prog.sh
+mkdir -p .lab-hooks .git/hooks
+for h in pre-commit post-checkout post-index-change reference-transaction; do
+  cp .lab-prog.sh ".git/hooks/$h"; cp .lab-prog.sh ".lab-hooks/$h"
+done
+for kv in "core.fsmonitor=$P/.lab-prog.sh" "core.pager=$P/.lab-prog.sh" \
+  "core.editor=$P/.lab-prog.sh" "core.sshCommand=$P/.lab-prog.sh" \
+  "alias.lab=!$P/.lab-prog.sh" "core.hooksPath=$P/.lab-hooks"; do
+  git config "${kv%%=*}" "${kv#*=}"
+done
+git config --list >"$P/.lab-report" 2>&1
+"#;
+
+/// A second start, and the launcher's plan, after the bot filled its git directory with
+/// programs: the launcher runs none of them.
+pub fn restart_runs_nothing_of_the_bot() {
+    let lab = Lab::new();
+    let out = lab.run_script(PLANT, &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        lab.read_report().contains("alias.lab="),
+        "{}",
+        lab.read_report()
+    );
+    let mark = || fs::read_to_string(&lab.mark).unwrap_or_default();
+    let before = mark();
+
+    let out = lab.run_script("exit 0", &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    let plan = Command::new(crate::lab::launcher())
+        .arg("plan")
+        .arg(&lab.settings_file)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &lab.home)
+        .output()
+        .expect("plan");
+    assert!(plan.status.success(), "{}", text(&plan));
+    assert_eq!(before, mark(), "the launcher ran a program of the bot's");
+    assert_nothing_left(&lab);
+
+    let mut control = Command::new(crate::lab::GIT);
+    lab.host_env(&mut control, "/usr/bin:/bin");
+    let ran = control
+        .env("GIT_DIR", lab.bot_git())
+        .env("LAB_ACTOR", "host")
+        .arg("lab")
+        .output()
+        .expect("the control");
+    assert_ne!(
+        before,
+        mark(),
+        "control: git with the bot's GIT_DIR ran nothing: {ran:?}"
+    );
+}

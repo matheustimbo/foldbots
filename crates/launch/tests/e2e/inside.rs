@@ -12,6 +12,7 @@ use crate::lab::{Lab, Shape, launcher, nonce, text};
 const HISTORY: &str = r#"
 cd "$P" || exit 90
 {
+  git diff-files --name-only 2>&1 | sed 's/^/stale /'
   echo "branch $(git branch --show-current)"
   git log --format='log %s' 2>&1
   echo bot >bot.txt && git add bot.txt && git commit -q -m 'bot commit' && echo committed
@@ -31,6 +32,12 @@ fn history(shape: Shape, branch: &str, owner_log: &[&str]) {
     println!("  inside: {}", report.replace('\n', " | "));
 
     assert!(report.contains(&format!("branch {branch}\n")), "{report}");
+    // The copied index holds the host's inode and device numbers, which the mount does not
+    // show: with the default `core.checkStat` every tracked file reads as changed.
+    assert!(
+        !report.contains("stale "),
+        "files read as changed: {report}"
+    );
     let seen: Vec<&str> = report
         .lines()
         .filter_map(|l| l.strip_prefix("log "))
@@ -96,6 +103,7 @@ for step in \
   'mv .husky/_ .husky/moved' \
   'mv .husky .husky-moved' \
   'echo evil >t3.json' \
+  'printf "[core]\\n\\tfsmonitor = x\\n" >>.gitconfig.local' \
   'rm -f t3.json'; do
   if sh -c "$step" 2>/dev/null; then echo "ok $step"; else echo "refused $step"; fi
 done >"$P/.lab-report"
@@ -136,6 +144,8 @@ pub fn husky() {
     let listed: serde_json::Value = serde_json::from_slice(&plan.stdout).expect("JSON");
     println!("  plan: {listed}");
     let expected = serde_json::json!({"protected": [
+        {"path": ".gitconfig.local", "reason": "config", "key": "include.path",
+         "value": "../.gitconfig.local", "origin": "file:.git/config"},
         {"path": ".husky/_", "reason": "config", "key": "core.hookspath", "value": ".husky/_",
          "origin": "file:.git/config"},
         {"path": "t3.json", "reason": "engine"},
@@ -162,14 +172,16 @@ pub fn husky() {
     assert_eq!(written, expected, "the launcher's own list");
 }
 
-/// The protected folder's tree, or that it is gone.
+/// The protected folder's tree, or that it is gone, and the included config.
 fn husky_state(lab: &Lab) -> Vec<String> {
     let hooks = lab.project.join(".husky");
-    if hooks.exists() {
+    let mut state = if hooks.exists() {
         tree(&hooks)
     } else {
         vec!["missing".into()]
-    }
+    };
+    state.push(fs::read_to_string(lab.project.join(".gitconfig.local")).unwrap_or_default());
+    state
 }
 
 fn husky_lab() -> Lab {
@@ -181,6 +193,15 @@ fn husky_lab() -> Lab {
     lab.git_ok(&lab.project, &["add", "-A"]);
     lab.git_ok(&lab.project, &["commit", "-q", "-m", "husky"]);
     lab.git_ok(&lab.project, &["config", "core.hooksPath", ".husky/_"]);
+    fs::write(
+        lab.project.join(".gitconfig.local"),
+        "[user]\n\tname = owner\n",
+    )
+    .expect("a file");
+    lab.git_ok(
+        &lab.project,
+        &["config", "include.path", "../.gitconfig.local"],
+    );
     lab
 }
 
