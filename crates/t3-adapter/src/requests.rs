@@ -13,6 +13,9 @@ use crate::ids::{QuestionId, RuntimeRequestId, ThreadId};
 use crate::model::open_enum;
 use crate::rpc::{DismissRequest, Reply, RespondToRequest};
 
+mod watch;
+pub use watch::{RequestChange, RequestStreamItem, RequestWatch};
+
 open_enum!(
     /// What a request asks for. T3 Code adds kinds over time, and an unknown one is kept.
     RequestKind {
@@ -433,6 +436,16 @@ pub(crate) fn pending(
 }
 
 impl TurnItem {
+    /// The request this item asks for, if it asks for one.
+    pub(crate) fn request_id(&self) -> Option<&RuntimeRequestId> {
+        match self {
+            Self::Approval { request_id, .. } | Self::Questions { request_id, .. } => {
+                Some(request_id)
+            }
+            Self::Other => None,
+        }
+    }
+
     /// What this item asks, if it is the item of `request`.
     fn ask_for(&self, request: &RuntimeRequestId) -> Option<Ask> {
         match self {
@@ -480,10 +493,11 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
-    const THREAD: &str = "6bd7c3f8-1f7e-4d0a-9c39-2f8e1a1f0b11";
-    const REQUEST: &str = "runtime-request:provider:codex:native-request:lab-item-1:0e8a";
+    pub(super) const THREAD: &str = "6bd7c3f8-1f7e-4d0a-9c39-2f8e1a1f0b11";
+    pub(super) const REQUEST: &str =
+        "runtime-request:provider:codex:native-request:lab-item-1:0e8a";
 
-    fn record(id: &str, kind: &str, status: &str) -> Value {
+    pub(super) fn record(id: &str, kind: &str, status: &str) -> Value {
         json!({
             "id": id,
             "nodeId": "node:runtime-request:x",
@@ -497,7 +511,7 @@ mod tests {
         })
     }
 
-    fn approval_item(request: &str) -> Value {
+    pub(super) fn approval_item(request: &str) -> Value {
         json!({
             "type": "approval_request",
             "id": "turn-item:runtime-request:x",
@@ -511,7 +525,7 @@ mod tests {
         })
     }
 
-    fn question_item(request: &str) -> Value {
+    pub(super) fn question_item(request: &str) -> Value {
         json!({
             "type": "user_input_request",
             "id": "turn-item:provider:codex:native-item:lab-item-1",

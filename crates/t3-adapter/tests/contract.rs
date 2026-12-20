@@ -19,15 +19,16 @@ use t3_adapter::model::{
     ThreadStreamItem,
 };
 use t3_adapter::requests::{
-    Answer, AnswerError, ApprovalDecision, Ask, PendingRequest, QuestionOption, RequestKind,
-    RequestRefusal, RequestStatus, ResponseCapability,
+    Answer, AnswerError, ApprovalDecision, Ask, PendingRequest, QuestionOption, RequestChange,
+    RequestKind, RequestRefusal, RequestStatus, RequestStreamItem, RequestWatch,
+    ResponseCapability,
 };
 use t3_adapter::rpc::{
     DispatchCommand, GetPendingRequests, GetSettings, Rpc, SearchThreads, SettingsPatch,
-    SubscribeThread, UpdateSettings,
+    SubscribeRequests, SubscribeThread, UpdateSettings,
 };
 use t3_adapter::secret::SessionToken;
-use t3_adapter::{T3Client, T3Error, environment};
+use t3_adapter::{Subscription, T3Client, T3Error, environment};
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
@@ -1135,6 +1136,102 @@ async fn t3_code_passes_on_an_answer_the_request_did_not_offer() {
             answers_received(&lab, 2).await[1],
             json!({ "answers": { "color": { "answers": ["Green"] } } })
         );
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// Reads `stream` into `watch` until a change matches `wanted`, and returns that change.
+async fn watch_until(
+    stream: &mut Subscription<RequestStreamItem>,
+    watch: &mut RequestWatch,
+    what: &str,
+    wanted: impl Fn(&RequestChange) -> bool,
+) -> RequestChange {
+    within(what, async {
+        loop {
+            let item = stream
+                .next()
+                .await
+                .expect("stream open")
+                .expect("item decodes");
+            if let Some(change) = watch.apply(&item).into_iter().find(|c| wanted(c)) {
+                return change;
+            }
+        }
+    })
+    .await
+}
+
+/// A reader sees a request arrive on the thread stream, with what it asks, and go away when
+/// another client answers it. A reader that subscribes later finds it in the snapshot.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn the_stream_shows_a_request_arrive_and_go_away() {
+    each_binary(|bin| async move {
+        let lab = Lab::start_with_scripted_provider(&bin, SCRIPTED_CODEX).await;
+        let client = lab.operator().await;
+        let answering = lab.operator().await;
+        let (_, thread) = scripted_thread(&lab, &client).await;
+        let reader = lab.client(&[Scope::OrchestrationRead]).await;
+        let mut stream = reader
+            .subscribe(SubscribeRequests {
+                thread_id: thread.clone(),
+            })
+            .await
+            .expect("subscribe");
+        let mut watch = RequestWatch::new(thread.clone());
+
+        start_run(&client, &thread, "please lab-ask:command").await;
+        let raised = watch_until(
+            &mut stream,
+            &mut watch,
+            "the request to arrive",
+            |c| matches!(c, RequestChange::Raised(r) if matches!(r.ask, Ask::Approval(_))),
+        )
+        .await;
+        let RequestChange::Raised(request) = raised else {
+            unreachable!("matched Raised")
+        };
+        assert_eq!(request.kind, RequestKind::Command);
+        assert_eq!(request.thread_id, thread);
+        assert_eq!(watch.pending(), std::slice::from_ref(&request));
+
+        let late = lab.client(&[Scope::OrchestrationRead]).await;
+        let mut late_stream = late
+            .subscribe(SubscribeRequests {
+                thread_id: thread.clone(),
+            })
+            .await
+            .expect("subscribe late");
+        let first = within("the late snapshot", late_stream.next())
+            .await
+            .expect("stream open")
+            .expect("item decodes");
+        let mut late_watch = RequestWatch::new(thread.clone());
+        assert_eq!(
+            late_watch.apply(&first),
+            [RequestChange::Raised(request.clone())]
+        );
+
+        answering
+            .call(request.decide(ApprovalDecision::Decline).expect("offered"))
+            .await
+            .expect("decline");
+        let ended = watch_until(&mut stream, &mut watch, "the request to go away", |c| {
+            matches!(c, RequestChange::Ended { .. })
+        })
+        .await;
+        assert_eq!(
+            ended,
+            RequestChange::Ended {
+                id: request.id.clone(),
+                status: Some(RequestStatus::Resolved),
+            }
+        );
+        assert_eq!(watch.pending(), []);
+        drop(late_stream);
+        drop(stream);
         lab.finish().await;
     })
     .await;

@@ -9,7 +9,9 @@ use crate::model::{
     AssetUrl, AttachmentKind, CommandReceipt, Project, ProviderInstance, SearchResult, Settings,
     ThreadProjection, ThreadStreamItem, UploadUrl,
 };
-use crate::requests::{Answer, ApprovalDecision, PendingRequest, PendingRequests};
+use crate::requests::{
+    Answer, ApprovalDecision, PendingRequest, PendingRequests, RequestStreamItem,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
@@ -233,6 +235,20 @@ pub struct SubscribeThread {
 impl StreamRpc for SubscribeThread {
     const TAG: &'static str = "orchestration.subscribeThread";
     type Item = ThreadStreamItem;
+}
+
+/// The thread stream, read for its requests. Feed each item to a
+/// [`RequestWatch`](crate::requests::RequestWatch). It is the same stream as [`SubscribeThread`],
+/// so a caller that wants messages too opens both.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscribeRequests {
+    pub thread_id: ThreadId,
+}
+
+impl StreamRpc for SubscribeRequests {
+    const TAG: &'static str = "orchestration.subscribeThread";
+    type Item = RequestStreamItem;
 }
 
 #[derive(Debug, Serialize)]
