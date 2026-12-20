@@ -321,12 +321,13 @@ impl Lab {
             {
                 panic!("t3 serve exited early with {status}");
             }
-            if t3_adapter::environment(&endpoint).await.is_ok() {
-                break;
-            }
+            let error = match t3_adapter::environment(&endpoint).await {
+                Ok(_) => break,
+                Err(error) => error,
+            };
             assert!(
                 Instant::now() < deadline,
-                "t3 serve did not answer within 60 s"
+                "t3 serve did not answer within 60 s. Last answer: {error}"
             );
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
