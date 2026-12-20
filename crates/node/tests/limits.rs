@@ -560,3 +560,59 @@ async fn limits_out_of_range_are_refused_before_anything_is_created() {
     };
     drop(lab.exit_with("bot-tiny", NO_UPSTREAM, &tools, tiny_silence));
 }
+
+/// A model call with a two-byte body and no declared length.
+const CHUNKED_MODEL_CALL: &[u8] = b"POST /v1/messages HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n";
+
+#[tokio::test]
+async fn a_small_chunked_body_holds_only_its_own_size_of_the_budget() {
+    // The upstream reads each call and answers only once the test releases it, so each call
+    // keeps its body, and its share of the budget, until then.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let origin = format!("http://{}", listener.local_addr().expect("addr"));
+    let arrived = Arc::new(AtomicUsize::new(0));
+    let (release, released) = tokio::sync::watch::channel(false);
+    let _upstream = background({
+        let arrived = arrived.clone();
+        async move {
+            let mut connections = JoinSet::new();
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (arrived, mut released) = (arrived.clone(), released.clone());
+                connections.spawn(async move {
+                    if read_request(&mut stream).await {
+                        arrived.fetch_add(1, Ordering::SeqCst);
+                        let _ = released.wait_for(|go| *go).await;
+                        let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok";
+                        let _ = stream.write_all(answer).await;
+                    }
+                    let mut rest = Vec::new();
+                    let _ = stream.read_to_end(&mut rest).await;
+                });
+            }
+        }
+    });
+    let lab = Lab::new();
+    let tools = Tools::default();
+    // The default budget holds two bodies at the model cap.
+    let exit = lab.exit("bot-a", &origin, &tools);
+
+    let mut calls = Vec::new();
+    for n in 1..=2 {
+        calls.push(sent(exit.socket(), CHUNKED_MODEL_CALL).await);
+        until(&format!("call {n} reaches the upstream"), || {
+            arrived.load(Ordering::SeqCst) == n
+        })
+        .await;
+    }
+    // Two unanswered calls hold four bytes, so a third goes through without waiting.
+    calls.push(sent(exit.socket(), CHUNKED_MODEL_CALL).await);
+    until("the third call reaches the upstream at once", || {
+        arrived.load(Ordering::SeqCst) == 3
+    })
+    .await;
+
+    release.send(true).expect("release");
+    for call in &mut calls {
+        assert_eq!(status_of(&within("an answer", answer(call)).await), 200);
+    }
+}

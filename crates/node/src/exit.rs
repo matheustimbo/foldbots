@@ -290,7 +290,8 @@ async fn forward<T>(shared: &Shared<T>, request: Request<Incoming>) -> Response<
 ///
 /// The body first reserves its size from the exit's budget: its declared length, or the cap
 /// when it has none. Past [`BUDGET_WAIT`] it gets 503 unread. Then it must arrive within
-/// [`BODY_READ_TIMEOUT`], or it gets 408. The bytes returned carry the reservation, and give it
+/// [`BODY_READ_TIMEOUT`], or it gets 408. Once read, the body gives back the part of the
+/// reservation it did not use. The bytes returned carry the rest, their own length, and give it
 /// back when the last copy of them drops.
 async fn read_body<T>(
     shared: &Shared<T>,
@@ -319,7 +320,10 @@ async fn read_body<T>(
         _ => return Err(status(StatusCode::SERVICE_UNAVAILABLE)),
     };
     let read = async {
-        let mut held = Vec::with_capacity(declared.unwrap_or(0));
+        // Room for the whole reservation, so the bytes never move while they arrive. Memory
+        // pages are taken only as bytes land in them, so a small body that reserved its route's
+        // cap does not cost the cap.
+        let mut held = Vec::with_capacity(reserved);
         while let Some(frame) = incoming.frame().await {
             let Ok(frame) = frame else {
                 return Err(status(StatusCode::BAD_REQUEST));
@@ -334,10 +338,15 @@ async fn read_body<T>(
         Ok(held)
     };
     match timeout(BODY_READ_TIMEOUT, read).await {
-        Ok(Ok(held)) => Ok(Bytes::from_owner(Held {
-            bytes: held,
-            _reservation: reservation,
-        })),
+        Ok(Ok(mut held)) => {
+            held.shrink_to_fit();
+            let mut reservation = reservation;
+            drop(reservation.split(reserved - held.len()));
+            Ok(Bytes::from_owner(Held {
+                bytes: held,
+                _reservation: reservation,
+            }))
+        }
         Ok(Err(refusal)) => Err(refusal),
         Err(_) => Err(status(StatusCode::REQUEST_TIMEOUT)),
     }

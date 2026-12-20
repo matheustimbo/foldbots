@@ -69,10 +69,12 @@
 //!   keeps its place until hyper is done with it, the call it carries included.
 //! - **Bodies.** A request body reserves its size from [`Limits::body_budget`] before it is
 //!   read, its declared length or, for a chunked body, its route's cap. It is read once, into
-//!   memory that the tools endpoint or the upstream call then shares; the exit does not copy it
-//!   again. The reservation lasts until the last copy of the bytes drops: for a model call,
-//!   until the answer's head arrives; for a tool call, until the endpoint drops the request, so
-//!   an endpoint that keeps a body keeps its budget.
+//!   one buffer the size of its reservation that takes memory only as bytes arrive, and that
+//!   the tools endpoint or the upstream call then shares; the exit does not copy it again. Once
+//!   read, the body gives back the part of its reservation it did not use. The rest, its own
+//!   length, lasts until the last copy of the bytes drops: for a model call, until the answer's
+//!   head arrives; for a tool call, until the endpoint drops the request, so an endpoint that
+//!   keeps a body keeps its budget.
 //! - **Deadlines.** A request head must arrive within [`HEADER_READ_TIMEOUT`], and the same
 //!   timer closes a kept-alive connection that idles that long, both without an answer. A body
 //!   must arrive within [`BODY_READ_TIMEOUT`] once its read starts. An upstream silent for
