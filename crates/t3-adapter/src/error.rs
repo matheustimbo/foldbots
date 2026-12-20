@@ -54,40 +54,53 @@ pub(crate) fn short(text: &str) -> String {
     }
 }
 
-/// A decode error without the values serde quotes in its message: a quoted value can be a
-/// signed URL or another capability.
-pub(crate) fn decode_detail(error: &serde_json::Error) -> String {
-    let message = error.to_string();
-    let mut out = String::with_capacity(message.len());
-    let mut quoted = false;
-    for c in message.chars() {
-        match (c, quoted) {
-            ('"', false) => {
-                quoted = true;
-                out.push_str("\"…");
-            }
-            ('"', true) => {
-                quoted = false;
-                out.push('"');
-            }
-            (_, true) => {}
-            (c, false) => out.push(c),
-        }
+/// Describes a failed decode into `T` from what serde reports without values: the kind of
+/// failure, the target type, and where in the text. serde's own message is never used, because
+/// it quotes what the server sent, and that can be a ticket or a signed URL.
+pub(crate) fn decode_detail<T>(error: &serde_json::Error) -> String {
+    let kind = match error.classify() {
+        serde_json::error::Category::Io => "read error",
+        serde_json::error::Category::Syntax => "malformed JSON",
+        serde_json::error::Category::Data => "unexpected shape",
+        serde_json::error::Category::Eof => "truncated JSON",
+    };
+    let target = std::any::type_name::<T>();
+    match (error.line(), error.column()) {
+        (0, _) => format!("{kind} for {target}"),
+        (line, column) => format!("{kind} for {target} at line {line} column {column}"),
     }
-    short(&out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn detail<T: serde::de::DeserializeOwned + std::fmt::Debug>(text: &str) -> String {
+        serde_json::from_str::<T>(text)
+            .err()
+            .map(|e| decode_detail::<T>(&e))
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn decode_detail_hides_a_value_with_escaped_quotes() {
+        let shown = detail::<u32>(r#""a\"secret-xyz\"b""#);
+        assert!(!shown.contains("secret-xyz"), "{shown}");
+        assert_eq!(shown, "unexpected shape for u32 at line 1 column 18");
+    }
+
     #[test]
     fn decode_detail_hides_quoted_values() {
-        let error = serde_json::from_str::<u32>("\"/api/assets/signed-secret\"")
-            .err()
-            .map(|e| decode_detail(&e))
-            .unwrap_or_default();
-        assert!(!error.contains("signed-secret"), "{error}");
-        assert!(error.contains("expected u32"), "{error}");
+        let shown = detail::<u32>("\"/api/assets/signed-secret\"");
+        assert!(!shown.contains("signed-secret"), "{shown}");
+        assert_eq!(shown, "unexpected shape for u32 at line 1 column 27");
+    }
+
+    #[test]
+    fn decode_detail_names_a_syntax_error() {
+        assert_eq!(
+            detail::<u32>("12 tic-secret"),
+            "malformed JSON for u32 at line 1 column 4"
+        );
     }
 }

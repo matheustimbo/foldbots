@@ -105,7 +105,14 @@ fn expect_success(context: &'static str, status: StatusCode) -> Result<()> {
 fn decode<T: DeserializeOwned>(tag: &'static str, value: Value) -> Result<T> {
     serde_json::from_value(value).map_err(|error| T3Error::Decode {
         tag,
-        detail: decode_detail(&error),
+        detail: decode_detail::<T>(&error),
+    })
+}
+
+fn decode_body<T: DeserializeOwned>(tag: &'static str, body: &[u8]) -> Result<T> {
+    serde_json::from_slice(body).map_err(|error| T3Error::Decode {
+        tag,
+        detail: decode_detail::<T>(&error),
     })
 }
 
@@ -124,10 +131,7 @@ pub async fn environment(endpoint: &Endpoint) -> Result<EnvironmentDescriptor> {
         .bytes()
         .await
         .map_err(|error| http_error(CONTEXT, error))?;
-    serde_json::from_slice(&body).map_err(|error| T3Error::Decode {
-        tag: CONTEXT,
-        detail: decode_detail(&error),
-    })
+    decode_body(CONTEXT, &body)
 }
 
 /// A connection to one T3 Code server. Cloning shares the connection.
@@ -169,11 +173,7 @@ impl T3Client {
             .bytes()
             .await
             .map_err(|error| http_error(CONTEXT, error))?;
-        let TicketAnswer { ticket } =
-            serde_json::from_slice(&body).map_err(|error| T3Error::Decode {
-                tag: CONTEXT,
-                detail: decode_detail(&error),
-            })?;
+        let TicketAnswer { ticket } = decode_body(CONTEXT, &body)?;
 
         let (socket, _) = tokio_tungstenite::connect_async(endpoint.socket(&ticket)?.as_str())
             .await
@@ -352,5 +352,28 @@ impl<T> fmt::Debug for Subscription<T> {
             .field("tag", &self.tag)
             .field("ended", &self.ended)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A server that encodes the ticket answer twice sends a JSON string that holds the ticket.
+    #[test]
+    fn a_double_encoded_ticket_answer_fails_without_the_ticket() {
+        #[derive(Debug, Deserialize)]
+        struct TicketAnswer {
+            #[allow(dead_code)]
+            ticket: WsTicket,
+        }
+        let body = br#""{\"ticket\":\"tic-real-secret-123\"}""#;
+        let error = decode_body::<TicketAnswer>("websocket ticket", body).err();
+        let shown = format!(
+            "{error:?} {}",
+            error.as_ref().map(ToString::to_string).unwrap_or_default()
+        );
+        assert!(matches!(error, Some(T3Error::Decode { .. })), "{shown}");
+        assert!(!shown.contains("tic-real-secret-123"), "{shown}");
     }
 }
