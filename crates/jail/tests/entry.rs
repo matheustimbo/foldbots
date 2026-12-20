@@ -173,6 +173,25 @@ fn bytes_pass_both_ways_unchanged() {
 }
 
 #[test]
+fn an_exit_that_answers_and_hangs_up_ends_the_bots_read() {
+    let mut lab = Lab::new();
+    let listener = UnixListener::bind(lab.socket()).expect("bind the exit socket");
+    thread::spawn(move || {
+        let (mut exit, _) = listener.accept().expect("accept");
+        let mut request = [0; 5];
+        exit.read_exact(&mut request).expect("request");
+        exit.write_all(b"answer").expect("answer");
+    });
+    lab.start(WAIT_FOR_STDIN);
+    let mut bot = connect(lab.port());
+    // The bot keeps its own side open, as an HTTP client waiting for the answer's end does.
+    bot.write_all(b"asked").expect("send");
+    let mut answer = Vec::new();
+    bot.read_to_end(&mut answer).expect("the answer ends");
+    assert_eq!(answer, b"answer");
+}
+
+#[test]
 fn the_provider_learns_the_port_from_its_environment() {
     let mut lab = Lab::new();
     let _echo = echo(&lab.socket());
