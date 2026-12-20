@@ -114,12 +114,9 @@ fn canonical(path: &str) -> PathBuf {
 }
 
 fn probe_exe() -> PathBuf {
-    canonical(
-        &std::env::current_exe()
-            .expect("this test's path")
-            .display()
-            .to_string(),
-    )
+    std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .unwrap_or_else(|e| fail(&format!("this test's own path: {e}")))
 }
 
 /// The provider's command, the same with and without the jail: the entry, then the probe.

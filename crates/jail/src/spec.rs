@@ -79,12 +79,7 @@ impl Jail {
         for path in &spec.read_only {
             canonical(path, "read-only path")?;
         }
-        for (what, path) in [
-            ("project source", spec.project.source.path()),
-            ("project", spec.project.inside.as_path()),
-        ] {
-            outside_home_and_system(what, path, &home)?;
-        }
+        outside_home_and_system("project source", spec.project.source.path(), &home)?;
         let bound = bound_paths(&spec);
         for (what, path) in &bound {
             outside_home_and_system(what, path, &home)?;
