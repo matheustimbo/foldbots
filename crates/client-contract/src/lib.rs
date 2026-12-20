@@ -63,12 +63,40 @@ pub fn schema() -> serde_json::Value {
     let mut generator = schemars::generate::SchemaSettings::draft2020_12().into_generator();
     generator.subschema_for::<CommandEnvelope>();
     generator.subschema_for::<EventEnvelope>();
+    let mut defs = generator.take_definitions(true);
+    defs.values_mut().for_each(exclude_known_tags);
     serde_json::json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$comment": "Generated from crates/client-contract by `mise run client-contract-gen`. Do not edit.",
         "title": "t3-bots client contract",
         "x-contract-version": CONTRACT_VERSION,
         "x-roots": ["CommandEnvelope", "EventEnvelope"],
-        "$defs": generator.take_definitions(true),
+        "$defs": defs,
     })
+}
+
+/// schemars writes the `Unknown` member of a union as any object, so a schema validator would
+/// take a malformed known member, or one without a tag, as unknown. This narrows it to an object
+/// whose tag is a string that no known member has, which is what each union's `Deserialize` does.
+fn exclude_known_tags(def: &mut serde_json::Value) {
+    use serde_json::{Value, json};
+    let Some(Value::Array(members)) = def.get_mut("anyOf") else {
+        return;
+    };
+    let tags: Vec<(String, Value)> = members
+        .iter()
+        .filter_map(|m| m.get("properties")?.as_object())
+        .flat_map(|props| props.iter())
+        .filter_map(|(prop, p)| Some((prop.clone(), p.get("const")?.clone())))
+        .collect();
+    let Some((tag, _)) = tags.first() else {
+        return;
+    };
+    let known: Vec<Value> = tags.iter().map(|(_, value)| value.clone()).collect();
+    for member in members.iter_mut() {
+        if member.get("additionalProperties") == Some(&Value::Bool(true)) {
+            member["required"] = json!([tag]);
+            member["properties"] = json!({ tag: { "type": "string", "not": { "enum": known } } });
+        }
+    }
 }

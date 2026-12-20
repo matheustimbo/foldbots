@@ -274,3 +274,40 @@ fn an_enum_value_is_only_a_string() {
         Ok(SuspendReason::Unknown("x-unknown".into()))
     );
 }
+
+/// The schema's unknown member of each union accepts only an object whose tag is a string that no
+/// known member has, as `Deserialize` does. Otherwise a schema validator would take a malformed
+/// known member, or a member without a tag, as unknown.
+#[test]
+fn the_schema_reads_only_an_unknown_tag_as_unknown() {
+    let schema = client_contract::schema();
+    let mut unions = 0;
+    for (name, def) in schema["$defs"].as_object().expect("defs") {
+        let Some(members) = def["anyOf"].as_array() else {
+            continue;
+        };
+        let tags: Vec<(&String, &Value)> = members
+            .iter()
+            .filter_map(|m| m["properties"].as_object())
+            .flat_map(|props| props.iter())
+            .filter_map(|(prop, p)| p.get("const").map(|tag| (prop, tag)))
+            .collect();
+        let Some((tag, _)) = tags.first() else {
+            continue;
+        };
+        unions += 1;
+        let known: Vec<&Value> = tags.iter().map(|(_, value)| *value).collect();
+        let open: Vec<&Value> = members
+            .iter()
+            .filter(|m| m["additionalProperties"] == json!(true))
+            .collect();
+        assert_eq!(open.len(), 1, "{name}");
+        assert_eq!(open[0]["required"], json!([tag]), "{name}");
+        assert_eq!(
+            open[0]["properties"][tag.as_str()],
+            json!({ "type": "string", "not": { "enum": known } }),
+            "{name}"
+        );
+    }
+    assert_eq!(unions, 4, "Command, Event, Author, TaskState");
+}

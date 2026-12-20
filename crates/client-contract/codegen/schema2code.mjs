@@ -189,8 +189,8 @@ export function readSchema(schema) {
       const at = pointer(where, "anyOf", i);
       if (!isSchema(m) || m.type !== "object") unsupported(at, "a union member must be an object");
       if (m.additionalProperties === true) {
-        only(m, at, ["type", "additionalProperties", "description"]);
-        open.push(docOf(m, at));
+        only(m, at, ["type", "additionalProperties", "properties", "required", "description"]);
+        open.push({ node: m, at });
         return;
       }
       const tags = Object.entries(m.properties ?? {}).filter(([, p]) => isSchema(p) && p.const !== undefined);
@@ -228,7 +228,25 @@ export function readSchema(schema) {
       if (seen.has(m.tag)) unsupported(m.where, `the tag ${JSON.stringify(m.tag)} appears twice`);
       seen.add(m.tag);
     }
-    return { kind: "union", tag: members[0].tagProp, members, unknownDoc: open[0] };
+    excludesKnownTags(open[0].node, open[0].at, members[0].tagProp, [...seen]);
+    return { kind: "union", tag: members[0].tagProp, members, unknownDoc: docOf(open[0].node, open[0].at) };
+  };
+
+  // The unknown member may require a tag outside the known ones, as the Rust crate writes it.
+  // The decoders already read only an unknown tag as unknown, so there is nothing to translate,
+  // but a list that disagrees with the members would describe other code than the generated one.
+  const excludesKnownTags = (node, where, tagProp, known) => {
+    if (node.properties === undefined && node.required === undefined) return;
+    only(node.properties, pointer(where, "properties"), [tagProp]);
+    if (JSON.stringify(node.required) !== JSON.stringify([tagProp])) unsupported(pointer(where, "required"), `must be ["${tagProp}"]`);
+    const at = pointer(where, "properties", tagProp);
+    const tag = node.properties[tagProp];
+    only(tag, at, ["type", "not"]);
+    only(tag.not, pointer(at, "not"), ["enum"]);
+    const excluded = tag.not.enum;
+    if (tag.type !== "string" || !Array.isArray(excluded) || [...excluded].sort().join() !== [...known].sort().join()) {
+      unsupported(at, `the unknown member must exclude exactly the known tags ${known}`);
+    }
   };
 
   const types = {};

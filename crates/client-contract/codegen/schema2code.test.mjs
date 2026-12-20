@@ -46,7 +46,12 @@ const sample = {
           required: ["shape", "at"],
         },
         { type: "object", properties: { shape: { type: "string", const: "empty" } }, required: ["shape"] },
-        { type: "object", additionalProperties: true },
+        {
+          type: "object",
+          additionalProperties: true,
+          properties: { shape: { type: "string", not: { enum: ["circle", "dot", "empty"] } } },
+          required: ["shape"],
+        },
       ],
     },
     Root: {
@@ -361,6 +366,11 @@ describe("shapes the generator refuses, naming the schema path", () => {
   test("two members with one tag", () => {
     const dot = { type: "object", properties: { shape: { type: "string", const: "dot" } }, required: ["shape"] };
     refuses(withDef("Shape", { anyOf: [dot, dot, { type: "object", additionalProperties: true }] }), /^#\/\$defs\/Shape\/anyOf\/1: the tag "dot" appears twice/);
+  });
+  test("an unknown member that excludes other tags than the known ones", () => {
+    const anyOf = structuredClone(sample.$defs.Shape.anyOf);
+    anyOf[3].properties.shape.not.enum = ["circle", "dot"];
+    refuses(withDef("Shape", { anyOf }), /^#\/\$defs\/Shape\/anyOf\/3\/properties\/shape: the unknown member must exclude exactly the known tags circle,dot,empty/);
   });
   test("a union with no known member", () =>
     refuses(withDef("Shape", { anyOf: [{ type: "object", additionalProperties: true }] }), /^#\/\$defs\/Shape: a union needs at least one known member/));

@@ -71,7 +71,22 @@
         {
           "type": "object",
           "additionalProperties": true,
-          "description": "A kind this build does not know, sent by a newer client. Keeps every field that arrived."
+          "description": "A kind this build does not know, sent by a newer client. Keeps every field that arrived.",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "not": {
+                "enum": [
+                  "postMessage",
+                  "answerAuthorization",
+                  "renameBot"
+                ]
+              }
+            }
+          }
         }
       ]
     },
@@ -268,7 +283,23 @@
         {
           "type": "object",
           "additionalProperties": true,
-          "description": "A kind this build does not know, sent by a newer service. Keeps every field that arrived."
+          "description": "A kind this build does not know, sent by a newer service. Keeps every field that arrived.",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "not": {
+                "enum": [
+                  "messageAdded",
+                  "messageDelta",
+                  "taskStateChanged",
+                  "authorizationPending"
+                ]
+              }
+            }
+          }
         }
       ]
     },
@@ -306,7 +337,21 @@
         {
           "type": "object",
           "additionalProperties": true,
-          "description": "A kind of author this build does not know. Keeps every field that arrived."
+          "description": "A kind of author this build does not know. Keeps every field that arrived.",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "not": {
+                "enum": [
+                  "person",
+                  "bot"
+                ]
+              }
+            }
+          }
         }
       ],
       "description": "Who wrote a message."
@@ -488,7 +533,23 @@
         {
           "type": "object",
           "additionalProperties": true,
-          "description": "A state this build does not know. Keeps every field that arrived."
+          "description": "A state this build does not know. Keeps every field that arrived.",
+          "required": [
+            "state"
+          ],
+          "properties": {
+            "state": {
+              "type": "string",
+              "not": {
+                "enum": [
+                  "waiting",
+                  "running",
+                  "suspended",
+                  "finished"
+                ]
+              }
+            }
+          }
         }
       ]
     },
