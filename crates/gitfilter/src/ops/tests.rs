@@ -306,22 +306,58 @@ fn the_walk_below_a_moved_folder_fails_past_its_bound() {
         .unwrap();
 }
 
-/// A folder made unreadable by its owner is judged as a repository: what the daemon cannot see,
-/// it refuses.
+/// D4: the bot can undo a mode change it made on a folder. A folder no one can search is no
+/// repository to git, which runs as the same user, so its own names count as absent then; once
+/// it can be searched again, nothing inside a repository changes.
 #[test]
-fn an_unreadable_folder_counts_as_a_repository() {
+fn a_folder_the_bot_locked_can_be_unlocked() {
     let lab = Lab::new();
-    let d = lab.project().join("d");
-    fs::create_dir(&d).unwrap();
-    let node = lab.look(ROOT, "d").unwrap();
-    fs::set_permissions(&d, fs::Permissions::from_mode(0o000)).unwrap();
-    let changes = Changes {
-        mode: Some(0o755),
-        ..Changes::default()
+    let chmod = |node, bits| {
+        lab.filter.setattr(
+            node,
+            &Changes {
+                mode: Some(bits),
+                ..Changes::default()
+            },
+            None,
+        )
     };
-    let result = lab.filter.setattr(node, &changes, None).map(drop);
-    fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(result, Err(Errno::PERM));
+    let d = lab.filter.mkdir(ROOT, OsStr::new("d"), 0o755).unwrap().node;
+    lab.create(d, "f").unwrap();
+    chmod(d, 0o000).unwrap();
+    let unlocked = chmod(d, 0o755).map(drop);
+    if unlocked.is_err() {
+        fs::set_permissions(lab.project().join("d"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert_eq!(unlocked, Ok(()));
+    lab.filter.unlink(d, OsStr::new("f"), false).unwrap();
+    lab.filter.unlink(ROOT, OsStr::new("d"), true).unwrap();
+    assert!(!lab.project().join("d").exists());
+
+    // A folder first met while locked counts as casefold, so read-only; unlocked, it is plain.
+    let locked = lab.project().join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let l = lab.look(ROOT, "locked").unwrap();
+    let unlocked = chmod(l, 0o755).map(drop);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(unlocked, Ok(()));
+    assert_eq!(lab.create(l, "f").err(), None);
+
+    // A repository the owner hid the same way: the mode change shows it again, and nothing
+    // inside it changes then.
+    let store = lab.project().join("store");
+    for dir in ["objects", "refs"] {
+        fs::create_dir_all(store.join(dir)).unwrap();
+    }
+    fs::write(store.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    let s = lab.look(ROOT, "store").unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o000)).unwrap();
+    let shown = chmod(s, 0o755).map(drop);
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(shown, Ok(()));
+    assert_eq!(lab.create(s, "config").err(), Some(Errno::PERM));
+    assert_eq!(chmod(s, 0o700).err(), Some(Errno::PERM));
 }
 
 /// D3: in the root, `.git` in any other letter case does not exist for the bot. On a filesystem

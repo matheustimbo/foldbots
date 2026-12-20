@@ -224,3 +224,25 @@ fn the_walk_below_a_moved_folder_is_bounded() {
     assert_eq!(seen, [Ok(()), Err(Errno::XDEV)]);
     assert!(lab.project.join("big").is_dir());
 }
+
+/// D4: a folder the bot locks with `chmod 000` it can unlock and remove.
+#[test]
+#[ignore = "mounts a filesystem: run with `mise run gitfilter`"]
+fn a_folder_the_bot_locked_can_be_unlocked() {
+    let lab = Lab::new();
+    let filter = lab.filter(&[]);
+    let d = lab.mnt.join("d");
+    fs::create_dir(&d).unwrap();
+    fs::write(d.join("f"), "f\n").unwrap();
+    let seen = [
+        rustix::fs::chmod(&d, Mode::from_raw_mode(0o000)),
+        rustix::fs::chmod(&d, Mode::from_raw_mode(0o755)),
+        fs::remove_dir_all(&d).map_err(errno),
+    ];
+    filter.stop();
+    if lab.project.join("d").exists() {
+        fs::set_permissions(lab.project.join("d"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert_eq!(seen, [Ok(()); 3]);
+    assert!(!lab.project.join("d").exists());
+}

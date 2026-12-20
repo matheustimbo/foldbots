@@ -255,14 +255,10 @@ pub fn stat_in(dir: &impl AsFd, name: &Name) -> Result<Stat, Errno> {
 
 /// Which of git's repository names `dir` holds, looked up as git looks them up: the filesystem
 /// folds letter case where the folder does. A name that cannot be looked up counts as present, so
-/// what the daemon cannot see is judged as a repository.
+/// what the daemon cannot see is judged as a repository, unless `dir` itself cannot be searched:
+/// then git, which runs as the same user, sees none of its names either.
 pub fn repo_names(dir: &impl AsFd) -> RepoNames {
-    let [head, commondir, objects, refs] = RepoNames::NAMES.map(|name| {
-        !matches!(
-            fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW),
-            Err(Errno::NOENT)
-        )
-    });
+    let [head, commondir, objects, refs] = RepoNames::NAMES.map(|name| present(dir, name));
     RepoNames {
         head,
         commondir,
@@ -274,10 +270,16 @@ pub fn repo_names(dir: &impl AsFd) -> RepoNames {
 /// Whether git takes `dir` as a repository: [`repo_names`], with one lookup when `HEAD` is not
 /// there.
 pub fn is_repository(dir: &impl AsFd) -> bool {
-    !matches!(
-        fs::statat(dir, "HEAD", AtFlags::SYMLINK_NOFOLLOW),
-        Err(Errno::NOENT)
-    ) && repo_names(dir).is_repository()
+    present(dir, "HEAD") && repo_names(dir).is_repository()
+}
+
+/// Whether `name` is in `dir`, for [`repo_names`].
+fn present(dir: &impl AsFd, name: &str) -> bool {
+    match fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(Errno::NOENT) => false,
+        Err(Errno::ACCESS) => fs::accessat(dir, ".", fs::Access::EXEC_OK, AtFlags::EACCESS).is_ok(),
+        _ => true,
+    }
 }
 
 /// Whether lookups in this folder ignore letter case, `None` when its flags cannot be read.

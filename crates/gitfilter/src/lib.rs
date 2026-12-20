@@ -65,7 +65,15 @@
 //!   in any ASCII letter case, is refused when the folder's other entries, looked up as git looks
 //!   them up, would then make it a repository;
 //! - inside an existing repository-shaped folder, at any depth, and on the folder itself, nothing
-//!   changes. A name the daemon cannot look up (the folder is unreadable) counts as present.
+//!   changes. A name the daemon cannot look up counts as present, unless the folder itself
+//!   cannot be searched: git runs as the same user and sees no names there either.
+//!
+//! That last rule lets the bot undo its own `chmod 000`. A mode change cannot make a repository:
+//! names in a folder change only while the folder can be searched, which is when the daemon
+//! sees them, so every name the bot added went through the rules above. A mode change can only
+//! show again a repository the owner made and hid, which is then read-only like any other. A
+//! folder the daemon first met while it could not read its flags counts as casefold until its
+//! mode changes through the filter.
 //!
 //! The cost: no folder of the project can become a repository, so unpacking a bare-repository
 //! fixture through the mount fails at its last entry, and a folder of the owner's that already is

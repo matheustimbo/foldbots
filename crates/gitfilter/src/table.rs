@@ -147,6 +147,14 @@ impl Table {
         Ok(node.folds || node.below_fold)
     }
 
+    /// What the daemon now knows of whether lookups in this folder ignore letter case, after its
+    /// mode changed. `None` keeps what it knew.
+    pub fn set_folds(&mut self, id: NodeId, folds: Option<bool>) {
+        if let Some((node, folds)) = self.nodes.get_mut(&id).zip(folds) {
+            node.folds = folds;
+        }
+    }
+
     /// Records a reply that hands the kernel the file `key` as `name` in `parent`: one more
     /// lookup. Returns the node's id. `folds` is whether lookups in it ignore letter case, `None`
     /// when that could not be read: a node met for the first time then counts as folding, and a

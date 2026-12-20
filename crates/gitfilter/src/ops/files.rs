@@ -1,6 +1,6 @@
 //! Operations on what nodes hold: attributes, contents, links and listings.
 
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 
 use rustix::fs::{
     self, Access, AtFlags, FallocateFlags, FileType, Gid, Mode, OFlags, StatVfs, Timespec,
@@ -8,7 +8,7 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
-use super::{Filter, Reply, Res, is_dir};
+use super::{Filter, Reply, Res, casefold_in, is_dir};
 use crate::backing::{Key, open_in};
 use crate::listing::{Entry, Listing};
 use crate::policy::{Place, Side};
@@ -89,7 +89,7 @@ impl Filter {
     /// A change to a node, judged against every path it has, or where it last was. Through
     /// `fh`, or at its path, or, when it has none left, through any handle still open on it.
     pub fn setattr(&self, node: NodeId, changes: &Changes, fh: Option<u64>) -> Res<Reply> {
-        let st = self.state()?;
+        let mut st = self.state()?;
         let side = st.table.side(node)?;
         self.judge_change(&st.table, node, changes.mode.is_some())?;
         if let Some(fh) = fh {
@@ -129,6 +129,10 @@ impl Filter {
                 Err(Errno::ACCESS) if !resize && !is_dir(stat) => {
                     open_in(dir, name, OFlags::WRONLY | OFlags::NONBLOCK, Mode::empty())?
                 }
+                // So does a folder it may not read, through a handle that needs no permission.
+                Err(Errno::ACCESS) if !resize => {
+                    open_in(dir, name, OFlags::PATH | OFlags::DIRECTORY, Mode::empty())?
+                }
                 other => other?,
             };
             let root = self.backing.root(side);
@@ -136,6 +140,9 @@ impl Filter {
                 return Err(Errno::STALE);
             }
             self.apply(&fd, changes)?;
+            if is_dir(stat) {
+                st.table.set_folds(node, casefold_in(dir, name));
+            }
             return self.reply(node, fs::fstat(&fd)?);
         }
         if changes.uid.is_some() || changes.gid.is_some() {
@@ -161,7 +168,13 @@ impl Filter {
             if mode & 0o4000 != 0 || (mode & 0o2000 != 0 && !folder) {
                 return Err(Errno::PERM);
             }
-            fs::fchmod(fd, Mode::from_raw_mode(mode & 0o7777 & !self.umask))?;
+            let mode = Mode::from_raw_mode(mode & 0o7777 & !self.umask);
+            match fs::fchmod(fd, mode) {
+                // An `O_PATH` handle: the change goes through its own link in `/proc`, which
+                // names this file and no other.
+                Err(Errno::BADF) => fs::chmod(format!("/proc/self/fd/{}", fd.as_raw_fd()), mode)?,
+                other => other?,
+            }
         }
         if changes.uid.is_some() || changes.gid.is_some() {
             fs::fchown(
