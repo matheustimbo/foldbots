@@ -53,3 +53,11 @@ id!(
     AttachmentId
 );
 id!(ProviderInstanceId);
+id!(
+    /// Names a request a thread waits on, such as an approval or a question.
+    RuntimeRequestId
+);
+id!(
+    /// Names one question of a request, unique within it.
+    QuestionId
+);

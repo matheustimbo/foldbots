@@ -21,6 +21,7 @@ pub mod command;
 pub mod error;
 pub mod ids;
 pub mod model;
+pub mod requests;
 pub mod rpc;
 pub mod secret;
 mod transport;

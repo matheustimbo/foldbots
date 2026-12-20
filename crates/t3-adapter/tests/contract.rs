@@ -11,14 +11,17 @@ use serde_json::json;
 use support::*;
 use t3_adapter::cli::Scope;
 use t3_adapter::command::Command;
-use t3_adapter::ids::{CommandId, MessageId, ProviderInstanceId, ThreadId};
+use t3_adapter::ids::{CommandId, MessageId, ProviderInstanceId, QuestionId, ThreadId};
 use t3_adapter::model::{
     Actor, CreationSource, ProviderInstance, ProviderInstanceConfig, Role, Settings, ThreadEvent,
     ThreadStreamItem,
 };
+use t3_adapter::requests::{
+    ApprovalDecision, Ask, PendingRequest, QuestionOption, RequestKind, ResponseCapability,
+};
 use t3_adapter::rpc::{
-    DispatchCommand, GetSettings, Rpc, SearchThreads, SettingsPatch, SubscribeThread,
-    UpdateSettings,
+    DispatchCommand, GetPendingRequests, GetSettings, Rpc, SearchThreads, SettingsPatch,
+    SubscribeThread, UpdateSettings,
 };
 use t3_adapter::secret::SessionToken;
 use t3_adapter::{T3Client, T3Error, environment};
@@ -877,6 +880,127 @@ async fn a_scripted_provider_answers_t3_code_and_passes_the_guard() {
             }
         })
         .await;
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// Waits until `thread` has a pending request and reads them all.
+async fn wait_for_pending(client: &T3Client, thread: &ThreadId) -> Vec<PendingRequest> {
+    within("a pending request", async {
+        loop {
+            let read = client
+                .call(GetPendingRequests::new(thread.clone()))
+                .await
+                .expect("pending requests");
+            assert_eq!(&read.thread_id, thread);
+            if !read.requests.is_empty() {
+                return read.requests;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+}
+
+/// One run that asks a request of each kind the scripted provider raises, each on its own thread.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn requests_of_each_kind_are_read_while_they_wait() {
+    each_binary(|bin| async move {
+        let lab = Lab::start_with_scripted_provider(&bin, SCRIPTED_CODEX).await;
+        let client = lab.operator().await;
+        let (project, quiet) = scripted_thread(&lab, &client).await;
+        let reader = lab.client(&[Scope::OrchestrationRead]).await;
+        let none = reader
+            .call(GetPendingRequests::new(quiet.clone()))
+            .await
+            .expect("pending requests of a quiet thread");
+        assert!(none.requests.is_empty(), "{:?}", none.requests);
+
+        let mut asked = Vec::new();
+        for kind in ["command", "file-change", "question"] {
+            let thread = scripted_thread_in(&client, &project).await;
+            start_run(&client, &thread, &format!("please lab-ask:{kind}")).await;
+            asked.push(thread);
+        }
+        let command = wait_for_pending(&reader, &asked[0]).await;
+        let file_change = wait_for_pending(&reader, &asked[1]).await;
+        let question = wait_for_pending(&reader, &asked[2]).await;
+        let default_decisions = [
+            ApprovalDecision::Cancel,
+            ApprovalDecision::Decline,
+            ApprovalDecision::AcceptForSession,
+            ApprovalDecision::Accept,
+        ];
+
+        let [command] = command.as_slice() else {
+            panic!("{command:?}")
+        };
+        assert_eq!(command.kind, RequestKind::Command);
+        assert_eq!(command.thread_id, asked[0]);
+        assert!(
+            command.created_at.starts_with("20"),
+            "{}",
+            command.created_at
+        );
+        assert!(
+            matches!(command.response_capability, ResponseCapability::Live { .. }),
+            "{:?}",
+            command.response_capability
+        );
+        let Ask::Approval(approval) = &command.ask else {
+            panic!("{command:?}")
+        };
+        let prompt = approval.prompt.as_deref().unwrap_or_default();
+        assert!(prompt.starts_with("printf lab"), "{prompt}");
+        assert_eq!(
+            approval.reason.as_deref(),
+            Some("The lab asks to run a command.")
+        );
+        let offered: Vec<_> = approval
+            .options
+            .iter()
+            .map(|o| o.decision.clone())
+            .collect();
+        assert_eq!(offered, default_decisions);
+
+        let [file_change] = file_change.as_slice() else {
+            panic!("{file_change:?}")
+        };
+        assert_eq!(file_change.kind, RequestKind::FileChange);
+        let Ask::Approval(approval) = &file_change.ask else {
+            panic!("{file_change:?}")
+        };
+        assert_eq!(
+            approval.reason.as_deref(),
+            Some("The lab asks to change a file.")
+        );
+
+        let [question] = question.as_slice() else {
+            panic!("{question:?}")
+        };
+        assert_eq!(question.kind, RequestKind::UserInput);
+        let Ask::Questions(questions) = &question.ask else {
+            panic!("{question:?}")
+        };
+        let [color] = questions.as_slice() else {
+            panic!("{questions:?}")
+        };
+        assert_eq!(color.id, QuestionId::new("color"));
+        assert_eq!(color.question, "Which color does the lab paint?");
+        let answers: Vec<&str> = color.options.iter().map(QuestionOption::answer).collect();
+        assert_eq!(answers, ["Red", "Blue"]);
+
+        for thread in [&quiet].into_iter().chain(&asked) {
+            dispatch(
+                &client,
+                Command::ThreadStop {
+                    thread_id: thread.clone(),
+                },
+            )
+            .await;
+        }
         lab.finish().await;
     })
     .await;

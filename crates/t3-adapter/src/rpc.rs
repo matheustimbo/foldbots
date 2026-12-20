@@ -7,6 +7,7 @@ use crate::model::{
     AssetUrl, AttachmentKind, CommandReceipt, Project, ProviderInstance, SearchResult, Settings,
     ThreadProjection, ThreadStreamItem, UploadUrl,
 };
+use crate::requests::PendingRequests;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
@@ -107,6 +108,28 @@ impl GetThreadProjection {
 impl Rpc for GetThreadProjection {
     const TAG: &'static str = "orchestration.getThreadProjection";
     type Response = ThreadProjection;
+}
+
+/// The requests a thread waits on, each with what it asks.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetPendingRequests {
+    thread_id: ThreadId,
+    fields: [&'static str; 2],
+}
+
+impl GetPendingRequests {
+    pub fn new(thread_id: ThreadId) -> Self {
+        Self {
+            thread_id,
+            fields: ["runtimeRequests", "turnItems"],
+        }
+    }
+}
+
+impl Rpc for GetPendingRequests {
+    const TAG: &'static str = "orchestration.getThreadProjection";
+    type Response = PendingRequests;
 }
 
 /// A snapshot of the thread, then each change as an event.
