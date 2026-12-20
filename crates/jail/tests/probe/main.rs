@@ -98,7 +98,7 @@ fn preflight() {
         let why = match output {
             Ok(output) if output.status.success() => continue,
             Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-            Err(error) => format!("{program}: {error}"),
+            Err(error) => fail(&format!("cannot run {program}: {error}")),
         };
         fail(&format!(
             "{what}: {why}. Unprivileged user namespaces must be allowed. On Ubuntu 24.04, AppArmor \
