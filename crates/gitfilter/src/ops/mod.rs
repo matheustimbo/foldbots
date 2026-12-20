@@ -1,0 +1,267 @@
+//! The operations. Each one turns the nodes and names of a request into places in a backing
+//! folder, asks the policy, proves that it acts on the file it judged, and acts, all under one
+//! lock. They know nothing of FUSE: [`crate::fuse`] calls them.
+
+mod files;
+mod names;
+mod scan;
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests;
+
+use std::ffi::OsStr;
+use std::os::fd::OwnedFd;
+use std::sync::{Mutex, MutexGuard};
+
+use rustix::fs::{FileType, Mode, OFlags, Stat};
+use rustix::io::Errno;
+
+use crate::backing::{Backing, Key, casefolded, open_in, stat_in};
+use crate::policy::{Found, Name, Op, Place, Policy, ProjectPath, Refusal, Side};
+use crate::table::{GIT_ROOT, Handles, NodeId, ROOT, Table};
+
+pub use files::{Changes, special_time};
+
+type Res<T> = Result<T, Errno>;
+
+/// What a reply hands the kernel: a node and the file's attributes. The node's id is also the
+/// inode number the mount shows: `fuser` sends one as the other.
+#[derive(Debug)]
+pub struct Reply {
+    pub node: NodeId,
+    pub stat: Stat,
+}
+
+struct State {
+    table: Table,
+    handles: Handles,
+}
+
+/// The filter: both backing folders, the policy, and the daemon's records.
+pub struct Filter {
+    backing: Backing,
+    policy: Policy,
+    /// The owner's umask, read once at start, taken from every mode the bot sets.
+    umask: u32,
+    state: Mutex<State>,
+}
+
+/// A folder node, opened afresh at its path and proven to be that node.
+struct Folder {
+    side: Side,
+    path: ProjectPath,
+    fd: OwnedFd,
+    casefold: bool,
+}
+
+/// One name in a folder node.
+struct Child {
+    parent: NodeId,
+    folder: Folder,
+    name: Name,
+    /// The path the policy judges: the folder's path joined with the name, or the bot's git
+    /// directory's root for `.git` in the mount's root.
+    path: ProjectPath,
+    git_root: bool,
+}
+
+impl Child {
+    fn place(&self) -> Place<'_> {
+        Place {
+            side: if self.git_root {
+                Side::BotGit
+            } else {
+                self.folder.side
+            },
+            path: &self.path,
+        }
+    }
+
+    /// The folder and name to act on. Never the project's own `.git` in the root: the policy
+    /// refuses every change there, and this refuses again.
+    fn target(&self) -> Res<(&OwnedFd, &Name)> {
+        if self.git_root {
+            return Err(Errno::PERM);
+        }
+        Ok((&self.folder.fd, &self.name))
+    }
+}
+
+/// A node found again at one of its paths: the folder holding it, its name, and its state now.
+struct Located {
+    dir: OwnedFd,
+    name: Name,
+    stat: Stat,
+}
+
+impl Filter {
+    pub fn new(backing: Backing, policy: Policy, umask: u32) -> Res<Filter> {
+        let project = backing.root(Side::Project);
+        let casefold = casefolded(&project.open_readable()?);
+        let table = Table::new(project.key(), casefold, backing.root(Side::BotGit).key());
+        Ok(Filter {
+            backing,
+            policy,
+            umask: umask & 0o777,
+            state: Mutex::new(State {
+                table,
+                handles: Handles::default(),
+            }),
+        })
+    }
+
+    /// The whole of one request runs under this lock, from the policy's answer to the call it
+    /// allows, so no other request can move a path in between.
+    fn state(&self) -> Res<MutexGuard<'_, State>> {
+        self.state.lock().map_err(|_| Errno::IO)
+    }
+
+    fn judge(&self, op: Op<'_>) -> Res<()> {
+        self.policy.check(op).map_err(|refusal| match refusal {
+            // `mv` and most tools answer this by copying, one judged entry at a time.
+            Refusal::CrossesSides => Errno::XDEV,
+            _ => Errno::PERM,
+        })
+    }
+
+    fn found(&self, place: Place<'_>) -> Res<Found> {
+        match place.side {
+            Side::BotGit => Ok(Found::default()),
+            Side::Project => scan::found(self.backing.root(Side::Project), place.path),
+        }
+    }
+
+    /// Every path of `node` must allow a change to it.
+    fn judge_change(&self, table: &Table, node: NodeId, mode: bool) -> Res<()> {
+        let side = table.side(node)?;
+        for path in table.paths(node)? {
+            let at = Place { side, path: &path };
+            self.judge(Op::Change {
+                at,
+                found: self.found(at)?,
+                mode,
+            })?;
+        }
+        Ok(())
+    }
+
+    fn reply(&self, node: NodeId, stat: Stat) -> Res<Reply> {
+        Ok(Reply { node, stat })
+    }
+
+    fn folder(&self, table: &Table, node: NodeId) -> Res<Folder> {
+        let found = table.node(node)?;
+        let (key, casefold) = (found.key, found.casefold);
+        let path = table.dir_path(node)?;
+        let root = self.backing.root(key.side);
+        let fd = root.open(&path, OFlags::PATH | OFlags::DIRECTORY, Mode::empty())?;
+        if root.key_of(&rustix::fs::fstat(&fd)?)? != key {
+            return Err(Errno::STALE);
+        }
+        Ok(Folder {
+            side: key.side,
+            path,
+            fd,
+            casefold,
+        })
+    }
+
+    fn child(&self, table: &Table, parent: NodeId, name: &OsStr) -> Res<Child> {
+        let name = Name::new(name).ok_or(Errno::INVAL)?;
+        let folder = self.folder(table, parent)?;
+        // In a case-insensitive folder the filesystem may also ignore some non-ASCII code points,
+        // so such a name could reach an entry the policy did not judge (`.g\u{200d}it` reaches
+        // `.git` on Linux 7.3). Only ASCII names, which the policy compares without case, pass.
+        if folder.side == Side::Project && folder.casefold && !name.is_ascii() {
+            return Err(Errno::ACCESS);
+        }
+        let git_root = parent == ROOT && name.as_os_str() == ".git";
+        let path = if git_root {
+            ProjectPath::root()
+        } else {
+            folder.path.join(&name)
+        };
+        Ok(Child {
+            parent,
+            folder,
+            name,
+            path,
+            git_root,
+        })
+    }
+
+    /// Finds `node` at one of its paths, proven by its device and inode.
+    fn locate(&self, table: &Table, node: NodeId) -> Res<Located> {
+        let key = table.node(node)?.key;
+        let root = self.backing.root(key.side);
+        for path in table.paths(node)? {
+            let Some((parent, name)) = path.split_last() else {
+                continue;
+            };
+            let Ok(dir) = root.open(&parent, OFlags::PATH | OFlags::DIRECTORY, Mode::empty())
+            else {
+                continue;
+            };
+            let Ok(stat) = stat_in(&dir, name) else {
+                continue;
+            };
+            if root.key_of(&stat) == Ok(key) {
+                return Ok(Located {
+                    dir,
+                    name: name.clone(),
+                    stat,
+                });
+            }
+        }
+        Err(Errno::STALE)
+    }
+
+    /// Records that the kernel now holds the entry `child` names, and answers with it.
+    fn enter(&self, st: &mut State, child: &Child) -> Res<Reply> {
+        let (dir, name) = child.target()?;
+        let stat = stat_in(dir, name)?;
+        let key: Key = self.backing.root(child.folder.side).key_of(&stat)?;
+        let folder = is_dir(&stat);
+        let casefold = folder && child.folder.side == Side::Project && casefold_in(dir, name);
+        let node = st
+            .table
+            .entered(child.parent, name, key, folder, casefold)?;
+        Ok(Reply { node, stat })
+    }
+
+    fn root_stat(&self, node: NodeId) -> Option<Res<Stat>> {
+        let side = match node {
+            ROOT => Side::Project,
+            GIT_ROOT => Side::BotGit,
+            _ => return None,
+        };
+        Some(rustix::fs::fstat(self.backing.root(side).fd()))
+    }
+
+    /// Mode bits as the owner's umask lets them be: never set-user-ID or set-group-ID.
+    fn create_mode(&self, mode: u32) -> Mode {
+        Mode::from_raw_mode(mode & 0o1777 & !self.umask)
+    }
+
+    pub fn forget(&self, node: NodeId, count: u64) {
+        if let Ok(mut st) = self.state() {
+            st.table.forget(node, count);
+        }
+    }
+}
+
+fn casefold_in(dir: &OwnedFd, name: &Name) -> bool {
+    match open_in(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NONBLOCK,
+        Mode::empty(),
+    ) {
+        Ok(fd) => casefolded(&fd),
+        Err(_) => true,
+    }
+}
+
+fn is_dir(stat: &Stat) -> bool {
+    FileType::from_raw_mode(stat.st_mode) == FileType::Directory
+}

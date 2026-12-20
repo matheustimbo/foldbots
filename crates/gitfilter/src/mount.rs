@@ -5,14 +5,18 @@ use std::io;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use fuser::{Config, MountOption, Session, SessionACL};
-use rustix::fs::{AtFlags, FileType};
+use rustix::process::{Resource, getrlimit, setrlimit};
 
-use crate::backing::{Backing, casefolded};
-use crate::fs::GitFilter;
-use crate::policy::{Policy, ProjectPath};
+use crate::backing::{Backing, Root, casefolded};
+use crate::fuse::Fuse;
+use crate::limits::{DIR_HANDLES, FILE_HANDLES, SPARE_DESCRIPTORS};
+use crate::ops::Filter;
+use crate::policy::{Policy, ProjectPath, Side};
 
 /// The name the mount carries in `/proc/mounts`, as `fuse.foldbots-gitfilter`.
 pub const FS_NAME: &str = "foldbots-gitfilter";
@@ -22,62 +26,122 @@ pub const FS_NAME: &str = "foldbots-gitfilter";
 pub struct Settings {
     /// The real project folder.
     pub project: PathBuf,
-    /// An empty folder the user owns, outside the project.
+    /// The bot's own git directory, which the mount shows as the project's `.git`. A folder the
+    /// user owns, outside the project.
+    pub bot_git: PathBuf,
+    /// An empty folder the user owns, outside both.
     pub mountpoint: PathBuf,
     /// Paths relative to the project root that nothing may create, change, move, link or
-    /// remove, whether they exist or not.
+    /// remove, with everything below them, whether they exist or not.
     pub protected: Vec<ProjectPath>,
     /// How long the kernel may keep a name it looked up.
     pub entry_ttl: Duration,
     /// How long the kernel may keep a file's attributes.
     pub attr_ttl: Duration,
+    /// The owner's umask, taken from every mode the bot sets.
+    pub umask: u32,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
     #[error("cannot open the project folder {0}: {1}")]
     Project(PathBuf, io::Error),
+    #[error("the bot's git directory {0} {1}")]
+    BotGit(PathBuf, &'static str),
+    #[error("cannot open the bot's git directory {0}: {1}")]
+    BotGitOpen(PathBuf, io::Error),
     #[error(
-        "the project's .git is a symlink. A .git that lives elsewhere needs its own design, so the filter does not serve it"
+        "the {0} {1} is on a filesystem the filter does not know to compare names exactly ({2}). It serves folders on ext4, xfs, btrfs, tmpfs or f2fs"
     )]
-    GitSymlink,
+    Filesystem(&'static str, PathBuf, String),
     #[error(
-        "the project's .git is a file, as in a linked worktree or a submodule checkout. Those need their own design, so the filter does not serve them"
+        "the {0} {1} ignores letter case (casefold), where the filesystem also ignores some Unicode characters, so the filter could not judge names there"
     )]
-    GitFile,
-    #[error(
-        "the project folder ignores letter case (casefold), where the filesystem also ignores some Unicode characters, so the filter could not judge names there"
-    )]
-    Casefold,
+    Casefold(&'static str, PathBuf),
     #[error("the mount point {0} {1}")]
     MountPoint(PathBuf, &'static str),
     #[error("something is already mounted at {0}")]
     AlreadyMounted(PathBuf),
+    #[error(
+        "the daemon may open only {0} files (RLIMIT_NOFILE), and needs {1} to keep its handles and still unmount"
+    )]
+    Descriptors(u64, u64),
     #[error("cannot mount at {0}: {1}")]
     Mount(PathBuf, io::Error),
 }
 
-/// Checks everything that refuses a start, without mounting.
-pub fn check(settings: &Settings) -> Result<(), StartError> {
+/// Checks everything that refuses a start, without mounting, and returns both backing folders
+/// opened: the daemon opens each once.
+pub fn check(settings: &Settings) -> Result<Backing, StartError> {
     let project_err =
         |err: rustix::io::Errno| StartError::Project(settings.project.clone(), err.into());
-    let backing = Backing::open(&settings.project).map_err(project_err)?;
-    match rustix::fs::statat(backing.root(), ".git", AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
-            FileType::Directory => {}
-            FileType::Symlink => return Err(StartError::GitSymlink),
-            _ => return Err(StartError::GitFile),
-        },
-        Err(rustix::io::Errno::NOENT) => {}
-        Err(err) => return Err(project_err(err)),
-    }
-    if casefolded(&backing.open_root().map_err(project_err)?) {
-        return Err(StartError::Casefold);
-    }
-    check_mountpoint(settings)
+    let project = Root::new(&settings.project, Side::Project).map_err(project_err)?;
+    let project_at = canonical(&settings.project)
+        .map_err(|err| StartError::Project(settings.project.clone(), err))?;
+    exact_names(&project, "project folder", &settings.project)?;
+    let git = open_bot_git(settings, &project_at)?;
+    exact_names(&git, "bot's git directory", &settings.bot_git)?;
+    let git_at = canonical(&settings.bot_git)
+        .map_err(|err| StartError::BotGitOpen(settings.bot_git.clone(), err))?;
+    check_mountpoint(settings, &project_at, &git_at)?;
+    Ok(Backing::new(project, git))
 }
 
-fn check_mountpoint(settings: &Settings) -> Result<(), StartError> {
+fn canonical(path: &Path) -> io::Result<PathBuf> {
+    path.canonicalize()
+}
+
+/// The folder must be on a filesystem known to compare names exactly, and not casefolded.
+fn exact_names(root: &Root, what: &'static str, path: &Path) -> Result<(), StartError> {
+    let unreadable = |err: rustix::io::Errno| match root.side() {
+        Side::Project => StartError::Project(path.to_path_buf(), err.into()),
+        Side::BotGit => StartError::BotGitOpen(path.to_path_buf(), err.into()),
+    };
+    if let Err(kind) = root.filesystem().map_err(unreadable)? {
+        return Err(StartError::Filesystem(what, path.to_path_buf(), kind));
+    }
+    if casefolded(&root.open_readable().map_err(unreadable)?) {
+        return Err(StartError::Casefold(what, path.to_path_buf()));
+    }
+    Ok(())
+}
+
+fn open_bot_git(settings: &Settings, project: &Path) -> Result<Root, StartError> {
+    let at = &settings.bot_git;
+    let refuse = |why| Err(StartError::BotGit(at.clone(), why));
+    let meta = match std::fs::symlink_metadata(at) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return refuse("does not exist"),
+        Err(err) => return Err(StartError::BotGitOpen(at.clone(), err)),
+    };
+    if meta.file_type().is_symlink() {
+        return refuse("is a symlink");
+    }
+    if !meta.is_dir() {
+        return refuse("is not a folder");
+    }
+    let root = Root::new(at, Side::BotGit)
+        .map_err(|err| StartError::BotGitOpen(at.clone(), err.into()))?;
+    // The checks below hold for the folder opened, not just the one first looked at.
+    let opened = rustix::fs::fstat(root.fd())
+        .map_err(|err| StartError::BotGitOpen(at.clone(), err.into()))?;
+    if (opened.st_dev, opened.st_ino) != (meta.dev(), meta.ino()) {
+        return refuse("changed while the filter started");
+    }
+    if opened.st_uid != rustix::process::geteuid().as_raw() {
+        return refuse("is not owned by this user");
+    }
+    let canonical = canonical(at).map_err(|err| StartError::BotGitOpen(at.clone(), err))?;
+    if canonical.starts_with(project) {
+        return refuse("is inside the project");
+    }
+    if project.starts_with(&canonical) {
+        return refuse("holds the project");
+    }
+    Ok(root)
+}
+
+fn check_mountpoint(settings: &Settings, project: &Path, git: &Path) -> Result<(), StartError> {
     let at = &settings.mountpoint;
     let refuse = |why| Err(StartError::MountPoint(at.clone(), why));
     let meta = match std::fs::symlink_metadata(at) {
@@ -96,9 +160,7 @@ fn check_mountpoint(settings: &Settings) -> Result<(), StartError> {
     if meta.uid() != rustix::process::geteuid().as_raw() {
         return refuse("is not owned by this user");
     }
-    let canonical = at
-        .canonicalize()
-        .map_err(|err| StartError::Mount(at.clone(), err))?;
+    let canonical = canonical(at).map_err(|err| StartError::Mount(at.clone(), err))?;
     if mounted_at(&canonical) {
         return Err(StartError::AlreadyMounted(at.clone()));
     }
@@ -106,15 +168,17 @@ fn check_mountpoint(settings: &Settings) -> Result<(), StartError> {
     if entries.next().is_some() {
         return refuse("is not empty");
     }
-    let project = settings
-        .project
-        .canonicalize()
-        .map_err(|err| StartError::Project(settings.project.clone(), err))?;
-    if canonical.starts_with(&project) {
+    if canonical.starts_with(project) {
         return refuse("is inside the project");
     }
     if project.starts_with(&canonical) {
         return refuse("holds the project");
+    }
+    if canonical.starts_with(git) {
+        return refuse("is inside the bot's git directory");
+    }
+    if git.starts_with(&canonical) {
+        return refuse("holds the bot's git directory");
     }
     Ok(())
 }
@@ -154,19 +218,30 @@ fn unescape(field: &[u8]) -> OsString {
     OsString::from_vec(out)
 }
 
+/// Raises the soft limit on open files to the hard one, and refuses a limit too low for the
+/// handle caps plus [`SPARE_DESCRIPTORS`], so running out never keeps the daemon from unmounting.
+fn raise_descriptor_limit() -> Result<(), StartError> {
+    let need = (FILE_HANDLES + DIR_HANDLES) as u64 + SPARE_DESCRIPTORS;
+    let mut limit = getrlimit(Resource::Nofile);
+    limit.current = limit.maximum;
+    // A refused raise leaves the soft limit as it was, which the check below then judges.
+    let _ = setrlimit(Resource::Nofile, limit);
+    match getrlimit(Resource::Nofile).current {
+        Some(have) if have < need => Err(StartError::Descriptors(have, need)),
+        _ => Ok(()),
+    }
+}
+
 /// Checks, then mounts. When this returns, the mount is live and served by the returned
 /// session once it runs. It goes away when the session ends or the process dies: the helper's
-/// `auto_unmount` watcher removes it after a kill.
-pub fn mount(settings: &Settings) -> Result<Session<GitFilter>, StartError> {
-    check(settings)?;
+/// `auto_unmount` watcher removes it after a kill. Once `stopping` is set, every request fails.
+pub fn mount(settings: &Settings, stopping: Arc<AtomicBool>) -> Result<Session<Fuse>, StartError> {
+    let backing = check(settings)?;
+    raise_descriptor_limit()?;
     let policy = Policy::new(settings.protected.clone());
-    let filter = GitFilter::new(
-        &settings.project,
-        policy,
-        settings.entry_ttl,
-        settings.attr_ttl,
-    )
-    .map_err(|err| StartError::Project(settings.project.clone(), err.into()))?;
+    let filter = Filter::new(backing, policy, settings.umask)
+        .map_err(|err| StartError::Project(settings.project.clone(), err.into()))?;
+    let fuse = Fuse::new(filter, settings.entry_ttl, settings.attr_ttl, stopping);
     let mut config = Config::default();
     config.acl = SessionACL::Owner;
     config.mount_options = vec![
@@ -176,7 +251,7 @@ pub fn mount(settings: &Settings) -> Result<Session<GitFilter>, StartError> {
         MountOption::NoSuid,
         MountOption::NoDev,
     ];
-    Session::new(filter, &settings.mountpoint, &config)
+    Session::new(fuse, &settings.mountpoint, &config)
         .map_err(|err| StartError::Mount(settings.mountpoint.clone(), err))
 }
 

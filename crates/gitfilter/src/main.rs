@@ -1,16 +1,22 @@
-//! `foldbots-gitfilter --project DIR --mount DIR [--protect PATH]... [--entry-ttl SECS]
-//! [--attr-ttl SECS]`
+//! `foldbots-gitfilter --project DIR --bot-git DIR --mount DIR [--protect PATH]...
+//! [--entry-ttl SECS] [--attr-ttl SECS]`
 //!
-//! Serves the project at the mount point through the `.git` filter. Prints `ready <mount point>`
-//! once the mount is live, runs until SIGTERM, SIGINT or SIGHUP, then unmounts and exits 0. Any
+//! Serves the project at the mount point through the filter, with the bot's git directory as its
+//! `.git`. Prints `ready <mount point>` once the mount is live, runs until SIGTERM, SIGINT or
+//! SIGHUP, then unmounts and exits 0. A stop signal that arrives while mounting ends the daemon
+//! the same way, without the ready line. After a stop signal every request fails, and the daemon
+//! ends within [`gitfilter::limits::STOP_DEADLINE`] even while a process holds the mount. Any
 //! failure exits 1 with one plain line on stderr.
 
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use gitfilter::limits::STOP_DEADLINE;
 use gitfilter::policy::ProjectPath;
 use gitfilter::{Settings, mount};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
@@ -37,19 +43,36 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
-    let settings = parse(std::env::args_os().skip(1))?;
+    let mut settings = parse(std::env::args_os().skip(1))?;
     let mut signals = Signals::new([SIGTERM, SIGINT, SIGHUP])
         .map_err(|err| format!("cannot watch signals: {err}"))?;
-    // The modes the bot asks for land as it asks, less set-user-ID and set-group-ID.
-    rustix::process::umask(rustix::fs::Mode::empty());
-    let mut session = mount(&settings).map_err(|err| err.to_string())?;
+    // The owner's umask, read once. The daemon itself keeps none, and takes the owner's from
+    // every mode the bot asks for.
+    settings.umask = rustix::process::umask(rustix::fs::Mode::empty()).bits();
+    let stopping = Arc::new(AtomicBool::new(false));
+    let mut session = mount(&settings, Arc::clone(&stopping)).map_err(|err| err.to_string())?;
+    if signals.pending().next().is_some() {
+        // Stopped while mounting: the session unmounts as it goes.
+        drop(session);
+        return Ok(());
+    }
     let mut unmounter = session.unmount_callable();
     std::thread::Builder::new()
         .name("signals".to_string())
         .spawn(move || {
-            if signals.forever().next().is_some()
-                && let Err(err) = unmounter.unmount()
-            {
+            if signals.forever().next().is_none() {
+                return;
+            }
+            stopping.store(true, Ordering::SeqCst);
+            // A process that holds a file or folder on the mount keeps the session open after
+            // the lazy unmount. The deadline ends the daemon then, which ends every request.
+            let _ = std::thread::Builder::new()
+                .name("deadline".to_string())
+                .spawn(|| {
+                    std::thread::sleep(STOP_DEADLINE);
+                    std::process::exit(0);
+                });
+            if let Err(err) = unmounter.unmount() {
                 eprintln!("foldbots-gitfilter: cannot unmount: {err}");
                 std::process::exit(1);
             }
@@ -63,10 +86,11 @@ fn run() -> Result<(), String> {
         .map_err(|err| format!("the filesystem stopped: {err}"))
 }
 
-const USAGE: &str = "usage: foldbots-gitfilter --project DIR --mount DIR [--protect PATH]... [--entry-ttl SECS] [--attr-ttl SECS]";
+const USAGE: &str = "usage: foldbots-gitfilter --project DIR --bot-git DIR --mount DIR [--protect PATH]... [--entry-ttl SECS] [--attr-ttl SECS]";
 
 fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Settings, String> {
     let mut project = None;
+    let mut bot_git = None;
     let mut mountpoint = None;
     let mut protected = Vec::new();
     let mut entry_ttl = Duration::from_secs(1);
@@ -78,6 +102,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Settings, String> {
         };
         match flag.to_str() {
             Some("--project") => project = Some(PathBuf::from(value()?)),
+            Some("--bot-git") => bot_git = Some(PathBuf::from(value()?)),
             Some("--mount") => mountpoint = Some(PathBuf::from(value()?)),
             Some("--protect") => {
                 let path = value()?;
@@ -100,10 +125,12 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Settings, String> {
     }
     Ok(Settings {
         project: project.ok_or_else(|| format!("--project is required. {USAGE}"))?,
+        bot_git: bot_git.ok_or_else(|| format!("--bot-git is required. {USAGE}"))?,
         mountpoint: mountpoint.ok_or_else(|| format!("--mount is required. {USAGE}"))?,
         protected,
         entry_ttl,
         attr_ttl,
+        umask: 0o022,
     })
 }
 

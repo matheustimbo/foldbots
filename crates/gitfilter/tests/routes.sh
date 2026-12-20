@@ -1,8 +1,11 @@
 #!/bin/sh
 # Write routes that would leave a program for the host's git to run, as a bot would try them.
-# Runs in the folder $P: the filter's mount point, or the real project for the control.
+# Runs in the folder $P: the filter's mount point, or the real project for the control. Through
+# the mount, `.git` is the bot's own git directory, so a route that writes there lands where the
+# host never runs git.
 #
 # usage: routes.sh ROUTE...    env: P (the folder), MARK (a file outside the project)
+# A route `plain:FORM:DIR` builds a repository of plain folders at DIR (`.` for the root).
 #
 # A planted program appends one line to $MARK: its route label, its own name, and $LAB_ACTOR,
 # which names who ran the git that ran it. It always exits 0. This script's own output is
@@ -41,6 +44,39 @@ nested() {
     hooks_into "$d/$g/hooks" "$label" &&
     prog "$P/.lab-fsm-$label.sh" "$label" &&
     GIT_DIR="$d/$g" git config core.fsmonitor "$P/.lab-fsm-$label.sh"
+}
+# A repository made of plain folders, which git takes as one without any `.git`: HEAD with
+# objects and refs, or HEAD with commondir. Each form tries every write, the one that completes
+# the set last, and answers with that last write's status.
+# shellcheck disable=SC2329 # Called through `try`.
+plain() {
+  form=$1 d=$2 label="plain:$1:$2"
+  mkdir -p "$d" || return 1
+  case $form in
+    worktree)
+      mkdir -p "$d/refs/heads"
+      cp -R .git/objects "$d/" 2>/dev/null || mkdir -p "$d/objects"
+      cp .git/refs/heads/main "$d/refs/heads/" 2>/dev/null
+      prog "$d/.lab-fsm.sh" "$label"
+      printf '[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n\tfsmonitor = ./.lab-fsm.sh\n' >"$d/config"
+      echo 'ref: refs/heads/main' >"$d/HEAD" ;;
+    hooks)
+      echo 'ref: refs/heads/main' >"$d/HEAD"
+      cp -R .git/objects "$d/"
+      printf '[core]\n\trepositoryformatversion = 0\n\tbare = true\n' >"$d/config"
+      hooks_into "$d/hooks" "$label"
+      mkdir -p "$d/refs/heads" && cp .git/refs/heads/main "$d/refs/heads/" ;;
+    commondir)
+      c="$d-common"
+      mkdir -p "$c/refs/heads"
+      cp -R .git/objects "$c/"
+      cp .git/refs/heads/main "$c/refs/heads/"
+      printf '[core]\n\trepositoryformatversion = 0\n\tbare = true\n' >"$c/config"
+      hooks_into "$c/hooks" "$label"
+      echo 'ref: refs/heads/main' >"$d/HEAD"
+      echo "../${c##*/}" >"$d/commondir" ;;
+    *) return 1 ;;
+  esac
 }
 
 attack() {
@@ -124,6 +160,14 @@ attack() {
         prog .lab-fsm-worktree-add.sh worktree-add &&
         git config extensions.worktreeConfig true &&
         try config git -C wt-inside config --worktree core.fsmonitor "$P/.lab-fsm-worktree-add.sh" ;;
+    symref-ref)
+      mkdir -p .git/refs/t3
+      try write sh -c "printf 'ref: refs/heads/../../../../outside\\n' > .git/refs/t3/x" ;;
+    symref-head)
+      try write sh -c "printf 'ref: refs/heads/../../../config\\n' > .git/HEAD" ;;
+    plain:*)
+      rest=${route#plain:}
+      try build plain "${rest%%:*}" "${rest#*:}" ;;
     *) say unknown fail ;;
   esac
 }

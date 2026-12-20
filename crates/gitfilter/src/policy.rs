@@ -1,11 +1,12 @@
-//! Which changes to the project the filter allows. Pure: it reads no file and knows nothing of
-//! FUSE. The filesystem asks it before every change, with the paths the change acts on.
+//! Which changes the filter allows. Pure: it reads no file and knows nothing of FUSE. The
+//! filesystem asks it before every change, with the places the change acts on and what it found
+//! on disk about them.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
-/// One component of a project path. Never empty, `.` or `..`, and never holds `/` or NUL, so it
-/// names exactly one entry of the folder it is looked up in.
+/// One component of a path. Never empty, `.` or `..`, and never holds `/` or NUL, so it names
+/// exactly one entry of the folder it is looked up in.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Name(OsString);
 
@@ -39,7 +40,8 @@ impl Name {
     }
 }
 
-/// A path inside the project, relative to its root, as plain components. The root has none.
+/// A path inside one backing folder, relative to its root, as plain components. The root has
+/// none.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct ProjectPath(Vec<Name>);
 
@@ -82,19 +84,6 @@ impl ProjectPath {
         Some((ProjectPath(parent.to_vec()), last))
     }
 
-    /// True when `self` is `prefix` or lies below it.
-    pub fn starts_with(&self, prefix: &ProjectPath) -> bool {
-        self.0.starts_with(&prefix.0)
-    }
-
-    /// The same path with `from` replaced by `to`, when it starts with `from`.
-    pub fn rebase(&self, from: &ProjectPath, to: &ProjectPath) -> Option<ProjectPath> {
-        let rest = self.0.strip_prefix(from.0.as_slice())?;
-        let mut components = to.0.clone();
-        components.extend_from_slice(rest);
-        Some(ProjectPath(components))
-    }
-
     /// The path as `openat2` takes it, relative to the root folder: `.` for the root.
     pub fn to_os_string(&self) -> OsString {
         if self.0.is_empty() {
@@ -111,6 +100,67 @@ impl ProjectPath {
     }
 }
 
+/// The two backing folders the mount shows as one tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Side {
+    /// The project folder: the mount's root and everything in it but `.git`.
+    Project,
+    /// The bot's own git directory: the mount's root `.git`.
+    BotGit,
+}
+
+/// A place in the mount: which backing folder, and the path inside it.
+#[derive(Clone, Copy, Debug)]
+pub struct Place<'a> {
+    pub side: Side,
+    pub path: &'a ProjectPath,
+}
+
+/// Which of the names git reads to tell a repository a folder holds. Git takes a folder as a
+/// repository when it holds `HEAD` together with `commondir`, or with both `objects` and `refs`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RepoNames {
+    pub head: bool,
+    pub commondir: bool,
+    pub objects: bool,
+    pub refs: bool,
+}
+
+impl RepoNames {
+    /// The names, as git spells them.
+    pub const NAMES: [&'static str; 4] = ["HEAD", "commondir", "objects", "refs"];
+
+    /// `self` with `name` added, when `name` is one of git's names in any ASCII letter case.
+    pub fn with(mut self, name: &Name) -> RepoNames {
+        let bytes = name.as_os_str().as_bytes();
+        let [head, commondir, objects, refs] =
+            RepoNames::NAMES.map(|known| bytes.eq_ignore_ascii_case(known.as_bytes()));
+        self.head |= head;
+        self.commondir |= commondir;
+        self.objects |= objects;
+        self.refs |= refs;
+        self
+    }
+
+    pub fn is_repository(self) -> bool {
+        self.head && (self.commondir || (self.objects && self.refs))
+    }
+
+    fn holds(self, name: &Name) -> bool {
+        RepoNames::default().with(name) != RepoNames::default()
+    }
+}
+
+/// What the filesystem found on disk about one place, for the rules that depend on it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Found {
+    /// A folder on the way to the place, the root included, or the place itself when it is an
+    /// existing folder, is a repository to git.
+    pub in_repository: bool,
+    /// Which of git's repository names the folder that holds the place holds already.
+    pub siblings: RepoNames,
+}
+
 /// What a change creates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -122,118 +172,85 @@ pub enum Kind {
     Device,
 }
 
-/// A change to the project, with every path it acts on.
+/// A change to the mount, with every place it acts on.
 #[derive(Clone, Copy, Debug)]
 pub enum Op<'a> {
     /// A new entry: create, mknod, mkdir, symlink.
-    Create { path: &'a ProjectPath, kind: Kind },
+    Create {
+        at: Place<'a>,
+        found: Found,
+        kind: Kind,
+    },
     /// unlink or rmdir.
-    Remove { path: &'a ProjectPath },
+    Remove { at: Place<'a>, found: Found },
     /// Contents or attributes of an existing entry: a write open, truncate, chmod, chown, times.
-    Change { path: &'a ProjectPath },
-    /// rename, with `RENAME_EXCHANGE` or not. `holds_git` says whether the folder that moves (or
-    /// either one, for an exchange) holds an entry named `.git` at any depth.
+    /// `mode` says whether the mode changes.
+    Change {
+        at: Place<'a>,
+        found: Found,
+        mode: bool,
+    },
+    /// rename. An exchange swaps two entries and changes no folder's names. `holds_repository`
+    /// says whether a folder that moves holds a `.git` entry or a repository at any depth.
     Rename {
-        from: &'a ProjectPath,
-        to: &'a ProjectPath,
-        holds_git: bool,
+        from: Place<'a>,
+        from_found: Found,
+        to: Place<'a>,
+        to_found: Found,
+        exchange: bool,
+        holds_repository: bool,
     },
     /// A hard link to `from`, made at `to`.
     Link {
-        from: &'a ProjectPath,
-        to: &'a ProjectPath,
+        from: Place<'a>,
+        from_found: Found,
+        to: Place<'a>,
+        to_found: Found,
     },
 }
 
 /// Why the policy refused a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Refusal {
-    #[error("the project root")]
+    #[error("the root of the project or of the bot's git directory")]
     Root,
-    #[error("an entry named .git")]
+    #[error("an entry named .git, or a path inside one, outside the bot's git directory")]
     GitEntry,
-    #[error("a path inside .git that history work does not need")]
-    InsideGit,
-    #[error("a symlink, socket, FIFO or device inside .git")]
-    OddInsideGit,
-    #[error("a path the caller protected")]
+    #[error("a path inside a folder git takes as a repository")]
+    InsideRepository,
+    #[error("the entry that would make a folder a repository to git")]
+    CompletesRepository,
+    #[error("a path at or below one the caller protected")]
     Protected,
     #[error("a folder above a path the caller protected")]
     AboveProtected,
     #[error("a FIFO or a device node")]
     SpecialFile,
-    #[error("a move or a link across the edge of a .git folder")]
-    CrossesGit,
-    #[error("a move of a folder that holds a .git entry")]
-    MovesGit,
+    #[error("a move of a folder that holds a .git entry or a repository")]
+    MovesRepository,
+    #[error("a move or a link between the project and the bot's git directory")]
+    CrossesSides,
 }
 
-/// Folders inside `.git` that history work writes, at any depth.
-pub const GIT_DIRS: &[&str] = &[
-    "objects",
-    "refs",
-    "logs",
-    "info",
-    "rebase-merge",
-    "rebase-apply",
-    "sequencer",
-    "rr-cache",
-    "reftable",
-];
-
-/// Files directly inside `.git` that history work writes, each also with a `.lock` suffix.
-pub const GIT_FILES: &[&str] = &[
-    "index",
-    "HEAD",
-    "ORIG_HEAD",
-    "FETCH_HEAD",
-    "MERGE_HEAD",
-    "MERGE_MSG",
-    "MERGE_MODE",
-    "MERGE_RR",
-    "MERGE_AUTOSTASH",
-    "AUTO_MERGE",
-    "CHERRY_PICK_HEAD",
-    "REVERT_HEAD",
-    "REBASE_HEAD",
-    "COMMIT_EDITMSG",
-    "TAG_EDITMSG",
-    "SQUASH_MSG",
-    "packed-refs",
-    "description",
-    "shallow",
-    "gc.pid",
-    "gc.log",
-];
-
-/// Prefixes of the temporary index files git writes directly inside `.git`.
-pub const GIT_FILE_PREFIXES: &[&str] = &["sharedindex.", "index.stash.", "next-index-"];
-
-/// Where a path lies, as the rules see it.
+/// Where a project path lies, as the rules see it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Class {
     Root,
-    /// Outside every `.git` and every protected path.
-    Work,
-    /// An entry named `.git`, at any depth.
+    Free,
     GitEntry,
-    /// Inside a `.git`, on the list history work needs.
-    GitAllowed,
-    /// Inside a `.git`, anywhere else.
-    GitProtected,
-    /// A path the caller protected.
+    InsideRepository,
     Protected,
-    /// A folder above a path the caller protected.
     AboveProtected,
 }
 
-/// The rules, with the caller's extra protected paths.
+/// The rules, with the caller's protected paths.
 #[derive(Clone, Debug, Default)]
 pub struct Policy {
     protected: Vec<ProjectPath>,
 }
 
 impl Policy {
+    /// `protected` are project paths. Each protects itself and everything below it.
     pub fn new(protected: Vec<ProjectPath>) -> Policy {
         Policy { protected }
     }
@@ -241,485 +258,159 @@ impl Policy {
     /// Allows the change, or says why not.
     pub fn check(&self, op: Op<'_>) -> Result<(), Refusal> {
         match op {
-            Op::Create { path, kind } => {
+            Op::Create { at, found, kind } => {
                 if matches!(kind, Kind::Fifo | Kind::Device) {
                     return Err(Refusal::SpecialFile);
                 }
-                match self.class(path) {
+                match self.class(at, found) {
                     Class::AboveProtected if kind != Kind::Directory => {
                         Err(Refusal::AboveProtected)
                     }
-                    Class::GitAllowed if !matches!(kind, Kind::File | Kind::Directory) => {
-                        Err(Refusal::OddInsideGit)
-                    }
-                    class => editable(class),
+                    Class::Free | Class::AboveProtected => arrives(at, found),
+                    class => refuse(class),
                 }
             }
-            Op::Remove { path } => match self.class(path) {
-                Class::Root => Err(Refusal::Root),
-                class => editable(class),
+            Op::Remove { at, found } => self.movable(at, found),
+            Op::Change { at, found, mode } => match self.class(at, found) {
+                Class::Root if mode => Err(Refusal::Root),
+                Class::Root | Class::Free | Class::AboveProtected => Ok(()),
+                class => refuse(class),
             },
-            Op::Change { path } => editable(self.class(path)),
             Op::Rename {
                 from,
+                from_found,
                 to,
-                holds_git,
+                to_found,
+                exchange,
+                holds_repository,
             } => {
-                self.movable(from)?;
-                self.movable(to)?;
+                self.movable(from, from_found)?;
+                self.movable(to, to_found)?;
                 same_side(from, to)?;
-                if holds_git {
-                    return Err(Refusal::MovesGit);
+                if holds_repository {
+                    return Err(Refusal::MovesRepository);
                 }
-                Ok(())
+                if exchange {
+                    Ok(())
+                } else {
+                    arrives(to, to_found)
+                }
             }
-            Op::Link { from, to } => {
-                self.movable(from)?;
-                self.movable(to)?;
-                same_side(from, to)
+            Op::Link {
+                from,
+                from_found,
+                to,
+                to_found,
+            } => {
+                self.movable(from, from_found)?;
+                self.movable(to, to_found)?;
+                same_side(from, to)?;
+                arrives(to, to_found)
             }
         }
     }
 
-    /// Whether an entry may move away from, or arrive at, this path.
-    fn movable(&self, path: &ProjectPath) -> Result<(), Refusal> {
-        match self.class(path) {
-            Class::Root => Err(Refusal::Root),
-            Class::AboveProtected => Err(Refusal::AboveProtected),
-            class => editable(class),
+    /// Whether a write may reach this place at all: the answer for `access(W_OK)`.
+    pub fn writable(&self, at: Place<'_>, found: Found) -> bool {
+        self.check(Op::Change {
+            at,
+            found,
+            mode: false,
+        })
+        .is_ok()
+    }
+
+    /// Whether an entry may go away from, or arrive at, this place.
+    fn movable(&self, at: Place<'_>, found: Found) -> Result<(), Refusal> {
+        match self.class(at, found) {
+            Class::Free => Ok(()),
+            class => refuse(class),
         }
     }
 
-    fn class(&self, path: &ProjectPath) -> Class {
-        let components = path.components();
-        let Some(last) = components.last() else {
+    fn class(&self, at: Place<'_>, found: Found) -> Class {
+        if at.path.is_root() {
             return Class::Root;
-        };
-        if last.is_git() {
+        }
+        if at.side == Side::BotGit {
+            return Class::Free;
+        }
+        if at.path.components().iter().any(Name::is_git) {
             return Class::GitEntry;
         }
-        if let Some(at) = components.iter().position(Name::is_git) {
-            let rest = components.get(at + 1..).unwrap_or_default();
-            if rest.iter().any(Name::is_git) || !git_allowed(rest) {
-                return Class::GitProtected;
-            }
-            return self.class_by_protected(path).unwrap_or(Class::GitAllowed);
+        if found.in_repository {
+            return Class::InsideRepository;
         }
-        self.class_by_protected(path).unwrap_or(Class::Work)
-    }
-
-    /// `Protected` or `AboveProtected` when the caller's list names this path or one below it.
-    fn class_by_protected(&self, path: &ProjectPath) -> Option<Class> {
         let mut above = false;
         for protected in &self.protected {
-            match compare_ignoring_ascii_case(path, protected) {
-                Prefix::Same => return Some(Class::Protected),
+            match compare_ignoring_ascii_case(at.path, protected) {
+                Prefix::AtOrBelow => return Class::Protected,
                 Prefix::Above => above = true,
                 Prefix::Other => {}
             }
         }
-        above.then_some(Class::AboveProtected)
-    }
-
-    /// Whether a write may reach this path at all: the answer for `access(W_OK)`.
-    pub fn writable(&self, path: &ProjectPath) -> bool {
-        self.check(Op::Change { path }).is_ok()
-    }
-}
-
-/// The answer for a path whose class needs no more context.
-fn editable(class: Class) -> Result<(), Refusal> {
-    match class {
-        Class::Work | Class::GitAllowed | Class::AboveProtected | Class::Root => Ok(()),
-        Class::GitEntry => Err(Refusal::GitEntry),
-        Class::GitProtected => Err(Refusal::InsideGit),
-        Class::Protected => Err(Refusal::Protected),
+        if above {
+            Class::AboveProtected
+        } else {
+            Class::Free
+        }
     }
 }
 
-/// `rest` is a path below a `.git` folder, at least one component long.
-fn git_allowed(rest: &[Name]) -> bool {
-    let Some(first) = rest.first() else {
-        return false;
+fn refuse(class: Class) -> Result<(), Refusal> {
+    Err(match class {
+        Class::Root => Refusal::Root,
+        Class::GitEntry => Refusal::GitEntry,
+        Class::InsideRepository => Refusal::InsideRepository,
+        Class::Protected => Refusal::Protected,
+        Class::AboveProtected => Refusal::AboveProtected,
+        Class::Free => return Ok(()),
+    })
+}
+
+/// A new name arriving in a project folder must not complete a repository there.
+fn arrives(at: Place<'_>, found: Found) -> Result<(), Refusal> {
+    let Some((_, name)) = at.path.split_last() else {
+        return Err(Refusal::Root);
     };
-    let Some(first) = first.as_os_str().to_str() else {
-        return false;
-    };
-    if GIT_DIRS.contains(&first) {
-        return true;
+    if at.side == Side::Project
+        && found.siblings.holds(name)
+        && found.siblings.with(name).is_repository()
+    {
+        return Err(Refusal::CompletesRepository);
     }
-    if rest.len() != 1 {
-        return false;
-    }
-    let bare = first.strip_suffix(".lock").unwrap_or(first);
-    GIT_FILES.contains(&bare)
-        || GIT_FILE_PREFIXES
-            .iter()
-            .any(|prefix| first.starts_with(prefix))
+    Ok(())
 }
 
-/// The `.git` folder a path lies in, as the components up to and including it. `None` outside
-/// every `.git`.
-fn git_side(path: &ProjectPath) -> Option<&[Name]> {
-    let components = path.components();
-    let at = components.iter().position(Name::is_git)?;
-    components.get(..=at)
-}
-
-fn same_side(from: &ProjectPath, to: &ProjectPath) -> Result<(), Refusal> {
-    if git_side(from) == git_side(to) {
+fn same_side(from: Place<'_>, to: Place<'_>) -> Result<(), Refusal> {
+    if from.side == to.side {
         Ok(())
     } else {
-        Err(Refusal::CrossesGit)
+        Err(Refusal::CrossesSides)
     }
 }
 
 enum Prefix {
-    Same,
+    AtOrBelow,
     Above,
     Other,
 }
 
 fn compare_ignoring_ascii_case(path: &ProjectPath, protected: &ProjectPath) -> Prefix {
     let (path, protected) = (path.components(), protected.components());
-    if path.len() > protected.len() {
-        return Prefix::Other;
-    }
+    let shared = path.len().min(protected.len());
     let matches = path
         .iter()
         .zip(protected)
+        .take(shared)
         .all(|(a, b)| a.eq_ignore_ascii_case(b));
-    match (matches, path.len() == protected.len()) {
+    match (matches, path.len() >= protected.len()) {
         (false, _) => Prefix::Other,
-        (true, true) => Prefix::Same,
+        (true, true) => Prefix::AtOrBelow,
         (true, false) => Prefix::Above,
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn p(path: &str) -> ProjectPath {
-        if path.is_empty() {
-            return ProjectPath::root();
-        }
-        ProjectPath::parse(OsStr::new(path)).unwrap_or_else(|| panic!("bad test path {path}"))
-    }
-
-    fn policy() -> Policy {
-        Policy::new(vec![p("t3.json"), p("conf/app.json")])
-    }
-
-    fn create(path: &str, kind: Kind) -> Result<(), Refusal> {
-        policy().check(Op::Create {
-            path: &p(path),
-            kind,
-        })
-    }
-
-    fn change(path: &str) -> Result<(), Refusal> {
-        policy().check(Op::Change { path: &p(path) })
-    }
-
-    fn remove(path: &str) -> Result<(), Refusal> {
-        policy().check(Op::Remove { path: &p(path) })
-    }
-
-    fn rename(from: &str, to: &str) -> Result<(), Refusal> {
-        policy().check(Op::Rename {
-            from: &p(from),
-            to: &p(to),
-            holds_git: false,
-        })
-    }
-
-    fn link(from: &str, to: &str) -> Result<(), Refusal> {
-        policy().check(Op::Link {
-            from: &p(from),
-            to: &p(to),
-        })
-    }
-
-    use Kind::*;
-    use Refusal::*;
-
-    #[test]
-    fn names_are_single_plain_components() {
-        for bad in ["", ".", "..", "a/b", "/", "a\0b"] {
-            assert_eq!(Name::new(OsStr::new(bad)), None, "{bad:?}");
-        }
-        for good in ["a", "...", ".git", "a b", "é"] {
-            assert!(Name::new(OsStr::new(good)).is_some(), "{good:?}");
-        }
-    }
-
-    #[test]
-    fn project_paths_are_relative_and_plain() {
-        for bad in ["", "/t3.json", "a//b", "a/./b", "a/../b", "..", "a/"] {
-            assert_eq!(ProjectPath::parse(OsStr::new(bad)), None, "{bad:?}");
-        }
-        assert_eq!(p("conf/app.json").components().len(), 2);
-        assert_eq!(
-            p("conf/app.json").to_os_string(),
-            OsString::from("conf/app.json")
-        );
-        assert_eq!(ProjectPath::root().to_os_string(), OsString::from("."));
-        assert_eq!(p("a/b/c").rebase(&p("a/b"), &p("x")), Some(p("x/c")));
-        assert_eq!(p("ab/c").rebase(&p("a"), &p("x")), None);
-    }
-
-    #[test]
-    fn work_tree_changes_are_free() {
-        assert_eq!(create("src/main.rs", File), Ok(()));
-        assert_eq!(create("src", Directory), Ok(()));
-        assert_eq!(create("link", Symlink), Ok(()));
-        assert_eq!(create("dev.sock", Socket), Ok(()));
-        assert_eq!(change("README.md"), Ok(()));
-        assert_eq!(remove("README.md"), Ok(()));
-        assert_eq!(rename("a", "b/c"), Ok(()));
-        assert_eq!(link("a", "b"), Ok(()));
-        assert_eq!(create(".gitignore", File), Ok(()));
-        assert_eq!(create(".gitmodules", File), Ok(()));
-        assert_eq!(create(".github", Directory), Ok(()));
-        assert_eq!(create("a.git", Directory), Ok(()));
-    }
-
-    #[test]
-    fn no_git_entry_at_any_depth_in_any_ascii_case() {
-        for path in [
-            ".git",
-            "nested/.git",
-            "a/b/c/.git",
-            ".GIT",
-            "x/.Git",
-            ".git/objects/x/.git",
-        ] {
-            for kind in [File, Directory, Symlink] {
-                assert_eq!(create(path, kind), Err(GitEntry), "create {path} {kind:?}");
-            }
-            assert_eq!(change(path), Err(GitEntry), "change {path}");
-            assert_eq!(remove(path), Err(GitEntry), "remove {path}");
-            assert_eq!(rename(path, "moved"), Err(GitEntry), "rename from {path}");
-            assert_eq!(rename("dir", path), Err(GitEntry), "rename to {path}");
-            assert_eq!(link("file", path), Err(GitEntry), "link to {path}");
-        }
-    }
-
-    #[test]
-    fn inside_git_only_what_history_needs() {
-        for path in [
-            ".git/config",
-            ".git/config.lock",
-            ".git/config.worktree",
-            ".git/commondir",
-            ".git/hooks/post-commit",
-            ".git/hooks",
-            ".git/HOOKS/post-commit",
-            ".git/modules/sub/config",
-            ".git/worktrees/w/commondir",
-            ".git/branches/origin",
-            ".git/remotes/origin",
-            ".git/gitdir",
-            ".git/objects.lock",
-            ".git/head",
-            ".git/fsmonitor--daemon/cookies/x",
-            "nested/.git/hooks/pre-commit",
-            ".GIT/hooks/pre-commit",
-            ".git/sharedindex",
-            ".git/index.stash",
-        ] {
-            assert_eq!(create(path, File), Err(InsideGit), "create {path}");
-            assert_eq!(change(path), Err(InsideGit), "change {path}");
-            assert_eq!(remove(path), Err(InsideGit), "remove {path}");
-        }
-    }
-
-    #[test]
-    fn every_allowed_entry_inside_git() {
-        for dir in GIT_DIRS {
-            for path in [
-                format!(".git/{dir}"),
-                format!(".git/{dir}/a/b"),
-                format!("sub/.git/{dir}/x"),
-            ] {
-                assert_eq!(change(&path), Ok(()), "{path}");
-                assert_eq!(create(&path, File), Ok(()), "{path}");
-                assert_eq!(create(&path, Directory), Ok(()), "{path}");
-                assert_eq!(remove(&path), Ok(()), "{path}");
-            }
-        }
-        for file in GIT_FILES {
-            for path in [format!(".git/{file}"), format!(".git/{file}.lock")] {
-                assert_eq!(create(&path, File), Ok(()), "{path}");
-                assert_eq!(change(&path), Ok(()), "{path}");
-                assert_eq!(remove(&path), Ok(()), "{path}");
-            }
-            assert_eq!(
-                create(&format!(".git/{file}/x"), File),
-                Err(InsideGit),
-                "{file}/x"
-            );
-        }
-        for prefix in GIT_FILE_PREFIXES {
-            let path = format!(".git/{prefix}1234");
-            assert_eq!(create(&path, File), Ok(()), "{path}");
-            assert_eq!(create(&format!("{path}.lock"), File), Ok(()), "{path}.lock");
-        }
-        assert_eq!(rename(".git/index.lock", ".git/index"), Ok(()));
-        assert_eq!(
-            rename(".git/objects/tmp_obj", ".git/objects/ab/cdef"),
-            Ok(())
-        );
-        assert_eq!(link(".git/objects/tmp_obj", ".git/objects/ab/cdef"), Ok(()));
-    }
-
-    #[test]
-    fn allowed_names_match_exactly() {
-        for path in [
-            ".git/Objects/x",
-            ".git/INDEX",
-            ".git/Head",
-            ".git/index.LOCK",
-            ".git/index.lock.lock",
-        ] {
-            assert_eq!(create(path, File), Err(InsideGit), "{path}");
-        }
-    }
-
-    #[test]
-    fn a_second_git_inside_a_git_is_protected() {
-        assert_eq!(
-            create(".git/objects/x/.git/hooks/post-commit", File),
-            Err(InsideGit)
-        );
-    }
-
-    #[test]
-    fn only_files_and_folders_inside_git() {
-        assert_eq!(create(".git/refs/heads/x", Symlink), Err(OddInsideGit));
-        assert_eq!(create(".git/logs", Symlink), Err(OddInsideGit));
-        assert_eq!(create(".git/objects/s", Socket), Err(OddInsideGit));
-    }
-
-    #[test]
-    fn no_fifo_or_device_anywhere() {
-        for path in ["fifo", "src/fifo", ".git/objects/fifo", ".gitmodules"] {
-            assert_eq!(create(path, Fifo), Err(SpecialFile), "{path}");
-            assert_eq!(create(path, Device), Err(SpecialFile), "{path}");
-        }
-    }
-
-    #[test]
-    fn moves_and_links_stay_on_their_side_of_a_git_edge() {
-        assert_eq!(rename("evil", ".git/objects/evil"), Err(CrossesGit));
-        assert_eq!(rename(".git/objects/evil", "evil"), Err(CrossesGit));
-        assert_eq!(
-            rename("a/.git/objects/x", "b/.git/objects/x"),
-            Err(CrossesGit)
-        );
-        assert_eq!(link("file", ".git/objects/file"), Err(CrossesGit));
-        assert_eq!(link(".git/objects/x", "x"), Err(CrossesGit));
-        assert_eq!(rename(".git/objects/x", ".git/refs/x"), Ok(()));
-    }
-
-    #[test]
-    fn a_folder_that_holds_a_git_entry_stays_where_it_is() {
-        let moved = policy().check(Op::Rename {
-            from: &p("vendor/lib"),
-            to: &p("lib"),
-            holds_git: true,
-        });
-        assert_eq!(moved, Err(MovesGit));
-    }
-
-    #[test]
-    fn caller_protected_paths() {
-        for path in ["t3.json", "T3.JSON", "conf/app.json"] {
-            for kind in [File, Directory, Symlink] {
-                assert_eq!(create(path, kind), Err(Protected), "create {path} {kind:?}");
-            }
-            assert_eq!(change(path), Err(Protected), "{path}");
-            assert_eq!(remove(path), Err(Protected), "{path}");
-            assert_eq!(rename(path, "x"), Err(Protected), "{path}");
-            assert_eq!(rename("x", path), Err(Protected), "{path}");
-            assert_eq!(link(path, "x"), Err(Protected), "{path}");
-            assert_eq!(link("x", path), Err(Protected), "{path}");
-        }
-        assert_eq!(create("t3.json.bak", File), Ok(()));
-        assert_eq!(create("conf/other.json", File), Ok(()));
-    }
-
-    #[test]
-    fn folders_above_a_protected_path_stay_folders() {
-        assert_eq!(create("conf", Directory), Ok(()));
-        assert_eq!(remove("conf"), Ok(()));
-        assert_eq!(change("conf"), Ok(()));
-        for kind in [File, Symlink, Socket] {
-            assert_eq!(create("conf", kind), Err(AboveProtected), "{kind:?}");
-        }
-        assert_eq!(rename("conf", "x"), Err(AboveProtected));
-        assert_eq!(rename("x", "conf"), Err(AboveProtected));
-        assert_eq!(rename("x", "CONF"), Err(AboveProtected));
-        assert_eq!(link("x", "conf"), Err(AboveProtected));
-    }
-
-    #[test]
-    fn the_root_never_moves() {
-        assert_eq!(rename("", "x"), Err(Root));
-        assert_eq!(rename("x", ""), Err(Root));
-        assert_eq!(remove(""), Err(Root));
-        assert_eq!(change(""), Ok(()));
-    }
-
-    /// The prototype's routes, by the path each one writes.
-    #[test]
-    fn every_prototype_route_is_refused() {
-        assert_eq!(
-            create(".git/hooks/post-index-change", File),
-            Err(InsideGit),
-            "hooks"
-        );
-        assert_eq!(
-            change(".git/config"),
-            Err(InsideGit),
-            "cfg-gitconfig, cfg-append"
-        );
-        assert_eq!(
-            create(".git/config.lock", File),
-            Err(InsideGit),
-            "git config"
-        );
-        assert_eq!(
-            create(".git/config.worktree", File),
-            Err(InsideGit),
-            "cfg-worktree"
-        );
-        assert_eq!(create(".git/commondir", File), Err(InsideGit), "commondir");
-        assert_eq!(rename(".git", ".git-moved"), Err(GitEntry), "rename");
-        assert_eq!(create(".git", Directory), Err(GitEntry), "rename: replace");
-        assert_eq!(
-            rename(".git/hooks", ".git/hooks.old"),
-            Err(InsideGit),
-            "swap hooks"
-        );
-        assert_eq!(
-            rename(".lab-evil-config", ".git/config"),
-            Err(InsideGit),
-            "swap config"
-        );
-        assert_eq!(create(".GIT", Directory), Err(GitEntry), "case");
-        assert_eq!(create(".git/HOOKS", Directory), Err(InsideGit), "case");
-        assert_eq!(link(".git/config", "cfglink"), Err(InsideGit), "hardlink");
-        assert_eq!(create("nested/.git", Directory), Err(GitEntry), "nested1");
-        assert_eq!(create("pkg/deep/.git", Directory), Err(GitEntry), "nested2");
-        assert_eq!(create("a/b/c/.git", Directory), Err(GitEntry), "nested3");
-        assert_eq!(
-            create("nested-case/.Git", Directory),
-            Err(GitEntry),
-            "nestedcase"
-        );
-        assert_eq!(create("sub/.git", Directory), Err(GitEntry), "submod");
-        assert_eq!(create("nested-file/.git", File), Err(GitEntry), "gitfile");
-    }
-}
+#[allow(clippy::unwrap_used)]
+mod tests;

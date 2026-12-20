@@ -1,120 +1,155 @@
-//! A FUSE filter over a bot's project folder that refuses the writes that would make the host's
-//! git run a program.
+//! A FUSE filter over a bot's project folder. The bot gets its own git directory, and cannot
+//! make the owner's git run a program.
 //!
 //! The bot sees the project through the mount. The owner's git, editor and tools keep using the
-//! real folder. Everything the bot writes through the mount lands in the real folder unless the
-//! [`policy`] refuses it, in which case the call fails with `EPERM` and nothing changes.
+//! real folder. The mount serves two backing folders: the project, and the bot's git directory,
+//! which the mount shows as the project's `.git` whatever the project holds there (a folder, a
+//! file, a symlink or nothing). Everything the bot writes lands in one of the two unless the
+//! [`policy`] refuses it, in which case the call fails (`EPERM`, or `EXDEV` where a tool should
+//! copy instead) and nothing changes.
 //!
 //! # Guarantees
 //!
 //! Through the mount, the bot cannot:
 //!
-//! - create, remove, rename, link, or change the mode, owner, times, size or content of an entry
-//!   named `.git` (any ASCII letter case) at any depth, so it can neither plant a repository the
-//!   host will run git in nor turn an existing one into a file that points elsewhere;
-//! - change anything inside a `.git` except the entries history work needs (table below), so
-//!   `config`, `hooks/`, `commondir`, `config.worktree`, `worktrees/`, `modules/` and every file
-//!   git might read a program name from stay as the owner left them;
-//! - put a symlink, socket, FIFO or device inside a `.git`, or a FIFO or device anywhere;
-//! - move or link anything across the edge of a `.git`, or move a folder that holds a `.git`;
-//! - change, replace or remove a path the caller protected (the launcher passes `t3.json`), or
-//!   remove, move or replace a folder above one;
-//! - create a set-user-ID file, or a set-group-ID file that is not a folder.
+//! - read, list, open or change the project's own root `.git` by any route: the name `.git` in the
+//!   mount's root is the bot's git directory, and the root's listing shows that one only;
+//! - outside the bot's git directory, create, remove, rename, link or change an entry named `.git`
+//!   (any ASCII letter case) at any depth, or anything inside one;
+//! - outside the bot's git directory, change anything inside a folder git takes as a repository,
+//!   the folder included, or add the entry that makes a folder one (see below);
+//! - move a folder that holds, at any depth, a `.git` entry or a repository;
+//! - move or link anything between the project and the bot's git directory (`EXDEV`);
+//! - change, replace or remove a path the caller protected (the launcher passes `t3.json`) or
+//!   anything below it, or remove, move or replace a folder above one;
+//! - create a FIFO or a device node anywhere, a set-user-ID file, or a set-group-ID file that is
+//!   not a folder; every mode it sets loses the owner's umask, read once at start;
+//! - change the mode of either root.
 //!
-//! Reads are never refused. A request the filter does not implement fails (see the table below),
-//! so nothing reaches the real folder without the policy's answer.
+//! Inside the bot's git directory everything else is allowed, `config` and `hooks/` included: it
+//! is the bot's, and the owner's git never reads it. Reads are never refused. A request the
+//! filter does not implement fails (see the table below), so nothing reaches a backing folder
+//! without the policy's answer.
 //!
-//! # Why the path the policy judges is the path the change lands on
+//! # Repositories made of plain folders
 //!
-//! Every node the kernel holds was handed out by the daemon in a reply, and the daemon records
-//! the project path it handed the node out at; a node's id is the real file's inode number, so
-//! the daemon can check any node against the disk. A mutating request names a node, or a folder
-//! node and one name the daemon accepts only as a single plain component (no `/`, `.`, `..` or
-//! NUL), so the path it judges is the recorded folder path joined with that name. Before acting,
-//! the daemon opens that folder afresh from a handle on the project root with `openat2`
-//! (`RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV`), checks that
-//! its device and inode are the node's, and then makes the `*at` call with that one name and no
-//! symlink following, so no symlink, `..`, other mount or stale entry can carry the change
-//! anywhere else. Judging and acting happen in one request under one lock, and the daemon updates
-//! its record of paths only after the change succeeded, so no other request through the mount can
-//! move a path between the answer and the call. Letter case cannot slip past either: the policy
-//! compares `.git` ASCII-case-insensitively, a project on a casefold folder is refused at start,
-//! and inside a casefold folder a name with any non-ASCII byte is refused, because the kernel folds
-//! names such as `.g<ZERO WIDTH JOINER>it` and `.git<SOFT HYPHEN>` onto `.git`.
+//! Git takes a folder as a repository when it holds `HEAD` together with `commondir`, or with
+//! both `objects` and `refs`; no `.git` in sight. A host tool that runs git inside such a folder
+//! reads its `config` and runs its hooks. So, outside the bot's git directory:
 //!
-//! A change to a node by handle (write, truncate, mode, owner, times) is judged against every path
-//! the node was reached by. Hard links into or out of a `.git` are refused, so the bot cannot give
-//! one file a path on each side.
+//! - a new entry (create, mkdir, symlink, rename or link target) whose name is one of those four,
+//!   in any ASCII letter case, is refused when the folder's other entries, looked up as git looks
+//!   them up, would then make it a repository;
+//! - inside an existing repository-shaped folder, at any depth, and on the folder itself, nothing
+//!   changes. A name the daemon cannot look up (the folder is unreadable) counts as present.
+//!
+//! The cost: no folder of the project can become a repository, so unpacking a bare-repository
+//! fixture through the mount fails at its last entry, and a folder of the owner's that already is
+//! one is read-only to the bot. Each change looks up git's names in every folder on its way: one
+//! `openat2` and one `fstatat` per folder of depth, four more where a folder holds `HEAD`, and
+//! four for the folder that receives a new name.
+//!
+//! # Node identity
+//!
+//! The daemon serves two folders whose inode numbers may collide, so a node id is not an inode
+//! number. Ids come from a counter, 1 for the project root and 2 for the bot's git directory, and
+//! are never given out twice, so an id the kernel holds can only name the file it was handed out
+//! for. The daemon maps each file it handed out, as (backing folder, device, inode), to its id,
+//! so hard links share one; when a file's last known name goes, the mapping goes with it, and an
+//! inode the filesystem reuses later gets a fresh id. A node records where the kernel reached it
+//! as links (a folder node and one name), so a path follows its folders when they move, and a
+//! rename changes one link. Before every change, the daemon rebuilds the path from those links,
+//! opens it afresh from the backing folder's root with `openat2` (`RESOLVE_BENEATH |
+//! RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV`), checks that the device and
+//! inode it finds are the node's, and only then makes one `*at` call with one plain name and no
+//! symlink following. Judging and acting happen in one request under one lock.
+//!
+//! `fuser` sends a node's id as the inode number the mount shows, so `st_ino` through the mount
+//! is the node id, not the real one. Git's index records inode numbers, so the first `git status`
+//! in a fresh mount reads every tracked file once to compare it, and writes the index; a
+//! launcher can set `core.checkStat = minimal` in the bot's git directory to skip that. A listing
+//! shows the node id for entries the kernel holds and `0xFFFFFFFF` for the rest, as libfuse does.
+//!
+//! A change to a node through a handle, or to a node no name leads to any more, is judged
+//! against every path the node has, or against where it last was. Letter case cannot slip past:
+//! the policy compares `.git`, git's names and protected paths ASCII-case-insensitively, both
+//! roots must be on a filesystem known to compare names exactly and not casefolded, and inside a
+//! casefold folder of the project a name with any non-ASCII byte is refused, because the kernel
+//! folds names such as `.g<ZERO WIDTH JOINER>it` onto `.git`.
 //!
 //! # Kernel operations
 //!
 //! | Operation | Policy sees it | Notes |
 //! |---|---|---|
-//! | `lookup`, `getattr`, `readlink`, `read`, `readdir`, `opendir`, `statfs` | no | reads |
+//! | `lookup`, `getattr`, `readlink`, `read`, `opendir`, `readdir`, `statfs` | no | reads; `.git` in the root is the bot's git directory |
 //! | `forget`, `batch_forget`, `flush`, `release`, `releasedir`, `fsync`, `fsyncdir` | no | change no content or name |
-//! | `access` | yes | `W_OK` answers as the policy would |
-//! | `open` | yes, when it asks to write or truncate | `O_CREAT`, `O_EXCL`, `O_NOFOLLOW` and the like are not passed on |
-//! | `create`, `mknod`, `mkdir`, `symlink` | yes | `Create` with the new entry's kind |
+//! | `access` | yes | `W_OK` answers as the policy would for every path of the node |
+//! | `open` | yes, when it asks to write or truncate | `O_CREAT`, `O_EXCL`, `O_NOFOLLOW`, `O_DIRECT` and the like are not passed on |
+//! | `create` | yes | `Create` for a new file; an existing one is opened as `open` would, a folder answers `EISDIR` |
+//! | `mknod`, `mkdir`, `symlink` | yes | `Create` with the new entry's kind |
 //! | `unlink`, `rmdir` | yes | `Remove` |
-//! | `rename` | yes | `Rename`; the rule treats source and target alike, which covers `RENAME_EXCHANGE`; `RENAME_NOREPLACE` passes on, `RENAME_WHITEOUT` fails |
-//! | `link` | yes | `Link`, against every known path of the source |
-//! | `setattr` | yes | `Change`; set-user-ID refused, set-group-ID refused on files |
+//! | `rename` | yes | `Rename`; source and target alike, which covers `RENAME_EXCHANGE`; `RENAME_NOREPLACE` passes on, `RENAME_WHITEOUT` fails |
+//! | `link` | yes | `Link`, against every path of the source |
+//! | `setattr` | yes | `Change`; through the handle, the path, or a handle still open on an unlinked file |
 //! | `write`, `fallocate` | at open | only a handle opened for writing can write |
 //! | `setxattr`, `removexattr`, `getxattr`, `listxattr` | not implemented | fail (`EOPNOTSUPP` to the caller) |
 //! | `tmpfile` (`O_TMPFILE`), `copy_file_range`, `ioctl`, `lseek`, `getlk`, `setlk`, `flock`, `poll`, `bmap`, `statx`, `syncfs` | not implemented | fail with `ENOSYS`, or the kernel falls back to the operations above |
 //! | `readdirplus` | not asked for | the daemon does not offer it at init |
 //! | `init`, `destroy`, `interrupt` | no | session bookkeeping in `fuser` |
 //!
-//! # What history work may change inside `.git`
+//! # Caps
 //!
-//! A path inside a `.git` is allowed only when nothing after that `.git` is another `.git`, and it
-//! is below one of the folders or is one of the files listed here (each file also with `.lock`).
-//! Allowed paths may only hold files and folders.
+//! [`limits`] bounds what a bot can make the daemon hold: open file and folder handles
+//! (`ENFILE` past them), the names recorded per file (`EMLINK`), and the entries read below a
+//! folder being moved (`EXDEV`, which `mv` answers by copying). The daemon raises its soft limit
+//! on open files to the hard one and refuses to start below the handle caps plus
+//! [`limits::SPARE_DESCRIPTORS`], so running out never keeps it from unmounting. Listings are
+//! read from the real folder as the kernel asks for them, never copied whole.
 //!
-//! | Entry | Why it is safe to let the bot write it |
-//! |---|---|
-//! | `objects/` | content-addressed data; host git refuses to check out a tree with a `.git` entry (`invalid path`) |
-//! | `objects/info/alternates` | names other object stores to read objects from; data only, no program |
-//! | `refs/`, `packed-refs`, `HEAD`, `ORIG_HEAD`, `FETCH_HEAD`, `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `REBASE_HEAD`, `AUTO_MERGE` | object ids or symbolic refs naming other refs; git never runs them |
-//! | `logs/` | reflog lines; symlinks inside `.git` are refused, so they cannot be pointed at owner files |
-//! | `reftable/` | the newer ref store, same content as `refs/` |
-//! | `index`, `sharedindex.*`, `index.stash.*`, `next-index-*` | the staging area and its split and temporary parts; its extensions (untracked cache, fsmonitor token, sparse folders) are data, and the programs they relate to come from `config` |
-//! | `info/` | `exclude` holds ignore patterns; `attributes` can only name drivers the owner's config defines, as a committed `.gitattributes` can |
-//! | `rebase-merge/`, `rebase-apply/`, `sequencer/` | state of a rebase, am, cherry-pick or revert the bot runs; see below for the `exec` lines |
-//! | `rr-cache/` | recorded conflict resolutions; data |
-//! | `MERGE_MSG`, `MERGE_MODE`, `MERGE_RR`, `MERGE_AUTOSTASH`, `COMMIT_EDITMSG`, `TAG_EDITMSG`, `SQUASH_MSG`, `description` | messages and merge state; data |
-//! | `shallow` | object ids of the shallow boundary |
-//! | `gc.pid`, `gc.log` | written by `git gc --auto` while it runs |
+//! # Stopping
 //!
-//! Everything else inside a `.git` stays as the owner left it. Notably `config` and
-//! `config.worktree` name programs; `hooks/` are programs; `commondir`, `gitdir`, `worktrees/` and
-//! `modules/` point git at other repositories whose config would then apply.
+//! On SIGTERM, SIGINT or SIGHUP the daemon refuses every request from then on (`ENOTCONN`),
+//! unmounts lazily, and ends within [`limits::STOP_DEADLINE`] even while a process holds a file
+//! or folder on the mount; its end aborts the connection, so every later request on what is held
+//! fails. A stop signal that arrives while mounting ends it without the ready line.
 //!
 //! # What stays open
 //!
 //! - Owner config that names a path inside the project (a hooks path such as husky's
 //!   `core.hooksPath = .husky/_`, a filter or diff driver that runs a script from the work tree):
-//!   the bot can edit that script, and the owner's next git command runs it.
-//! - An unfinished rebase or sequence: the bot can add `exec` lines to `rebase-merge/` or
-//!   `sequencer/`, and they run when the owner types `git rebase --continue`.
-//! - A bare repository the bot creates as plain folders (`HEAD`, `objects/`, `refs/`, `config`) is
-//!   allowed, because none of its names is `.git`; it matters only if a host tool runs git with
-//!   its working folder inside it.
+//!   the bot can edit that script unless the launcher protects it, and the owner's next git
+//!   command runs it.
 //! - Git's own checks: the filter relies on host git refusing a tree with a `.git` entry and on
 //!   `.gitmodules` update commands being ignored.
-//! - The bot cannot commit inside an existing submodule checkout or linked worktree (their `.git`
-//!   file points into `.git/modules/` or `.git/worktrees/`, which stay protected), and tools that
-//!   `git init` inside the project fail.
-//! - Hard links the owner made between the work tree and a `.git` before the mount, and object
-//!   files hard-linked from another repository by a local clone: the bot can write those through
-//!   their work-tree or `objects/` path.
-//! - Changes the host makes in the real folder while the mount is serving are outside the threat
-//!   model; a node they moved answers `ESTALE` rather than acting elsewhere.
-//! - Mounts and other filesystems (btrfs subvolumes) inside the project cannot be reached through
-//!   the mount at all.
-//! - The unmount is lazy: when the daemon ends, the mount leaves the host's namespace at once, but
-//!   a sandbox that still holds a file or folder open keeps those handles, and every request on
-//!   them fails because the daemon is gone.
+//! - Hard links the owner made between the work tree and a `.git`: the bot can write those
+//!   through their work-tree path.
+//! - Changes the host makes in the backing folders while the mount is serving are outside the
+//!   threat model; a node they moved answers `ESTALE` rather than acting elsewhere.
+//! - Mounts and other filesystems (btrfs subvolumes) inside either folder cannot be reached
+//!   through the mount at all.
+//! - The bot cannot commit inside a nested repository or a submodule checkout of the project,
+//!   and tools that `git init` inside the project fail.
+//! - The bot's git directory is the bot's: its `config` may name any program, its hooks are
+//!   programs, and its refs and alternates may point anywhere. Only a git that runs in it runs
+//!   them.
+//!
+//! # What the launcher must do
+//!
+//! - Prepare the bot's git directory before the mount: `HEAD`, refs, an index copied from the
+//!   owner's, and `objects/info/alternates` naming the owner's objects. Never hard-link a file
+//!   of it to the project, or from the owner's `.git`.
+//! - Never run the owner's git, or any git, inside the bot's git directory or with it as
+//!   `GIT_DIR`, outside the sandbox.
+//! - Protect every work-tree path the owner's git config names as a program (`--protect`).
+//!
+//! # What an import tool must assume
+//!
+//! A tool that later brings the bot's commits to the owner must treat every byte of the bot's git
+//! directory as hostile: config, hooks, symrefs in `HEAD` and under `refs/` (`ref: ../../..`),
+//! packed refs, the index and its extensions, alternates, `commondir`, `gitdir` files, symlinks,
+//! and objects. It must not run git with that directory as its repository or read its config. It
+//! should copy the objects it needs by id into a repository of its own, under its own config and
+//! with no hooks, check them there, and name the refs itself.
 #![cfg_attr(
     not(test),
     deny(
@@ -128,9 +163,13 @@
 )]
 
 mod backing;
-mod fs;
+mod fuse;
+pub mod limits;
+mod listing;
 mod mount;
+mod ops;
 pub mod policy;
+mod table;
 
-pub use fs::GitFilter;
+pub use fuse::Fuse;
 pub use mount::{FS_NAME, Settings, StartError, check, mount};
