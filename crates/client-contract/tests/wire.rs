@@ -105,7 +105,7 @@ fn a_uint64_has_one_spelling() {
 
 #[test]
 fn an_unknown_event_kind_keeps_what_arrived() {
-    let raw = json!({ "type": "botCreated", "botId": "bot_9", "config": { "x": [1, 2] } });
+    let raw = json!({ "type": "x-unknown-event", "botId": "bot_9", "config": { "x": [1, 2] } });
     let env: EventEnvelope =
         decode(json!({ "seq": "9", "at": "2026-12-19T10:00:09Z", "event": raw.clone() }))
             .expect("decodes");
@@ -119,7 +119,7 @@ fn an_unknown_event_kind_keeps_what_arrived() {
 
 #[test]
 fn an_unknown_command_kind_keeps_what_arrived() {
-    let raw = json!({ "type": "archiveChannel", "channelId": "ch_1" });
+    let raw = json!({ "type": "x-unknown-command", "channelId": "ch_1" });
     let env: CommandEnvelope =
         decode(json!({ "commandId": "cmd_9", "command": raw.clone() })).expect("decodes");
     assert_eq!(env.command_id, CommandId("cmd_9".into()));
@@ -132,7 +132,7 @@ fn an_unknown_command_kind_keeps_what_arrived() {
 
 #[test]
 fn an_unknown_member_of_a_nested_union_keeps_what_arrived() {
-    let state = json!({ "state": "paused", "resumeAt": "2026-12-20T00:00:00Z" });
+    let state = json!({ "state": "x-unknown-state", "resumeAt": "2026-12-20T00:00:00Z" });
     let event = event_of(decode(json!({
         "seq": "3",
         "at": "2026-12-19T10:00:03Z",
@@ -147,7 +147,7 @@ fn an_unknown_member_of_a_nested_union_keeps_what_arrived() {
     assert_eq!(Value::Object(kept.clone()), state);
     assert_eq!(encode(&event)["state"], state);
 
-    let author = json!({ "kind": "device", "deviceId": "d_1" });
+    let author = json!({ "kind": "x-unknown-author", "deviceId": "d_1" });
     let event = event_of(decode(message_added(json!({ "author": author.clone() }))));
     let Event::MessageAdded(m) = &event else {
         panic!("{event:?}")
@@ -162,7 +162,7 @@ fn an_unknown_enum_value_keeps_what_arrived() {
         "at": "2026-12-19T10:00:04Z",
         "event": {
             "type": "taskStateChanged", "taskId": "t_1", "botId": "bot_1",
-            "state": { "state": "suspended", "reason": "quotaExhausted" }
+            "state": { "state": "suspended", "reason": "x-unknown-reason" }
         }
     })));
     let Event::TaskStateChanged(changed) = &event else {
@@ -171,27 +171,30 @@ fn an_unknown_enum_value_keeps_what_arrived() {
     assert_eq!(
         changed.state,
         TaskState::Suspended(Suspension {
-            reason: SuspendReason::Unknown("quotaExhausted".into())
+            reason: SuspendReason::Unknown("x-unknown-reason".into())
         })
     );
-    assert_eq!(encode(&event)["state"]["reason"], json!("quotaExhausted"));
+    assert_eq!(encode(&event)["state"]["reason"], json!("x-unknown-reason"));
 
     let env: CommandEnvelope = decode(json!({
         "commandId": "cmd_2",
-        "command": { "type": "answerAuthorization", "authorizationId": "a_1", "decision": "defer" }
+        "command": { "type": "answerAuthorization", "authorizationId": "a_1", "decision": "x-unknown-decision" }
     }))
     .expect("decodes");
     let Command::AnswerAuthorization(answer) = &env.command else {
         panic!("{env:?}")
     };
-    assert_eq!(answer.decision, Decision::Unknown("defer".into()));
+    assert_eq!(
+        answer.decision,
+        Decision::Unknown("x-unknown-decision".into())
+    );
 }
 
 #[test]
 fn unknown_fields_of_a_known_kind_are_ignored() {
     let env: EventEnvelope = decode(json!({
-        "seq": "10", "at": "2026-12-19T10:00:10Z", "traceId": "abc",
-        "event": { "type": "messageDelta", "messageId": "m_2", "delta": "!", "style": { "bold": true } }
+        "seq": "10", "at": "2026-12-19T10:00:10Z", "x-unknown-envelope-field": "abc",
+        "event": { "type": "messageDelta", "messageId": "m_2", "delta": "!", "x-unknown-event-field": { "bold": true } }
     }))
     .expect("decodes");
     assert_eq!(

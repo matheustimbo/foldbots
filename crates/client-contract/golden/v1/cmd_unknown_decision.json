@@ -3,6 +3,6 @@
   "command": {
     "type": "answerAuthorization",
     "authorizationId": "auth_1",
-    "decision": "defer"
+    "decision": "x-unknown-decision"
   }
 }

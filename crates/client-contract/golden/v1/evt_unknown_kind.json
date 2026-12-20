@@ -2,7 +2,7 @@
   "seq": "11",
   "at": "2026-12-19T10:00:00Z",
   "event": {
-    "type": "botCreated",
+    "type": "x-unknown-event",
     "botId": "bot_9",
     "name": "New",
     "config": {

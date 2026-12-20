@@ -6,7 +6,7 @@
     "messageId": "m_3",
     "channelId": "ch_1",
     "author": {
-      "kind": "routine",
+      "kind": "x-unknown-author",
       "routineId": "r_1"
     },
     "text": "daily report",

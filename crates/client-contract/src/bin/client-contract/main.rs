@@ -499,6 +499,68 @@ mod tests {
         );
     }
 
+    /// A name the fixtures give to something unknown can never become a real kind, value, or
+    /// field, so a recorded fixture keeps meaning "unknown" when the contract grows. Every real
+    /// name is camelCase: serde writes it so, and the generator refuses anything else. Every
+    /// unknown name starts with `x-unknown-`.
+    #[test]
+    fn unknown_names_in_the_fixtures_can_never_become_real() {
+        let mut kinds = BTreeSet::new();
+        collect_kinds(&client_contract::schema(), &mut kinds);
+        let camel_case = |name: &str| {
+            name.starts_with(|c: char| c.is_ascii_lowercase())
+                && name.chars().all(|c| c.is_ascii_alphanumeric())
+        };
+        let odd: Vec<&String> = kinds.iter().filter(|k| !camel_case(k)).collect();
+        assert!(
+            odd.is_empty(),
+            "kinds and values that are not camelCase: {odd:?}"
+        );
+
+        let mut unknown = Vec::new();
+        for fixture in fixtures::all() {
+            let envelope = match fixture.envelope {
+                Envelope::Command => "command",
+                Envelope::Event => "event",
+            };
+            let decoded = Decoded::read(envelope, &fixture.json).unwrap_or_else(|e| panic!("{e}"));
+            let label = decoded.label();
+            unknown.extend(
+                label
+                    .split(' ')
+                    .filter_map(|t| t.strip_prefix('?'))
+                    .map(String::from),
+            );
+            dropped_keys(&fixture.json, &decoded.encode(), &mut unknown);
+        }
+        let real: Vec<&String> = unknown
+            .iter()
+            .filter(|name| !name.starts_with(fixtures::UNKNOWN))
+            .collect();
+        assert!(
+            !unknown.is_empty() && real.is_empty(),
+            "unknown names a contract could use: {real:?}"
+        );
+    }
+
+    /// The keys in `read` that `written` does not have: the fields the contract does not know.
+    fn dropped_keys(read: &Value, written: &Value, into: &mut Vec<String>) {
+        match (read, written) {
+            (Value::Object(r), Value::Object(w)) => {
+                for (key, value) in r {
+                    match w.get(key) {
+                        Some(kept) => dropped_keys(value, kept, into),
+                        None => into.push(key.clone()),
+                    }
+                }
+            }
+            (Value::Array(r), Value::Array(w)) => {
+                r.iter().zip(w).for_each(|(r, w)| dropped_keys(r, w, into));
+            }
+            _ => {}
+        }
+    }
+
     /// Every union tag (`const`) and enum value (`enum`) in the schema.
     fn collect_kinds(schema: &Value, kinds: &mut BTreeSet<String>) {
         match schema {

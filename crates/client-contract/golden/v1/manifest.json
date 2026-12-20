@@ -36,14 +36,14 @@
     },
     "cmd_unknown_kind": {
       "envelope": "command",
-      "label": "?archiveChannel",
+      "label": "?x-unknown-command",
       "cases": [
         "unknownCommandKind"
       ]
     },
     "cmd_unknown_decision": {
       "envelope": "command",
-      "label": "answerAuthorization ?defer",
+      "label": "answerAuthorization ?x-unknown-decision",
       "cases": [
         "unknownEnumValue"
       ]
@@ -127,28 +127,28 @@
     },
     "evt_unknown_kind": {
       "envelope": "event",
-      "label": "?botCreated",
+      "label": "?x-unknown-event",
       "cases": [
         "unknownEventKind"
       ]
     },
     "evt_unknown_task_state": {
       "envelope": "event",
-      "label": "taskStateChanged ?paused",
+      "label": "taskStateChanged ?x-unknown-state",
       "cases": [
         "unknownUnionMember"
       ]
     },
     "evt_unknown_author": {
       "envelope": "event",
-      "label": "messageAdded ?routine",
+      "label": "messageAdded ?x-unknown-author",
       "cases": [
         "unknownUnionMember"
       ]
     },
     "evt_unknown_suspend_reason": {
       "envelope": "event",
-      "label": "taskStateChanged suspended ?quotaExhausted",
+      "label": "taskStateChanged suspended ?x-unknown-reason",
       "cases": [
         "unknownEnumValue"
       ]

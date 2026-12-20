@@ -5,9 +5,9 @@
     "type": "messageDelta",
     "messageId": "m_2",
     "delta": "!",
-    "style": {
+    "x-unknown-event-field": {
       "bold": true
     }
   },
-  "traceId": "abc"
+  "x-unknown-envelope-field": "abc"
 }

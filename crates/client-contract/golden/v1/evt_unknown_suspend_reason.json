@@ -7,7 +7,7 @@
     "botId": "bot_1",
     "state": {
       "state": "suspended",
-      "reason": "quotaExhausted"
+      "reason": "x-unknown-reason"
     }
   }
 }

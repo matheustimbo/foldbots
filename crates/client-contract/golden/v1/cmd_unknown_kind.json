@@ -1,7 +1,7 @@
 {
   "commandId": "cmd_cmd_unknown_kind",
   "command": {
-    "type": "archiveChannel",
+    "type": "x-unknown-command",
     "channelId": "ch_1",
     "reason": {
       "note": "done"

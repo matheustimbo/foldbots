@@ -74,6 +74,11 @@ pub struct Fixture {
 
 const U64_ABOVE_SAFE_INTEGER: u64 = (1 << 53) + 1;
 
+/// The start of every name the fixtures give to a kind, a value, or a field the contract does not
+/// know. A real name is camelCase and has no `-`, so it never starts like this.
+#[cfg(test)]
+pub const UNKNOWN: &str = "x-unknown-";
+
 pub fn all() -> Vec<Fixture> {
     use Case::*;
     vec![
@@ -108,13 +113,13 @@ pub fn all() -> Vec<Fixture> {
             "cmd_unknown_kind",
             &[UnknownCommandKind],
             Command::Unknown(raw(json!({
-                "type": "archiveChannel", "channelId": "ch_1", "reason": { "note": "done" }
+                "type": "x-unknown-command", "channelId": "ch_1", "reason": { "note": "done" }
             }))),
         ),
         command(
             "cmd_unknown_decision",
             &[UnknownEnumValue],
-            answer(Decision::Unknown("defer".into())),
+            answer(Decision::Unknown("x-unknown-decision".into())),
         ),
         event(
             "evt_message_by_person",
@@ -232,7 +237,7 @@ pub fn all() -> Vec<Fixture> {
             &[UnknownEventKind],
             11,
             Event::Unknown(raw(json!({
-                "type": "botCreated", "botId": "bot_9", "name": "New", "config": { "x": [1, 2, 3], "y": null }
+                "type": "x-unknown-event", "botId": "bot_9", "name": "New", "config": { "x": [1, 2, 3], "y": null }
             }))),
         ),
         event(
@@ -240,7 +245,7 @@ pub fn all() -> Vec<Fixture> {
             &[UnknownUnionMember],
             12,
             task(TaskState::Unknown(raw(json!({
-                "state": "paused", "resumeAt": "2026-12-20T00:00:00Z"
+                "state": "x-unknown-state", "resumeAt": "2026-12-20T00:00:00Z"
             })))),
         ),
         event(
@@ -250,7 +255,9 @@ pub fn all() -> Vec<Fixture> {
             Event::MessageAdded(MessageAdded {
                 message_id: MessageId("m_3".into()),
                 channel_id: channel(),
-                author: Author::Unknown(raw(json!({ "kind": "routine", "routineId": "r_1" }))),
+                author: Author::Unknown(raw(
+                    json!({ "kind": "x-unknown-author", "routineId": "r_1" }),
+                )),
                 text: "daily report".into(),
                 attachments: vec![],
                 reply_to: None,
@@ -262,7 +269,7 @@ pub fn all() -> Vec<Fixture> {
             "evt_unknown_suspend_reason",
             &[UnknownEnumValue],
             14,
-            suspended(SuspendReason::Unknown("quotaExhausted".into())),
+            suspended(SuspendReason::Unknown("x-unknown-reason".into())),
         ),
         unknown_fields(),
     ]
@@ -280,8 +287,8 @@ fn unknown_fields() -> Fixture {
             delta: "!".into(),
         }),
     );
-    fixture.json["traceId"] = json!("abc");
-    fixture.json["event"]["style"] = json!({ "bold": true });
+    fixture.json["x-unknown-envelope-field"] = json!("abc");
+    fixture.json["event"]["x-unknown-event-field"] = json!({ "bold": true });
     fixture
 }
 
