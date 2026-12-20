@@ -21,16 +21,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Node, Dart, and TypeScript are for the client contract job only. `mise run` would
-      # install them anyway unless its auto-install is off.
+      # Installs the tools in mise.toml's [tools]: Rust alone.
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          install_args: rust
           cache_key_prefix: mise-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: mise run check
-        env:
-          MISE_TASK_RUN_AUTO_INSTALL: "false"
 
   client-contract:
     name: Client contract in TypeScript and Dart
@@ -40,7 +36,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Installs every tool pinned in mise.toml: Rust, Node, Dart, and TypeScript.
+      # Installs Rust. The task installs the Node, Dart, and TypeScript pinned in its template.
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           cache_key_prefix: mise-all

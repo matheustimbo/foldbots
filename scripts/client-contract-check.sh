@@ -44,6 +44,8 @@ expect_failure() { # <label> <pattern> [--count <n>] <command>...
   echo "   ok: $label"
 }
 
+echo "== tools: node $(node --version), tsc $(tsc --version), $(dart --version 2>&1)"
+
 step "1/4 generator tests"
 node --test "$crate/codegen/"
 

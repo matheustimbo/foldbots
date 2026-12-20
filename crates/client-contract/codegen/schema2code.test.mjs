@@ -1,7 +1,8 @@
 // Tests of the generator on its own: what the generated code does with each shape it supports,
 // and a loud failure for each shape it does not.
 //
-//   node --test crates/client-contract/codegen/
+//   node --test crates/client-contract/codegen/     (with Node, Dart, and tsc in PATH, as
+//                                                   `mise run client-contract-check` runs it)
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -131,7 +132,7 @@ const tool = (name) => {
   try {
     execFileSync(name, ["--version"], { stdio: "pipe" });
   } catch {
-    assert.fail(`${name} is not in PATH. Run \`mise install\` and run the tests through \`mise exec\`.`);
+    assert.fail(`${name} is not in PATH. Run the tests through \`mise run client-contract-check\`, which installs the pinned tools.`);
   }
 };
 
