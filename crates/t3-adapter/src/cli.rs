@@ -16,6 +16,13 @@ use crate::secret::SessionToken;
 
 const CLI_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// The most standard output a `t3` command may write, in bytes. Past it the command fails. A
+/// listing entry is about a kilobyte, so this holds some sixteen thousand.
+pub const MAX_CLI_OUTPUT: usize = 16 * 1024 * 1024;
+
+/// The most standard error a `t3` command may write, in bytes. Past it the command fails.
+const MAX_CLI_STDERR: usize = 64 * 1024;
+
 /// How long a timed-out command's process group gets to leave after SIGTERM, before SIGKILL.
 const GRACE: Duration = Duration::from_secs(2);
 
@@ -182,15 +189,28 @@ async fn run(
     let mut group = Group::spawn(command.stdout(Stdio::piped()).stderr(Stdio::piped()))?;
     let (stdout, stderr) = group.pipes();
     let finished = tokio::time::timeout(timeout, async {
-        tokio::join!(group.exited(), read_all(stdout), read_all(stderr))
+        tokio::join!(
+            group.exited(),
+            read_bounded(stdout, MAX_CLI_OUTPUT),
+            read_bounded(stderr, MAX_CLI_STDERR)
+        )
     })
     .await;
     match finished {
-        Ok(((), stdout, stderr)) => Ok(Some(Output {
-            status: group.reap().await?,
-            stdout,
-            stderr,
-        })),
+        Ok(((), stdout, stderr)) => {
+            let status = group.reap().await?;
+            let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::FileTooLarge,
+                    "the output is over its bound",
+                ));
+            };
+            Ok(Some(Output {
+                status,
+                stdout,
+                stderr,
+            }))
+        }
         Err(_) => {
             group.stop().await;
             Ok(None)
@@ -198,12 +218,20 @@ async fn run(
     }
 }
 
-async fn read_all(pipe: Option<impl AsyncRead + Unpin>) -> Vec<u8> {
+/// Reads a pipe to its end, keeping at most `max` bytes. `None` when it held more: the rest is
+/// read and dropped, so the command does not block on a full pipe.
+async fn read_bounded(pipe: Option<impl AsyncRead + Unpin>, max: usize) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
-    if let Some(mut pipe) = pipe {
-        let _ = pipe.read_to_end(&mut bytes).await;
+    let Some(pipe) = pipe else {
+        return Some(bytes);
+    };
+    let mut pipe = pipe.take(max as u64 + 1);
+    let _ = pipe.read_to_end(&mut bytes).await;
+    if bytes.len() <= max {
+        return Some(bytes);
     }
-    bytes
+    let _ = tokio::io::copy(&mut pipe.into_inner(), &mut tokio::io::sink()).await;
+    None
 }
 
 /// The process group of one command, from its spawn to its leader's reaping. The leader is reaped

@@ -1,27 +1,39 @@
 //! T3 Code as the broker's engine: the one implementation of [`broker::Engine`].
 //!
-//! - **Listing** runs `t3 thread list --project <id> --json`, the call the proof used. The
-//!   adapter reads `id` and `title` of each entry and ignores the rest.
+//! - **Listing** runs `t3 thread list --project=<id> --json`, the project in the same argument so
+//!   it never reads as an option. The adapter reads `threadId`, `projectId` and `title` of each
+//!   entry and ignores the rest. An entry of another project is left out; a missing or `null`
+//!   title lists as empty. Output past [`crate::cli::MAX_CLI_OUTPUT`] fails the listing.
 //! - **Locating** a thread is `orchestration.getThreadProjection` with no fields: the thread's
 //!   summary, its project among it, and none of its messages. The broker asks this first, so a
-//!   thread it refuses has nothing of its content loaded into this process.
+//!   thread it refuses has nothing of its content sent to this process.
 //! - **Reading** is `orchestration.getThreadProjection` with the messages, asked only for a thread
-//!   the broker allowed. Any error, a thread T3 Code does not have among them, reaches the broker
-//!   as [`EngineError`], which it refuses the same way as a thread it does not reach.
+//!   the broker allowed.
+//! - **A thread T3 Code does not have** is `None` for both: T3 Code's not-found answer is read as
+//!   such, and every other failure is an [`EngineError`].
 //! - **Launching** dispatches `thread.create` on the bot's own provider instance, whose binary is
 //!   the bot's confinement launcher, then `message.dispatch` that starts the run. A bot with no
 //!   instance in [`T3Engine::new`]'s table cannot launch. If the call is dropped between the two
 //!   commands, the thread exists with no message.
 //!
-//! None of this is checked against a real T3 Code server in the unit that added it: the listing's
-//! output shape and `start_immediately` come from the proof's lab, which ran against 0.1.17 and a
-//! 0.1.16 nightly.
+//! The shapes read here are pinned against the stable T3 Code by the contract suite
+//! (`engine_contract` in `tests/contract.rs`).
+//!
+//! # A known limit
+//!
+//! T3 Code answers a locate for a thread it has and for one it does not with the same single
+//! call, but the two take its own different paths (a projection read against a not-found error),
+//! and the adapter cannot make their timing equal. Closing that would need a T3 Code call that
+//! answers in constant time whether a thread exists, or a listing of a project's thread ids the
+//! adapter could cache; no such call exists in 0.1.17.
 
 use std::collections::HashMap;
 
 use broker::{BotId, Engine, EngineError, Launch, Message, Role, ThreadEntry, ThreadView};
 use serde::Deserialize;
+use serde_json::Value;
 
+use crate::T3Error;
 use crate::cli::T3Cli;
 use crate::client::T3Client;
 use crate::command::{
@@ -56,13 +68,15 @@ impl T3Engine {
 
 impl Engine for T3Engine {
     async fn threads(&self, project: &broker::ProjectId) -> Result<Vec<ThreadEntry>, EngineError> {
-        let args = ["thread", "list", "--project", project.as_str(), "--json"];
+        // One argument, so the id can never be read as an option of its own.
+        let project_arg = format!("--project={project}");
+        let args = ["thread", "list", project_arg.as_str(), "--json"];
         let stdout = self
             .cli
             .stdout("thread list", &args)
             .await
             .map_err(|_| EngineError)?;
-        entries(&stdout)
+        entries(project, &stdout)
     }
 
     async fn locate(
@@ -70,7 +84,9 @@ impl Engine for T3Engine {
         thread: &broker::ThreadId,
     ) -> Result<Option<broker::ProjectId>, EngineError> {
         let request = GetThreadSummary::new(ThreadId::new(thread.as_str()));
-        let summary = self.client.call(request).await.map_err(|_| EngineError)?;
+        let Some(summary) = found(self.client.call(request).await)? else {
+            return Ok(None);
+        };
         broker::ProjectId::parse(summary.thread.project_id.as_str())
             .map(Some)
             .map_err(|_| EngineError)
@@ -78,8 +94,10 @@ impl Engine for T3Engine {
 
     async fn thread(&self, thread: &broker::ThreadId) -> Result<Option<ThreadView>, EngineError> {
         let request = GetThreadProjection::messages(ThreadId::new(thread.as_str()));
-        let projection = self.client.call(request).await.map_err(|_| EngineError)?;
-        view(projection).map(Some)
+        match found(self.client.call(request).await)? {
+            Some(projection) => view(projection).map(Some),
+            None => Ok(None),
+        }
     }
 
     async fn launch(&self, bot: &BotId, launch: &Launch) -> Result<broker::ThreadId, EngineError> {
@@ -96,20 +114,53 @@ impl Engine for T3Engine {
     }
 }
 
-#[derive(Deserialize)]
-struct Listed {
-    id: String,
-    title: String,
+/// A thread projection's answer, with T3 Code's answer for a thread it does not have read as
+/// `None`. Every other failure is an [`EngineError`].
+fn found<T>(answer: crate::Result<T>) -> Result<Option<T>, EngineError> {
+    match answer {
+        Ok(value) => Ok(Some(value)),
+        Err(T3Error::Rejected { cause, .. }) if thread_not_found(&cause) => Ok(None),
+        Err(_) => Err(EngineError),
+    }
 }
 
-/// The entries of `t3 thread list --json`. An id the broker would not take is left out.
-fn entries(stdout: &[u8]) -> Result<Vec<ThreadEntry>, EngineError> {
+/// T3 Code 0.1.17's cause for `getThreadProjection` of a thread it does not have, as the contract
+/// suite pins it: one `Fail` whose error is `OrchestrationV2GetThreadProjectionError`, caused by a
+/// `ProjectionStoreThreadNotFoundError`.
+fn thread_not_found(cause: &Value) -> bool {
+    let [failure] = cause.as_array().map(Vec::as_slice).unwrap_or_default() else {
+        return false;
+    };
+    let error = &failure["error"];
+    failure["_tag"] == "Fail"
+        && error["_tag"] == "OrchestrationV2GetThreadProjectionError"
+        && error["cause"]["cause"]["name"] == "ProjectionStoreThreadNotFoundError"
+}
+
+/// One entry of `t3 thread list --json`, as T3 Code 0.1.17 prints it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Listed {
+    thread_id: String,
+    project_id: String,
+    /// A thread with no title, or a `null` one, lists with an empty title.
+    #[serde(default)]
+    title: Option<String>,
+}
+
+/// The entries of `t3 thread list --json` in `project`. An id the broker would not take, or an
+/// entry of another project, is left out.
+fn entries(project: &broker::ProjectId, stdout: &[u8]) -> Result<Vec<ThreadEntry>, EngineError> {
     let listed: Vec<Listed> = serde_json::from_slice(stdout).map_err(|_| EngineError)?;
     Ok(listed
         .into_iter()
+        .filter(|t| t.project_id == project.as_str())
         .filter_map(|t| {
-            let id = broker::ThreadId::parse(&t.id).ok()?;
-            Some(ThreadEntry { id, title: t.title })
+            let id = broker::ThreadId::parse(&t.thread_id).ok()?;
+            Some(ThreadEntry {
+                id,
+                title: t.title.unwrap_or_default(),
+            })
         })
         .collect())
 }
@@ -210,15 +261,5 @@ mod tests {
             start["dispatchMode"],
             json!({ "type": "start_immediately" })
         );
-    }
-
-    #[test]
-    fn a_listing_keeps_the_ids_the_broker_takes() {
-        let stdout = br#"[{"id":"4f1c2a9e-0b7d-4c55-9f3e-1a2b3c4d5e6f","title":"A","extra":1},
-                         {"id":"../x","title":"B"}]"#;
-        let listed = entries(stdout).expect("entries");
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].title, "A");
-        assert_eq!(entries(b"{}"), Err(EngineError));
     }
 }

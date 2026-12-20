@@ -1,0 +1,384 @@
+//! `T3Engine`, the broker's engine, against a fake T3 Code socket and a stand-in `t3` command:
+//! what it asks and how it reads the answers. The answers are in the shapes the contract suite
+//! pins against real servers (`engine_contract` in `contract.rs`).
+
+mod fake;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use broker::{BotId, Engine, EngineError, Launch, ProjectId, Role, ThreadId};
+use fake::*;
+use serde_json::{Value, json};
+use t3_adapter::T3Client;
+use t3_adapter::cli::{MAX_CLI_OUTPUT, T3Cli};
+use t3_adapter::command::ModelSelection;
+use t3_adapter::engine::T3Engine;
+use t3_adapter::ids::ProviderInstanceId;
+
+/// What T3 Code answers a request: a success value or a failure cause.
+type Answer = fn(&str, &Value) -> Result<Value, Value>;
+
+/// The requests the fake socket received: tag and payload.
+#[derive(Clone, Default)]
+struct Asked(Arc<Mutex<Vec<(String, Value)>>>);
+
+impl Asked {
+    fn all(&self) -> Vec<(String, Value)> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+async fn socket(answer: Answer) -> (T3Client, Asked) {
+    let asked = Asked::default();
+    let seen = asked.clone();
+    let endpoint = with_socket(move |mut ws| {
+        let seen = seen.clone();
+        async move {
+            while let Some(frame) = receive(&mut ws).await {
+                if frame["_tag"] != "Request" {
+                    continue;
+                }
+                let id = frame["id"].as_str().unwrap_or_default().to_owned();
+                let tag = frame["tag"].as_str().unwrap_or_default().to_owned();
+                let payload = frame["payload"].clone();
+                seen.0
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push((tag.clone(), payload.clone()));
+                let reply = match answer(&tag, &payload) {
+                    Ok(value) => success(&id, value),
+                    Err(cause) => json!({ "_tag": "Exit", "requestId": id,
+                                          "exit": { "_tag": "Failure", "cause": cause } }),
+                };
+                send(&mut ws, reply).await;
+            }
+        }
+    })
+    .await;
+    let client = T3Client::connect(&endpoint, &token())
+        .await
+        .expect("connect");
+    (client, asked)
+}
+
+/// A stand-in `t3` that writes its arguments to `args`, one per line, and prints `out`.
+fn stand_in(dir: &Path) -> T3Cli {
+    let script = dir.join("t3");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\n[ \"$1\" != probe ] || exit 0\n\
+         for a in \"$@\"; do echo \"$a\"; done > \"$ARGS_FILE\"\n\
+         cat \"$OUT_FILE\"\necho noise >&2\nexit \"$(cat \"$CODE_FILE\" 2>/dev/null || echo 0)\"\n",
+    )
+    .expect("script");
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .expect("mode");
+    // A test thread that forks while this one writes the script keeps it open for writing until
+    // the child execs, and running it fails with ETXTBSY until then.
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while let Err(error) = std::process::Command::new(&script).arg("probe").status() {
+        assert!(
+            error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                && std::time::Instant::now() < deadline,
+            "the stand-in does not run: {error}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    T3Cli::new(&script, dir)
+        .var("ARGS_FILE", dir.join("args"))
+        .var("OUT_FILE", dir.join("out"))
+        .var("CODE_FILE", dir.join("code"))
+}
+
+struct Lab {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    engine: T3Engine,
+    asked: Asked,
+}
+
+impl Lab {
+    async fn new(answer: Answer) -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_owned();
+        let (client, asked) = socket(answer).await;
+        let runs_as = HashMap::from([(
+            BotId::new("green"),
+            ModelSelection {
+                instance_id: ProviderInstanceId::new("claudeAgent_green"),
+                model: "claude-haiku-5-5".into(),
+            },
+        )]);
+        let engine = T3Engine::new(client, stand_in(&root), runs_as);
+        Self {
+            _dir: dir,
+            root,
+            engine,
+            asked,
+        }
+    }
+
+    fn prints(&self, out: &[u8]) {
+        std::fs::write(self.root.join("out"), out).expect("out");
+    }
+
+    fn args(&self) -> Vec<String> {
+        std::fs::read_to_string(self.root.join("args"))
+            .expect("args")
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+fn project(id: &str) -> ProjectId {
+    ProjectId::parse(id).expect("id")
+}
+
+fn thread(id: &str) -> ThreadId {
+    ThreadId::parse(id).expect("id")
+}
+
+fn unused(_: &str, _: &Value) -> Result<Value, Value> {
+    Err(json!([{ "_tag": "Die", "defect": "not expected" }]))
+}
+
+/// The cause T3 Code 0.1.17 answers `getThreadProjection` for a thread it does not have, as the
+/// contract test `engine_contract::a_missing_thread_is_not_found` pins it.
+fn not_found(thread: &str) -> Value {
+    json!([{ "_tag": "Fail", "error": {
+        "_tag": "OrchestrationV2GetThreadProjectionError",
+        "cause": {
+            "cause": {
+                "message": format!("No orchestration projection exists for thread {thread}."),
+                "name": "ProjectionStoreThreadNotFoundError",
+            },
+            "message": format!("Failed to load orchestration projection for thread {thread}."),
+            "name": "OrchestratorProjectionError",
+        },
+        "message": format!("Failed to load orchestration V2 thread {thread}"),
+        "threadId": thread,
+    } }])
+}
+
+fn summary(thread: &str, project: &str) -> Value {
+    json!({ "id": thread, "projectId": project, "title": "Lab thread", "archivedAt": null,
+            "settledAt": null, "runtimeMode": "full-access" })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listing_reads_the_shape_t3_code_prints() {
+    let lab = Lab::new(unused).await;
+    lab.prints(
+        json!([
+            { "threadId": "t-1", "projectId": "p-green", "title": "One", "status": "idle" },
+            { "threadId": "t-2", "projectId": "p-green", "title": null },
+            { "threadId": "t-3", "projectId": "p-green" },
+            { "threadId": "../x", "projectId": "p-green", "title": "Not an id" },
+            { "threadId": "t-elsewhere", "projectId": "p-blue", "title": "Another project" },
+        ])
+        .to_string()
+        .as_bytes(),
+    );
+    let listed = lab
+        .engine
+        .threads(&project("p-green"))
+        .await
+        .expect("listed");
+    let shown: Vec<_> = listed
+        .iter()
+        .map(|t| (t.id.as_str(), t.title.as_str()))
+        .collect();
+    assert_eq!(shown, [("t-1", "One"), ("t-2", ""), ("t-3", "")]);
+    assert_eq!(
+        lab.args(),
+        [
+            "thread",
+            "list",
+            "--project=p-green",
+            "--json",
+            "--base-dir"
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .chain([lab.root.display().to_string()])
+        .collect::<Vec<_>>()
+    );
+    assert!(lab.asked.all().is_empty(), "a listing uses no socket call");
+
+    lab.prints(br#"[{ "projectId": "p-green", "title": "no id" }]"#);
+    assert_eq!(
+        lab.engine.threads(&project("p-green")).await,
+        Err(EngineError)
+    );
+    lab.prints(b"{}");
+    assert_eq!(
+        lab.engine.threads(&project("p-green")).await,
+        Err(EngineError)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listing_past_the_output_bound_fails() {
+    let lab = Lab::new(unused).await;
+    let mut out = b"[]".to_vec();
+    out.resize(MAX_CLI_OUTPUT, b' ');
+    lab.prints(&out);
+    assert_eq!(lab.engine.threads(&project("p")).await, Ok(Vec::new()));
+    out.push(b' ');
+    lab.prints(&out);
+    assert_eq!(lab.engine.threads(&project("p")).await, Err(EngineError));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn locating_a_thread_asks_for_no_messages() {
+    let lab = Lab::new(|tag, payload| match (tag, payload["threadId"].as_str()) {
+        ("orchestration.getThreadProjection", Some("t-1")) => {
+            Ok(json!({ "thread": summary("t-1", "p-green"), "messages": [] }))
+        }
+        (_, Some(missing)) => Err(not_found(missing)),
+        _ => unused(tag, payload),
+    })
+    .await;
+    assert_eq!(
+        lab.engine.locate(&thread("t-1")).await,
+        Ok(Some(project("p-green")))
+    );
+    assert_eq!(lab.engine.locate(&thread("t-nowhere")).await, Ok(None));
+    let asked = lab.asked.all();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0].1, json!({ "threadId": "t-1", "fields": [] }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_t3_codes_not_found_answer_reads_as_no_thread() {
+    let lab = Lab::new(|_, payload| match payload["threadId"].as_str() {
+        Some("t-missing") => Err(not_found("t-missing")),
+        Some("t-other-fail") => {
+            let mut cause = not_found("t-other-fail");
+            cause[0]["error"]["cause"]["cause"]["name"] = json!("ProjectionStoreUnavailable");
+            Err(cause)
+        }
+        _ => Err(json!([{ "_tag": "Die", "defect": "boom" }])),
+    })
+    .await;
+    assert_eq!(lab.engine.locate(&thread("t-missing")).await, Ok(None));
+    assert_eq!(lab.engine.thread(&thread("t-missing")).await, Ok(None));
+    assert_eq!(
+        lab.engine.locate(&thread("t-other-fail")).await,
+        Err(EngineError)
+    );
+    assert_eq!(lab.engine.locate(&thread("t-die")).await, Err(EngineError));
+    assert_eq!(lab.engine.thread(&thread("t-die")).await, Err(EngineError));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_maps_t3_codes_projection_to_the_ports_view() {
+    let lab = Lab::new(|_, _| {
+        let message = |role: &str, text: &str| {
+            json!({ "id": format!("m-{text}"), "threadId": "t-1", "role": role, "text": text,
+                    "createdBy": "user", "creationSource": "web", "attachments": [],
+                    "streaming": false })
+        };
+        Ok(json!({
+            "thread": summary("t-1", "p-green"),
+            "messages": [message("user", "ask"), message("assistant", "answer"),
+                         message("system", "note")],
+        }))
+    })
+    .await;
+    let view = lab
+        .engine
+        .thread(&thread("t-1"))
+        .await
+        .expect("read")
+        .expect("found");
+    assert_eq!(
+        (view.id.as_str(), view.project.as_str(), view.title.as_str()),
+        ("t-1", "p-green", "Lab thread")
+    );
+    let messages: Vec<_> = view
+        .messages
+        .iter()
+        .map(|m| (m.role, m.text.as_str()))
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            (Role::User, "ask"),
+            (Role::Assistant, "answer"),
+            (Role::Other, "note")
+        ]
+    );
+    assert_eq!(
+        lab.asked.all()[0].1,
+        json!({ "threadId": "t-1", "fields": ["messages"] })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launch_creates_the_thread_then_starts_it_as_the_bot() {
+    let lab = Lab::new(|tag, _| match tag {
+        "orchestration.dispatchCommand" => Ok(json!({ "sequence": 1 })),
+        _ => unused(tag, &Value::Null),
+    })
+    .await;
+    let launch = Launch {
+        project: project("p-green"),
+        title: Some("Report".into()),
+        prompt: "Write it.".into(),
+    };
+    let id = lab
+        .engine
+        .launch(&BotId::new("green"), &launch)
+        .await
+        .expect("launched");
+    let asked = lab.asked.all();
+    let commands: Vec<_> = asked.iter().map(|(_, payload)| payload).collect();
+    assert_eq!(commands.len(), 2);
+    assert_eq!(
+        (&commands[0]["type"], &commands[0]["threadId"]),
+        (&json!("thread.create"), &json!(id.as_str()))
+    );
+    assert_eq!(
+        commands[0]["modelSelection"]["instanceId"],
+        "claudeAgent_green"
+    );
+    assert_eq!(
+        (&commands[0]["projectId"], &commands[0]["title"]),
+        (&json!("p-green"), &json!("Report"))
+    );
+    assert_eq!(
+        (&commands[1]["type"], &commands[1]["text"]),
+        (&json!("message.dispatch"), &json!("Write it."))
+    );
+
+    // A bot with no instance of its own cannot launch, and nothing is sent.
+    assert_eq!(
+        lab.engine.launch(&BotId::new("blue"), &launch).await,
+        Err(EngineError)
+    );
+    assert_eq!(lab.asked.all().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launch_whose_thread_is_not_created_sends_no_message() {
+    let lab =
+        Lab::new(|_, _| Err(json!([{ "_tag": "Fail", "error": { "_tag": "Invalid" } }]))).await;
+    let launch = Launch {
+        project: project("p-green"),
+        title: None,
+        prompt: "x".into(),
+    };
+    assert_eq!(
+        lab.engine.launch(&BotId::new("green"), &launch).await,
+        Err(EngineError)
+    );
+    assert_eq!(lab.asked.all().len(), 1);
+}
