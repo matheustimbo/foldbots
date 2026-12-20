@@ -71,15 +71,82 @@ pub enum ResponseCapability {
 }
 
 /// A request that waits for an answer.
+///
+/// Only T3 Code's answers make one, and an answer is made only from one, so an answer names a
+/// request T3 Code sent and holds what that request offered. A caller can neither build one nor
+/// change one:
+///
+/// ```compile_fail
+/// # use t3_adapter::{ids::ThreadId, requests::PendingRequest};
+/// fn forge(request: &PendingRequest) -> PendingRequest {
+///     PendingRequest { thread_id: ThreadId::new("another"), ..request.clone() }
+/// }
+/// ```
+///
+/// Nor what it asks:
+///
+/// ```compile_fail
+/// # use t3_adapter::requests::Approval;
+/// fn forge(approval: &Approval) -> Approval {
+///     Approval { options: Vec::new(), ..approval.clone() }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// # use t3_adapter::requests::{ApprovalDecision, ApprovalOption};
+/// fn forge(option: &ApprovalOption) -> ApprovalOption {
+///     ApprovalOption { decision: ApprovalDecision::AcceptAlways, ..option.clone() }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// # use t3_adapter::requests::Question;
+/// fn forge(question: &Question) -> Question {
+///     Question { multi_select: true, ..question.clone() }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// # use t3_adapter::requests::QuestionOption;
+/// fn forge(option: &QuestionOption) -> QuestionOption {
+///     QuestionOption { value: None, ..option.clone() }
+/// }
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingRequest {
-    pub id: RuntimeRequestId,
-    pub thread_id: ThreadId,
-    pub kind: RequestKind,
+    id: RuntimeRequestId,
+    thread_id: ThreadId,
+    kind: RequestKind,
+    created_at: String,
+    response_capability: ResponseCapability,
+    ask: Ask,
+}
+
+impl PendingRequest {
+    pub fn id(&self) -> &RuntimeRequestId {
+        &self.id
+    }
+
+    pub fn thread_id(&self) -> &ThreadId {
+        &self.thread_id
+    }
+
+    pub fn kind(&self) -> &RequestKind {
+        &self.kind
+    }
+
     /// When T3 Code raised it, as T3 Code wrote it (ISO 8601, UTC).
-    pub created_at: String,
-    pub response_capability: ResponseCapability,
-    pub ask: Ask,
+    pub fn created_at(&self) -> &str {
+        &self.created_at
+    }
+
+    pub fn response_capability(&self) -> &ResponseCapability {
+        &self.response_capability
+    }
+
+    pub fn ask(&self) -> &Ask {
+        &self.ask
+    }
 }
 
 /// What a request asks.
@@ -96,48 +163,112 @@ pub enum Ask {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Approval {
+    prompt: Option<String>,
+    reason: Option<String>,
+    options: Vec<ApprovalOption>,
+}
+
+impl Approval {
     /// What the agent wants to do, in T3 Code's words: a command and its directory, for one.
-    pub prompt: Option<String>,
+    pub fn prompt(&self) -> Option<&str> {
+        self.prompt.as_deref()
+    }
+
     /// Why the agent asks.
-    pub reason: Option<String>,
+    pub fn reason(&self) -> Option<&str> {
+        self.reason.as_deref()
+    }
+
     /// The answers this request accepts. When the provider names none, these are the four that
     /// T3 Code's own client offers: cancel, decline, accept for the session, and accept.
-    pub options: Vec<ApprovalOption>,
+    pub fn options(&self) -> &[ApprovalOption] {
+        &self.options
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ApprovalOption {
-    pub decision: ApprovalDecision,
-    pub label: String,
+    decision: ApprovalDecision,
+    label: String,
     #[serde(default)]
-    pub warning: Option<String>,
+    warning: Option<String>,
+}
+
+impl ApprovalOption {
+    pub fn decision(&self) -> &ApprovalDecision {
+        &self.decision
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// What choosing it means, when the provider warns about it.
+    pub fn warning(&self) -> Option<&str> {
+        self.warning.as_deref()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Question {
-    pub id: QuestionId,
-    pub header: String,
-    pub question: String,
+    id: QuestionId,
+    header: String,
+    question: String,
     #[serde(default)]
-    pub options: Vec<QuestionOption>,
+    options: Vec<QuestionOption>,
+    #[serde(default)]
+    multi_select: bool,
+    #[serde(default)]
+    allow_custom_answer: bool,
+}
+
+impl Question {
+    pub fn id(&self) -> &QuestionId {
+        &self.id
+    }
+
+    /// A short title for the question.
+    pub fn header(&self) -> &str {
+        &self.header
+    }
+
+    pub fn question(&self) -> &str {
+        &self.question
+    }
+
+    pub fn options(&self) -> &[QuestionOption] {
+        &self.options
+    }
+
     /// More than one option can be chosen.
-    #[serde(default)]
-    pub multi_select: bool,
+    pub fn multi_select(&self) -> bool {
+        self.multi_select
+    }
+
     /// An answer of the owner's own words is accepted.
-    #[serde(default)]
-    pub allow_custom_answer: bool,
+    pub fn allow_custom_answer(&self) -> bool {
+        self.allow_custom_answer
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct QuestionOption {
-    pub label: String,
-    pub description: String,
+    label: String,
+    description: String,
     #[serde(default)]
-    pub value: Option<String>,
+    value: Option<String>,
 }
 
 impl QuestionOption {
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+
     /// What an answer that picks this option carries: its value, or its label when it has none.
     pub fn answer(&self) -> &str {
         self.value.as_deref().unwrap_or(&self.label)

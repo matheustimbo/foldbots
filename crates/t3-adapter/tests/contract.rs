@@ -1070,59 +1070,56 @@ async fn requests_of_each_kind_are_read_while_they_wait() {
         let [command] = command.as_slice() else {
             panic!("{command:?}")
         };
-        assert_eq!(command.kind, RequestKind::Command);
-        assert_eq!(command.thread_id, asked[0]);
+        assert_eq!(command.kind(), &RequestKind::Command);
+        assert_eq!(command.thread_id(), &asked[0]);
         assert!(
-            command.created_at.starts_with("20"),
+            command.created_at().starts_with("20"),
             "{}",
-            command.created_at
+            command.created_at()
         );
         assert!(
-            matches!(command.response_capability, ResponseCapability::Live { .. }),
+            matches!(
+                command.response_capability(),
+                ResponseCapability::Live { .. }
+            ),
             "{:?}",
-            command.response_capability
+            command.response_capability()
         );
-        let Ask::Approval(approval) = &command.ask else {
+        let Ask::Approval(approval) = command.ask() else {
             panic!("{command:?}")
         };
-        let prompt = approval.prompt.as_deref().unwrap_or_default();
+        let prompt = approval.prompt().unwrap_or_default();
         assert!(prompt.starts_with("printf lab"), "{prompt}");
-        assert_eq!(
-            approval.reason.as_deref(),
-            Some("The lab asks to run a command.")
-        );
+        assert_eq!(approval.reason(), Some("The lab asks to run a command."));
         let offered: Vec<_> = approval
-            .options
+            .options()
             .iter()
-            .map(|o| o.decision.clone())
+            .map(|o| o.decision().clone())
             .collect();
         assert_eq!(offered, default_decisions);
 
         let [file_change] = file_change.as_slice() else {
             panic!("{file_change:?}")
         };
-        assert_eq!(file_change.kind, RequestKind::FileChange);
-        let Ask::Approval(approval) = &file_change.ask else {
+        assert_eq!(file_change.kind(), &RequestKind::FileChange);
+        let Ask::Approval(approval) = file_change.ask() else {
             panic!("{file_change:?}")
         };
-        assert_eq!(
-            approval.reason.as_deref(),
-            Some("The lab asks to change a file.")
-        );
+        assert_eq!(approval.reason(), Some("The lab asks to change a file."));
 
         let [question] = question.as_slice() else {
             panic!("{question:?}")
         };
-        assert_eq!(question.kind, RequestKind::UserInput);
-        let Ask::Questions(questions) = &question.ask else {
+        assert_eq!(question.kind(), &RequestKind::UserInput);
+        let Ask::Questions(questions) = question.ask() else {
             panic!("{question:?}")
         };
         let [color] = questions.as_slice() else {
             panic!("{questions:?}")
         };
-        assert_eq!(color.id, QuestionId::new("color"));
-        assert_eq!(color.question, "Which color does the lab paint?");
-        let answers: Vec<&str> = color.options.iter().map(QuestionOption::answer).collect();
+        assert_eq!(color.id(), &QuestionId::new("color"));
+        assert_eq!(color.question(), "Which color does the lab paint?");
+        let answers: Vec<&str> = color.options().iter().map(QuestionOption::answer).collect();
         assert_eq!(answers, ["Red", "Blue"]);
 
         lab.finish().await;
@@ -1230,7 +1227,7 @@ async fn t3_code_passes_on_an_answer_the_request_did_not_offer() {
                 "type": "runtime-request.respond",
                 "commandId": CommandId::random(),
                 "threadId": command,
-                "requestId": request.id,
+                "requestId": request.id(),
                 "decision": "acceptAlways",
             })))
             .await
@@ -1256,7 +1253,7 @@ async fn t3_code_passes_on_an_answer_the_request_did_not_offer() {
                 "type": "runtime-request.respond",
                 "commandId": CommandId::random(),
                 "threadId": question,
-                "requestId": request.id,
+                "requestId": request.id(),
                 "answers": { "color": "Green" },
             })))
             .await
@@ -1316,14 +1313,14 @@ async fn the_stream_shows_a_request_arrive_and_go_away() {
             &mut stream,
             &mut watch,
             "the request to arrive",
-            |c| matches!(c, RequestChange::Raised(r) if matches!(r.ask, Ask::Approval(_))),
+            |c| matches!(c, RequestChange::Raised(r) if matches!(r.ask(), Ask::Approval(_))),
         )
         .await;
         let RequestChange::Raised(request) = raised else {
             unreachable!("matched Raised")
         };
-        assert_eq!(request.kind, RequestKind::Command);
-        assert_eq!(request.thread_id, thread);
+        assert_eq!(request.kind(), &RequestKind::Command);
+        assert_eq!(request.thread_id(), &thread);
         assert_eq!(watch.pending(), std::slice::from_ref(&request));
 
         let late = lab.client(&[Scope::OrchestrationRead]).await;
@@ -1354,7 +1351,7 @@ async fn the_stream_shows_a_request_arrive_and_go_away() {
         assert_eq!(
             ended,
             RequestChange::Ended {
-                id: request.id.clone(),
+                id: request.id().clone(),
                 status: Some(RequestStatus::Resolved),
             }
         );
@@ -1392,37 +1389,46 @@ async fn a_refused_answer_says_why_as_far_as_t3_code_tells() {
             .try_into()
             .expect("one");
 
-        let unknown = PendingRequest {
-            id: RuntimeRequestId::new("lab-no-such-request"),
-            ..request.clone()
+        // The adapter makes an answer only from a request T3 Code sent, so the commands that name
+        // another request or thread are built by hand.
+        let command_for = |kind: &str, thread: &ThreadId, request: &RuntimeRequestId| {
+            let mut command = json!({
+                "type": kind,
+                "commandId": CommandId::random(),
+                "threadId": thread,
+                "requestId": request,
+            });
+            if kind == "runtime-request.respond" {
+                command["decision"] = json!("accept");
+            }
+            RawCommand(command)
         };
-        let elsewhere = PendingRequest {
-            thread_id: quiet.clone(),
-            ..request.clone()
+        let accept = |thread: &ThreadId, request: &RuntimeRequestId| {
+            command_for("runtime-request.respond", thread, request)
         };
-        let no_thread = PendingRequest {
-            thread_id: ThreadId::random(),
-            ..request.clone()
-        };
-        let accept = |request: &PendingRequest| {
-            request
-                .decide(ApprovalDecision::Accept)
-                .expect("accept is offered")
-        };
+        let no_thread = ThreadId::random();
         assert_eq!(
-            refused(&client, accept(&unknown)).await,
+            refused(
+                &client,
+                accept(&command, &RuntimeRequestId::new("lab-no-such-request"))
+            )
+            .await,
             RequestRefusal::NotFound
         );
         assert_eq!(
-            refused(&client, accept(&elsewhere)).await,
+            refused(&client, accept(&quiet, request.id())).await,
             RequestRefusal::NotFound
         );
         assert_eq!(
-            refused(&client, accept(&no_thread)).await,
+            refused(&client, accept(&no_thread, request.id())).await,
             RequestRefusal::ThreadNotFound
         );
         assert_eq!(
-            refused(&client, no_thread.dismiss()).await,
+            refused(
+                &client,
+                command_for("thread.user-input.dismiss", &no_thread, request.id())
+            )
+            .await,
             RequestRefusal::ThreadNotFound
         );
         let feedback = request
@@ -1438,7 +1444,11 @@ async fn a_refused_answer_says_why_as_far_as_t3_code_tells() {
             .await
             .expect("decline");
         assert_eq!(
-            refused(&client, accept(&request)).await,
+            refused(
+                &client,
+                request.decide(ApprovalDecision::Accept).expect("offered")
+            )
+            .await,
             RequestRefusal::Ended(RequestStatus::Resolved)
         );
 

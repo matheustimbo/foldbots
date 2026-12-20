@@ -173,8 +173,8 @@ impl RespondToRequest {
     pub(crate) fn new(request: &PendingRequest, reply: Reply) -> Self {
         Self {
             command_id: CommandId::random(),
-            thread_id: request.thread_id.clone(),
-            request_id: request.id.clone(),
+            thread_id: request.thread_id().clone(),
+            request_id: request.id().clone(),
             reply,
         }
     }
@@ -210,8 +210,8 @@ impl DismissRequest {
     pub(crate) fn new(request: &PendingRequest) -> Self {
         Self {
             command_id: CommandId::random(),
-            thread_id: request.thread_id.clone(),
-            request_id: request.id.clone(),
+            thread_id: request.thread_id().clone(),
+            request_id: request.id().clone(),
         }
     }
 
