@@ -13,6 +13,7 @@
 mod support;
 
 mod botgit;
+mod casefold;
 mod lifecycle;
 mod mechanics;
 mod policy;

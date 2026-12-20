@@ -37,8 +37,11 @@ struct Link {
 pub struct Node {
     pub key: Key,
     pub dir: bool,
-    /// Lookups in this folder ignore letter case.
-    pub casefold: bool,
+    /// Lookups in this folder ignore letter case, or may: a folder whose flags the daemon could
+    /// not read when it first met it counts as one.
+    pub folds: bool,
+    /// A folder above it, by one of its links, ignores letter case.
+    pub below_fold: bool,
     /// Where the kernel reached the node, as the daemon answered it. A folder has at most one.
     links: Vec<Link>,
     /// The paths the node had when its last link went, for changes through a handle that is
@@ -56,10 +59,11 @@ pub struct Table {
 
 impl Table {
     pub fn new(project: Key, project_casefold: bool, git: Key) -> Table {
-        let root = |key, casefold| Node {
+        let root = |key, folds| Node {
             key,
             dir: true,
-            casefold,
+            folds,
+            below_fold: false,
             links: Vec::new(),
             last: Vec::new(),
             lookups: 1,
@@ -137,20 +141,29 @@ impl Table {
         Ok(id == ROOT || id == GIT_ROOT || !self.node(id)?.links.is_empty())
     }
 
+    /// Whether names in this folder ignore letter case, or a folder above it does.
+    pub fn folded(&self, id: NodeId) -> Result<bool, Errno> {
+        let node = self.node(id)?;
+        Ok(node.folds || node.below_fold)
+    }
+
     /// Records a reply that hands the kernel the file `key` as `name` in `parent`: one more
-    /// lookup. Returns the node's id.
+    /// lookup. Returns the node's id. `folds` is whether lookups in it ignore letter case, `None`
+    /// when that could not be read: a node met for the first time then counts as folding, and a
+    /// known one keeps what it was.
     pub fn entered(
         &mut self,
         parent: NodeId,
         name: &Name,
         key: Key,
         dir: bool,
-        casefold: bool,
+        folds: Option<bool>,
     ) -> Result<NodeId, Errno> {
         let link = Link {
             parent,
             name: name.clone(),
         };
+        let below_fold = self.folded(parent)?;
         let id = match self.find(key) {
             Some(ROOT | GIT_ROOT) => return Err(Errno::IO),
             Some(id) => id,
@@ -162,7 +175,8 @@ impl Table {
                     Node {
                         key,
                         dir,
-                        casefold,
+                        folds: true,
+                        below_fold,
                         links: Vec::new(),
                         last: Vec::new(),
                         lookups: 0,
@@ -174,13 +188,17 @@ impl Table {
         };
         let node = self.nodes.get_mut(&id).ok_or(Errno::STALE)?;
         node.dir = dir;
-        node.casefold = casefold;
+        if let Some(folds) = folds {
+            node.folds = folds;
+        }
         if dir {
+            node.below_fold = below_fold;
             node.links = vec![link];
         } else if !node.links.contains(&link) {
             if node.links.len() >= LINKS_PER_NODE {
                 return Err(Errno::MLINK);
             }
+            node.below_fold |= below_fold;
             node.links.push(link);
         }
         node.lookups = node.lookups.saturating_add(1);
@@ -236,47 +254,61 @@ impl Table {
         }
     }
 
-    /// After a rename of `from` (in `from_parent`) to `to` (in `to_parent`). `source` and
-    /// `victim` are the nodes of what was at each end, when the kernel holds them.
-    pub fn renamed(&mut self, from: (NodeId, &Name), to: (NodeId, &Name), moved: Moved) {
-        match moved {
-            Moved::Same => {}
-            Moved::Exchange { source, target } => {
-                let a = Link {
-                    parent: from.0,
-                    name: from.1.clone(),
-                };
-                let b = Link {
-                    parent: to.0,
-                    name: to.1.clone(),
-                };
-                for (id, old, new) in [(source, &a, &b), (target, &b, &a)] {
-                    if let Some(node) = id.and_then(|id| self.nodes.get_mut(&id)) {
-                        relink(node, old, new);
-                    }
-                }
-            }
+    /// What a rename of `from` to `to` will do to the table, worked out before it happens, so a
+    /// rename the table cannot record fails before it acts. `moved` names the nodes of what is at
+    /// each end, when the kernel holds them.
+    pub fn rename(
+        &self,
+        from: (NodeId, &Name),
+        to: (NodeId, &Name),
+        moved: Moved,
+    ) -> Result<Renamed, Errno> {
+        let a = Link {
+            parent: from.0,
+            name: from.1.clone(),
+        };
+        let b = Link {
+            parent: to.0,
+            name: to.1.clone(),
+        };
+        let mut plan = Renamed::default();
+        let moves = match moved {
+            Moved::Same => return Ok(plan),
+            Moved::Exchange { source, target } => [(source, &a, &b), (target, &b, &a)],
             Moved::Replace { source, victim } => {
-                if let Some(victim) = victim {
-                    self.unlinked(victim, to.0, to.1);
-                }
-                let old = Link {
-                    parent: from.0,
-                    name: from.1.clone(),
-                };
-                let new = Link {
-                    parent: to.0,
-                    name: to.1.clone(),
-                };
-                if let Some(node) = source.and_then(|id| self.nodes.get_mut(&id)) {
-                    relink(node, &old, &new);
-                }
+                plan.victim = victim.map(|victim| (victim, b.clone()));
+                [(source, &a, &b), (None, &b, &a)]
+            }
+        };
+        for (id, old, new) in moves {
+            if let Some((id, node)) = id.and_then(|id| Some((id, self.nodes.get(&id)?))) {
+                plan.relinks.push((id, relinked(node, old, new)?));
+            }
+        }
+        Ok(plan)
+    }
+
+    /// Records a rename [`Table::rename`] worked out, once it happened.
+    pub fn renamed(&mut self, plan: Renamed) {
+        if let Some((victim, link)) = plan.victim {
+            self.unlinked(victim, link.parent, &link.name);
+        }
+        for (id, links) in plan.relinks {
+            if let Some(node) = self.nodes.get_mut(&id) {
+                node.links = links;
             }
         }
     }
 }
 
-/// What a rename did, for [`Table::renamed`].
+/// What a rename does to the table: [`Table::rename`].
+#[derive(Debug, Default)]
+pub struct Renamed {
+    relinks: Vec<(NodeId, Vec<Link>)>,
+    victim: Option<(NodeId, Link)>,
+}
+
+/// What a rename moves, for [`Table::rename`].
 #[derive(Clone, Copy, Debug)]
 pub enum Moved {
     /// Both names already led to one file, so the rename changed nothing.
@@ -291,9 +323,23 @@ pub enum Moved {
     },
 }
 
-fn relink(node: &mut Node, old: &Link, new: &Link) {
-    node.links.retain(|known| known != old && known != new);
-    node.links.push(new.clone());
+/// The links of `node` once the name `old` became `new`. A folder has one link whatever it was
+/// known by; a file keeps its others, within [`LINKS_PER_NODE`].
+fn relinked(node: &Node, old: &Link, new: &Link) -> Result<Vec<Link>, Errno> {
+    if node.dir {
+        return Ok(vec![new.clone()]);
+    }
+    let mut links: Vec<Link> = node
+        .links
+        .iter()
+        .filter(|known| *known != old && *known != new)
+        .cloned()
+        .collect();
+    if links.len() >= LINKS_PER_NODE {
+        return Err(Errno::MLINK);
+    }
+    links.push(new.clone());
+    Ok(links)
 }
 
 pub enum Handle {
@@ -428,6 +474,11 @@ mod tests {
         )
     }
 
+    fn mv(t: &mut Table, from: (NodeId, &Name), to: (NodeId, &Name), moved: Moved) {
+        let plan = t.rename(from, to, moved).unwrap();
+        t.renamed(plan);
+    }
+
     fn paths(t: &Table, id: NodeId) -> Vec<ProjectPath> {
         let mut found = t.paths(id).unwrap();
         found.sort_by_key(|p| p.to_os_string());
@@ -437,10 +488,15 @@ mod tests {
     #[test]
     fn a_folder_rename_moves_everything_below_it() {
         let mut t = table();
-        let a = t.entered(ROOT, &name("a"), key(3), true, false).unwrap();
-        let b = t.entered(a, &name("b"), key(4), true, false).unwrap();
-        let f = t.entered(b, &name("f"), key(5), false, false).unwrap();
-        t.renamed(
+        let a = t
+            .entered(ROOT, &name("a"), key(3), true, Some(false))
+            .unwrap();
+        let b = t.entered(a, &name("b"), key(4), true, Some(false)).unwrap();
+        let f = t
+            .entered(b, &name("f"), key(5), false, Some(false))
+            .unwrap();
+        mv(
+            &mut t,
             (ROOT, &name("a")),
             (ROOT, &name("z")),
             Moved::Replace {
@@ -456,13 +512,16 @@ mod tests {
     #[test]
     fn a_rename_between_names_of_one_file_changes_nothing() {
         let mut t = table();
-        let f = t.entered(ROOT, &name("a"), key(3), false, false).unwrap();
+        let f = t
+            .entered(ROOT, &name("a"), key(3), false, Some(false))
+            .unwrap();
         assert_eq!(
-            t.entered(ROOT, &name("b"), key(3), false, false).unwrap(),
+            t.entered(ROOT, &name("b"), key(3), false, Some(false))
+                .unwrap(),
             f
         );
         for (from, to) in [("a", "a"), ("a", "b"), ("b", "a")] {
-            t.renamed((ROOT, &name(from)), (ROOT, &name(to)), Moved::Same);
+            mv(&mut t, (ROOT, &name(from)), (ROOT, &name(to)), Moved::Same);
             assert_eq!(paths(&t, f), [path("a"), path("b")]);
         }
     }
@@ -470,10 +529,17 @@ mod tests {
     #[test]
     fn an_exchange_swaps_two_names() {
         let mut t = table();
-        let a = t.entered(ROOT, &name("a"), key(3), true, false).unwrap();
-        let b = t.entered(ROOT, &name("b"), key(4), false, false).unwrap();
-        let below = t.entered(a, &name("x"), key(5), false, false).unwrap();
-        t.renamed(
+        let a = t
+            .entered(ROOT, &name("a"), key(3), true, Some(false))
+            .unwrap();
+        let b = t
+            .entered(ROOT, &name("b"), key(4), false, Some(false))
+            .unwrap();
+        let below = t
+            .entered(a, &name("x"), key(5), false, Some(false))
+            .unwrap();
+        mv(
+            &mut t,
             (ROOT, &name("a")),
             (ROOT, &name("b")),
             Moved::Exchange {
@@ -489,9 +555,14 @@ mod tests {
     #[test]
     fn the_last_unlink_keeps_where_the_node_was_and_frees_its_inode() {
         let mut t = table();
-        let d = t.entered(ROOT, &name("d"), key(3), true, false).unwrap();
-        let f = t.entered(d, &name("f"), key(4), false, false).unwrap();
-        t.entered(ROOT, &name("g"), key(4), false, false).unwrap();
+        let d = t
+            .entered(ROOT, &name("d"), key(3), true, Some(false))
+            .unwrap();
+        let f = t
+            .entered(d, &name("f"), key(4), false, Some(false))
+            .unwrap();
+        t.entered(ROOT, &name("g"), key(4), false, Some(false))
+            .unwrap();
         t.unlinked(f, d, &name("f"));
         assert_eq!(paths(&t, f), [path("g")]);
         assert_eq!(t.find(key(4)), Some(f));
@@ -499,17 +570,23 @@ mod tests {
         assert!(!t.linked(f).unwrap());
         assert_eq!(paths(&t, f), [path("g")]);
         assert_eq!(t.find(key(4)), None);
-        let again = t.entered(ROOT, &name("g"), key(4), false, false).unwrap();
+        let again = t
+            .entered(ROOT, &name("g"), key(4), false, Some(false))
+            .unwrap();
         assert_ne!(again, f, "an inode reused on disk gets a new node");
     }
 
     #[test]
     fn ids_are_never_given_out_twice() {
         let mut t = table();
-        let a = t.entered(ROOT, &name("a"), key(3), false, false).unwrap();
+        let a = t
+            .entered(ROOT, &name("a"), key(3), false, Some(false))
+            .unwrap();
         t.forget(a, 1);
         assert!(t.node(a).is_err());
-        let b = t.entered(ROOT, &name("a"), key(3), false, false).unwrap();
+        let b = t
+            .entered(ROOT, &name("a"), key(3), false, Some(false))
+            .unwrap();
         assert!(b > a);
         t.forget(ROOT, 10);
         assert!(t.node(ROOT).is_ok());
@@ -519,7 +596,7 @@ mod tests {
     fn a_root_never_appears_as_a_child() {
         let mut t = table();
         assert_eq!(
-            t.entered(ROOT, &name("loop"), key(100), true, false),
+            t.entered(ROOT, &name("loop"), key(100), true, Some(false)),
             Err(Errno::IO)
         );
     }
@@ -528,23 +605,73 @@ mod tests {
     fn links_per_node_are_capped() {
         let mut t = table();
         for i in 0..LINKS_PER_NODE {
-            t.entered(ROOT, &name(&format!("l{i}")), key(3), false, false)
+            t.entered(ROOT, &name(&format!("l{i}")), key(3), false, Some(false))
                 .unwrap();
         }
         let id = t.find(key(3)).unwrap();
         assert_eq!(t.link_room(id), Err(Errno::MLINK));
         assert_eq!(
-            t.entered(ROOT, &name("over"), key(3), false, false),
+            t.entered(ROOT, &name("over"), key(3), false, Some(false)),
             Err(Errno::MLINK)
         );
+        assert_eq!(t.paths(id).unwrap().len(), LINKS_PER_NODE);
+    }
+
+    /// D2: a rename from a name the table did not record for a folder leaves it one link.
+    #[test]
+    fn a_folder_keeps_one_link_whatever_name_it_moved_from() {
+        let mut t = table();
+        let d = t
+            .entered(ROOT, &name("d"), key(3), true, Some(false))
+            .unwrap();
+        let f = t
+            .entered(d, &name("f"), key(4), false, Some(false))
+            .unwrap();
+        mv(
+            &mut t,
+            (ROOT, &name("D")),
+            (ROOT, &name("e")),
+            Moved::Replace {
+                source: Some(d),
+                victim: None,
+            },
+        );
+        assert_eq!(t.dir_path(d).unwrap(), path("e"));
+        assert_eq!(paths(&t, f), [path("e/f")]);
+    }
+
+    /// D2: a rename never records more links than the cap, even from a name the table did not
+    /// record: it fails before it acts.
+    #[test]
+    fn a_rename_keeps_the_link_cap() {
+        let mut t = table();
+        for i in 0..LINKS_PER_NODE {
+            t.entered(ROOT, &name(&format!("l{i}")), key(3), false, Some(false))
+                .unwrap();
+        }
+        let id = t.find(key(3)).unwrap();
+        let over = Moved::Replace {
+            source: Some(id),
+            victim: None,
+        };
+        assert_eq!(
+            t.rename((ROOT, &name("unknown")), (ROOT, &name("over")), over)
+                .err(),
+            Some(Errno::MLINK)
+        );
+        mv(&mut t, (ROOT, &name("l0")), (ROOT, &name("m0")), over);
         assert_eq!(t.paths(id).unwrap().len(), LINKS_PER_NODE);
     }
 
     #[test]
     fn a_path_below_a_forgotten_folder_is_unknown() {
         let mut t = table();
-        let d = t.entered(ROOT, &name("d"), key(3), true, false).unwrap();
-        let f = t.entered(d, &name("f"), key(4), false, false).unwrap();
+        let d = t
+            .entered(ROOT, &name("d"), key(3), true, Some(false))
+            .unwrap();
+        let f = t
+            .entered(d, &name("f"), key(4), false, Some(false))
+            .unwrap();
         t.forget(d, 1);
         assert!(t.paths(f).is_err(), "never judged against fewer paths");
     }

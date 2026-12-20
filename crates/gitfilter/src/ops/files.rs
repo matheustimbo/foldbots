@@ -325,6 +325,9 @@ impl Filter {
         let st = self.state()?;
         let access = Access::from_bits_truncate(mask);
         if access.contains(Access::WRITE_OK) {
+            if st.table.node(node)?.below_fold {
+                return Err(Errno::ROFS);
+            }
             let side = st.table.side(node)?;
             for path in st.table.paths(node)? {
                 let at = Place { side, path: &path };

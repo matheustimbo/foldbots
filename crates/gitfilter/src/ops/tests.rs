@@ -324,6 +324,21 @@ fn an_unreadable_folder_counts_as_a_repository() {
     assert_eq!(result, Err(Errno::PERM));
 }
 
+/// D2: a folder whose flags the daemon cannot read when it first meets it may ignore letter
+/// case, so its names do not change through the mount.
+#[test]
+fn a_folder_whose_flags_cannot_be_read_counts_as_casefold() {
+    let lab = Lab::new();
+    let d = lab.project().join("d");
+    fs::create_dir(&d).unwrap();
+    fs::set_permissions(&d, fs::Permissions::from_mode(0o300)).unwrap();
+    let node = lab.look(ROOT, "d").unwrap();
+    let made = lab.create(node, "f").map(drop);
+    fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(made, Err(Errno::ROFS));
+    assert!(!d.join("f").exists());
+}
+
 /// D1: `HEAD` in the bot's git directory is stored under [`STORED_HEAD`] at every depth, the mount
 /// shows it as `HEAD`, and the stored name does not exist for the bot.
 #[test]

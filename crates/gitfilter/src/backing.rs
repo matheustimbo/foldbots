@@ -253,14 +253,19 @@ pub fn is_repository(dir: &impl AsFd) -> bool {
     ) && repo_names(dir).is_repository()
 }
 
-/// Whether lookups in this folder ignore letter case. A folder that cannot be read counts as
-/// case-insensitive: the caller then refuses what it cannot judge.
-pub fn casefolded(dir: &impl AsFd) -> bool {
+/// Whether lookups in this folder ignore letter case, `None` when its flags cannot be read.
+pub fn casefold_flag(dir: &impl AsFd) -> Option<bool> {
     match fs::ioctl_getflags(dir) {
-        Ok(flags) => flags.bits() & FS_CASEFOLD_FL != 0,
-        Err(Errno::NOTTY | Errno::NOTSUP | Errno::INVAL | Errno::NOSYS) => false,
-        Err(_) => true,
+        Ok(flags) => Some(flags.bits() & FS_CASEFOLD_FL != 0),
+        Err(Errno::NOTTY | Errno::NOTSUP | Errno::INVAL | Errno::NOSYS) => Some(false),
+        Err(_) => None,
     }
+}
+
+/// [`casefold_flag`], where a folder whose flags cannot be read counts as case-insensitive: the
+/// caller then refuses what it cannot judge.
+pub fn casefolded(dir: &impl AsFd) -> bool {
+    casefold_flag(dir).unwrap_or(true)
 }
 
 /// `openat2` with `RESOLVE_BENEATH` may answer `EAGAIN` while a rename races it.

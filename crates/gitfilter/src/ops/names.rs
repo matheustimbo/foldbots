@@ -60,6 +60,7 @@ impl Filter {
     ) -> Res<Reply> {
         let mut st = self.state()?;
         let child = self.child(&st.table, parent, name)?;
+        self.names_change(&st.table, parent)?;
         self.judge(Op::Create {
             at: child.place(),
             found: self.found(child.place())?,
@@ -92,6 +93,7 @@ impl Filter {
                     _ => return Err(Errno::INVAL),
                 }
                 if request.writes {
+                    self.names_change(&st.table, parent)?;
                     let at = child.place();
                     self.judge(Op::Change {
                         at,
@@ -115,6 +117,7 @@ impl Filter {
                 fd
             }
             Err(Errno::NOENT) => {
+                self.names_change(&st.table, parent)?;
                 self.judge(Op::Create {
                     at: child.place(),
                     found: self.found(child.place())?,
@@ -141,6 +144,7 @@ impl Filter {
     pub fn unlink(&self, parent: NodeId, name: &OsStr, folder: bool) -> Res<()> {
         let mut st = self.state()?;
         let child = self.child(&st.table, parent, name)?;
+        self.names_change(&st.table, parent)?;
         self.judge(Op::Remove {
             at: child.place(),
             found: self.found(child.place())?,
@@ -174,6 +178,8 @@ impl Filter {
         let mut st = self.state()?;
         let from = self.child(&st.table, parent, name)?;
         let to = self.child(&st.table, newparent, newname)?;
+        self.names_change(&st.table, parent)?;
+        self.names_change(&st.table, newparent)?;
         let (from_found, to_found) = (self.found(from.place())?, self.found(to.place())?);
         let op = |holds_repository| Op::Rename {
             from: from.place(),
@@ -199,6 +205,24 @@ impl Filter {
         self.judge(op(holds))?;
         let source_key = self.backing.root(from.folder.side).key_of(&source)?;
         let target_key = target.and_then(|t| self.backing.root(to.folder.side).key_of(&t).ok());
+        let (source, target) = (
+            st.table.find(source_key),
+            target_key.and_then(|k| st.table.find(k)),
+        );
+        let moved = if target_key == Some(source_key) {
+            // Two names of one file: the rename changes nothing.
+            Moved::Same
+        } else if exchange {
+            Moved::Exchange { source, target }
+        } else {
+            Moved::Replace {
+                source,
+                victim: target,
+            }
+        };
+        let plan = st
+            .table
+            .rename((parent, &from.name), (newparent, &to.name), moved)?;
         let mut flags = RenameFlags::empty();
         if exchange {
             flags |= RenameFlags::EXCHANGE;
@@ -213,29 +237,17 @@ impl Filter {
             to_name.as_os_str(),
             flags,
         )?;
-        let (source, target) = (
-            st.table.find(source_key),
-            target_key.and_then(|k| st.table.find(k)),
-        );
-        let moved = if target_key == Some(source_key) {
-            // Two names of one file: the rename changed nothing.
-            Moved::Same
-        } else if exchange {
-            Moved::Exchange { source, target }
-        } else {
-            Moved::Replace {
-                source,
-                victim: target,
-            }
-        };
-        st.table
-            .renamed((parent, &from.name), (newparent, &to.name), moved);
+        st.table.renamed(plan);
         Ok(())
     }
 
     pub fn link(&self, node: NodeId, newparent: NodeId, newname: &OsStr) -> Res<Reply> {
         let mut st = self.state()?;
         let to = self.child(&st.table, newparent, newname)?;
+        self.names_change(&st.table, newparent)?;
+        if st.table.node(node)?.below_fold {
+            return Err(Errno::ROFS);
+        }
         let to_found = self.found(to.place())?;
         let side = st.table.side(node)?;
         for path in st.table.paths(node)? {

@@ -239,3 +239,48 @@ pub fn processes_naming(path: &Path) -> Vec<String> {
     }
     found
 }
+
+/// Runs `script` with `sh -e` where `$CF` is an empty folder on a filesystem with casefold
+/// support: in the folder `FOLDBOTS_GITFILTER_CASEFOLD` names when the host prepared one (CI does,
+/// on an ext4 image, for kernels older than 6.13), or else on a tmpfs with casefold mounted in a
+/// user namespace, where the script also runs. `$BIN` is the filter, `$G` the lab's bot git
+/// directory and `$MNT` its mount point.
+pub fn in_casefold(lab: &Lab, script: &str) -> std::process::Output {
+    let prepared = std::env::var_os("FOLDBOTS_GITFILTER_CASEFOLD");
+    let held = prepared
+        .as_ref()
+        .map(|dir| tempfile::tempdir_in(dir).unwrap());
+    let mut cmd = match &held {
+        Some(cf) => {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-ec", script]).env("CF", cf.path());
+            cmd
+        }
+        None => {
+            let cf = lab.root.join("cf");
+            fs::create_dir(&cf).unwrap();
+            let mut cmd = Command::new("unshare");
+            let script = format!("mount -t tmpfs -o casefold none \"$CF\"\n{script}");
+            cmd.args(["-Urm", "sh", "-ec", &script]).env("CF", cf);
+            cmd
+        }
+    };
+    let out = cmd
+        .env("BIN", BIN)
+        .env("G", &lab.botgit)
+        .env("MNT", &lab.mnt)
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !err.lines().any(|l| ["unshare:", "mount:", "chattr:"]
+            .iter()
+            .any(|p| l.starts_with(p))),
+        "the casefold tests need unprivileged user namespaces and tmpfs with casefold (Linux 6.13 \
+         or later). On Ubuntu: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0. On an \
+         older kernel, set FOLDBOTS_GITFILTER_CASEFOLD to a folder on an ext4 filesystem made with \
+         `mkfs.ext4 -O casefold`. It said: {err}"
+    );
+    out
+}

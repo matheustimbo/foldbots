@@ -94,10 +94,16 @@
 //!
 //! A change to a node through a handle, or to a node no name leads to any more, is judged
 //! against every path the node has, or against where it last was. Letter case cannot slip past:
-//! the policy compares `.git`, git's names and protected paths ASCII-case-insensitively, both
-//! roots must be on a filesystem known to compare names exactly and not casefolded, and inside a
-//! casefold folder of the project a name with any non-ASCII byte is refused, because the kernel
-//! folds names such as `.g<ZERO WIDTH JOINER>it` onto `.git`.
+//! the policy compares `.git`, git's names and protected paths ASCII-case-insensitively, and both
+//! roots must be on a filesystem known to compare names exactly and not casefolded.
+//!
+//! A casefold folder inside either backing folder, and everything below it, is read-only to the
+//! bot (`EROFS`); reads work by any letter case. The node table compares names exactly, so a
+//! change of names where lookups ignore case would leave it wrong: `rename("cf/A", "cf/b")` when
+//! it knows `cf/a` keeps the old link, an unlink by another case keeps an inode mapped, a folder
+//! ends with two links and no path. Such a folder also folds names such as `.g<ZERO WIDTH
+//! JOINER>it` onto `.git` (measured on Linux 7.3). A folder whose flags the daemon cannot read
+//! when it first meets it counts as casefold.
 //!
 //! # Kernel operations
 //!

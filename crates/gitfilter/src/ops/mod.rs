@@ -16,7 +16,7 @@ use std::sync::{Mutex, MutexGuard};
 use rustix::fs::{FileType, Mode, OFlags, Stat};
 use rustix::io::Errno;
 
-use crate::backing::{Backing, Key, casefolded, on_disk, open_in, stat_in};
+use crate::backing::{Backing, Key, casefold_flag, casefolded, on_disk, open_in, stat_in};
 use crate::policy::{Found, Name, Op, Place, Policy, ProjectPath, Refusal, Side};
 use crate::table::{GIT_ROOT, Handles, NodeId, ROOT, Table};
 
@@ -51,7 +51,6 @@ struct Folder {
     side: Side,
     path: ProjectPath,
     fd: OwnedFd,
-    casefold: bool,
 }
 
 /// One name in a folder node.
@@ -134,8 +133,21 @@ impl Filter {
         }
     }
 
-    /// Every path of `node` must allow a change to it.
+    /// Names in a casefold folder of the project, or below one, never change: the node table
+    /// compares names exactly, and only reads go there (`EROFS`).
+    fn names_change(&self, table: &Table, folder: NodeId) -> Res<()> {
+        if table.folded(folder)? {
+            return Err(Errno::ROFS);
+        }
+        Ok(())
+    }
+
+    /// Every path of `node` must allow a change to it, and nothing below a casefold folder
+    /// changes.
     fn judge_change(&self, table: &Table, node: NodeId, mode: bool) -> Res<()> {
+        if table.node(node)?.below_fold {
+            return Err(Errno::ROFS);
+        }
         let side = table.side(node)?;
         for path in table.paths(node)? {
             let at = Place { side, path: &path };
@@ -153,8 +165,7 @@ impl Filter {
     }
 
     fn folder(&self, table: &Table, node: NodeId) -> Res<Folder> {
-        let found = table.node(node)?;
-        let (key, casefold) = (found.key, found.casefold);
+        let key = table.node(node)?.key;
         let path = table.dir_path(node)?;
         let root = self.backing.root(key.side);
         let fd = root.open(&path, OFlags::PATH | OFlags::DIRECTORY, Mode::empty())?;
@@ -165,19 +176,12 @@ impl Filter {
             side: key.side,
             path,
             fd,
-            casefold,
         })
     }
 
     fn child(&self, table: &Table, parent: NodeId, name: &OsStr) -> Res<Child> {
         let name = Name::new(name).ok_or(Errno::INVAL)?;
         let folder = self.folder(table, parent)?;
-        // In a case-insensitive folder the filesystem may also ignore some non-ASCII code points,
-        // so such a name could reach an entry the policy did not judge (`.g\u{200d}it` reaches
-        // `.git` on Linux 7.3). Only ASCII names, which the policy compares without case, pass.
-        if folder.side == Side::Project && folder.casefold && !name.is_ascii() {
-            return Err(Errno::ACCESS);
-        }
         let disk = on_disk(folder.side, &name).ok_or(Errno::NOENT)?;
         let git_root = parent == ROOT && name.as_os_str() == ".git";
         let path = if git_root {
@@ -226,10 +230,14 @@ impl Filter {
         let stat = stat_in(dir, disk)?;
         let key: Key = self.backing.root(child.folder.side).key_of(&stat)?;
         let folder = is_dir(&stat);
-        let casefold = folder && child.folder.side == Side::Project && casefold_in(dir, disk);
+        let folds = if folder {
+            casefold_in(dir, disk)
+        } else {
+            Some(false)
+        };
         let node = st
             .table
-            .entered(child.parent, &child.name, key, folder, casefold)?;
+            .entered(child.parent, &child.name, key, folder, folds)?;
         Ok(Reply { node, stat })
     }
 
@@ -254,16 +262,16 @@ impl Filter {
     }
 }
 
-fn casefold_in(dir: &OwnedFd, name: &Name) -> bool {
-    match open_in(
+/// Whether lookups in the folder `name` ignore letter case, `None` when that cannot be read.
+fn casefold_in(dir: &OwnedFd, name: &Name) -> Option<bool> {
+    let fd = open_in(
         dir,
         name,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NONBLOCK,
         Mode::empty(),
-    ) {
-        Ok(fd) => casefolded(&fd),
-        Err(_) => true,
-    }
+    )
+    .ok()?;
+    casefold_flag(&fd)
 }
 
 fn is_dir(stat: &Stat) -> bool {
