@@ -47,7 +47,18 @@ leftovers() {
 }
 
 status=0
-cargo test -p t3-adapter --test contract -- --ignored --test-threads=1 "$@" || status=$?
+summary=()
+IFS=',' read -r -a entries <<<"$T3_BINS"
+for entry in "${entries[@]}"; do
+  [ -n "$entry" ] || continue
+  label="${entry%%=*}"
+  echo "=== contract tests against ${label}: ${entry#*=}"
+  bin_status=0
+  T3_BINS="$entry" cargo test -p t3-adapter --test contract -- --ignored --test-threads=1 "$@" || bin_status=$?
+  if [ "$bin_status" -eq 0 ]; then summary+=("${label}: passed"); else summary+=("${label}: FAILED"); status=1; fi
+done
+echo "=== summary"
+printf '%s\n' "${summary[@]}"
 
 if leftovers; then
   echo "contract run left nothing behind (${T3_LAB_ROOT})"
