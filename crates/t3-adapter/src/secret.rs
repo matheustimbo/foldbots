@@ -19,6 +19,13 @@ macro_rules! secret {
             }
         }
 
+        /// T3 Code sends these in its answers. Reading one is allowed; writing one out is not.
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                String::deserialize(deserializer).map(Self)
+            }
+        }
+
         impl fmt::Debug for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(concat!(stringify!($name), "(<redacted>)"))
@@ -39,13 +46,6 @@ secret!(
     /// A server-relative URL whose path is a signed capability (upload or asset download).
     SignedPath
 );
-
-/// T3 Code sends signed paths in its answers. Reading one is allowed; writing one out is not.
-impl<'de> Deserialize<'de> for SignedPath {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        String::deserialize(deserializer).map(Self)
-    }
-}
 
 #[cfg(test)]
 mod tests {

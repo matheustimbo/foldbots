@@ -50,12 +50,16 @@ pub(crate) enum Exit {
 }
 
 pub(crate) fn encode(frame: &ClientFrame<'_>) -> String {
-    todo!("encode {frame:?}")
+    serde_json::to_string(frame).expect("a client frame always serializes")
 }
 
 /// One WebSocket message holds one frame or an array of frames.
 pub(crate) fn decode(text: &str) -> serde_json::Result<Vec<ServerFrame>> {
-    todo!("decode {text}")
+    if text.trim_start().starts_with('[') {
+        serde_json::from_str(text)
+    } else {
+        serde_json::from_str(text).map(|frame| vec![frame])
+    }
 }
 
 #[cfg(test)]

@@ -201,14 +201,30 @@ pub enum ThreadStreamItem {
     Other,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(tag = "type", content = "payload")]
+#[derive(Clone, Debug)]
 pub enum ThreadEvent {
-    #[serde(rename = "message.updated")]
     MessageUpdated(Message),
     /// An event type this adapter does not read.
-    #[serde(other)]
     Other,
+}
+
+impl<'de> Deserialize<'de> for ThreadEvent {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(rename = "type")]
+            kind: String,
+            #[serde(default)]
+            payload: serde_json::Value,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        match raw.kind.as_str() {
+            "message.updated" => serde_json::from_value(raw.payload)
+                .map(Self::MessageUpdated)
+                .map_err(serde::de::Error::custom),
+            _ => Ok(Self::Other),
+        }
+    }
 }
 
 #[cfg(test)]
