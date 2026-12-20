@@ -261,7 +261,7 @@ pub struct Question {
     #[serde(default)]
     multi_select: bool,
     #[serde(default)]
-    allow_custom_answer: bool,
+    allow_custom_answer: Option<bool>,
 }
 
 impl Question {
@@ -287,9 +287,10 @@ impl Question {
         self.multi_select
     }
 
-    /// An answer of the owner's own words is accepted.
+    /// An answer of the owner's own words is accepted. T3 Code's own client takes them unless the
+    /// question says `allowCustomAnswer: false`, and so does the adapter.
     pub fn allow_custom_answer(&self) -> bool {
-        self.allow_custom_answer
+        self.allow_custom_answer != Some(false)
     }
 }
 
@@ -441,7 +442,7 @@ impl Question {
             Answer::Choices(values) if !values.iter().all(is_option) => {
                 Err(AnswerError::NotAnOption(id()))
             }
-            Answer::Text(_) if !self.allow_custom_answer => Err(AnswerError::NoOwnWords(id())),
+            Answer::Text(_) if !self.allow_custom_answer() => Err(AnswerError::NoOwnWords(id())),
             _ => Ok(()),
         }
     }
@@ -843,7 +844,7 @@ mod tests {
         let question = &questions[0];
         assert_eq!(question.id, QuestionId::new("color"));
         assert_eq!(question.question(), "Which color does the lab paint?");
-        assert!(!question.multi_select && !question.allow_custom_answer);
+        assert!(!question.multi_select());
         let answers: Vec<&str> = question
             .options
             .iter()
@@ -1090,6 +1091,52 @@ mod tests {
                 )]))
                 .err(),
             Some(AnswerError::NotAnOption(color))
+        );
+    }
+
+    /// T3 Code takes the owner's own words unless a question says `allowCustomAnswer: false`.
+    /// Codex and Claude questions do not set it.
+    #[test]
+    fn own_words_are_taken_unless_the_question_refuses_them() {
+        let read = |flag: Option<bool>| {
+            let mut item = question_item(REQUEST);
+            item["questions"].as_array_mut().expect("questions").push(
+                json!({ "id": "size", "header": "Size", "question": "How big?", "options": [] }),
+            );
+            if let Some(flag) = flag {
+                item["questions"][0]["allowCustomAnswer"] = json!(flag);
+                item["questions"][1]["allowCustomAnswer"] = json!(flag);
+            }
+            one(projection(
+                vec![record(REQUEST, "user_input", "pending")],
+                vec![item],
+            ))
+        };
+        let own_words = || {
+            answers([
+                ("color", Answer::Text("Green".into())),
+                ("size", Answer::Text("Large".into())),
+            ])
+        };
+        for flag in [None, Some(true)] {
+            let request = read(flag);
+            let Ask::Questions(questions) = request.ask() else {
+                panic!("questions")
+            };
+            assert!(
+                questions.iter().all(Question::allow_custom_answer),
+                "{flag:?}"
+            );
+            let sent = request.answer(own_words()).as_ref().map(sent).ok();
+            assert_eq!(
+                sent.map(|v| v["answers"].clone()),
+                Some(json!({ "color": "Green", "size": "Large" })),
+                "{flag:?}"
+            );
+        }
+        assert_eq!(
+            read(Some(false)).answer(own_words()).err(),
+            Some(AnswerError::NoOwnWords(QuestionId::new("color")))
         );
     }
 

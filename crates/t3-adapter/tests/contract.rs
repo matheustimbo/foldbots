@@ -1203,21 +1203,43 @@ async fn an_approval_and_answers_reach_the_agent() {
             answers_received(&lab, 2).await[1],
             json!({ "answers": { "color": { "answers": ["Blue"] } } })
         );
+
+        // A Codex question says nothing of the owner's own words, which T3 Code then takes.
+        let own_words = scripted_thread_in(&client, &project).await;
+        start_run(&client, &own_words, "please lab-ask:question").await;
+        let [request] = wait_for_pending(&client, &own_words)
+            .await
+            .try_into()
+            .expect("one");
+        let Ask::Questions(questions) = request.ask() else {
+            panic!("{request:?}")
+        };
+        assert!(questions[0].allow_custom_answer());
+        let respond = request
+            .answer(BTreeMap::from([(
+                QuestionId::new("color"),
+                Answer::Text("Green".into()),
+            )]))
+            .expect("own words are taken");
+        answering.call(respond).await.expect("answer in own words");
+        assert_eq!(
+            answers_received(&lab, 3).await[2],
+            json!({ "answers": { "color": { "answers": ["Green"] } } })
+        );
         lab.finish().await;
     })
     .await;
 }
 
-/// Why the adapter checks an answer against what the request offered: T3 Code does not. It takes
-/// a decision outside the four its own client offers, and an answer in the owner's words to a
-/// question that takes only its options, and passes both to the agent.
+/// Why the adapter checks a decision against what the request offered: T3 Code does not. It takes
+/// a decision outside the four its own client offers and passes it to the agent.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
 async fn t3_code_passes_on_an_answer_the_request_did_not_offer() {
     each_binary(|bin| async move {
         let lab = Lab::start_with_scripted_provider(&bin, SCRIPTED_CODEX).await;
         let client = lab.operator().await;
-        let (project, command) = scripted_thread(&lab, &client).await;
+        let (_, command) = scripted_thread(&lab, &client).await;
         start_run(&client, &command, "please lab-ask:command").await;
         let [request] = wait_for_pending(&client, &command)
             .await
@@ -1240,32 +1262,6 @@ async fn t3_code_passes_on_an_answer_the_request_did_not_offer() {
         assert_eq!(
             answers_received(&lab, 1).await,
             [json!({ "decision": "acceptForSession" })]
-        );
-
-        let question = scripted_thread_in(&client, &project).await;
-        start_run(&client, &question, "please lab-ask:question").await;
-        let [request] = wait_for_pending(&client, &question)
-            .await
-            .try_into()
-            .expect("one");
-        let own_words = BTreeMap::from([(QuestionId::new("color"), Answer::Text("Green".into()))]);
-        assert_eq!(
-            request.answer(own_words).err(),
-            Some(AnswerError::NoOwnWords(QuestionId::new("color")))
-        );
-        client
-            .call(RawCommand(json!({
-                "type": "runtime-request.respond",
-                "commandId": CommandId::random(),
-                "threadId": question,
-                "requestId": request.id(),
-                "answers": { "color": "Green" },
-            })))
-            .await
-            .expect("T3 Code takes words the question did not offer");
-        assert_eq!(
-            answers_received(&lab, 2).await[1],
-            json!({ "answers": { "color": { "answers": ["Green"] } } })
         );
         lab.finish().await;
     })

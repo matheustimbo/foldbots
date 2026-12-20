@@ -121,11 +121,16 @@ and no `supportsFeedback`.
 - `runtime-request.respond` with `decision` reaches Codex as `{"decision": …}`. With
   `answers: {"color": "Blue"}` it reaches Codex as `{"answers": {"color": {"answers": ["Blue"]}}}`.
   (`an_approval_and_answers_reach_the_agent`)
-- T3 Code does not check an answer against what the request offered. It takes `acceptAlways`,
-  which its own client never offers, and passes Codex `acceptForSession`. It takes free words for
-  a question without `allowCustomAnswer` and passes them on. The adapter therefore checks a
-  decision or an answer against the request and refuses the rest with `AnswerError`, sending
-  nothing. (`t3_code_passes_on_an_answer_the_request_did_not_offer`)
+- T3 Code does not check a decision against what the request offered. It takes `acceptAlways`,
+  which its own client never offers, and passes Codex `acceptForSession`. The adapter therefore
+  checks a decision or an answer against the request and refuses the rest with `AnswerError`,
+  sending nothing. (`t3_code_passes_on_an_answer_the_request_did_not_offer`)
+- A question takes the owner's own words unless it says `allowCustomAnswer: false`: T3 Code's
+  client tests only `=== false` (`pendingUserInput.ts`), and the Codex question the lab raises
+  carries no such field. The adapter reads it the same way, and the words reach Codex as
+  `{"answers": {"color": {"answers": ["Green"]}}}`. (`an_approval_and_answers_reach_the_agent`)
+  A question that says `false` is read from the source and unit tests only: neither the Codex nor
+  the Claude adapter in T3 Code sets the field.
 - `thread.user-input.dismiss` is taken only for a `user_input` request whose response capability
   is `message`, which T3 Code then answers with `cancel` (read in the source, not exercised).
 
@@ -160,8 +165,8 @@ apart from one it never made.
 - Approval options a provider names, `supportsFeedback: true` and feedback T3 Code accepts,
   `not_resumable`, and the `expired` and `cancelled` statuses. Unit tests cover how the adapter
   reads them.
-- Questions with `multiSelect` or `allowCustomAnswer`, and answers with several options or the
-  owner's own words. Unit tests only.
+- Questions with `multiSelect` or `allowCustomAnswer: false`, and answers with several options.
+  Unit tests only.
 - Long threads. The snapshot can leave older turn items out (`hasMoreHistory`,
   `turnItemsOmitLocalVisible`), and a pending request whose item it leaves out reads as
   `Ask::Unread` until the item arrives. Whether `getThreadProjection` bounds `turnItems` is not
