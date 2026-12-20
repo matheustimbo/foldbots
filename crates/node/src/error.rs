@@ -26,6 +26,24 @@ pub enum ExitError {
     #[error("socket directory {path}: {reason}")]
     InvalidSocketDir { path: PathBuf, reason: &'static str },
 
+    /// The socket's directory, or its parent, could be changed by someone other than this
+    /// process's user. Nothing was changed.
+    #[error("{path}: {reason}")]
+    UnsafeSocketDir { path: PathBuf, reason: &'static str },
+
+    /// Something answers on the socket path already, most likely another exit. Nothing was
+    /// changed. Each exit needs its own directory.
+    #[error("{path} is in use by a running server; each exit needs its own directory")]
+    SocketInUse { path: PathBuf },
+
+    /// The socket path does not fit in a Unix socket address. Nothing was created or removed.
+    #[error("socket path {path} is longer than the {limit} bytes a Unix socket address holds")]
+    SocketPathTooLong { path: PathBuf, limit: usize },
+
+    /// [`Exit::open`](crate::Exit::open) was called outside a Tokio runtime.
+    #[error("an exit opens only inside a Tokio runtime")]
+    NoRuntime,
+
     /// A file system or network call failed.
     #[error("{context}: {source}")]
     Io {

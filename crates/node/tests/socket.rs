@@ -129,3 +129,128 @@ async fn a_socket_directory_that_is_not_a_directory_is_refused() {
         Err(ExitError::InvalidSocketDir { .. })
     ));
 }
+
+fn is_socket(path: &std::path::Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|found| found.file_type().is_socket())
+}
+
+#[tokio::test]
+async fn a_live_socket_is_not_taken_over() {
+    let lab = Lab::new();
+    let config = lab.config("bot-a", "http://127.0.0.1:9", None);
+    let dir = config.dir.clone();
+    let first = Exit::open(config, Tools::default()).expect("first exit");
+
+    let mut second = lab.config("bot-b", "http://127.0.0.1:9", None);
+    second.dir = dir.clone();
+    match Exit::open(second, Tools::default()) {
+        Err(ExitError::SocketInUse { path }) => assert_eq!(path, first.socket()),
+        other => panic!("{other:?}"),
+    }
+    // The first exit still owns its socket and serves on it.
+    serves(&first).await;
+    assert_eq!(
+        first.decisions().len(),
+        1,
+        "the second exit must not have served"
+    );
+}
+
+#[tokio::test]
+async fn a_parent_others_can_write_is_refused_before_anything_changes() {
+    let lab = Lab::new();
+    for mode in [0o777, 0o770, 0o722, 0o1777] {
+        let parent = lab.path(&format!("shared-{mode:o}"));
+        fs::create_dir(&parent).expect("mkdir");
+        fs::set_permissions(&parent, fs::Permissions::from_mode(mode)).expect("chmod");
+        let mut config = lab.config("bot-a", "http://127.0.0.1:9", None);
+        config.dir = parent.join("bot-a-egress");
+        match Exit::open(config, Tools::default()) {
+            Err(ExitError::UnsafeSocketDir { path, .. }) => assert_eq!(path, parent),
+            other => panic!("parent mode {mode:o}: {other:?}"),
+        }
+        assert!(
+            fs::read_dir(&parent).expect("read").next().is_none(),
+            "mode {mode:o}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_directory_owned_by_another_user_is_refused_before_anything_changes() {
+    assert_ne!(
+        rustix::process::geteuid().as_raw(),
+        0,
+        "this test needs a user other than root: root owns /usr, so the exit would make it private"
+    );
+    let lab = Lab::new();
+    let mut config = lab.config("bot-a", "http://127.0.0.1:9", None);
+    config.dir = "/usr".into();
+    let before = mode(std::path::Path::new("/usr"));
+    match Exit::open(config, Tools::default()) {
+        Err(ExitError::UnsafeSocketDir { path, .. }) => {
+            assert_eq!(path, std::path::Path::new("/usr"))
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(mode(std::path::Path::new("/usr")), before);
+}
+
+#[tokio::test]
+async fn a_socket_path_too_long_for_an_address_is_refused_before_anything_changes() {
+    let lab = Lab::new();
+    let base = lab.dir.path().as_os_str().len();
+    // One byte more than an address can hold once the separator and the socket's name are added.
+    let limit = node::MAX_SOCKET_PATH;
+    let name_len = limit + 1 - base - 1 - 1 - SOCKET_NAME.len();
+    let mut config = lab.config("bot-a", "http://127.0.0.1:9", None);
+    config.dir = lab.path(&"d".repeat(name_len));
+    let dir = config.dir.clone();
+    assert_eq!(dir.join(SOCKET_NAME).as_os_str().len(), limit + 1);
+    match Exit::open(config, Tools::default()) {
+        Err(error @ ExitError::SocketPathTooLong { .. }) => {
+            let shown = error.to_string();
+            assert!(shown.contains(&limit.to_string()), "{shown}");
+            assert!(shown.contains(&*dir.to_string_lossy()), "{shown}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!dir.exists());
+
+    // At the limit it opens.
+    let mut config = lab.config("bot-a", "http://127.0.0.1:9", None);
+    config.dir = lab.path(&"d".repeat(name_len - 1));
+    let exit = Exit::open(config, Tools::default()).expect("at the limit");
+    serves(&exit).await;
+}
+
+#[tokio::test]
+async fn dropping_an_exit_removes_its_socket() {
+    let lab = Lab::new();
+    let config = lab.config("bot-a", "http://127.0.0.1:9", None);
+    let dir = config.dir.clone();
+    let exit = Exit::open(config, Tools::default()).expect("open");
+    let socket = exit.socket().to_owned();
+    assert!(is_socket(&socket));
+    drop(exit);
+    assert!(!socket.exists(), "the socket is still there");
+    assert!(dir.is_dir());
+
+    // The directory takes a new exit at once.
+    let mut config = lab.config("bot-b", "http://127.0.0.1:9", None);
+    config.dir = dir;
+    let exit = Exit::open(config, Tools::default()).expect("reopen");
+    serves(&exit).await;
+}
+
+#[test]
+fn opening_outside_a_runtime_is_an_error() {
+    let lab = Lab::new();
+    let config = lab.config("bot-a", "http://127.0.0.1:9", None);
+    let dir = config.dir.clone();
+    match Exit::open(config, Tools::default()) {
+        Err(ExitError::NoRuntime) => {}
+        other => panic!("{other:?}"),
+    }
+    assert!(!dir.exists());
+}

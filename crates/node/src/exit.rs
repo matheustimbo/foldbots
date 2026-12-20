@@ -81,13 +81,14 @@ pub trait ToolsEndpoint: Send + Sync + 'static {
 #[derive(Debug)]
 pub struct ExitConfig {
     pub bot: BotId,
-    /// The directory that holds the socket. The sandbox sees this directory and nothing else of
-    /// the host.
+    /// The directory that holds the socket, one per exit. Its parent must exist, belong to this
+    /// process's user or to root, and be closed to writes from group and others. The sandbox
+    /// sees this directory, read-only, and nothing else of the host.
     pub dir: PathBuf,
     pub upstream: Upstream,
 }
 
-/// One bot's exit. Dropping it stops the exit and every connection on it.
+/// One bot's exit. Dropping it stops the exit and every connection on it, and removes its socket.
 pub struct Exit {
     bot: BotId,
     socket: PathBuf,
@@ -113,10 +114,11 @@ struct Shared<T> {
 }
 
 impl Exit {
-    /// Binds the socket and starts serving. Call it inside a Tokio runtime.
+    /// Binds the socket and starts serving. Call it inside a Tokio runtime with I/O and time
+    /// enabled. Outside any runtime it fails with [`ExitError::NoRuntime`] and changes nothing.
     pub fn open<T: ToolsEndpoint>(config: ExitConfig, tools: T) -> Result<Self, ExitError> {
-        let socket = config.dir.join(SOCKET_NAME);
-        let listener = socket::bind(&config.dir, &socket)?;
+        tokio::runtime::Handle::try_current().map_err(|_| ExitError::NoRuntime)?;
+        let (listener, socket) = socket::bind(&config.dir, SOCKET_NAME)?;
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             // Ignores `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and the system's proxy settings,
@@ -159,6 +161,9 @@ impl Exit {
 impl Drop for Exit {
     fn drop(&mut self) {
         self.serving.abort();
+        // Best effort. No other exit can own this path while this one is open: `open` refuses a
+        // socket that answers.
+        let _ = std::fs::remove_file(&self.socket);
     }
 }
 

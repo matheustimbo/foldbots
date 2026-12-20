@@ -28,9 +28,17 @@
 //! - **Failures are answers.** A body over [`MAX_REQUEST_BODY`] gets 413 and goes nowhere. An
 //!   upstream that cannot be reached gets 502. Bad HTTP ends that one connection. Nothing the
 //!   bot sends makes the exit panic.
-//! - **The socket is private.** Its directory is mode 700 and the socket 600. At open, a leftover
-//!   socket is removed. A symlink or any other file in its place is left alone, and the exit
-//!   does not open.
+//! - **The socket is private, and its place cannot be redirected.** Its directory is mode 700
+//!   and the socket 600. The directory must belong to this process's user, and its parent to
+//!   that user or to root, closed to writes from group and others; otherwise the exit does not
+//!   open and nothing changes. So only the host's own user can swap a path between two steps of
+//!   [`Exit::open`], and that user is not an adversary here. The steps run on an open handle of
+//!   the directory wherever `rustix` has a form that also works on macOS; binding uses the path.
+//!   A socket path longer than [`MAX_SOCKET_PATH`] fails before anything is created.
+//! - **One exit per directory.** At open, a leftover socket is removed only when nothing answers
+//!   on it. One that answers fails with [`ExitError::SocketInUse`] and is left alone, so each
+//!   exit needs its own directory. A symlink or any other file in the socket's place is left
+//!   alone too, and the exit does not open. Dropping the exit removes its socket.
 //! - **Every request is logged, and only its shape.** [`Exit::decisions`] holds the route, the
 //!   method, and the path without its query, cut to [`LOGGED_PATH_LEN`] bytes.
 //!
@@ -45,9 +53,10 @@
 //!   came.
 //! - **No idle timeout.** A bot that opens connections and sends nothing holds them. Only its own
 //!   exit is affected.
-//! - **The sandbox is not built here.** That the sandbox sees the socket's directory and nothing
-//!   else is the launcher's job. Mode 600 keeps out other users, not other processes of the same
-//!   user outside the sandbox.
+//! - **The sandbox is not built here.** That the sandbox sees the socket's directory, read-only,
+//!   and nothing else is the launcher's job. A bot that could write there could put a symlink or
+//!   a file in the socket's place for the next open. Mode 600 keeps out other users, not other
+//!   processes of the same user outside the sandbox.
 //! - **Checks run once, at open.** A host process that later swaps the socket's directory or the
 //!   credential file is not detected.
 //! - **The log lives in memory.** It keeps the newest [`DECISIONS_KEPT`] decisions and is gone
@@ -67,4 +76,5 @@ pub use exit::{
 };
 pub use log::{DECISIONS_KEPT, Decision, LOGGED_PATH_LEN};
 pub use route::{Route, route};
+pub use socket::MAX_SOCKET_PATH;
 pub use upstream::{Credential, CredentialKind, Upstream};
