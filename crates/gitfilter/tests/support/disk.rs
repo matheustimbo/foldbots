@@ -180,10 +180,12 @@ pub fn is_fifo(path: &Path) -> bool {
 /// of the bot's git directory, which the launcher makes.
 pub fn store_heads(dir: &Path) {
     for entry in fs::read_dir(dir).unwrap().flatten() {
-        let path = entry.path();
+        let mut path = entry.path();
         if entry.file_name() == "HEAD" {
-            fs::rename(&path, dir.join(super::STORED_HEAD)).unwrap();
-        } else if entry.file_type().unwrap().is_dir() {
+            path = dir.join(super::STORED_HEAD);
+            fs::rename(entry.path(), &path).unwrap();
+        }
+        if entry.file_type().unwrap().is_dir() {
             store_heads(&path);
         }
     }

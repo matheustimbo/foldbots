@@ -3,11 +3,12 @@
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 
-use rustix::fs::{Dir, FileType, Mode, OFlags, Stat};
+use rustix::fs::{Dir, Mode, OFlags};
 use rustix::io::Errno;
 
 use crate::backing::{
-    Root, casefolded, is_repository, is_repository_to_a_mode_change, open_in, repo_names, stat_in,
+    Root, casefolded, is_folder, is_repository, is_repository_to_a_mode_change, open_in,
+    repo_names, stat_in,
 };
 use crate::limits::WALK_ENTRIES;
 use crate::policy::{Found, Name, ProjectPath, RepoNames};
@@ -102,19 +103,11 @@ pub fn holds_repository(root: &Root, path: &ProjectPath) -> Result<bool, Errno> 
     Ok(false)
 }
 
-/// Whether a listed entry of type `kind` is a folder, asking `stat` when the listing does not
-/// say.
-fn is_folder(kind: FileType, stat: impl FnOnce() -> Result<Stat, Errno>) -> Result<bool, Errno> {
-    Ok(match kind {
-        FileType::Directory => true,
-        FileType::Unknown => FileType::from_raw_mode(stat()?.st_mode) == FileType::Directory,
-        _ => false,
-    })
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use rustix::fs::FileType;
+
     use super::*;
 
     /// D6: an entry the listing gives no type for, and that cannot be looked at, fails the walk

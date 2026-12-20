@@ -8,9 +8,10 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use rustix::fs::{self, AtFlags, Mode, OFlags, ResolveFlags, Stat};
+use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, ResolveFlags, Stat};
 use rustix::io::Errno;
 
+use crate::limits::WALK_ENTRIES;
 use crate::policy::{Name, ProjectPath, RepoNames, Side};
 
 const RESOLVE: ResolveFlags = ResolveFlags::BENEATH
@@ -191,6 +192,47 @@ impl Root {
         for name in path.components() {
             disk = disk.join(&on_disk(self.side, name).ok_or(Errno::NOENT)?);
         }
+        self.open_disk(&disk, flags, mode)
+    }
+
+    /// The path of an entry named `HEAD` on disk at or below this root, if there is one: in the
+    /// bot's git directory only the host can have put it there. Symlinks are not followed. Past
+    /// [`WALK_ENTRIES`] entries, below [`crate::limits::PATH_DEPTH`] folders, or on another
+    /// filesystem, the answer is `EXDEV`.
+    pub fn find_head(&self) -> Result<Option<ProjectPath>, Errno> {
+        let mut pending = vec![ProjectPath::root()];
+        let mut seen = 0usize;
+        while let Some(path) = pending.pop() {
+            let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NONBLOCK;
+            let mut dir = fs::Dir::new(self.open_disk(&path, flags, Mode::empty())?)?;
+            while let Some(entry) = dir.read() {
+                let entry = entry?;
+                let bytes = entry.file_name().to_bytes();
+                if bytes == b"." || bytes == b".." {
+                    continue;
+                }
+                seen += 1;
+                if seen > WALK_ENTRIES {
+                    return Err(Errno::XDEV);
+                }
+                let name = Name::new(OsStr::from_bytes(bytes)).ok_or(Errno::IO)?;
+                let below = path.join(&name);
+                if bytes == b"HEAD" {
+                    return Ok(Some(below));
+                }
+                if is_folder(entry.file_type(), || stat_in(&dir.fd()?, &name))? {
+                    if !below.fits() {
+                        return Err(Errno::XDEV);
+                    }
+                    pending.push(below);
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Opens a path beneath this root, given by the names on disk.
+    fn open_disk(&self, disk: &ProjectPath, flags: OFlags, mode: Mode) -> Result<OwnedFd, Errno> {
         retry(|| {
             fs::openat2(
                 &self.fd,
@@ -245,6 +287,19 @@ pub fn open_in(dir: &OwnedFd, name: &Name, flags: OFlags, mode: Mode) -> Result<
             mode,
             RESOLVE,
         )
+    })
+}
+
+/// Whether a listed entry of type `kind` is a folder, asking `stat` when the listing does not
+/// say.
+pub fn is_folder(
+    kind: FileType,
+    stat: impl FnOnce() -> Result<Stat, Errno>,
+) -> Result<bool, Errno> {
+    Ok(match kind {
+        FileType::Directory => true,
+        FileType::Unknown => FileType::from_raw_mode(stat()?.st_mode) == FileType::Directory,
+        _ => false,
     })
 }
 
@@ -352,6 +407,39 @@ mod tests {
             .unwrap()
             .ignores_case(dir)
             .unwrap()
+    }
+
+    /// E4: the start finds a `HEAD` at any depth of the bot's git directory, below folders by
+    /// their names on disk, and refuses past the walk's bound.
+    #[test]
+    fn a_head_is_found_at_any_depth_within_the_bound() {
+        let base = tempfile::tempdir().unwrap();
+        let find = || Root::new(base.path(), Side::BotGit).unwrap().find_head();
+        let deep = base.path().join("x").join(STORED_HEAD).join("y");
+        stdfs::create_dir_all(&deep).unwrap();
+        assert_eq!(find(), Ok(None));
+        stdfs::write(deep.join("HEAD"), "").unwrap();
+        let found = find().unwrap().unwrap().to_os_string();
+        assert_eq!(found, OsStr::new("x/.foldbots-HEAD/y/HEAD"));
+        stdfs::remove_file(deep.join("HEAD")).unwrap();
+        // The three folders count as entries.
+        for i in 0..WALK_ENTRIES - 3 {
+            stdfs::write(deep.join(i.to_string()), "").unwrap();
+        }
+        assert_eq!(find(), Ok(None));
+        stdfs::write(deep.join("one-more"), "").unwrap();
+        assert_eq!(find(), Err(Errno::XDEV));
+
+        let tall = tempfile::tempdir().unwrap();
+        let mut at = tall.path().to_path_buf();
+        for _ in 0..crate::limits::PATH_DEPTH {
+            at.push("d");
+        }
+        stdfs::create_dir_all(&at).unwrap();
+        let find = || Root::new(tall.path(), Side::BotGit).unwrap().find_head();
+        assert_eq!(find(), Ok(None));
+        stdfs::create_dir(at.join("d")).unwrap();
+        assert_eq!(find(), Err(Errno::XDEV));
     }
 
     /// D3: the start tells a case-sensitive folder by an entry, or by its own name in its parent.

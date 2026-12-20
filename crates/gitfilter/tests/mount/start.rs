@@ -117,3 +117,29 @@ exec timeout 20 "$BIN" --project "$P" --bot-git "$L/botgit" --mount "$L/alias/in
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains("is inside the project"), "{err}");
 }
+
+/// E4: an entry named `HEAD` at any depth of the bot's git directory refuses the start, and the
+/// refusal names its path. The stored form the lab's helper makes, a folder named `HEAD` with a
+/// `HEAD` inside included, starts.
+#[test]
+#[ignore = "mounts a filesystem: run with `mise run gitfilter`"]
+fn start_refuses_a_head_at_any_depth() {
+    let lab = Lab::new();
+    for (folder, head) in [("a", "a/HEAD"), ("a/b", "a/b/HEAD")] {
+        fs::create_dir_all(lab.botgit.join(folder)).unwrap();
+        fs::write(lab.botgit.join(head), "ref: refs/heads/main\n").unwrap();
+        refused_because(
+            &lab.project,
+            &lab.botgit,
+            &lab.mnt,
+            "holds an entry named HEAD",
+        );
+        let (_, err) = refused(&lab.project, &lab.botgit, &lab.mnt);
+        assert!(err.contains(head), "{head} not named in {err:?}");
+        fs::remove_dir_all(lab.botgit.join("a")).unwrap();
+    }
+    fs::create_dir_all(lab.botgit.join("x/HEAD/y")).unwrap();
+    fs::write(lab.botgit.join("x/HEAD/y/HEAD"), "").unwrap();
+    support::store_heads(&lab.botgit);
+    Filter::start(&lab.project, &lab.botgit, &lab.mnt, &[]).stop();
+}

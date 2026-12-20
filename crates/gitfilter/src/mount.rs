@@ -48,6 +48,10 @@ pub enum StartError {
     Project(PathBuf, io::Error),
     #[error("the bot's git directory {0} {1}")]
     BotGit(PathBuf, &'static str),
+    #[error(
+        "the bot's git directory {0} holds an entry named HEAD at {1}. The filter stores HEAD as .foldbots-HEAD at every depth, so that git on the host takes no folder of it as a repository: create it empty, or rename each HEAD to .foldbots-HEAD"
+    )]
+    BotGitHead(PathBuf, PathBuf),
     #[error("cannot open the bot's git directory {0}: {1}")]
     BotGitOpen(PathBuf, io::Error),
     #[error("cannot tell where the project's .git at {0} leads: {1}")]
@@ -277,16 +281,17 @@ fn open_bot_git(
     if places.contains(&Place::Holds) {
         return refuse("holds the project's own git directory");
     }
-    match rustix::fs::statat(root.fd(), "HEAD", rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
-        Err(rustix::io::Errno::NOENT) => {}
-        Ok(_) => {
-            return refuse(
-                "holds an entry named HEAD. The filter stores HEAD as .foldbots-HEAD at every depth, so that git on the host takes no folder of it as a repository: create it empty, or rename each HEAD to .foldbots-HEAD",
-            );
-        }
-        Err(err) => return Err(StartError::BotGitOpen(at.clone(), err.into())),
+    match root.find_head() {
+        Ok(None) => Ok(root),
+        Ok(Some(head)) => Err(StartError::BotGitHead(
+            at.clone(),
+            PathBuf::from(head.to_os_string()),
+        )),
+        Err(rustix::io::Errno::XDEV) => refuse(
+            "holds more entries or deeper folders than the filter checks for HEAD at start, or another filesystem",
+        ),
+        Err(err) => Err(StartError::BotGitOpen(at.clone(), err.into())),
     }
-    Ok(root)
 }
 
 fn check_mountpoint(
