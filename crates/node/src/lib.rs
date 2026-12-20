@@ -148,6 +148,10 @@
 //!   of bots it runs.
 //! - **Checks run once, at open.** A host process that later swaps the socket's directory or the
 //!   credential file is not detected.
+//! - **The checks on the socket's place read owner and mode bits only.** An access control list
+//!   that lets another user write a directory is not seen, and neither is a filesystem whose
+//!   owner and mode are made up at mount, such as FAT, exFAT, 9p or NFS with squashed ids. Keep
+//!   the socket's directory on a local filesystem with plain permissions.
 //! - **The log lives in memory.** It keeps the newest [`DECISIONS_KEPT`] decisions and is gone
 //!   when the exit drops.
 //! - **HTTP/1 only, on both sides.**

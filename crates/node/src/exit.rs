@@ -187,10 +187,10 @@ impl Exit {
 
 impl Drop for Exit {
     fn drop(&mut self) {
-        // The entry goes first, while the listener still answers: until then `open` refuses this
-        // place, so no newer exit can have bound there. Aborting closes the listener on another
-        // thread, after which a newer exit may replace the socket at any time, and the entry
-        // check leaves such a socket alone anyway.
+        // The entry's own check is what keeps a newer exit's socket safe: it removes the entry
+        // only while it is still the file this exit bound. It goes first so the common case
+        // leaves nothing behind: once the listener is closed, on another thread, a newer exit
+        // may replace the socket at any time.
         self.entry.remove();
         self.serving.abort();
     }
@@ -342,8 +342,12 @@ async fn read_body<T>(
     let read = async {
         // Room for the whole reservation, so the bytes never move while they arrive. Memory
         // pages are taken only as bytes land in them, so a small body that reserved its route's
-        // cap does not cost the cap.
-        let mut held = Vec::with_capacity(reserved);
+        // cap does not cost the cap. A host that cannot give the room answers 503: a plain
+        // `with_capacity` would abort the process, and every bot's exit with it.
+        let mut held = Vec::<u8>::new();
+        if held.try_reserve_exact(reserved).is_err() {
+            return Err(status(StatusCode::SERVICE_UNAVAILABLE));
+        }
         while let Some(frame) = incoming.frame().await {
             let Ok(frame) = frame else {
                 return Err(status(StatusCode::BAD_REQUEST));

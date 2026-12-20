@@ -2,8 +2,8 @@
 //!
 //! The directory's parent is resolved to its canonical path first, and every directory from the
 //! root down to that parent must belong to this process's user or to root and be closed to
-//! writes from group and others, unless its sticky bit is set. So no other user can rename or
-//! replace any component of the path, and binding and the probe for a live socket, which have no
+//! writes from group and others, unless its sticky bit is set. So, by owner and mode bits, no
+//! other user can rename or replace any component of the path, and binding and the probe for a live socket, which have no
 //! handle form, can go by that path. The steps on the directory itself run on an open handle of
 //! it where `rustix` has a form that also works on macOS: `fstat`, `fchmod`, `statat`,
 //! `unlinkat` and `chmodat`.
