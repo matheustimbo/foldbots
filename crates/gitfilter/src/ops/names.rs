@@ -103,7 +103,7 @@ impl Filter {
                     })?;
                     let key = self.backing.root(side).key_of(&stat)?;
                     if let Some(node) = st.table.find(key) {
-                        self.judge_change(&st.table, node, false)?;
+                        self.judge_change(&st.table, node, None)?;
                     }
                 }
                 // Every cap before the open: an `O_TRUNC` refused later would have emptied it.

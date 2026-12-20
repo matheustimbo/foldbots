@@ -127,9 +127,14 @@ impl Filter {
     }
 
     fn found(&self, place: Place<'_>) -> Res<Found> {
+        self.found_for(place, false)
+    }
+
+    /// [`Filter::found`]; `mode_alone` as [`scan::found`] takes it.
+    fn found_for(&self, place: Place<'_>, mode_alone: bool) -> Res<Found> {
         match place.side {
             Side::BotGit => Ok(Found::default()),
-            Side::Project => scan::found(self.backing.root(Side::Project), place.path),
+            Side::Project => scan::found(self.backing.root(Side::Project), place.path, mode_alone),
         }
     }
 
@@ -143,17 +148,19 @@ impl Filter {
     }
 
     /// Every path of `node` must allow a change to it, and nothing below a casefold folder
-    /// changes.
-    fn judge_change(&self, table: &Table, node: NodeId, mode: bool) -> Res<()> {
+    /// changes. `changes` is `None` for an open that writes.
+    fn judge_change(&self, table: &Table, node: NodeId, changes: Option<&Changes>) -> Res<()> {
         if table.node(node)?.below_fold {
             return Err(Errno::ROFS);
         }
+        let mode = changes.is_some_and(|c| c.mode.is_some());
+        let mode_alone = changes.is_some_and(Changes::mode_alone);
         let side = table.side(node)?;
         for path in table.paths(node)? {
             let at = Place { side, path: &path };
             self.judge(Op::Change {
                 at,
-                found: self.found(at)?,
+                found: self.found_for(at, mode_alone)?,
                 mode,
             })?;
         }

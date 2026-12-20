@@ -24,6 +24,17 @@ pub struct Changes {
     pub times: Option<Timestamps>,
 }
 
+impl Changes {
+    /// The mode changes, and nothing else.
+    pub fn mode_alone(&self) -> bool {
+        self.mode.is_some()
+            && self.uid.is_none()
+            && self.gid.is_none()
+            && self.size.is_none()
+            && self.times.is_none()
+    }
+}
+
 /// The open flags the daemon passes to the real file, from those the kernel sent.
 #[derive(Debug)]
 pub struct OpenRequest {
@@ -91,7 +102,7 @@ impl Filter {
     pub fn setattr(&self, node: NodeId, changes: &Changes, fh: Option<u64>) -> Res<Reply> {
         let mut st = self.state()?;
         let side = st.table.side(node)?;
-        self.judge_change(&st.table, node, changes.mode.is_some())?;
+        self.judge_change(&st.table, node, Some(changes))?;
         if let Some(fh) = fh {
             let (fd, _) = st.handles.file(fh, Some(node))?;
             self.apply(fd, changes)?;
@@ -205,7 +216,7 @@ impl Filter {
             return Err(Errno::ISDIR);
         }
         if request.writes {
-            self.judge_change(&st.table, node, false)?;
+            self.judge_change(&st.table, node, None)?;
         }
         st.handles.file_room()?;
         let located = self.locate(&st.table, node)?;

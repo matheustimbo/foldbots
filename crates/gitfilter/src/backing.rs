@@ -255,8 +255,7 @@ pub fn stat_in(dir: &impl AsFd, name: &Name) -> Result<Stat, Errno> {
 
 /// Which of git's repository names `dir` holds, looked up as git looks them up: the filesystem
 /// folds letter case where the folder does. A name that cannot be looked up counts as present, so
-/// what the daemon cannot see is judged as a repository, unless `dir` itself cannot be searched:
-/// then git, which runs as the same user, sees none of its names either.
+/// what the daemon cannot see is judged as a repository.
 pub fn repo_names(dir: &impl AsFd) -> RepoNames {
     let [head, commondir, objects, refs] = RepoNames::NAMES.map(|name| present(dir, name));
     RepoNames {
@@ -273,13 +272,19 @@ pub fn is_repository(dir: &impl AsFd) -> bool {
     present(dir, "HEAD") && repo_names(dir).is_repository()
 }
 
+/// [`is_repository`] for a change of `dir`'s mode alone, which shows or hides names but changes
+/// none: a folder that cannot be searched is none, since git, which runs as the same user, sees
+/// none of its names either. So the bot can undo its own `chmod 000`.
+pub fn is_repository_to_a_mode_change(dir: &impl AsFd) -> bool {
+    fs::accessat(dir, ".", fs::Access::EXEC_OK, AtFlags::EACCESS).is_ok() && is_repository(dir)
+}
+
 /// Whether `name` is in `dir`, for [`repo_names`].
 fn present(dir: &impl AsFd, name: &str) -> bool {
-    match fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Err(Errno::NOENT) => false,
-        Err(Errno::ACCESS) => fs::accessat(dir, ".", fs::Access::EXEC_OK, AtFlags::EACCESS).is_ok(),
-        _ => true,
-    }
+    !matches!(
+        fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW),
+        Err(Errno::NOENT)
+    )
 }
 
 /// Whether lookups in this folder ignore letter case, `None` when its flags cannot be read.

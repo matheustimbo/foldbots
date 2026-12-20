@@ -16,6 +16,7 @@ use crate::policy::{Policy, ProjectPath, Side};
 use crate::table::{GIT_ROOT, NodeId, ROOT};
 
 mod bounds;
+mod locked;
 
 struct Lab {
     dir: tempfile::TempDir,

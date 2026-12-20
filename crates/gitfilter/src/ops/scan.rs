@@ -6,14 +6,18 @@ use std::os::unix::ffi::OsStrExt;
 use rustix::fs::{Dir, FileType, Mode, OFlags, Stat};
 use rustix::io::Errno;
 
-use crate::backing::{Root, casefolded, is_repository, open_in, repo_names, stat_in};
+use crate::backing::{
+    Root, casefolded, is_repository, is_repository_to_a_mode_change, open_in, repo_names, stat_in,
+};
 use crate::limits::WALK_ENTRIES;
-use crate::policy::{Found, Name, ProjectPath};
+use crate::policy::{Found, Name, ProjectPath, RepoNames};
 
 /// Whether a folder on the way to `path`, the root included, or `path` itself when it is a
 /// folder, is a repository to git; and which of git's names the folder holding `path` has. A
 /// folder on the way that is gone ends the walk: a folder that is not there is no repository.
-pub fn found(root: &Root, path: &ProjectPath) -> Result<Found, Errno> {
+/// `mode_alone`: the request changes `path`'s mode and nothing else
+/// ([`is_repository_to_a_mode_change`]).
+pub fn found(root: &Root, path: &ProjectPath, mode_alone: bool) -> Result<Found, Errno> {
     let mut dir = root.open(
         &ProjectPath::root(),
         OFlags::PATH | OFlags::DIRECTORY,
@@ -41,6 +45,7 @@ pub fn found(root: &Root, path: &ProjectPath) -> Result<Found, Errno> {
     }
     found.siblings = repo_names(&dir);
     match open_in(&dir, name, OFlags::PATH | OFlags::DIRECTORY, Mode::empty()) {
+        Ok(entry) if mode_alone => found.in_repository |= is_repository_to_a_mode_change(&entry),
         Ok(entry) => found.in_repository |= is_repository(&entry),
         Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => {}
         Err(err) => return Err(err),
@@ -49,7 +54,9 @@ pub fn found(root: &Root, path: &ProjectPath) -> Result<Found, Errno> {
 }
 
 /// Whether the folder at `path` holds, at any depth, an entry named `.git`, a folder git takes as
-/// a repository, or a non-ASCII name in a case-insensitive folder. Symlinks are not followed.
+/// a repository, or a non-ASCII name in a case-insensitive folder. Symlinks are not followed. A
+/// folder's repository names are read from its listing, in any ASCII letter case, so a folder that
+/// can be read but not searched still shows them.
 /// Past [`WALK_ENTRIES`] entries, or below [`crate::limits::PATH_DEPTH`] folders, the answer is
 /// `EXDEV`, as is a folder on another filesystem; a folder that cannot be read, or an entry the
 /// listing gives no type for and that cannot be looked at, fails the walk.
@@ -62,10 +69,8 @@ pub fn holds_repository(root: &Root, path: &ProjectPath) -> Result<bool, Errno> 
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NONBLOCK,
             Mode::empty(),
         )?;
-        if is_repository(&fd) {
-            return Ok(true);
-        }
         let fold = casefolded(&fd);
+        let mut names = RepoNames::default();
         let mut dir = Dir::new(fd)?;
         while let Some(entry) = dir.read() {
             let entry = entry?;
@@ -81,6 +86,7 @@ pub fn holds_repository(root: &Root, path: &ProjectPath) -> Result<bool, Errno> 
             if name.is_git() || (fold && !name.is_ascii()) {
                 return Ok(true);
             }
+            names = names.with(&name);
             if is_folder(entry.file_type(), || stat_in(&dir.fd()?, &name))? {
                 let below = path.join(&name);
                 if !below.fits() {
@@ -88,6 +94,9 @@ pub fn holds_repository(root: &Root, path: &ProjectPath) -> Result<bool, Errno> 
                 }
                 pending.push(below);
             }
+        }
+        if names.is_repository() {
+            return Ok(true);
         }
     }
     Ok(false)

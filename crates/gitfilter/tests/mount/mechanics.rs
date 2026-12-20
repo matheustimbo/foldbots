@@ -250,3 +250,39 @@ fn a_folder_the_bot_locked_can_be_unlocked() {
     assert_eq!(seen, [Ok(()); 3]);
     assert!(!lab.project.join("d").exists());
 }
+
+/// E1: a folder the owner left readable but not searchable (mode `0400`) that holds `HEAD` and
+/// `commondir` has a repository's shape. Neither it nor its parent moves through the mount.
+#[test]
+#[ignore = "mounts a filesystem: run with `mise run gitfilter`"]
+fn a_repository_the_walk_cannot_search_does_not_move() {
+    for at_filter in [false, true] {
+        let lab = Lab::new();
+        let r = lab.project.join("a/r");
+        fs::create_dir_all(&r).unwrap();
+        fs::write(r.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(r.join("commondir"), "..\n").unwrap();
+        fs::set_permissions(&r, fs::Permissions::from_mode(0o400)).unwrap();
+        let filter = at_filter.then(|| lab.filter(&[]));
+        let at = if at_filter { &lab.mnt } else { &lab.project };
+        let moved = [
+            fs::rename(at.join("a/r"), at.join("a/r2")).map_err(errno),
+            fs::rename(at.join("a"), at.join("a2")).map_err(errno),
+        ];
+        if let Some(filter) = filter {
+            filter.stop();
+        }
+        let status = Command::new("chmod")
+            .args(["-R", "u+rwx"])
+            .arg(&lab.project)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        if at_filter {
+            assert_eq!(moved, [Err(Errno::PERM); 2]);
+            assert!(lab.project.join("a/r/HEAD").exists());
+        } else {
+            assert_eq!(moved, [Ok(()); 2], "control");
+        }
+    }
+}
