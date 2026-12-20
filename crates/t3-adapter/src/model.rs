@@ -1,0 +1,251 @@
+//! What T3 Code answers, reduced to the fields this project reads. Unknown fields are ignored.
+//! A declared field that is missing fails the decode, which surfaces as `T3Error::Decode`.
+
+use crate::ids::{AttachmentId, EnvironmentId, MessageId, ProjectId, ProviderInstanceId, ThreadId};
+use crate::secret::SignedPath;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// A string enum that keeps values it does not know, so one new value in T3 Code does not make a
+/// whole projection unreadable.
+macro_rules! open_enum {
+    ($(#[$doc:meta])* $name:ident { $($variant:ident = $wire:literal),* $(,)? }) => {
+        $(#[$doc])*
+        #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+        pub enum $name {
+            $($variant,)*
+            /// A value this adapter does not know yet.
+            Other(String),
+        }
+
+        impl $name {
+            pub fn as_str(&self) -> &str {
+                match self {
+                    $(Self::$variant => $wire,)*
+                    Self::Other(value) => value,
+                }
+            }
+        }
+
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(self.as_str())
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let value = String::deserialize(deserializer)?;
+                Ok(match value.as_str() {
+                    $($wire => Self::$variant,)*
+                    _ => Self::Other(value),
+                })
+            }
+        }
+    };
+}
+
+open_enum!(
+    /// Who made a message or a thread.
+    Actor { User = "user", Agent = "agent", System = "system" }
+);
+open_enum!(
+    /// Which surface a message or a thread came from.
+    CreationSource {
+        Web = "web",
+        Mobile = "mobile",
+        Mcp = "mcp",
+        Provider = "provider",
+        Server = "server",
+    }
+);
+open_enum!(Role { User = "user", Assistant = "assistant", System = "system" });
+open_enum!(AttachmentKind { File = "file", Image = "image" });
+
+/// `GET /.well-known/t3/environment`, readable without a session.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentDescriptor {
+    pub environment_id: EnvironmentId,
+    pub server_version: String,
+    pub orchestration_protocol_version: u32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    pub provider_instances: BTreeMap<ProviderInstanceId, ProviderInstance>,
+}
+
+/// One provider instance in T3 Code's settings: a driver and where its binary and home live.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderInstance {
+    pub driver: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub config: ProviderInstanceConfig,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderInstanceConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_path: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    pub id: ProjectId,
+}
+
+/// T3 Code's answer to an accepted command. The same command id always gets the same sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct CommandReceipt {
+    pub sequence: u64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadProjection {
+    pub thread: ThreadSummary,
+    pub messages: Vec<Message>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadSummary {
+    pub id: ThreadId,
+    pub project_id: ProjectId,
+    pub title: String,
+    pub archived_at: Option<String>,
+    pub settled_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    pub id: MessageId,
+    pub thread_id: ThreadId,
+    pub role: Role,
+    pub text: String,
+    pub created_by: Actor,
+    pub creation_source: CreationSource,
+    pub attachments: Vec<Attachment>,
+}
+
+/// A file on a message. The same shape goes out on `message.dispatch` and comes back in a
+/// projection, but T3 Code gives the stored file a new id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attachment {
+    #[serde(rename = "type")]
+    pub kind: AttachmentKind,
+    pub id: AttachmentId,
+    pub name: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct SearchResult {
+    pub matches: Vec<SearchMatch>,
+}
+
+/// One thread that matched, with the message its snippet came from.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchMatch {
+    pub thread_id: ThreadId,
+    pub project_id: ProjectId,
+    #[serde(default)]
+    pub message_id: Option<MessageId>,
+    pub snippet: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadUrl {
+    /// The id to put on the message. T3 Code replaces it when it stores the message.
+    pub attachment_id: AttachmentId,
+    pub(crate) relative_url: SignedPath,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetUrl {
+    pub(crate) relative_url: SignedPath,
+}
+
+/// One item of `orchestration.subscribeThread`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ThreadStreamItem {
+    #[serde(rename_all = "camelCase")]
+    Snapshot {
+        snapshot_sequence: u64,
+        projection: ThreadProjection,
+    },
+    Event {
+        sequence: u64,
+        event: ThreadEvent,
+    },
+    /// The snapshot and the events before it have all arrived.
+    Synchronized,
+    /// An item kind this adapter does not read.
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "type", content = "payload")]
+pub enum ThreadEvent {
+    #[serde(rename = "message.updated")]
+    MessageUpdated(Message),
+    /// An event type this adapter does not read.
+    #[serde(other)]
+    Other,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn an_unknown_creation_source_is_kept() {
+        let source: CreationSource =
+            serde_json::from_value(json!("relay")).unwrap_or(CreationSource::Web);
+        assert_eq!(source, CreationSource::Other("relay".into()));
+        assert_eq!(serde_json::to_value(&source).ok(), Some(json!("relay")));
+    }
+
+    #[test]
+    fn a_stream_event_of_an_unknown_type_decodes_as_other() {
+        let item: Result<ThreadStreamItem, _> = serde_json::from_value(json!({
+            "kind": "event",
+            "sequence": 4,
+            "event": { "id": "e", "type": "run.updated", "payload": { "anything": 1 } }
+        }));
+        assert!(matches!(
+            item,
+            Ok(ThreadStreamItem::Event {
+                sequence: 4,
+                event: ThreadEvent::Other
+            })
+        ));
+    }
+
+    #[test]
+    fn a_message_without_created_by_fails_to_decode() {
+        let message = serde_json::from_value::<Message>(json!({
+            "id": "m", "threadId": "t", "role": "user", "text": "hi",
+            "creationSource": "web", "attachments": []
+        }));
+        assert!(message.is_err());
+    }
+}

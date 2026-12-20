@@ -1,0 +1,124 @@
+//! Commands for `orchestration.dispatchCommand`, tagged by `type` the way T3 Code reads them.
+
+use crate::ids::{MessageId, ProjectId, ProviderInstanceId, ThreadId};
+use crate::model::{Actor, Attachment, CreationSource};
+use serde::Serialize;
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "type")]
+pub enum Command {
+    #[serde(rename = "thread.create")]
+    ThreadCreate(ThreadCreate),
+    #[serde(rename = "message.dispatch")]
+    MessageDispatch(MessageDispatch),
+    #[serde(rename = "thread.stop", rename_all = "camelCase")]
+    ThreadStop { thread_id: ThreadId },
+    #[serde(rename = "thread.settle", rename_all = "camelCase")]
+    ThreadSettle { thread_id: ThreadId },
+    #[serde(rename = "thread.archive", rename_all = "camelCase")]
+    ThreadArchive { thread_id: ThreadId },
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelSelection {
+    pub instance_id: ProviderInstanceId,
+    pub model: String,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RuntimeMode {
+    FullAccess,
+    ApprovalRequired,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InteractionMode {
+    Default,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadCreate {
+    pub thread_id: ThreadId,
+    pub project_id: ProjectId,
+    pub title: String,
+    pub model_selection: ModelSelection,
+    pub runtime_mode: RuntimeMode,
+    pub interaction_mode: InteractionMode,
+    pub branch: Option<String>,
+    pub worktree_path: Option<PathBuf>,
+    pub created_by: Actor,
+    pub creation_source: CreationSource,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageDispatch {
+    pub thread_id: ThreadId,
+    pub message_id: MessageId,
+    pub text: String,
+    pub attachments: Vec<Attachment>,
+    pub created_by: Actor,
+    pub creation_source: CreationSource,
+    pub dispatch_mode: DispatchMode,
+    /// Start a new provider session without the thread's earlier context.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fresh_context: Option<bool>,
+}
+
+/// When the message's run starts.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DispatchMode {
+    /// Store the message and prepare its run without starting it.
+    DeferStart,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_deferred_message_serializes_as_t3_reads_it() {
+        let command = Command::MessageDispatch(MessageDispatch {
+            thread_id: ThreadId::new("t"),
+            message_id: MessageId::new("m"),
+            text: "hi".into(),
+            attachments: vec![],
+            created_by: Actor::User,
+            creation_source: CreationSource::Web,
+            dispatch_mode: DispatchMode::DeferStart,
+            fresh_context: Some(true),
+        });
+        assert_eq!(
+            serde_json::to_value(&command).ok(),
+            Some(json!({
+                "type": "message.dispatch",
+                "threadId": "t",
+                "messageId": "m",
+                "text": "hi",
+                "attachments": [],
+                "createdBy": "user",
+                "creationSource": "web",
+                "dispatchMode": { "type": "defer_start" },
+                "freshContext": true
+            }))
+        );
+    }
+
+    #[test]
+    fn a_thread_command_serializes_with_its_type() {
+        let command = Command::ThreadSettle {
+            thread_id: ThreadId::new("t"),
+        };
+        assert_eq!(
+            serde_json::to_value(&command).ok(),
+            Some(json!({ "type": "thread.settle", "threadId": "t" }))
+        );
+    }
+}
