@@ -30,6 +30,42 @@ use t3_adapter::rpc::{
 use t3_adapter::secret::SessionToken;
 use t3_adapter::{Subscription, T3Client, T3Error, environment};
 
+/// Asserts that a value T3 Code sent is the one the test expects, without printing either. A
+/// failing contract test's output can reach a public CI log, and what T3 Code sent can hold
+/// anything, so no assertion in this file prints it.
+macro_rules! assert_sent {
+    ($sent:expr, $expected:expr, $what:expr $(,)?) => {
+        assert!($sent == $expected, "{} is not what the test expects", $what)
+    };
+}
+
+/// Which way a call went, naming no value T3 Code sent.
+fn outcome<T>(result: &Result<T, T3Error>) -> &'static str {
+    match result {
+        Ok(_) => "an answer",
+        Err(T3Error::InvalidInput { .. }) => "InvalidInput",
+        Err(T3Error::Connection { .. }) => "Connection",
+        Err(T3Error::Status { .. }) => "Status",
+        Err(T3Error::Auth { .. }) => "Auth",
+        Err(T3Error::ForeignPath { .. }) => "ForeignPath",
+        Err(T3Error::Disconnected) => "Disconnected",
+        Err(T3Error::Timeout { .. }) => "Timeout",
+        Err(T3Error::Rejected { .. }) => "Rejected",
+        Err(T3Error::Defect { .. }) => "Defect",
+        Err(T3Error::Decode { .. }) => "Decode",
+        Err(T3Error::Cli { .. }) => "Cli",
+    }
+}
+
+/// The one request in `requests`.
+fn only(requests: Vec<PendingRequest>) -> PendingRequest {
+    let count = requests.len();
+    let Ok([request]) = <[PendingRequest; 1]>::try_from(requests) else {
+        panic!("expected one pending request, read {count}")
+    };
+    request
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
 async fn environment_descriptor_needs_no_session() {
@@ -37,7 +73,11 @@ async fn environment_descriptor_needs_no_session() {
         let lab = Lab::start(&bin).await;
         let descriptor = environment(&lab.endpoint()).await.expect("environment");
         assert!(!descriptor.environment_id.as_str().is_empty());
-        assert_eq!(descriptor.orchestration_protocol_version, 2);
+        assert_sent!(
+            descriptor.orchestration_protocol_version,
+            2,
+            "the orchestration protocol version"
+        );
         assert!(!descriptor.server_version.is_empty());
         lab.finish().await;
     })
@@ -54,7 +94,11 @@ async fn an_operate_session_answers_a_unary_call() {
             .call(GetSettings {})
             .await
             .expect("server.getSettings");
-        assert!(settings.provider_instances.is_empty(), "{settings:?}");
+        assert!(
+            settings.provider_instances.is_empty(),
+            "a fresh lab lists {} provider instances",
+            settings.provider_instances.len()
+        );
         lab.finish().await;
     })
     .await;
@@ -71,16 +115,16 @@ async fn a_deferred_message_is_stored_with_its_author() {
         dispatch(&client, Command::MessageDispatch(message.clone())).await;
 
         let stored = projection(&client, &thread).await;
-        assert_eq!(stored.thread.id, thread);
+        assert_sent!(stored.thread.id, thread, "the thread id");
         let found = stored
             .messages
             .iter()
             .find(|m| m.id == message.message_id)
             .expect("message in projection");
-        assert_eq!(found.text, "a deferred hello");
-        assert_eq!(found.role, Role::User);
-        assert_eq!(found.created_by, Actor::User);
-        assert_eq!(found.creation_source, CreationSource::Web);
+        assert_sent!(found.text, "a deferred hello", "the stored text");
+        assert_sent!(found.role, Role::User, "the role");
+        assert_sent!(found.created_by, Actor::User, "the author");
+        assert_sent!(found.creation_source, CreationSource::Web, "the source");
         lab.finish().await;
     })
     .await;
@@ -102,9 +146,9 @@ async fn the_same_command_id_twice_is_one_command() {
 
         let (first, second) = tokio::join!(client.call(send()), client.call(send()));
         let (first, second) = (first.expect("first send"), second.expect("second send"));
-        assert_eq!(first.sequence, second.sequence);
+        assert_sent!(first.sequence, second.sequence, "the second sequence");
         let replay = client.call(send()).await.expect("replay");
-        assert_eq!(replay.sequence, first.sequence);
+        assert_sent!(replay.sequence, first.sequence, "the replay's sequence");
 
         let stored = projection(&client, &thread).await;
         assert_eq!(
@@ -133,7 +177,7 @@ async fn an_uploaded_file_travels_on_a_message_and_downloads_intact() {
             .upload_attachment("offer.txt", "text/plain", bytes.clone())
             .await
             .expect("upload");
-        assert_eq!(upload.size_bytes, bytes.len() as u64);
+        assert_sent!(upload.size_bytes, bytes.len() as u64, "the uploaded size");
 
         let mut message = deferred(&thread, "the file");
         message.attachments = vec![upload.clone()];
@@ -146,12 +190,12 @@ async fn an_uploaded_file_travels_on_a_message_and_downloads_intact() {
             .flat_map(|m| &m.attachments)
             .find(|a| a.name == "offer.txt")
             .expect("stored attachment by file name");
-        assert_ne!(
-            file.id, upload.id,
+        assert!(
+            file.id != upload.id,
             "T3 Code gives the stored file its own id"
         );
         let downloaded = client.download_asset(&file.id).await.expect("download");
-        assert_eq!(downloaded, bytes);
+        assert_sent!(downloaded, bytes, "the downloaded file");
         lab.finish().await;
     })
     .await;
@@ -187,9 +231,9 @@ async fn a_message_sent_with_the_cli_shows_up() {
             .find(|m| m.text == text)
             .expect("CLI message in projection");
         // The CLI speaks to T3 Code as an MCP client, so T3 Code records it as an agent's message.
-        assert_eq!(found.created_by, Actor::Agent);
-        assert_eq!(found.creation_source, CreationSource::Mcp);
-        assert_eq!(found.role, Role::User);
+        assert_sent!(found.created_by, Actor::Agent, "the author");
+        assert_sent!(found.creation_source, CreationSource::Mcp, "the source");
+        assert_sent!(found.role, Role::User, "the role");
         dispatch(
             &client,
             Command::ThreadStop {
@@ -222,7 +266,7 @@ async fn a_subscription_delivers_another_clients_messages() {
             .expect("first item decodes");
         assert!(
             matches!(first, ThreadStreamItem::Snapshot { .. }),
-            "{first:?}"
+            "the first item is not a snapshot"
         );
 
         // T3 Code stops a stream after a few unacked chunks (8 on 0.1.17), so twenty messages
@@ -282,7 +326,8 @@ async fn an_interrupt_ends_a_stream_and_the_connection_goes_on() {
             first
                 .iter()
                 .any(|f| f["_tag"] == "Chunk" && f["requestId"] == "1"),
-            "{first:?}"
+            "no chunk for the subscription in {} frames",
+            first.len()
         );
         send_frame(&mut socket, json!({ "_tag": "Ack", "requestId": "1" })).await;
         send_frame(
@@ -294,7 +339,7 @@ async fn an_interrupt_ends_a_stream_and_the_connection_goes_on() {
         let mut ended = false;
         while !ended {
             for frame in next_frames(&mut socket).await {
-                assert_ne!(frame["_tag"], "Defect", "{frame}");
+                assert!(frame["_tag"] != "Defect", "T3 Code sent a Defect");
                 ended |= frame["_tag"] == "Exit" && frame["requestId"] == "1";
             }
         }
@@ -309,7 +354,8 @@ async fn an_interrupt_ends_a_stream_and_the_connection_goes_on() {
             answer.iter().any(|f| f["_tag"] == "Exit"
                 && f["requestId"] == "2"
                 && f["exit"]["_tag"] == "Success"),
-            "{answer:?}"
+            "no successful Exit for the call in {} frames",
+            answer.len()
         );
         drop(socket);
         lab.finish().await;
@@ -435,7 +481,8 @@ async fn search_finds_settled_threads_and_skips_archived_ones() {
             found.matches.iter().any(
                 |m| m.thread_id == thread && m.message_id.as_ref() == Some(&message.message_id)
             ),
-            "{found:?}"
+            "the message not found among {} matches",
+            found.matches.len()
         );
 
         dispatch(
@@ -455,13 +502,12 @@ async fn search_finds_settled_threads_and_skips_archived_ones() {
         let after_settle = projection(&client, &thread).await;
         assert!(
             after_settle.thread.settled_at.is_some(),
-            "{:?}",
-            after_settle.thread
+            "the thread has no settledAt"
         );
         let settled = search().await.expect("search after settle");
         assert!(
             settled.matches.iter().any(|m| m.thread_id == thread),
-            "settled thread not found: {settled:?}"
+            "settled thread not found"
         );
 
         dispatch(
@@ -474,7 +520,7 @@ async fn search_finds_settled_threads_and_skips_archived_ones() {
         let archived = search().await.expect("search after archive");
         assert!(
             !archived.matches.iter().any(|m| m.thread_id == thread),
-            "archived thread found: {archived:?}"
+            "archived thread found"
         );
 
         let stored = projection(&client, &thread).await;
@@ -494,7 +540,8 @@ async fn a_token_the_server_never_issued_is_refused_as_auth() {
         let result = within("connect", T3Client::connect(&lab.endpoint(), &forged)).await;
         assert!(
             matches!(result, Err(T3Error::Auth { status: 401 | 403 })),
-            "{result:?}"
+            "the forged token ended in {}, not Auth with 401 or 403",
+            outcome(&result)
         );
         lab.finish().await;
     })
@@ -516,15 +563,15 @@ async fn a_read_session_is_refused_a_mutation_and_still_reads() {
                 command: Command::MessageDispatch(deferred(&thread, "not allowed")),
             })
             .await;
-        match refused {
+        match &refused {
             Err(T3Error::Rejected { tag, cause }) => {
-                assert_eq!(tag, "orchestration.dispatchCommand");
+                assert_eq!(*tag, "orchestration.dispatchCommand");
                 assert!(
                     cause.to_string().contains("orchestration:operate"),
-                    "{cause}"
+                    "the refusal does not name the orchestration:operate scope"
                 );
             }
-            other => panic!("expected Rejected, got {other:?}"),
+            other => panic!("expected Rejected, got {}", outcome(other)),
         }
         let stored = projection(&reader, &thread).await;
         assert!(stored.messages.is_empty());
@@ -561,13 +608,21 @@ async fn a_provider_instance_written_to_settings_reads_back() {
             .call(UpdateSettings { patch })
             .await
             .expect("server.updateSettings");
-        assert_eq!(written.provider_instances.get(&id), Some(&instance));
+        assert_sent!(
+            written.provider_instances.get(&id),
+            Some(&instance),
+            "the written instance"
+        );
 
         let read = admin
             .call(GetSettings {})
             .await
             .expect("server.getSettings");
-        assert_eq!(read.provider_instances.get(&id), Some(&instance));
+        assert_sent!(
+            read.provider_instances.get(&id),
+            Some(&instance),
+            "the instance read back"
+        );
         lab.finish().await;
     })
     .await;
@@ -603,18 +658,19 @@ async fn messages_and_files_survive_a_restart_and_a_replay_stays_single() {
             .iter()
             .find(|m| m.id == message.message_id)
             .expect("message after restart");
-        assert_eq!(kept.text, "before the restart");
+        assert_sent!(kept.text, "before the restart", "the kept text");
         let file = kept
             .attachments
             .iter()
             .find(|a| a.name == "kept.txt")
             .expect("file after restart");
-        assert_eq!(
+        assert_sent!(
             client
                 .download_asset(&file.id)
                 .await
                 .expect("download after restart"),
-            bytes
+            bytes,
+            "the file after the restart"
         );
 
         let replay = client
@@ -624,7 +680,7 @@ async fn messages_and_files_survive_a_restart_and_a_replay_stays_single() {
             })
             .await
             .expect("replay after restart");
-        assert_eq!(replay.sequence, receipt.sequence);
+        assert_sent!(replay.sequence, receipt.sequence, "the replay's sequence");
         let stored = projection(&client, &thread).await;
         assert_eq!(
             stored
@@ -681,17 +737,17 @@ async fn fresh_context_reaches_the_run_of_its_message() {
                 .find(|run| run["userMessageId"] == message.as_str())
                 .map(|run| run["freshContext"].clone())
         };
-        assert_eq!(
+        assert_sent!(
             fresh_context_of(&message.message_id),
             Some(json!(true)),
-            "{runs}"
+            "freshContext of the message's run"
         );
         assert!(
             matches!(
                 fresh_context_of(&earlier.message_id),
                 Some(serde_json::Value::Null | serde_json::Value::Bool(false))
             ),
-            "{runs}"
+            "freshContext of the earlier run is set or missing"
         );
         lab.finish().await;
     })
@@ -713,12 +769,15 @@ async fn an_unknown_tag_fails_typed_and_the_connection_keeps_working() {
     each_binary(|bin| async move {
         let lab = Lab::start(&bin).await;
         let client = lab.operator().await;
-        match client.call(NoSuchCall {}).await {
+        match &client.call(NoSuchCall {}).await {
             Err(T3Error::Rejected { tag, cause }) => {
-                assert_eq!(tag, "t3bots.noSuchCall");
-                assert!(cause.to_string().contains("t3bots.noSuchCall"), "{cause}");
+                assert_eq!(*tag, "t3bots.noSuchCall");
+                assert!(
+                    cause.to_string().contains("t3bots.noSuchCall"),
+                    "the refusal does not name the call"
+                );
             }
-            other => panic!("expected Rejected, got {other:?}"),
+            other => panic!("expected Rejected, got {}", outcome(other)),
         }
         client
             .call(GetSettings {})
@@ -760,7 +819,11 @@ async fn killing_the_server_ends_pending_calls_and_streams_with_disconnected() {
         lab.kill();
 
         let call = within("the pending call", pending).await.expect("task");
-        assert!(matches!(call, Err(T3Error::Disconnected)), "{call:?}");
+        assert!(
+            matches!(call, Err(T3Error::Disconnected)),
+            "the pending call ended in {}",
+            outcome(&call)
+        );
         let item = within("the stream's end", async {
             loop {
                 match stream.next().await {
@@ -772,7 +835,8 @@ async fn killing_the_server_ends_pending_calls_and_streams_with_disconnected() {
         .await;
         assert!(
             matches!(item, Some(Err(T3Error::Disconnected))),
-            "the stream ended without Disconnected: {item:?}"
+            "the stream ended without Disconnected: {}",
+            item.as_ref().map_or("no item", outcome)
         );
         assert!(
             within("the stream after Disconnected", stream.next())
@@ -799,7 +863,8 @@ async fn the_lab_sees_a_provider_process_that_starts() {
         let seen = lab.provider_evidence().await;
         assert!(
             seen.iter().any(|line| line.contains("/usr/bin/tail")),
-            "the stand-in ran unseen: {seen:?}"
+            "the stand-in ran unseen ({} lines of evidence)",
+            seen.len()
         );
         lab.finish().await;
     })
@@ -817,7 +882,8 @@ async fn the_lab_sees_a_provider_that_t3_code_reports_installed() {
         assert!(
             seen.iter()
                 .any(|line| line.starts_with("T3 Code resolved provider")),
-            "T3 Code resolved the stand-in unseen: {seen:?}"
+            "T3 Code resolved the stand-in unseen ({} lines of evidence)",
+            seen.len()
         );
         lab.finish().await;
     })
@@ -834,7 +900,8 @@ async fn the_lab_sees_a_scripted_provider_that_runs_another_program() {
         let seen = lab.provider_evidence().await;
         assert!(
             seen.iter().any(|line| line.contains("/usr/bin/tail")),
-            "the scripted provider ran another program unseen: {seen:?}"
+            "the scripted provider ran another program unseen ({} lines of evidence)",
+            seen.len()
         );
         lab.finish().await;
     })
@@ -858,14 +925,19 @@ async fn a_scripted_lab_still_sees_a_provider_t3_code_finds_on_its_own() {
                     .iter()
                     .any(|p| p.instance_id == SCRIPTED_INSTANCE && p.installed)
             })
-            .unwrap_or_else(|| panic!("no check saw the scripted instance installed: {checks:?}"));
+            .unwrap_or_else(|| {
+                panic!(
+                    "none of {} checks saw the scripted instance installed",
+                    checks.len()
+                )
+            });
         assert!(
             check.reported.iter().any(|id| id == "codex"),
-            "the guard missed the PATH provider: {check:?}"
+            "the guard missed the PATH provider"
         );
         assert!(
             !check.reported.iter().any(|id| id == SCRIPTED_INSTANCE),
-            "the guard reported the lab's own scripted instance: {check:?}"
+            "the guard reported the lab's own scripted instance"
         );
         lab.finish().await;
     })
@@ -1086,7 +1158,7 @@ async fn wait_for_pending(client: &T3Client, thread: &ThreadId) -> Vec<PendingRe
                 .call(GetPendingRequests::new(thread.clone()))
                 .await
                 .expect("pending requests");
-            assert_eq!(&read.thread_id, thread);
+            assert_sent!(&read.thread_id, thread, "the projection's thread");
             if !read.requests.is_empty() {
                 return read.requests;
             }
@@ -1109,7 +1181,11 @@ async fn requests_of_each_kind_are_read_while_they_wait() {
             .call(GetPendingRequests::new(quiet.clone()))
             .await
             .expect("pending requests of a quiet thread");
-        assert!(none.requests.is_empty(), "{:?}", none.requests);
+        assert!(
+            none.requests.is_empty(),
+            "a quiet thread waits on {} requests",
+            none.requests.len()
+        );
 
         let mut asked = Vec::new();
         for kind in ["command", "file-change", "question"] {
@@ -1127,26 +1203,22 @@ async fn requests_of_each_kind_are_read_while_they_wait() {
             ApprovalDecision::Accept,
         ];
 
-        let [command] = command.as_slice() else {
-            panic!("{command:?}")
-        };
-        assert_eq!(command.kind(), &RequestKind::Command);
-        assert_eq!(command.thread_id(), &asked[0]);
+        let command = only(command);
+        assert_sent!(command.kind(), &RequestKind::Command, "the kind");
+        assert_sent!(command.thread_id(), &asked[0], "the thread");
         assert!(
             command.created_at().starts_with("20"),
-            "{}",
-            command.created_at()
+            "the created time does not start with a year"
         );
         assert!(
             matches!(
                 command.response_capability(),
                 ResponseCapability::Live { .. }
             ),
-            "{:?}",
-            command.response_capability()
+            "the response capability is not live"
         );
         let Ask::Approval(approval) = command.ask() else {
-            panic!("{command:?}")
+            panic!("the command request reads as no approval")
         };
         // A prompt is a command line, which can hold a credential: it is never printed.
         assert!(
@@ -1155,37 +1227,45 @@ async fn requests_of_each_kind_are_read_while_they_wait() {
                 .is_some_and(|p| p.starts_with("printf lab")),
             "the prompt does not name the lab's command"
         );
-        assert_eq!(approval.reason(), Some("The lab asks to run a command."));
+        assert_sent!(
+            approval.reason(),
+            Some("The lab asks to run a command."),
+            "the command's reason"
+        );
         let offered: Vec<_> = approval
             .options()
             .iter()
             .map(|o| o.decision().clone())
             .collect();
-        assert_eq!(offered, default_decisions);
+        assert_sent!(offered, default_decisions, "the offered decisions");
 
-        let [file_change] = file_change.as_slice() else {
-            panic!("{file_change:?}")
-        };
-        assert_eq!(file_change.kind(), &RequestKind::FileChange);
+        let file_change = only(file_change);
+        assert_sent!(file_change.kind(), &RequestKind::FileChange, "the kind");
         let Ask::Approval(approval) = file_change.ask() else {
-            panic!("{file_change:?}")
+            panic!("the file change request reads as no approval")
         };
-        assert_eq!(approval.reason(), Some("The lab asks to change a file."));
+        assert_sent!(
+            approval.reason(),
+            Some("The lab asks to change a file."),
+            "the file change's reason"
+        );
 
-        let [question] = question.as_slice() else {
-            panic!("{question:?}")
-        };
-        assert_eq!(question.kind(), &RequestKind::UserInput);
+        let question = only(question);
+        assert_sent!(question.kind(), &RequestKind::UserInput, "the kind");
         let Ask::Questions(questions) = question.ask() else {
-            panic!("{question:?}")
+            panic!("the question request reads as no questions")
         };
         let [color] = questions.as_slice() else {
-            panic!("{questions:?}")
+            panic!("expected one question, read {}", questions.len())
         };
-        assert_eq!(color.id(), &QuestionId::new("color"));
-        assert_eq!(color.question(), "Which color does the lab paint?");
+        assert_sent!(color.id(), &QuestionId::new("color"), "the question id");
+        assert_sent!(
+            color.question(),
+            "Which color does the lab paint?",
+            "the question"
+        );
         let answers: Vec<&str> = color.options().iter().map(QuestionOption::answer).collect();
-        assert_eq!(answers, ["Red", "Blue"]);
+        assert_sent!(answers, ["Red", "Blue"], "the options' answers");
 
         lab.finish().await;
     })
@@ -1228,26 +1308,21 @@ async fn an_approval_and_answers_reach_the_agent() {
         let (project, command) = scripted_thread(&lab, &client).await;
 
         start_run(&client, &command, "please lab-ask:command").await;
-        let [request] = wait_for_pending(&client, &command)
-            .await
-            .try_into()
-            .expect("one");
+        let request = only(wait_for_pending(&client, &command).await);
         let respond = request
             .decide(ApprovalDecision::Decline)
             .expect("decline is offered");
         answering.call(respond).await.expect("decline");
-        assert_eq!(
+        assert_sent!(
             answers_received(&lab, 1).await,
-            [json!({ "decision": "decline" })]
+            [json!({ "decision": "decline" })],
+            "what the provider received"
         );
         assert_nothing_pending(&client, &command).await;
 
         let question = scripted_thread_in(&client, &project).await;
         start_run(&client, &question, "please lab-ask:question").await;
-        let [request] = wait_for_pending(&client, &question)
-            .await
-            .try_into()
-            .expect("one");
+        let request = only(wait_for_pending(&client, &question).await);
         let respond = request
             .answer(BTreeMap::from([(
                 QuestionId::new("color"),
@@ -1255,21 +1330,19 @@ async fn an_approval_and_answers_reach_the_agent() {
             )]))
             .expect("Blue is offered");
         answering.call(respond).await.expect("answer");
-        assert_eq!(
+        assert_sent!(
             answers_received(&lab, 2).await[1],
-            json!({ "answers": { "color": { "answers": ["Blue"] } } })
+            json!({ "answers": { "color": { "answers": ["Blue"] } } }),
+            "what the provider received"
         );
         assert_nothing_pending(&client, &question).await;
 
         // A Codex question says nothing of the owner's own words, which T3 Code then takes.
         let own_words = scripted_thread_in(&client, &project).await;
         start_run(&client, &own_words, "please lab-ask:question").await;
-        let [request] = wait_for_pending(&client, &own_words)
-            .await
-            .try_into()
-            .expect("one");
+        let request = only(wait_for_pending(&client, &own_words).await);
         let Ask::Questions(questions) = request.ask() else {
-            panic!("{request:?}")
+            panic!("the question request reads as no questions")
         };
         assert!(questions[0].allow_custom_answer());
         let respond = request
@@ -1279,9 +1352,10 @@ async fn an_approval_and_answers_reach_the_agent() {
             )]))
             .expect("own words are taken");
         answering.call(respond).await.expect("answer in own words");
-        assert_eq!(
+        assert_sent!(
             answers_received(&lab, 3).await[2],
-            json!({ "answers": { "color": { "answers": ["Green"] } } })
+            json!({ "answers": { "color": { "answers": ["Green"] } } }),
+            "what the provider received"
         );
         assert_nothing_pending(&client, &own_words).await;
         lab.finish().await;
@@ -1295,7 +1369,11 @@ async fn assert_nothing_pending(client: &T3Client, thread: &ThreadId) {
         .call(GetPendingRequests::new(thread.clone()))
         .await
         .expect("pending requests");
-    assert!(left.requests.is_empty(), "{:?}", left.requests);
+    assert!(
+        left.requests.is_empty(),
+        "the thread still waits on {} requests",
+        left.requests.len()
+    );
 }
 
 /// Why the adapter checks a decision against what the request offered: T3 Code does not. It takes
@@ -1308,10 +1386,7 @@ async fn t3_code_passes_on_an_answer_the_request_did_not_offer() {
         let client = lab.operator().await;
         let (_, command) = scripted_thread(&lab, &client).await;
         start_run(&client, &command, "please lab-ask:command").await;
-        let [request] = wait_for_pending(&client, &command)
-            .await
-            .try_into()
-            .expect("one");
+        let request = only(wait_for_pending(&client, &command).await);
         assert_eq!(
             request.decide(ApprovalDecision::AcceptAlways).err(),
             Some(AnswerError::NotOffered(ApprovalDecision::AcceptAlways))
@@ -1326,9 +1401,10 @@ async fn t3_code_passes_on_an_answer_the_request_did_not_offer() {
             })))
             .await
             .expect("T3 Code takes acceptAlways");
-        assert_eq!(
+        assert_sent!(
             answers_received(&lab, 1).await,
-            [json!({ "decision": "acceptForSession" })]
+            [json!({ "decision": "acceptForSession" })],
+            "what the provider received"
         );
         lab.finish().await;
     })
@@ -1349,9 +1425,9 @@ async fn watch_until(
                 .await
                 .expect("stream open")
                 .expect("item decodes");
-            let changes = watch
-                .apply(&item)
-                .expect("an item about the watched thread");
+            let Ok(changes) = watch.apply(&item) else {
+                panic!("the watch refused an item of its own thread's stream")
+            };
             if let Some(change) = changes.into_iter().find(|c| wanted(c)) {
                 return change;
             }
@@ -1390,9 +1466,13 @@ async fn the_stream_shows_a_request_arrive_and_go_away() {
         let RequestChange::Raised(request) = raised else {
             unreachable!("matched Raised")
         };
-        assert_eq!(request.kind(), &RequestKind::Command);
-        assert_eq!(request.thread_id(), &thread);
-        assert_eq!(watch.pending(), std::slice::from_ref(&request));
+        assert_sent!(request.kind(), &RequestKind::Command, "the kind");
+        assert_sent!(request.thread_id(), &thread, "the thread");
+        assert_sent!(
+            watch.pending(),
+            std::slice::from_ref(&request),
+            "what the watch holds"
+        );
 
         let late = lab.client(&[Scope::OrchestrationRead]).await;
         let mut late_stream = late
@@ -1406,13 +1486,22 @@ async fn the_stream_shows_a_request_arrive_and_go_away() {
             .expect("stream open")
             .expect("item decodes");
         let mut late_watch = RequestWatch::new(thread.clone());
-        assert_eq!(
+        assert_sent!(
             late_watch.apply(&first),
-            Ok(vec![RequestChange::Raised(request.clone())])
+            Ok(vec![RequestChange::Raised(request.clone())]),
+            "what the late snapshot raises"
         );
         // The same snapshot again raises nothing: the request did not change.
-        assert_eq!(watch.apply(&first), Ok(vec![]));
-        assert_eq!(watch.pending(), std::slice::from_ref(&request));
+        assert_sent!(
+            watch.apply(&first),
+            Ok(vec![]),
+            "what the same snapshot raises again"
+        );
+        assert_sent!(
+            watch.pending(),
+            std::slice::from_ref(&request),
+            "what the watch holds"
+        );
 
         // Another thread's stream names its own thread, and the watch refuses it.
         let other = scripted_thread_in(&client, &project).await;
@@ -1426,14 +1515,19 @@ async fn the_stream_shows_a_request_arrive_and_go_away() {
             .await
             .expect("stream open")
             .expect("item decodes");
-        assert_eq!(
+        assert_sent!(
             watch.apply(&other_first),
             Err(RequestWatchError::OtherThread {
                 watched: thread.clone(),
                 sent: other.clone(),
-            })
+            }),
+            "what the watch makes of another thread's snapshot"
         );
-        assert_eq!(watch.pending(), std::slice::from_ref(&request));
+        assert_sent!(
+            watch.pending(),
+            std::slice::from_ref(&request),
+            "what the watch holds"
+        );
         drop(other_stream);
 
         answering
@@ -1444,14 +1538,19 @@ async fn the_stream_shows_a_request_arrive_and_go_away() {
             matches!(c, RequestChange::Ended { .. })
         })
         .await;
-        assert_eq!(
+        assert_sent!(
             ended,
             RequestChange::Ended {
                 id: request.id().clone(),
                 status: Some(RequestStatus::Resolved),
-            }
+            },
+            "the end of the request"
         );
-        assert_eq!(watch.pending(), []);
+        assert!(
+            watch.pending().is_empty(),
+            "the watch still holds {} requests",
+            watch.pending().len()
+        );
         drop(late_stream);
         drop(stream);
         lab.finish().await;
@@ -1460,12 +1559,13 @@ async fn the_stream_shows_a_request_arrive_and_go_away() {
 }
 
 /// What T3 Code refused, read as a [`RequestRefusal`].
-async fn refused<R: Rpc>(client: &T3Client, call: R) -> RequestRefusal
-where
-    R::Response: std::fmt::Debug,
-{
-    let error = client.call(call).await.expect_err("T3 Code refuses it");
-    RequestRefusal::read(&error).unwrap_or_else(|| panic!("an unread refusal: {error:?}"))
+async fn refused<R: Rpc>(client: &T3Client, call: R) -> RequestRefusal {
+    let result = client.call(call).await;
+    let Err(error) = &result else {
+        panic!("T3 Code took the call")
+    };
+    RequestRefusal::read(error)
+        .unwrap_or_else(|| panic!("a refusal the adapter does not read: {}", outcome(&result)))
 }
 
 /// Each refusal T3 Code can tell apart reads as its own case. An id from another thread reads as
@@ -1480,10 +1580,7 @@ async fn a_refused_answer_says_why_as_far_as_t3_code_tells() {
         let (project, command) = scripted_thread(&lab, &client).await;
         let quiet = scripted_thread_in(&client, &project).await;
         start_run(&client, &command, "please lab-ask:command").await;
-        let [request] = wait_for_pending(&client, &command)
-            .await
-            .try_into()
-            .expect("one");
+        let request = only(wait_for_pending(&client, &command).await);
 
         // The adapter makes an answer only from a request T3 Code sent, so the commands that name
         // another request or thread are built by hand.
@@ -1550,10 +1647,7 @@ async fn a_refused_answer_says_why_as_far_as_t3_code_tells() {
 
         let question = scripted_thread_in(&client, &project).await;
         start_run(&client, &question, "please lab-ask:question").await;
-        let [asked] = wait_for_pending(&client, &question)
-            .await
-            .try_into()
-            .expect("one");
+        let asked = only(wait_for_pending(&client, &question).await);
         // The run waits on the question, so the adapter refuses to put it aside, and T3 Code
         // refuses a dismiss built by hand.
         assert_eq!(asked.dismiss().err(), Some(AnswerError::NotDismissible));
