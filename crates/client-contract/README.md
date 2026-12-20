@@ -110,7 +110,7 @@ A failure for `ts` or `dart` with no failure for `rust` means the generated code
 
 ## What the generator supports
 
-The generator understands only the shapes this contract uses. It throws `UnsupportedSchema` on anything else, so a new shape never becomes an `any` or a `dynamic`:
+The generator understands only the shapes this contract uses. It throws `UnsupportedSchema` on anything else, with the JSON Pointer of the node, so a new shape never becomes an `any` or a `dynamic` and no keyword is dropped. It is not a JSON Schema implementation:
 
 | Shape | Supported as |
 |---|---|
@@ -120,12 +120,19 @@ The generator understands only the shapes this contract uses. It throws `Unsuppo
 | Open enum of camelCase strings | literal union with an unknown case |
 | Open union tagged by one field | sum type with an unknown case |
 
-It refuses:
+Each shape lists the keywords it may hold. Any other keyword stops generation, wherever it appears. It refuses:
 
 - A closed enum or union.
 - A 64-bit integer that is not a `Uint64`, and floating point numbers.
+- A `minimum` or `maximum` that narrows an integer's format, such as `#[schemars(range(min = 1))]`.
+- A `format` on a string, and any keyword beside a `$ref`.
+- A field that may be absent but is not an `Option`, as `#[serde(default)]` on another type makes it.
 - An inline object.
-- A JSON Schema keyword it does not know.
+- A union member without exactly one required camelCase tag, a tag or an enum value that appears twice, and a struct that is a member of two unions.
 - A struct used both as a union member and as a field.
+- A doc comment with a carriage return, a line separator, or another control character. It would end a Dart doc comment early.
+- A type name that another generated type also takes (`ShapeDot`, `ColorUnknown`, `ColorKnown`), or that the generated code or its language uses (`Error`, `Object`, `Map`, `ContractDecodeError`, ...).
+
+In Dart, a field or an enum value named like a Dart keyword or a member the class already has (`default`, `hashCode`, `noSuchMethod`, `toJson`, and for an enum value `values`, `index`, `name`) gets a trailing `_`. No contract name has an `_`, so the new name cannot collide with another.
 
 If you need a new shape, add it to the generator together with a test in `codegen/schema2code.test.mjs`.

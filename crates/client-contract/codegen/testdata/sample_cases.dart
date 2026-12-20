@@ -22,6 +22,7 @@ void main() {
     'roundTrip': full.toJson(),
     'contractVersion': contractVersion,
     'size': full.size.toString(),
+    'name': full.name,
     'unknownColor': switch (unknownColor.color) {
       ColorUnknown(:final raw) => raw,
       ColorKnown() => null,

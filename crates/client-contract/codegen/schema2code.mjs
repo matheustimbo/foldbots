@@ -3,8 +3,9 @@
 //   node schema2code.mjs <schema.json> --ts <out.ts> --dart <out.dart>
 //
 // The schema comes from the Rust types (schemars). This generator accepts only the shapes the
-// contract uses, listed in `classify` and `typeOf`, and throws on anything else, so a new shape
-// never turns into a silent `any` or `dynamic`. No dependencies.
+// contract uses, read in `readSchema`, and throws on anything else with the JSON Pointer of the
+// node: a new shape never turns into a silent `any` or `dynamic`, and no keyword is dropped. It
+// is not a JSON Schema implementation. No dependencies.
 
 import fs from "node:fs";
 
@@ -15,28 +16,10 @@ const unsupported = (where, why) => {
 };
 
 // ---------- reading the schema into a model ----------
-
-const KEYWORDS = new Set([
-  "$schema", "$comment", "$defs", "$ref", "title", "description",
-  "type", "properties", "required", "additionalProperties", "items",
-  "anyOf", "enum", "const", "format", "minimum", "pattern",
-  "x-contract-version", "x-roots",
-]);
-
-// Every keyword anywhere in the schema must be one this generator understands. An unknown one
-// (minLength, oneOf, prefixItems, ...) would otherwise be dropped without a trace.
-function checkKeywords(node, where) {
-  if (Array.isArray(node)) return node.forEach((n, i) => checkKeywords(n, `${where}[${i}]`));
-  if (typeof node !== "object" || node === null) return;
-  for (const [key, value] of Object.entries(node)) {
-    if (!KEYWORDS.has(key)) unsupported(where, `keyword "${key}" is not supported`);
-    if (key === "properties" || key === "$defs") {
-      for (const [name, sub] of Object.entries(value)) checkKeywords(sub, `${where}.${name}`);
-    } else if (key !== "enum" && key !== "required" && key !== "x-roots") {
-      checkKeywords(value, `${where}.${key}`);
-    }
-  }
-}
+//
+// Each node is read as exactly one shape, and a shape names every keyword it may hold. A keyword
+// the shape does not translate stops generation, with the node's JSON Pointer, instead of being
+// dropped: dropping one would make TypeScript and Dart looser than Rust without a trace.
 
 // One spelling per number: no sign, no leading zero. The value is checked against u64::MAX too.
 const U64_PATTERN = "^(0|[1-9][0-9]{0,19})$";
@@ -47,119 +30,229 @@ const INT_RANGES = {
 };
 const TYPE_NAME = /^[A-Z][A-Za-z0-9]*$/;
 const FIELD_NAME = /^[a-z][A-Za-z0-9]*$/;
+// A doc comment holds any text but a line break other than \n: Dart ends a `///` comment at \r,
+// and JavaScript treats U+2028 and U+2029 as line breaks.
+const UNSAFE_DOC = /[\u0000-\u0008\u000b-\u001f\u007f\u2028\u2029]/;
+// Type names the generated code refers to, or that a generated declaration extends, in either
+// language. A contract type with one of these names would shadow it.
+const TAKEN_TYPE_NAMES = new Set([
+  "ContractDecodeError",
+  "Array", "BigInt", "Error", "Number", "Object", "Readonly", "Record", // TypeScript
+  "Enum", "Exception", "Function", "List", "Map", "MapEntry", "Never", "RegExp", "String", // Dart
+]);
 
-const refName = (ref, where) =>
-  ref.startsWith("#/$defs/") ? ref.slice("#/$defs/".length) : unsupported(where, `$ref ${ref} is not local`);
+const pointer = (where, ...keys) => [where, ...keys.map((k) => String(k).replaceAll("~", "~0").replaceAll("/", "~1"))].join("/");
 const pascal = (s) => s[0].toUpperCase() + s.slice(1);
-const isOpenObject = (m) => m.type === "object" && m.additionalProperties === true && !m.properties && !m.$ref;
-const isOpenString = (m) => m.type === "string" && m.enum === undefined && m.const === undefined && !m.pattern;
+const isSchema = (node) => typeof node === "object" && node !== null && !Array.isArray(node);
+
+// Refuses any keyword of `node` outside `allowed`.
+function only(node, where, allowed) {
+  if (!isSchema(node)) unsupported(where, "expected a schema object");
+  for (const key of Object.keys(node)) if (!allowed.includes(key)) unsupported(pointer(where, key), `keyword "${key}" is not supported here`);
+}
+
+function docOf(node, where) {
+  const doc = node.description;
+  if (doc === undefined) return undefined;
+  const at = pointer(where, "description");
+  if (typeof doc !== "string") unsupported(at, "a description must be a string");
+  if (UNSAFE_DOC.test(doc)) unsupported(at, "has a carriage return or another control character, which would end a doc comment early");
+  return doc;
+}
 
 /**
  * The model: named types, each one of
- *   { kind: "u64" } | { kind: "brand" } | { kind: "enum", values: [{ value, doc }] }
- *   | { kind: "object", fields } | { kind: "union", tag, members: [{ name, tag, fields, doc }] }
+ *   { kind: "u64" } | { kind: "brand" } | { kind: "enum", values: [{ value, doc }], unknownDoc }
+ *   | { kind: "object", fields } | { kind: "union", tag, members: [{ name, tag, fields, doc }], unknownDoc }
+ * and each with a `doc` and the `where` it was read from.
  * A field is { name, type, presence: "required" | "nullable" | "optional", doc }.
  * A type expression is { k: "ref", name } | { k: "str" | "bool" } | { k: "int", min, max }
  *   | { k: "list", of } | { k: "map", of }.
  */
 export function readSchema(schema) {
-  checkKeywords(schema, "schema");
+  only(schema, "#", ["$schema", "$comment", "title", "x-contract-version", "x-roots", "$defs"]);
   const version = schema["x-contract-version"];
-  if (!Number.isInteger(version) || version < 1) unsupported("schema", "x-contract-version must be a positive integer");
-  const defs = schema.$defs ?? unsupported("schema", "no $defs");
-  for (const name of Object.keys(defs)) if (!TYPE_NAME.test(name)) unsupported(name, "a type name must be PascalCase");
+  if (!Number.isInteger(version) || version < 1) unsupported("#/x-contract-version", "must be a positive integer");
+  const defs = schema.$defs;
+  if (!isSchema(defs)) unsupported("#/$defs", "expected an object of definitions");
 
-  const typeOf = (p, where) => {
-    if (p.$ref) {
-      const name = refName(p.$ref, where);
-      if (!defs[name]) unsupported(where, `$ref to missing ${name}`);
-      return { k: "ref", name };
-    }
-    if (p.type === "string" && !p.pattern && p.enum === undefined && p.const === undefined) return { k: "str" };
-    if (p.type === "boolean") return { k: "bool" };
-    if (p.type === "integer") {
-      const range = INT_RANGES[p.format];
-      if (!range) unsupported(where, `integer format ${p.format} is not supported; a 64-bit integer is a Uint64`);
-      return { k: "int", min: range[0], max: range[1] };
-    }
-    if (p.type === "array") {
-      if (!p.items || Array.isArray(p.items)) unsupported(where, "an array needs one items schema");
-      return { k: "list", of: typeOf(p.items, `${where}[]`) };
-    }
-    if (p.type === "object" && !p.properties && typeof p.additionalProperties === "object") {
-      return { k: "map", of: typeOf(p.additionalProperties, `${where}{}`) };
-    }
-    return unsupported(where, `field schema ${JSON.stringify(p)} is not supported; name the type in Rust`);
+  const refName = (ref, where) => {
+    const name = typeof ref === "string" && ref.startsWith("#/$defs/") ? ref.slice("#/$defs/".length) : unsupported(where, `$ref ${ref} is not local`);
+    return defs[name] ? name : unsupported(where, `no type ${name}`);
   };
 
-  // A nullable field: `anyOf: [T, {type: null}]`, or for a primitive `type: [T, "null"]`.
-  const nullableOf = (p) => {
-    if (p.anyOf?.length === 2 && p.anyOf.some((a) => a.type === "null" && Object.keys(a).length === 1)) {
-      return p.anyOf.find((a) => a.type !== "null");
+  // The type of a field, an array item, or a map value. Only a field carries a description, and
+  // `field` takes it off first.
+  const typeOf = (p, where) => {
+    if (!isSchema(p)) unsupported(where, "expected a schema object");
+    if (p.$ref !== undefined) {
+      only(p, where, ["$ref"]);
+      return { k: "ref", name: refName(p.$ref, pointer(where, "$ref")) };
+    }
+    switch (p.type) {
+      case "string":
+        only(p, where, ["type"]);
+        return { k: "str" };
+      case "boolean":
+        only(p, where, ["type"]);
+        return { k: "bool" };
+      case "integer": {
+        only(p, where, ["type", "format", "minimum", "maximum"]);
+        const range = INT_RANGES[p.format] ?? unsupported(pointer(where, "format"), `integer format ${p.format} is not supported; a 64-bit integer is a Uint64`);
+        for (const [key, bound] of [["minimum", range[0]], ["maximum", range[1]]]) {
+          if (p[key] !== undefined && p[key] !== bound) unsupported(pointer(where, key), `${p[key]} narrows ${p.format}, and the generator does not translate it`);
+        }
+        return { k: "int", min: range[0], max: range[1] };
+      }
+      case "array":
+        only(p, where, ["type", "items"]);
+        return { k: "list", of: typeOf(p.items, pointer(where, "items")) };
+      case "object":
+        if (p.properties !== undefined || !isSchema(p.additionalProperties)) unsupported(where, "an inline object is not supported; name the type in Rust");
+        only(p, where, ["type", "additionalProperties"]);
+        return { k: "map", of: typeOf(p.additionalProperties, pointer(where, "additionalProperties")) };
+      default:
+        return unsupported(where, `field schema ${JSON.stringify(p)} is not supported; name the type in Rust`);
+    }
+  };
+
+  // The inner schema of a nullable field: `anyOf: [T, {type: "null"}]`, or for a primitive
+  // `type: [T, "null"]`. Null when the field is not nullable.
+  const nullableOf = (p, where) => {
+    const isNull = (a) => isSchema(a) && a.type === "null" && Object.keys(a).length === 1;
+    if (Array.isArray(p.anyOf) && p.anyOf.length === 2 && p.anyOf.some(isNull)) {
+      only(p, where, ["anyOf"]);
+      const i = p.anyOf.findIndex((a) => !isNull(a));
+      return { schema: p.anyOf[i], where: pointer(where, "anyOf", i) };
     }
     if (Array.isArray(p.type) && p.type.length === 2 && p.type.includes("null")) {
-      return { ...p, type: p.type.find((t) => t !== "null") };
+      return { schema: { ...p, type: p.type.find((t) => t !== "null") }, where };
     }
     return null;
   };
 
-  const fieldsOf = (obj, where, skip) => {
-    if (obj.additionalProperties !== undefined) unsupported(where, "an object with additionalProperties is not supported");
+  const fieldsOf = (obj, where, tag) => {
+    const properties = obj.properties ?? {};
+    if (!isSchema(properties)) unsupported(pointer(where, "properties"), "expected an object of properties");
     const required = new Set(obj.required ?? []);
-    return Object.entries(obj.properties ?? {})
-      .filter(([name]) => name !== skip)
+    for (const name of required) if (!Object.hasOwn(properties, name)) unsupported(pointer(where, "required"), `${name} is required but is not a property`);
+    return Object.entries(properties)
+      .filter(([name]) => name !== tag)
       .map(([name, p]) => {
-        if (!FIELD_NAME.test(name)) unsupported(`${where}.${name}`, "a field name must be camelCase");
-        const inner = nullableOf(p);
+        const at = pointer(where, "properties", name);
+        if (!FIELD_NAME.test(name)) unsupported(at, "a field name must be camelCase");
+        if (!isSchema(p)) unsupported(at, "expected a schema object");
+        const doc = docOf(p, at);
+        const { description, ...shape } = p;
+        const inner = nullableOf(shape, at);
+        const type = inner ? typeOf(inner.schema, inner.where) : typeOf(shape, at);
+        // #[serde(default)] on a non-Option field: Rust fills in the default, and the generated
+        // code would leave the field out.
+        if (!required.has(name) && !inner) unsupported(at, "a field that may be absent must be an Option; the generator does not translate #[serde(default)] on another type");
         const presence = !required.has(name) ? "optional" : inner ? "nullable" : "required";
-        return { name, type: typeOf(inner ?? p, `${where}.${name}`), presence, doc: p.description };
+        return { name, type, presence, doc };
       });
   };
 
-  const types = {};
-  const memberStructs = new Set();
-  for (const [name, d] of Object.entries(defs)) {
-    if (d.type === "string" && d.pattern === U64_PATTERN) types[name] = { kind: "u64", doc: d.description };
-    else if (d.type === "string" && d.pattern) unsupported(name, `string pattern ${d.pattern} is not supported`);
-    else if (d.type === "string" && d.enum) unsupported(name, "a closed enum: give the Rust enum an `#[serde(untagged)] Unknown(String)` variant");
-    else if (isOpenString(d)) types[name] = { kind: "brand", doc: d.description };
-    else if (d.anyOf && d.anyOf.every((m) => m.type === "string")) types[name] = readEnum(name, d);
-    else if (d.anyOf) types[name] = readUnion(name, d);
-    else if (d.type === "object" && !d.anyOf) types[name] = { kind: "object", fields: fieldsOf(d, name), doc: d.description };
-    else unsupported(name, `definition ${JSON.stringify(d)} is not supported`);
-  }
-
-  function readEnum(name, d) {
-    const open = d.anyOf.filter(isOpenString);
-    if (open.length !== 1) unsupported(name, "an enum needs exactly one open string member for unknown values");
-    const values = d.anyOf.filter((m) => !isOpenString(m)).flatMap((m) => {
-      if (m.const !== undefined) return [{ value: m.const, doc: m.description }];
-      if (Array.isArray(m.enum)) return m.enum.map((value) => ({ value }));
-      return unsupported(name, `enum member ${JSON.stringify(m)} is not supported`);
-    });
-    for (const { value } of values) if (!FIELD_NAME.test(value)) unsupported(name, `enum value ${value} must be camelCase`);
-    return { kind: "enum", values, doc: d.description };
-  }
-
-  function readUnion(name, d) {
-    const open = d.anyOf.filter(isOpenObject);
-    if (open.length !== 1) unsupported(name, "a closed union: give the Rust enum an `#[serde(untagged)] Unknown(Map<String, Value>)` variant");
-    const members = d.anyOf.filter((m) => !isOpenObject(m)).map((m) => {
-      const consts = Object.entries(m.properties ?? {}).filter(([, p]) => p.const !== undefined);
-      if (consts.length !== 1 || typeof consts[0][1].const !== "string") unsupported(name, `member ${JSON.stringify(m)} needs exactly one string tag`);
-      const [[tagProp, { const: tag }]] = consts;
-      if (m.$ref) {
-        const struct = refName(m.$ref, name);
-        if (Object.keys(m.properties).length !== 1) unsupported(name, `member ${struct} has fields beside its $ref`);
-        memberStructs.add(struct);
-        const target = defs[struct] ?? unsupported(name, `$ref to missing ${struct}`);
-        return { name: struct, tagProp, tag, fields: fieldsOf(target, struct, tagProp), doc: target.description };
+  const readEnum = (name, d, where) => {
+    const values = [];
+    const open = [];
+    d.anyOf.forEach((m, i) => {
+      const at = pointer(where, "anyOf", i);
+      if (m.enum !== undefined) {
+        only(m, at, ["type", "enum"]);
+        if (!Array.isArray(m.enum)) unsupported(pointer(at, "enum"), "expected an array");
+        m.enum.forEach((value, j) => values.push({ value, at: pointer(at, "enum", j) }));
+      } else if (m.const !== undefined) {
+        only(m, at, ["type", "const", "description"]);
+        values.push({ value: m.const, doc: docOf(m, at), at: pointer(at, "const") });
+      } else {
+        only(m, at, ["type", "description"]);
+        open.push(docOf(m, at));
       }
-      return { name: name + pascal(tag), tagProp, tag, fields: fieldsOf(m, `${name}.${tag}`, tagProp), doc: m.description };
     });
-    const tags = new Set(members.map((m) => m.tagProp));
-    if (tags.size !== 1) unsupported(name, `members disagree on the tag field: ${[...tags]}`);
-    return { kind: "union", tag: [...tags][0], members, doc: d.description };
+    if (open.length !== 1) unsupported(where, "an enum needs exactly one open string member for unknown values");
+    const seen = new Set();
+    for (const { value, at } of values) {
+      if (typeof value !== "string" || !FIELD_NAME.test(value)) unsupported(at, `the value ${JSON.stringify(value)} must be a camelCase string`);
+      if (seen.has(value)) unsupported(at, `the value ${JSON.stringify(value)} appears twice`);
+      seen.add(value);
+    }
+    return { kind: "enum", values: values.map(({ value, doc }) => ({ value, doc })), unknownDoc: open[0] };
+  };
+
+  const memberStructs = new Map();
+  const readUnion = (name, d, where) => {
+    const members = [];
+    const open = [];
+    d.anyOf.forEach((m, i) => {
+      const at = pointer(where, "anyOf", i);
+      if (!isSchema(m) || m.type !== "object") unsupported(at, "a union member must be an object");
+      if (m.additionalProperties === true) {
+        only(m, at, ["type", "additionalProperties", "description"]);
+        open.push(docOf(m, at));
+        return;
+      }
+      const tags = Object.entries(m.properties ?? {}).filter(([, p]) => isSchema(p) && p.const !== undefined);
+      if (tags.length !== 1) unsupported(at, "a union member needs exactly one tag: a property with a const string");
+      const [[tagProp, tagSchema]] = tags;
+      const tagAt = pointer(at, "properties", tagProp);
+      only(tagSchema, tagAt, ["type", "const"]);
+      const tag = tagSchema.const;
+      if (tagSchema.type !== "string" || typeof tag !== "string") unsupported(tagAt, "a tag must be a const string");
+      if (!FIELD_NAME.test(tag)) unsupported(pointer(tagAt, "const"), `the tag ${JSON.stringify(tag)} must be camelCase`);
+      if (!(m.required ?? []).includes(tagProp)) unsupported(at, `the tag ${tagProp} must be required`);
+      if (m.$ref === undefined) {
+        only(m, at, ["type", "properties", "required", "description"]);
+        members.push({ name: name + pascal(tag), tagProp, tag, fields: fieldsOf(m, at, tagProp), doc: docOf(m, at), where: at });
+        return;
+      }
+      only(m, at, ["$ref", "type", "properties", "required", "description"]);
+      if (Object.keys(m.properties).length !== 1 || m.required.length !== 1) unsupported(at, "a member with a $ref has no fields beside its tag");
+      const struct = refName(m.$ref, pointer(at, "$ref"));
+      const structAt = pointer("#/$defs", struct);
+      const target = defs[struct];
+      if (target.type !== "object" || target.anyOf !== undefined) unsupported(pointer(at, "$ref"), `${struct} is not a struct`);
+      if (Object.hasOwn(target.properties ?? {}, tagProp)) unsupported(pointer(structAt, "properties", tagProp), `a member struct cannot have a field named like the tag`);
+      if (memberStructs.has(struct)) unsupported(at, `${struct} is already a member of ${memberStructs.get(struct)}`);
+      memberStructs.set(struct, where);
+      const doc = [docOf(m, at), docOf(target, structAt)].filter((x) => x !== undefined).join("\n\n") || undefined;
+      members.push({ name: struct, tagProp, tag, fields: fieldsOf(target, structAt, tagProp), doc, where: at });
+    });
+    if (open.length !== 1) unsupported(where, "a closed union: give the Rust enum an `#[serde(untagged)] Unknown(Map<String, Value>)` variant");
+    if (!members.length) unsupported(where, "a union needs at least one known member");
+    const tagProps = new Set(members.map((m) => m.tagProp));
+    if (tagProps.size > 1) unsupported(where, `members disagree on the tag field: ${[...tagProps]}`);
+    const seen = new Set();
+    for (const m of members) {
+      if (seen.has(m.tag)) unsupported(m.where, `the tag ${JSON.stringify(m.tag)} appears twice`);
+      seen.add(m.tag);
+    }
+    return { kind: "union", tag: members[0].tagProp, members, unknownDoc: open[0] };
+  };
+
+  const types = {};
+  for (const [name, d] of Object.entries(defs)) {
+    const where = pointer("#/$defs", name);
+    if (!TYPE_NAME.test(name)) unsupported(where, "a type name must be PascalCase");
+    if (!isSchema(d)) unsupported(where, "expected a schema object");
+    const doc = docOf(d, where);
+    if (Array.isArray(d.anyOf)) {
+      only(d, where, ["anyOf", "description"]);
+      const read = d.anyOf.every((m) => isSchema(m) && m.type === "string") ? readEnum : readUnion;
+      types[name] = { ...read(name, d, where), doc, where };
+    } else if (d.type === "string" && d.enum !== undefined) {
+      unsupported(where, "a closed enum: give the Rust enum an `#[serde(untagged)] Unknown(String)` variant");
+    } else if (d.type === "string") {
+      only(d, where, ["type", "pattern", "description"]);
+      if (d.pattern !== undefined && d.pattern !== U64_PATTERN) unsupported(pointer(where, "pattern"), `string pattern ${d.pattern} is not supported`);
+      types[name] = { kind: d.pattern === undefined ? "brand" : "u64", doc, where };
+    } else if (d.type === "object") {
+      only(d, where, ["type", "properties", "required", "description"]);
+      types[name] = { kind: "object", fields: fieldsOf(d, where), doc, where };
+    } else {
+      unsupported(where, `definition ${JSON.stringify(d)} is not supported`);
+    }
   }
 
   // A struct that is a union member is generated as that member, with its tag. It cannot also
@@ -170,11 +263,29 @@ export function readSchema(schema) {
     for (const f of t.fields ?? []) walk(f.type);
     for (const m of t.members ?? []) for (const f of m.fields) walk(f.type);
   }
-  for (const s of memberStructs) {
-    if (usedAsField.has(s)) unsupported(s, "a union member struct cannot also be a field type");
+  for (const s of memberStructs.keys()) {
+    if (usedAsField.has(s)) unsupported(pointer("#/$defs", s), "a union member struct cannot also be a field type");
     delete types[s];
   }
-  for (const root of schema["x-roots"] ?? []) if (!types[root]) unsupported("schema", `root ${root} is not a type`);
+
+  // Every type name the generated code declares, in either language, must be free and declared
+  // once. `decodeX` and `encodeX` follow from the type names, and locals never start upper case.
+  const declared = new Map();
+  const declare = (id, where) => {
+    if (TAKEN_TYPE_NAMES.has(id)) unsupported(where, `${id} is a name the generated code or its language already uses`);
+    if (declared.has(id)) unsupported(where, `${id} is generated twice, also for ${declared.get(id)}`);
+    declared.set(id, where);
+  };
+  for (const [name, t] of Object.entries(types)) declare(name, t.where);
+  for (const [name, t] of Object.entries(types)) {
+    if (t.kind === "enum") declare(`${name}Known`, t.where);
+    if (t.kind === "enum" || t.kind === "union") declare(`${name}Unknown`, t.where);
+    for (const m of t.members ?? []) declare(m.name, m.where);
+  }
+
+  const roots = schema["x-roots"] ?? [];
+  if (!Array.isArray(roots)) unsupported("#/x-roots", "expected an array of type names");
+  roots.forEach((root, i) => types[root] ?? unsupported(pointer("#/x-roots", i), `root ${root} is not a type`));
   return { version, types };
 }
 
@@ -192,11 +303,13 @@ const dartAt = (at, suffix) => `${at.slice(0, -1)}${suffix}'`;
 
 // Helpers are emitted only when the generated code calls them, directly or through another
 // helper: an unused one breaks a strict build (`noUnusedLocals` in TypeScript, `unused_element`
-// in Dart). Each helper is [name, lines].
+// in Dart). Doc comments are not code, so a call named in prose does not count. Each helper is
+// [name, lines].
 function usedHelpers(helpers, body) {
   const calls = (text, name) => new RegExp(`(?<![\\w$.])${name}\\(`).test(text);
   const used = new Set();
-  let text = body.join("\n");
+  const comment = /^\s*(\/\/|\/\*\*|\*)/;
+  let text = body.join("\n").split("\n").filter((line) => !comment.test(line)).join("\n");
   for (let grew = true; grew; ) {
     grew = false;
     for (const [name, lines] of helpers) {
@@ -364,7 +477,7 @@ function typescript({ version, types }) {
       case "enum": {
         const values = t.values.map((v) => JSON.stringify(v.value));
         out.push(...jsdoc(t.doc), `export type ${name} = ${[...values, `${name}Unknown`].join(" | ")};`);
-        out.push(`/** A value this client does not know yet. Keeps the value that arrived. */`);
+        out.push(...jsdoc(t.unknownDoc ?? "A value this client does not know yet. Keeps the value that arrived."));
         out.push(`export interface ${name}Unknown {`, `  readonly raw: string;`, `}`);
         out.push(`export function decode${name}(j: unknown, at = "$"): ${name} {`, `  const s = str(j, at);`, `  switch (s) {`);
         for (const v of values) out.push(`    case ${v}:`);
@@ -378,7 +491,7 @@ function typescript({ version, types }) {
       case "union": {
         const tag = JSON.stringify(t.tag);
         out.push(...jsdoc(t.doc), `export type ${name} = ${[...t.members.map((m) => m.name), `${name}Unknown`].join(" | ")};`);
-        out.push(`/** A kind this client does not know yet. \`raw\` keeps every field that arrived. */`);
+        out.push(...jsdoc(t.unknownDoc ?? "A kind this client does not know yet. `raw` keeps every field that arrived."));
         out.push(`export interface ${name}Unknown {`, `  readonly ${t.tag}: "$unknown";`, `  readonly raw: Readonly<Record<string, unknown>>;`, `}`);
         out.push(`export function decode${name}(j: unknown, at = "$"): ${name} {`, `  const o = obj(j, at);`, `  switch (tagOf(o, ${tag}, at)) {`);
         for (const m of t.members) out.push(`    case ${JSON.stringify(m.tag)}:`, `      return decode${m.name}(o, at);`);
@@ -396,17 +509,24 @@ function typescript({ version, types }) {
 
 // ---------- Dart ----------
 
-const DART_RESERVED = new Set([
-  "abstract", "as", "assert", "async", "await", "base", "break", "case", "catch", "class", "const",
-  "continue", "covariant", "default", "deferred", "do", "dynamic", "else", "enum", "export",
-  "extends", "extension", "external", "factory", "false", "final", "finally", "for", "Function",
-  "get", "hide", "if", "implements", "import", "in", "interface", "is", "late", "library", "mixin",
-  "new", "null", "of", "on", "operator", "part", "required", "rethrow", "return", "sealed", "set",
-  "show", "static", "super", "switch", "sync", "this", "throw", "true", "try", "type", "typedef",
-  "var", "void", "when", "while", "with", "yield", "values", "hashCode", "runtimeType", "toString",
-  "toJson", "fromJson", "wire", "raw", "index", "name",
-]);
-const dartId = (n) => (DART_RESERVED.has(n) ? `${n}_` : n);
+// Dart's reserved words and built-in identifiers, which the generator never uses as a name. A
+// field or an enum value with one of these names gets a trailing `_`. No contract name has an
+// `_`, so the new name cannot collide with another.
+const DART_KEYWORDS = [
+  "assert", "break", "case", "catch", "class", "const", "continue", "default", "do", "else", "enum",
+  "extends", "false", "final", "finally", "for", "if", "in", "is", "new", "null", "rethrow", "return",
+  "super", "switch", "this", "throw", "true", "try", "var", "void", "while", "with", "await", "yield",
+  "abstract", "as", "covariant", "deferred", "dynamic", "export", "extension", "external", "factory",
+  "Function", "get", "implements", "import", "interface", "late", "library", "mixin", "operator",
+  "part", "required", "set", "static", "typedef",
+];
+// Members every generated class has: Object's, and `toJson` and the `fromJson` constructor.
+const DART_FIELD_TAKEN = new Set([...DART_KEYWORDS, "hashCode", "runtimeType", "toString", "noSuchMethod", "toJson", "fromJson"]);
+// An enum value is a constant of a Dart enum, which also has `values`, `index`, `name`, and the
+// generated `wire`.
+const DART_ENUM_TAKEN = new Set([...DART_FIELD_TAKEN, "values", "index", "name", "wire"]);
+const dartField = (n) => (DART_FIELD_TAKEN.has(n) ? `${n}_` : n);
+const dartEnumValue = (n) => (DART_ENUM_TAKEN.has(n) ? `${n}_` : n);
 const dartStr = (s) => `'${s.replaceAll("\\", "\\\\").replaceAll("'", "\\'").replaceAll("$", "\\$")}'`;
 
 function dart({ version, types }) {
@@ -453,10 +573,10 @@ function dart({ version, types }) {
 
   const struct = (name, fields, d, parent, tag) => {
     const out = [...doc(d), `final class ${name}${parent ? ` extends ${parent}` : ""} {`];
-    const params = fields.map((f) => `${f.presence === "optional" ? "" : "required "}this.${dartId(f.name)}`);
+    const params = fields.map((f) => `${f.presence === "optional" ? "" : "required "}this.${dartField(f.name)}`);
     out.push(`  const ${name}(${params.length ? `{${params.join(", ")}}` : ""});`);
     for (const f of fields) {
-      out.push(...doc(f.doc, "  "), `  final ${dType(f.type)}${f.presence === "required" ? "" : "?"} ${dartId(f.name)};`);
+      out.push(...doc(f.doc, "  "), `  final ${dType(f.type)}${f.presence === "required" ? "" : "?"} ${dartField(f.name)};`);
     }
     out.push(`  factory ${name}.fromJson(Object? j, [String at = r'$']) {`, fields.length || tag ? `    final o = _obj(j, at);` : `    _obj(j, at);`);
     if (tag) {
@@ -464,7 +584,7 @@ function dart({ version, types }) {
     }
     out.push(`    return ${name}(`);
     for (const f of fields) {
-      const id = dartId(f.name), at = `'$at.${f.name}'`, key = dartStr(f.name);
+      const id = dartField(f.name), at = `'$at.${f.name}'`, key = dartStr(f.name);
       if (f.presence === "required") out.push(`      ${id}: ${dec(f.type, `_need(o, ${key}, at)`, at)},`);
       else {
         const read = f.presence === "nullable" ? `_need(o, ${key}, at)` : `o[${key}]`;
@@ -475,7 +595,7 @@ function dart({ version, types }) {
     out.push(`${parent ? "  @override\n" : ""}  Map<String, Object?> toJson() => {`);
     if (tag) out.push(`    ${dartStr(tag.prop)}: ${dartStr(tag.value)},`);
     for (const f of fields) {
-      const id = dartId(f.name), key = dartStr(f.name);
+      const id = dartField(f.name), key = dartStr(f.name);
       if (f.presence === "required") out.push(`    ${key}: ${enc(f.type, id)},`);
       else if (f.presence === "nullable") out.push(`    ${key}: switch (${id}) {`, `      null => null,`, `      final v => ${enc(f.type, "v")},`, `    },`);
       else out.push(`    if (${id} case final v?) ${key}: ${enc(f.type, "v")},`);
@@ -536,9 +656,9 @@ function dart({ version, types }) {
         out.push(`    for (final v in ${name}Known.values) {`, `      if (v.wire == s) return v;`, `    }`, `    return ${name}Unknown(s);`, `  }`);
         out.push(`  String toJson();`, `}`);
         out.push(`enum ${name}Known implements ${name} {`);
-        t.values.forEach((v, i) => out.push(...doc(v.doc, "  "), `  ${dartId(v.value)}(${dartStr(v.value)})${i === t.values.length - 1 ? ";" : ","}`));
+        t.values.forEach((v, i) => out.push(...doc(v.doc, "  "), `  ${dartEnumValue(v.value)}(${dartStr(v.value)})${i === t.values.length - 1 ? ";" : ","}`));
         out.push(`  const ${name}Known(this.wire);`, `  final String wire;`, `  @override`, `  String toJson() => wire;`, `}`);
-        out.push(`/// A value this client does not know yet. Keeps the value that arrived.`);
+        out.push(...doc(t.unknownDoc ?? "A value this client does not know yet. Keeps the value that arrived."));
         out.push(`final class ${name}Unknown implements ${name} {`, `  const ${name}Unknown(this.raw);`, `  final String raw;`, `  @override`, `  String toJson() => raw;`, `}`);
         break;
       case "object":
@@ -549,7 +669,7 @@ function dart({ version, types }) {
         out.push(`  factory ${name}.fromJson(Object? j, [String at = r'$']) {`, `    final o = _obj(j, at);`, `    return switch (_tag(o, ${dartStr(t.tag)}, at)) {`);
         for (const m of t.members) out.push(`      ${dartStr(m.tag)} => ${m.name}.fromJson(o, at),`);
         out.push(`      _ => ${name}Unknown(o),`, `    };`, `  }`, `  Map<String, Object?> toJson();`, `}`);
-        out.push(`/// A kind this client does not know yet. [raw] keeps every field that arrived.`);
+        out.push(...doc(t.unknownDoc ?? "A kind this client does not know yet. [raw] keeps every field that arrived."));
         out.push(`final class ${name}Unknown extends ${name} {`, `  const ${name}Unknown(this.raw);`, `  final Map<String, Object?> raw;`, `  @override`, `  Map<String, Object?> toJson() => raw;`, `}`);
         for (const m of t.members) out.push(struct(m.name, m.fields, m.doc, name, { prop: t.tag, value: m.tag }));
         break;

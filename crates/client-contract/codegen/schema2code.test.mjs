@@ -65,8 +65,19 @@ const sample = {
         // schemars writes a nullable primitive as a type array.
         done: { type: ["boolean", "null"] },
         note: { type: ["string", "null"] },
+        // Names the generated code also uses: loop variables, an Object member in Dart, and
+        // words Dart reserves only in some places.
+        x0: { type: "array", items: { type: "array", items: { $ref: "#/$defs/Id" } } },
+        k0: { type: "object", additionalProperties: { type: "object", additionalProperties: { type: "boolean" } } },
+        noSuchMethod: { type: "string" },
+        type: { type: "string" },
+        index: { type: "string" },
+        default: { type: "string" },
       },
-      required: ["name", "ok", "constructor", "size", "since", "grid", "nested", "color", "shapes", "note"],
+      required: [
+        "name", "ok", "constructor", "size", "since", "grid", "nested", "color", "shapes", "note",
+        "x0", "k0", "noSuchMethod", "type", "index", "default",
+      ],
     },
   },
 };
@@ -89,13 +100,26 @@ const full = {
   ],
   done: false,
   note: null,
+  x0: [["a"], []],
+  k0: { a: { b: true } },
+  noSuchMethod: "n",
+  type: "t",
+  index: "i",
+  default: "d",
 };
 
 // The fewest shapes: no integer, list, map, u64, enum, or union. Its generated code needs few
 // helpers, and must still compile under the strictest settings.
 const minimal = {
   "x-contract-version": 1,
-  $defs: { Id: { type: "string" }, Thing: { type: "object", properties: { id: { $ref: "#/$defs/Id" } }, required: ["id"] } },
+  $defs: {
+    Id: { type: "string" },
+    Thing: {
+      type: "object",
+      properties: { id: { $ref: "#/$defs/Id", description: "Prose that names u64(x), int(x), _u64(x), and _list(x)." } },
+      required: ["id"],
+    },
+  },
 };
 
 const tool = (name) => {
@@ -252,6 +276,7 @@ describe("generated Dart", () => {
       assert.deepEqual(out.roundTrip, JSON.parse(JSON.stringify(full)));
       assert.equal(out.contractVersion, 7);
       assert.equal(out.size, "18446744073709551615");
+      assert.equal(out.name, "n", "a field named name keeps its name in Dart");
       assert.equal(out.unknownColor, "blue");
       assert.deepEqual(out.unknownShape, { shape: "hexagon", sides: 6 });
       assert.equal(out.noSinceError, "$");
@@ -299,45 +324,94 @@ describe("generated code compiles under the strictest settings", () => {
   }
 });
 
-describe("shapes the generator refuses", () => {
+describe("shapes the generator refuses, naming the schema path", () => {
   const withDef = (name, def) => ({ ...sample, $defs: { ...sample.$defs, [name]: def } });
+  const withField = (name, schema, required = true) =>
+    withDef("Point", { type: "object", properties: { [name]: schema }, required: required ? [name] : [] });
   const refuses = (schema, pattern) =>
     assert.throws(() => generate(schema), (e) => e instanceof UnsupportedSchema && pattern.test(e.message), `expected ${pattern}`);
+  const point = "#/\\$defs/Point/properties";
 
-  test("a closed enum", () => refuses(withDef("Color", { type: "string", enum: ["red"] }), /^Color: a closed enum/));
+  test("a closed enum", () => refuses(withDef("Color", { type: "string", enum: ["red"] }), /^#\/\$defs\/Color: a closed enum/));
   test("a closed union", () =>
-    refuses(withDef("Shape", { anyOf: sample.$defs.Shape.anyOf.slice(0, 3) }), /^Shape: a closed union/));
+    refuses(withDef("Shape", { anyOf: sample.$defs.Shape.anyOf.slice(0, 3) }), /^#\/\$defs\/Shape: a closed union/));
   test("a union member without a tag", () =>
-    refuses(withDef("Shape", { anyOf: [{ type: "object", properties: {} }, { type: "object", additionalProperties: true }] }), /^Shape: member .* needs exactly one string tag/));
+    refuses(withDef("Shape", { anyOf: [{ type: "object", properties: {} }, { type: "object", additionalProperties: true }] }), /^#\/\$defs\/Shape\/anyOf\/0: a union member needs exactly one tag/));
   test("union members with different tag fields", () =>
     refuses(
       withDef("Shape", {
         anyOf: [
-          { type: "object", properties: { a: { type: "string", const: "x" } } },
-          { type: "object", properties: { b: { type: "string", const: "y" } } },
+          { type: "object", properties: { a: { type: "string", const: "x" } }, required: ["a"] },
+          { type: "object", properties: { b: { type: "string", const: "y" } }, required: ["b"] },
           { type: "object", additionalProperties: true },
         ],
       }),
-      /^Shape: members disagree on the tag field/,
+      /^#\/\$defs\/Shape: members disagree on the tag field/,
     ));
-  test("a 64-bit integer", () =>
-    refuses(withDef("Point", { type: "object", properties: { x: { type: "integer", format: "uint64" } } }), /^Point\.x: integer format uint64/));
-  test("a float", () => refuses(withDef("Point", { type: "object", properties: { x: { type: "number" } } }), /^Point\.x: field schema/));
-  test("an inline object", () =>
-    refuses(withDef("Point", { type: "object", properties: { x: { type: "object", properties: {} } } }), /^Point\.x: field schema/));
-  test("a schema that accepts anything", () => refuses(withDef("Point", { type: "object", properties: { x: {} } }), /^Point\.x: field schema/));
-  test("a string pattern other than u64", () => refuses(withDef("Id", { type: "string", pattern: "^a$" }), /^Id: string pattern/));
+  test("a tag that is not camelCase", () =>
+    refuses(
+      withDef("Shape", { anyOf: [{ type: "object", properties: { shape: { type: "string", const: "big-dot" } }, required: ["shape"] }, { type: "object", additionalProperties: true }] }),
+      /^#\/\$defs\/Shape\/anyOf\/0\/properties\/shape\/const: the tag "big-dot" must be camelCase/,
+    ));
+  test("a tag that is not required", () =>
+    refuses(
+      withDef("Shape", { anyOf: [{ type: "object", properties: { shape: { type: "string", const: "dot" } } }, { type: "object", additionalProperties: true }] }),
+      /^#\/\$defs\/Shape\/anyOf\/0: the tag shape must be required/,
+    ));
+  test("two members with one tag", () => {
+    const dot = { type: "object", properties: { shape: { type: "string", const: "dot" } }, required: ["shape"] };
+    refuses(withDef("Shape", { anyOf: [dot, dot, { type: "object", additionalProperties: true }] }), /^#\/\$defs\/Shape\/anyOf\/1: the tag "dot" appears twice/);
+  });
+  test("a union with no known member", () =>
+    refuses(withDef("Shape", { anyOf: [{ type: "object", additionalProperties: true }] }), /^#\/\$defs\/Shape: a union needs at least one known member/));
+  test("a struct that is a member of two unions", () =>
+    refuses(withDef("Other", { anyOf: [sample.$defs.Shape.anyOf[0], { type: "object", additionalProperties: true }] }), /^#\/\$defs\/Other\/anyOf\/0: Circle is already a member of #\/\$defs\/Shape/));
+  test("an enum value twice", () =>
+    refuses(withDef("Color", { anyOf: [{ type: "string", enum: ["red", "red"] }, { type: "string" }] }), /^#\/\$defs\/Color\/anyOf\/0\/enum\/1: the value "red" appears twice/));
+  test("a 64-bit integer", () => refuses(withField("x", { type: "integer", format: "uint64" }), new RegExp(`^${point}/x/format: integer format uint64`)));
+  test("a minimum that narrows the integer format", () =>
+    refuses(withField("x", { type: "integer", format: "uint8", minimum: 1 }), new RegExp(`^${point}/x/minimum: 1 narrows uint8`)));
+  test("a maximum that narrows the integer format", () =>
+    refuses(withField("x", { type: "integer", format: "int32", maximum: 10 }), new RegExp(`^${point}/x/maximum: 10 narrows int32`)));
+  test("a format on a string", () =>
+    refuses(withField("x", { type: "string", format: "date-time" }), new RegExp(`^${point}/x/format: keyword "format" is not supported here`)));
+  test("a keyword beside a $ref", () =>
+    refuses(withField("x", { $ref: "#/$defs/Id", pattern: "^a$" }), new RegExp(`^${point}/x/pattern: keyword "pattern" is not supported here`)));
+  test("a field that may be absent but is not an Option, as #[serde(default)] makes it", () =>
+    refuses(withField("x", { type: "array", items: { type: "string" }, default: [] }, false), new RegExp(`^${point}/x/default: keyword "default"`)));
+  test("a field that may be absent but is not an Option, without a default keyword", () =>
+    refuses(withField("x", { type: "string" }, false), new RegExp(`^${point}/x: a field that may be absent must be an Option`)));
+  test("a description inside a nested schema, which no doc comment would carry", () =>
+    refuses(withField("x", { type: "array", items: { type: "string", description: "lost" } }), new RegExp(`^${point}/x/items/description: keyword "description" is not supported here`)));
+  test("a required field that is not a property", () =>
+    refuses(withDef("Point", { type: "object", properties: {}, required: ["x"] }), /^#\/\$defs\/Point\/required: x is required but is not a property/));
+  test("a float", () => refuses(withField("x", { type: "number" }), new RegExp(`^${point}/x: field schema`)));
+  test("an inline object", () => refuses(withField("x", { type: "object", properties: {} }), new RegExp(`^${point}/x: an inline object`)));
+  test("a schema that accepts anything", () => refuses(withField("x", {}), new RegExp(`^${point}/x: field schema`)));
+  test("a string pattern other than u64", () => refuses(withDef("Id", { type: "string", pattern: "^a$" }), /^#\/\$defs\/Id\/pattern: string pattern/));
   test("a keyword it does not understand", () =>
-    refuses(withDef("Id", { type: "string", minLength: 1 }), /^schema\.Id: keyword "minLength"/));
+    refuses(withDef("Id", { type: "string", minLength: 1 }), /^#\/\$defs\/Id\/minLength: keyword "minLength" is not supported here/));
   test("oneOf, which this generator does not read", () =>
-    refuses(withDef("Shape", { oneOf: sample.$defs.Shape.anyOf }), /keyword "oneOf"/));
-  test("a $ref to nothing", () =>
-    refuses(withDef("Point", { type: "object", properties: { x: { $ref: "#/$defs/Nope" } } }), /^Point\.x: \$ref to missing Nope/));
-  test("a field name that is not camelCase", () =>
-    refuses(withDef("Point", { type: "object", properties: { x_y: { type: "string" } } }), /^Point\.x_y: a field name/));
+    refuses(withDef("Shape", { oneOf: sample.$defs.Shape.anyOf }), /^#\/\$defs\/Shape: definition .* is not supported/));
+  test("a $ref to nothing", () => refuses(withField("x", { $ref: "#/$defs/Nope" }), new RegExp(`^${point}/x/\\$ref: no type Nope`)));
+  test("a field name that is not camelCase", () => refuses(withField("x_y", { type: "string" }), new RegExp(`^${point}/x_y: a field name must be camelCase`)));
   test("a union member struct used as a field too", () =>
-    refuses(withDef("Point", { type: "object", properties: { c: { $ref: "#/$defs/Circle" } } }), /^Circle: a union member struct/));
-  test("a missing contract version", () => refuses({ ...sample, "x-contract-version": undefined }, /x-contract-version/));
+    refuses(withField("c", { $ref: "#/$defs/Circle" }), /^#\/\$defs\/Circle: a union member struct cannot also be a field type/));
+  test("a missing contract version", () => refuses({ ...sample, "x-contract-version": undefined }, /^#\/x-contract-version: must be a positive integer/));
+  test("a doc comment with a carriage return, which ends a Dart doc comment", () =>
+    refuses(withDef("Id", { type: "string", description: "one\r  bool x = true;" }), /^#\/\$defs\/Id\/description: .*carriage return/));
+  test("a doc comment with a line separator", () =>
+    refuses(withField("x", { type: "string", description: "one\u2028two" }), new RegExp(`^${point}/x/description: .*carriage return`)));
+  test("a type name the generated code uses", () => {
+    refuses(withDef("Error", { type: "string" }), /^#\/\$defs\/Error: Error is a name the generated code or its language already uses/);
+    refuses(withDef("Object", { type: "string" }), /^#\/\$defs\/Object: Object is a name/);
+    refuses(withDef("ContractDecodeError", { type: "string" }), /^#\/\$defs\/ContractDecodeError: ContractDecodeError is a name/);
+  });
+  test("a type name another type generates", () => {
+    refuses(withDef("ShapeDot", { type: "string" }), /^#\/\$defs\/Shape\/anyOf\/1: ShapeDot is generated twice, also for #\/\$defs\/ShapeDot/);
+    refuses(withDef("ColorUnknown", { type: "string" }), /^#\/\$defs\/Color: ColorUnknown is generated twice, also for #\/\$defs\/ColorUnknown/);
+    refuses(withDef("ColorKnown", { type: "string" }), /^#\/\$defs\/Color: ColorKnown is generated twice, also for #\/\$defs\/ColorKnown/);
+  });
 });
 
 test("the real contract generates no any and no dynamic", () => {

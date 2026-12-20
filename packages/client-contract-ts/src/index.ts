@@ -67,7 +67,7 @@ export type CommandId = string & { readonly __brand: "CommandId" };
 export const CommandId = (value: string): CommandId => value as CommandId;
 
 export type Command = PostMessage | AnswerAuthorization | RenameBot | CommandUnknown;
-/** A kind this client does not know yet. `raw` keeps every field that arrived. */
+/** A kind this build does not know, sent by a newer client. Keeps every field that arrived. */
 export interface CommandUnknown {
   readonly type: "$unknown";
   readonly raw: Readonly<Record<string, unknown>>;
@@ -205,7 +205,7 @@ export type AuthorizationId = string & { readonly __brand: "AuthorizationId" };
 export const AuthorizationId = (value: string): AuthorizationId => value as AuthorizationId;
 
 export type Decision = "approve" | "deny" | DecisionUnknown;
-/** A value this client does not know yet. Keeps the value that arrived. */
+/** A value this build does not know, sent by a newer client. */
 export interface DecisionUnknown {
   readonly raw: string;
 }
@@ -260,7 +260,7 @@ export type Timestamp = string & { readonly __brand: "Timestamp" };
 export const Timestamp = (value: string): Timestamp => value as Timestamp;
 
 export type Event = MessageAdded | MessageDelta | TaskStateChanged | AuthorizationPending | EventUnknown;
-/** A kind this client does not know yet. `raw` keeps every field that arrived. */
+/** A kind this build does not know, sent by a newer service. Keeps every field that arrived. */
 export interface EventUnknown {
   readonly type: "$unknown";
   readonly raw: Readonly<Record<string, unknown>>;
@@ -421,7 +421,7 @@ export const MessageId = (value: string): MessageId => value as MessageId;
 
 /** Who wrote a message. */
 export type Author = PersonAuthor | BotAuthor | AuthorUnknown;
-/** A kind this client does not know yet. `raw` keeps every field that arrived. */
+/** A kind of author this build does not know. Keeps every field that arrived. */
 export interface AuthorUnknown {
   readonly kind: "$unknown";
   readonly raw: Readonly<Record<string, unknown>>;
@@ -509,7 +509,7 @@ export type TaskId = string & { readonly __brand: "TaskId" };
 export const TaskId = (value: string): TaskId => value as TaskId;
 
 export type TaskState = TaskStateWaiting | TaskStateRunning | Suspension | TaskStateFinished | TaskStateUnknown;
-/** A kind this client does not know yet. `raw` keeps every field that arrived. */
+/** A state this build does not know. Keeps every field that arrived. */
 export interface TaskStateUnknown {
   readonly state: "$unknown";
   readonly raw: Readonly<Record<string, unknown>>;
@@ -608,7 +608,7 @@ export function encodeTaskStateFinished(_v: TaskStateFinished): Record<string, u
 }
 
 export type SuspendReason = "rateLimited" | "awaitingAuthorization" | "serverOffline" | SuspendReasonUnknown;
-/** A value this client does not know yet. Keeps the value that arrived. */
+/** A value this build does not know, sent by a newer service. */
 export interface SuspendReasonUnknown {
   readonly raw: string;
 }

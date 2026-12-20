@@ -80,7 +80,7 @@ sealed class Command {
   Map<String, Object?> toJson();
 }
 
-/// A kind this client does not know yet. [raw] keeps every field that arrived.
+/// A kind this build does not know, sent by a newer client. Keeps every field that arrived.
 final class CommandUnknown extends Command {
   const CommandUnknown(this.raw);
   final Map<String, Object?> raw;
@@ -156,9 +156,9 @@ final class AnswerAuthorization extends Command {
 
 /// Give a bot a new display name.
 final class RenameBot extends Command {
-  const RenameBot({required this.botId, required this.name_});
+  const RenameBot({required this.botId, required this.name});
   final BotId botId;
-  final String name_;
+  final String name;
   factory RenameBot.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     if (_tag(o, 'type', at) != 'renameBot') {
@@ -166,14 +166,14 @@ final class RenameBot extends Command {
     }
     return RenameBot(
       botId: BotId(_str(_need(o, 'botId', at), '$at.botId')),
-      name_: _str(_need(o, 'name', at), '$at.name'),
+      name: _str(_need(o, 'name', at), '$at.name'),
     );
   }
   @override
   Map<String, Object?> toJson() => {
     'type': 'renameBot',
     'botId': botId.value,
-    'name': name_,
+    'name': name,
   };
 }
 
@@ -238,7 +238,7 @@ enum DecisionKnown implements Decision {
   String toJson() => wire;
 }
 
-/// A value this client does not know yet. Keeps the value that arrived.
+/// A value this build does not know, sent by a newer client.
 final class DecisionUnknown implements Decision {
   const DecisionUnknown(this.raw);
   final String raw;
@@ -296,7 +296,7 @@ sealed class Event {
   Map<String, Object?> toJson();
 }
 
-/// A kind this client does not know yet. [raw] keeps every field that arrived.
+/// A kind this build does not know, sent by a newer service. Keeps every field that arrived.
 final class EventUnknown extends Event {
   const EventUnknown(this.raw);
   final Map<String, Object?> raw;
@@ -491,7 +491,7 @@ sealed class Author {
   Map<String, Object?> toJson();
 }
 
-/// A kind this client does not know yet. [raw] keeps every field that arrived.
+/// A kind of author this build does not know. Keeps every field that arrived.
 final class AuthorUnknown extends Author {
   const AuthorUnknown(this.raw);
   final Map<String, Object?> raw;
@@ -565,7 +565,7 @@ sealed class TaskState {
   Map<String, Object?> toJson();
 }
 
-/// A kind this client does not know yet. [raw] keeps every field that arrived.
+/// A state this build does not know. Keeps every field that arrived.
 final class TaskStateUnknown extends TaskState {
   const TaskStateUnknown(this.raw);
   final Map<String, Object?> raw;
@@ -658,7 +658,7 @@ enum SuspendReasonKnown implements SuspendReason {
   String toJson() => wire;
 }
 
-/// A value this client does not know yet. Keeps the value that arrived.
+/// A value this build does not know, sent by a newer service.
 final class SuspendReasonUnknown implements SuspendReason {
   const SuspendReasonUnknown(this.raw);
   final String raw;
