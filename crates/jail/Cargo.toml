@@ -17,3 +17,10 @@ workspace = true
 [[bin]]
 name = "jail-entry"
 path = "src/bin/jail-entry.rs"
+
+# Runs a hostile probe with and without the jail. It needs bubblewrap and unprivileged user
+# namespaces, so it runs only when asked: `mise run jail`.
+[[test]]
+name = "probe"
+path = "tests/probe/main.rs"
+harness = false
