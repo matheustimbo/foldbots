@@ -21,22 +21,27 @@ use crate::transport::{CallError, StreamItems, Transport};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// The most the adapter reads of a small JSON answer, such as a ticket or the environment.
+const SMALL_ANSWER_LIMIT: usize = 64 * 1024;
+
 /// Where a T3 Code server listens, such as `http://127.0.0.1:41234`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoint(Url);
 
 impl Endpoint {
-    /// Only `http://` for now: the adapter carries no TLS stack yet.
+    /// Only `http://` for now: the adapter carries no TLS stack yet. An endpoint carries no user
+    /// name or password: the session token is the only credential.
     pub fn parse(text: &str) -> Result<Self> {
-        let url = Url::parse(text).map_err(|error| T3Error::Http {
-            context: "endpoint",
-            detail: error.to_string(),
-        })?;
+        let invalid = |reason| T3Error::InvalidInput {
+            what: "endpoint",
+            reason,
+        };
+        let url = Url::parse(text).map_err(|_| invalid("not a URL"))?;
         if url.scheme() != "http" || url.host().is_none() {
-            return Err(T3Error::Http {
-                context: "endpoint",
-                detail: "an endpoint is an http:// URL with a host".into(),
-            });
+            return Err(invalid("an endpoint is an http:// URL with a host"));
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(invalid("an endpoint carries no user name or password"));
         }
         Ok(Self(url))
     }
@@ -45,26 +50,38 @@ impl Endpoint {
         &self.0
     }
 
-    /// A path on this server. A path that leads to another origin is refused.
-    fn join(&self, path: &str, context: &'static str) -> Result<Url> {
-        let url = self.0.join(path).map_err(|error| T3Error::Http {
-            context,
-            detail: error.to_string(),
-        })?;
-        if url.origin() != self.0.origin() {
-            return Err(T3Error::Http {
-                context,
-                detail: "the server sent a path to another origin".into(),
-            });
-        }
-        Ok(url)
+    /// A fixed path of the API on this server.
+    fn api(&self, path: &'static str) -> Url {
+        let mut url = self.0.clone();
+        url.set_path(path);
+        url.set_query(None);
+        url.set_fragment(None);
+        url
+    }
+
+    /// The URL of a signed path T3 Code sent. It must be a path on this server: one leading `/`,
+    /// not `//` or `/\`, which a URL parser reads as another host. The joined URL must also
+    /// stay on this origin with no user name, since the parser drops tabs and newlines first.
+    fn signed(&self, path: &SignedPath, context: &'static str) -> Result<Url> {
+        let path = path.expose();
+        let server_relative =
+            path.starts_with('/') && !path.starts_with("//") && !path.starts_with("/\\");
+        server_relative
+            .then(|| self.0.join(path).ok())
+            .flatten()
+            .filter(|url| {
+                url.origin() == self.0.origin()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+            })
+            .ok_or(T3Error::ForeignPath { context })
     }
 
     fn socket(&self, ticket: &WsTicket) -> Result<Url> {
-        let mut url = self.join("/ws", "websocket")?;
-        url.set_scheme("ws").map_err(|()| T3Error::Http {
-            context: "websocket",
-            detail: "cannot make a ws:// URL from the endpoint".into(),
+        let mut url = self.api("/ws");
+        url.set_scheme("ws").map_err(|()| T3Error::InvalidInput {
+            what: "endpoint",
+            reason: "cannot make a ws:// URL from it",
         })?;
         url.query_pairs_mut()
             .append_pair("orchestrationProtocol", "2")
@@ -83,22 +100,34 @@ fn http_client() -> Result<reqwest::Client> {
 }
 
 fn http_error(context: &'static str, error: reqwest::Error) -> T3Error {
-    T3Error::Http {
+    if error.is_timeout() {
+        return T3Error::Timeout { tag: context };
+    }
+    T3Error::Connection {
         context,
         detail: error.without_url().to_string(),
     }
 }
 
-fn expect_success(context: &'static str, status: StatusCode) -> Result<()> {
+/// For a request that carries the session token: 401 and 403 mean T3 Code refused the session.
+fn expect_session_accepted(context: &'static str, status: StatusCode) -> Result<()> {
     match status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(T3Error::Auth {
             status: status.as_u16(),
         }),
-        status if status.is_success() => Ok(()),
-        status => Err(T3Error::Http {
+        status => expect_success(context, status),
+    }
+}
+
+/// For any other request, such as a signed URL, whose refusal says nothing about the session.
+fn expect_success(context: &'static str, status: StatusCode) -> Result<()> {
+    if status.is_success() {
+        Ok(())
+    } else {
+        Err(T3Error::Status {
             context,
-            detail: format!("status {status}"),
-        }),
+            status: status.as_u16(),
+        })
     }
 }
 
@@ -116,22 +145,37 @@ fn decode_body<T: DeserializeOwned>(tag: &'static str, body: &[u8]) -> Result<T>
     })
 }
 
+/// Reads a small JSON answer, and fails once it grows past `SMALL_ANSWER_LIMIT`.
+async fn read_small(context: &'static str, mut response: reqwest::Response) -> Result<Vec<u8>> {
+    let too_large = || T3Error::Decode {
+        tag: context,
+        detail: format!("the answer is larger than {SMALL_ANSWER_LIMIT} bytes"),
+    };
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| http_error(context, error))?
+    {
+        if body.len() + chunk.len() > SMALL_ANSWER_LIMIT {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 /// Reads the environment descriptor. It needs no session.
 pub async fn environment(endpoint: &Endpoint) -> Result<EnvironmentDescriptor> {
     const CONTEXT: &str = "environment";
-    let url = endpoint.join("/.well-known/t3/environment", CONTEXT)?;
     let response = http_client()?
-        .get(url)
+        .get(endpoint.api("/.well-known/t3/environment"))
         .timeout(DEFAULT_TIMEOUT)
         .send()
         .await
         .map_err(|error| http_error(CONTEXT, error))?;
     expect_success(CONTEXT, response.status())?;
-    let body = response
-        .bytes()
-        .await
-        .map_err(|error| http_error(CONTEXT, error))?;
-    decode_body(CONTEXT, &body)
+    decode_body(CONTEXT, &read_small(CONTEXT, response).await?)
 }
 
 /// A connection to one T3 Code server. Cloning shares the connection.
@@ -152,8 +196,19 @@ impl fmt::Debug for T3Client {
 }
 
 impl T3Client {
-    /// Trades the session token for a WebSocket ticket and opens the socket.
+    /// Trades the session token for a WebSocket ticket and opens the socket, with the default
+    /// timeout of twenty seconds.
     pub async fn connect(endpoint: &Endpoint, token: &SessionToken) -> Result<Self> {
+        Self::connect_with_timeout(endpoint, token, DEFAULT_TIMEOUT).await
+    }
+
+    /// Like [`T3Client::connect`]. `timeout` bounds the ticket request, the WebSocket handshake,
+    /// and then each call.
+    pub async fn connect_with_timeout(
+        endpoint: &Endpoint,
+        token: &SessionToken,
+        timeout: Duration,
+    ) -> Result<Self> {
         const CONTEXT: &str = "websocket ticket";
         #[derive(Deserialize)]
         struct TicketAnswer {
@@ -162,27 +217,26 @@ impl T3Client {
 
         let http = http_client()?;
         let response = http
-            .post(endpoint.join("/api/auth/websocket-ticket/rpc", CONTEXT)?)
+            .post(endpoint.api("/api/auth/websocket-ticket/rpc"))
             .bearer_auth(token.expose())
-            .timeout(DEFAULT_TIMEOUT)
+            .timeout(timeout)
             .send()
             .await
             .map_err(|error| http_error(CONTEXT, error))?;
-        expect_success(CONTEXT, response.status())?;
-        let body = response
-            .bytes()
-            .await
-            .map_err(|error| http_error(CONTEXT, error))?;
-        let TicketAnswer { ticket } = decode_body(CONTEXT, &body)?;
+        expect_session_accepted(CONTEXT, response.status())?;
+        let TicketAnswer { ticket } = decode_body(CONTEXT, &read_small(CONTEXT, response).await?)?;
 
-        let (socket, _) = tokio_tungstenite::connect_async(endpoint.socket(&ticket)?.as_str())
+        let url = endpoint.socket(&ticket)?;
+        let handshake = tokio_tungstenite::connect_async(url.as_str());
+        let (socket, _) = tokio::time::timeout(timeout, handshake)
             .await
+            .map_err(|_| T3Error::Timeout { tag: "websocket" })?
             .map_err(socket_error)?;
         Ok(Self {
             endpoint: endpoint.clone(),
             http,
             transport: Transport::spawn(socket),
-            timeout: DEFAULT_TIMEOUT,
+            timeout,
         })
     }
 
@@ -193,7 +247,7 @@ impl T3Client {
     }
 
     pub async fn call<R: Rpc>(&self, request: R) -> Result<R::Response> {
-        let payload = payload(&request);
+        let payload = payload(R::TAG, &request)?;
         let answer = tokio::time::timeout(self.timeout, self.transport.unary(R::TAG, payload))
             .await
             .map_err(|_| T3Error::Timeout { tag: R::TAG })?
@@ -203,7 +257,7 @@ impl T3Client {
 
     /// Opens a stream and waits for its first item, so a refusal fails here and not on `next`.
     pub async fn subscribe<R: StreamRpc>(&self, request: R) -> Result<Subscription<R::Item>> {
-        let mut items = self.transport.stream(R::TAG, payload(&request));
+        let mut items = self.transport.stream(R::TAG, payload(R::TAG, &request)?);
         let first = tokio::time::timeout(self.timeout, items.recv())
             .await
             .map_err(|_| T3Error::Timeout { tag: R::TAG })?
@@ -238,7 +292,7 @@ impl T3Client {
             .await?;
         let response = self
             .http
-            .post(self.signed(&upload.relative_url, CONTEXT)?)
+            .post(self.endpoint.signed(&upload.relative_url, CONTEXT)?)
             .header(CONTENT_TYPE, mime_type)
             .body(bytes)
             .timeout(self.timeout)
@@ -268,7 +322,7 @@ impl T3Client {
             .await?;
         let response = self
             .http
-            .get(self.signed(&asset.relative_url, CONTEXT)?)
+            .get(self.endpoint.signed(&asset.relative_url, CONTEXT)?)
             .timeout(self.timeout)
             .send()
             .await
@@ -280,14 +334,15 @@ impl T3Client {
             .map_err(|error| http_error(CONTEXT, error))?;
         Ok(body.to_vec())
     }
-
-    fn signed(&self, path: &SignedPath, context: &'static str) -> Result<Url> {
-        self.endpoint.join(path.expose(), context)
-    }
 }
 
-fn payload<T: serde::Serialize>(request: &T) -> Value {
-    serde_json::to_value(request).expect("RPC payload types always serialize")
+/// A request as JSON. It fails, and never panics, on a value JSON cannot hold, such as a path that
+/// is not UTF-8.
+fn payload<T: serde::Serialize>(tag: &'static str, request: &T) -> Result<Value> {
+    serde_json::to_value(request).map_err(|_| T3Error::InvalidInput {
+        what: tag,
+        reason: "the request cannot be written as JSON",
+    })
 }
 
 fn call_error(tag: &'static str, error: CallError) -> T3Error {
@@ -299,20 +354,21 @@ fn call_error(tag: &'static str, error: CallError) -> T3Error {
 
 /// Describes a failed WebSocket handshake without the URL, which holds the ticket.
 fn socket_error(error: tungstenite::Error) -> T3Error {
+    const CONTEXT: &str = "websocket";
     match error {
         tungstenite::Error::Http(response) => match response.status().as_u16() {
             status @ (401 | 403) => T3Error::Auth { status },
-            status => T3Error::Http {
-                context: "websocket",
-                detail: format!("status {status}"),
+            status => T3Error::Status {
+                context: CONTEXT,
+                status,
             },
         },
-        tungstenite::Error::Io(error) => T3Error::Http {
-            context: "websocket",
+        tungstenite::Error::Io(error) => T3Error::Connection {
+            context: CONTEXT,
             detail: error.kind().to_string(),
         },
-        _ => T3Error::Http {
-            context: "websocket",
+        _ => T3Error::Connection {
+            context: CONTEXT,
             detail: "handshake failed".into(),
         },
     }
@@ -358,6 +414,88 @@ impl<T> fmt::Debug for Subscription<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::command::ModelSelection;
+    use crate::ids::{CommandId, ProjectId, ProviderInstanceId};
+    use crate::rpc::CreateProject;
+
+    #[test]
+    fn an_endpoint_with_a_user_name_or_password_is_refused() {
+        for text in [
+            "http://user:pass@127.0.0.1:4000",
+            "http://user@127.0.0.1:4000",
+            "http://:pass@127.0.0.1:4000",
+        ] {
+            assert!(
+                matches!(
+                    Endpoint::parse(text),
+                    Err(T3Error::InvalidInput {
+                        what: "endpoint",
+                        ..
+                    })
+                ),
+                "{text} was accepted"
+            );
+        }
+        assert!(Endpoint::parse("http://127.0.0.1:4000").is_ok());
+    }
+
+    #[test]
+    fn a_signed_path_must_be_a_path_on_the_server() {
+        let endpoint = Endpoint::parse("http://127.0.0.1:4000").expect("endpoint");
+        let refused = [
+            "",
+            "?x=1",
+            "api/assets/x",
+            "//evil.example/x",
+            "/\\evil.example/x",
+            "http://evil.example/x",
+            "http://127.0.0.1:4000@evil.example/x",
+            "http://u:p@127.0.0.1:4000/x",
+            "http://127.0.0.1:4000/x",
+            // A URL parser drops tabs and newlines, which turns these into `//...`.
+            "/\t/evil.example/x",
+            "/\n/u:p@127.0.0.1:4000/x",
+        ];
+        for path in refused {
+            assert!(
+                matches!(
+                    endpoint.signed(&SignedPath::new(path), "test"),
+                    Err(T3Error::ForeignPath { context: "test" })
+                ),
+                "{path:?} was accepted"
+            );
+        }
+        let accepted = endpoint
+            .signed(&SignedPath::new("/api/assets/abc?sig=1"), "test")
+            .map(|url| url.to_string());
+        assert_eq!(
+            accepted.ok().as_deref(),
+            Some("http://127.0.0.1:4000/api/assets/abc?sig=1")
+        );
+    }
+
+    #[test]
+    fn a_request_json_cannot_hold_fails_instead_of_panicking() {
+        use std::os::unix::ffi::OsStrExt;
+        let request = CreateProject {
+            project_id: ProjectId::new("p"),
+            command_id: CommandId::new("c"),
+            title: "t".into(),
+            workspace_root: std::ffi::OsStr::from_bytes(b"/tmp/not-utf8-\xff").into(),
+            create_workspace_root_if_missing: true,
+            default_model_selection: ModelSelection {
+                instance_id: ProviderInstanceId::new("codex"),
+                model: "m".into(),
+            },
+        };
+        assert!(matches!(
+            payload("projects.mutate", &request),
+            Err(T3Error::InvalidInput {
+                what: "projects.mutate",
+                ..
+            })
+        ));
+    }
 
     /// A server that encodes the ticket answer twice sends a JSON string that holds the ticket.
     #[test]

@@ -4,21 +4,40 @@ use serde_json::Value;
 
 #[derive(Debug, thiserror::Error)]
 pub enum T3Error {
-    /// The HTTP side failed: the server is unreachable, or it answered with an unexpected status.
-    #[error("HTTP {context}: {detail}")]
-    Http {
+    /// The caller gave the adapter something it cannot use: an endpoint that is not a plain
+    /// `http://host:port` URL, or a request that cannot be written as JSON.
+    #[error("invalid {what}: {reason}")]
+    InvalidInput {
+        what: &'static str,
+        reason: &'static str,
+    },
+
+    /// The HTTP or WebSocket connection could not be made, or it broke mid-request.
+    #[error("{context}: connection failed: {detail}")]
+    Connection {
         context: &'static str,
         detail: String,
     },
 
-    /// The server refused the session token.
+    /// T3 Code answered an HTTP request with a status the adapter does not expect.
+    #[error("{context}: T3 Code answered HTTP {status}")]
+    Status { context: &'static str, status: u16 },
+
+    /// T3 Code refused the session token. Only requests that carry the token, or the ticket it
+    /// bought, end here.
     #[error("T3 Code refused the session (HTTP {status})")]
     Auth { status: u16 },
+
+    /// T3 Code sent a signed path that is not a path on its own server. The adapter did not
+    /// follow it.
+    #[error("{context}: T3 Code sent a path that leads off the server")]
+    ForeignPath { context: &'static str },
 
     /// The socket closed before the call ended.
     #[error("disconnected from T3 Code")]
     Disconnected,
 
+    /// No answer within the client's timeout.
     #[error("{tag} timed out")]
     Timeout { tag: &'static str },
 

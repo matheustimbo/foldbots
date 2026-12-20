@@ -19,7 +19,8 @@ use t3_adapter::rpc::{
     DispatchCommand, GetSettings, Rpc, SearchThreads, SettingsPatch, SubscribeThread,
     UpdateSettings,
 };
-use t3_adapter::{T3Error, environment};
+use t3_adapter::secret::SessionToken;
+use t3_adapter::{T3Client, T3Error, environment};
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
@@ -313,6 +314,22 @@ async fn search_finds_settled_threads_and_skips_archived_ones() {
         let stored = projection(&client, &thread).await;
         assert!(stored.thread.archived_at.is_some());
         assert!(stored.messages.iter().any(|m| m.id == message.message_id));
+        lab.finish().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_token_the_server_never_issued_is_refused_as_auth() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let forged = SessionToken::new("t3-bots-not-a-session-token");
+        let result = within("connect", T3Client::connect(&lab.endpoint(), &forged)).await;
+        assert!(
+            matches!(result, Err(T3Error::Auth { status: 401 | 403 })),
+            "{result:?}"
+        );
         lab.finish().await;
     })
     .await;
