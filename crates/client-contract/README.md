@@ -38,8 +38,8 @@ mise run client-contract-check  # everything below, in all three languages
 - A union carries its kind in a tag field: `type` for commands and events, `kind` for an author, `state` for a task state.
 - A `Uint64` travels as a decimal string, because JSON numbers lose precision above 2^53.
 - An absent field and a `null` field are different things:
-  - An `Option` with `skip_serializing_if` may be absent.
-  - An `Option` marked required is always present and may be `null`.
+  - An optional field (an `Option` with `skip_serializing_if`) is absent when it has no value. A writer never sends it as `null`. A reader in every language takes `null` as absent, and writes it back absent.
+  - A nullable field (an `Option` marked required) is always present and travels as `null` when it has no value.
 
 ### Forward compatibility
 
@@ -83,6 +83,16 @@ The corpus lives apart from `golden/` because the two change in opposite ways. A
 - Remove a case only when the contract deliberately starts to accept that input, and say so in the commit.
 
 The case files are written by hand. They are inputs, not generated output.
+
+### Known limits
+
+The three languages do not agree on every input, and the corpus does not cover these:
+
+- **An integer written as a float.** Rust and Dart refuse `1.0` and `1e2` where an integer belongs. TypeScript accepts them, because `JSON.parse` gives the same number for `1`, `1.0`, and `1e2` and the decoder cannot tell them apart. A fraction such as `1.5` is refused everywhere and is in the corpus. Writers in all three languages send integers without a fraction or an exponent.
+- **A key that appears twice in one object.** Rust refuses a duplicate key in a struct read directly, such as the envelope's `seq`. Inside a union member or a map, Rust keeps the last value, because serde buffers the object first. TypeScript and Dart always keep the last value. No writer sends a duplicate key.
+- **`Unknown` keeps the object it received.** In TypeScript and Dart, the unknown case holds the decoded object itself, not a copy, so a caller that changes the input object after decoding also changes `raw`.
+
+Closing any of these needs a JSON parser of our own in TypeScript and Dart, which this contract does not justify.
 
 ## When the compatibility gate fails
 

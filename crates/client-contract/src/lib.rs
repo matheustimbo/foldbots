@@ -9,8 +9,8 @@
 //!
 //! JSON text. Field names are camelCase. A union carries its kind in a tag field (`type`,
 //! `kind`, or `state`). A [`Uint64`] travels as a decimal string. An optional field is absent
-//! when it has no value and never travels as `null`. A nullable field is always present and
-//! travels as `null` when it has no value.
+//! when it has no value: a writer never sends it as `null`, and a reader takes `null` as
+//! absent. A nullable field is always present and travels as `null` when it has no value.
 //!
 //! # Forward compatibility
 //!

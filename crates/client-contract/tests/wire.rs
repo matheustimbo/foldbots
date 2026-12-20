@@ -43,6 +43,16 @@ fn an_absent_field_stays_absent() {
 }
 
 #[test]
+fn an_optional_field_sent_as_null_reads_as_absent() {
+    let env: EventEnvelope = decode(message_added(json!({ "replyTo": null }))).expect("decodes");
+    let Event::MessageAdded(m) = &env.event else {
+        panic!("{env:?}")
+    };
+    assert_eq!(m.reply_to, None);
+    assert!(encode(&env)["event"].get("replyTo").is_none());
+}
+
+#[test]
 fn a_present_optional_field_round_trips() {
     let env: EventEnvelope = decode(message_added(json!({ "replyTo": "m_0" }))).expect("decodes");
     let Event::MessageAdded(m) = &env.event else {
