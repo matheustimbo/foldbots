@@ -1,0 +1,897 @@
+//! Contract tests: what real T3 Code servers answer, once per binary in `T3_BINS`.
+//! Run them with `mise run contract`.
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use serde::Serialize;
+use serde_json::json;
+use support::*;
+use t3_adapter::cli::Scope;
+use t3_adapter::command::Command;
+use t3_adapter::ids::{CommandId, MessageId, ProviderInstanceId, ThreadId};
+use t3_adapter::model::{
+    Actor, CreationSource, ProviderInstance, ProviderInstanceConfig, Role, Settings, ThreadEvent,
+    ThreadStreamItem,
+};
+use t3_adapter::rpc::{
+    DispatchCommand, GetSettings, Rpc, SearchThreads, SettingsPatch, SubscribeThread,
+    UpdateSettings,
+};
+use t3_adapter::secret::SessionToken;
+use t3_adapter::{T3Client, T3Error, environment};
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn environment_descriptor_needs_no_session() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let descriptor = environment(&lab.endpoint()).await.expect("environment");
+        assert!(!descriptor.environment_id.as_str().is_empty());
+        assert_eq!(descriptor.orchestration_protocol_version, 2);
+        assert!(!descriptor.server_version.is_empty());
+        lab.finish().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn an_operate_session_answers_a_unary_call() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let client = lab.operator().await;
+        let settings: Settings = client
+            .call(GetSettings {})
+            .await
+            .expect("server.getSettings");
+        assert!(settings.provider_instances.is_empty(), "{settings:?}");
+        lab.finish().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_deferred_message_is_stored_with_its_author() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let client = lab.operator().await;
+        let (_, thread) = project_and_thread(&lab, &client).await;
+        let message = deferred(&thread, "a deferred hello");
+        dispatch(&client, Command::MessageDispatch(message.clone())).await;
+
+        let stored = projection(&client, &thread).await;
+        assert_eq!(stored.thread.id, thread);
+        let found = stored
+            .messages
+            .iter()
+            .find(|m| m.id == message.message_id)
+            .expect("message in projection");
+        assert_eq!(found.text, "a deferred hello");
+        assert_eq!(found.role, Role::User);
+        assert_eq!(found.created_by, Actor::User);
+        assert_eq!(found.creation_source, CreationSource::Web);
+        lab.finish().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn the_same_command_id_twice_is_one_command() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let client = lab.operator().await;
+        let (_, thread) = project_and_thread(&lab, &client).await;
+        let message = deferred(&thread, "sent twice at once");
+        let command_id = CommandId::random();
+        let send = || DispatchCommand {
+            command_id: command_id.clone(),
+            command: Command::MessageDispatch(message.clone()),
+        };
+
+        let (first, second) = tokio::join!(client.call(send()), client.call(send()));
+        let (first, second) = (first.expect("first send"), second.expect("second send"));
+        assert_eq!(first.sequence, second.sequence);
+        let replay = client.call(send()).await.expect("replay");
+        assert_eq!(replay.sequence, first.sequence);
+
+        let stored = projection(&client, &thread).await;
+        assert_eq!(
+            stored
+                .messages
+                .iter()
+                .filter(|m| m.id == message.message_id)
+                .count(),
+            1
+        );
+        assert_eq!(stored.messages.len(), 1);
+        lab.finish().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn an_uploaded_file_travels_on_a_message_and_downloads_intact() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let client = lab.operator().await;
+        let (_, thread) = project_and_thread(&lab, &client).await;
+        let bytes = b"delivery = 42\nline two\n".to_vec();
+        let upload = client
+            .upload_attachment("offer.txt", "text/plain", bytes.clone())
+            .await
+            .expect("upload");
+        assert_eq!(upload.size_bytes, bytes.len() as u64);
+
+        let mut message = deferred(&thread, "the file");
+        message.attachments = vec![upload.clone()];
+        dispatch(&client, Command::MessageDispatch(message.clone())).await;
+
+        let stored = projection(&client, &thread).await;
+        let file = stored
+            .messages
+            .iter()
+            .flat_map(|m| &m.attachments)
+            .find(|a| a.name == "offer.txt")
+            .expect("stored attachment by file name");
+        assert_ne!(
+            file.id, upload.id,
+            "T3 Code gives the stored file its own id"
+        );
+        let downloaded = client.download_asset(&file.id).await.expect("download");
+        assert_eq!(downloaded, bytes);
+        lab.finish().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_message_sent_with_the_cli_shows_up() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let client = lab.operator().await;
+        let (_, thread) = project_and_thread(&lab, &client).await;
+        let text = marker("fromcli");
+        let output = tokio::time::timeout(
+            Duration::from_secs(60),
+            lab.cli()
+                .command(["thread", "send", thread.as_str(), &text, "--json"])
+                .output(),
+        )
+        .await
+        .expect("t3 thread send in time")
+        .expect("t3 thread send runs");
+        assert!(
+            output.status.success(),
+            "t3 thread send failed with {}",
+            output.status
+        );
+
+        let stored = projection(&client, &thread).await;
+        let found = stored
+            .messages
+            .iter()
+            .find(|m| m.text == text)
+            .expect("CLI message in projection");
+        // The CLI speaks to T3 Code as an MCP client, so T3 Code records it as an agent's message.
+        assert_eq!(found.created_by, Actor::Agent);
+        assert_eq!(found.creation_source, CreationSource::Mcp);
+        assert_eq!(found.role, Role::User);
+        dispatch(
+            &client,
+            Command::ThreadStop {
+                thread_id: thread.clone(),
+            },
+        )
+        .await;
+        lab.finish().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_subscription_delivers_another_clients_messages() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let writer = lab.operator().await;
+        let (_, thread) = project_and_thread(&lab, &writer).await;
+        let reader = lab.client(&[Scope::OrchestrationRead]).await;
+        let mut stream = reader
+            .subscribe(SubscribeThread {
+                thread_id: thread.clone(),
+            })
+            .await
+            .expect("subscribe");
+        let first = within("first item", stream.next())
+            .await
+            .expect("first item")
+            .expect("first item decodes");
+        assert!(
+            matches!(first, ThreadStreamItem::Snapshot { .. }),
+            "{first:?}"
+        );
+
+        // T3 Code stops a stream after a few unacked chunks (8 on 0.1.17), so twenty messages
+        // arrive only if every chunk is acked.
+        let mut sent = Vec::new();
+        for n in 0..20 {
+            let message = deferred(&thread, &format!("streamed {n}"));
+            sent.push(message.message_id.clone());
+            dispatch(&writer, Command::MessageDispatch(message)).await;
+        }
+        let mut seen = Vec::new();
+        let mut chunks = 0;
+        while seen.len() < sent.len() {
+            let item = within(
+                &format!("stream after {chunks} items, saw {seen:?}"),
+                stream.next(),
+            )
+            .await
+            .expect("stream open")
+            .expect("item decodes");
+            chunks += 1;
+            if let ThreadStreamItem::Event {
+                event: ThreadEvent::MessageUpdated(message),
+                ..
+            } = item
+                && sent.contains(&message.id)
+                && !seen.contains(&message.id)
+            {
+                seen.push(message.id);
+            }
+        }
+        assert_eq!(seen, sent);
+        assert!(chunks > 20, "only {chunks} items");
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// The frame the adapter sends when a subscription is dropped, checked without the adapter: T3
+/// Code ends the stream with an `Exit` and the connection goes on.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn an_interrupt_ends_a_stream_and_the_connection_goes_on() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let operator = lab.operator().await;
+        let (_, thread) = project_and_thread(&lab, &operator).await;
+        let mut socket = lab.raw_socket(&[Scope::OrchestrationRead]).await;
+        send_frame(
+            &mut socket,
+            json!({ "_tag": "Request", "id": "1", "tag": "orchestration.subscribeThread",
+                    "payload": { "threadId": thread.as_str() }, "headers": [] }),
+        )
+        .await;
+        let first = next_frames(&mut socket).await;
+        assert!(
+            first
+                .iter()
+                .any(|f| f["_tag"] == "Chunk" && f["requestId"] == "1"),
+            "{first:?}"
+        );
+        send_frame(&mut socket, json!({ "_tag": "Ack", "requestId": "1" })).await;
+        send_frame(
+            &mut socket,
+            json!({ "_tag": "Interrupt", "requestId": "1" }),
+        )
+        .await;
+
+        let mut ended = false;
+        while !ended {
+            for frame in next_frames(&mut socket).await {
+                assert_ne!(frame["_tag"], "Defect", "{frame}");
+                ended |= frame["_tag"] == "Exit" && frame["requestId"] == "1";
+            }
+        }
+        send_frame(
+            &mut socket,
+            json!({ "_tag": "Request", "id": "2", "tag": "server.getSettings",
+                    "payload": {}, "headers": [] }),
+        )
+        .await;
+        let answer = next_frames(&mut socket).await;
+        assert!(
+            answer.iter().any(|f| f["_tag"] == "Exit"
+                && f["requestId"] == "2"
+                && f["exit"]["_tag"] == "Success"),
+            "{answer:?}"
+        );
+        drop(socket);
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// A consumer that stops reading pauses the stream, and nothing is lost when it reads again. It
+/// would pass with eager acks too: `a_chunk_is_acked_only_when_the_consumer_takes_it` in
+/// `tests/transport.rs` is the test that guards acking on consume.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_slow_consumer_gets_every_item_after_a_pause() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let writer = lab.operator().await;
+        let (_, thread) = project_and_thread(&lab, &writer).await;
+        let mut stream = lab
+            .client(&[Scope::OrchestrationRead])
+            .await
+            .subscribe(SubscribeThread {
+                thread_id: thread.clone(),
+            })
+            .await
+            .expect("subscribe");
+        let mut sent = Vec::new();
+        for n in 0..20 {
+            let message = deferred(&thread, &format!("while nobody reads {n}"));
+            sent.push(message.message_id.clone());
+            dispatch(&writer, Command::MessageDispatch(message)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+
+        let mut seen = Vec::new();
+        let mut items = 0;
+        while seen.len() < sent.len() {
+            let item = within(&format!("item {items}, saw {}", seen.len()), stream.next())
+                .await
+                .expect("stream open")
+                .expect("item decodes");
+            items += 1;
+            if let ThreadStreamItem::Event {
+                event: ThreadEvent::MessageUpdated(message),
+                ..
+            } = item
+                && sent.contains(&message.id)
+                && !seen.contains(&message.id)
+            {
+                seen.push(message.id);
+            }
+        }
+        assert_eq!(seen, sent);
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// Dropping a subscription leaves its client working, and a subscription keeps working after its
+/// client is dropped.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn subscriptions_and_clients_outlive_each_other() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let writer = lab.operator().await;
+        let (_, thread) = project_and_thread(&lab, &writer).await;
+        let reader = lab.client(&[Scope::OrchestrationRead]).await;
+        let subscribe = || {
+            reader.subscribe(SubscribeThread {
+                thread_id: thread.clone(),
+            })
+        };
+        drop(subscribe().await.expect("first subscribe"));
+        let mut kept = subscribe().await.expect("second subscribe");
+        within(
+            "a call after a dropped subscription",
+            reader.call(GetSettings {}),
+        )
+        .await
+        .expect("the client still answers");
+        drop(reader);
+
+        let message = deferred(&thread, "after the client is gone");
+        dispatch(&writer, Command::MessageDispatch(message.clone())).await;
+        loop {
+            let item = within("the kept stream", kept.next())
+                .await
+                .expect("stream open")
+                .expect("item decodes");
+            if let ThreadStreamItem::Event {
+                event: ThreadEvent::MessageUpdated(stored),
+                ..
+            } = item
+                && stored.id == message.message_id
+            {
+                break;
+            }
+        }
+        lab.finish().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn search_finds_settled_threads_and_skips_archived_ones() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let client = lab.operator().await;
+        let (_, thread) = project_and_thread(&lab, &client).await;
+        let word = marker("quince");
+        let message = deferred(&thread, &format!("remember the {word} delivery"));
+        dispatch(&client, Command::MessageDispatch(message.clone())).await;
+        let search = || {
+            client.call(SearchThreads {
+                query: word.clone(),
+                project_ids: None,
+            })
+        };
+
+        let found = search().await.expect("search");
+        assert!(
+            found.matches.iter().any(
+                |m| m.thread_id == thread && m.message_id.as_ref() == Some(&message.message_id)
+            ),
+            "{found:?}"
+        );
+
+        dispatch(
+            &client,
+            Command::ThreadStop {
+                thread_id: thread.clone(),
+            },
+        )
+        .await;
+        dispatch(
+            &client,
+            Command::ThreadSettle {
+                thread_id: thread.clone(),
+            },
+        )
+        .await;
+        let after_settle = projection(&client, &thread).await;
+        assert!(
+            after_settle.thread.settled_at.is_some(),
+            "{:?}",
+            after_settle.thread
+        );
+        let settled = search().await.expect("search after settle");
+        assert!(
+            settled.matches.iter().any(|m| m.thread_id == thread),
+            "settled thread not found: {settled:?}"
+        );
+
+        dispatch(
+            &client,
+            Command::ThreadArchive {
+                thread_id: thread.clone(),
+            },
+        )
+        .await;
+        let archived = search().await.expect("search after archive");
+        assert!(
+            !archived.matches.iter().any(|m| m.thread_id == thread),
+            "archived thread found: {archived:?}"
+        );
+
+        let stored = projection(&client, &thread).await;
+        assert!(stored.thread.archived_at.is_some());
+        assert!(stored.messages.iter().any(|m| m.id == message.message_id));
+        lab.finish().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_token_the_server_never_issued_is_refused_as_auth() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let forged = SessionToken::new("t3-bots-not-a-session-token");
+        let result = within("connect", T3Client::connect(&lab.endpoint(), &forged)).await;
+        assert!(
+            matches!(result, Err(T3Error::Auth { status: 401 | 403 })),
+            "{result:?}"
+        );
+        lab.finish().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_read_session_is_refused_a_mutation_and_still_reads() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let operator = lab.operator().await;
+        let (_, thread) = project_and_thread(&lab, &operator).await;
+        let reader = lab.client(&[Scope::OrchestrationRead]).await;
+
+        let refused = reader
+            .call(DispatchCommand {
+                command_id: CommandId::random(),
+                command: Command::MessageDispatch(deferred(&thread, "not allowed")),
+            })
+            .await;
+        match refused {
+            Err(T3Error::Rejected { tag, cause }) => {
+                assert_eq!(tag, "orchestration.dispatchCommand");
+                assert!(
+                    cause.to_string().contains("orchestration:operate"),
+                    "{cause}"
+                );
+            }
+            other => panic!("expected Rejected, got {other:?}"),
+        }
+        let stored = projection(&reader, &thread).await;
+        assert!(stored.messages.is_empty());
+        lab.finish().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_provider_instance_written_to_settings_reads_back() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let admin = lab
+            .client(&[
+                Scope::OrchestrationRead,
+                Scope::SettingsWrite,
+                Scope::ProvidersManage,
+            ])
+            .await;
+        let id = ProviderInstanceId::new("claudeAgent_labbot");
+        let instance = ProviderInstance {
+            driver: "claudeAgent".into(),
+            enabled: true,
+            config: ProviderInstanceConfig {
+                binary_path: Some(lab.dir().join("no-provider/claude")),
+                home_path: Some(lab.dir().join("labbot-home")),
+            },
+        };
+        let patch = SettingsPatch {
+            provider_instances: Some(BTreeMap::from([(id.clone(), instance.clone())])),
+        };
+        let written = admin
+            .call(UpdateSettings { patch })
+            .await
+            .expect("server.updateSettings");
+        assert_eq!(written.provider_instances.get(&id), Some(&instance));
+
+        let read = admin
+            .call(GetSettings {})
+            .await
+            .expect("server.getSettings");
+        assert_eq!(read.provider_instances.get(&id), Some(&instance));
+        lab.finish().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn messages_and_files_survive_a_restart_and_a_replay_stays_single() {
+    each_binary(|bin| async move {
+        let mut lab = Lab::start(&bin).await;
+        let client = lab.operator().await;
+        let (_, thread) = project_and_thread(&lab, &client).await;
+        let bytes = b"kept across restarts".to_vec();
+        let upload = client
+            .upload_attachment("kept.txt", "text/plain", bytes.clone())
+            .await
+            .expect("upload");
+        let mut message = deferred(&thread, "before the restart");
+        message.attachments = vec![upload];
+        let command = DispatchCommand {
+            command_id: CommandId::random(),
+            command: Command::MessageDispatch(message.clone()),
+        };
+        let command_id = command.command_id.clone();
+        let receipt = client.call(command).await.expect("dispatch");
+        drop(client);
+
+        lab.restart().await;
+        let client = lab.operator().await;
+        let stored = projection(&client, &thread).await;
+        let kept = stored
+            .messages
+            .iter()
+            .find(|m| m.id == message.message_id)
+            .expect("message after restart");
+        assert_eq!(kept.text, "before the restart");
+        let file = kept
+            .attachments
+            .iter()
+            .find(|a| a.name == "kept.txt")
+            .expect("file after restart");
+        assert_eq!(
+            client
+                .download_asset(&file.id)
+                .await
+                .expect("download after restart"),
+            bytes
+        );
+
+        let replay = client
+            .call(DispatchCommand {
+                command_id,
+                command: Command::MessageDispatch(message.clone()),
+            })
+            .await
+            .expect("replay after restart");
+        assert_eq!(replay.sequence, receipt.sequence);
+        let stored = projection(&client, &thread).await;
+        assert_eq!(
+            stored
+                .messages
+                .iter()
+                .filter(|m| m.id == message.message_id)
+                .count(),
+            1
+        );
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// The runs of a thread, raw: the adapter does not read them yet.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadRuns {
+    thread_id: ThreadId,
+    fields: [&'static str; 1],
+}
+
+impl Rpc for ThreadRuns {
+    const TAG: &'static str = "orchestration.getThreadProjection";
+    type Response = serde_json::Value;
+}
+
+/// T3 Code keeps `freshContext` on the run a message prepares, not on the message.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn fresh_context_reaches_the_run_of_its_message() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let client = lab.operator().await;
+        let (_, thread) = project_and_thread(&lab, &client).await;
+        let earlier = deferred(&thread, "earlier");
+        dispatch(&client, Command::MessageDispatch(earlier.clone())).await;
+        let mut message = deferred(&thread, "start over");
+        message.fresh_context = Some(true);
+        dispatch(&client, Command::MessageDispatch(message.clone())).await;
+
+        let runs = client
+            .call(ThreadRuns {
+                thread_id: thread.clone(),
+                fields: ["runs"],
+            })
+            .await
+            .expect("thread runs");
+        let fresh_context_of = |message: &MessageId| {
+            runs["runs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|run| run["userMessageId"] == message.as_str())
+                .map(|run| run["freshContext"].clone())
+        };
+        assert_eq!(
+            fresh_context_of(&message.message_id),
+            Some(json!(true)),
+            "{runs}"
+        );
+        assert!(
+            matches!(
+                fresh_context_of(&earlier.message_id),
+                Some(serde_json::Value::Null | serde_json::Value::Bool(false))
+            ),
+            "{runs}"
+        );
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// A call no T3 Code version knows.
+#[derive(Serialize)]
+struct NoSuchCall {}
+
+impl Rpc for NoSuchCall {
+    const TAG: &'static str = "t3bots.noSuchCall";
+    type Response = serde_json::Value;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn an_unknown_tag_fails_typed_and_the_connection_keeps_working() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let client = lab.operator().await;
+        match client.call(NoSuchCall {}).await {
+            Err(T3Error::Rejected { tag, cause }) => {
+                assert_eq!(tag, "t3bots.noSuchCall");
+                assert!(cause.to_string().contains("t3bots.noSuchCall"), "{cause}");
+            }
+            other => panic!("expected Rejected, got {other:?}"),
+        }
+        client
+            .call(GetSettings {})
+            .await
+            .expect("next call on the same connection");
+        lab.finish().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn killing_the_server_ends_pending_calls_and_streams_with_disconnected() {
+    each_binary(|bin| async move {
+        let mut lab = Lab::start(&bin).await;
+        let client = lab.operator().await.with_timeout(Duration::from_secs(60));
+        let (_, thread) = project_and_thread(&lab, &client).await;
+        let mut stream = client
+            .subscribe(SubscribeThread {
+                thread_id: thread.clone(),
+            })
+            .await
+            .expect("subscribe");
+        within("snapshot", stream.next())
+            .await
+            .expect("snapshot")
+            .expect("snapshot decodes");
+
+        lab.freeze();
+        let pending = tokio::spawn({
+            let client = client.clone();
+            async move { client.call(GetSettings {}).await }
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            !pending.is_finished(),
+            "the call answered while the server was frozen"
+        );
+        lab.kill();
+
+        let call = within("the pending call", pending).await.expect("task");
+        assert!(matches!(call, Err(T3Error::Disconnected)), "{call:?}");
+        let item = within("the stream's end", async {
+            loop {
+                match stream.next().await {
+                    Some(Ok(_)) => continue,
+                    other => return other,
+                }
+            }
+        })
+        .await;
+        assert!(
+            matches!(item, Some(Err(T3Error::Disconnected))),
+            "the stream ended without Disconnected: {item:?}"
+        );
+        assert!(
+            within("the stream after Disconnected", stream.next())
+                .await
+                .is_none(),
+            "the stream ends after Disconnected"
+        );
+        assert!(matches!(
+            within("a call after Disconnected", client.call(GetSettings {})).await,
+            Err(T3Error::Disconnected)
+        ));
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// The guard's own test: a `codex` stand-in of the lab's making sits in `PATH`, T3 Code starts it,
+/// and the lab must notice. Every other test fails when the guard sees anything.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn the_lab_sees_a_provider_process_that_starts() {
+    each_binary(|bin| async move {
+        let lab = Lab::start_with_provider_stand_in(&bin, WAITING_PROVIDER).await;
+        let seen = lab.provider_evidence().await;
+        assert!(
+            seen.iter().any(|line| line.contains("/usr/bin/tail")),
+            "the stand-in ran unseen: {seen:?}"
+        );
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// A provider that answers T3 Code's probe and exits can run between two looks of the process
+/// watch. T3 Code then reports it installed, and the lab must notice that instead.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn the_lab_sees_a_provider_that_t3_code_reports_installed() {
+    each_binary(|bin| async move {
+        let lab = Lab::start_with_provider_stand_in(&bin, ANSWERING_PROVIDER).await;
+        let seen = lab.provider_evidence().await;
+        assert!(
+            seen.iter()
+                .any(|line| line.starts_with("T3 Code resolved provider")),
+            "T3 Code resolved the stand-in unseen: {seen:?}"
+        );
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// A server binary in a shared directory such as `/usr/local/bin` must not allow its neighbors,
+/// a provider CLI among them. What the stable package ships under its own tree stays allowed.
+#[test]
+fn the_guard_allows_the_server_and_its_package_and_not_its_neighbors() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let bin = std::fs::canonicalize(dir.path()).expect("temp dir path");
+    let executable = |path: &std::path::Path, bytes: &[u8]| {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        std::fs::write(path, bytes).expect("write");
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .expect("mode");
+    };
+    let server = bin.join("t3");
+    let monitor = bin.join("resource-monitor/linux-x64/t3-resource-monitor");
+    executable(&server, b"\x7fELF stand-in");
+    executable(&monitor, b"\x7fELF stand-in");
+    for neighbor in ["codex", "claude"] {
+        executable(&bin.join(neighbor), b"#!/bin/sh\n");
+    }
+    let lab = tempfile::tempdir().expect("lab dir");
+    let allowed = Allowed::new(lab.path(), &server);
+    assert!(allowed.allows(&server, &[]), "the server");
+    assert!(
+        allowed.allows(&monitor, &[]),
+        "the package's resource monitor"
+    );
+    for neighbor in ["codex", "claude"] {
+        assert!(
+            !allowed.allows(&bin.join(neighbor), &[]),
+            "{neighbor} next to the server was allowed"
+        );
+    }
+}
+
+/// A status with no provider in it has settled nothing. The guard waits, and fails closed.
+#[test]
+fn an_empty_provider_status_is_not_settled() {
+    let status = |installed: bool, status: &str| -> ProviderStatus {
+        serde_json::from_value(json!({
+            "instanceId": "codex",
+            "installed": installed,
+            "status": status,
+        }))
+        .expect("provider status")
+    };
+    assert!(!providers_settled(&[]), "an empty list settled");
+    assert!(providers_settled(&[status(false, "error")]));
+    assert!(!providers_settled(&[status(true, "ready")]));
+}
+
+/// T3 Code runs the login shell with `-ilc <command>` today. Any other argv shape must still run
+/// the command and nothing else, or T3 Code falls back to the user's real login shell.
+#[test]
+fn the_shell_stand_in_runs_its_last_argument_for_any_argv_shape() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let shim = dir.path().join("sh");
+    std::fs::write(&shim, SHELL_SHIM).expect("write shim");
+    std::fs::set_permissions(&shim, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .expect("shim mode");
+    for argv in [
+        &["-ilc", "echo ran"][..],
+        &["-i", "-l", "-c", "echo ran"],
+        &["-lc", "echo ran"],
+        &["-c", "echo ran"],
+    ] {
+        let output = std::process::Command::new(&shim)
+            .args(argv)
+            .env_clear()
+            .env("HOME", dir.path())
+            .output()
+            .expect("run shim");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "ran\n",
+            "argv {argv:?}: {output:?}"
+        );
+    }
+}
