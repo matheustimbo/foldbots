@@ -110,6 +110,8 @@ jobs:
           fusermount3 -V
       # The start tests bind-mount folders in a user namespace, which Ubuntu's AppArmor refuses
       # to unprivileged users by default.
+      # This turns off a host-wide protection. Only on hosted, single-use runners, never on a
+      # self-hosted one.
       - name: Allow unprivileged user namespaces
         run: |
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then

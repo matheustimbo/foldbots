@@ -29,10 +29,16 @@
 //! - change the mode of either root.
 //!
 //! Inside the bot's git directory everything else is allowed, `config` and `hooks/` included: it
-//! is the bot's, and the owner's git never reads it. On disk no folder of it is a repository to
-//! git (see below), so no git on the host runs what it names, by any path. Reads are never
-//! refused. A request the filter does not implement fails (see the table below), so nothing
-//! reaches a backing folder without the policy's answer.
+//! is the bot's, and the owner's git never reads it. In the backing folder no folder of it is a
+//! repository to git (see below), so no git on the host that finds it on disk runs what it names.
+//! The mount shows `HEAD` there on purpose, so the mount point is a repository to any git that can
+//! see it: the launcher keeps it out of the host's sight (see the last sections).
+//!
+//! Reads are refused only where a read would act or reach what is not the bot's: a FIFO, device
+//! node or socket the owner left is not opened (`EINVAL`), `.git` spelled in another letter case
+//! in the root does not exist (`ENOENT`), and a lookup past a cap fails (see Caps). A request the
+//! filter does not implement fails (see the table below), so nothing reaches a backing folder
+//! without the policy's answer.
 //!
 //! # The bot's git directory on disk
 //!
@@ -46,9 +52,10 @@
 //! disk, at every depth of the bot's git directory, `HEAD` is stored as [`STORED_HEAD`]
 //! (`.foldbots-HEAD`), and the mount shows it as `HEAD`. Through the mount the stored name itself
 //! does not exist: it cannot be looked up, created, renamed to, linked to or listed. A `HEAD` on
-//! disk there, which only the host can put, does not show through the mount. The start refuses a
-//! bot git directory that holds `HEAD` at its root. No other name changes, and nothing in the
-//! project. The filesystems the filter serves compare names exactly, so `head` or `Head` on disk
+//! disk there, which only the host can put, does not show through the mount. The start walks the
+//! bot's git directory and refuses one that holds an entry named `HEAD` at any depth, naming its
+//! path, or one past [`limits::WALK_ENTRIES`] entries or [`limits::PATH_DEPTH`] folders. No other
+//! name changes, and nothing in the project. The filesystems the filter serves compare names exactly, so `head` or `Head` on disk
 //! is no `HEAD` to git.
 //!
 //! This is the stored form: a launcher creates the folder empty, or copies a git directory into
@@ -65,10 +72,15 @@
 //!   in any ASCII letter case, is refused when the folder's other entries, looked up as git looks
 //!   them up, would then make it a repository;
 //! - inside an existing repository-shaped folder, at any depth, and on the folder itself, nothing
-//!   changes. A name the daemon cannot look up counts as present, unless the folder itself
-//!   cannot be searched: git runs as the same user and sees no names there either.
+//!   changes. A name the daemon cannot look up counts as present, with one exception: a request
+//!   that changes only the mode of a folder that cannot be searched judges it no repository, as
+//!   git, which runs as the same user, sees no names there either. Its times, owner and group do
+//!   not change while it holds names the daemon cannot see.
+//! - a folder moves only when no folder below it has a repository's shape. The walk reads each
+//!   folder's names from its listing, so a folder the owner left readable but not searchable
+//!   still shows them.
 //!
-//! That last rule lets the bot undo its own `chmod 000`. A mode change cannot make a repository:
+//! The exception lets the bot undo its own `chmod 000`. A mode change cannot make a repository:
 //! names in a folder change only while the folder can be searched, which is when the daemon
 //! sees them, so every name the bot added went through the rules above. A mode change can only
 //! show again a repository the owner made and hid, which is then read-only like any other. A
@@ -111,8 +123,9 @@
 //! root's own name in its parent) and refuses a root where that is the same file; on XFS it
 //! refuses a root with no name to try.
 //!
-//! A casefold folder inside either backing folder, and everything below it, is read-only to the
-//! bot (`EROFS`); reads work by any letter case. The node table compares names exactly, so a
+//! Everything below a casefold folder inside either backing folder is read-only to the bot
+//! (`EROFS`); reads work by any letter case. The casefold folder's own mode, owner, times, rename
+//! and removal follow the ordinary rules. The node table compares names exactly, so a
 //! change of names where lookups ignore case would leave it wrong: `rename("cf/A", "cf/b")` when
 //! it knows `cf/a` keeps the old link, an unlink by another case keeps an inode mapped, a folder
 //! ends with two links and no path. Such a folder also folds names such as `.g<ZERO WIDTH
@@ -146,9 +159,12 @@
 //! leads to (a folder, a symlink, or a file naming one with `gitdir:`, read relative to the
 //! project as git reads it), and that folder's `commondir`. So a linked worktree's bot cannot be
 //! given the main repository's `.git`. The mount point must also stay apart from the bot's git
-//! directory. Folders are compared by canonical path and by device and inode of each folder above,
-//! so a bind mount showing one folder under another path is no way around. A `.git` that leads
-//! nowhere, or a file that does not start with `gitdir: `, refuses the start too.
+//! directory. Folders are compared by canonical path and by device and inode of each folder and
+//! the folders above it, so a bind mount showing one folder under another path is no way around.
+//! A bind of a subfolder of one backing folder, passed as the other, is not detected (see what the
+//! launcher must do). A `.git` or `commondir` that leads nowhere, one that is neither a folder nor
+//! a regular file (a FIFO is not waited on), a `.git` file that does not start with `gitdir: `,
+//! and either file past a few kilobytes refuse the start too.
 //!
 //! # Caps
 //!
@@ -211,13 +227,22 @@
 //! - The bot's git directory is the bot's: its `config` may name any program, its hooks are
 //!   programs, and its refs and alternates may point anywhere. Only a git that runs in it runs
 //!   them.
+//! - Unverified: a listing the kernel resumes in the middle of a reply asks for a position that
+//!   is not the next one, which reads again from the start up to [`limits::SEEK_ENTRIES`]; past
+//!   that the listing fails (`EINVAL`). No test here makes the kernel resume that way.
+//! - Unverified: a lookup the daemon recorded whose reply the kernel did not take (an interrupted
+//!   request) may never be forgotten, so its node holds a place under [`limits::NODES`] until the
+//!   mount ends.
 //!
 //! # What the launcher must do
 //!
 //! - Prepare the bot's git directory before the mount, in the stored form: `HEAD` (as
-//!   [`STORED_HEAD`]), refs, an index copied from the owner's, and `objects/info/alternates`
-//!   naming the owner's objects. Never hard-link a file of it to the project, or from the
-//!   owner's `.git`.
+//!   [`STORED_HEAD`]), refs, an index copied from the owner's, and `objects/info/alternates`.
+//!   Never hard-link a file of it to the project, or from the owner's `.git`.
+//! - Show the sandbox a read-only view of the owner's `objects` directory alone, at a path of the
+//!   launcher's own, and write that in-sandbox path into `alternates`. Neither backing folder is
+//!   then in reach. The bot owns `alternates` afterwards, so its git reads whatever the sandbox
+//!   lets it read.
 //! - Set `core.checkStat = minimal` in the bot's git directory. The index copied from the owner's
 //!   holds the host's inode and device numbers; through the mount a file shows the daemon's node
 //!   id and the mount's device instead, new on every mount. Measured with git 2.56.1 on a
@@ -226,8 +251,19 @@
 //! - Keep both backing folders out of the sandbox's reach by any path. The daemon never follows a
 //!   symlink, but in the bot's view the kernel does, and a path that reaches a backing folder
 //!   directly skips the filter.
-//! - Never run git with the bot's git directory as `GIT_DIR`, inside it, or reading its config,
-//!   outside the sandbox, whatever its `HEAD` is called on disk.
+//! - Never pass a bind mount of a subfolder of one backing folder as the other: the start checks
+//!   cannot tell it.
+//! - Keep the mount point visible only inside the sandbox: mount it in the sandbox's own mount
+//!   namespace, or bind it there and keep the host path where no work-tree symlink that a host
+//!   tool follows can reach. Through the mount the bot's git directory has its `HEAD`.
+//! - Keep the daemon's arguments, which name both backing folders, unreadable from the sandbox:
+//!   run the sandbox in its own PID namespace.
+//! - Keep the bot's git directory at start within [`limits::WALK_ENTRIES`] entries and
+//!   [`limits::PATH_DEPTH`] folders, or the start refuses it.
+//! - Once the bot has had access, never run git with the bot's git directory as `GIT_DIR`, inside
+//!   it, or reading its config, outside the sandbox, whatever its `HEAD` is called on disk.
+//!   Measured with git 2.56.1: with `GIT_DIR` set to a folder that holds no `HEAD`, git reads its
+//!   `config` and runs an alias or a pager it names.
 //! - Protect every work-tree path the owner's git config names, found as above (`--protect`).
 //!
 //! # What an import tool must assume
