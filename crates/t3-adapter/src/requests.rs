@@ -386,11 +386,15 @@ pub enum AnswerError {
     /// feedback the request does not take.
     #[error("the feedback is blank")]
     BlankFeedback,
+    /// T3 Code can no longer pass an answer on ([`ResponseCapability::NotResumable`]).
+    #[error("the request can no longer be answered")]
+    NotResumable,
 }
 
 impl PendingRequest {
     /// Answers an approval with one of the decisions it offered.
     pub fn decide(&self, decision: ApprovalDecision) -> Result<RespondToRequest, AnswerError> {
+        self.answerable()?;
         self.offered(&decision)?;
         Ok(RespondToRequest::new(
             self,
@@ -408,6 +412,7 @@ impl PendingRequest {
         &self,
         feedback: impl Into<String>,
     ) -> Result<RespondToRequest, AnswerError> {
+        self.answerable()?;
         self.offered(&ApprovalDecision::Decline)?;
         let feedback = feedback.into();
         if feedback.trim().is_empty() {
@@ -428,6 +433,7 @@ impl PendingRequest {
         &self,
         answers: BTreeMap<QuestionId, Answer>,
     ) -> Result<RespondToRequest, AnswerError> {
+        self.answerable()?;
         let Ask::Questions(questions) = &self.ask else {
             return Err(AnswerError::WrongAsk);
         };
@@ -454,6 +460,14 @@ impl PendingRequest {
 }
 
 impl PendingRequest {
+    /// T3 Code refuses an answer to a request it can no longer pass on, with its own reason.
+    fn answerable(&self) -> Result<(), AnswerError> {
+        match self.response_capability {
+            ResponseCapability::NotResumable { .. } => Err(AnswerError::NotResumable),
+            _ => Ok(()),
+        }
+    }
+
     fn offered(&self, decision: &ApprovalDecision) -> Result<(), AnswerError> {
         let Ask::Approval(approval) = &self.ask else {
             return Err(AnswerError::WrongAsk);
@@ -1279,6 +1293,34 @@ mod tests {
                 "{blank:?}"
             );
         }
+    }
+
+    fn not_resumable(request: PendingRequest) -> PendingRequest {
+        PendingRequest {
+            response_capability: ResponseCapability::NotResumable {
+                reason: "The provider session ended.".into(),
+            },
+            ..request
+        }
+    }
+
+    #[test]
+    fn a_request_that_cannot_be_answered_any_more_is_not_answered() {
+        let approval = not_resumable(approval());
+        assert_eq!(
+            approval.decide(ApprovalDecision::Decline).err(),
+            Some(AnswerError::NotResumable)
+        );
+        assert_eq!(
+            approval.decline_with_feedback("not now").err(),
+            Some(AnswerError::NotResumable)
+        );
+        assert_eq!(
+            not_resumable(questions(false, false))
+                .answer(answers([("color", Answer::Choice("Red".into()))]))
+                .err(),
+            Some(AnswerError::NotResumable)
+        );
     }
 
     #[test]

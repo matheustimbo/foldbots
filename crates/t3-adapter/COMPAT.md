@@ -157,7 +157,7 @@ and reads nothing else: a refusal of any other command reads as none, a missing 
 | Dismiss a question the run waits on | `This question needs an answer. Answer it or stop the turn.` | `NeedsAnswer` |
 | Dismiss an answered question, or an id the thread never had | `This question has already been answered.` | `NotWaiting` |
 | Respond with an answer keyed by no question | `No question has the id "<key>". Key each answer by a question id.` | none; the adapter refuses it first with `UnknownQuestion` |
-| Respond to a `not_resumable` request | the request's own reason | none |
+| Respond to a `not_resumable` request | the request's own reason (read in the source) | none; the adapter refuses it first with `AnswerError::NotResumable` |
 
 T3 Code looks a request up by thread and id together, so an id from another thread cannot be told
 apart from one it never made.
