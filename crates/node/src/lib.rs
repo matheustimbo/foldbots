@@ -33,7 +33,7 @@
 //!   `x-api-key`, and never a trailer, so an upstream that echoes request headers cannot hand
 //!   the credential back.
 //! - **Answers stream.** The upstream's answer reaches the bot as it arrives, and a bot that
-//!   hangs up drops the upstream connection, with the one exception below.
+//!   hangs up drops the upstream connection once the exit notices, with the exceptions below.
 //! - **Failures are answers.** A body over its route's cap, [`MAX_MODEL_BODY`] for a model call
 //!   or [`MAX_TOOLS_BODY`] for a tool call, gets 413 and goes nowhere. A body that waits past
 //!   [`BUDGET_WAIT`] for its exit's budget gets 503, one that arrives late 408. An upstream that
@@ -79,7 +79,8 @@
 //! - **Deadlines.** A request head must arrive within [`HEADER_READ_TIMEOUT`], and the same
 //!   timer closes a kept-alive connection that idles that long, both without an answer. A body
 //!   must arrive within [`BODY_READ_TIMEOUT`] once its read starts. An upstream silent for
-//!   [`Limits::upstream_silence`] ends the call. There is no deadline on a whole answer.
+//!   [`Limits::upstream_silence`] ends the call while the exit is passing its answer on. There is
+//!   no deadline on a whole answer, on the bot reading its answer, or on a tool call.
 //! - **Buffers.** hyper keeps at most [`MAX_HEAD`] of a request head, and a longer head gets
 //!   431. At most [`IDLE_UPSTREAM_CONNECTIONS`] upstream connections stay open idle.
 //! - **The accept loop** pauses [`ACCEPT_ERROR_PAUSE`] after an error, such as running out of
@@ -115,10 +116,23 @@
 //!   upstream as sent. The key then lives in the sandbox, where the model can read it and copy it
 //!   anywhere it can send text, and the exit can neither see nor revoke it.
 //! - **Cancel on hang-up has an exception.** hyper does not see a hang-up while bytes the bot
-//!   sent after its request sit unread in its buffer. A bot that pipelines a second request, or
-//!   sends a single byte more, and then hangs up leaves its model call running until the answer
-//!   ends or the upstream is silent for [`Limits::upstream_silence`]. The call keeps its
-//!   connection's place under the cap meanwhile, so the cap bounds how many a bot can leave.
+//!   sent after its request sit unread in its buffer, until it next writes to the connection. A
+//!   bot that pipelines a second request, or sends a single byte more, and then hangs up leaves
+//!   its model call running until the exit writes its answer, at the latest when the answer
+//!   ends, or until the upstream is silent for [`Limits::upstream_silence`], and its tool call
+//!   running until the endpoint writes. The call keeps its connection's place under the cap
+//!   meanwhile, so the cap bounds how many a bot can leave.
+//! - **A bot that stops reading its answer** keeps its connection, its place under the cap and
+//!   the upstream connection for as long as its process stays alive. hyper has no deadline on a
+//!   write, and reqwest's silence timer runs only while hyper asks for more of the answer. The
+//!   connection cap bounds it, and it ends when the bot's process dies.
+//! - **The tools endpoint has no deadline in the exit.** A call that never answers, or an event
+//!   stream that stays quiet, holds its connection for as long as the endpoint lets it, and a
+//!   bot that leaves one byte unread and hangs up is noticed only when the endpoint writes. The
+//!   endpoint must bound its own calls, and send keep-alive events on a stream, so a dead bot is
+//!   noticed at the next write.
+//! - **The budget is first come, first served.** A large body waiting for budget holds back
+//!   smaller ones that arrive after it, for up to [`BUDGET_WAIT`].
 //! - **The upstream's answer is trusted.** Apart from hop-by-hop headers, `authorization`,
 //!   `x-api-key` and trailers, it reaches the bot as it came.
 //! - **A bot can stall itself.** A bot that opens [`Limits::max_connections`] connections and
@@ -129,6 +143,9 @@
 //!   and nothing else is the launcher's job. A bot that could write there could put a symlink or
 //!   a file in the socket's place for the next open. Mode 600 keeps out other users, not other
 //!   processes of the same user outside the sandbox.
+//! - **File descriptors are not summed across exits.** Each exit bounds its own, as the worst
+//!   case under Limits counts them, and the host must size its descriptor limit for the number
+//!   of bots it runs.
 //! - **Checks run once, at open.** A host process that later swaps the socket's directory or the
 //!   credential file is not detected.
 //! - **The log lives in memory.** It keeps the newest [`DECISIONS_KEPT`] decisions and is gone

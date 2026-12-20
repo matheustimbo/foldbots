@@ -74,9 +74,14 @@ impl fmt::Display for BotId {
 /// - **A session id comes from the bot.** `mcp-session-id` is whatever the bot sent, so key
 ///   sessions by `(BotId, session id)`, never by the id alone, or one bot can name another's
 ///   session.
-/// - **The future is dropped when the bot hangs up**, at whatever await it has reached. An
-///   implementation must be safe to cancel at any await: no half-applied effect may depend on
-///   running to the end.
+/// - **The future is dropped when the exit notices the bot hung up**, at whatever await it has
+///   reached. An implementation must be safe to cancel at any await: no half-applied effect may
+///   depend on running to the end. hyper notices a hang-up when it reads or writes the
+///   connection, so a bot that leaves a byte unread and hangs up is noticed only when the answer
+///   is written.
+/// - **The exit sets no deadline on a call.** Bound your own calls, and on an event stream send
+///   keep-alive events often enough that a dead bot is noticed at the next write. A call that
+///   never answers holds its connection, and its place under the exit's connection cap.
 /// - **The body counts against the exit's budget** until the last copy of its bytes drops. An
 ///   endpoint that keeps a body for later keeps that budget; copy what you keep.
 pub trait ToolsEndpoint: Send + Sync + 'static {
