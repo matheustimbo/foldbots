@@ -102,6 +102,8 @@ fn lifecycle_a_stop_ends_the_daemon_while_the_mount_is_held() {
     std::thread::sleep(Duration::from_millis(500));
     let mut early = [0u8; 8];
     let early = (&held).read(&mut early);
+    // E6: a lookup runs behind the stop gate too. Without it, a missing name answers ENOENT.
+    let early_lookup = rustix::fs::statat(&held_dir, "missing", AtFlags::SYMLINK_NOFOLLOW).err();
     let alive = reaper.0[1].try_wait().unwrap().is_none();
     let status = wait_for(
         &mut reaper.0[1],
@@ -124,6 +126,11 @@ fn lifecycle_a_stop_ends_the_daemon_while_the_mount_is_held() {
     assert!(
         early.is_err(),
         "a read on a held file worked after the stop signal"
+    );
+    assert_eq!(
+        early_lookup,
+        Some(Errno::NOTCONN),
+        "a lookup after the stop signal"
     );
     assert!(!mounted(&lab.mnt));
     let mut buf = [0u8; 8];
