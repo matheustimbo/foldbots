@@ -1,0 +1,405 @@
+//! One bot's exit: a Unix socket on the host that forwards model calls upstream, hands tool calls
+//! to the tools endpoint with the bot's identity, and refuses everything else.
+
+use std::convert::Infallible;
+use std::error::Error;
+use std::fmt;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use bytes::Bytes;
+use http::header::{ACCEPT, CONTENT_TYPE, HeaderName};
+use http::{HeaderMap, Request, Response, StatusCode};
+use http_body_util::combinators::UnsyncBoxBody;
+use http_body_util::{BodyExt, Full};
+use hyper::body::{Body as _, Frame, Incoming};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use tokio::net::UnixListener;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::timeout;
+
+use crate::error::ExitError;
+use crate::limits::{
+    ACCEPT_ERROR_PAUSE, BODY_READ_TIMEOUT, BUDGET_WAIT, HEADER_READ_TIMEOUT, Limits, MAX_HEAD,
+    MAX_MODEL_BODY, MAX_TOOLS_BODY,
+};
+use crate::log::{Decision, DecisionLog};
+use crate::route::{Route, route};
+use crate::socket;
+use crate::upstream::{Upstream, answer_headers};
+
+/// The socket's file name inside the exit's directory.
+pub const SOCKET_NAME: &str = "egress.sock";
+
+/// A response body: the upstream's stream, or what the tools endpoint answers.
+pub type ExitBody = UnsyncBoxBody<Bytes, Box<dyn Error + Send + Sync>>;
+
+/// A body that holds `bytes` whole.
+pub fn body(bytes: impl Into<Bytes>) -> ExitBody {
+    Full::new(bytes.into())
+        .map_err(|never| match never {})
+        .boxed_unsync()
+}
+
+/// Which bot an exit belongs to. The host names it when it opens the exit. Nothing the bot sends
+/// can name or change it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct BotId(String);
+
+impl BotId {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for BotId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Where tool calls go. The exit calls it with the identity of the exit the call arrived on and
+/// the request, its headers cut to [`TOOLS_HEADERS`].
+///
+/// - **Identity is the [`BotId`] argument**, and nothing in the request. The exit drops every
+///   other header, but a body, a path, or a session id is still the bot's to choose.
+/// - **A session id comes from the bot.** `mcp-session-id` is whatever the bot sent, so key
+///   sessions by `(BotId, session id)`, never by the id alone, or one bot can name another's
+///   session.
+/// - **The future is dropped when the exit notices the bot hung up**, at whatever await it has
+///   reached. An implementation must be safe to cancel at any await: no half-applied effect may
+///   depend on running to the end. hyper notices a hang-up when it reads or writes the
+///   connection, so a bot that leaves a byte unread and hangs up is noticed only when the answer
+///   is written.
+/// - **The exit sets no deadline on a call.** Bound your own calls, and on an event stream send
+///   keep-alive events often enough that a dead bot is noticed at the next write. A call that
+///   never answers holds its connection, and its place under the exit's connection cap.
+/// - **The body counts against the exit's budget** until the last copy of its bytes drops. An
+///   endpoint that keeps a body for later keeps that budget; copy what you keep.
+pub trait ToolsEndpoint: Send + Sync + 'static {
+    fn call(
+        &self,
+        bot: &BotId,
+        request: Request<Bytes>,
+    ) -> impl Future<Output = Response<ExitBody>> + Send;
+}
+
+/// The headers a tool call keeps on its way to the [`ToolsEndpoint`]: what MCP's Streamable HTTP
+/// transport needs. Everything else the bot sent, `host`, `authorization` and `cookie` included,
+/// stays behind.
+pub const TOOLS_HEADERS: [HeaderName; 5] = [
+    CONTENT_TYPE,
+    ACCEPT,
+    HeaderName::from_static("mcp-session-id"),
+    HeaderName::from_static("mcp-protocol-version"),
+    HeaderName::from_static("last-event-id"),
+];
+
+/// What an exit needs to open.
+#[derive(Debug)]
+pub struct ExitConfig {
+    pub bot: BotId,
+    /// The directory that holds the socket, one per exit. Its parent must exist. Every directory
+    /// from the root down to the parent's canonical path must belong to this process's user or
+    /// to root, and be closed to writes from group and others unless it is sticky. A relative
+    /// path resolves against the working directory at open, and the exit keeps working after
+    /// that changes. The sandbox sees this directory, read-only, and nothing else of the host.
+    pub dir: PathBuf,
+    pub upstream: Upstream,
+    /// This exit's share of the host. [`Limits::default`] unless the host says otherwise.
+    pub limits: Limits,
+}
+
+/// One bot's exit. Dropping it stops the exit and every connection on it, and removes its socket.
+pub struct Exit {
+    bot: BotId,
+    socket: PathBuf,
+    entry: socket::Entry,
+    log: Arc<DecisionLog>,
+    serving: JoinHandle<()>,
+}
+
+impl fmt::Debug for Exit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Exit")
+            .field("bot", &self.bot)
+            .field("socket", &self.socket)
+            .finish_non_exhaustive()
+    }
+}
+
+struct Shared<T> {
+    bot: BotId,
+    log: Arc<DecisionLog>,
+    upstream: Upstream,
+    client: reqwest::Client,
+    /// Request-body bytes this exit may still hold, one permit per byte.
+    budget: Arc<Semaphore>,
+    tools: T,
+}
+
+impl Exit {
+    /// Binds the socket and starts serving. Call it inside a Tokio runtime with I/O and time
+    /// enabled. Outside any runtime it fails with [`ExitError::NoRuntime`] and changes nothing.
+    pub fn open<T: ToolsEndpoint>(config: ExitConfig, tools: T) -> Result<Self, ExitError> {
+        tokio::runtime::Handle::try_current().map_err(|_| ExitError::NoRuntime)?;
+        // The limits and the client first: both can fail on the configuration, and then no
+        // socket is left behind.
+        let limits = config.limits;
+        limits.check()?;
+        let client = config.upstream.client(limits.upstream_silence)?;
+        let bound = socket::bind(&config.dir, SOCKET_NAME)?;
+        let log = Arc::new(DecisionLog::default());
+        let shared = Arc::new(Shared {
+            bot: config.bot.clone(),
+            log: log.clone(),
+            upstream: config.upstream,
+            client,
+            budget: Arc::new(Semaphore::new(limits.body_budget)),
+            tools,
+        });
+        Ok(Self {
+            bot: config.bot,
+            socket: bound.path,
+            entry: bound.entry,
+            log,
+            serving: tokio::spawn(serve(bound.listener, shared, limits.max_connections)),
+        })
+    }
+
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    /// The decisions this exit made, oldest first.
+    pub fn decisions(&self) -> Vec<Decision> {
+        self.log.snapshot()
+    }
+}
+
+impl Drop for Exit {
+    fn drop(&mut self) {
+        // The entry's own check is what keeps a newer exit's socket safe: it removes the entry
+        // only while it is still the file this exit bound. It goes first so the common case
+        // leaves nothing behind: once the listener is closed, on another thread, a newer exit
+        // may replace the socket at any time.
+        self.entry.remove();
+        self.serving.abort();
+    }
+}
+
+/// Accepts connections until the exit is dropped. Each connection lives in `connections`, so
+/// aborting this task ends them all.
+///
+/// A connection is accepted only with a permit in hand, and keeps the permit until hyper is done
+/// with it, the call it is serving included. Over the cap, connections wait in the kernel's
+/// backlog and cost this process nothing.
+async fn serve<T: ToolsEndpoint>(
+    listener: UnixListener,
+    shared: Arc<Shared<T>>,
+    max_connections: usize,
+) {
+    let permits = Arc::new(Semaphore::new(max_connections));
+    let mut http = http1::Builder::new();
+    http.timer(TokioTimer::new())
+        .header_read_timeout(HEADER_READ_TIMEOUT)
+        .max_buf_size(MAX_HEAD);
+    let mut connections = JoinSet::new();
+    loop {
+        while connections.try_join_next().is_some() {}
+        // The semaphore is never closed.
+        let Ok(permit) = permits.clone().acquire_owned().await else {
+            return;
+        };
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(_) => {
+                // Out of descriptors, most likely. Retrying at once would spin.
+                drop(permit);
+                tokio::time::sleep(ACCEPT_ERROR_PAUSE).await;
+                continue;
+            }
+        };
+        let (shared, http) = (shared.clone(), http.clone());
+        connections.spawn(async move {
+            let _permit = permit;
+            let service = service_fn(move |request| handle(shared.clone(), request));
+            // A connection that breaks or speaks bad HTTP ends here. Nothing to report.
+            let _ = http.serve_connection(TokioIo::new(stream), service).await;
+        });
+    }
+}
+
+async fn handle<T: ToolsEndpoint>(
+    shared: Arc<Shared<T>>,
+    request: Request<Incoming>,
+) -> Result<Response<ExitBody>, Infallible> {
+    let route = route(&request);
+    shared.log.record(route, request.method(), request.uri());
+    Ok(match route {
+        Route::Refused => status(StatusCode::FORBIDDEN),
+        Route::Model => forward(&shared, request).await,
+        Route::Tools => {
+            let (mut parts, incoming) = request.into_parts();
+            let bytes = match read_body(&shared, incoming, MAX_TOOLS_BODY).await {
+                Ok(bytes) => bytes,
+                Err(refusal) => return Ok(refusal),
+            };
+            parts.headers = tools_headers(&parts.headers);
+            shared
+                .tools
+                .call(&shared.bot, Request::from_parts(parts, bytes))
+                .await
+        }
+    })
+}
+
+/// Sends a model call upstream and streams the answer back as it arrives. Dropping the returned
+/// body, as hyper does when the bot hangs up, drops the upstream connection. An upstream silent
+/// for longer than the exit's [`Limits::upstream_silence`] ends the call: with 504 before the
+/// answer starts, by cutting the answer after.
+async fn forward<T>(shared: &Shared<T>, request: Request<Incoming>) -> Response<ExitBody> {
+    let (parts, incoming) = request.into_parts();
+    let bytes = match read_body(shared, incoming, MAX_MODEL_BODY).await {
+        Ok(bytes) => bytes,
+        Err(refusal) => return refusal,
+    };
+    let upstream = &shared.upstream;
+    let sent = shared
+        .client
+        .request(parts.method, upstream.target(&parts.uri))
+        .headers(upstream.request_headers(&parts.headers))
+        .body(bytes)
+        .send()
+        .await;
+    let answer = match sent {
+        Ok(answer) => answer,
+        Err(error) if error.is_timeout() => return status(StatusCode::GATEWAY_TIMEOUT),
+        Err(_) => return status(StatusCode::BAD_GATEWAY),
+    };
+    let mut answer: Response<reqwest::Body> = answer.into();
+    answer_headers(answer.headers_mut());
+    answer.map(|stream| {
+        stream
+            .map_frame(without_trailers)
+            .map_err(Into::into)
+            .boxed_unsync()
+    })
+}
+
+/// Trailers are headers at the end of an answer, and pass none of the checks the head does, so
+/// the bot gets none. A trailer frame becomes an empty piece of data, which hyper does not write.
+fn without_trailers(frame: Frame<Bytes>) -> Frame<Bytes> {
+    if frame.is_trailers() {
+        Frame::data(Bytes::new())
+    } else {
+        frame
+    }
+}
+
+/// Reads the bot's whole body, up to `cap` bytes, into memory held once. A failure is the
+/// answer to give.
+///
+/// The body first reserves its size from the exit's budget: its declared length, or the cap
+/// when it has none. Past [`BUDGET_WAIT`] it gets 503 unread. Then it must arrive within
+/// [`BODY_READ_TIMEOUT`], or it gets 408. Once read, the body gives back the part of the
+/// reservation it did not use. The bytes returned carry the rest, their own length, and give it
+/// back when the last copy of them drops.
+async fn read_body<T>(
+    shared: &Shared<T>,
+    mut incoming: Incoming,
+    cap: usize,
+) -> Result<Bytes, Response<ExitBody>> {
+    let hint = incoming.size_hint();
+    // A declared length over the cap is refused before any of the body is read.
+    if hint.lower() > cap as u64 {
+        return Err(status(StatusCode::PAYLOAD_TOO_LARGE));
+    }
+    // A declared length is at most `cap` here, so it fits a usize.
+    let declared = hint.exact().and_then(|n| usize::try_from(n).ok());
+    // At most the cap, which `Limits::check` keeps within the budget.
+    let reserved = declared.unwrap_or(cap);
+    let Ok(permits) = u32::try_from(reserved) else {
+        return Err(status(StatusCode::PAYLOAD_TOO_LARGE));
+    };
+    let reservation = match timeout(
+        BUDGET_WAIT,
+        shared.budget.clone().acquire_many_owned(permits),
+    )
+    .await
+    {
+        Ok(Ok(reservation)) => reservation,
+        _ => return Err(status(StatusCode::SERVICE_UNAVAILABLE)),
+    };
+    let read = async {
+        // Room for the whole reservation, so the bytes never move while they arrive. Memory
+        // pages are taken only as bytes land in them, so a small body that reserved its route's
+        // cap does not cost the cap. A host that cannot give the room answers 503: a plain
+        // `with_capacity` would abort the process, and every bot's exit with it.
+        let mut held = Vec::<u8>::new();
+        if held.try_reserve_exact(reserved).is_err() {
+            return Err(status(StatusCode::SERVICE_UNAVAILABLE));
+        }
+        while let Some(frame) = incoming.frame().await {
+            let Ok(frame) = frame else {
+                return Err(status(StatusCode::BAD_REQUEST));
+            };
+            if let Ok(data) = frame.into_data() {
+                if data.len() > reserved - held.len() {
+                    return Err(status(StatusCode::PAYLOAD_TOO_LARGE));
+                }
+                held.extend_from_slice(&data);
+            }
+        }
+        Ok(held)
+    };
+    match timeout(BODY_READ_TIMEOUT, read).await {
+        Ok(Ok(mut held)) => {
+            held.shrink_to_fit();
+            let mut reservation = reservation;
+            drop(reservation.split(reserved - held.len()));
+            Ok(Bytes::from_owner(Held {
+                bytes: held,
+                _reservation: reservation,
+            }))
+        }
+        Ok(Err(refusal)) => Err(refusal),
+        Err(_) => Err(status(StatusCode::REQUEST_TIMEOUT)),
+    }
+}
+
+/// A body's bytes and its share of the budget, freed together.
+struct Held {
+    bytes: Vec<u8>,
+    _reservation: OwnedSemaphorePermit,
+}
+
+impl AsRef<[u8]> for Held {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+fn tools_headers(from_bot: &HeaderMap) -> HeaderMap {
+    let mut kept = HeaderMap::new();
+    for name in TOOLS_HEADERS {
+        for value in from_bot.get_all(&name) {
+            kept.append(name.clone(), value.clone());
+        }
+    }
+    kept
+}
+
+fn status(code: StatusCode) -> Response<ExitBody> {
+    let mut response = Response::new(body(Bytes::new()));
+    *response.status_mut() = code;
+    response
+}

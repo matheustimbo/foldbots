@@ -1,0 +1,34 @@
+[package]
+name = "node"
+version = "0.0.0"
+description = "The node service: the host side of each bot's sandbox"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes = "1.12.2"
+http = "1.6.0"
+http-body-util = "0.1.5"
+hyper = { version = "1.13.1", features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", features = ["tokio"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+rustix = { version = "1.1.6", features = ["fs", "net", "process"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["rt", "net", "sync", "macros", "time"] }
+url = "2.5.9"
+
+[dev-dependencies]
+hyper = { version = "1.13.1", features = ["client", "http1", "server"] }
+# A loopback TLS upstream with a certificate authority made at test time. The same rustls and
+# aws-lc-rs the client uses; rcgen adds pem, yasna and time.
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["tls12"] }
+tempfile = "3.27.0"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "io-util", "time", "test-util"] }
