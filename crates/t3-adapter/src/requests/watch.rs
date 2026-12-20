@@ -71,6 +71,10 @@ impl<'de> Deserialize<'de> for RequestStreamItem {
 
 /// What changed for the requests of a thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a change is made once per stream item and read at once"
+)]
 pub enum RequestChange {
     /// The request waits for an answer. It comes again for the same request when more of it is
     /// known, such as what it asks once its turn item arrives.

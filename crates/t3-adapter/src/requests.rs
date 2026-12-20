@@ -54,6 +54,17 @@ open_enum!(
         adapter cannot say what it does. A screen must show it as dangerous."
 );
 
+open_enum!(
+    redacted
+    /// Why an approval reached the owner although the thread runs with full access: the owner's
+    /// own rule asks for it (`AskRule`), or the provider checks it even when its checks are
+    /// bypassed (`ProviderCheck`).
+    FullAccessOverride {
+        AskRule = "ask_rule",
+        ProviderCheck = "provider_check",
+    }
+);
+
 /// Text from T3 Code, its provider, or the owner: a prompt, a label, an answer. `Debug` does not
 /// show it, since a command line can hold a credential and a panic message can reach a public log.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
@@ -209,6 +220,9 @@ pub struct Approval {
     prompt: Option<FreeText>,
     reason: Option<FreeText>,
     options: Vec<ApprovalOption>,
+    full_access_override: Option<FullAccessOverride>,
+    app_name: Option<FreeText>,
+    push_hooks: Option<PushHooks>,
 }
 
 impl Approval {
@@ -227,6 +241,63 @@ impl Approval {
     /// They are the client's default, not options the provider offered.
     pub fn options(&self) -> &[ApprovalOption] {
         &self.options
+    }
+
+    /// Set when the approval reached the owner although the thread runs with full access.
+    pub fn full_access_override(&self) -> Option<&FullAccessOverride> {
+        self.full_access_override.as_ref()
+    }
+
+    /// The app that asks, for an approval that names one.
+    pub fn app_name(&self) -> Option<&str> {
+        self.app_name.as_ref().map(FreeText::as_str)
+    }
+
+    /// What a push would run, for an approval to run a repository's push hooks. The prompt is then
+    /// one sentence, and the branch, the hook files, and the hook commands are only here.
+    pub fn push_hooks(&self) -> Option<&PushHooks> {
+        self.push_hooks.as_ref()
+    }
+}
+
+/// The hooks a push would run, as T3 Code names them.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct PushHooks {
+    branch: FreeText,
+    files: Vec<FreeText>,
+    commands: Vec<PushHookCommand>,
+}
+
+impl PushHooks {
+    pub fn branch(&self) -> &str {
+        self.branch.as_str()
+    }
+
+    /// Hook files, relative to the checkout when they are in it.
+    pub fn files(&self) -> impl Iterator<Item = &str> {
+        self.files.iter().map(FreeText::as_str)
+    }
+
+    /// Hooks Git's configuration defines.
+    pub fn commands(&self) -> &[PushHookCommand] {
+        &self.commands
+    }
+}
+
+/// A hook Git's configuration defines.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct PushHookCommand {
+    name: FreeText,
+    command: FreeText,
+}
+
+impl PushHookCommand {
+    pub fn name(&self) -> &str {
+        self.name.as_str()
+    }
+
+    pub fn command(&self) -> &str {
+        self.command.as_str()
     }
 }
 
@@ -668,6 +739,12 @@ pub(crate) enum TurnItem {
         reason: Option<FreeText>,
         #[serde(default)]
         options: Option<Vec<ApprovalOption>>,
+        #[serde(default)]
+        full_access_override: Option<FullAccessOverride>,
+        #[serde(default)]
+        app_name: Option<FreeText>,
+        #[serde(default)]
+        push_hooks: Option<PushHooks>,
     },
     #[serde(rename = "user_input_request", rename_all = "camelCase")]
     Questions {
@@ -722,6 +799,9 @@ impl TurnItem {
                 prompt,
                 reason,
                 options,
+                full_access_override,
+                app_name,
+                push_hooks,
             } if request_id == &record.id
                 && matches!(
                     record.kind,
@@ -732,6 +812,9 @@ impl TurnItem {
                     prompt: prompt.clone(),
                     reason: reason.clone(),
                     options: options.clone().unwrap_or_else(default_approval_options),
+                    full_access_override: full_access_override.clone(),
+                    app_name: app_name.clone(),
+                    push_hooks: push_hooks.clone(),
                 }))
             }
             Self::Questions {
@@ -879,9 +962,45 @@ mod tests {
                     prompt: Some("printf lab\ncwd /tmp/lab".into()),
                     reason: Some("The lab asks to run a command.".into()),
                     options: default_options(),
+                    full_access_override: None,
+                    app_name: None,
+                    push_hooks: None,
                 }),
             }]
         );
+    }
+
+    /// For a push hook approval the prompt is one sentence; what the push runs is in `pushHooks`.
+    #[test]
+    fn an_approval_keeps_what_the_owner_needs_to_see() {
+        let mut item = approval_item(REQUEST);
+        item["prompt"] = json!("Run this repository's push hooks?");
+        item["fullAccessOverride"] = json!("provider_check");
+        item["appName"] = json!("Lab App");
+        item["pushHooks"] = json!({
+            "branch": "main",
+            "files": [".git/hooks/pre-push"],
+            "commands": [{ "name": "lint", "command": "make lint" }]
+        });
+        let request = one(projection(
+            vec![record(REQUEST, "command", "pending")],
+            vec![item],
+        ));
+        let Ask::Approval(approval) = request.ask() else {
+            panic!("{request:?}")
+        };
+        assert_eq!(
+            approval.full_access_override(),
+            Some(&FullAccessOverride::ProviderCheck)
+        );
+        assert_eq!(approval.app_name(), Some("Lab App"));
+        let hooks = approval.push_hooks().expect("push hooks");
+        assert_eq!(hooks.branch(), "main");
+        assert_eq!(hooks.files().collect::<Vec<_>>(), [".git/hooks/pre-push"]);
+        let [lint] = hooks.commands() else {
+            panic!("{hooks:?}")
+        };
+        assert_eq!((lint.name(), lint.command()), ("lint", "make lint"));
     }
 
     #[test]
@@ -1447,6 +1566,13 @@ mod tests {
         let mut approval = approval_item(REQUEST);
         approval["prompt"] = json!("SECRET-prompt");
         approval["reason"] = json!("SECRET-reason");
+        approval["fullAccessOverride"] = json!("SECRET-override");
+        approval["appName"] = json!("SECRET-app");
+        approval["pushHooks"] = json!({
+            "branch": "SECRET-branch",
+            "files": ["SECRET-file"],
+            "commands": [{ "name": "SECRET-name", "command": "SECRET-command" }]
+        });
         approval["options"] = json!([
             { "decision": "accept", "label": "SECRET-label", "warning": "SECRET-warning" },
             { "decision": "SECRET-decision", "label": "SECRET-label-2" },

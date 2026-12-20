@@ -114,6 +114,11 @@ and no `supportsFeedback`.
   Any other kind, or an item of the wrong type, reads as `Ask::Unread`, which it does not answer.
   (unit tests)
 - An option's answer is its `value`, or its `label` when it has none, as in T3 Code's client.
+- An `approval_request` item can also carry `fullAccessOverride`, `appName`, and `pushHooks`
+  (branch, hook files, hook commands). For a push hook approval the prompt is one generic
+  sentence and what the push runs is only in `pushHooks`. The adapter carries all three. They
+  are read from the source (`orchestrationV2.ts`, `providerPolicy.ts`) and unit tests only: the
+  lab's Codex approvals carry none of them.
 
 ### The stream
 
