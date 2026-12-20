@@ -29,6 +29,21 @@ use t3_adapter::rpc::{CreateProject, DispatchCommand, GetThreadProjection};
 use t3_adapter::secret::SessionToken;
 use t3_adapter::{Endpoint, T3Client};
 
+/// How long a test waits for any one answer from a server before it fails.
+pub const WAIT: Duration = Duration::from_secs(15);
+
+/// The most one scenario may take on one binary. A scenario that takes longer fails, and its lab
+/// is cleaned up like after any other failure.
+const SCENARIO_LIMIT: Duration = Duration::from_secs(240);
+
+/// Awaits `future`, or fails the test once `WAIT` has passed, so a broken server fails a test
+/// and does not hang it.
+pub async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(WAIT, future)
+        .await
+        .unwrap_or_else(|_| panic!("{what}: no answer within {WAIT:?}"))
+}
+
 /// The port of the owner's own T3 Code server. The lab never uses it.
 const FORBIDDEN_PORT: u16 = 3773;
 
@@ -97,7 +112,8 @@ pub fn binaries() -> Vec<Binary> {
     bins
 }
 
-/// Runs a scenario once per binary, each in its own task. A failure names the binary's label.
+/// Runs a scenario once per binary, each in its own task. A failure names the binary's label. A
+/// scenario that outlives `SCENARIO_LIMIT` is aborted, which drops and cleans its lab.
 pub async fn each_binary<F, Fut>(scenario: F)
 where
     F: Fn(Binary) -> Fut,
@@ -107,14 +123,18 @@ where
     for bin in binaries() {
         let label = bin.label.clone();
         let version = bin.path.display().to_string();
-        if let Err(error) = tokio::spawn(scenario(bin)).await {
-            let reason = if error.is_panic() {
-                panic_text(error.into_panic())
-            } else {
-                error.to_string()
-            };
-            failures.push(format!("[{label}] ({version}) {reason}"));
-        }
+        let mut task = tokio::spawn(scenario(bin));
+        let reason = match tokio::time::timeout(SCENARIO_LIMIT, &mut task).await {
+            Ok(Ok(())) => continue,
+            Ok(Err(error)) if error.is_panic() => panic_text(error.into_panic()),
+            Ok(Err(error)) => error.to_string(),
+            Err(_) => {
+                task.abort();
+                let _ = task.await;
+                format!("did not finish within {SCENARIO_LIMIT:?}")
+            }
+        };
+        failures.push(format!("[{label}] ({version}) {reason}"));
     }
     assert!(
         failures.is_empty(),
@@ -273,9 +293,12 @@ impl Lab {
     }
 
     pub async fn client(&self, scopes: &[Scope]) -> T3Client {
-        T3Client::connect(&self.endpoint(), &self.session(scopes).await)
-            .await
-            .expect("connect")
+        within(
+            "connect",
+            T3Client::connect(&self.endpoint(), &self.session(scopes).await),
+        )
+        .await
+        .expect("connect")
     }
 
     /// A client that reads and operates, the scopes of an ordinary app session.

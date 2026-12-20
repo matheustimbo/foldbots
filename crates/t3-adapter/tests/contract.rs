@@ -21,8 +21,6 @@ use t3_adapter::rpc::{
 };
 use t3_adapter::{T3Error, environment};
 
-const WAIT: Duration = Duration::from_secs(15);
-
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
 async fn environment_descriptor_needs_no_session() {
@@ -209,8 +207,7 @@ async fn a_subscription_delivers_another_clients_messages() {
             })
             .await
             .expect("subscribe");
-        let first = stream
-            .next()
+        let first = within("first item", stream.next())
             .await
             .expect("first item")
             .expect("first item decodes");
@@ -230,11 +227,13 @@ async fn a_subscription_delivers_another_clients_messages() {
         let mut seen = Vec::new();
         let mut chunks = 0;
         while seen.len() < sent.len() {
-            let item = tokio::time::timeout(WAIT, stream.next())
-                .await
-                .unwrap_or_else(|_| panic!("stream stalled after {chunks} items, saw {seen:?}"))
-                .expect("stream open")
-                .expect("item decodes");
+            let item = within(
+                &format!("stream after {chunks} items, saw {seen:?}"),
+                stream.next(),
+            )
+            .await
+            .expect("stream open")
+            .expect("item decodes");
             chunks += 1;
             if let ThreadStreamItem::Event {
                 event: ThreadEvent::MessageUpdated(message),
@@ -528,8 +527,7 @@ async fn killing_the_server_ends_pending_calls_and_streams_with_disconnected() {
             })
             .await
             .expect("subscribe");
-        stream
-            .next()
+        within("snapshot", stream.next())
             .await
             .expect("snapshot")
             .expect("snapshot decodes");
@@ -546,12 +544,9 @@ async fn killing_the_server_ends_pending_calls_and_streams_with_disconnected() {
         );
         lab.kill();
 
-        let call = tokio::time::timeout(WAIT, pending)
-            .await
-            .expect("pending call ended in time")
-            .expect("task");
+        let call = within("the pending call", pending).await.expect("task");
         assert!(matches!(call, Err(T3Error::Disconnected)), "{call:?}");
-        let item = tokio::time::timeout(WAIT, async {
+        let item = within("the stream's end", async {
             loop {
                 match stream.next().await {
                     Some(Ok(_)) => continue,
@@ -559,18 +554,19 @@ async fn killing_the_server_ends_pending_calls_and_streams_with_disconnected() {
                 }
             }
         })
-        .await
-        .expect("stream ended in time");
+        .await;
         assert!(
             matches!(item, Some(Err(T3Error::Disconnected))),
             "the stream ended without Disconnected: {item:?}"
         );
         assert!(
-            stream.next().await.is_none(),
+            within("the stream after Disconnected", stream.next())
+                .await
+                .is_none(),
             "the stream ends after Disconnected"
         );
         assert!(matches!(
-            client.call(GetSettings {}).await,
+            within("a call after Disconnected", client.call(GetSettings {})).await,
             Err(T3Error::Disconnected)
         ));
         lab.finish().await;
