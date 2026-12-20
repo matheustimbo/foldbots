@@ -26,7 +26,7 @@ const int = (j: unknown, at: string, min: number, max: number): number =>
 const U64_MAX = 18446744073709551615n;
 const u64 = (j: unknown, at: string): bigint => {
   const s = str(j, at);
-  return /^[0-9]{1,20}$/.test(s) && BigInt(s) <= U64_MAX ? BigInt(s) : fail(at, "expected a u64 as a decimal string");
+  return /^(0|[1-9][0-9]{0,19})$/.test(s) && BigInt(s) <= U64_MAX ? BigInt(s) : fail(at, "expected a u64 as a decimal string without leading zeros");
 };
 const own = (o: Readonly<Record<string, unknown>>, key: string): unknown => (Object.hasOwn(o, key) ? o[key] : undefined);
 const need = (o: Readonly<Record<string, unknown>>, key: string, at: string): unknown =>

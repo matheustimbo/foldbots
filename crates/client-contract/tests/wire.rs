@@ -84,6 +84,26 @@ fn u64_travels_as_a_decimal_string_at_full_range() {
 }
 
 #[test]
+fn a_uint64_has_one_spelling() {
+    assert_eq!(decode::<Uint64>(json!("0")), Ok(Uint64(0)));
+    for spelling in [
+        "01",
+        "000000000000000000001",
+        "",
+        "+1",
+        "-1",
+        " 1",
+        "1 ",
+        "1e3",
+        "18446744073709551616",
+        "99999999999999999999",
+    ] {
+        let decoded = decode::<Uint64>(json!(spelling));
+        assert!(decoded.is_err(), "{spelling:?} decoded to {decoded:?}");
+    }
+}
+
+#[test]
 fn an_unknown_event_kind_keeps_what_arrived() {
     let raw = json!({ "type": "botCreated", "botId": "bot_9", "config": { "x": [1, 2] } });
     let env: EventEnvelope =

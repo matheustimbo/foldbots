@@ -49,6 +49,8 @@ branded_strings!(
 
 /// An unsigned 64-bit integer. A decimal string on the wire, because JSON numbers lose
 /// precision above 2^53 in JavaScript and in Dart.
+///
+/// Each number has one spelling: no sign, no leading zero, no space, at most `u64::MAX`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Uint64(pub u64);
 
@@ -61,12 +63,17 @@ impl Serialize for Uint64 {
 impl<'de> Deserialize<'de> for Uint64 {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let s = String::deserialize(d)?;
-        if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(de::Error::custom(format_args!(
-                "expected a decimal string for a u64, got {s:?}"
-            )));
-        }
-        s.parse().map(Uint64).map_err(de::Error::custom)
+        let canonical = match s.as_bytes() {
+            [b'0'] => true,
+            [b'1'..=b'9', rest @ ..] => rest.len() < 20 && rest.iter().all(u8::is_ascii_digit),
+            _ => false,
+        };
+        let value = canonical.then(|| s.parse().ok()).flatten();
+        value.map(Uint64).ok_or_else(|| {
+            de::Error::custom(format_args!(
+                "expected a u64 as a decimal string without leading zeros, got {s:?}"
+            ))
+        })
     }
 }
 
@@ -77,7 +84,7 @@ impl JsonSchema for Uint64 {
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
             "type": "string",
-            "pattern": "^[0-9]{1,20}$",
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
             "description": "An unsigned 64-bit integer as a decimal string."
         })
     }

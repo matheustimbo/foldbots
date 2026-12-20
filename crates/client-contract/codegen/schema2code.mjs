@@ -38,7 +38,8 @@ function checkKeywords(node, where) {
   }
 }
 
-const U64_PATTERN = "^[0-9]{1,20}$";
+// One spelling per number: no sign, no leading zero. The value is checked against u64::MAX too.
+const U64_PATTERN = "^(0|[1-9][0-9]{0,19})$";
 const INT_RANGES = {
   int8: [-(2 ** 7), 2 ** 7 - 1], uint8: [0, 2 ** 8 - 1],
   int16: [-(2 ** 15), 2 ** 15 - 1], uint16: [0, 2 ** 16 - 1],
@@ -330,7 +331,7 @@ function typescript({ version, types }) {
       `const U64_MAX = 18446744073709551615n;`,
       `const u64 = (j: unknown, at: string): bigint => {`,
       `  const s = str(j, at);`,
-      `  return /^[0-9]{1,20}$/.test(s) && BigInt(s) <= U64_MAX ? BigInt(s) : fail(at, "expected a u64 as a decimal string");`,
+      `  return /${U64_PATTERN}/.test(s) && BigInt(s) <= U64_MAX ? BigInt(s) : fail(at, "expected a u64 as a decimal string without leading zeros");`,
       `};`,
     ]],
     ["own", [`const own = (o: Readonly<Record<string, unknown>>, key: string): unknown => (Object.hasOwn(o, key) ? o[key] : undefined);`]],
@@ -496,11 +497,11 @@ function dart({ version, types }) {
     ]],
     ["_u64", [
       `final _u64Max = BigInt.parse('18446744073709551615');`,
-      `final _u64Digits = RegExp(r'^[0-9]{1,20}$');`,
+      `final _u64Digits = RegExp(r'${U64_PATTERN}');`,
       `BigInt _u64(Object? j, String at) {`,
       `  final s = _str(j, at);`,
       `  final v = _u64Digits.hasMatch(s) ? BigInt.parse(s) : null;`,
-      `  return v != null && v <= _u64Max ? v : _fail(at, 'expected a u64 as a decimal string');`,
+      `  return v != null && v <= _u64Max ? v : _fail(at, 'expected a u64 as a decimal string without leading zeros');`,
       `}`,
     ]],
     ["_need", [`Object? _need(Map<String, Object?> o, String key, String at) => o.containsKey(key) ? o[key] : _fail(at, 'missing field $key');`]],

@@ -9,12 +9,15 @@ void main() {
   final cases = jsonDecode(stdin.readLineSync() ?? '') as Map<String, Object?>;
   final full = Root.fromJson(cases['full']);
   final unknownColor = Root.fromJson(cases['unknownColor']);
-  String? noSinceError;
-  try {
-    Root.fromJson(cases['noSince']);
-  } on ContractDecodeError catch (e) {
-    noSinceError = e.at;
+  String? errorAt(String name) {
+    try {
+      Root.fromJson(cases[name]);
+    } on ContractDecodeError catch (e) {
+      return e.at;
+    }
+    return null;
   }
+
   stdout.write(jsonEncode({
     'roundTrip': full.toJson(),
     'contractVersion': contractVersion,
@@ -27,6 +30,7 @@ void main() {
       ShapeUnknown(:final raw) => raw,
       _ => null,
     },
-    'noSinceError': noSinceError,
+    'noSinceError': errorAt('noSince'),
+    'leadingZeroError': errorAt('leadingZero'),
   }));
 }

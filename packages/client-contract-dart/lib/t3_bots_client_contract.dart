@@ -28,13 +28,13 @@ int _int(Object? j, String at, int min, int max) =>
     ? j
     : _fail(at, 'expected an integer from $min to $max');
 final _u64Max = BigInt.parse('18446744073709551615');
-final _u64Digits = RegExp(r'^[0-9]{1,20}$');
+final _u64Digits = RegExp(r'^(0|[1-9][0-9]{0,19})$');
 BigInt _u64(Object? j, String at) {
   final s = _str(j, at);
   final v = _u64Digits.hasMatch(s) ? BigInt.parse(s) : null;
   return v != null && v <= _u64Max
       ? v
-      : _fail(at, 'expected a u64 as a decimal string');
+      : _fail(at, 'expected a u64 as a decimal string without leading zeros');
 }
 
 Object? _need(Map<String, Object?> o, String key, String at) =>

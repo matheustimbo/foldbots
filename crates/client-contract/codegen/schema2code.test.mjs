@@ -19,7 +19,7 @@ const sample = {
   "x-roots": ["Root"],
   $defs: {
     Id: { type: "string" },
-    Big: { type: "string", pattern: "^[0-9]{1,20}$" },
+    Big: { type: "string", pattern: "^(0|[1-9][0-9]{0,19})$" },
     Color: {
       anyOf: [
         { type: "string", enum: ["red", "green"] },
@@ -147,6 +147,9 @@ describe("generated TypeScript", () => {
     decodeError(withField("size", "18446744073709551616"), "$.size");
     decodeError(withField("size", 5), "$.size");
     decodeError(withField("size", "-1"), "$.size");
+    decodeError(withField("size", "01"), "$.size");
+    decodeError(withField("size", "000000000000000000001"), "$.size");
+    assert.equal(C.decodeRoot(withField("size", "0")).size, 0n);
   });
 
   test("an optional field: absent stays absent, null reads as absent", () => {
@@ -220,7 +223,12 @@ describe("generated Dart", () => {
       fs.writeFileSync(path.join(dir, "lib", "sample.dart"), generate(sample).dart);
       fs.copyFileSync(path.join(here, "testdata", "sample_cases.dart"), path.join(dir, "bin", "main.dart"));
       execFileSync("dart", ["pub", "get", "--offline"], { cwd: dir, stdio: "pipe" });
-      const input = JSON.stringify({ full, unknownColor: withField("color", "blue"), noSince: without("since") });
+      const input = JSON.stringify({
+        full,
+        unknownColor: withField("color", "blue"),
+        noSince: without("since"),
+        leadingZero: withField("size", "01"),
+      });
       const out = JSON.parse(execFileSync("dart", ["run", "bin/main.dart"], { cwd: dir, input, encoding: "utf8" }));
       assert.deepEqual(out.roundTrip, JSON.parse(JSON.stringify(full)));
       assert.equal(out.contractVersion, 7);
@@ -228,6 +236,7 @@ describe("generated Dart", () => {
       assert.equal(out.unknownColor, "blue");
       assert.deepEqual(out.unknownShape, { shape: "hexagon", sides: 6 });
       assert.equal(out.noSinceError, "$");
+      assert.equal(out.leadingZeroError, "$.size");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
