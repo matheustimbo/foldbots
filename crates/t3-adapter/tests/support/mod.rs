@@ -704,8 +704,11 @@ impl Allowed {
 
     /// Lab processes that run an executable outside the allowed set, one line each.
     fn strangers(&self) -> Vec<String> {
+        // Processes first: a process that runs from a mount had its mount before it started, so
+        // the later mount scan sees it.
+        let processes = lab_processes(&self.dir);
         let mounts = mounts_under(&self.dir);
-        lab_processes(&self.dir)
+        processes
             .into_iter()
             .filter_map(|(pid, cmdline)| {
                 let exe = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
