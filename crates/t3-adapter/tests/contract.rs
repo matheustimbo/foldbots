@@ -817,6 +817,71 @@ async fn the_lab_sees_a_provider_that_t3_code_reports_installed() {
     .await;
 }
 
+/// A scripted provider may run the shell and the lab's tools and nothing else. One that starts
+/// another program is seen like any provider.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn the_lab_sees_a_scripted_provider_that_runs_another_program() {
+    each_binary(|bin| async move {
+        let lab = Lab::start_guard_test(&bin, None, Some(WAITING_PROVIDER)).await;
+        let seen = lab.provider_evidence().await;
+        assert!(
+            seen.iter().any(|line| line.contains("/usr/bin/tail")),
+            "the scripted provider ran another program unseen: {seen:?}"
+        );
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// Allowing the lab's scripted instance allows no other provider: a `codex` T3 Code finds in
+/// `PATH` still fails the lab.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_scripted_lab_still_sees_a_provider_t3_code_finds_on_its_own() {
+    each_binary(|bin| async move {
+        let lab = Lab::start_guard_test(&bin, Some(ANSWERING_PROVIDER), Some(SCRIPTED_CODEX)).await;
+        let seen = lab.provider_evidence().await;
+        assert!(
+            seen.iter()
+                .any(|line| line.starts_with("T3 Code resolved provider")
+                    && line.contains("instance_id: \"codex\"")),
+            "T3 Code resolved the PATH provider unseen: {seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|line| line.contains(SCRIPTED_INSTANCE)),
+            "the guard reported the lab's own scripted instance: {seen:?}"
+        );
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// The scripted provider T3 Code starts runs only allowed programs and is the only provider
+/// T3 Code resolves, so a lab that uses it passes the guard.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_scripted_provider_answers_t3_code_and_passes_the_guard() {
+    each_binary(|bin| async move {
+        let lab = Lab::start_with_scripted_provider(&bin, SCRIPTED_CODEX).await;
+        let client = lab.operator().await;
+        let (_, thread) = scripted_thread(&lab, &client).await;
+        start_run(&client, &thread, "nothing to ask").await;
+        within("the scripted provider", async {
+            while !lab
+                .scripted_received()
+                .iter()
+                .any(|line| line["method"] == "turn/start")
+            {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        lab.finish().await;
+    })
+    .await;
+}
+
 /// A server binary in a shared directory such as `/usr/local/bin` must not allow its neighbors,
 /// a provider CLI among them. What the stable package ships under its own tree stays allowed.
 #[test]

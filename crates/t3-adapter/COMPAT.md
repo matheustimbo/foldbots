@@ -59,6 +59,18 @@ Differences seen in answers the adapter does not read:
   one of the lab's tools. The guard has its own contract tests with `codex` stand-ins. A
   `codex` that answers and exits at once can run between two looks of the watcher, and T3 Code
   then reports it `installed: true` with `status: "error"`, which the status check catches.
+- A pending request needs a provider that asks. The lab's scripted provider is a shell script,
+  `tests/support/scripted_codex.sh`, that the lab writes into its own directory and sets as the
+  `binaryPath` of one Codex provider instance, `codex_lab`. It speaks the Codex app server's
+  JSON-RPC on stdin and stdout, calls no model, and opens no connection. Both versions accept it
+  when it reports version `0.179.0` (0.130.0 is reported `broken`, recommended `>=0.159.0`). The
+  guard allows that one instance to be `installed: true` and no other, and the script uses only
+  the shell and the lab's tools, so the process watch still fails on anything else it would start.
+  `the_lab_sees_a_scripted_provider_that_runs_another_program` and
+  `a_scripted_lab_still_sees_a_provider_t3_code_finds_on_its_own` show the guard still fires.
+- T3 Code sends the Codex app server a bearer token for its own MCP server in `thread/start`. The
+  scripted provider writes what it reads to a file in the lab, which the lab removes; tests never
+  print those lines.
 - The installed `t3` wrapper, written by the desktop app, exports
   `T3CODE_CLI_PATH=<real home>/.t3/bin/t3` whatever the environment says, so a lab server started
   through it carries that path. A reviewer read that the server only checks the path's metadata;
