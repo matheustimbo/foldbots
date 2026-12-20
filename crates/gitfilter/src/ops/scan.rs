@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 
-use rustix::fs::{Dir, FileType, Mode, OFlags};
+use rustix::fs::{Dir, FileType, Mode, OFlags, Stat};
 use rustix::io::Errno;
 
 use crate::backing::{Root, casefolded, is_repository, open_in, repo_names, stat_in};
@@ -50,8 +50,9 @@ pub fn found(root: &Root, path: &ProjectPath) -> Result<Found, Errno> {
 
 /// Whether the folder at `path` holds, at any depth, an entry named `.git`, a folder git takes as
 /// a repository, or a non-ASCII name in a case-insensitive folder. Symlinks are not followed.
-/// Past [`WALK_ENTRIES`] entries the answer is `EXDEV`, as is a folder on another filesystem;
-/// a folder that cannot be read fails the walk.
+/// Past [`WALK_ENTRIES`] entries, or below [`crate::limits::PATH_DEPTH`] folders, the answer is
+/// `EXDEV`, as is a folder on another filesystem; a folder that cannot be read, or an entry the
+/// listing gives no type for and that cannot be looked at, fails the walk.
 pub fn holds_repository(root: &Root, path: &ProjectPath) -> Result<bool, Errno> {
     let mut pending = vec![path.clone()];
     let mut seen = 0usize;
@@ -80,16 +81,51 @@ pub fn holds_repository(root: &Root, path: &ProjectPath) -> Result<bool, Errno> 
             if name.is_git() || (fold && !name.is_ascii()) {
                 return Ok(true);
             }
-            let folder = match entry.file_type() {
-                FileType::Directory => true,
-                FileType::Unknown => stat_in(&dir.fd()?, &name)
-                    .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Directory),
-                _ => false,
-            };
-            if folder {
-                pending.push(path.join(&name));
+            if is_folder(entry.file_type(), || stat_in(&dir.fd()?, &name))? {
+                let below = path.join(&name);
+                if !below.fits() {
+                    return Err(Errno::XDEV);
+                }
+                pending.push(below);
             }
         }
     }
     Ok(false)
+}
+
+/// Whether a listed entry of type `kind` is a folder, asking `stat` when the listing does not
+/// say.
+fn is_folder(kind: FileType, stat: impl FnOnce() -> Result<Stat, Errno>) -> Result<bool, Errno> {
+    Ok(match kind {
+        FileType::Directory => true,
+        FileType::Unknown => FileType::from_raw_mode(stat()?.st_mode) == FileType::Directory,
+        _ => false,
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// D6: an entry the listing gives no type for, and that cannot be looked at, fails the walk
+    /// rather than counting as no folder.
+    #[test]
+    fn an_entry_of_unknown_type_that_cannot_be_looked_at_fails_the_walk() {
+        assert_eq!(
+            is_folder(FileType::Unknown, || Err(Errno::ACCESS)),
+            Err(Errno::ACCESS)
+        );
+        assert_eq!(
+            is_folder(FileType::Directory, || Err(Errno::ACCESS)),
+            Ok(true)
+        );
+        assert_eq!(
+            is_folder(FileType::RegularFile, || Err(Errno::ACCESS)),
+            Ok(false)
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let stat = || rustix::fs::stat(dir.path());
+        assert_eq!(is_folder(FileType::Unknown, stat), Ok(true));
+    }
 }

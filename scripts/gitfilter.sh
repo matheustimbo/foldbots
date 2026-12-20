@@ -28,15 +28,14 @@ read -r major minor <<<"${version:-0 0}"
 if [ "$major" -lt 3 ] || { [ "$major" -eq 3 ] && [ "$minor" -lt 15 ]; }; then
   fail "the filter needs fusermount3 3.15 or later: older helpers leave an auto_unmount mount behind after a kill, and ${helper} is ${major}.${minor}. Install libfuse 3.15 or later (the CI job builds it from source)."
 fi
-for tool in git chattr pkill tail; do
-  command -v "$tool" >/dev/null || fail "the gitfilter tests need ${tool}. On Debian or Ubuntu: sudo apt-get install git e2fsprogs procps coreutils"
+for tool in git chattr pkill tail perl sha1sum cp sleep timeout; do
+  command -v "$tool" >/dev/null || fail "the gitfilter tests need ${tool}. On Debian or Ubuntu: sudo apt-get install git e2fsprogs procps coreutils perl"
 done
-# Only the casefold start test uses a user namespace, and only when no casefold folder is given.
-if [ -z "${FOLDBOTS_GITFILTER_CASEFOLD:-}" ]; then
-  command -v unshare >/dev/null || fail "the gitfilter tests need unshare. On Debian or Ubuntu: sudo apt-get install util-linux"
-  unshare -Ur true 2>/dev/null ||
-    fail "the casefold start test needs unprivileged user namespaces. On Ubuntu: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0. Or set FOLDBOTS_GITFILTER_CASEFOLD to a folder on an ext4 filesystem made with mkfs.ext4 -O casefold"
-fi
+# The start tests bind-mount folders in a user namespace, and the casefold tests mount a casefold
+# tmpfs there unless FOLDBOTS_GITFILTER_CASEFOLD names a casefold folder.
+command -v unshare >/dev/null || fail "the gitfilter tests need unshare. On Debian or Ubuntu: sudo apt-get install util-linux"
+unshare -Urm true 2>/dev/null ||
+  fail "the gitfilter tests need unprivileged user namespaces. On Ubuntu: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0"
 [ -r /proc/self/mountinfo ] || fail "the gitfilter tests need /proc"
 
 # Labs of earlier runs: their processes and mounts.

@@ -66,6 +66,7 @@ impl Filter {
             found: self.found(child.place())?,
             kind,
         })?;
+        st.table.room(parent, &child.name, None)?;
         let (dir, name) = child.target()?;
         act(dir, name.as_os_str())?;
         self.enter(&mut st, &child)
@@ -105,6 +106,9 @@ impl Filter {
                         self.judge_change(&st.table, node, false)?;
                     }
                 }
+                // Every cap before the open: an `O_TRUNC` refused later would have emptied it.
+                let key = self.backing.root(side).key_of(&stat)?;
+                st.table.room(parent, &child.name, Some(key))?;
                 let fd = open_in(dir, name, request.flags, Mode::empty())?;
                 if self.backing.root(side).key_of(&fs::fstat(&fd)?)?
                     != self.backing.root(side).key_of(&stat)?
@@ -123,6 +127,7 @@ impl Filter {
                     found: self.found(child.place())?,
                     kind: Kind::File,
                 })?;
+                st.table.room(parent, &child.name, None)?;
                 open_in(
                     dir,
                     name,
@@ -262,7 +267,8 @@ impl Filter {
         if node == ROOT || node == GIT_ROOT || st.table.node(node)?.dir {
             return Err(Errno::PERM);
         }
-        st.table.link_room(node)?;
+        let key = st.table.node(node)?.key;
+        st.table.room(newparent, &to.name, Some(key))?;
         let located = self.locate(&st.table, node)?;
         let (to_dir, to_name) = to.target()?;
         fs::linkat(

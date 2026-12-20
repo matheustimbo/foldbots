@@ -12,7 +12,9 @@ use std::os::fd::OwnedFd;
 use rustix::io::Errno;
 
 use crate::backing::Key;
-use crate::limits::{DIR_HANDLES, FILE_HANDLES, LINKS_PER_NODE};
+use crate::limits::{
+    DIR_HANDLES, FILE_HANDLES, LINKS_PER_NODE, NODE_PATH_BYTES, NODES, PATH_BYTES, PATH_DEPTH,
+};
 use crate::listing::Listing;
 use crate::policy::{Name, ProjectPath, Side};
 
@@ -22,9 +24,6 @@ pub type NodeId = u64;
 pub const ROOT: NodeId = 1;
 /// The bot's git directory's root: the mount's `.git`.
 pub const GIT_ROOT: NodeId = 2;
-
-/// Folders deeper than this have no path the daemon will act on.
-const MAX_DEPTH: usize = 4096;
 
 /// One name a node was reached by.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +54,8 @@ pub struct Table {
     nodes: HashMap<NodeId, Node>,
     by_key: HashMap<Key, NodeId>,
     next: NodeId,
+    /// [`NODES`], lower in tests.
+    node_cap: usize,
 }
 
 impl Table {
@@ -75,7 +76,14 @@ impl Table {
             ]),
             by_key: HashMap::from([(project, ROOT), (git, GIT_ROOT)]),
             next: GIT_ROOT + 1,
+            node_cap: NODES,
         }
+    }
+
+    /// Lowers the node cap to the nodes held now and `more`.
+    #[cfg(test)]
+    pub fn leave_room(&mut self, more: usize) {
+        self.node_cap = self.nodes.len() + more;
     }
 
     pub fn node(&self, id: NodeId) -> Result<&Node, Errno> {
@@ -97,15 +105,17 @@ impl Table {
             return Err(Errno::NOTDIR);
         }
         let mut names = Vec::new();
+        let mut bytes = 0;
         let mut at = id;
         while at != ROOT && at != GIT_ROOT {
-            if names.len() >= MAX_DEPTH {
-                return Err(Errno::NAMETOOLONG);
-            }
             let node = self.node(at)?;
             let [link] = node.links.as_slice() else {
                 return Err(Errno::NOENT);
             };
+            bytes += link.name.as_os_str().len() + 1;
+            if names.len() >= PATH_DEPTH || bytes > PATH_BYTES {
+                return Err(Errno::NAMETOOLONG);
+            }
             names.push(link.name.clone());
             at = link.parent;
         }
@@ -171,6 +181,7 @@ impl Table {
             parent,
             name: name.clone(),
         };
+        self.room(parent, name, Some(key))?;
         let below_fold = self.folded(parent)?;
         let id = match self.find(key) {
             Some(ROOT | GIT_ROOT) => return Err(Errno::IO),
@@ -203,9 +214,6 @@ impl Table {
             node.below_fold = below_fold;
             node.links = vec![link];
         } else if !node.links.contains(&link) {
-            if node.links.len() >= LINKS_PER_NODE {
-                return Err(Errno::MLINK);
-            }
             node.below_fold |= below_fold;
             node.links.push(link);
         }
@@ -213,12 +221,24 @@ impl Table {
         Ok(id)
     }
 
-    /// Whether one more link to this node may be recorded.
-    pub fn link_room(&self, id: NodeId) -> Result<(), Errno> {
-        if self.node(id)?.links.len() >= LINKS_PER_NODE {
-            return Err(Errno::MLINK);
+    /// Whether [`Table::entered`] would record `name` in `parent` for the file `key`, so a
+    /// request can fail before it changes anything. `None` for a file not made yet: a new node.
+    pub fn room(&self, parent: NodeId, name: &Name, key: Option<Key>) -> Result<(), Errno> {
+        let Some(id) = key.and_then(|key| self.find(key)) else {
+            if self.nodes.len() >= self.node_cap {
+                return Err(Errno::NFILE);
+            }
+            return Ok(());
+        };
+        let node = self.node(id)?;
+        let link = Link {
+            parent,
+            name: name.clone(),
+        };
+        if node.dir || node.links.contains(&link) {
+            return Ok(());
         }
-        Ok(())
+        fits(node.links.iter().chain([&link]))
     }
 
     pub fn forget(&mut self, id: NodeId, count: u64) {
@@ -343,11 +363,21 @@ fn relinked(node: &Node, old: &Link, new: &Link) -> Result<Vec<Link>, Errno> {
         .filter(|known| *known != old && *known != new)
         .cloned()
         .collect();
-    if links.len() >= LINKS_PER_NODE {
+    links.push(new.clone());
+    fits(links.iter())?;
+    Ok(links)
+}
+
+/// Whether a file may be known by these links: [`LINKS_PER_NODE`] of them, whose names hold
+/// [`NODE_PATH_BYTES`].
+fn fits<'a>(links: impl Iterator<Item = &'a Link>) -> Result<(), Errno> {
+    let (count, bytes) = links.fold((0, 0), |(count, bytes), link| {
+        (count + 1, bytes + link.name.as_os_str().len())
+    });
+    if count > LINKS_PER_NODE || bytes > NODE_PATH_BYTES {
         return Err(Errno::MLINK);
     }
-    links.push(new.clone());
-    Ok(links)
+    Ok(())
 }
 
 pub enum Handle {

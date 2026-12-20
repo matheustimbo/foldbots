@@ -55,8 +55,9 @@ impl Fuse {
         Ok(())
     }
 
-    fn entry(&self, reply: ReplyEntry, result: Result<Reply, rustix::io::Errno>) {
-        match self.live().and(os(result)) {
+    /// Runs `op` only while the daemon is live, and answers with the entry it found or made.
+    fn entry(&self, reply: ReplyEntry, op: impl FnOnce() -> Result<Reply, rustix::io::Errno>) {
+        match self.live().and_then(|()| os(op())) {
             Ok(found) => reply.entry_with_ttls(
                 &self.attr_ttl,
                 &self.entry_ttl,
@@ -194,7 +195,7 @@ fn changes(set: &SetAttr) -> Res<Changes> {
 /// a backing folder.
 impl Filesystem for Fuse {
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
-        self.entry(reply, self.filter.lookup(parent.0, name));
+        self.entry(reply, || self.filter.lookup(parent.0, name));
     }
 
     fn forget(&self, _req: &Request, ino: INodeNo, nlookup: u64) {
@@ -247,14 +248,10 @@ impl Filesystem for Fuse {
         _security_contexts: &[SecurityContext<'_>],
         reply: ReplyEntry,
     ) {
-        if let Err(err) = self.live() {
-            return reply.error(err);
-        }
         let mode = raw_kind(kind) | u32::from(mode.bits()) & 0o7777;
-        self.entry(
-            reply,
-            self.filter.mknod(parent.0, name, mode, u64::from(rdev)),
-        );
+        self.entry(reply, || {
+            self.filter.mknod(parent.0, name, mode, u64::from(rdev))
+        });
     }
 
     fn mkdir(
@@ -268,13 +265,9 @@ impl Filesystem for Fuse {
         _security_contexts: &[SecurityContext<'_>],
         reply: ReplyEntry,
     ) {
-        if let Err(err) = self.live() {
-            return reply.error(err);
-        }
-        self.entry(
-            reply,
-            self.filter.mkdir(parent.0, name, u32::from(mode.bits())),
-        );
+        self.entry(reply, || {
+            self.filter.mkdir(parent.0, name, u32::from(mode.bits()))
+        });
     }
 
     fn unlink(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
@@ -303,10 +296,7 @@ impl Filesystem for Fuse {
         _security_contexts: &[SecurityContext<'_>],
         reply: ReplyEntry,
     ) {
-        if let Err(err) = self.live() {
-            return reply.error(err);
-        }
-        self.entry(reply, self.filter.symlink(parent.0, link_name, target));
+        self.entry(reply, || self.filter.symlink(parent.0, link_name, target));
     }
 
     fn rename(
@@ -346,10 +336,7 @@ impl Filesystem for Fuse {
         newname: &OsStr,
         reply: ReplyEntry,
     ) {
-        if let Err(err) = self.live() {
-            return reply.error(err);
-        }
-        self.entry(reply, self.filter.link(ino.0, newparent.0, newname));
+        self.entry(reply, || self.filter.link(ino.0, newparent.0, newname));
     }
 
     fn open(

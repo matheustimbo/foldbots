@@ -5,6 +5,8 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
+use crate::limits::{PATH_BYTES, PATH_DEPTH};
+
 /// One component of a path. Never empty, `.` or `..`, and never holds `/` or NUL, so it names
 /// exactly one entry of the folder it is looked up in.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -72,6 +74,17 @@ impl ProjectPath {
 
     pub fn components(&self) -> &[Name] {
         &self.0
+    }
+
+    /// Whether the daemon records and judges this path: within [`PATH_DEPTH`] folders and
+    /// [`PATH_BYTES`] bytes.
+    pub fn fits(&self) -> bool {
+        let bytes = self
+            .0
+            .iter()
+            .map(|name| name.as_os_str().len() + 1)
+            .sum::<usize>();
+        self.0.len() <= PATH_DEPTH && bytes <= PATH_BYTES
     }
 
     pub fn is_root(&self) -> bool {

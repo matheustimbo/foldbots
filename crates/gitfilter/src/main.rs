@@ -57,6 +57,7 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let mut unmounter = session.unmount_callable();
+    let stopping_seen = Arc::clone(&stopping);
     std::thread::Builder::new()
         .name("signals".to_string())
         .spawn(move || {
@@ -78,9 +79,13 @@ fn run() -> Result<(), String> {
             }
         })
         .map_err(|err| format!("cannot start the signal thread: {err}"))?;
-    let mut out = std::io::stdout();
-    let _ = writeln!(out, "ready {}", settings.mountpoint.display());
-    let _ = out.flush();
+    // A stop signal may have come since the check above: then the mount is going, and saying it
+    // is ready would be wrong.
+    if !stopping_seen.load(Ordering::SeqCst) {
+        let mut out = std::io::stdout();
+        let _ = writeln!(out, "ready {}", settings.mountpoint.display());
+        let _ = out.flush();
+    }
     session
         .run()
         .map_err(|err| format!("the filesystem stopped: {err}"))

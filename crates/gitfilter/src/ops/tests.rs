@@ -15,6 +15,8 @@ use crate::backing::{Backing, Root, STORED_HEAD};
 use crate::policy::{Policy, ProjectPath, Side};
 use crate::table::{GIT_ROOT, NodeId, ROOT};
 
+mod bounds;
+
 struct Lab {
     dir: tempfile::TempDir,
     filter: Filter,

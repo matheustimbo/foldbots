@@ -167,7 +167,8 @@ fn links_per_node_are_capped() {
             .unwrap();
     }
     let id = t.find(key(3)).unwrap();
-    assert_eq!(t.link_room(id), Err(Errno::MLINK));
+    assert_eq!(t.room(ROOT, &name("over"), Some(key(3))), Err(Errno::MLINK));
+    assert_eq!(t.room(ROOT, &name("l0"), Some(key(3))), Ok(()));
     assert_eq!(
         t.entered(ROOT, &name("over"), key(3), false, Some(false)),
         Err(Errno::MLINK)
@@ -264,4 +265,47 @@ fn handles_are_capped() {
     assert!(h.file_room().is_ok());
     assert_eq!(h.file(ids[1], Some(4)).err(), Some(Errno::BADF));
     assert!(h.file(ids[1], Some(3)).is_ok());
+}
+
+/// D6: the names of a node's links and the paths it keeps once unlinked stay within
+/// [`NODE_PATH_BYTES`].
+#[test]
+fn a_node_keeps_so_many_bytes_of_names() {
+    let mut t = table();
+    let long = |i: usize| name(&format!("{i:0>200}"));
+    let fit = crate::limits::NODE_PATH_BYTES / 200;
+    for i in 0..fit {
+        t.entered(ROOT, &long(i), key(3), false, Some(false))
+            .unwrap();
+    }
+    assert_eq!(
+        t.entered(ROOT, &long(fit), key(3), false, Some(false))
+            .err(),
+        Some(Errno::MLINK)
+    );
+    let id = t.find(key(3)).unwrap();
+    let over = Moved::Replace {
+        source: Some(id),
+        victim: None,
+    };
+    let renamed = t.rename(
+        (ROOT, &name("unknown")),
+        (ROOT, &name(&"x".repeat(250))),
+        over,
+    );
+    assert_eq!(renamed.err(), Some(Errno::MLINK));
+
+    // Unlinked, a node keeps the one path it had, and none past `PATH_BYTES`: a change through
+    // a handle then fails.
+    let mut at = ROOT;
+    for i in 0..crate::limits::NODE_PATH_BYTES / 200 + 1 {
+        at = t
+            .entered(at, &long(i), key(10 + i as u64), true, Some(false))
+            .unwrap();
+    }
+    let f = t
+        .entered(at, &name("f"), key(9), false, Some(false))
+        .unwrap();
+    t.unlinked(f, at, &name("f"));
+    assert!(t.paths(f).is_err());
 }

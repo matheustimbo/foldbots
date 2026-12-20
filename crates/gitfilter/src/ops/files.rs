@@ -209,6 +209,11 @@ impl Filter {
         }
         st.handles.file_room()?;
         let located = self.locate(&st.table, node)?;
+        // A device node or FIFO is refused before it is opened: opening one can act (a waiting
+        // writer goes on, a tape rewinds).
+        if FileType::from_raw_mode(located.stat.st_mode) != FileType::RegularFile {
+            return Err(Errno::INVAL);
+        }
         let fd = open_in(&located.dir, &located.name, request.flags, Mode::empty())?;
         let stat = fs::fstat(&fd)?;
         let root = self.backing.root(st.table.side(node)?);

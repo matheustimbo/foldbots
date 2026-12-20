@@ -2,7 +2,8 @@
 //!
 //! The offsets the kernel sees are positions in the listing as this daemon shows it. A request at
 //! the position the last one stopped at goes on reading; any other position reads the folder again
-//! from its start, which costs time but never shows an entry twice in one pass.
+//! from its start, which costs time but never shows an entry twice in one pass, and is refused
+//! past [`SEEK_ENTRIES`].
 
 use std::ffi::{OsStr, OsString};
 use std::os::fd::{BorrowedFd, OwnedFd};
@@ -12,6 +13,7 @@ use rustix::fs::{AtFlags, Dir, FileType};
 use rustix::io::Errno;
 
 use crate::backing::shown;
+use crate::limits::SEEK_ENTRIES;
 use crate::policy::Side;
 
 /// One entry of the listing.
@@ -60,6 +62,10 @@ impl Listing {
         mut add: impl FnMut(&Entry, u64) -> bool,
     ) -> Result<(), Errno> {
         if offset != self.pos {
+            // Reaching it means reading the folder again from its start, under the daemon's lock.
+            if offset > SEEK_ENTRIES {
+                return Err(Errno::INVAL);
+            }
             self.dir.rewind();
             self.pos = 0;
             self.pending = None;
@@ -206,6 +212,24 @@ mod tests {
         })
         .unwrap();
         assert_eq!(again[..1], first[2..3]);
+    }
+
+    /// D6: a position that is not the next one reads the folder again only so far.
+    #[test]
+    fn a_far_position_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let far = usize::try_from(crate::limits::SEEK_ENTRIES).unwrap() + 10;
+        for i in 0..far {
+            fs::write(dir.path().join(format!("f{i}")), "").unwrap();
+        }
+        let mut l = listing(dir.path(), false);
+        let one = |l: &mut Listing, at| l.fill(at, |_, _| true);
+        assert_eq!(
+            one(&mut l, crate::limits::SEEK_ENTRIES + 1),
+            Err(Errno::INVAL)
+        );
+        assert_eq!(one(&mut l, crate::limits::SEEK_ENTRIES), Ok(()));
+        assert_eq!(one(&mut l, 0), Ok(()));
     }
 
     #[test]

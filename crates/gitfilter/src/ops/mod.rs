@@ -194,6 +194,9 @@ impl Filter {
         } else {
             folder.path.join(&name)
         };
+        if !path.fits() {
+            return Err(Errno::NAMETOOLONG);
+        }
         Ok(Child {
             parent,
             folder,

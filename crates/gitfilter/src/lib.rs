@@ -152,10 +152,14 @@
 //!
 //! # Caps
 //!
-//! [`limits`] bounds what a bot can make the daemon hold: open file and folder handles
-//! (`ENFILE` past them), the names recorded per file (`EMLINK`), and the entries read below a
-//! folder being moved (`EXDEV`, which `mv` answers by copying). The daemon raises its soft limit
-//! on open files to the hard one and refuses to start below the handle caps plus
+//! [`limits`] bounds what a bot can make the daemon hold or do under its one lock: open file and
+//! folder handles and recorded nodes (`ENFILE` past them), the links recorded per file and the
+//! bytes of their names (`EMLINK`), the bytes and folders of one path (`ENAMETOOLONG`), the
+//! entries and depth read below a folder being moved (`EXDEV`, which `mv` answers by copying),
+//! and how far a listing reads again to reach a position (`EINVAL`). Every cap is checked before
+//! the request changes anything, so over a cap the one request fails and nothing else changes:
+//! a create with `O_TRUNC` empties nothing it then fails on. The daemon raises its soft limit on
+//! open files to the hard one and refuses to start below the handle caps plus
 //! [`limits::SPARE_DESCRIPTORS`], so running out never keeps it from unmounting. Listings are
 //! read from the real folder as the kernel asks for them, never copied whole.
 //!
