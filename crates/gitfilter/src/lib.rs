@@ -13,7 +13,9 @@
 //! Through the mount, the bot cannot:
 //!
 //! - read, list, open or change the project's own root `.git` by any route: the name `.git` in the
-//!   mount's root is the bot's git directory, and the root's listing shows that one only;
+//!   mount's root is the bot's git directory, the root's listing shows that one only, and `.git`
+//!   in any other letter case does not exist in the root (`ENOENT`), so a filesystem that ignores
+//!   case cannot lead `.GIT` to the project's own;
 //! - outside the bot's git directory, create, remove, rename, link or change an entry named `.git`
 //!   (any ASCII letter case) at any depth, or anything inside one;
 //! - outside the bot's git directory, change anything inside a folder git takes as a repository,
@@ -95,7 +97,11 @@
 //! A change to a node through a handle, or to a node no name leads to any more, is judged
 //! against every path the node has, or against where it last was. Letter case cannot slip past:
 //! the policy compares `.git`, git's names and protected paths ASCII-case-insensitively, and both
-//! roots must be on a filesystem known to compare names exactly and not casefolded.
+//! roots must be on a filesystem known to compare names exactly and not casefolded. XFS made with
+//! `-n version=ci` ignores ASCII case for the whole filesystem without the casefold flag, so the
+//! start also looks up one name of each root with its letter case swapped (an entry, or the
+//! root's own name in its parent) and refuses a root where that is the same file; on XFS it
+//! refuses a root with no name to try.
 //!
 //! A casefold folder inside either backing folder, and everything below it, is read-only to the
 //! bot (`EROFS`); reads work by any letter case. The node table compares names exactly, so a

@@ -258,7 +258,7 @@ pub fn in_casefold(lab: &Lab, script: &str) -> std::process::Output {
         }
         None => {
             let cf = lab.root.join("cf");
-            fs::create_dir(&cf).unwrap();
+            fs::create_dir_all(&cf).unwrap();
             let mut cmd = Command::new("unshare");
             let script = format!("mount -t tmpfs -o casefold none \"$CF\"\n{script}");
             cmd.args(["-Urm", "sh", "-ec", &script]).env("CF", cf);

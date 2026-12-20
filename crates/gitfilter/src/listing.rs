@@ -28,8 +28,8 @@ pub struct Entry {
 pub struct Listing {
     dir: Dir,
     side: Side,
-    /// The mount's root: its listing shows the bot's git directory as `.git`, and never the
-    /// project's own `.git`.
+    /// The mount's root: its listing shows the bot's git directory as `.git`, and no entry of
+    /// the project named `.git` in any letter case.
     root: bool,
     /// Entries shown so far in this pass.
     pos: u64,
@@ -113,7 +113,7 @@ impl Listing {
             };
             let entry = entry?;
             let disk = OsStr::from_bytes(entry.file_name().to_bytes());
-            if self.root && disk.as_bytes() == b".git" {
+            if self.root && disk.as_bytes().eq_ignore_ascii_case(b".git") {
                 continue;
             }
             let Some(name) = shown(self.side, disk) else {

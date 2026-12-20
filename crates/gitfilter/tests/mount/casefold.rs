@@ -4,19 +4,30 @@
 use super::*;
 
 /// A project on a case-insensitive folder is refused. In such a folder Linux also ignores some
-/// Unicode characters: `.g\u{200d}it` and `.git\u{ad}` reach `.git` (measured on 7.3).
+/// Unicode characters: `.g\u{200d}it` and `.git\u{ad}` reach `.git` (measured on 7.3). The start
+/// looks up a name of the folder with its letter case swapped, which also tells a filesystem that
+/// ignores case without the casefold flag (XFS made with `-n version=ci`); a folder with no name
+/// to try is refused by its flag.
 #[test]
 #[ignore = "mounts a filesystem: run with `mise run gitfilter`"]
 fn start_refuses_a_casefold_project() {
     let lab = Lab::new();
-    let out = support::in_casefold(
-        &lab,
-        r#"mkdir "$CF/p"; chattr +F "$CF/p"; mkdir "$CF/p/.git"
-exec "$BIN" --project "$CF/p" --bot-git "$G" --mount "$MNT""#,
-    );
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{err}");
-    assert!(err.contains("casefold"), "{err}");
+    // An empty folder whose own name has no letter leaves only the flag to tell.
+    for (project, holds, why) in [
+        ("p", ".git", "ignores letter case: .git"),
+        ("1", "", "casefold"),
+    ] {
+        let out = support::in_casefold(
+            &lab,
+            &format!(
+                r#"p="$CF/{project}"; mkdir "$p"; chattr +F "$p"; [ -z "{holds}" ] || mkdir "$p/{holds}"
+exec timeout 20 "$BIN" --project "$p" --bot-git "$G" --mount "$MNT""#
+            ),
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{err}");
+        assert!(err.contains(why), "expected {why:?} in {err}");
+    }
 }
 
 /// Starts the filter over `$CF/p`, whose folder `cf` is casefold, runs `steps` with `$M` set to

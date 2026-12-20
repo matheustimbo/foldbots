@@ -184,6 +184,11 @@ impl Filter {
         let folder = self.folder(table, parent)?;
         let disk = on_disk(folder.side, &name).ok_or(Errno::NOENT)?;
         let git_root = parent == ROOT && name.as_os_str() == ".git";
+        // Where the filesystem ignores letter case without the casefold flag, `.GIT` would reach
+        // the project's own `.git`. In the root only the exact `.git` exists, and it is the bot's.
+        if parent == ROOT && name.is_git() && !git_root {
+            return Err(Errno::NOENT);
+        }
         let path = if git_root {
             ProjectPath::root()
         } else {

@@ -144,6 +144,33 @@ impl Root {
         }))
     }
 
+    /// Whether lookups in this root ignore ASCII letter case, told by looking up a name with its
+    /// letter case swapped: an entry of the root, or else the root's own name (`path`'s last
+    /// component) in its parent on the same filesystem. Answers with the name it tried, or
+    /// `None` when there is no name to try.
+    pub fn ignores_case(&self, path: &Path) -> Result<Option<(bool, String)>, Errno> {
+        let tried = |name: &OsStr, answer: Option<bool>| {
+            answer.map(|answer| (answer, name.to_string_lossy().into_owned()))
+        };
+        let mut dir = fs::Dir::new(self.open_readable()?)?;
+        while let Some(entry) = dir.read() {
+            let entry = entry?;
+            let name = OsStr::from_bytes(entry.file_name().to_bytes());
+            if let Some(answer) = tried(name, swapped_is_same(&self.fd, name)?) {
+                return Ok(Some(answer));
+            }
+        }
+        let canonical = path.canonicalize().map_err(|_| Errno::NOENT)?;
+        let (Some(parent), Some(name)) = (canonical.parent(), canonical.file_name()) else {
+            return Ok(None);
+        };
+        let parent = fs::open(parent, OFlags::PATH | OFlags::DIRECTORY, Mode::empty())?;
+        if fs::fstat(&parent)?.st_dev != self.dev {
+            return Ok(None);
+        }
+        Ok(tried(name, swapped_is_same(&parent, name)?))
+    }
+
     /// The root as a readable folder, for calls that refuse an `O_PATH` descriptor.
     pub fn open_readable(&self) -> Result<OwnedFd, Errno> {
         self.open(
@@ -268,6 +295,33 @@ pub fn casefolded(dir: &impl AsFd) -> bool {
     casefold_flag(dir).unwrap_or(true)
 }
 
+/// Whether `name` in `dir`, looked up with its ASCII letter case swapped, is the same file: the
+/// folder ignores letter case. `None` when `name` has no ASCII letter, or is a file with more than
+/// one link, whose other name might differ only in case.
+fn swapped_is_same(dir: &impl AsFd, name: &OsStr) -> Result<Option<bool>, Errno> {
+    let bytes = name.as_bytes();
+    if !bytes.iter().any(u8::is_ascii_alphabetic) {
+        return Ok(None);
+    }
+    let swapped: Vec<u8> = bytes
+        .iter()
+        .map(|b| match b {
+            b'a'..=b'z' => b.to_ascii_uppercase(),
+            _ => b.to_ascii_lowercase(),
+        })
+        .collect();
+    let original = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    let other = match fs::statat(dir, OsStr::from_bytes(&swapped), AtFlags::SYMLINK_NOFOLLOW) {
+        Err(Errno::NOENT) => return Ok(Some(false)),
+        other => other?,
+    };
+    if (other.st_dev, other.st_ino) != (original.st_dev, original.st_ino) {
+        return Ok(Some(false));
+    }
+    let folder = fs::FileType::from_raw_mode(original.st_mode) == fs::FileType::Directory;
+    Ok((folder || original.st_nlink == 1).then_some(true))
+}
+
 /// `openat2` with `RESOLVE_BENEATH` may answer `EAGAIN` while a rename races it.
 fn retry(mut open: impl FnMut() -> Result<OwnedFd, Errno>) -> Result<OwnedFd, Errno> {
     let mut tries = 0;
@@ -276,5 +330,42 @@ fn retry(mut open: impl FnMut() -> Result<OwnedFd, Errno>) -> Result<OwnedFd, Er
             Err(Errno::AGAIN) if tries < 8 => tries += 1,
             other => return other,
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::fs as stdfs;
+
+    use super::*;
+
+    fn ignores_case(dir: &Path) -> Option<(bool, String)> {
+        Root::new(dir, Side::Project)
+            .unwrap()
+            .ignores_case(dir)
+            .unwrap()
+    }
+
+    /// D3: the start tells a case-sensitive folder by an entry, or by its own name in its parent.
+    #[test]
+    fn a_case_sensitive_folder_is_told_by_a_name() {
+        let base = tempfile::tempdir().unwrap();
+        let with_entry = base.path().join("1");
+        stdfs::create_dir(&with_entry).unwrap();
+        stdfs::write(with_entry.join("Readme"), "").unwrap();
+        assert_eq!(ignores_case(&with_entry), Some((false, "Readme".into())));
+        let empty = base.path().join("empty");
+        stdfs::create_dir(&empty).unwrap();
+        assert_eq!(ignores_case(&empty), Some((false, "empty".into())));
+        let nameless = base.path().join("2");
+        stdfs::create_dir(&nameless).unwrap();
+        assert_eq!(ignores_case(&nameless), None);
+        // Two links whose names differ only in case tell nothing.
+        let links = base.path().join("3");
+        stdfs::create_dir(&links).unwrap();
+        stdfs::write(links.join("a"), "").unwrap();
+        stdfs::hard_link(links.join("a"), links.join("A")).unwrap();
+        assert_eq!(ignores_case(&links), None);
     }
 }

@@ -58,6 +58,14 @@ pub enum StartError {
         "the {0} {1} ignores letter case (casefold), where the filesystem also ignores some Unicode characters, so the filter could not judge names there"
     )]
     Casefold(&'static str, PathBuf),
+    #[error(
+        "the {0} {1} ignores letter case: {2} looked up with its letter case swapped is the same file, so the filter could not judge names there"
+    )]
+    IgnoresCase(&'static str, PathBuf, String),
+    #[error(
+        "the {0} {1} is on xfs, which can ignore letter case for the whole filesystem (mkfs.xfs -n version=ci), and the filter found no name there to tell. Put an entry whose name has a letter in it"
+    )]
+    CannotTellCase(&'static str, PathBuf),
     #[error("the mount point {0} {1}")]
     MountPoint(PathBuf, &'static str),
     #[error("something is already mounted at {0}")]
@@ -97,8 +105,16 @@ fn exact_names(root: &Root, what: &'static str, path: &Path) -> Result<(), Start
         Side::Project => StartError::Project(path.to_path_buf(), err.into()),
         Side::BotGit => StartError::BotGitOpen(path.to_path_buf(), err.into()),
     };
-    if let Err(kind) = root.filesystem().map_err(unreadable)? {
-        return Err(StartError::Filesystem(what, path.to_path_buf(), kind));
+    let kind = match root.filesystem().map_err(unreadable)? {
+        Ok(kind) => kind,
+        Err(kind) => return Err(StartError::Filesystem(what, path.to_path_buf(), kind)),
+    };
+    match root.ignores_case(path).map_err(unreadable)? {
+        Some((true, name)) => {
+            return Err(StartError::IgnoresCase(what, path.to_path_buf(), name));
+        }
+        None if kind == "xfs" => return Err(StartError::CannotTellCase(what, path.to_path_buf())),
+        _ => {}
     }
     if casefolded(&root.open_readable().map_err(unreadable)?) {
         return Err(StartError::Casefold(what, path.to_path_buf()));

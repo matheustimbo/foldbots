@@ -324,6 +324,43 @@ fn an_unreadable_folder_counts_as_a_repository() {
     assert_eq!(result, Err(Errno::PERM));
 }
 
+/// D3: in the root, `.git` in any other letter case does not exist for the bot. On a filesystem
+/// that ignores case without the casefold flag (XFS made with `-n version=ci`), `.GIT` would reach
+/// the project's own `.git`; here it is an owner's folder of that name.
+#[test]
+fn other_cases_of_git_in_the_root_do_not_exist() {
+    let lab = Lab::new();
+    fs::create_dir(lab.project().join(".GIT")).unwrap();
+    fs::write(lab.project().join(".GIT/config"), "owner\n").unwrap();
+    lab.create(ROOT, "a").unwrap();
+    for name in [".GIT", ".Git", ".gIT"] {
+        assert_eq!(lab.look(ROOT, name).err(), Some(Errno::NOENT), "{name}");
+        assert!(lab.create(ROOT, name).is_err(), "{name}");
+        assert!(
+            lab.filter.mkdir(ROOT, OsStr::new(name), 0o755).is_err(),
+            "{name}"
+        );
+        assert!(
+            lab.filter
+                .rename(ROOT, OsStr::new("a"), ROOT, OsStr::new(name), false, false)
+                .is_err(),
+            "{name}"
+        );
+        assert!(
+            lab.filter.unlink(ROOT, OsStr::new(name), true).is_err(),
+            "{name}"
+        );
+    }
+    assert_eq!(listed(&lab, ROOT), [".git", "a"]);
+    assert!(lab.project().join(".GIT/config").is_file());
+    // Below the root, such a name is judged by the policy as before.
+    let d = lab.filter.mkdir(ROOT, OsStr::new("d"), 0o755).unwrap().node;
+    assert_eq!(
+        lab.filter.mkdir(d, OsStr::new(".GIT"), 0o755).err(),
+        Some(Errno::PERM)
+    );
+}
+
 /// D2: a folder whose flags the daemon cannot read when it first meets it may ignore letter
 /// case, so its names do not change through the mount.
 #[test]
