@@ -3,12 +3,13 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::PathBuf;
-use std::process::{Output, Stdio};
+use std::process::{ExitStatus, Output, Stdio};
 use std::time::Duration;
 
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::io::Errno;
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::Child;
+use tokio::process::{Child, ChildStderr, ChildStdout};
 
 use crate::error::{Result, T3Error, short};
 use crate::secret::SessionToken;
@@ -157,35 +158,25 @@ pub async fn issue_session(cli: &T3Cli, scopes: &[Scope], ttl: Duration) -> Resu
 }
 
 /// Runs a command to its end and returns its output, or `None` once `timeout` has passed. Then
-/// its whole process group is stopped: SIGTERM first, so a wrapper such as the installed `t3` can
-/// unmount what it mounted, and SIGKILL after `GRACE`.
+/// its whole process group is stopped, as it is when the caller drops this future.
 async fn run(
     mut command: tokio::process::Command,
     timeout: Duration,
 ) -> std::io::Result<Option<Output>> {
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let group = child
-        .id()
-        .and_then(|id| i32::try_from(id).ok())
-        .and_then(Pid::from_raw);
-    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let mut group = Group::spawn(command.stdout(Stdio::piped()).stderr(Stdio::piped()))?;
+    let (stdout, stderr) = group.pipes();
     let finished = tokio::time::timeout(timeout, async {
-        let (status, stdout, stderr) =
-            tokio::join!(child.wait(), read_all(stdout), read_all(stderr));
-        status.map(|status| Output {
-            status,
-            stdout,
-            stderr,
-        })
+        tokio::join!(group.exited(), read_all(stdout), read_all(stderr))
     })
     .await;
     match finished {
-        Ok(output) => output.map(Some),
+        Ok(((), stdout, stderr)) => Ok(Some(Output {
+            status: group.reap().await?,
+            stdout,
+            stderr,
+        })),
         Err(_) => {
-            stop_group(group, &mut child).await;
+            group.stop().await;
             Ok(None)
         }
     }
@@ -199,16 +190,108 @@ async fn read_all(pipe: Option<impl AsyncRead + Unpin>) -> Vec<u8> {
     bytes
 }
 
-async fn stop_group(group: Option<Pid>, child: &mut Child) {
-    if let Some(group) = group {
-        let _ = kill_process_group(group, Signal::TERM);
+/// The process group of one command, from its spawn to its leader's reaping. The leader is reaped
+/// only after the group's last signal. Until then the kernel keeps the leader's id, which is the
+/// group's id, from passing to another process, so a signal to the group cannot reach anyone
+/// else. Dropped before the reaping, as when the caller drops the command's future, it stops the
+/// group on a task of its own.
+struct Group(Option<Leader>);
+
+struct Leader {
+    id: Pid,
+    child: Child,
+}
+
+impl Group {
+    fn spawn(command: &mut tokio::process::Command) -> std::io::Result<Self> {
+        let child = command.spawn()?;
+        let id = child
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(Pid::from_raw)
+            .ok_or_else(|| std::io::Error::other("the child has no process id"))?;
+        Ok(Self(Some(Leader { id, child })))
     }
-    let _ = tokio::time::timeout(GRACE, child.wait()).await;
-    if let Some(group) = group {
-        let _ = kill_process_group(group, Signal::KILL);
+
+    fn leader(&mut self) -> &mut Leader {
+        self.0
+            .as_mut()
+            .expect("the group is held until it is reaped")
     }
-    let _ = child.start_kill();
-    let _ = child.wait().await;
+
+    fn pipes(&mut self) -> (Option<ChildStdout>, Option<ChildStderr>) {
+        let child = &mut self.leader().child;
+        (child.stdout.take(), child.stderr.take())
+    }
+
+    async fn exited(&self) {
+        if let Some(leader) = &self.0 {
+            leader.exited().await;
+        }
+    }
+
+    async fn reap(&mut self) -> std::io::Result<ExitStatus> {
+        self.leader().child.wait().await
+    }
+
+    async fn stop(&mut self) {
+        self.leader().stop().await;
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        let Some(mut leader) = self.0.take() else {
+            return;
+        };
+        if leader.reaped() {
+            return;
+        }
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(async move { leader.stop().await });
+            }
+            // No runtime to wait on: the group goes at once. The leader is reaped after this,
+            // when `kill_on_drop` drops it.
+            Err(_) => leader.signal(Signal::KILL),
+        }
+    }
+}
+
+impl Leader {
+    /// Tokio forgets the id once it has reaped the leader.
+    fn reaped(&self) -> bool {
+        self.child.id().is_none()
+    }
+
+    /// Signals the group, unless the leader is reaped and the id may belong to another process.
+    fn signal(&self, signal: Signal) {
+        if !self.reaped() {
+            let _ = kill_process_group(self.id, signal);
+        }
+    }
+
+    /// Resolves once the leader has exited, without reaping it. The wait runs on a blocking thread,
+    /// which stays until the leader exits, even when this future is dropped.
+    async fn exited(&self) {
+        let id = self.id;
+        let _ = tokio::task::spawn_blocking(move || {
+            while let Err(Errno::INTR) = waitid(
+                WaitId::Pid(id),
+                WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+            ) {}
+        })
+        .await;
+    }
+
+    /// SIGTERM first, so a wrapper such as the installed `t3` can unmount what it mounted, SIGKILL
+    /// after `GRACE`, and only then the reaping.
+    async fn stop(&mut self) {
+        self.signal(Signal::TERM);
+        let _ = tokio::time::timeout(GRACE, self.exited()).await;
+        self.signal(Signal::KILL);
+        let _ = self.child.wait().await;
+    }
 }
 
 #[cfg(test)]
@@ -230,44 +313,140 @@ mod tests {
             .unwrap_or(false)
     }
 
+    /// A stand-in `t3` in `dir` that runs `body`, its environment pointing `PID_FILE`,
+    /// `LEADER_FILE`, and `TERM_FILE` into `dir`.
+    ///
+    /// A test thread that forks while another writes its script keeps the script open for
+    /// writing in the child until the child execs, and running the script then fails with
+    /// ETXTBSY. So this returns once the script has run, with `probe`, which makes it exit.
+    fn stand_in(dir: &std::path::Path, body: &str) -> T3Cli {
+        let script = dir.join("t3");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\n[ \"$1\" != probe ] || exit 0\n{body}"),
+        )
+        .expect("script");
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .expect("script mode");
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while let Err(error) = std::process::Command::new(&script).arg("probe").status() {
+            assert!(
+                error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && std::time::Instant::now() < deadline,
+                "the stand-in does not run: {error}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        ["PID_FILE", "LEADER_FILE", "TERM_FILE"]
+            .into_iter()
+            .fold(T3Cli::new(&script, dir), |cli, name| {
+                cli.var(name, dir.join(name))
+            })
+    }
+
+    /// The contents of `dir/name` once the stand-in has written it.
+    async fn written(dir: &std::path::Path, name: &str) -> String {
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Ok(text) = std::fs::read_to_string(dir.join(name))
+                && text.ends_with('\n')
+            {
+                return text.trim().to_owned();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the stand-in never wrote {name}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Waits up to 3 s for `pid` to die. Kills it, the test's own `sleep`, if it does not.
+    async fn outlived(pid: &str) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while alive(pid) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let survived = alive(pid);
+        if survived {
+            let _ = std::process::Command::new("/usr/bin/kill")
+                .args(["-KILL", pid])
+                .status();
+        }
+        survived
+    }
+
+    const WRAPPER: &str = "trap 'echo term > \"$TERM_FILE\"; exit 0' TERM\n\
+                           /usr/bin/sleep 300 &\necho $! > \"$PID_FILE\"\nwait\n";
+
     /// The installed `t3` is a shell wrapper around the real CLI. On a timeout the whole process
     /// group must go, not only the wrapper.
     #[tokio::test]
     async fn a_timed_out_cli_is_stopped_with_its_whole_process_group() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let script = dir.path().join("t3");
-        let pid_file = dir.path().join("child.pid");
-        std::fs::write(
-            &script,
-            "#!/bin/sh\n/usr/bin/sleep 300 &\necho $! > \"$PID_FILE\"\nwait\n",
-        )
-        .expect("script");
-        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .expect("script mode");
-        let cli = T3Cli::new(&script, dir.path())
-            .var("PID_FILE", &pid_file)
-            .with_timeout(Duration::from_millis(500));
-
+        let cli = stand_in(dir.path(), WRAPPER).with_timeout(Duration::from_millis(500));
         let result = issue_session(&cli, &[], Duration::from_secs(60)).await;
         assert!(
             matches!(result, Err(T3Error::Cli { ref detail, .. }) if detail == "timed out"),
             "{result:?}"
         );
-        let child = std::fs::read_to_string(&pid_file).expect("the wrapper started its child");
-        let child = child.trim();
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        while alive(child) && std::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        let survived = alive(child);
-        if survived {
-            let _ = std::process::Command::new("/usr/bin/kill")
-                .args(["-KILL", child])
-                .status();
-        }
+        let child = written(dir.path(), "PID_FILE").await;
         assert!(
-            !survived,
+            !outlived(&child).await,
             "the wrapper's child {child} outlived the timeout"
         );
+    }
+
+    /// A caller that drops the call, as an outer timeout does, stops the group like a timeout
+    /// does: SIGTERM first, so the wrapper can tidy up, and nothing of the group left after.
+    #[tokio::test]
+    async fn a_dropped_cli_call_stops_its_whole_process_group() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let cli = stand_in(dir.path(), WRAPPER);
+        let call = issue_session(&cli, &[], Duration::from_secs(60));
+        let _ = tokio::time::timeout(Duration::from_millis(500), call).await;
+        let child = written(dir.path(), "PID_FILE").await;
+        assert!(
+            !outlived(&child).await,
+            "the wrapper's child {child} outlived the dropped call"
+        );
+        assert!(
+            dir.path().join("TERM_FILE").exists(),
+            "the wrapper got no SIGTERM"
+        );
+    }
+
+    /// A leader that exits while a descendant in a session of its own holds its output open stays
+    /// unreaped until its group has been stopped. Until it is reaped, its id, which is the group's
+    /// id, cannot pass to another process, so the group stop cannot signal someone else.
+    #[tokio::test]
+    async fn a_leader_is_not_reaped_while_its_group_may_still_be_signalled() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let cli = stand_in(
+            dir.path(),
+            "echo $$ > \"$LEADER_FILE\"\n/usr/bin/setsid /usr/bin/sleep 300 &\n\
+             echo $! > \"$PID_FILE\"\n",
+        )
+        .with_timeout(Duration::from_millis(1500));
+        let call =
+            tokio::spawn(async move { issue_session(&cli, &[], Duration::from_secs(60)).await });
+        let leader = written(dir.path(), "LEADER_FILE").await;
+        let detached = written(dir.path(), "PID_FILE").await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let unreaped = std::path::Path::new("/proc").join(&leader).exists();
+        let result = call.await.expect("the call ran");
+        let reaped_after = !std::path::Path::new("/proc").join(&leader).exists();
+        let _ = std::process::Command::new("/usr/bin/kill")
+            .args(["-KILL", &detached])
+            .status();
+        assert!(
+            unreaped,
+            "the leader {leader} was reaped while its group could still be signalled"
+        );
+        assert!(
+            matches!(result, Err(T3Error::Cli { ref detail, .. }) if detail == "timed out"),
+            "{result:?}"
+        );
+        assert!(reaped_after, "the leader {leader} was never reaped");
     }
 }
