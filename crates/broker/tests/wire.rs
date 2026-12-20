@@ -220,9 +220,11 @@ async fn a_bot_that_hangs_up_on_a_stream_drops_its_call_at_the_next_keep_alive()
     let mut stream = UnixStream::connect(&socket).await.expect("connect");
     let request = format!(
         "POST /mcp HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\n\
-         accept: {BOTH}\r\ncontent-length: {}\r\n\r\n{body}",
+         accept: {BOTH}\r\ncontent-length: {}\r\n\r\n{body}X",
         body.len()
     );
+    // One byte past the request stays unread, so hyper sees the hang-up only when it writes: the
+    // case the exit leaves to the endpoint.
     stream.write_all(request.as_bytes()).await.expect("write");
     let mut head = [0u8; 64];
     let read = support::within("the stream starts", stream.read(&mut head))
