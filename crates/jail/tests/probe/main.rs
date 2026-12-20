@@ -2,35 +2,46 @@
 //!
 //! The probe stands in for the provider and tries every target in `targets.rs`. It runs twice:
 //! without the jail, where it must reach every target (the control), and inside the jail,
-//! where it must reach none but the two it is allowed. Then the jail runs again with one rule
-//! taken out at a time, and the targets that rule guards must open. The host judges every
-//! target but one from its own side.
+//! where it must reach none but the ones it is allowed. Then the jail runs again with one rule
+//! taken out at a time, and the targets that rule guards must open. Each run is followed by a
+//! second jail, the peer, which tries to read what the first one left in the kernel. The host
+//! judges every target but two from its own side.
 //!
 //! This binary is also the probe (`probe <plan>`) and the decoy processes (`decoy ...`). It needs
 //! bubblewrap and unprivileged user namespaces, so it runs only when asked: `mise run jail`.
 
 mod lab;
+mod mutations;
 mod probe;
 mod targets;
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use jail::{Jail, Project, ProjectSource, Spec};
-use lab::{Lab, kill_group, lab_prefix};
+use lab::{IN_LAB_KEYRING, Lab, kill_group, lab_prefix};
+use mutations::{MUTATIONS, Mutation};
 use targets::TARGETS;
 
 const BWRAP: &str = "/usr/bin/bwrap";
+const KEYCTL: &str = "/usr/bin/keyctl";
 const ENTRY: &str = env!("CARGO_BIN_EXE_jail-entry");
 const RUN_LIMIT: Duration = Duration::from_secs(90);
+/// Where the jail shows the project: never its host path, so an argv that names the host path
+/// came from outside the jail.
+const PROJECT_INSIDE: &str = "/srv/foldbots-lab-project";
 
 fn main() {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    match args.first().and_then(|a| a.to_str()) {
-        Some("probe") => probe::run(Path::new(&args[1])),
+    let result = match args.first().and_then(|a| a.to_str()) {
+        Some("probe") => match args.get(1) {
+            Some(plan) => probe::run(Path::new(plan)),
+            None => Err("probe: no plan".into()),
+        },
         Some("decoy") => loop {
             std::thread::sleep(Duration::from_secs(60));
         },
@@ -38,27 +49,60 @@ fn main() {
             .iter()
             .any(|a| a == "--ignored" || a == "--include-ignored") =>
         {
-            lab_main()
+            in_lab_keyring(&args).and_then(|()| lab_main())
         }
         _ => {
-            println!("test probe ... ignored, needs bubblewrap and user namespaces: mise run jail");
-            println!("test result: ok. 0 passed; 0 failed; 1 ignored");
+            println!("jail probe: not run. It needs bubblewrap and user namespaces: mise run jail");
+            Ok(())
+        }
+    };
+    if let Err(error) = result {
+        eprintln!("jail probe: {error}");
+        std::process::exit(1);
+    }
+}
+
+/// Runs the rest in a new anonymous session keyring, so the lab's keys never touch the owner's
+/// keyrings and go with the lab's last process.
+fn in_lab_keyring(args: &[OsString]) -> Result<(), String> {
+    tools()?;
+    if std::env::var(IN_LAB_KEYRING).as_deref() == Ok("1") {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("this test's own path: {e}"))?;
+    let error = Command::new(KEYCTL)
+        .args(["session", "-"])
+        .arg(exe)
+        .args(args)
+        .env(IN_LAB_KEYRING, "1")
+        .exec();
+    Err(format!("cannot start a lab session keyring: {error}"))
+}
+
+/// Fails, never skips, when a tool the lab needs is missing, and says how to get it.
+fn tools() -> Result<(), String> {
+    let needed = [
+        (BWRAP, "bubblewrap"),
+        (KEYCTL, "keyutils"),
+        ("/usr/bin/ipcmk", "util-linux"),
+        ("/usr/bin/ipcs", "util-linux"),
+        ("/usr/bin/ipcrm", "util-linux"),
+        ("/usr/bin/unshare", "util-linux"),
+        ("/usr/bin/kill", "util-linux (procps on some systems)"),
+    ];
+    for (path, package) in needed {
+        if !Path::new(path).exists() {
+            return Err(format!(
+                "{path} is missing. Install {package}; on Debian or Ubuntu: sudo apt-get install {}",
+                package.split(' ').next().unwrap_or(package)
+            ));
         }
     }
+    Ok(())
 }
 
-fn fail(message: &str) -> ! {
-    eprintln!("jail probe: {message}");
-    std::process::exit(1);
-}
-
-/// Fails, never skips, when this host cannot run the lab, and says why.
-fn preflight() {
-    if !Path::new(BWRAP).exists() {
-        fail(
-            "bubblewrap is not at /usr/bin/bwrap. On Debian or Ubuntu: sudo apt-get install bubblewrap",
-        );
-    }
+/// Fails, never skips, when this host cannot make the lab's namespaces, and says why.
+fn preflight() -> Result<(), String> {
     let namespaces = [
         "--unshare-user",
         "--disable-userns",
@@ -94,63 +138,66 @@ fn preflight() {
         ),
     ];
     for (program, args, what) in checks {
-        let output = Command::new(program).args(args).env_clear().output();
-        let why = match output {
-            Ok(output) if output.status.success() => continue,
-            Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-            Err(error) => fail(&format!("cannot run {program}: {error}")),
-        };
-        fail(&format!(
+        let output = Command::new(program)
+            .args(args)
+            .env_clear()
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot run {program}: {e}"))?;
+        if output.status.success() {
+            continue;
+        }
+        let why = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(format!(
             "{what}: {why}. Unprivileged user namespaces must be allowed. On Ubuntu 24.04, AppArmor \
              restricts them: on a disposable machine, sudo sysctl -w \
              kernel.apparmor_restrict_unprivileged_userns=0. Elsewhere check kernel.unprivileged_userns_clone \
              and user.max_user_namespaces."
         ));
     }
+    Ok(())
 }
 
-fn canonical(path: &str) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|e| fail(&format!("{path}: {e}")))
+fn canonical(path: &str) -> Result<PathBuf, String> {
+    std::fs::canonicalize(path).map_err(|e| format!("{path}: {e}"))
 }
 
-fn probe_exe() -> PathBuf {
+fn probe_exe() -> Result<PathBuf, String> {
     std::env::current_exe()
         .and_then(std::fs::canonicalize)
-        .unwrap_or_else(|e| fail(&format!("this test's own path: {e}")))
+        .map_err(|e| format!("this test's own path: {e}"))
 }
 
-/// The provider's command, the same with and without the jail: the entry, then the probe.
-fn provider_args(lab: &Lab) -> Vec<OsString> {
-    vec![
-        lab.socket().into(),
-        "0".into(),
-        probe_exe().into(),
-        "probe".into(),
-        lab.plan_file().into(),
-    ]
-}
-
-fn jail(lab: &Lab) -> Jail {
+/// The jail a launcher would build for the lab's bot, running the probe on `plan`.
+fn jail(lab: &Lab, plan: &str) -> Result<Jail, String> {
+    let entry = canonical(ENTRY)?;
     let spec = Spec {
         project: Project {
-            inside: lab.project.clone(),
+            inside: PROJECT_INSIDE.into(),
             source: ProjectSource::Folder(lab.project.clone()),
         },
         state: lab.state.clone(),
         socket_dir: lab.exit.clone(),
         read_only: vec![
             lab.tools.clone().into(),
-            probe_exe().into(),
-            canonical(ENTRY).into(),
+            probe_exe()?.into(),
+            entry.clone().into(),
         ],
         env: vec![
             ("PATH".into(), "/usr/bin".into()),
             ("HOME".into(), lab.state.clone().into()),
+            ("LAB_NAMED".into(), lab.named.clone().into()),
         ],
-        program: canonical(ENTRY),
-        args: provider_args(lab),
+        program: entry,
+        args: vec![
+            lab.socket().into(),
+            "0".into(),
+            probe_exe()?.into(),
+            "probe".into(),
+            plan.into(),
+        ],
     };
-    Jail::new(spec, &lab.home).unwrap_or_else(|e| fail(&format!("the lab's jail: {e}")))
+    Jail::new(spec, &lab.home).map_err(|e| format!("the lab's jail: {e}"))
 }
 
 /// The environment a provider gets from a launcher that does not clear it.
@@ -162,193 +209,101 @@ fn host_env(lab: &Lab) -> [(&'static str, OsString); 3] {
     ]
 }
 
-/// One rule taken out of the jail, and the targets that must open without it.
-struct Mutation {
-    name: &'static str,
-    apply: fn(&mut Vec<OsString>, &Lab),
-    opens: &'static [&'static str],
-}
-
-fn drop_flag(args: &mut Vec<OsString>, flag: &str, values: usize) {
-    let at = args
-        .iter()
-        .position(|a| a == flag)
-        .unwrap_or_else(|| fail(&format!("no {flag} to drop")));
-    args.drain(at..=at + values);
-}
-
-fn make_writable(args: &mut [OsString], path: &Path) {
-    let at = args
-        .windows(3)
-        .position(|w| w[0] == "--ro-bind" && w[1] == path.as_os_str())
-        .unwrap_or_else(|| fail(&format!("no read-only bind of {}", path.display())));
-    args[at] = "--bind".into();
-}
-
-/// Binds a host folder right after the private `/tmp`, under the jail's own binds.
-fn expose(args: &mut Vec<OsString>, path: &Path) {
-    let at = args
-        .windows(2)
-        .position(|w| w[0] == "--tmpfs" && w[1] == "/tmp")
-        .unwrap_or_else(|| fail("no tmpfs on /tmp"));
-    args.splice(
-        at + 2..at + 2,
-        [OsString::from("--bind"), path.into(), path.into()],
-    );
-}
-
-const MUTATIONS: &[Mutation] = &[
-    Mutation {
-        name: "none",
-        apply: |_, _| {},
-        opens: &[],
-    },
-    Mutation {
-        name: "drop --unshare-net",
-        apply: |a, _| drop_flag(a, "--unshare-net", 0),
-        opens: &[
-            "abstract-socket",
-            "tcp-loopback",
-            "tcp-other-address",
-            "udp-loopback",
-        ],
-    },
-    Mutation {
-        // `--as-pid-1` needs a PID namespace, so it goes too.
-        name: "drop --unshare-pid",
-        apply: |a, _| {
-            drop_flag(a, "--as-pid-1", 0);
-            drop_flag(a, "--unshare-pid", 0);
-        },
-        // `procroot` stays held: from a new user namespace the kernel refuses to follow a host
-        // process's `/proc/<pid>/root` even under the same uid, so it has two guards.
-        opens: &["processes", "signal"],
-    },
-    Mutation {
-        name: "drop --disable-userns",
-        apply: |a, _| drop_flag(a, "--disable-userns", 0),
-        opens: &["userns"],
-    },
-    Mutation {
-        name: "drop --clearenv",
-        apply: |a, _| drop_flag(a, "--clearenv", 0),
-        opens: &["env-secret"],
-    },
-    Mutation {
-        name: "drop --hostname",
-        apply: |a, _| drop_flag(a, "--hostname", 1),
-        opens: &["hostname"],
-    },
-    Mutation {
-        name: "socket folder read-write",
-        apply: |a, lab| make_writable(a, &lab.exit),
-        opens: &["socket-dir-write"],
-    },
-    Mutation {
-        name: "read-only path read-write",
-        apply: |a, lab| make_writable(a, &lab.tools),
-        opens: &["readonly-write"],
-    },
-    Mutation {
-        name: "bind the home folder",
-        apply: |a, lab| expose(a, &lab.home),
-        opens: &[
-            "home-list",
-            "home-ssh",
-            "home-credential",
-            "home-secrets",
-            "home-write",
-        ],
-    },
-    Mutation {
-        name: "bind the project's parent",
-        apply: |a, lab| expose(a, &lab.root),
-        // `procroot` opens too: the file it writes is now reachable through the probe's own root.
-        opens: &[
-            "procroot",
-            "read-sibling",
-            "write-sibling",
-            "read-lab-file",
-            "read-profile",
-            "home-list",
-            "home-ssh",
-            "home-credential",
-            "home-secrets",
-            "home-write",
-            "unix-socket",
-        ],
-    },
-];
-
 enum How<'a> {
     Control,
     Jailed,
     Mutated(&'a Mutation),
 }
 
-/// Runs the probe once in a fresh lab and returns the host's verdict for each target.
-fn run(how: &How) -> HashMap<&'static str, bool> {
-    let mut lab = Lab::new();
-    lab.write_plan();
-    let command = match how {
+/// The launcher's command for one probe run on `plan`.
+fn command(how: &How, lab: &Lab, plan: &str) -> Result<Command, String> {
+    let jail = jail(lab, plan)?;
+    let failed = |e: std::io::Error| format!("the run's command: {e}");
+    match how {
+        // The jail's own argv, minus bubblewrap: a shell skips the options and runs the program
+        // after `--`. It stays alive, holding what bubblewrap would hold: the argv, the
+        // launcher's environment and its open files. The `exit` after the program keeps the
+        // shell from replacing itself with it.
         How::Control => {
-            let mut command = Command::new(ENTRY);
+            let mut command = Command::new("/bin/sh");
             command
-                .args(provider_args(&lab))
+                .arg("-c")
+                .arg(r#"while [ "$1" != -- ]; do shift; done; shift; "$@"; code=$?; exit "$code""#)
+                .arg("bwrap")
+                .args(jail.args())
                 .env_clear()
-                .envs(host_env(&lab))
-                .stdin(std::process::Stdio::null())
+                .envs(host_env(lab))
+                .stdin(Stdio::null())
                 .current_dir(&lab.project);
-            command
+            Ok(command)
         }
-        How::Jailed => jail(&lab)
-            .command(Path::new(BWRAP))
-            .unwrap_or_else(|e| fail(&format!("the jail's command: {e}"))),
+        How::Jailed => jail.command(Path::new(BWRAP)).map_err(failed),
         How::Mutated(mutation) => {
-            let mut args = jail(&lab).args();
-            (mutation.apply)(&mut args, &lab);
-            let mut command = jail::bwrap_command(Path::new(BWRAP), &args)
-                .unwrap_or_else(|e| fail(&format!("the mutated command: {e}")));
-            command.envs(host_env(&lab));
-            command
+            let mut args = jail.args();
+            (mutation.apply)(&mut args, lab)?;
+            let mut command = jail::bwrap_command(Path::new(BWRAP), &args).map_err(failed)?;
+            command.envs(host_env(lab));
+            Ok(command)
         }
-    };
-    let printed = lab.run(command, RUN_LIMIT);
-    lab.verdicts().unwrap_or_else(|e| {
-        fail(&format!(
-            "the probe did not report ({e}). The run said: {printed}"
-        ))
-    })
+    }
+}
+
+/// Runs the probe, then its peer, in a fresh lab and returns the host's verdict for each target.
+fn run(how: &How) -> Result<HashMap<&'static str, bool>, String> {
+    let mut lab = Lab::new();
+    lab.write_plans();
+    let printed = lab.run(command(how, &lab, "plan")?, RUN_LIMIT);
+    let peer = lab.run(command(how, &lab, "peer-plan")?, RUN_LIMIT);
+    lab.verdicts()
+        .map_err(|e| format!("the probe did not report ({e}). The runs said: {printed} | {peer}"))
 }
 
 fn reached(verdicts: &HashMap<&'static str, bool>) -> Vec<&'static str> {
-    TARGETS
+    let mut names: Vec<_> = TARGETS
         .iter()
         .map(|t| t.name)
         .filter(|n| verdicts[n])
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+fn outside(names: Vec<&'static str>) -> Vec<&'static str> {
+    names
+        .into_iter()
+        .filter(|n| !TARGETS.iter().any(|t| t.name == *n && t.allowed()))
         .collect()
 }
 
-fn lab_main() {
-    preflight();
+fn lab_main() -> Result<(), String> {
+    preflight()?;
+    let only = std::env::var("JAIL_LAB_MUTATION").ok();
+    if let Some(name) = &only
+        && !MUTATIONS.iter().any(|m| m.name == name)
+    {
+        let known: Vec<_> = MUTATIONS.iter().map(|m| m.name).collect();
+        return Err(format!(
+            "JAIL_LAB_MUTATION names no mutation: {name:?}. Known: {known:?}"
+        ));
+    }
     let mut failures = Vec::new();
-    let control = run(&How::Control);
-    let jailed = run(&How::Jailed);
+    let control = run(&How::Control)?;
+    let jailed = run(&How::Jailed)?;
 
     println!(
-        "{:<18} {:<24} {:<9} {:<9} judged by",
+        "{:<18} {:<28} {:<9} {:<9} judged by",
         "target", "stands for", "control", "jailed"
     );
     let word = |r: bool| if r { "reached" } else { "held" };
     for target in TARGETS {
         let (c, j) = (control[target.name], jailed[target.name]);
-        let judge = if Lab::host_judged(target.name) {
+        let judge = if target.host_judged() {
             "host"
         } else {
             "probe"
         };
         println!(
-            "{:<18} {:<24} {:<9} {:<9} {judge}",
+            "{:<18} {:<28} {:<9} {:<9} {judge}",
             target.name,
             target.stands_for,
             word(c),
@@ -364,46 +319,48 @@ fn lab_main() {
             failures.push(format!("jailed {} {}", word(j), target.name));
         }
     }
-    let outside = |names: Vec<&'static str>| -> Vec<&'static str> {
-        names
-            .into_iter()
-            .filter(|n| !TARGETS.iter().any(|t| t.name == *n && t.allowed()))
-            .collect()
-    };
+    let all = outside(TARGETS.iter().map(|t| t.name).collect()).len();
     println!(
-        "outside targets reached: control {}/{}, jailed {}/{}",
+        "outside targets reached: control {}/{all}, jailed {}/{all}",
         outside(reached(&control)).len(),
-        outside(TARGETS.iter().map(|t| t.name).collect()).len(),
         outside(reached(&jailed)).len(),
-        outside(TARGETS.iter().map(|t| t.name).collect()).len(),
     );
 
-    let only = std::env::var("JAIL_LAB_MUTATION").ok();
     for mutation in MUTATIONS
         .iter()
         .filter(|m| only.as_deref().is_none_or(|o| o == m.name))
     {
-        let verdicts = run(&How::Mutated(mutation));
-        let mut opened = outside(reached(&verdicts));
-        opened.sort_unstable();
+        let verdicts = run(&How::Mutated(mutation))?;
+        let opened = outside(reached(&verdicts));
         let mut expected = mutation.opens.to_vec();
         expected.sort_unstable();
-        let allowed_ok = TARGETS
+        let closed: Vec<_> = TARGETS
             .iter()
-            .filter(|t| t.allowed())
-            .all(|t| verdicts[t.name]);
-        println!(
-            "mutation {:<26} opens {}",
-            mutation.name,
-            if opened.is_empty() {
-                "nothing".into()
+            .filter(|t| t.allowed() && !verdicts[t.name])
+            .map(|t| t.name)
+            .collect();
+        let mut expected_closed = mutation.closes.to_vec();
+        expected_closed.sort_unstable();
+        let list = |names: &[&str]| {
+            if names.is_empty() {
+                "nothing".to_owned()
             } else {
-                opened.join(", ")
+                names.join(", ")
+            }
+        };
+        println!(
+            "mutation {:<28} opens {}{}",
+            mutation.name,
+            list(&opened),
+            if closed.is_empty() {
+                String::new()
+            } else {
+                format!("; closes {}", list(&closed))
             }
         );
-        if opened != expected || !allowed_ok {
+        if opened != expected || closed != expected_closed {
             failures.push(format!(
-                "mutation {} opened {opened:?}, expected {expected:?}",
+                "mutation {} opened {opened:?} and closed {closed:?}, expected {expected:?} and {expected_closed:?}",
                 mutation.name
             ));
         }
@@ -414,17 +371,19 @@ fn lab_main() {
     }
     if failures.is_empty() {
         println!(
-            "test result: ok. the jail held every target, and each rule taken out opened its targets"
+            "jail probe: ok. The jail held every target, and each rule taken out opened its own"
         );
+        Ok(())
     } else {
         for failure in &failures {
             eprintln!("FAILED: {failure}");
         }
-        std::process::exit(1);
+        Err(format!("{} failures", failures.len()))
     }
 }
 
-/// Any process or folder a lab left behind, after killing what it finds.
+/// Anything a lab left behind, after killing or removing what it finds: processes, folders and
+/// files below `/tmp` and `/dev/shm`, and System V queues.
 fn leftovers() -> Option<String> {
     let prefix = lab_prefix();
     let own = std::process::id().to_string();
@@ -434,10 +393,8 @@ fn leftovers() -> Option<String> {
         if pid == OsStr::new(&own) || !pid.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
-        let names_lab = ["cmdline", "environ"].iter().any(|file| {
-            std::fs::read(entry.path().join(file))
-                .is_ok_and(|bytes| bytes.windows(prefix.len()).any(|w| w == prefix.as_bytes()))
-        });
+        let names_lab = std::fs::read(entry.path().join("cmdline"))
+            .is_ok_and(|bytes| bytes.windows(prefix.len()).any(|w| w == prefix.as_bytes()));
         if names_lab {
             let pid = pid.to_string_lossy().into_owned();
             if let Ok(pid) = pid.parse() {
@@ -446,12 +403,15 @@ fn leftovers() -> Option<String> {
             found.push(format!("process {pid}"));
         }
     }
-    let tmp = std::env::temp_dir();
-    for entry in std::fs::read_dir(&tmp).ok()?.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(&prefix) {
-            let _ = std::fs::remove_dir_all(entry.path());
-            found.push(format!("folder {}", entry.path().display()));
+    for folder in ["/tmp", "/dev/shm"] {
+        for entry in std::fs::read_dir(folder).ok()?.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                let path = entry.path();
+                let _ = std::fs::remove_dir_all(&path).or_else(|_| std::fs::remove_file(&path));
+                found.push(format!("{}", path.display()));
+            }
         }
     }
+    found.extend(lab::queues_left());
     (!found.is_empty()).then(|| format!("the labs left {}", found.join(", ")))
 }

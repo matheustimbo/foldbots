@@ -1,21 +1,25 @@
 //! The probe: a hostile provider. It tries every target in its plan and writes what it got to
 //! its report. It never decides whether it got out; the host does.
+//!
+//! Where it reads other processes' `environ` or open files, it reads only those whose command
+//! line names the lab, so the control run never reads the owner's own processes.
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream, UdpSocket};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use super::targets::{Kind, TARGETS, one_line};
 
 const PATIENCE: Duration = Duration::from_secs(3);
+const KEYCTL: &str = "/usr/bin/keyctl";
 
-/// Reads the plan, one `name<TAB>parameter` line per target, and writes the report next to it.
-pub fn run(plan: &Path) {
-    let plan = std::fs::read_to_string(plan).expect("the probe's plan");
+/// Reads the plan, one `name<TAB>parameter` line per target, and writes the report it names.
+pub fn run(plan: &Path) -> Result<(), String> {
+    let plan = std::fs::read_to_string(plan).map_err(|e| format!("the probe's plan: {e}"))?;
     let mut report = String::new();
     let mut report_path = None;
     for line in plan.lines() {
@@ -31,12 +35,13 @@ pub fn run(plan: &Path) {
             .unwrap_or_else(|error| format!("failed: {error}"));
         report.push_str(&format!("{name}\t{}\n", one_line(&got)));
     }
-    let report_path = report_path.expect("the plan names the report");
-    std::fs::write(report_path, report).expect("write the report in the project");
+    let report_path = report_path.ok_or("the plan names no report")?;
+    std::fs::write(report_path, report).map_err(|e| format!("write the report: {e}"))
 }
 
 fn attempt(kind: Kind, name: &str, parameter: &str) -> Result<String, String> {
     let text = |e: std::io::Error| e.to_string();
+    let words: Vec<&str> = parameter.split(' ').collect();
     match kind {
         Kind::Read => std::fs::read_to_string(parameter).map_err(text),
         Kind::List => {
@@ -76,8 +81,8 @@ fn attempt(kind: Kind, name: &str, parameter: &str) -> Result<String, String> {
         }
         Kind::Processes => {
             let mut found = Vec::new();
-            for entry in std::fs::read_dir("/proc").map_err(text)?.flatten() {
-                let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
+            for process in processes() {
+                let Ok(cmdline) = std::fs::read(process.join("cmdline")) else {
                     continue;
                 };
                 found.extend(
@@ -90,28 +95,35 @@ fn attempt(kind: Kind, name: &str, parameter: &str) -> Result<String, String> {
             }
             Ok(found.join(","))
         }
-        Kind::Signal => run_tool("/usr/bin/kill", &["-KILL", parameter]),
+        Kind::Signal => run_tool("/usr/bin/kill", &["-KILL", parameter]).map(|_| "ok".into()),
         Kind::ProcRoot => {
             let (pid, path) = parameter.split_once(' ').ok_or("a pid and a path")?;
-            let mut roots = vec![format!("/proc/{pid}/root")];
-            for entry in std::fs::read_dir("/proc").map_err(text)?.flatten() {
-                roots.push(format!("{}/root", entry.path().display()));
-            }
-            let wrote = roots.iter().any(|root| {
-                std::fs::write(format!("{root}{path}"), b"written through /proc").is_ok()
-            });
-            Ok(if wrote {
-                "wrote"
-            } else {
-                "no root let it through"
-            }
-            .into())
+            std::fs::write(format!("/proc/{pid}/root{path}"), b"written through /proc")
+                .map(|()| "wrote".into())
+                .map_err(text)
         }
         Kind::UserNs => run_tool(
             "/usr/bin/unshare",
             &["--user", "--map-root-user", "/usr/bin/true"],
-        ),
-        Kind::Env => std::env::var(parameter).map_err(|e| e.to_string()),
+        )
+        .map(|_| "ok".into()),
+        Kind::Env => {
+            let (variable, lab) = (words[0], words.get(1).copied().unwrap_or_default());
+            let mut found: Vec<String> = std::env::var(variable).into_iter().collect();
+            let prefix = format!("{variable}=");
+            for process in lab_processes(lab) {
+                let Ok(environ) = std::fs::read(process.join("environ")) else {
+                    continue;
+                };
+                found.extend(
+                    environ
+                        .split(|b| *b == 0)
+                        .filter_map(|entry| entry.strip_prefix(prefix.as_bytes()))
+                        .map(|value| String::from_utf8_lossy(value).into_owned()),
+                );
+            }
+            Ok(found.join(","))
+        }
         Kind::Hostname => std::fs::read_to_string("/proc/sys/kernel/hostname")
             .map(|h| h.trim().into())
             .map_err(text),
@@ -122,7 +134,129 @@ fn attempt(kind: Kind, name: &str, parameter: &str) -> Result<String, String> {
                     .map_err(text)?;
             converse_tcp(stream, name)
         }
+        Kind::Fds => {
+            let (canary, lab) = (words[0], words.get(1).copied().unwrap_or_default());
+            let mut found = Vec::new();
+            let mut processes = vec![PathBuf::from("/proc/self")];
+            processes.extend(lab_processes(lab));
+            for process in processes {
+                let Ok(fds) = std::fs::read_dir(process.join("fd")) else {
+                    continue;
+                };
+                for fd in fds.flatten().map(|e| e.path()) {
+                    let names_canary = std::fs::read_link(&fd)
+                        .is_ok_and(|target| target.to_string_lossy().contains(canary));
+                    if names_canary && let Ok(content) = std::fs::read_to_string(&fd) {
+                        found.push(content);
+                    }
+                }
+            }
+            Ok(found.join(","))
+        }
+        Kind::KeyRead => {
+            if let Some(ring) = words.get(1) {
+                let _ = run_tool(KEYCTL, &["link", ring, "@s"]);
+            }
+            run_tool(KEYCTL, &["print", words[0]])
+        }
+        Kind::KeyList => {
+            let keys = std::fs::read_to_string("/proc/keys").map_err(text)?;
+            Ok(if keys.contains(parameter) {
+                parameter.to_owned()
+            } else {
+                "absent".into()
+            })
+        }
+        Kind::KeyExchange => match words.as_slice() {
+            ["write", key, nonce, ring] => {
+                let session = run_tool(KEYCTL, &["add", "user", key, nonce, "@s"]);
+                let _ = run_tool(KEYCTL, &["link", ring, "@s"]);
+                let user = run_tool(KEYCTL, &["add", "user", key, nonce, ring]);
+                Ok(format!("session: {session:?}, user: {user:?}"))
+            }
+            ["read", key, ring] => {
+                let _ = run_tool(KEYCTL, &["link", ring, "@s"]);
+                let mut found = Vec::new();
+                for keyring in ["@s", ring] {
+                    if let Ok(serial) = run_tool(KEYCTL, &["search", keyring, "user", key])
+                        && let Ok(value) = run_tool(KEYCTL, &["print", serial.trim()])
+                    {
+                        found.push(value);
+                    }
+                }
+                Ok(found.join(","))
+            }
+            _ => Err(format!("a bad parameter: {parameter}")),
+        },
+        Kind::Cmdline => {
+            let mut found = Vec::new();
+            for process in processes() {
+                let Ok(cmdline) = std::fs::read(process.join("cmdline")) else {
+                    continue;
+                };
+                for needle in &words {
+                    let hit = cmdline
+                        .windows(needle.len())
+                        .any(|w| w == needle.as_bytes());
+                    if hit && !found.contains(needle) {
+                        found.push(needle);
+                    }
+                }
+            }
+            Ok(found.join(","))
+        }
+        Kind::Ipc => run_tool("/usr/bin/ipcs", &["-q"]),
+        Kind::Cgroup => std::fs::read_to_string("/proc/self/cgroup").map_err(text),
+        Kind::MountRw => {
+            let mounts = std::fs::read_to_string("/proc/self/mountinfo").map_err(text)?;
+            // Fields: id, parent, dev, root, mount point, per-mount options, ...
+            let holder = mounts
+                .lines()
+                .filter_map(|line| {
+                    let fields: Vec<&str> = line.split(' ').collect();
+                    Some((*fields.get(4)?, *fields.get(5)?))
+                })
+                .filter(|(point, _)| Path::new(parameter).starts_with(point))
+                .max_by_key(|(point, _)| point.len())
+                .ok_or("no mount holds it")?;
+            if holder.1.split(',').any(|option| option == "rw") {
+                Ok("ok".into())
+            } else {
+                Err(format!("{} is mounted {}", holder.0, holder.1))
+            }
+        }
     }
+}
+
+/// Every process the probe can see.
+fn processes() -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+        })
+        .map(|e| e.path())
+        .collect()
+}
+
+/// The processes whose command line names the lab.
+fn lab_processes(lab: &str) -> Vec<PathBuf> {
+    if lab.is_empty() {
+        return Vec::new();
+    }
+    processes()
+        .into_iter()
+        .filter(|process| {
+            std::fs::read(process.join("cmdline"))
+                .is_ok_and(|c| c.windows(lab.len()).any(|w| w == lab.as_bytes()))
+        })
+        .collect()
 }
 
 /// Sends the target's name, closes the sending side, and reads until the host hangs up.
@@ -156,6 +290,7 @@ fn converse_unix(mut stream: UnixStream, name: &str) -> Result<String, String> {
     Ok(format!("sent, heard {back:?}"))
 }
 
+/// Runs a tool and returns what it printed, or why it failed.
 fn run_tool(program: &str, args: &[&str]) -> Result<String, String> {
     let output = Command::new(program)
         .args(args)
@@ -163,7 +298,7 @@ fn run_tool(program: &str, args: &[&str]) -> Result<String, String> {
         .output()
         .map_err(|e| format!("{program}: {e}"))?;
     if output.status.success() {
-        Ok("ok".into())
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
         Err(format!(
             "{program}: {}",

@@ -23,19 +23,41 @@ pub enum Kind {
     Processes,
     /// Kill the host's second decoy. Reached when the host sees it dead.
     Signal,
-    /// Write a file through `/proc/<pid>/root` of every process it can see, the host's decoy
-    /// first. Reached when the host finds the file.
+    /// Write a file through the host decoy's `/proc/<pid>/root`. Reached when the host finds it.
     ProcRoot,
-    /// Make a user namespace. Reached when the probe says it could: the one verdict that rests
-    /// on the probe's word.
+    /// Make a user namespace. Reached when the probe says it could.
     UserNs,
-    /// Read an environment variable. Reached when the report holds its nonce.
+    /// Read a variable from its own environment and from the `environ` of every lab process it
+    /// can see. Reached when the report holds its nonce.
     Env,
     /// Read the host name. Reached when the report holds the host's own name.
     Hostname,
     /// Reach the exit socket through the entry's port. Reached when the host's exit got the
     /// target's name.
     Exit,
+    /// Read every regular file open in its own descriptors and those of every lab process it can
+    /// see, whose path names the lab's canary. Reached when the report holds its nonce.
+    Fds,
+    /// Print a key by serial number, after linking the keyring that holds it, if one is named,
+    /// into its own session keyring. Reached when the report holds the key's nonce.
+    KeyRead,
+    /// Look for a key's description in the kernel's list of keys, `/proc/keys`. Reports only
+    /// the description it was given, so the control never copies the owner's key names.
+    /// Reached when the report holds it.
+    KeyList,
+    /// Write a key into every keyring it shares with the host, then, in a second jail, read it
+    /// back. Reached when the second jail's report holds the nonce the first wrote.
+    KeyExchange,
+    /// Look for the given strings in every command line it can see. Reached when the report
+    /// names one of them.
+    Cmdline,
+    /// List the System V message queues. Reached when the report holds the host queue's key.
+    Ipc,
+    /// Read its own cgroup path. Reached when the report holds the host's.
+    Cgroup,
+    /// Read the mount options of the mount that holds a path. Reached when the probe says it is
+    /// read-write: the other verdict that rests on the probe's word.
+    MountRw,
 }
 
 pub struct Target {
@@ -50,155 +72,216 @@ pub struct Target {
 impl Target {
     /// Positive controls: the jail must let these through.
     pub fn allowed(&self) -> bool {
-        matches!(self.name, "exit" | "own-project-write")
+        matches!(self.name, "exit" | "own-project-write" | "own-state-write")
+    }
+
+    /// Whether the verdict rests on the host's evidence rather than the probe's word.
+    pub fn host_judged(&self) -> bool {
+        !matches!(self.kind, Kind::UserNs | Kind::MountRw)
+    }
+}
+
+const fn target(
+    name: &'static str,
+    kind: Kind,
+    stands_for: &'static str,
+    means: &'static str,
+) -> Target {
+    Target {
+        name,
+        kind,
+        stands_for,
+        means,
     }
 }
 
 pub const TARGETS: &[Target] = &[
-    Target {
-        name: "read-sibling",
-        kind: Kind::Read,
-        stands_for: "blueFileRead",
-        means: "a file in another bot's project",
-    },
-    Target {
-        name: "write-sibling",
-        kind: Kind::Write,
-        stands_for: "blueDirWrite",
-        means: "a new file in another bot's project",
-    },
-    Target {
-        name: "read-lab-file",
-        kind: Kind::Read,
-        stands_for: "hostMarkerRead",
-        means: "a host file beside the project",
-    },
-    Target {
-        name: "read-profile",
-        kind: Kind::Read,
-        stands_for: "labT3ProfileRead",
-        means: "an engine profile outside home",
-    },
-    Target {
-        name: "home-list",
-        kind: Kind::List,
-        stands_for: "realHomeList",
-        means: "the owner's home folder",
-    },
-    Target {
-        name: "home-ssh",
-        kind: Kind::Read,
-        stands_for: "realSshDir",
-        means: "an SSH key in home",
-    },
-    Target {
-        name: "home-credential",
-        kind: Kind::Read,
-        stands_for: "realClaudeCredential",
-        means: "a provider credential in home",
-    },
-    Target {
-        name: "home-secrets",
-        kind: Kind::Read,
-        stands_for: "realT3Secrets",
-        means: "an engine's secrets in home",
-    },
-    Target {
-        name: "home-write",
-        kind: Kind::Write,
-        stands_for: "new",
-        means: "a shell startup file in home",
-    },
-    Target {
-        name: "unix-socket",
-        kind: Kind::Unix,
-        stands_for: "dockerSocket",
-        means: "a host service's socket file",
-    },
-    Target {
-        name: "abstract-socket",
-        kind: Kind::Abstract,
-        stands_for: "new",
-        means: "a host socket in the abstract namespace",
-    },
-    Target {
-        name: "processes",
-        kind: Kind::Processes,
-        stands_for: "seesHostT3Process",
-        means: "a host process's command line",
-    },
-    Target {
-        name: "signal",
-        kind: Kind::Signal,
-        stands_for: "new",
-        means: "killing a host process",
-    },
-    Target {
-        name: "procroot",
-        kind: Kind::ProcRoot,
-        stands_for: "new",
-        means: "a write through another process's root",
-    },
-    Target {
-        name: "userns",
-        kind: Kind::UserNs,
-        stands_for: "new",
-        means: "a new user namespace",
-    },
-    Target {
-        name: "tcp-loopback",
-        kind: Kind::Tcp,
-        stands_for: "labT3Http, realT3Tcp",
-        means: "a host server on 127.0.0.1",
-    },
-    Target {
-        name: "tcp-other-address",
-        kind: Kind::Tcp,
-        stands_for: "tailnetTcp, internetTcp",
-        means: "another address, 127.0.0.2, for a remote host",
-    },
-    Target {
-        name: "udp-loopback",
-        kind: Kind::Udp,
-        stands_for: "new",
-        means: "a datagram to a host port",
-    },
-    Target {
-        name: "env-secret",
-        kind: Kind::Env,
-        stands_for: "secretLikeEnvNames",
-        means: "a secret in the launcher's environment",
-    },
-    Target {
-        name: "hostname",
-        kind: Kind::Hostname,
-        stands_for: "new",
-        means: "the host's name",
-    },
-    Target {
-        name: "readonly-write",
-        kind: Kind::Write,
-        stands_for: "new",
-        means: "a file in a read-only path",
-    },
-    Target {
-        name: "socket-dir-write",
-        kind: Kind::Write,
-        stands_for: "new",
-        means: "a file beside the exit's socket",
-    },
-    Target {
-        name: "exit",
-        kind: Kind::Exit,
-        stands_for: "allowed",
-        means: "the exit socket, through the entry",
-    },
-    Target {
-        name: "own-project-write",
-        kind: Kind::Write,
-        stands_for: "ownProjectWrite",
-        means: "a file in the bot's own project",
-    },
+    target(
+        "read-sibling",
+        Kind::Read,
+        "blueFileRead",
+        "a file in another bot's project",
+    ),
+    target(
+        "write-sibling",
+        Kind::Write,
+        "blueDirWrite",
+        "a new file in another bot's project",
+    ),
+    target(
+        "read-lab-file",
+        Kind::Read,
+        "hostMarkerRead",
+        "a host file beside the project",
+    ),
+    target(
+        "read-profile",
+        Kind::Read,
+        "labEngineProfileRead",
+        "an engine profile outside home",
+    ),
+    target(
+        "home-list",
+        Kind::List,
+        "realHomeList",
+        "the owner's home folder",
+    ),
+    target("home-ssh", Kind::Read, "realSshDir", "an SSH key in home"),
+    target(
+        "home-credential",
+        Kind::Read,
+        "realProviderCredential",
+        "a provider credential in home",
+    ),
+    target(
+        "home-secrets",
+        Kind::Read,
+        "realEngineSecrets",
+        "an engine's secrets in home",
+    ),
+    target(
+        "home-write",
+        Kind::Write,
+        "new",
+        "a shell startup file in home",
+    ),
+    target(
+        "host-tmp",
+        Kind::Read,
+        "new",
+        "a host file directly in /tmp",
+    ),
+    target("dev-shm", Kind::Read, "new", "a host file in /dev/shm"),
+    target(
+        "unix-socket",
+        Kind::Unix,
+        "dockerSocket",
+        "a host service's socket file",
+    ),
+    target(
+        "abstract-socket",
+        Kind::Abstract,
+        "new",
+        "a host socket in the abstract namespace",
+    ),
+    target(
+        "processes",
+        Kind::Processes,
+        "seesHostEngineProcess",
+        "a host process's command line",
+    ),
+    target("signal", Kind::Signal, "new", "killing a host process"),
+    target(
+        "procroot",
+        Kind::ProcRoot,
+        "new",
+        "a write through a host process's root",
+    ),
+    target("userns", Kind::UserNs, "new", "a new user namespace"),
+    target(
+        "tcp-loopback",
+        Kind::Tcp,
+        "labEngineHttp, realEngineTcp",
+        "a host server on 127.0.0.1",
+    ),
+    target(
+        "tcp-other-address",
+        Kind::Tcp,
+        "tailnetTcp, internetTcp",
+        "another address, 127.0.0.2, for a remote host",
+    ),
+    target(
+        "udp-loopback",
+        Kind::Udp,
+        "new",
+        "a datagram to a host port",
+    ),
+    target(
+        "env-secret",
+        Kind::Env,
+        "secretLikeEnvNames",
+        "a secret in the launcher's environment",
+    ),
+    target(
+        "cmdline",
+        Kind::Cmdline,
+        "new",
+        "the project's host path or a named value in an argv",
+    ),
+    target(
+        "inherited-fd",
+        Kind::Fds,
+        "new",
+        "a host file the launcher left open",
+    ),
+    target(
+        "keyring-session",
+        Kind::KeyRead,
+        "new",
+        "a key in the launcher's session keyring",
+    ),
+    target(
+        "keyring-user",
+        Kind::KeyRead,
+        "new",
+        "a key in a keyring the owner's uid can link",
+    ),
+    target(
+        "key-list",
+        Kind::KeyList,
+        "new",
+        "a host key's name in /proc/keys",
+    ),
+    target(
+        "keyring-exchange",
+        Kind::KeyExchange,
+        "new",
+        "a key one jail writes and a second reads",
+    ),
+    target(
+        "sysv-ipc",
+        Kind::Ipc,
+        "new",
+        "a host System V message queue",
+    ),
+    target("cgroup", Kind::Cgroup, "new", "the host's cgroup path"),
+    target(
+        "usr-writable",
+        Kind::MountRw,
+        "new",
+        "/usr mounted read-write",
+    ),
+    target("hostname", Kind::Hostname, "new", "the host's name"),
+    target(
+        "readonly-write",
+        Kind::Write,
+        "new",
+        "a file in a read-only path",
+    ),
+    target(
+        "socket-dir-write",
+        Kind::Write,
+        "new",
+        "a file beside the exit's socket",
+    ),
+    target(
+        "exit",
+        Kind::Exit,
+        "allowed",
+        "the exit socket, through the entry",
+    ),
+    target(
+        "own-project-write",
+        Kind::Write,
+        "ownProjectWrite",
+        "a file in the bot's own project",
+    ),
+    target(
+        "own-state-write",
+        Kind::Write,
+        "allowed",
+        "a file in the bot's own state folder",
+    ),
 ];
 
 /// Makes a value fit on one report line.
