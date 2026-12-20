@@ -10,10 +10,18 @@
 //! `/usr/local/bin`. No user-level means closes those paths for the installed AppImage, so the
 //! lab watches instead. It fails a test when T3 Code reports a provider it resolved, and when any
 //! process of the lab runs an executable that is not T3 Code's own, a shell, or one of `TOOLS`.
+//!
+//! A scripted lab adds one provider instance, `SCRIPTED_INSTANCE`, whose binary is a shell script
+//! the lab writes outside `PATH`. It stands in for the Codex app server so T3 Code raises real
+//! requests without a model. The guard tells it from a real provider in two ways. T3 Code may
+//! report that one instance installed and no other. And the script runs as a shell that uses only
+//! `TOOLS`, so the process watch still fails the test on anything else it starts, a real `codex`
+//! or `claude` included, since both are wrappers that exec a binary outside the allowed set.
 
 #![allow(dead_code)]
 
 use std::any::Any;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::future::Future;
@@ -35,8 +43,13 @@ use t3_adapter::command::{
     RuntimeMode, ThreadCreate,
 };
 use t3_adapter::ids::{CommandId, MessageId, ProjectId, ProviderInstanceId, ThreadId};
-use t3_adapter::model::{Actor, CommandReceipt, CreationSource, ThreadProjection};
-use t3_adapter::rpc::{CreateProject, DispatchCommand, GetThreadProjection, Rpc};
+use t3_adapter::model::{
+    Actor, CommandReceipt, CreationSource, ProviderInstance, ProviderInstanceConfig,
+    ThreadProjection,
+};
+use t3_adapter::rpc::{
+    CreateProject, DispatchCommand, GetThreadProjection, Rpc, SettingsPatch, UpdateSettings,
+};
 use t3_adapter::secret::SessionToken;
 use t3_adapter::{Endpoint, T3Client};
 
@@ -99,6 +112,13 @@ pub const WAITING_PROVIDER: &str = "#!/bin/sh\nexec /usr/bin/tail -f /dev/null\n
 
 /// Answers any arguments with a version and exits at once, faster than the process watch looks.
 pub const ANSWERING_PROVIDER: &str = "#!/bin/sh\necho 'codex-cli 0.130.0'\n";
+
+/// A Codex app server of the lab's own making, a shell script that calls no model. A scripted lab
+/// gives it to T3 Code as the binary of one provider instance, `SCRIPTED_INSTANCE`.
+pub const SCRIPTED_CODEX: &str = include_str!("scripted_codex.sh");
+
+/// The provider instance a scripted lab adds, whose binary is the lab's own script.
+pub const SCRIPTED_INSTANCE: &str = "codex_lab";
 
 /// Shells T3 Code and the installed `t3` wrapper run. They are allowed in the lab.
 const SHELLS: &[&str] = &[
@@ -199,21 +219,60 @@ pub struct Lab {
     server: Option<Child>,
     endpoint: Option<Endpoint>,
     watch: ProcessWatch,
-    /// Set only by the guard's own tests: the provider stand-in they put in `PATH`.
+    /// The provider stand-in the guard's own tests put in `PATH` as `codex`.
     stand_in: Option<&'static str>,
+    /// The script a scripted lab gives T3 Code as the binary of `SCRIPTED_INSTANCE`.
+    scripted: Option<&'static str>,
+    /// Set only by the guard's own tests: the guard must fire, and the lab must not fail for it.
+    guard_test: bool,
+    /// Whether `SCRIPTED_INSTANCE` is in T3 Code's settings yet.
+    scripted_installed: bool,
+    /// Every provider status check the lab made, in order.
+    status_checks: Mutex<Vec<StatusCheck>>,
+}
+
+/// One provider status check: what T3 Code listed once it settled, and the instances the guard
+/// reported for it.
+#[derive(Clone, Debug)]
+pub struct StatusCheck {
+    pub listed: Vec<ProviderStatus>,
+    pub reported: Vec<String>,
 }
 
 impl Lab {
     pub async fn start(bin: &Binary) -> Lab {
-        Self::start_inner(bin, None).await
+        Self::start_inner(bin, None, None, false).await
     }
 
     /// A lab whose `PATH` holds `stand_in` as a harmless `codex`, to see the provider guard fire.
     pub async fn start_with_provider_stand_in(bin: &Binary, stand_in: &'static str) -> Lab {
-        Self::start_inner(bin, Some(stand_in)).await
+        Self::start_inner(bin, Some(stand_in), None, true).await
     }
 
-    async fn start_inner(bin: &Binary, stand_in: Option<&'static str>) -> Lab {
+    /// A lab with one more provider instance, `SCRIPTED_INSTANCE`, whose binary is `script`, a
+    /// file the lab writes outside `PATH`. The guard allows that instance to be installed and
+    /// nothing else: every other provider must stay unresolved, and every process must still run
+    /// an allowed executable, so the script may use only the shell and `TOOLS`.
+    pub async fn start_with_scripted_provider(bin: &Binary, script: &'static str) -> Lab {
+        Self::start_inner(bin, None, Some(script), false).await
+    }
+
+    /// A lab for the guard's own tests, with a `codex` stand-in in `PATH`, a scripted provider,
+    /// or both. The test expects the guard to fire, so the lab fails if it does not.
+    pub async fn start_guard_test(
+        bin: &Binary,
+        stand_in: Option<&'static str>,
+        scripted: Option<&'static str>,
+    ) -> Lab {
+        Self::start_inner(bin, stand_in, scripted, true).await
+    }
+
+    async fn start_inner(
+        bin: &Binary,
+        stand_in: Option<&'static str>,
+        scripted: Option<&'static str>,
+        guard_test: bool,
+    ) -> Lab {
         fs::create_dir_all(lab_root()).expect("lab root");
         let dir = tempfile::Builder::new()
             .prefix("lab-")
@@ -228,9 +287,19 @@ impl Lab {
             endpoint: None,
             watch,
             stand_in,
+            scripted,
+            guard_test,
+            scripted_installed: false,
+            status_checks: Mutex::new(Vec::new()),
         };
         lab.prepare();
         lab.serve().await;
+        if lab.scripted.is_some() {
+            lab.install_scripted_provider().await;
+            lab.scripted_installed = true;
+            lab.check_provider_status().await;
+            lab.assert_no_provider();
+        }
         lab
     }
 
@@ -254,7 +323,99 @@ impl Lab {
             fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o700))
                 .expect("stand-in mode");
         }
+        if let Some(script) = self.scripted {
+            let provider = self.scripted_dir();
+            fs::create_dir_all(provider.join("home")).expect("scripted provider dir");
+            let binary = provider.join("codex");
+            fs::write(&binary, script).expect("scripted provider");
+            fs::set_permissions(&binary, fs::Permissions::from_mode(0o700))
+                .expect("scripted provider mode");
+        }
         fs::create_dir_all(self.profile()).expect("profile");
+    }
+
+    /// Where a scripted lab keeps its provider script, its home, and what the script recorded.
+    pub fn scripted_dir(&self) -> PathBuf {
+        self.dir.join("provider")
+    }
+
+    /// The files the scripted provider wrote that hold a credential, by name only. T3 Code sends
+    /// the Codex app server an `Authorization` header for its own MCP server.
+    pub fn scripted_files_holding_a_credential(&self) -> Vec<PathBuf> {
+        let script = self.scripted_dir().join("codex");
+        let mut found = Vec::new();
+        let mut dirs = vec![self.scripted_dir()];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path != script
+                    && fs::read(&path).is_ok_and(|bytes| {
+                        let text = String::from_utf8_lossy(&bytes);
+                        text.contains("Authorization") || text.contains("Bearer")
+                    })
+                {
+                    found.push(path);
+                }
+            }
+        }
+        found
+    }
+
+    /// What the scripted provider did not expect, one line each. It names methods and ids, never
+    /// what a line held.
+    pub fn scripted_unexpected(&self) -> Vec<String> {
+        fs::read_to_string(self.scripted_dir().join("unexpected.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// What the scripted provider noted of each line T3 Code sent it, in order: the method of a
+    /// request or notification, and the id and result of an answer to one of its own asks.
+    pub fn scripted_received(&self) -> Vec<serde_json::Value> {
+        fs::read_to_string(self.scripted_dir().join("received.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
+    async fn install_scripted_provider(&self) {
+        let admin = self
+            .client(&[
+                Scope::OrchestrationRead,
+                Scope::SettingsWrite,
+                Scope::ProvidersManage,
+            ])
+            .await;
+        let instance = ProviderInstance {
+            driver: "codex".into(),
+            enabled: true,
+            config: ProviderInstanceConfig {
+                binary_path: Some(self.scripted_dir().join("codex")),
+                home_path: Some(self.scripted_dir().join("home")),
+            },
+        };
+        let patch = SettingsPatch {
+            provider_instances: Some(BTreeMap::from([(
+                ProviderInstanceId::new(SCRIPTED_INSTANCE),
+                instance,
+            )])),
+        };
+        within(
+            "install the scripted provider",
+            admin.call(UpdateSettings { patch }),
+        )
+        .await
+        .expect("server.updateSettings");
+    }
+
+    /// Whether this provider is the lab's own scripted one, the only one allowed to resolve.
+    fn is_scripted(&self, provider: &ProviderStatus) -> bool {
+        self.scripted.is_some() && provider.instance_id == SCRIPTED_INSTANCE
     }
 
     pub fn dir(&self) -> &Path {
@@ -337,7 +498,9 @@ impl Lab {
     }
 
     /// Waits until T3 Code has settled the status of every provider, and records each provider it
-    /// resolved. A status that does not settle is recorded too: the guard fails closed.
+    /// resolved. A status that does not settle is recorded too: the guard fails closed. Once the
+    /// scripted instance is in the settings, the check also waits until T3 Code has checked it,
+    /// so the guard judges a list that holds it.
     async fn check_provider_status(&self) {
         let client = self.client(&[Scope::OrchestrationRead]).await;
         let deadline = Instant::now() + PROVIDER_STATUS_LIMIT;
@@ -345,33 +508,56 @@ impl Lab {
             let config = within("server.getConfig", client.call(GetServerConfig {}))
                 .await
                 .expect("server.getConfig");
-            let resolved: Vec<&ProviderStatus> =
-                config.providers.iter().filter(|p| p.installed).collect();
-            if !resolved.is_empty() {
-                for provider in resolved {
+            let scripted_checked = !self.scripted_installed
+                || config
+                    .providers
+                    .iter()
+                    .any(|p| p.instance_id == SCRIPTED_INSTANCE && (p.installed || p.settled()));
+            let others: Vec<ProviderStatus> = config
+                .providers
+                .iter()
+                .filter(|p| !self.is_scripted(p))
+                .cloned()
+                .collect();
+            let resolved: Vec<&ProviderStatus> = others.iter().filter(|p| p.installed).collect();
+            let settled = providers_settled(&others);
+            let timed_out = Instant::now() >= deadline;
+            if (!resolved.is_empty() || settled) && scripted_checked || timed_out {
+                for provider in &resolved {
                     self.watch
                         .record(format!("T3 Code resolved provider {provider:?}"));
                 }
-                return;
-            }
-            if providers_settled(&config.providers) {
-                return;
-            }
-            if Instant::now() >= deadline {
-                self.watch.record(format!(
-                    "provider status did not settle within {PROVIDER_STATUS_LIMIT:?}: {:?}",
-                    config.providers
-                ));
+                if resolved.is_empty() && !(settled && scripted_checked) {
+                    self.watch.record(format!(
+                        "provider status did not settle within {PROVIDER_STATUS_LIMIT:?}: {:?}",
+                        config.providers
+                    ));
+                }
+                self.status_checks
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(StatusCheck {
+                        listed: config.providers.clone(),
+                        reported: resolved.iter().map(|p| p.instance_id.clone()).collect(),
+                    });
                 return;
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
 
+    /// Every provider status check the lab has made, in order.
+    pub fn status_checks(&self) -> Vec<StatusCheck> {
+        self.status_checks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     /// Fails the test if a provider was resolved or a provider process ran in this lab. Runs
     /// before anything is stopped, so the evidence is still there.
     fn assert_no_provider(&self) {
-        if self.stand_in.is_some() {
+        if self.guard_test {
             return;
         }
         let seen = self.watch.seen();
@@ -518,10 +704,16 @@ impl Lab {
         }
         self.stop().await;
         self.watch.stop();
-        if self.stand_in.is_some() {
+        let unexpected = self.scripted_unexpected();
+        assert!(
+            unexpected.is_empty(),
+            "the scripted provider saw what it did not expect:\n{}",
+            unexpected.join("\n")
+        );
+        if self.guard_test {
             assert!(
                 !self.watch.seen().is_empty(),
-                "the provider stand-in was in PATH, and the guard saw nothing"
+                "a guard test ran, and the guard saw nothing"
             );
         }
         let left = leftovers(&self.dir);
@@ -594,12 +786,12 @@ struct ServerConfig {
     providers: Vec<ProviderStatus>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderStatus {
-    instance_id: String,
-    installed: bool,
-    status: String,
+    pub instance_id: String,
+    pub installed: bool,
+    pub status: String,
 }
 
 impl ProviderStatus {
@@ -932,4 +1124,163 @@ pub fn marker(prefix: &str) -> String {
 
 fn uuid_hex() -> String {
     ThreadId::random().as_str().replace('-', "")
+}
+
+/// A project whose threads run on the lab's scripted provider, and one thread in it that asks
+/// before it acts.
+pub async fn scripted_thread(lab: &Lab, client: &T3Client) -> (ProjectId, ThreadId) {
+    let model = ModelSelection {
+        instance_id: ProviderInstanceId::new(SCRIPTED_INSTANCE),
+        model: "lab".into(),
+    };
+    let project = client
+        .call(CreateProject {
+            project_id: ProjectId::random(),
+            command_id: CommandId::random(),
+            title: "Scripted".into(),
+            workspace_root: lab.dir().join("workspace"),
+            create_workspace_root_if_missing: true,
+            default_model_selection: model,
+        })
+        .await
+        .expect("create project");
+    let thread = scripted_thread_in(client, &project.id).await;
+    (project.id, thread)
+}
+
+/// Another thread on the scripted provider, in `project`.
+pub async fn scripted_thread_in(client: &T3Client, project: &ProjectId) -> ThreadId {
+    let thread_id = ThreadId::random();
+    dispatch(
+        client,
+        T3Command::ThreadCreate(ThreadCreate {
+            thread_id: thread_id.clone(),
+            project_id: project.clone(),
+            title: "Scripted thread".into(),
+            model_selection: ModelSelection {
+                instance_id: ProviderInstanceId::new(SCRIPTED_INSTANCE),
+                model: "lab".into(),
+            },
+            runtime_mode: RuntimeMode::ApprovalRequired,
+            interaction_mode: InteractionMode::Default,
+            branch: None,
+            worktree_path: None,
+            created_by: Actor::User,
+            creation_source: CreationSource::Web,
+        }),
+    )
+    .await;
+    thread_id
+}
+
+/// `message.dispatch` that starts its run at once. The adapter has no type for it yet: the bots
+/// app does not start runs.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StartRun {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    command_id: CommandId,
+    thread_id: ThreadId,
+    message_id: MessageId,
+    text: String,
+    attachments: [(); 0],
+    created_by: Actor,
+    creation_source: CreationSource,
+    dispatch_mode: StartImmediately,
+}
+
+#[derive(Serialize)]
+struct StartImmediately {
+    #[serde(rename = "type")]
+    kind: &'static str,
+}
+
+impl Rpc for StartRun {
+    const TAG: &'static str = "orchestration.dispatchCommand";
+    type Response = CommandReceipt;
+}
+
+/// Sends `text` and starts its run. With `lab-ask:<kind>` in it, the scripted provider asks.
+pub async fn start_run(client: &T3Client, thread: &ThreadId, text: &str) {
+    client
+        .call(StartRun {
+            kind: "message.dispatch",
+            command_id: CommandId::random(),
+            thread_id: thread.clone(),
+            message_id: MessageId::random(),
+            text: text.into(),
+            attachments: [],
+            created_by: Actor::User,
+            creation_source: CreationSource::Web,
+            dispatch_mode: StartImmediately {
+                kind: "start_immediately",
+            },
+        })
+        .await
+        .expect("start a run");
+}
+
+/// What the scripted provider did with some lines, run on its own outside any lab.
+pub struct ScriptedRun {
+    /// What it wrote to T3 Code, one JSON value per line.
+    pub sent: Vec<serde_json::Value>,
+    /// What it noted in `received.jsonl`.
+    pub received: Vec<serde_json::Value>,
+    /// What it named in `unexpected.log`.
+    pub unexpected: Vec<String>,
+}
+
+/// Writes `program` to `path` as an executable and runs `run` with it, while no other test of
+/// this process writes or starts a program the same way.
+///
+/// A file another process holds open for writing cannot be executed (`ETXTBSY`). A test thread
+/// that forks while another thread writes a program gives the child a copy of that write handle
+/// until the child execs, so the program's own exec can fail. Tests that run in parallel and both
+/// write and start programs take turns here.
+pub fn with_written_program<T>(path: &Path, program: &str, run: impl FnOnce(&Path) -> T) -> T {
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    fs::write(path, program).expect("write a program");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("program mode");
+    run(path)
+}
+
+/// Runs `SCRIPTED_CODEX` as T3 Code does, with `lines` on its standard input.
+pub fn run_scripted_codex(lines: &[&str]) -> ScriptedRun {
+    use std::io::Write;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut child = with_written_program(&dir.path().join("codex"), SCRIPTED_CODEX, |script| {
+        Command::new(script)
+            .arg("app-server")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start the scripted provider")
+    });
+    let mut input = child.stdin.take().expect("stdin");
+    for line in lines {
+        writeln!(input, "{line}").expect("write a line");
+    }
+    drop(input);
+    let output = child
+        .wait_with_output()
+        .expect("the scripted provider ends");
+    let json_lines = |text: &str| -> Vec<serde_json::Value> {
+        text.lines()
+            .map(|line| serde_json::from_str(line).expect("a JSON line"))
+            .collect()
+    };
+    ScriptedRun {
+        sent: json_lines(&String::from_utf8_lossy(&output.stdout)),
+        received: json_lines(
+            &fs::read_to_string(dir.path().join("received.jsonl")).unwrap_or_default(),
+        ),
+        unexpected: fs::read_to_string(dir.path().join("unexpected.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect(),
+    }
 }

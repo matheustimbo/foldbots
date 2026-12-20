@@ -59,6 +59,34 @@ Differences seen in answers the adapter does not read:
   one of the lab's tools. The guard has its own contract tests with `codex` stand-ins. A
   `codex` that answers and exits at once can run between two looks of the watcher, and T3 Code
   then reports it `installed: true` with `status: "error"`, which the status check catches.
+- A pending request needs a provider that asks. The lab's scripted provider is a shell script,
+  `tests/support/scripted_codex.sh`, that the lab writes into its own directory and sets as the
+  `binaryPath` of one Codex provider instance, `codex_lab`. It speaks the Codex app server's
+  JSON-RPC on stdin and stdout, calls no model, and opens no connection. Both versions accept it
+  when it reports version `0.179.0` (0.130.0 is reported `broken`, recommended `>=0.159.0`). The
+  guard allows that one instance to be `installed: true` and no other, and the script uses only
+  the shell and the lab's tools, so the process watch still fails on anything else it would start.
+  The lab checks provider status again once `codex_lab` is in the settings and T3 Code has
+  checked it, so the guard judges a list that holds it.
+  `the_lab_sees_a_scripted_provider_that_runs_another_program` and
+  `a_scripted_lab_still_sees_a_provider_t3_code_finds_on_its_own` show the guard still fires; the
+  second reads that later check, and fails if the guard ignores the instance id or never allows
+  the scripted instance.
+- Besides the calls the scripted provider answers, both versions send it
+  `configRequirements/read`, `thread/name/set`, and `thread/sample`. It refuses them, as the
+  Codex app server refuses a method it does not have, and T3 Code goes on. It reads only a line's
+  own `method`, `id`, `params`, and `result`, reads past an empty key, and it names anything
+  else it did not expect (an unknown method, an answer to an ask it never made, whatever its
+  number, a `turn/interrupt` without its thread or turn, a line that is not one JSON object),
+  which fails the test. (`the_scripted_provider_reads_only_a_lines_own_fields`,
+  `the_scripted_provider_reads_a_line_with_an_empty_key`,
+  `the_scripted_provider_names_an_interrupt_without_its_thread_or_turn`,
+  `the_scripted_provider_names_an_answer_to_an_ask_number_it_never_used`,
+  `a_scripted_lab_fails_when_its_provider_saw_the_unexpected`)
+- T3 Code sends the Codex app server a bearer token for its own MCP server in `thread/start`, as
+  an `Authorization` header. The scripted provider writes no part of it to disk: it notes only the
+  method of each line it reads, that a line carried the header, and its own asks' answers.
+  (`the_scripted_provider_keeps_no_credential`)
 - The installed `t3` wrapper, written by the desktop app, exports
   `T3CODE_CLI_PATH=<real home>/.t3/bin/t3` whatever the environment says, so a lab server started
   through it carries that path. A reviewer read that the server only checks the path's metadata;
@@ -66,3 +94,189 @@ Differences seen in answers the adapter does not read:
 - The nightly's `t3` wrapper mounts the AppImage under `$TMPDIR/.mount_T3-Cod*` with two
   `--appimage-mount` helpers in their own session. After SIGKILL the mount and the helpers stay;
   `fusermount3 -uz` and SIGHUP to the helpers remove them.
+
+## Pending requests
+
+Both versions behave the same for every call below. The lab made each request with the scripted
+provider: kinds `command`, `file-change`, and `user_input`, each with a `live` response capability
+and no `supportsFeedback`.
+
+### Reading
+
+- `orchestration.getThreadProjection` with `fields: ["runtimeRequests", "turnItems"]` gives both
+  halves of a request: the runtime request (`id`, `kind`, `status`, `responseCapability`,
+  `createdAt`) and the turn item whose `requestId` names it, `approval_request` (`prompt`,
+  `reason`, optional `options`) or `user_input_request` (`questions`). Only `status: "pending"`
+  waits. (`requests_of_each_kind_are_read_while_they_wait`)
+- Codex approvals come with no `options`. T3 Code's own client then offers `cancel`, `decline`,
+  `acceptForSession`, and `accept`, and the adapter offers the same four. They are the client's
+  default, not options Codex offered, and the adapter gives them only to the approval kinds it
+  knows (`command`, `file-read`, `file-change`, `permission`, `mcp-elicitation`).
+- An item whose `options` is an empty list gets no defaults: the web client and both mobile
+  clients fall back with `??`, which keeps `[]`, so they show no answer at all
+  (`ComposerPendingApprovalActions.tsx`, `PendingApprovalCard.tsx`, `RequestCards.tsx`, read in
+  the source). The adapter does the same and refuses every decision for it with `NotOffered`.
+  The owner can only stop the run. (unit tests: the lab's Codex approvals carry no `options`)
+- T3 Code's client pairs a `user_input` request only with a `user_input_request` item, an
+  approval only with an `approval_request` item, and skips `auth_refresh` and
+  `dynamic_tool_call` (`threadRequests.ts`, read in the source). The adapter joins the same way.
+  Any other kind, or an item of the wrong type, reads as `Ask::Unread`, which it does not answer.
+  (unit tests)
+- T3 Code's client takes the last item listed for a request (`findLast`). The adapter does too,
+  and also requires the item's `nodeId` to match the record's when both carry one: the record's
+  `nodeId` is required in the schema and the item's is nullable. On both binaries the lab's
+  items join this way (the stream and read tests see an `Approval`, not `Ask::Unread`). Several
+  items for one request, or an item on another node, are unit tests only. A record listed twice
+  is read once, as the last one listed (unit tests only: the lab never saw one listed twice).
+  The watch matches an item to a record the same way, by request id and node, when it keeps an
+  item a snapshot leaves out and when it drops the items of a request that ended. (unit tests)
+- An option's answer is its `value`, or its `label` when it has none, as in T3 Code's client.
+- An `approval_request` item can also carry `fullAccessOverride`, `appName`, and `pushHooks`
+  (branch, hook files, hook commands). For a push hook approval the prompt is one generic
+  sentence and what the push runs is only in `pushHooks`. The adapter carries all three. They
+  are read from the source (`orchestrationV2.ts`, `providerPolicy.ts`) and unit tests only: the
+  lab's Codex approvals carry none of them.
+
+### The stream
+
+- The `orchestration.subscribeThread` snapshot holds `runtimeRequests` and `turnItems`. One
+  request then shows as `turn-item.updated` (waiting), `runtime-request.updated` (`pending`),
+  `runtime-request.updated` (`resolved`), and `turn-item.updated` (completed), in that order. An
+  answer from another client ends the request on every reader's stream.
+  (`the_stream_shows_a_request_arrive_and_go_away`)
+- The snapshot names its thread in `projection.thread.id`, and every event in `event.threadId`.
+  A turn item also names its own thread in `threadId`, which the schema requires
+  (`orchestrationV2.ts`). The watch reads all three and refuses an item about another thread
+  with `RequestWatchError::OtherThread`, changing nothing: another thread's snapshot, an event of
+  any type that names another thread, and a snapshot or event whose request turn item names
+  another thread. A request or turn item event without `threadId`, and a request turn item
+  without its own, fail to decode; an event of another type without one is taken. On both
+  binaries, another thread's snapshot is refused this way
+  (`the_stream_shows_a_request_arrive_and_go_away`); the rest is unit tests.
+  `GetPendingRequests` joins no item that names another thread than the projection's: the
+  request reads as `Ask::Unread`. (unit tests)
+- The same snapshot applied again raises nothing (both binaries). A later snapshot that leaves out
+  the item of a request it still lists as pending keeps the item the watch already has, so the
+  request does not turn into `Ask::Unread` (unit tests only: the lab cannot make T3 Code leave
+  an item out).
+- The watch drops the records of requests that ended and their items, and turn items that ended
+  before their record arrived. An open item whose record arrives already ended is dropped with
+  it. An open item stays while no record it belongs to is held: one whose record never arrives,
+  and one that arrives after its ended record was dropped. That one stays until it ends or the
+  next snapshot. The watch keeps one entry per item id, so the leftover is one entry for each
+  item T3 Code sends for that request: one per request in the lab, whose requests each have one
+  item. (unit tests)
+- A snapshot, or a request or turn item event, that does not decode is an error for that item;
+  the subscription goes on and the watch keeps what it had. An unknown response capability or
+  kind decodes and is kept as unknown. (unit tests)
+
+### Answering
+
+- The checks below guard against mistakes in the code that calls the adapter. They are not a
+  security boundary against that code: a caller can decode a `PendingRequests` from JSON of its
+  own, since every `Rpc::Response` and `StreamRpc::Item` implements `Deserialize`, and can send a
+  command it wrote by hand through the public `Rpc` trait, as the contract tests do. Private
+  fields stop the calling code from editing by mistake what T3 Code sent. T3 Code itself, and
+  later the project's broker, are the boundaries.
+- `runtime-request.respond` with `decision` reaches Codex as `{"decision": …}`. With
+  `answers: {"color": "Blue"}` it reaches Codex as `{"answers": {"color": {"answers": ["Blue"]}}}`.
+  (`an_approval_and_answers_reach_the_agent`)
+- T3 Code does not check a decision against what the request offered. It takes `acceptAlways`,
+  which its own client never offers, and passes Codex `acceptForSession`. The adapter therefore
+  checks a decision or an answer against the request and refuses the rest with `AnswerError`,
+  sending nothing. (`t3_code_passes_on_an_answer_the_request_did_not_offer`)
+- A question takes the owner's own words unless it says `allowCustomAnswer: false`: T3 Code's
+  client tests only `=== false` (`pendingUserInput.ts`), and the Codex question the lab raises
+  carries no such field. The adapter reads it the same way, and the words reach Codex as
+  `{"answers": {"color": {"answers": ["Green"]}}}`. (`an_approval_and_answers_reach_the_agent`)
+  A question that says `false` is read from the source and unit tests only: neither the Codex nor
+  the Claude adapter in T3 Code sets the field.
+- `PendingRequest::answer` sends an answer only in a form T3 Code's own client would submit
+  (`resolvePendingUserInputAnswer` in `pendingUserInput.ts`, read in the source), and refuses
+  the rest before sending:
+  - Own words are taken unless the question says `allowCustomAnswer: false` or is a multiple
+    choice that requires options: `multiSelect: true`, `required: true`, and a `minSelections`.
+    The client says "Text or attachments cannot stand in for a required minimum of checked
+    options".
+  - A multiple choice is always sent as a list, each option once, in the order first given. One
+    `Answer::Choice` is a list of one. An empty list ("none of these") is taken unless the
+    question says `required: true`; the server reads it as "None selected" on the message path.
+    Codex and Claude do not set `required`, so an empty list answers their multiple choices. A
+    list that is not empty names at least `minSelections` different options, or one.
+  - A single choice takes one option, never a list.
+  - A question left out is taken only when it says `required: false`.
+  - Blank own words are refused, with one exception. For a question marked `required: false`
+    with no options, the client submits `""` when the owner gives no words, whether or not the
+    question takes own words, and the adapter takes blank words there and sends `""`. On the
+    message path the server reads `""` and a question left out the same way, as skipped. On the
+    live path they differ: Codex is passed `{"answers": [""]}` for `""` and nothing for a
+    question left out. Sending what the client sends keeps the agent seeing what it sees from
+    T3 Code's own client. Leaving the question out is taken too.
+  - Own words are sent without the blanks around them. An option with no `value` is picked and
+    sent by its label without the blanks around it, and one whose label is blank cannot be
+    picked. An option's `value` stays exact. (`own_words_and_a_label_are_sent_trimmed`)
+  - Blank decline feedback is refused. The server refuses it on the respond path with the same
+    words as feedback the request does not take (read in the source).
+  Where the adapter still differs from that client:
+  - Blank own words on a multiple choice that takes "none of these" are refused. The client
+    sends `[]` there. `Answer::Choices(vec![])` gives the same answer.
+  - A multiple choice left out of the answers, when it is marked `required: false`, is sent as
+    no entry. The client sends `[]`, or `""` when the question has no options. On the message
+    path the server reads `[]` as "None selected" and the other two as skipped.
+  - `initialAnswer` (a prefilled answer, whose blanks the client keeps) is not read.
+  - An answer that is only attachments cannot be given.
+  On a `live` request the server checks none of the other rules above about the answers, only
+  that each answer names a question. On a `message` request it also refuses, with "Answer each
+  question before sending.", a question not marked `required: false` whose answer is missing,
+  blank, or an empty list where "none of these" is not taken (`Orchestrator.ts`, read in the
+  source).
+  `required`, `minSelections`, `multiSelect`, the empty-list answer, the trimming, and what
+  Codex is passed for `""` against a question left out are read from the source and unit tests
+  only: the lab's Codex question sets none of them.
+- `thread.user-input.dismiss` is taken only for a `user_input` request whose response capability
+  is `message`, which T3 Code then answers with `cancel` (read in the source, not exercised).
+  `PendingRequest::dismiss` refuses the rest before sending: questions the run waits on
+  (`NotDismissible`), an approval, and a request it does not read (`WrongAsk`).
+
+### Refusals
+
+Every refusal is a `Fail` cause whose error is `OrchestrationV2DispatchCommandError`, with the
+command in `commandType` and the reason in `detail`. `RequestRefusal::read` maps them as below
+and reads nothing else: a refusal of any other command reads as none, a missing thread included. (`a_refused_answer_says_why_as_far_as_t3_code_tells`)
+
+| Case | `detail` | `RequestRefusal` |
+|---|---|---|
+| Respond with an id the thread never had | `Runtime request <id> was not found.` | `NotFound` |
+| Respond with an id from another thread | the same | `NotFound` |
+| Respond or dismiss on a thread that does not exist | `No orchestration projection exists for thread <id>.`, cause `ProjectionStoreThreadNotFoundError` | `ThreadNotFound` |
+| Respond to a request already answered, here by another client | `Runtime request <id> is resolved.` | `Ended(Resolved)`; `expired` and `cancelled` read the same way (unit tests only), and any other word, `pending` included, reads as none |
+| Respond with feedback to Codex | `Feedback requires a live approval that supports it and a decline decision.` | `FeedbackNotTaken` |
+| Dismiss a question the run waits on, sent by hand | `This question needs an answer. Answer it or stop the turn.` | `NeedsAnswer`; the adapter refuses it first with `NotDismissible` |
+| Dismiss an answered question, or an id the thread never had | `This question has already been answered.` | `NotWaiting` |
+| Respond with an answer keyed by no question | `No question has the id "<key>". Key each answer by a question id.` | none; the adapter refuses it first with `UnknownQuestion` |
+| Respond to a `not_resumable` request | the request's own reason (read in the source) | none; the adapter refuses it first with `AnswerError::NotResumable` |
+
+T3 Code looks a request up by thread and id together, so an id from another thread cannot be told
+apart from one it never made.
+
+### Unproven
+
+- Kinds `permission`, `file-read`, `mcp-elicitation`, `dynamic_tool_call`, and `auth_refresh`,
+  and any provider other than Codex.
+- A question with a `message` response capability, and so a dismiss T3 Code accepts. Such a
+  question comes from T3 Code's own MCP tool, which the scripted provider cannot call without a
+  connection.
+- Approval options a provider names, `supportsFeedback: true` and feedback T3 Code accepts,
+  `not_resumable`, and the `expired` and `cancelled` statuses. Unit tests cover how the adapter
+  reads them.
+- Questions with `multiSelect` or `allowCustomAnswer: false`, and answers with several options.
+  Unit tests only.
+- Long threads. The snapshot can leave older turn items out (`hasMoreHistory`,
+  `turnItemsOmitLocalVisible`). A watch keeps an item it already has, but a reader whose first
+  snapshot leaves a pending request's item out reads it as `Ask::Unread` until the item arrives.
+  Whether `getThreadProjection` bounds `turnItems` is not checked, and reading them loads every
+  turn item of the thread.
+- Whether a request id can repeat within a thread, and whether a pending request's item can
+  change what it asks under the same item id. The adapter keeps one record per request id, the
+  last it saw, and one item per item id, the last it saw, also when one snapshot lists either
+  twice; a change to either raises the request again with what it now asks. (unit tests)
