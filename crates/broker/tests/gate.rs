@@ -377,3 +377,43 @@ async fn a_failed_reload_voids_every_pending_authorization() {
     assert_eq!(answer.allowed(), None);
     assert!(lab.engine.launches().is_empty());
 }
+
+/// An owner who revokes by emptying a project's access list revokes it: no reach, no pending
+/// authorization, no listing.
+#[tokio::test(flavor = "multi_thread")]
+async fn emptying_a_projects_access_list_revokes_it() {
+    let mut lab = Lab::new(&strict_policy(1, 0));
+    let green = Client::new(&lab.exit_socket("green"));
+    let green_bot = BotId::new("green");
+    let launch = own_launch("before the revocation");
+    let pending = lab
+        .broker
+        .authorize(&green_bot, launch.clone(), Duration::from_secs(60))
+        .expect("authorize");
+
+    let mut policy = strict_policy(2, 0);
+    policy["bots"]["green"]["projects"]["p-green"] = json!([]);
+    lab.write_policy(&policy.to_string());
+    assert_eq!(lab.broker.reload().ok(), Some(2));
+
+    let redeemed = green
+        .tool("thread_launch", launch_call(&launch, pending.as_str()))
+        .await;
+    assert_eq!(
+        redeemed.allowed(),
+        None,
+        "the pending authorization is void"
+    );
+    assert_eq!(
+        lab.broker
+            .authorize(&green_bot, launch.clone(), Duration::from_secs(60)),
+        Err(AuthorizeError::NoAccess)
+    );
+    let projects = green
+        .tool("project_list", json!({}))
+        .await
+        .allowed()
+        .expect("allowed");
+    assert!(!projects.contains("p-green"), "{projects}");
+    assert!(lab.engine.launches().is_empty());
+}

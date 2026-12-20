@@ -13,6 +13,8 @@
 //!   }
 //! }
 //! ```
+//!
+//! A project whose access list is empty reads as if it were not named: the bot does not reach it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
@@ -94,11 +96,18 @@ impl Policy {
             if name.is_empty() {
                 return Err(PolicyError::Invalid("a bot with an empty name".into()));
             }
+            // A project with an empty access list reads as no entry, so emptying a list revokes
+            // the project like removing it does.
+            let projects = bot
+                .projects
+                .into_iter()
+                .filter(|(_, granted)| !granted.is_empty())
+                .collect();
             bots.insert(
                 BotId::new(name),
                 BotPolicy {
                     launch_budget: bot.launch_budget,
-                    projects: bot.projects,
+                    projects,
                 },
             );
         }
