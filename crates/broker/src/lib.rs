@@ -95,4 +95,6 @@ pub use engine::{
 pub use gate::{AuthorizeError, Broker, Timing};
 pub use grant::{AuthorizationId, MAX_PENDING_AUTHORIZATIONS};
 pub use log::{Asked, DECISIONS_KEPT, Decision, Operation, Reason, Verdict};
+/// The identity an exit gives its bot, which the engine port names too.
+pub use node::BotId;
 pub use policy::{MAX_POLICY_FILE, POLICY_FORMAT, PolicyError};

@@ -18,6 +18,7 @@
 pub mod cli;
 pub mod client;
 pub mod command;
+pub mod engine;
 pub mod error;
 pub mod ids;
 pub mod model;
@@ -28,4 +29,5 @@ mod transport;
 mod wire;
 
 pub use client::{Endpoint, Subscription, T3Client, environment};
+pub use engine::T3Engine;
 pub use error::{Result, T3Error};

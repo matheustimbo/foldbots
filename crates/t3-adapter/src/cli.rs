@@ -86,6 +86,22 @@ impl T3Cli {
     }
 }
 
+impl T3Cli {
+    /// Runs `t3 <args>` to its end and returns what it wrote to standard output. A failure to
+    /// start, a non-zero exit, or the timeout is an error that names `command`.
+    pub(crate) async fn stdout(&self, command: &'static str, args: &[&str]) -> Result<Vec<u8>> {
+        let failed = |detail: String| T3Error::Cli { command, detail };
+        let output = run(self.command(args), self.timeout)
+            .await
+            .map_err(|error| failed(error.kind().to_string()))?
+            .ok_or_else(|| failed("timed out".into()))?;
+        if !output.status.success() {
+            return Err(failed(output.status.to_string()));
+        }
+        Ok(output.stdout)
+    }
+}
+
 /// What a session may do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
