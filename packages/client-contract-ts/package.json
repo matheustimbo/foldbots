@@ -1,0 +1,11 @@
+{
+  "name": "@t3-bots/client-contract",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Generated TypeScript types for the t3-bots client contract",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

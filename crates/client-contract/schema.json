@@ -22,7 +22,7 @@
         "commandId",
         "command"
       ],
-      "description": "One command from a client.\n\nThe client picks `command_id`. Sending the same envelope again, after a lost connection or a\ntimeout, has the effect of sending it once: the service recognizes the id and does not apply\nthe command a second time."
+      "description": "One command from a client.\n\nThe client picks the command id. Sending the same envelope again, after a lost connection or\na timeout, has the effect of sending it once: the service recognizes the id and does not\napply the command a second time."
     },
     "CommandId": {
       "type": "string"

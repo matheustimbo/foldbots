@@ -1,0 +1,32 @@
+// Runs the generator's Dart output for the sample schema in schema2code.test.mjs.
+// Reads the cases as JSON on stdin and prints what the generated code made of them.
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:sample/sample.dart';
+
+void main() {
+  final cases = jsonDecode(stdin.readLineSync() ?? '') as Map<String, Object?>;
+  final full = Root.fromJson(cases['full']);
+  final unknownColor = Root.fromJson(cases['unknownColor']);
+  String? noSinceError;
+  try {
+    Root.fromJson(cases['noSince']);
+  } on ContractDecodeError catch (e) {
+    noSinceError = e.at;
+  }
+  stdout.write(jsonEncode({
+    'roundTrip': full.toJson(),
+    'contractVersion': contractVersion,
+    'size': full.size.toString(),
+    'unknownColor': switch (unknownColor.color) {
+      ColorUnknown(:final raw) => raw,
+      ColorKnown() => null,
+    },
+    'unknownShape': switch (full.shapes[3]) {
+      ShapeUnknown(:final raw) => raw,
+      _ => null,
+    },
+    'noSinceError': noSinceError,
+  }));
+}

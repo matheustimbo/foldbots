@@ -8,9 +8,9 @@ use serde_json::{Map, Value};
 
 /// One command from a client.
 ///
-/// The client picks `command_id`. Sending the same envelope again, after a lost connection or a
-/// timeout, has the effect of sending it once: the service recognizes the id and does not apply
-/// the command a second time.
+/// The client picks the command id. Sending the same envelope again, after a lost connection or
+/// a timeout, has the effect of sending it once: the service recognizes the id and does not
+/// apply the command a second time.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandEnvelope {

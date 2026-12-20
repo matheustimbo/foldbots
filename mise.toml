@@ -1,5 +1,9 @@
 [tools]
 rust = { version = "1.100.1", components = "rustfmt,clippy" }
+# For the client contract's generator and checks (`mise run client-contract-check`).
+node = "26.13.1"
+dart = "3.14.0" # the Dart SDK in Flutter 3.50.1
+"npm:typescript" = "7.1.2"
 
 [tasks.check]
 description = "Format check, lint, and unit tests"
@@ -16,3 +20,7 @@ run = "scripts/fetch-t3.sh"
 [tasks.contract]
 description = "Contract tests against real T3 Code servers (stable from .cache, installed from PATH)"
 run = "scripts/contract.sh"
+
+[tasks.client-contract-gen]
+description = "Client contract: regenerate schema.json, the current version's fixtures, and the TypeScript and Dart packages"
+run = "scripts/client-contract-gen.sh"
