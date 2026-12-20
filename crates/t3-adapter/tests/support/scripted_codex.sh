@@ -29,8 +29,9 @@ if [ "${mode:-}" != serve ]; then
 fi
 
 # The raw JSON value of each key of the object $1 goes to top[key]: the object's own keys, never
-# one nested in a value or written inside a string. It fails, with top empty, on anything but one
-# JSON object. `grep -o` cuts the text into JSON tokens, one per line, and the loop reads each once.
+# one nested in a value or written inside a string. An empty key, which JSON allows and bash
+# cannot store, is read past. It fails, with top empty, on anything but one JSON object.
+# `grep -o` cuts the text into JSON tokens, one per line, and the loop reads each once.
 declare -A top
 parse() {
   top=()
@@ -51,7 +52,7 @@ parse() {
           '}' | ']' | ,)
             if [ "$depth" -eq 1 ]; then
               [ -n "$value" ] && [ "$token" != ']' ] || break
-              top[$key]=$value
+              [ -z "$key" ] || top[$key]=$value
               if [ "$token" = , ]; then state=key; else state=done; fi
               continue
             fi
@@ -128,15 +129,21 @@ while IFS= read -r line; do
           completed "$thread" "$current" completed ;;
       esac ;;
     '"turn/interrupt"')
+      if [ -z "${top[threadId]}" ] || [ -z "${top[turnId]}" ]; then
+        unexpected "turn/interrupt without a threadId or a turnId"
+        [ -z "$id" ] || refuse "$id"
+        continue
+      fi
       answer "$id" '{}'
       completed "${top[threadId]}" "${top[turnId]}" interrupted ;;
     '')
-      # An answer to one of the stand-in's own requests: the turn that asked completes.
+      # An answer to one of the stand-in's own requests: the turn that asked completes. Its number
+      # is one the stand-in wrote: no leading zero, and short enough for the shell's integers.
       n=${id#\"lab-ask-}
       n=${n%\"}
       if [ -z "$id" ]; then
         unexpected "a line with neither a method nor an id"
-      elif [ "$n" = "$id" ] || [ -z "$n" ] || [ -n "${n//[0-9]/}" ] || [ "$n" -gt "$asks" ]; then
+      elif [ "$n" = "$id" ] || ! [[ $n =~ ^[1-9][0-9]{0,8}$ ]] || [ "$n" -gt "$asks" ]; then
         unexpected "an answer to $(named "$id"), which the stand-in never asked"
       elif eval "[ -z \"\$ask_open_$n\" ]"; then
         unexpected "a second answer to $(named "$id")"

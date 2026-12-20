@@ -958,6 +958,66 @@ fn the_scripted_provider_names_what_it_did_not_expect() {
     assert_eq!(run.sent.len(), 2, "{:?}", run.sent);
 }
 
+/// An object key may be empty in JSON. The scripted provider reads such a line on, in the line
+/// itself and in its params, and notes it like any other.
+#[test]
+fn the_scripted_provider_reads_a_line_with_an_empty_key() {
+    let run = run_scripted_codex(&[
+        r#"{"":1,"id":7,"method":"model/list"}"#,
+        r#"{"id":8,"method":"turn/start","params":{"":"x","input":[],"threadId":"t-1"}}"#,
+    ]);
+    assert_eq!(run.unexpected, Vec::<String>::new());
+    assert_eq!(run.sent[0], json!({ "id": 7, "result": { "data": [] } }));
+    assert_eq!(run.sent[1]["id"], 8);
+    assert_eq!(run.sent[2]["params"]["threadId"], "t-1");
+    assert_eq!(
+        run.received,
+        [
+            json!({ "method": "model/list" }),
+            json!({ "method": "turn/start" })
+        ]
+    );
+}
+
+/// A `turn/interrupt` that does not name its thread and turn cannot be answered with a valid
+/// `turn/completed`. The scripted provider refuses it and names it.
+#[test]
+fn the_scripted_provider_names_an_interrupt_without_its_thread_or_turn() {
+    let run = run_scripted_codex(&[
+        r#"{"id":9,"method":"turn/interrupt","params":{"turnId":"lab-turn-1"}}"#,
+        r#"{"id":10,"method":"turn/interrupt","params":{"threadId":"t-1"}}"#,
+    ]);
+    assert_eq!(
+        run.unexpected,
+        [
+            "turn/interrupt without a threadId or a turnId",
+            "turn/interrupt without a threadId or a turnId",
+        ]
+    );
+    assert_eq!(run.sent[0]["id"], 9);
+    assert_eq!(run.sent[0]["error"]["code"], -32601);
+    assert_eq!(run.sent[1]["id"], 10);
+    assert_eq!(run.sent.len(), 2, "{:?}", run.sent);
+}
+
+/// An answer to an ask the scripted provider never made is named as such, whatever its number:
+/// one too long for the shell's integers, or one written with a leading zero.
+#[test]
+fn the_scripted_provider_names_an_answer_to_an_ask_number_it_never_used() {
+    let run = run_scripted_codex(&[
+        r#"{"id":8,"method":"turn/start","params":{"input":[],"threadId":"t-1"}}"#,
+        r#"{"id":"lab-ask-99999999999999999999","result":{}}"#,
+        r#"{"id":"lab-ask-01","result":{}}"#,
+    ]);
+    assert_eq!(
+        run.unexpected,
+        [
+            "an answer to lab-ask-99999999999999999999, which the stand-in never asked",
+            "an answer to lab-ask-01, which the stand-in never asked",
+        ]
+    );
+}
+
 /// A scripted lab fails the test when its provider names something it did not expect.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]

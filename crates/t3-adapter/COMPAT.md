@@ -75,9 +75,13 @@ Differences seen in answers the adapter does not read:
 - Besides the calls the scripted provider answers, both versions send it
   `configRequirements/read`, `thread/name/set`, and `thread/sample`. It refuses them, as the
   Codex app server refuses a method it does not have, and T3 Code goes on. It reads only a line's
-  own `method`, `id`, `params`, and `result`, and it names anything else it did not expect (an
-  unknown method, an answer to an ask it never made, a line that is not one JSON object), which
-  fails the test. (`the_scripted_provider_reads_only_a_lines_own_fields`,
+  own `method`, `id`, `params`, and `result`, reads past an empty key, and it names anything
+  else it did not expect (an unknown method, an answer to an ask it never made, whatever its
+  number, a `turn/interrupt` without its thread or turn, a line that is not one JSON object),
+  which fails the test. (`the_scripted_provider_reads_only_a_lines_own_fields`,
+  `the_scripted_provider_reads_a_line_with_an_empty_key`,
+  `the_scripted_provider_names_an_interrupt_without_its_thread_or_turn`,
+  `the_scripted_provider_names_an_answer_to_an_ask_number_it_never_used`,
   `a_scripted_lab_fails_when_its_provider_saw_the_unexpected`)
 - T3 Code sends the Codex app server a bearer token for its own MCP server in `thread/start`, as
   an `Authorization` header. The scripted provider writes no part of it to disk: it notes only the
