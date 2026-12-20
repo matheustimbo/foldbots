@@ -1231,20 +1231,34 @@ pub struct ScriptedRun {
     pub unexpected: Vec<String>,
 }
 
+/// Writes `program` to `path` as an executable and runs `run` with it, while no other test of
+/// this process writes or starts a program the same way.
+///
+/// A file another process holds open for writing cannot be executed (`ETXTBSY`). A test thread
+/// that forks while another thread writes a program gives the child a copy of that write handle
+/// until the child execs, so the program's own exec can fail. Tests that run in parallel and both
+/// write and start programs take turns here.
+pub fn with_written_program<T>(path: &Path, program: &str, run: impl FnOnce(&Path) -> T) -> T {
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    fs::write(path, program).expect("write a program");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("program mode");
+    run(path)
+}
+
 /// Runs `SCRIPTED_CODEX` as T3 Code does, with `lines` on its standard input.
 pub fn run_scripted_codex(lines: &[&str]) -> ScriptedRun {
     use std::io::Write;
     let dir = tempfile::tempdir().expect("temp dir");
-    let script = dir.path().join("codex");
-    fs::write(&script, SCRIPTED_CODEX).expect("script");
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).expect("script mode");
-    let mut child = Command::new(&script)
-        .arg("app-server")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("start the scripted provider");
+    let mut child = with_written_program(&dir.path().join("codex"), SCRIPTED_CODEX, |script| {
+        Command::new(script)
+            .arg("app-server")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start the scripted provider")
+    });
     let mut input = child.stdin.take().expect("stdin");
     for line in lines {
         writeln!(input, "{line}").expect("write a line");

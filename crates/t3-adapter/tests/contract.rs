@@ -1541,22 +1541,23 @@ fn an_empty_provider_status_is_not_settled() {
 #[test]
 fn the_shell_stand_in_runs_its_last_argument_for_any_argv_shape() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let shim = dir.path().join("sh");
-    std::fs::write(&shim, SHELL_SHIM).expect("write shim");
-    std::fs::set_permissions(&shim, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-        .expect("shim mode");
-    for argv in [
+    let argvs = [
         &["-ilc", "echo ran"][..],
         &["-i", "-l", "-c", "echo ran"],
         &["-lc", "echo ran"],
         &["-c", "echo ran"],
-    ] {
-        let output = std::process::Command::new(&shim)
-            .args(argv)
-            .env_clear()
-            .env("HOME", dir.path())
-            .output()
-            .expect("run shim");
+    ];
+    let outputs = with_written_program(&dir.path().join("sh"), SHELL_SHIM, |shim| {
+        argvs.map(|argv| {
+            std::process::Command::new(shim)
+                .args(argv)
+                .env_clear()
+                .env("HOME", dir.path())
+                .output()
+                .expect("run shim")
+        })
+    });
+    for (argv, output) in argvs.iter().zip(outputs) {
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
             "ran\n",
