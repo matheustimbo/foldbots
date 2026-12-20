@@ -39,12 +39,15 @@
 //!   cannot be reached gets 502, and one silent before its answer starts 504. Bad HTTP ends that
 //!   one connection. Nothing the bot sends makes the exit panic.
 //! - **The socket is private, and its place cannot be redirected.** Its directory is mode 700
-//!   and the socket 600. The directory must belong to this process's user, and its parent to
-//!   that user or to root, closed to writes from group and others; otherwise the exit does not
-//!   open and nothing changes. So only the host's own user can swap a path between two steps of
-//!   [`Exit::open`], and that user is not an adversary here. The steps run on an open handle of
-//!   the directory wherever `rustix` has a form that also works on macOS; binding uses the path.
-//!   A socket path longer than [`MAX_SOCKET_PATH`] fails before anything is created.
+//!   and the socket 600. The directory's parent is resolved to its canonical path, and every
+//!   directory from the root down to that parent must belong to this process's user or to root
+//!   and be closed to writes from group and others unless its sticky bit is set, like `/tmp`.
+//!   The directory itself must belong to this process's user. Otherwise the exit does not open
+//!   and nothing changes. So no other user can rename or replace any component of the socket's
+//!   path between two steps of [`Exit::open`]. The steps on the directory run on an open handle
+//!   of it wherever `rustix` has a form that also works on macOS; binding and the probe for a
+//!   live socket use the canonical path, which [`Exit::socket`] returns. A socket path longer
+//!   than [`MAX_SOCKET_PATH`] fails before anything is created.
 //! - **One exit per directory.** At open, a leftover socket is removed only when nothing answers
 //!   on it. One that answers fails with [`ExitError::SocketInUse`] and is left alone, so each
 //!   exit needs its own directory. A symlink or any other file in the socket's place is left

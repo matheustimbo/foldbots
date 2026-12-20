@@ -163,7 +163,7 @@ async fn a_live_socket_is_not_taken_over() {
 #[tokio::test]
 async fn a_parent_others_can_write_is_refused_before_anything_changes() {
     let lab = Lab::new();
-    for mode in [0o777, 0o770, 0o722, 0o1777] {
+    for mode in [0o777, 0o770, 0o722] {
         let parent = lab.path(&format!("shared-{mode:o}"));
         fs::create_dir(&parent).expect("mkdir");
         fs::set_permissions(&parent, fs::Permissions::from_mode(mode)).expect("chmod");
@@ -257,4 +257,67 @@ fn opening_outside_a_runtime_is_an_error() {
         other => panic!("{other:?}"),
     }
     assert!(!dir.exists());
+}
+
+/// Makes `path` a directory with `mode`.
+fn dir_with_mode(path: &std::path::Path, mode: u32) {
+    fs::create_dir(path).expect("mkdir");
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod");
+}
+
+#[tokio::test]
+async fn an_ancestor_others_can_write_without_the_sticky_bit_is_refused_before_anything_changes() {
+    let lab = Lab::new();
+    for mode in [0o777, 0o770, 0o722, 0o757] {
+        let grandparent = lab.path(&format!("shared-{mode:o}"));
+        dir_with_mode(&grandparent, mode);
+        let parent = grandparent.join("mine");
+        dir_with_mode(&parent, 0o700);
+        let mut config = lab.config("bot-a", "http://127.0.0.1:9", UpstreamAuth::BotSupplied);
+        config.dir = parent.join("bot-a-egress");
+        match Exit::open(config, Tools::default()) {
+            Err(ExitError::UnsafeSocketDir { path, .. }) => assert_eq!(path, grandparent),
+            other => panic!("grandparent mode {mode:o}: {other:?}"),
+        }
+        assert!(
+            fs::read_dir(&parent).expect("read").next().is_none(),
+            "mode {mode:o}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_sticky_ancestor_others_can_write_is_accepted() {
+    // The shape of a temporary root such as /tmp: anyone may add entries, but only an entry's
+    // owner may rename or remove it.
+    let lab = Lab::new();
+    let shared = lab.path("shared");
+    dir_with_mode(&shared, 0o1777);
+    let parent = shared.join("mine");
+    dir_with_mode(&parent, 0o700);
+    for (bot, dir) in [
+        ("bot-a", parent.join("bot-a-egress")),
+        ("bot-b", shared.join("bot-b-egress")),
+    ] {
+        let mut config = lab.config(bot, "http://127.0.0.1:9", UpstreamAuth::BotSupplied);
+        config.dir = dir.clone();
+        let exit = Exit::open(config, Tools::default()).expect(bot);
+        assert_eq!(exit.socket(), dir.join(SOCKET_NAME));
+        serves(&exit).await;
+    }
+}
+
+#[tokio::test]
+async fn a_symlinked_parent_resolves_and_the_socket_path_is_canonical() {
+    let lab = Lab::new();
+    let real = lab.path("real");
+    dir_with_mode(&real, 0o700);
+    let link = lab.path("link");
+    symlink(&real, &link).expect("symlink");
+    let mut config = lab.config("bot-a", "http://127.0.0.1:9", UpstreamAuth::BotSupplied);
+    config.dir = link.join("bot-a-egress");
+    let exit = Exit::open(config, Tools::default()).expect("open");
+    assert_eq!(exit.socket(), real.join("bot-a-egress").join(SOCKET_NAME));
+    assert!(is_socket(&real.join("bot-a-egress").join(SOCKET_NAME)));
+    serves(&exit).await;
 }

@@ -39,8 +39,8 @@ pub enum ExitError {
     #[error("socket directory {path}: {reason}")]
     InvalidSocketDir { path: PathBuf, reason: &'static str },
 
-    /// The socket's directory, or its parent, could be changed by someone other than this
-    /// process's user. Nothing was changed.
+    /// The socket's directory, or a directory on the way to it, could be changed by someone
+    /// other than this process's user. `path` names that directory. Nothing was changed.
     #[error("{path}: {reason}")]
     UnsafeSocketDir { path: PathBuf, reason: &'static str },
 

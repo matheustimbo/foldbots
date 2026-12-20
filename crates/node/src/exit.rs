@@ -102,8 +102,9 @@ pub const TOOLS_HEADERS: [HeaderName; 5] = [
 #[derive(Debug)]
 pub struct ExitConfig {
     pub bot: BotId,
-    /// The directory that holds the socket, one per exit. Its parent must exist, belong to this
-    /// process's user or to root, and be closed to writes from group and others. The sandbox
+    /// The directory that holds the socket, one per exit. Its parent must exist. Every directory
+    /// from the root down to the parent's canonical path must belong to this process's user or
+    /// to root, and be closed to writes from group and others unless it is sticky. The sandbox
     /// sees this directory, read-only, and nothing else of the host.
     pub dir: PathBuf,
     pub upstream: Upstream,

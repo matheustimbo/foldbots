@@ -94,17 +94,19 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 pub struct Lab {
     pub dir: tempfile::TempDir,
+    /// The directory's canonical path, the form an exit reports its socket in.
+    pub root: PathBuf,
 }
 
 impl Lab {
     pub fn new() -> Self {
-        Self {
-            dir: tempfile::tempdir().expect("tempdir"),
-        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = std::fs::canonicalize(dir.path()).expect("canonical temporary directory");
+        Self { dir, root }
     }
 
     pub fn path(&self, name: &str) -> PathBuf {
-        self.dir.path().join(name)
+        self.root.join(name)
     }
 
     pub fn credential(&self, kind: CredentialKind) -> Credential {
