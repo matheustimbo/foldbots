@@ -842,22 +842,30 @@ async fn the_lab_sees_a_scripted_provider_that_runs_another_program() {
 }
 
 /// Allowing the lab's scripted instance allows no other provider: a `codex` T3 Code finds in
-/// `PATH` still fails the lab.
+/// `PATH` still fails the lab. The check that shows it is one T3 Code answered with the scripted
+/// instance installed, so the guard judged both.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
 async fn a_scripted_lab_still_sees_a_provider_t3_code_finds_on_its_own() {
     each_binary(|bin| async move {
         let lab = Lab::start_guard_test(&bin, Some(ANSWERING_PROVIDER), Some(SCRIPTED_CODEX)).await;
-        let seen = lab.provider_evidence().await;
+        let checks = lab.status_checks();
+        let check = checks
+            .iter()
+            .find(|check| {
+                check
+                    .listed
+                    .iter()
+                    .any(|p| p.instance_id == SCRIPTED_INSTANCE && p.installed)
+            })
+            .unwrap_or_else(|| panic!("no check saw the scripted instance installed: {checks:?}"));
         assert!(
-            seen.iter()
-                .any(|line| line.starts_with("T3 Code resolved provider")
-                    && line.contains("instance_id: \"codex\"")),
-            "T3 Code resolved the PATH provider unseen: {seen:?}"
+            check.reported.iter().any(|id| id == "codex"),
+            "the guard missed the PATH provider: {check:?}"
         );
         assert!(
-            !seen.iter().any(|line| line.contains(SCRIPTED_INSTANCE)),
-            "the guard reported the lab's own scripted instance: {seen:?}"
+            !check.reported.iter().any(|id| id == SCRIPTED_INSTANCE),
+            "the guard reported the lab's own scripted instance: {check:?}"
         );
         lab.finish().await;
     })

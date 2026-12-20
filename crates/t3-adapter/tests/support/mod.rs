@@ -225,6 +225,18 @@ pub struct Lab {
     scripted: Option<&'static str>,
     /// Set only by the guard's own tests: the guard must fire, and the lab must not fail for it.
     guard_test: bool,
+    /// Whether `SCRIPTED_INSTANCE` is in T3 Code's settings yet.
+    scripted_installed: bool,
+    /// Every provider status check the lab made, in order.
+    status_checks: Mutex<Vec<StatusCheck>>,
+}
+
+/// One provider status check: what T3 Code listed once it settled, and the instances the guard
+/// reported for it.
+#[derive(Clone, Debug)]
+pub struct StatusCheck {
+    pub listed: Vec<ProviderStatus>,
+    pub reported: Vec<String>,
 }
 
 impl Lab {
@@ -277,11 +289,16 @@ impl Lab {
             stand_in,
             scripted,
             guard_test,
+            scripted_installed: false,
+            status_checks: Mutex::new(Vec::new()),
         };
         lab.prepare();
         lab.serve().await;
         if lab.scripted.is_some() {
             lab.install_scripted_provider().await;
+            lab.scripted_installed = true;
+            lab.check_provider_status().await;
+            lab.assert_no_provider();
         }
         lab
     }
@@ -481,7 +498,9 @@ impl Lab {
     }
 
     /// Waits until T3 Code has settled the status of every provider, and records each provider it
-    /// resolved. A status that does not settle is recorded too: the guard fails closed.
+    /// resolved. A status that does not settle is recorded too: the guard fails closed. Once the
+    /// scripted instance is in the settings, the check also waits until T3 Code has checked it,
+    /// so the guard judges a list that holds it.
     async fn check_provider_status(&self) {
         let client = self.client(&[Scope::OrchestrationRead]).await;
         let deadline = Instant::now() + PROVIDER_STATUS_LIMIT;
@@ -489,30 +508,50 @@ impl Lab {
             let config = within("server.getConfig", client.call(GetServerConfig {}))
                 .await
                 .expect("server.getConfig");
+            let scripted_checked = !self.scripted_installed
+                || config
+                    .providers
+                    .iter()
+                    .any(|p| p.instance_id == SCRIPTED_INSTANCE && (p.installed || p.settled()));
             let others: Vec<ProviderStatus> = config
                 .providers
-                .into_iter()
+                .iter()
                 .filter(|p| !self.is_scripted(p))
+                .cloned()
                 .collect();
             let resolved: Vec<&ProviderStatus> = others.iter().filter(|p| p.installed).collect();
-            if !resolved.is_empty() {
-                for provider in resolved {
+            let settled = providers_settled(&others);
+            let timed_out = Instant::now() >= deadline;
+            if (!resolved.is_empty() || settled) && scripted_checked || timed_out {
+                for provider in &resolved {
                     self.watch
                         .record(format!("T3 Code resolved provider {provider:?}"));
                 }
-                return;
-            }
-            if providers_settled(&others) {
-                return;
-            }
-            if Instant::now() >= deadline {
-                self.watch.record(format!(
-                    "provider status did not settle within {PROVIDER_STATUS_LIMIT:?}: {others:?}"
-                ));
+                if resolved.is_empty() && !(settled && scripted_checked) {
+                    self.watch.record(format!(
+                        "provider status did not settle within {PROVIDER_STATUS_LIMIT:?}: {:?}",
+                        config.providers
+                    ));
+                }
+                self.status_checks
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(StatusCheck {
+                        listed: config.providers.clone(),
+                        reported: resolved.iter().map(|p| p.instance_id.clone()).collect(),
+                    });
                 return;
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
+    }
+
+    /// Every provider status check the lab has made, in order.
+    pub fn status_checks(&self) -> Vec<StatusCheck> {
+        self.status_checks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Fails the test if a provider was resolved or a provider process ran in this lab. Runs
@@ -750,9 +789,9 @@ struct ServerConfig {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderStatus {
-    instance_id: String,
-    installed: bool,
-    status: String,
+    pub instance_id: String,
+    pub installed: bool,
+    pub status: String,
 }
 
 impl ProviderStatus {

@@ -66,8 +66,12 @@ Differences seen in answers the adapter does not read:
   when it reports version `0.179.0` (0.130.0 is reported `broken`, recommended `>=0.159.0`). The
   guard allows that one instance to be `installed: true` and no other, and the script uses only
   the shell and the lab's tools, so the process watch still fails on anything else it would start.
+  The lab checks provider status again once `codex_lab` is in the settings and T3 Code has
+  checked it, so the guard judges a list that holds it.
   `the_lab_sees_a_scripted_provider_that_runs_another_program` and
-  `a_scripted_lab_still_sees_a_provider_t3_code_finds_on_its_own` show the guard still fires.
+  `a_scripted_lab_still_sees_a_provider_t3_code_finds_on_its_own` show the guard still fires; the
+  second reads that later check, and fails if the guard ignores the instance id or never allows
+  the scripted instance.
 - Besides the calls the scripted provider answers, both versions send it
   `configRequirements/read`, `thread/name/set`, and `thread/sample`. It refuses them, as the
   Codex app server refuses a method it does not have, and T3 Code goes on. It reads only a line's
