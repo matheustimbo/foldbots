@@ -133,14 +133,14 @@ and no `supportsFeedback`.
 
 Every refusal is a `Fail` cause whose error is `OrchestrationV2DispatchCommandError`, with the
 command in `commandType` and the reason in `detail`. `RequestRefusal::read` maps them as below
-and reads nothing else. (`a_refused_answer_says_why_as_far_as_t3_code_tells`)
+and reads nothing else: a refusal of any other command reads as none, a missing thread included. (`a_refused_answer_says_why_as_far_as_t3_code_tells`)
 
 | Case | `detail` | `RequestRefusal` |
 |---|---|---|
 | Respond with an id the thread never had | `Runtime request <id> was not found.` | `NotFound` |
 | Respond with an id from another thread | the same | `NotFound` |
 | Respond or dismiss on a thread that does not exist | `No orchestration projection exists for thread <id>.`, cause `ProjectionStoreThreadNotFoundError` | `ThreadNotFound` |
-| Respond to a request already answered, here by another client | `Runtime request <id> is resolved.` | `Ended(Resolved)` |
+| Respond to a request already answered, here by another client | `Runtime request <id> is resolved.` | `Ended(Resolved)`; `expired` and `cancelled` read the same way (unit tests only), and any other word, `pending` included, reads as none |
 | Respond with feedback to Codex | `Feedback requires a live approval that supports it and a decline decision.` | `FeedbackNotTaken` |
 | Dismiss a question the run waits on | `This question needs an answer. Answer it or stop the turn.` | `NeedsAnswer` |
 | Dismiss an answered question, or an id the thread never had | `This question has already been answered.` | `NotWaiting` |

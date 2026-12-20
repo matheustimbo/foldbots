@@ -407,6 +407,7 @@ pub enum RequestRefusal {
     #[error("the thread has no request with this id")]
     NotFound,
     /// The request no longer waits: it was answered, by this client or another, or it ended.
+    /// Always `Resolved`, `Expired`, or `Cancelled`.
     #[error("the request no longer waits for an answer")]
     Ended(RequestStatus),
     /// The thread does not exist.
@@ -442,13 +443,17 @@ impl RequestRefusal {
         if error["_tag"] != "OrchestrationV2DispatchCommandError" {
             return None;
         }
+        let command = error["commandType"].as_str()?;
+        if !matches!(command, RESPOND | DISMISS) {
+            return None;
+        }
         if error["cause"]["cause"]["name"] == "ProjectionStoreThreadNotFoundError" {
             return Some(Self::ThreadNotFound);
         }
         let detail = error["detail"].as_str()?;
-        match error["commandType"].as_str()? {
-            "runtime-request.respond" => Self::of_respond(detail),
-            "thread.user-input.dismiss" => match detail {
+        match command {
+            RESPOND => Self::of_respond(detail),
+            DISMISS => match detail {
                 "This question has already been answered." => Some(Self::NotWaiting),
                 "This question needs an answer. Answer it or stop the turn." => {
                     Some(Self::NeedsAnswer)
@@ -460,7 +465,8 @@ impl RequestRefusal {
     }
 
     /// The request id is in the middle of the text and can hold anything, so the text is read by
-    /// how it starts and how it ends.
+    /// how it starts and how it ends. Only a status that ends a request reads as `Ended`: any
+    /// other word there, such as `pending` or one T3 Code adds later, reads as nothing.
     fn of_respond(detail: &str) -> Option<Self> {
         if detail == "Feedback requires a live approval that supports it and a decline decision." {
             return Some(Self::FeedbackNotTaken);
@@ -469,16 +475,20 @@ impl RequestRefusal {
         if about_request.ends_with(" was not found.") {
             return Some(Self::NotFound);
         }
-        let (_, status) = about_request.strip_suffix('.')?.rsplit_once(" is ")?;
-        let word = !status.is_empty()
-            && status.len() <= 32
-            && status.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
-        if !word {
-            return None;
-        }
-        serde_json::from_value(status.into()).ok().map(Self::Ended)
+        let ended = [
+            RequestStatus::Resolved,
+            RequestStatus::Expired,
+            RequestStatus::Cancelled,
+        ];
+        ended
+            .into_iter()
+            .find(|status| about_request.ends_with(&format!(" is {}.", status.as_str())))
+            .map(Self::Ended)
     }
 }
+
+const RESPOND: &str = "runtime-request.respond";
+const DISMISS: &str = "thread.user-input.dismiss";
 
 /// The requests a thread waits on, read from its projection.
 #[derive(Clone, Debug)]
@@ -1058,9 +1068,6 @@ mod tests {
         assert!(serde_json::from_value::<PendingRequests>(value).is_err());
     }
 
-    const RESPOND: &str = "runtime-request.respond";
-    const DISMISS: &str = "thread.user-input.dismiss";
-
     /// A refusal as T3 Code 0.1.17 and 0.1.16 word it, with the reason given in `detail`.
     fn refused(command_type: &str, detail: &str) -> T3Error {
         T3Error::Rejected {
@@ -1187,9 +1194,39 @@ mod tests {
     }
 
     #[test]
+    fn a_status_the_adapter_does_not_know_as_ended_is_not_read() {
+        for status in ["pending", "superseded", "on_hold"] {
+            let error = refused(RESPOND, &format!("Runtime request r-1 is {status}."));
+            assert_eq!(RequestRefusal::read(&error), None, "{status}");
+        }
+    }
+
+    #[test]
+    fn a_missing_thread_reads_as_such_only_for_the_request_commands() {
+        for command_type in ["thread.stop", "message.dispatch", "thread.settle"] {
+            assert_eq!(
+                RequestRefusal::read(&thread_missing(command_type)),
+                None,
+                "{command_type}"
+            );
+        }
+    }
+
+    /// Server text that reaches a refusal must not show in it: not a request id, not a word
+    /// T3 Code puts where a status goes.
+    #[test]
     fn a_refusal_shows_nothing_the_server_sent() {
-        let error = refused(RESPOND, "Runtime request secret-request-id is resolved.");
-        let refusal = RequestRefusal::read(&error).expect("read");
-        assert!(!format!("{refusal} {refusal:?}").contains("secret-request-id"));
+        for detail in [
+            "Runtime request secret-request-id is resolved.",
+            "Runtime request secret-request-id was not found.",
+            "Runtime request r-1 is secretword.",
+        ] {
+            let read = RequestRefusal::read(&refused(RESPOND, detail));
+            let shown = format!(
+                "{read:?} {}",
+                read.as_ref().map(ToString::to_string).unwrap_or_default()
+            );
+            assert!(!shown.contains("secret"), "{shown}");
+        }
     }
 }
