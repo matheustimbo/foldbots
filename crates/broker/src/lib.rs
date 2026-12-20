@@ -52,7 +52,8 @@
 //!   [`wire::REFUSED`] with 400. `GET` and `DELETE` get 405, as the MCP spec asks.
 //! - **The log is shape only.** [`Broker::decisions`] holds, per call, the bot, what it asked
 //!   for and the verdict with its reason. A tool call is logged even when it is dropped at an
-//!   await. Never an argument, a name the bot chose, a message,
+//!   await. The log keeps each bot's newest [`DECISIONS_KEPT_PER_BOT`], so a bot's calls, pings
+//!   included, push out only its own entries. Never an argument, a name the bot chose, a message,
 //!   or a credential.
 //!
 //! # What it does not guarantee
@@ -104,7 +105,7 @@ pub use engine::{
 };
 pub use gate::{AuthorizeError, Broker, MAX_ENGINE_CALLS_PER_BOT, Timing};
 pub use grant::{AuthorizationId, MAX_PENDING_AUTHORIZATIONS};
-pub use log::{Asked, DECISIONS_KEPT, Decision, Operation, Reason, Verdict};
+pub use log::{Asked, DECISIONS_KEPT_PER_BOT, Decision, Operation, Reason, Verdict};
 /// The identity an exit gives its bot, which the engine port names too.
 pub use node::BotId;
 pub use policy::{MAX_POLICY_FILE, POLICY_FORMAT, PolicyError};

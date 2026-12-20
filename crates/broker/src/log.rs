@@ -1,13 +1,14 @@
 //! The broker's decisions: who asked, for what, and what the broker did. Only the shape of a
 //! call: never an argument, an id the bot chose, a message, or a credential.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, PoisonError};
 
 use node::BotId;
 
-/// The log keeps this many decisions, the newest last.
-pub const DECISIONS_KEPT: usize = 4096;
+/// The log keeps this many decisions per bot, its newest ones, so one bot can push out only its
+/// own.
+pub const DECISIONS_KEPT_PER_BOT: usize = 4096;
 
 /// One tool operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -76,24 +77,73 @@ pub struct Decision {
     pub verdict: Verdict,
 }
 
+/// Each bot's newest decisions, each numbered in the order the broker made it.
 #[derive(Default)]
-pub(crate) struct DecisionLog(Mutex<VecDeque<Decision>>);
+pub(crate) struct DecisionLog(Mutex<Kept>);
+
+#[derive(Default)]
+struct Kept {
+    next: u64,
+    per_bot: HashMap<BotId, VecDeque<(u64, Decision)>>,
+}
 
 impl DecisionLog {
     pub(crate) fn record(&self, bot: &BotId, asked: Asked, verdict: Verdict) {
-        let mut log = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if log.len() == DECISIONS_KEPT {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let number = kept.next;
+        kept.next += 1;
+        let log = kept.per_bot.entry(bot.clone()).or_default();
+        if log.len() == DECISIONS_KEPT_PER_BOT {
             log.pop_front();
         }
-        log.push_back(Decision {
-            bot: bot.clone(),
-            asked,
-            verdict,
-        });
+        log.push_back((
+            number,
+            Decision {
+                bot: bot.clone(),
+                asked,
+                verdict,
+            },
+        ));
     }
 
+    /// Every bot's kept decisions, oldest first.
     pub(crate) fn snapshot(&self) -> Vec<Decision> {
-        let log = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        log.iter().cloned().collect()
+        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut all: Vec<&(u64, Decision)> = kept.per_bot.values().flatten().collect();
+        all.sort_unstable_by_key(|(number, _)| *number);
+        all.into_iter()
+            .map(|(_, decision)| decision.clone())
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bot_can_push_out_only_its_own_decisions() {
+        let log = DecisionLog::default();
+        let (green, blue) = (BotId::new("green"), BotId::new("blue"));
+        log.record(&blue, Asked::Initialize, Verdict::Allowed);
+        for _ in 0..5 {
+            log.record(&green, Asked::Ping, Verdict::Allowed);
+        }
+        for _ in 0..DECISIONS_KEPT_PER_BOT {
+            log.record(&green, Asked::ToolList, Verdict::Allowed);
+        }
+        log.record(&blue, Asked::Notification, Verdict::Allowed);
+
+        let kept = log.snapshot();
+        let of = |bot: &BotId| kept.iter().filter(|d| d.bot == *bot).count();
+        assert_eq!(of(&green), DECISIONS_KEPT_PER_BOT);
+        assert_eq!(of(&blue), 2);
+        assert!(
+            !kept.iter().any(|d| d.asked == Asked::Ping),
+            "green's oldest go"
+        );
+        // Oldest first, across bots.
+        assert_eq!(kept.first().map(|d| d.asked), Some(Asked::Initialize));
+        assert_eq!(kept.last().map(|d| d.asked), Some(Asked::Notification));
     }
 }

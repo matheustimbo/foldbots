@@ -196,7 +196,8 @@ impl<E: Engine> Broker<E> {
             .ok_or(AuthorizeError::Full)
     }
 
-    /// The decisions this broker made, oldest first.
+    /// The decisions this broker made, oldest first: the newest [`crate::DECISIONS_KEPT_PER_BOT`]
+    /// of each bot.
     pub fn decisions(&self) -> Vec<Decision> {
         self.0.log.snapshot()
     }
