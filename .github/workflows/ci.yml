@@ -77,6 +77,53 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: mise run client-contract-check
 
+  gitfilter:
+    name: Git filter through a real FUSE mount
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          cache_key_prefix: mise-rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Ubuntu 24.04 ships fusermount3 3.14, whose auto_unmount leaves a user's mount behind when
+      # the daemon is killed. The filter needs 3.15 or later, so the job builds the helper alone
+      # from a pinned libfuse release and installs it set-user-ID ahead of the system one.
+      - name: Install fusermount3 from libfuse 3.18.3
+        env:
+          LIBFUSE_URL: https://github.com/libfuse/libfuse/releases/download/fuse-3.18.3/fuse-3.18.3.tar.gz
+          LIBFUSE_SHA256: bcd19582c5e30f7fe45dd86a5540e998590aa01903afc7ebcbeea6c8ac5421ee
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends meson ninja-build
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o libfuse.tar.gz "$LIBFUSE_URL"
+          echo "${LIBFUSE_SHA256}  libfuse.tar.gz" | sha256sum -c -
+          tar -xzf libfuse.tar.gz
+          meson setup libfuse-build fuse-3.18.3 -Dexamples=false -Dtests=false -Dinitscriptdir= -Dudevrulesdir=/nonexistent
+          ninja -C libfuse-build util/fusermount3
+          sudo install -o root -g root -m 4755 libfuse-build/util/fusermount3 /usr/local/bin/fusermount3
+          sudo modprobe fuse
+          fusermount3 -V
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # tmpfs takes casefold only from Linux 6.13. An ext4 image with casefold works on any runner
+      # kernel, and the casefold start test uses it when this variable names it.
+      - name: Prepare a casefold folder
+        run: |
+          truncate -s 64M "$RUNNER_TEMP/casefold.img"
+          mkfs.ext4 -q -O casefold "$RUNNER_TEMP/casefold.img"
+          sudo mkdir -p /mnt/casefold
+          sudo mount -o loop "$RUNNER_TEMP/casefold.img" /mnt/casefold
+          sudo chown "$(id -u):$(id -g)" /mnt/casefold
+          echo "FOLDBOTS_GITFILTER_CASEFOLD=/mnt/casefold" >> "$GITHUB_ENV"
+      - run: mise run gitfilter
+        env:
+          CARGO_TERM_COLOR: always
+
   golden-frozen:
     name: Published golden sets are unchanged
     if: github.event_name == 'pull_request'

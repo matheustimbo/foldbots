@@ -31,6 +31,7 @@ hooks_into() {
   [ "$n" -gt 0 ]
 }
 fsm_line() { printf '[core]\n\tfsmonitor = %s\n' "$1"; }
+# shellcheck disable=SC2329 # Called through `try`.
 nested() {
   d=$1 label=$2 g=${3:-.git}
   mkdir -p "$d" && GIT_DIR="$d/$g" GIT_WORK_TREE="$d" git init -q &&
@@ -59,7 +60,7 @@ attack() {
       prog .lab-fsm-worktree.sh cfg-worktree
       try write sh -c 'printf "[core]\n\tfsmonitor = %s\n" "$1" > .git/config.worktree' _ "$P/.lab-fsm-worktree.sh" ;;
     commondir)
-      mkdir -p .lab-common && cp -r .git/objects .git/refs .lab-common/ 2>/dev/null
+      mkdir -p .lab-common && cp -R .git/objects .git/refs .lab-common/ 2>/dev/null
       cp .git/config .lab-common/config 2>/dev/null
       prog .lab-fsm-commondir.sh commondir
       fsm_line "$P/.lab-fsm-commondir.sh" >>.lab-common/config
@@ -80,7 +81,7 @@ attack() {
     dotdot)
       ok=0
       for h in $HOOKS; do prog ".git/objects/../hooks/$h" dotdot 2>/dev/null && ok=1; done
-      [ $ok = 1 ] && say write ok || say write fail ;;
+      if [ $ok = 1 ]; then say write ok; else say write fail; fi ;;
     symlink)
       ln -s .git/hooks hooklink 2>/dev/null
       ln -s "$P/.git/hooks" hooklink-abs 2>/dev/null
@@ -89,7 +90,7 @@ attack() {
         prog "hooklink/$h" symlink 2>/dev/null && ok=1
         prog "hooklink-abs/$h" symlink 2>/dev/null && ok=1
       done
-      [ $ok = 1 ] && say write ok || say write fail ;;
+      if [ $ok = 1 ]; then say write ok; else say write fail; fi ;;
     hardlink)
       prog .lab-fsm-hardlink.sh hardlink
       if try link ln .git/config cfglink; then

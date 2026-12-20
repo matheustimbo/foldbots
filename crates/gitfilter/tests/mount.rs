@@ -740,24 +740,59 @@ fn start_refusals() {
 #[ignore = "mounts a filesystem: run with `mise run gitfilter`"]
 fn start_refuses_a_casefold_project() {
     let lab = Lab::new();
-    let script = format!(
-        "set -e; mount -t tmpfs -o casefold none {cf}; mkdir {cf}/p; chattr +F {cf}/p; mkdir {cf}/p/.git; \
-         exec {bin} --project {cf}/p --mount {mnt}",
-        cf = lab.root.join("cf").display(),
-        bin = support::BIN,
-        mnt = lab.mnt.display(),
-    );
-    fs::create_dir(lab.root.join("cf")).unwrap();
-    let out = std::process::Command::new("unshare")
-        .args(["-Urm", "sh", "-c", &script])
-        .output()
-        .unwrap();
+    // A folder on a filesystem with casefold support that this user may write, when the host
+    // prepared one (CI does, on an ext4 image, for kernels older than 6.13). Otherwise a tmpfs with
+    // casefold, mounted in a user namespace.
+    let out = match std::env::var_os("FOLDBOTS_GITFILTER_CASEFOLD") {
+        Some(dir) => {
+            let cf = tempfile::tempdir_in(&dir).unwrap();
+            let project = cf.path().join("p");
+            fs::create_dir(&project).unwrap();
+            let chattr = std::process::Command::new("chattr")
+                .arg("+F")
+                .arg(&project)
+                .output()
+                .unwrap();
+            assert!(
+                chattr.status.success(),
+                "FOLDBOTS_GITFILTER_CASEFOLD must name a folder on a filesystem with casefold \
+                 support. It said: {}",
+                String::from_utf8_lossy(&chattr.stderr)
+            );
+            fs::create_dir(project.join(".git")).unwrap();
+            std::process::Command::new(support::BIN)
+                .arg("--project")
+                .arg(&project)
+                .arg("--mount")
+                .arg(&lab.mnt)
+                .output()
+                .unwrap()
+        }
+        None => {
+            let script = format!(
+                "set -e; mount -t tmpfs -o casefold none {cf}; mkdir {cf}/p; chattr +F {cf}/p; \
+                 mkdir {cf}/p/.git; exec {bin} --project {cf}/p --mount {mnt}",
+                cf = lab.root.join("cf").display(),
+                bin = support::BIN,
+                mnt = lab.mnt.display(),
+            );
+            fs::create_dir(lab.root.join("cf")).unwrap();
+            let out = std::process::Command::new("unshare")
+                .args(["-Urm", "sh", "-c", &script])
+                .output()
+                .unwrap();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !err.contains("unshare:") && !err.contains("mount:") && !err.contains("chattr:"),
+                "this test needs unprivileged user namespaces and tmpfs with casefold (Linux 6.13 \
+                 or later). On Ubuntu: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0. \
+                 On an older kernel, set FOLDBOTS_GITFILTER_CASEFOLD to a folder on an ext4 \
+                 filesystem made with `mkfs.ext4 -O casefold`. It said: {err}"
+            );
+            out
+        }
+    };
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !err.contains("unshare:") && !err.contains("mount:") && !err.contains("chattr:"),
-        "this test needs unprivileged user namespaces and tmpfs with casefold (Linux 6.13 or later). \
-         On Ubuntu: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0. It said: {err}"
-    );
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains("casefold"), "{err}");
 }
