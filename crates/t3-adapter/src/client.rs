@@ -62,7 +62,8 @@ impl Endpoint {
 
     /// The URL of a signed path T3 Code sent. It must be a path on this server: one leading `/`,
     /// not `//` or `/\`, which a URL parser reads as another host. The joined URL must also
-    /// stay on this origin with no user name, since the parser drops tabs and newlines first.
+    /// stay on this origin with no user name, since the parser drops tabs and newlines first,
+    /// and must not resolve to the root, as `/a/..` does.
     fn signed(&self, path: &SignedPath, context: &'static str) -> Result<Url> {
         let path = path.expose();
         let server_relative =
@@ -74,6 +75,7 @@ impl Endpoint {
                 url.origin() == self.0.origin()
                     && url.username().is_empty()
                     && url.password().is_none()
+                    && url.path() != "/"
             })
             .ok_or(T3Error::ForeignPath { context })
     }
@@ -471,16 +473,26 @@ mod tests {
             // A URL parser drops tabs and newlines, which turns these into `//...`.
             "/\t/evil.example/x",
             "/\n/u:p@127.0.0.1:4000/x",
+            // These resolve to the root of the server.
+            "/",
+            "/.",
+            "/..",
+            "/a/..",
+            "/%2e",
+            "/?x=1",
+            "/#x",
+            "/\t/127.0.0.1:4000/",
         ];
-        for path in refused {
-            assert!(
-                matches!(
+        let accepted: Vec<_> = refused
+            .into_iter()
+            .filter(|path| {
+                !matches!(
                     endpoint.signed(&from_answer(path), "test"),
                     Err(T3Error::ForeignPath { context: "test" })
-                ),
-                "{path:?} was accepted"
-            );
-        }
+                )
+            })
+            .collect();
+        assert!(accepted.is_empty(), "accepted {accepted:?}");
         let accepted = endpoint
             .signed(&from_answer("/api/assets/abc?sig=1"), "test")
             .map(|url| url.to_string());
