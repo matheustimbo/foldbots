@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use jail::{Jail, Project, ProjectSource, ReadOnlyAt, Spec, View};
-use rustix::process::{Pid, Signal, getpgid, kill_process, kill_process_group};
+use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 use crate::botgit::{self, OBJECTS_INSIDE};
@@ -259,7 +259,7 @@ fn inner_pid(me: &Path, group: Pid) -> Option<Pid> {
         else {
             continue;
         };
-        if getpgid(Some(pid)).ok() != Some(group) {
+        if group_of(&entry.path()) != Some(group.as_raw_nonzero().get()) {
             continue;
         }
         let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
@@ -271,6 +271,14 @@ fn inner_pid(me: &Path, group: Pid) -> Option<Pid> {
         }
     }
     None
+}
+
+/// A process's group, from its `stat`: the third field after the command name, which ends at the
+/// last `)`. Kernel threads have group 0, which `getpgid` cannot return.
+fn group_of(proc_dir: &Path) -> Option<i32> {
+    let stat = std::fs::read_to_string(proc_dir.join("stat")).ok()?;
+    let (_, after) = stat.rsplit_once(')')?;
+    after.split_whitespace().nth(2)?.parse().ok()
 }
 
 /// The mount namespace ends with its last process. Waits until no process of this machine keeps
@@ -287,5 +295,18 @@ fn confirm_unmounted(settings: &Settings) -> Result<(), Error> {
             mount.display(),
             holders(&mount)
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    #[test]
+    fn a_process_group_comes_from_its_stat_even_for_a_kernel_thread() {
+        let own = rustix::process::getpgrp().as_raw_nonzero().get();
+        assert_eq!(super::group_of(Path::new("/proc/self")), Some(own));
+        // kthreadd: group 0, which `getpgid` asserts never happens.
+        assert_eq!(super::group_of(Path::new("/proc/2")), Some(0));
     }
 }
