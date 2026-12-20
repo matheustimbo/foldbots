@@ -5,7 +5,7 @@ mod support;
 
 use std::time::Duration;
 
-use broker::{Asked, AuthorizeError, Launch, Operation, PolicyError, Reason, Verdict};
+use broker::{Asked, AuthorizeError, Launch, Operation, PolicyError, Reason, Timing, Verdict};
 use node::BotId;
 use serde_json::json;
 use support::{Client, Lab, project, strict_policy};
@@ -558,4 +558,60 @@ async fn a_bot_at_its_engine_bound_does_not_delay_another() {
     }
     let after = Client::new(&green).tool("thread_read", read).await;
     assert!(after.allowed().is_some(), "the bound frees as calls end");
+}
+
+#[test]
+fn timing_outside_its_range_is_refused_at_open() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("policy.json");
+    std::fs::write(&path, strict_policy(1, 1).to_string()).expect("write");
+    let ok = broker::Timing::default();
+    for (timing, field) in [
+        (
+            Timing {
+                keep_alive: Duration::ZERO,
+                ..ok
+            },
+            "keep_alive",
+        ),
+        (
+            Timing {
+                keep_alive: Duration::MAX,
+                ..ok
+            },
+            "keep_alive",
+        ),
+        (
+            Timing {
+                call_deadline: Duration::ZERO,
+                ..ok
+            },
+            "call_deadline",
+        ),
+        (
+            Timing {
+                call_deadline: Duration::MAX,
+                ..ok
+            },
+            "call_deadline",
+        ),
+    ] {
+        let opened = broker::Broker::open(&path, support::FakeEngine::new(), timing);
+        assert_eq!(opened.err().map(|e| e.field), Some(field), "{timing:?}");
+    }
+    let longest = Timing {
+        call_deadline: broker::MAX_WAIT,
+        keep_alive: broker::MAX_WAIT,
+    };
+    assert!(broker::Broker::open(&path, support::FakeEngine::new(), longest).is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_authorization_too_long_for_the_clock_is_refused() {
+    let lab = Lab::new(&strict_policy(1, 0));
+    assert_eq!(
+        lab.broker
+            .authorize(&BotId::new("green"), own_launch("x"), Duration::MAX),
+        Err(AuthorizeError::TooLong)
+    );
 }

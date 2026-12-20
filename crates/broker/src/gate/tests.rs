@@ -35,7 +35,7 @@ fn broker_at(revision: u64) -> (tempfile::TempDir, PathBuf, Broker<NoEngine>) {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("policy.json");
     std::fs::write(&path, policy(revision)).expect("write");
-    let (broker, loaded) = Broker::open(&path, NoEngine, Timing::default());
+    let (broker, loaded) = Broker::open(&path, NoEngine, Timing::default()).expect("timing");
     assert_eq!(loaded.ok(), Some(revision));
     (dir, path, broker)
 }

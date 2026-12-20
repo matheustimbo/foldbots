@@ -40,6 +40,33 @@ pub struct Timing {
     pub keep_alive: Duration,
 }
 
+/// The longest [`Timing::call_deadline`] and [`Timing::keep_alive`] a broker takes: one hour.
+pub const MAX_WAIT: Duration = Duration::from_secs(3600);
+
+/// A [`Timing`] field outside its range: more than zero and at most [`MAX_WAIT`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("Timing::{field} must be more than zero and at most {MAX_WAIT:?}")]
+pub struct InvalidTiming {
+    pub field: &'static str,
+}
+
+impl Timing {
+    fn check(&self) -> Result<(), InvalidTiming> {
+        let fits = |wait: Duration| !wait.is_zero() && wait <= MAX_WAIT;
+        if !fits(self.call_deadline) {
+            return Err(InvalidTiming {
+                field: "call_deadline",
+            });
+        }
+        if !fits(self.keep_alive) {
+            return Err(InvalidTiming {
+                field: "keep_alive",
+            });
+        }
+        Ok(())
+    }
+}
+
 impl Default for Timing {
     fn default() -> Self {
         Self {
@@ -90,6 +117,8 @@ pub enum AuthorizeError {
     NoAccess,
     #[error("too many authorizations are pending")]
     Full,
+    #[error("the authorization's lifetime does not fit the clock")]
+    TooLong,
 }
 
 /// What a checked call still has to do once the lock is released.
@@ -102,12 +131,14 @@ enum Plan {
 
 impl<E: Engine> Broker<E> {
     /// A broker that reads its policy from `path` now and on each [`Broker::reload`]. Without a
-    /// valid policy it refuses every call; the second value says why there is none.
+    /// valid policy it refuses every call; the second value says why there is none. A `timing`
+    /// field outside its range is refused.
     pub fn open(
         path: impl Into<PathBuf>,
         engine: E,
         timing: Timing,
-    ) -> (Self, Result<u64, PolicyError>) {
+    ) -> Result<(Self, Result<u64, PolicyError>), InvalidTiming> {
+        timing.check()?;
         let broker = Self(Arc::new(Inner {
             engine,
             path: path.into(),
@@ -117,7 +148,7 @@ impl<E: Engine> Broker<E> {
             log: DecisionLog::default(),
         }));
         let loaded = broker.reload();
-        (broker, loaded)
+        Ok((broker, loaded))
     }
 
     /// Reads the policy file again and returns its revision. A file that cannot be read, is not
@@ -190,9 +221,12 @@ impl<E: Engine> Broker<E> {
         if !reaches {
             return Err(AuthorizeError::NoAccess);
         }
+        let until = Instant::now()
+            .checked_add(valid_for)
+            .ok_or(AuthorizeError::TooLong)?;
         state
             .grants
-            .issue(bot.clone(), launch, Instant::now() + valid_for)
+            .issue(bot.clone(), launch, until)
             .ok_or(AuthorizeError::Full)
     }
 

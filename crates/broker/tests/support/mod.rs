@@ -262,7 +262,8 @@ impl Lab {
         let engine = FakeEngine::new();
         let lab_policy = root.join("policy.json");
         std::fs::write(&lab_policy, policy.to_string()).expect("write policy");
-        let (broker, loaded) = Broker::open(&lab_policy, engine.clone(), timing);
+        let (broker, loaded) =
+            Broker::open(&lab_policy, engine.clone(), timing).expect("the lab's timing is valid");
         loaded.expect("the lab's policy loads");
         Self {
             dir,
