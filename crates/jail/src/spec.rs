@@ -122,10 +122,6 @@ impl Jail {
         }
         Ok(Jail { spec })
     }
-
-    pub fn spec(&self) -> &Spec {
-        &self.spec
-    }
 }
 
 /// Every path bound inside the jail, as the jail sees it.
