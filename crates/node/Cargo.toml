@@ -1,0 +1,15 @@
+[package]
+name = "node"
+version = "0.0.0"
+description = "The node service: the host side of each bot's sandbox"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+http = "1.6.0"
