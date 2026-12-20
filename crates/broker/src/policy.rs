@@ -17,6 +17,7 @@
 //! A project whose access list is empty reads as if it were not named: the bot does not reach it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::path::Path;
 
@@ -59,6 +60,8 @@ struct BotFile {
 #[derive(Clone, Debug)]
 pub struct Policy {
     revision: u64,
+    /// A hash of the file's bytes, so a changed file that kept its revision is told apart.
+    digest: u64,
     bots: HashMap<BotId, BotPolicy>,
 }
 
@@ -82,6 +85,8 @@ pub enum PolicyError {
     Format(u64),
     #[error("the policy file has revision {offered}, older than revision {seen} already loaded")]
     Rollback { offered: u64, seen: u64 },
+    #[error("the policy file changed and kept revision {revision}: a change needs a new revision")]
+    SameRevision { revision: u64 },
 }
 
 impl Policy {
@@ -111,8 +116,11 @@ impl Policy {
                 },
             );
         }
+        let mut digest = DefaultHasher::new();
+        bytes.hash(&mut digest);
         Ok(Self {
             revision: file.revision,
+            digest: digest.finish(),
             bots,
         })
     }
@@ -136,6 +144,10 @@ impl Policy {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub(crate) fn digest(&self) -> u64 {
+        self.digest
     }
 
     pub(crate) fn bot(&self, bot: &BotId) -> Option<&BotPolicy> {

@@ -60,6 +60,9 @@ pub(crate) struct Inner<E> {
     engine: E,
     path: PathBuf,
     pub(crate) timing: Timing,
+    /// Held for a whole reload, read included, so reloads run one at a time and each installs
+    /// what the file held when it read it.
+    reloading: Mutex<()>,
     state: Mutex<State>,
     pub(crate) log: DecisionLog,
 }
@@ -68,8 +71,9 @@ pub(crate) struct Inner<E> {
 struct State {
     /// `None` refuses everything.
     policy: Option<Policy>,
-    /// The highest revision ever loaded, so an older file is never taken back.
-    seen_revision: Option<u64>,
+    /// The highest revision ever loaded and its file's digest, so an older file, or a changed
+    /// one that kept its revision, is never taken.
+    seen: Option<(u64, u64)>,
     /// Launches each bot spent since the broker started. A reload does not refill them.
     launched: HashMap<BotId, u32>,
     grants: Grants,
@@ -103,6 +107,7 @@ impl<E: Engine> Broker<E> {
             engine,
             path: path.into(),
             timing,
+            reloading: Mutex::default(),
             state: Mutex::default(),
             log: DecisionLog::default(),
         }));
@@ -111,17 +116,39 @@ impl<E: Engine> Broker<E> {
     }
 
     /// Reads the policy file again and returns its revision. A file that cannot be read, is not
-    /// valid, or is older than one already loaded leaves the broker with no policy, refusing
-    /// everything, until a reload succeeds. Authorizations whose bot no longer reaches their
-    /// project are voided for good; with no policy, all are.
+    /// valid, is older than one already loaded, or changed and kept the revision already loaded
+    /// leaves the broker with no policy, refusing everything, until a reload succeeds.
+    /// Authorizations whose bot no longer reaches their project are voided for good; with no
+    /// policy, all are.
+    ///
+    /// Reloads run one at a time, each reading the file when its turn comes, so a reload never
+    /// installs a file older than one another reload read. An older revision is then a rollback
+    /// on disk, such as a restored backup, and is refused: give the restored file a new revision.
     pub fn reload(&self) -> Result<u64, PolicyError> {
-        let read = Policy::read(&self.0.path);
+        self.reload_with(|| Policy::read(&self.0.path))
+    }
+
+    /// [`Broker::reload`] with the file read by `read`: the seam where tests make reloads
+    /// overlap.
+    pub(crate) fn reload_with(
+        &self,
+        read: impl FnOnce() -> Result<Policy, PolicyError>,
+    ) -> Result<u64, PolicyError> {
+        let _one_at_a_time = self
+            .0
+            .reloading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let read = read();
         let mut state = self.lock();
-        let read = read.and_then(|policy| match state.seen_revision {
-            Some(seen) if policy.revision() < seen => Err(PolicyError::Rollback {
+        let read = read.and_then(|policy| match state.seen {
+            Some((seen, _)) if policy.revision() < seen => Err(PolicyError::Rollback {
                 offered: policy.revision(),
                 seen,
             }),
+            Some((seen, digest)) if policy.revision() == seen && policy.digest() != digest => {
+                Err(PolicyError::SameRevision { revision: seen })
+            }
             _ => Ok(policy),
         });
         match read {
@@ -130,8 +157,8 @@ impl<E: Engine> Broker<E> {
                 state
                     .grants
                     .keep_reachable(|bot, project| policy.reaches(bot, project));
+                state.seen = Some((revision, policy.digest()));
                 state.policy = Some(policy);
-                state.seen_revision = Some(revision);
                 Ok(revision)
             }
             Err(error) => {
@@ -334,6 +361,9 @@ impl Drop for Entry<'_> {
         self.log.record(self.bot, self.asked, self.verdict);
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 /// An engine call with the call's deadline.
 async fn bounded<T>(

@@ -109,12 +109,24 @@ async fn without_a_valid_policy_every_tool_call_is_refused() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_missing_file_and_an_older_revision_leave_no_policy() {
-    let lab = Lab::new(&strict_policy(5, 2));
-    std::fs::remove_file(lab.root.join("policy.json")).expect("remove");
-    assert!(matches!(lab.broker.reload(), Err(PolicyError::Read(_))));
+/// Whether `bot` gets an answer to `project_list`, and the last verdict logged.
+async fn lists(lab: &Lab, bot: &Client) -> (bool, Option<Verdict>) {
+    let allowed = bot
+        .tool("project_list", json!({}))
+        .await
+        .allowed()
+        .is_some();
+    (allowed, lab.broker.decisions().last().map(|d| d.verdict))
+}
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_revision_a_missing_file_and_a_changed_revision_leave_no_policy() {
+    let mut lab = Lab::new(&strict_policy(5, 2));
+    let bot = Client::new(&lab.exit_socket("green"));
+    let refused = (false, Some(Verdict::Refused(Reason::NoPolicy)));
+    assert_eq!(lists(&lab, &bot).await, (true, Some(Verdict::Allowed)));
+
+    // An older revision on disk, read while the file is there.
     lab.write_policy(&strict_policy(4, 2).to_string());
     assert!(matches!(
         lab.broker.reload(),
@@ -123,8 +135,28 @@ async fn a_missing_file_and_an_older_revision_leave_no_policy() {
             seen: 5
         })
     ));
+    assert_eq!(lists(&lab, &bot).await, refused);
+
+    // The same revision as before, back: the bot is back.
     lab.write_policy(&strict_policy(5, 2).to_string());
     assert_eq!(lab.broker.reload().ok(), Some(5));
+    assert_eq!(lists(&lab, &bot).await, (true, Some(Verdict::Allowed)));
+
+    // The same revision with other content: refused, so an edit cannot skip the revision.
+    lab.write_policy(&strict_policy(5, 3).to_string());
+    assert!(matches!(
+        lab.broker.reload(),
+        Err(PolicyError::SameRevision { revision: 5 })
+    ));
+    assert_eq!(lists(&lab, &bot).await, refused);
+
+    std::fs::remove_file(lab.root.join("policy.json")).expect("remove");
+    assert!(matches!(lab.broker.reload(), Err(PolicyError::Read(_))));
+    assert_eq!(lists(&lab, &bot).await, refused);
+
+    lab.write_policy(&strict_policy(6, 3).to_string());
+    assert_eq!(lab.broker.reload().ok(), Some(6));
+    assert_eq!(lists(&lab, &bot).await, (true, Some(Verdict::Allowed)));
 }
 
 #[tokio::test(flavor = "multi_thread")]

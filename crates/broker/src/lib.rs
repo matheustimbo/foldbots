@@ -13,9 +13,11 @@
 //!   field, header or session id of a request names or changes it.
 //! - **No valid policy, no call.** The policy is a local file with a format and a revision,
 //!   read by [`Broker::open`] and again on each [`Broker::reload`]. A file that cannot be read,
-//!   does not parse exactly, has another format, or has a revision older than one already
-//!   loaded leaves the broker with no policy, and every tool call is refused until a reload
-//!   succeeds. A bot the policy does not name is refused everything.
+//!   does not parse exactly, has another format, has a revision older than one already loaded,
+//!   or changed and kept the revision already loaded leaves the broker with no policy, and every
+//!   tool call is refused until a reload succeeds. Reloads run one at a time, each reading the
+//!   file when its turn comes, so overlapping reloads install the newest file and never undo a
+//!   later failure. A bot the policy does not name is refused everything.
 //! - **Per bot: projects, operations, budget.** A bot sees only the projects its policy names.
 //!   `read` lets it list and read a project's threads; `launch` lets it start threads there.
 //! - **Reads are checked against the engine's state.** A thread's project comes from the engine,
