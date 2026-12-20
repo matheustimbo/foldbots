@@ -84,8 +84,10 @@ pub(crate) fn short(text: &str) -> String {
 /// a missing field: serde takes its name from the Rust type, a `&'static str`, never from the text.
 /// A hand-written `Deserialize` can word its own error the same way, so the name is shown only
 /// when the message is exactly serde's and the name reads as an identifier. Such a decoder that
-/// puts an identifier it read from the server in that message would still be shown. None exists
-/// here, and [`crate::rpc::Rpc`] and [`crate::rpc::StreamRpc`] ask the same of their implementers.
+/// puts an identifier it read from the server in that message would still be shown. So would
+/// digits it put at the end as ` at line L column C`, which serde_json reads back as the error's
+/// position. None exists here, and [`crate::rpc::Rpc`] and [`crate::rpc::StreamRpc`] ask the
+/// same of their implementers.
 pub(crate) fn decode_detail<T>(error: &serde_json::Error) -> String {
     let kind = match error.classify() {
         serde_json::error::Category::Io => "read error".to_owned(),

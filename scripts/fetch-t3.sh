@@ -3,8 +3,8 @@
 # The contract tests use this binary next to the `t3` installed on the machine.
 # The verified package stays in .cache/t3/downloads/. CI caches that directory alone, and every
 # extraction checks the package first, because a cache is not a trusted source. A tree that is
-# already extracted is used as it is: it only ever appears whole, moved into place after the
-# package was verified. One run at a time works on the cache.
+# already extracted is used as it is: this script only ever puts one there whole, moved into
+# place after the package was verified. One run at a time works on the cache.
 set -euo pipefail
 
 version="0.1.17"
@@ -30,11 +30,16 @@ verified() {
   echo "${sha256}  $1" | sha256sum --check --status
 }
 
+command -v flock >/dev/null || { echo "fetch-t3.sh needs flock. On Debian or Ubuntu: apt-get install util-linux" >&2; exit 1; }
+
 # A restored cache can hold anything. Whatever sits where a plain directory or a plain file
-# belongs is removed, so nothing is written through a link.
-[ -L "$cache" ] && rm -f -- "$cache"
+# belongs is removed, so nothing is written through a link. The lock is on the cache directory
+# itself, so there is no lock file to be a link.
+if [ -L "$cache" ] || { [ -e "$cache" ] && [ ! -d "$cache" ]; }; then
+  rm -rf -- "$cache"
+fi
 mkdir -p "$cache"
-exec 9>"${cache}/.lock"
+exec 9<"$cache"
 flock 9
 
 if [ -x "$bin" ]; then
