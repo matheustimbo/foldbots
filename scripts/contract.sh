@@ -121,7 +121,7 @@ on_exit() {
   exit "$code"
 }
 # Short and outside any profile: the AppImage mounts itself under the lab's TMPDIR.
-T3_LAB_ROOT="$(mktemp -d /tmp/t3-bots-lab.XXXXXX)"
+T3_LAB_ROOT="$(mktemp -d /tmp/foldbots-lab.XXXXXX)"
 export T3_LAB_ROOT
 
 trap on_exit EXIT

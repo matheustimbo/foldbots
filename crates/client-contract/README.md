@@ -1,6 +1,6 @@
 # client-contract
 
-The wire contract between the t3-bots service and its clients: the commands a client sends and the events it receives.
+The wire contract between the FoldBots service and its clients: the commands a client sends and the events it receives.
 
 The Rust types in `src/` are the source of truth. Everything else is generated from them and committed:
 

@@ -536,7 +536,7 @@ async fn search_finds_settled_threads_and_skips_archived_ones() {
 async fn a_token_the_server_never_issued_is_refused_as_auth() {
     each_binary(|bin| async move {
         let lab = Lab::start(&bin).await;
-        let forged = SessionToken::new("t3-bots-not-a-session-token");
+        let forged = SessionToken::new("foldbots-not-a-session-token");
         let result = within("connect", T3Client::connect(&lab.endpoint(), &forged)).await;
         assert!(
             matches!(result, Err(T3Error::Auth { status: 401 | 403 })),
@@ -759,7 +759,7 @@ async fn fresh_context_reaches_the_run_of_its_message() {
 struct NoSuchCall {}
 
 impl Rpc for NoSuchCall {
-    const TAG: &'static str = "t3bots.noSuchCall";
+    const TAG: &'static str = "foldbots.noSuchCall";
     type Response = serde_json::Value;
 }
 
@@ -771,9 +771,9 @@ async fn an_unknown_tag_fails_typed_and_the_connection_keeps_working() {
         let client = lab.operator().await;
         match &client.call(NoSuchCall {}).await {
             Err(T3Error::Rejected { tag, cause }) => {
-                assert_eq!(*tag, "t3bots.noSuchCall");
+                assert_eq!(*tag, "foldbots.noSuchCall");
                 assert!(
-                    cause.to_string().contains("t3bots.noSuchCall"),
+                    cause.to_string().contains("foldbots.noSuchCall"),
                     "the refusal does not name the call"
                 );
             }

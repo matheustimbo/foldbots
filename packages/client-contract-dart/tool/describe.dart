@@ -4,7 +4,7 @@
 // Every switch is exhaustive with no wildcard, so a new kind in the contract stops this file
 // from compiling. `client-contract-check` proves it by analyzing it against a grown schema.
 
-import 'package:t3_bots_client_contract/t3_bots_client_contract.dart';
+import 'package:foldbots_client_contract/foldbots_client_contract.dart';
 
 String describeCommand(CommandEnvelope envelope) => switch (envelope.command) {
   PostMessage() => 'postMessage',

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$comment": "Generated from crates/client-contract by `mise run client-contract-gen`. Do not edit.",
-  "title": "t3-bots client contract",
+  "title": "FoldBots client contract",
   "x-contract-version": 1,
   "x-roots": [
     "CommandEnvelope",
