@@ -2,7 +2,9 @@
 # Downloads the pinned stable T3 Code for Linux x64 into .cache/t3/<version>/ and verifies its SHA-256.
 # The contract tests use this binary next to the `t3` installed on the machine.
 # The verified package stays in .cache/t3/downloads/. CI caches that directory alone, and every
-# use checks the package again, because a cache is not a trusted source.
+# extraction checks the package first, because a cache is not a trusted source. A tree that is
+# already extracted is used as it is: it only ever appears whole, moved into place after the
+# package was verified. One run at a time works on the cache.
 set -euo pipefail
 
 version="0.1.17"
@@ -15,10 +17,9 @@ dest="${root}/.cache/t3/${version}"
 bin="${dest}/t3-${version}-linux-x64/t3"
 package="${root}/.cache/t3/downloads/${asset}"
 
-if [ -x "$bin" ]; then
-  echo "$bin"
-  exit 0
-fi
+cache="${root}/.cache/t3"
+downloads="${cache}/downloads"
+tree="${dest}/t3-${version}-linux-x64"
 
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) ;;
@@ -29,18 +30,52 @@ verified() {
   echo "${sha256}  $1" | sha256sum --check --status
 }
 
-mkdir -p "$dest" "$(dirname "$package")"
-if [ -f "$package" ] && ! verified "$package"; then
-  echo "discarding ${package}: its SHA-256 is not the pinned one. Downloading it again." >&2
-  rm -f "$package"
+# A restored cache can hold anything. Whatever sits where a plain directory or a plain file
+# belongs is removed, so nothing is written through a link.
+[ -L "$cache" ] && rm -f -- "$cache"
+mkdir -p "$cache"
+exec 9>"${cache}/.lock"
+flock 9
+
+if [ -x "$bin" ]; then
+  echo "$bin"
+  exit 0
 fi
+
+if [ -L "$downloads" ] || { [ -e "$downloads" ] && [ ! -d "$downloads" ]; }; then
+  echo "discarding ${downloads}: it is not a plain directory." >&2
+  rm -rf -- "$downloads"
+fi
+if [ -L "$dest" ] || { [ -e "$dest" ] && [ ! -d "$dest" ]; }; then
+  rm -rf -- "$dest"
+fi
+mkdir -p "$dest" "$downloads"
+# What a run that was killed left behind. No other run holds the lock, so none of it is in use.
+rm -rf -- "$package".?????? "$dest"/extract.??????
+
+if [ -L "$package" ] || { [ -e "$package" ] && [ ! -f "$package" ]; }; then
+  echo "discarding ${package}: it is not a plain file." >&2
+  rm -rf -- "$package"
+elif [ -f "$package" ] && ! verified "$package"; then
+  echo "discarding ${package}: its SHA-256 is not the pinned one. Downloading it again." >&2
+  rm -f -- "$package"
+fi
+
+tmp=
+staging=
+trap 'rm -rf -- "$tmp" "$staging"' EXIT
 if [ ! -f "$package" ]; then
   tmp="$(mktemp "${package}.XXXXXX")"
-  trap 'rm -f "$tmp"' EXIT
   curl --fail --location --silent --show-error --output "$tmp" "$url"
   verified "$tmp" || { echo "${url} does not match the pinned SHA-256 ${sha256}" >&2; exit 1; }
-  mv "$tmp" "$package"
+  mv -T -- "$tmp" "$package"
 fi
-tar -xzf "$package" -C "$dest"
-[ -x "$bin" ] || { echo "the package did not contain $bin" >&2; exit 1; }
+
+# Extract beside the destination and move the tree in whole, so an interrupted run never leaves
+# a half tree with an executable `t3` in it.
+staging="$(mktemp -d "${dest}/extract.XXXXXX")"
+tar -xzf "$package" -C "$staging"
+[ -x "${staging}/t3-${version}-linux-x64/t3" ] || { echo "the package did not contain $bin" >&2; exit 1; }
+rm -rf -- "$tree"
+mv -T -- "${staging}/t3-${version}-linux-x64" "$tree"
 echo "$bin"

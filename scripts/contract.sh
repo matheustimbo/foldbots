@@ -11,11 +11,11 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
-# The lab signals process groups with /usr/bin/kill, its provider stand-in runs /usr/bin/tail, and
-# its guard and cleanup read /proc. Without them cleanup fails quietly and a test fails late with
-# a leftover, so stop here and say what is missing.
-for tool in /usr/bin/kill /usr/bin/tail /usr/bin/pkill; do
-  [ -x "$tool" ] || { echo "the contract lab needs ${tool}. On Debian or Ubuntu: apt-get install procps coreutils" >&2; exit 1; }
+# The lab signals process groups with /usr/bin/kill, its provider stand-in runs /usr/bin/tail, this
+# script calls pkill from PATH, and the guard and cleanup read /proc. Without them cleanup fails
+# quietly and a test fails late with a leftover, so stop here and say what is missing.
+for tool in /usr/bin/kill /usr/bin/tail pkill; do
+  command -v "$tool" >/dev/null || { echo "the contract lab needs ${tool}. On Debian or Ubuntu: apt-get install procps coreutils" >&2; exit 1; }
 done
 if ! [ -r /proc/mounts ] || ! grep -qa 'PATH=' /proc/self/environ; then
   echo "the contract lab needs /proc with readable mounts and process environments" >&2
@@ -61,8 +61,10 @@ report_leftovers() {
     echo "leftover mount ${mount}" >&2
     found=1
   done
-  if [ -d "$T3_LAB_ROOT" ] && [ -n "$(ls -A "$T3_LAB_ROOT")" ]; then
-    echo "leftover files in ${T3_LAB_ROOT}: $(find "$T3_LAB_ROOT" -mindepth 1 -maxdepth 1 -printf '%f ')" >&2
+  local files=
+  [ -d "$T3_LAB_ROOT" ] && files="$(find "$T3_LAB_ROOT" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tr '\n' ' ')"
+  if [ -n "$files" ]; then
+    echo "leftover files in ${T3_LAB_ROOT}: ${files}" >&2
     found=1
   fi
   return "$found"

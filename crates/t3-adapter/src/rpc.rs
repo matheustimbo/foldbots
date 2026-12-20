@@ -13,12 +13,18 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// A call that answers once.
+///
+/// A decode failure of `Response` reaches the caller as [`crate::T3Error::Decode`], which may end
+/// up in a log. A hand-written `Deserialize` for it must not put text it read from the server in
+/// an error message.
 pub trait Rpc: Serialize {
     const TAG: &'static str;
     type Response: DeserializeOwned + Send + 'static;
 }
 
 /// A call that answers with a stream of items.
+///
+/// The rule on [`Rpc::Response`] holds for `Item` too.
 pub trait StreamRpc: Serialize {
     const TAG: &'static str;
     type Item: DeserializeOwned + Send + 'static;
