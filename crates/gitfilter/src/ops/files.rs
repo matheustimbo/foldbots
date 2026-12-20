@@ -150,10 +150,12 @@ impl Filter {
             if root.key_of(&fs::fstat(&fd)?)? != root.key_of(stat)? {
                 return Err(Errno::STALE);
             }
-            self.apply(&fd, changes)?;
-            if is_dir(stat) {
+            let applied = self.apply(&fd, changes);
+            // The mode may have changed even when a later part failed.
+            if is_dir(stat) && changes.mode.is_some() {
                 st.table.set_folds(node, casefold_in(dir, name));
             }
+            applied?;
             return self.reply(node, fs::fstat(&fd)?);
         }
         if changes.uid.is_some() || changes.gid.is_some() {
@@ -187,18 +189,21 @@ impl Filter {
                 other => other?,
             }
         }
+        // `AT_EMPTY_PATH` acts on the handle itself, an `O_PATH` one included.
         if changes.uid.is_some() || changes.gid.is_some() {
-            fs::fchown(
+            fs::chownat(
                 fd,
+                "",
                 changes.uid.map(Uid::from_raw),
                 changes.gid.map(Gid::from_raw),
+                AtFlags::EMPTY_PATH,
             )?;
         }
         if let Some(size) = changes.size {
             fs::ftruncate(fd, size)?;
         }
         if let Some(times) = &changes.times {
-            fs::futimens(fd, times)?;
+            fs::utimensat(fd, "", times, AtFlags::EMPTY_PATH)?;
         }
         Ok(())
     }
