@@ -57,20 +57,21 @@ report_leftovers() {
 }
 
 # Unmounts, stops the lab's processes, and removes the lab root. The AppImage's mount helpers
-# leave on SIGHUP once their mount is gone.
+# leave on SIGHUP once their mount is gone. It never fails: the exit handler checks what is left
+# afterwards and keeps the exit code of the run.
 clean_lab() {
   local pids mount
   for _ in 1 2 3; do
     for mount in $(lab_mounts); do "$fusermount" -uz "$mount" 2>/dev/null || true; done
     pids="$(lab_processes)"
-    [ -n "$pids" ] || break
-    kill -HUP $pids 2>/dev/null || true
+    [ -n "$pids" ] || [ -n "$(lab_mounts)" ] || break
+    [ -z "$pids" ] || kill -HUP $pids 2>/dev/null || true
     sleep 0.3
     pids="$(lab_processes)"
     [ -z "$pids" ] || kill -KILL $pids 2>/dev/null || true
     sleep 0.3
   done
-  rm -rf "$T3_LAB_ROOT"
+  rm -rf "$T3_LAB_ROOT" || true
 }
 
 cargo_pid=
