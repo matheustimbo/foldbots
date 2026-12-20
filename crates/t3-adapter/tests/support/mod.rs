@@ -4,6 +4,12 @@
 //! Every `t3` process gets `HOME`, `TMPDIR`, and `T3CODE_HOME` inside the lab's own temporary
 //! directory, a `PATH` of a few system tools and no provider binary, and a `SHELL` that reads no
 //! profile, so T3 Code cannot find a provider through the login shell either.
+//!
+//! That setup can fail open: when the `SHELL` stand-in returns no `PATH`, T3 Code tries the
+//! user's shell from `/etc/passwd` and `/bin/bash`, which read the real profile, and then adds
+//! `/usr/local/bin`. No user-level means closes those paths for the installed AppImage, so the
+//! lab watches instead. It fails a test when T3 Code reports a provider it resolved, and when any
+//! process of the lab runs an executable that is not T3 Code's own, a shell, or one of `TOOLS`.
 
 #![allow(dead_code)]
 
@@ -11,12 +17,18 @@ use std::any::Any;
 use std::ffi::OsString;
 use std::fs;
 use std::future::Future;
+use std::io::Read;
 use std::net::TcpListener;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
 
 use t3_adapter::cli::{Scope, T3Cli, issue_session};
 use t3_adapter::command::{
@@ -25,7 +37,7 @@ use t3_adapter::command::{
 };
 use t3_adapter::ids::{CommandId, MessageId, ProjectId, ProviderInstanceId, ThreadId};
 use t3_adapter::model::{Actor, CommandReceipt, CreationSource, ThreadProjection};
-use t3_adapter::rpc::{CreateProject, DispatchCommand, GetThreadProjection};
+use t3_adapter::rpc::{CreateProject, DispatchCommand, GetThreadProjection, Rpc};
 use t3_adapter::secret::SessionToken;
 use t3_adapter::{Endpoint, T3Client};
 
@@ -78,9 +90,25 @@ const TOOLS: &[&str] = &[
     "id",
 ];
 
-/// Stands in for the login shell T3 Code runs to read `PATH`. It runs the command without reading
-/// any profile, so `PATH` stays the lab's.
-const SHELL_SHIM: &str = "#!/bin/sh\n# Runs `-ilc <command>` without reading a profile.\nshift\nexec /bin/sh -c \"$1\"\n";
+/// Stands in for the login shell T3 Code runs to read `PATH`. It runs its last argument, the
+/// command, whatever flags come before it, and reads no profile, so `PATH` stays the lab's.
+pub const SHELL_SHIM: &str = "#!/bin/sh\nfor command; do :; done\nexec /bin/sh -c \"$command\"\n";
+
+/// A provider CLI of the lab's own making. T3 Code finds it in `PATH` as `codex` and starts it;
+/// it only waits. The guard's own test uses it to see the guard fire.
+const PROVIDER_STAND_IN: &str = "#!/bin/sh\nexec /usr/bin/tail -f /dev/null\n";
+
+/// Shells T3 Code and the installed `t3` wrapper run. They are allowed in the lab.
+const SHELLS: &[&str] = &[
+    "/bin/sh",
+    "/usr/bin/sh",
+    "/bin/bash",
+    "/usr/bin/bash",
+    "/usr/bin/dash",
+];
+
+/// How long T3 Code may take to settle its provider status after it starts.
+const PROVIDER_STATUS_LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug)]
 pub struct Binary {
@@ -168,21 +196,36 @@ pub struct Lab {
     dir: PathBuf,
     server: Option<Child>,
     endpoint: Option<Endpoint>,
+    watch: ProcessWatch,
+    /// Set only by the guard's own test, which puts a provider stand-in in `PATH`.
+    expect_provider: bool,
 }
 
 impl Lab {
     pub async fn start(bin: &Binary) -> Lab {
+        Self::start_inner(bin, false).await
+    }
+
+    /// A lab whose `PATH` holds a harmless `codex` stand-in, to see the provider guard fire.
+    pub async fn start_with_provider_stand_in(bin: &Binary) -> Lab {
+        Self::start_inner(bin, true).await
+    }
+
+    async fn start_inner(bin: &Binary, expect_provider: bool) -> Lab {
         fs::create_dir_all(lab_root()).expect("lab root");
         let dir = tempfile::Builder::new()
             .prefix("lab-")
             .tempdir_in(lab_root())
             .expect("lab directory")
             .keep();
+        let watch = ProcessWatch::start(&dir, &bin.path);
         let mut lab = Lab {
             bin: bin.clone(),
             dir,
             server: None,
             endpoint: None,
+            watch,
+            expect_provider,
         };
         lab.prepare();
         lab.serve().await;
@@ -203,6 +246,12 @@ impl Lab {
         let shim = shell.join("sh");
         fs::write(&shim, SHELL_SHIM).expect("shell shim");
         fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).expect("shim mode");
+        if self.expect_provider {
+            let stand_in = bin.join("codex");
+            fs::write(&stand_in, PROVIDER_STAND_IN).expect("provider stand-in");
+            fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o700))
+                .expect("stand-in mode");
+        }
         fs::create_dir_all(self.profile()).expect("profile");
     }
 
@@ -280,6 +329,63 @@ impl Lab {
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
         self.endpoint = Some(endpoint);
+        self.check_provider_status().await;
+        self.assert_no_provider();
+    }
+
+    /// Waits until T3 Code has settled the status of every provider, and records each provider it
+    /// resolved. A status that does not settle is recorded too: the guard fails closed.
+    async fn check_provider_status(&self) {
+        let client = self.client(&[Scope::OrchestrationRead]).await;
+        let deadline = Instant::now() + PROVIDER_STATUS_LIMIT;
+        loop {
+            let config = within("server.getConfig", client.call(GetServerConfig {}))
+                .await
+                .expect("server.getConfig");
+            let resolved: Vec<&ProviderStatus> =
+                config.providers.iter().filter(|p| p.installed).collect();
+            if !resolved.is_empty() {
+                for provider in resolved {
+                    self.watch
+                        .record(format!("T3 Code resolved provider {provider:?}"));
+                }
+                return;
+            }
+            if config.providers.iter().all(ProviderStatus::settled) {
+                return;
+            }
+            if Instant::now() >= deadline {
+                self.watch.record(format!(
+                    "provider status did not settle within {PROVIDER_STATUS_LIMIT:?}: {:?}",
+                    config.providers
+                ));
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    /// Fails the test if a provider was resolved or a provider process ran in this lab. Runs
+    /// before anything is stopped, so the evidence is still there.
+    fn assert_no_provider(&self) {
+        if self.expect_provider {
+            return;
+        }
+        let seen = self.watch.seen();
+        assert!(
+            seen.is_empty(),
+            "a provider ran in the lab. The lab must start no provider:\n{}",
+            seen.join("\n")
+        );
+    }
+
+    /// What the provider guard has seen so far, once it has seen anything or after `WAIT`.
+    pub async fn provider_evidence(&self) -> Vec<String> {
+        let deadline = Instant::now() + WAIT;
+        while self.watch.seen().is_empty() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        self.watch.seen()
     }
 
     pub fn endpoint(&self) -> Endpoint {
@@ -313,6 +419,7 @@ impl Lab {
 
     /// SIGTERM to the server's process group, then SIGKILL if it is still there after 4 s.
     pub async fn stop(&mut self) {
+        self.assert_no_provider();
         if let Some(group) = self.server_group() {
             signal_group(group, "TERM");
             let deadline = Instant::now() + Duration::from_secs(4);
@@ -327,6 +434,7 @@ impl Lab {
 
     /// SIGKILL to the server's process group, with no chance to tidy up.
     pub fn kill(&mut self) {
+        self.assert_no_provider();
         if let Some(group) = self.server_group() {
             signal_group(group, "KILL");
         }
@@ -361,7 +469,17 @@ impl Lab {
 
     /// Stops the server, removes everything, and fails if anything of the lab is left.
     pub async fn finish(mut self) {
+        if self.server.is_some() {
+            self.check_provider_status().await;
+        }
         self.stop().await;
+        self.watch.stop();
+        if self.expect_provider {
+            assert!(
+                !self.watch.seen().is_empty(),
+                "the provider stand-in was in PATH, and the guard saw nothing"
+            );
+        }
         let left = leftovers(&self.dir);
         assert!(left.is_empty(), "the lab left {left:?} behind");
         let removed = fs::remove_dir_all(&self.dir);
@@ -376,6 +494,7 @@ impl Lab {
 impl Drop for Lab {
     /// Runs on every exit path, a panic included.
     fn drop(&mut self) {
+        self.watch.stop();
         if let Some(group) = self.server_group() {
             signal_group(group, "KILL");
         }
@@ -383,6 +502,151 @@ impl Drop for Lab {
         sweep(&self.dir);
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+/// `server.getConfig`, read only for the provider status. The lab's own type: the adapter has no
+/// call for it.
+#[derive(Serialize)]
+struct GetServerConfig {}
+
+impl Rpc for GetServerConfig {
+    const TAG: &'static str = "server.getConfig";
+    type Response = ServerConfig;
+}
+
+#[derive(Deserialize)]
+struct ServerConfig {
+    providers: Vec<ProviderStatus>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProviderStatus {
+    instance_id: String,
+    installed: bool,
+    status: String,
+}
+
+impl ProviderStatus {
+    /// T3 Code has checked this provider and found nothing it can run, or it is disabled.
+    fn settled(&self) -> bool {
+        !self.installed && matches!(self.status.as_str(), "error" | "disabled")
+    }
+}
+
+/// Watches the lab's processes from start to finish, every 50 ms, and records each one that runs
+/// an executable outside the allowed set.
+struct ProcessWatch {
+    seen: Arc<Mutex<Vec<String>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl ProcessWatch {
+    fn start(dir: &Path, server: &Path) -> Self {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let allowed = Allowed::new(dir, server);
+        let thread = std::thread::spawn({
+            let (seen, stop) = (seen.clone(), stop.clone());
+            move || {
+                while !stop.load(Ordering::Relaxed) {
+                    for line in allowed.strangers() {
+                        let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
+                        if !seen.contains(&line) {
+                            seen.push(line);
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        });
+        Self {
+            seen,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn record(&self, line: String) {
+        self.seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(line);
+    }
+
+    fn seen(&self) -> Vec<String> {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn stop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The executables a lab process may run: T3 Code's own files, shells, and `TOOLS`.
+struct Allowed {
+    dir: PathBuf,
+    files: Vec<PathBuf>,
+    /// The stable package's directory, which also holds its resource monitor. Not set for a
+    /// script such as the installed wrapper, whose directory can hold anything.
+    package: Option<PathBuf>,
+}
+
+impl Allowed {
+    fn new(dir: &Path, server: &Path) -> Self {
+        let files = SHELLS
+            .iter()
+            .map(PathBuf::from)
+            .chain(TOOLS.iter().map(|tool| Path::new("/usr/bin").join(tool)))
+            .filter_map(|path| fs::canonicalize(path).ok())
+            .collect();
+        let package = fs::canonicalize(server)
+            .ok()
+            .filter(|path| is_elf(path))
+            .and_then(|path| path.parent().map(Path::to_path_buf));
+        Self {
+            dir: dir.to_path_buf(),
+            files,
+            package,
+        }
+    }
+
+    fn allows(&self, exe: &Path, mounts: &[String]) -> bool {
+        self.files.iter().any(|file| file == exe)
+            || self.package.as_ref().is_some_and(|dir| exe.starts_with(dir))
+            // The installed AppImage: the image itself and the files of its FUSE mount.
+            || exe.extension().is_some_and(|ext| ext == "AppImage")
+            || mounts.iter().any(|mount| exe.starts_with(mount))
+    }
+
+    /// Lab processes that run an executable outside the allowed set, one line each.
+    fn strangers(&self) -> Vec<String> {
+        let mounts = mounts_under(&self.dir);
+        lab_processes(&self.dir)
+            .into_iter()
+            .filter_map(|(pid, cmdline)| {
+                let exe = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+                (!self.allows(&exe, &mounts)).then(|| {
+                    format!(
+                        "process runs {}: {}",
+                        exe.display(),
+                        cmdline.chars().take(120).collect::<String>()
+                    )
+                })
+            })
+            .collect()
+    }
+}
+
+fn is_elf(path: &Path) -> bool {
+    let mut magic = [0u8; 4];
+    fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut magic))
+        .is_ok_and(|()| magic == *b"\x7fELF")
 }
 
 fn free_port() -> u16 {
@@ -405,9 +669,8 @@ fn signal_group(group: u32, signal: &str) {
         .status();
 }
 
-/// What a directory still holds once its server is gone: processes that name it in their command
-/// line or environment, and mounts under it.
-pub fn leftovers(dir: &Path) -> Vec<String> {
+/// Processes that name `dir` in their command line or environment, with their command line.
+fn lab_processes(dir: &Path) -> Vec<(String, String)> {
     let inside = format!("{}/", dir.display());
     let exact = format!("={}\0", dir.display());
     let me = std::process::id().to_string();
@@ -419,18 +682,30 @@ pub fn leftovers(dir: &Path) -> Vec<String> {
         }
         let cmdline = fs::read(entry.path().join("cmdline")).unwrap_or_default();
         let environ = fs::read(entry.path().join("environ")).unwrap_or_default();
-        let cmdline = String::from_utf8_lossy(&cmdline).replace('\0', " ");
+        let cmdline = String::from_utf8_lossy(&cmdline).replace(['\0', '\n'], " ");
         let environ = String::from_utf8_lossy(&environ);
         if cmdline.contains(&inside)
             || environ.contains(&format!("={inside}"))
             || environ.contains(&exact)
         {
-            found.push(format!(
-                "process {pid}: {}",
-                cmdline.chars().take(120).collect::<String>()
-            ));
+            found.push((pid, cmdline));
         }
     }
+    found
+}
+
+/// What a directory still holds once its server is gone: processes that name it in their command
+/// line or environment, and mounts under it.
+pub fn leftovers(dir: &Path) -> Vec<String> {
+    let mut found: Vec<String> = lab_processes(dir)
+        .into_iter()
+        .map(|(pid, cmdline)| {
+            format!(
+                "process {pid}: {}",
+                cmdline.chars().take(120).collect::<String>()
+            )
+        })
+        .collect();
     for mount in mounts_under(dir) {
         found.push(format!("mount {mount}"));
     }

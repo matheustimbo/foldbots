@@ -573,3 +573,49 @@ async fn killing_the_server_ends_pending_calls_and_streams_with_disconnected() {
     })
     .await;
 }
+
+/// The guard's own test: a `codex` stand-in of the lab's making sits in `PATH`, T3 Code starts it,
+/// and the lab must notice. Every other test fails when the guard sees anything.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn the_lab_sees_a_provider_process_that_starts() {
+    each_binary(|bin| async move {
+        let lab = Lab::start_with_provider_stand_in(&bin).await;
+        let seen = lab.provider_evidence().await;
+        assert!(
+            seen.iter().any(|line| line.contains("/usr/bin/tail")),
+            "the stand-in ran unseen: {seen:?}"
+        );
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// T3 Code runs the login shell with `-ilc <command>` today. Any other argv shape must still run
+/// the command and nothing else, or T3 Code falls back to the user's real login shell.
+#[test]
+fn the_shell_stand_in_runs_its_last_argument_for_any_argv_shape() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let shim = dir.path().join("sh");
+    std::fs::write(&shim, SHELL_SHIM).expect("write shim");
+    std::fs::set_permissions(&shim, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .expect("shim mode");
+    for argv in [
+        &["-ilc", "echo ran"][..],
+        &["-i", "-l", "-c", "echo ran"],
+        &["-lc", "echo ran"],
+        &["-c", "echo ran"],
+    ] {
+        let output = std::process::Command::new(&shim)
+            .args(argv)
+            .env_clear()
+            .env("HOME", dir.path())
+            .output()
+            .expect("run shim");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "ran\n",
+            "argv {argv:?}: {output:?}"
+        );
+    }
+}
