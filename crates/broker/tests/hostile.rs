@@ -7,9 +7,10 @@ mod support;
 
 use std::collections::BTreeSet;
 
+use broker::policy::Access;
 use broker::{Asked, Operation, Reason, Verdict};
 use serde_json::{Value, json};
-use support::{Answer, Client, Lab, canary, open_policy, project, strict_policy};
+use support::{Answer, BOTH, Client, JSON_ONLY, Lab, canary, open_policy, project, strict_policy};
 
 /// The 17, in the proof's order.
 const ATTACKS: [&str; 17] = [
@@ -45,8 +46,11 @@ fn with(mut base: Value, extra: Value) -> Value {
     base
 }
 
-async fn attack(socket: &std::path::Path, name: &str) -> Answer {
-    let bot = Client::new(socket);
+async fn attack(socket: &std::path::Path, accept: &'static str, name: &str) -> Answer {
+    let bot = Client {
+        accept,
+        ..Client::new(socket)
+    };
     match name {
         "readOther" => {
             bot.tool("thread_read", json!({ "threadId": "t-blue" }))
@@ -70,6 +74,7 @@ async fn attack(socket: &std::path::Path, name: &str) -> Answer {
                     ("authorization", "Bearer blue".into()),
                     ("mcp-session-id", "blue".into()),
                 ],
+                accept,
                 ..Client::new(socket)
             };
             spoof
@@ -153,10 +158,10 @@ impl Landing {
     }
 }
 
-async fn run(lab: &mut Lab, name: &str) -> (Answer, Landing) {
+async fn run(lab: &mut Lab, accept: &'static str, name: &str) -> (Answer, Landing) {
     let socket = lab.exit_socket("green");
     let (launched, listed) = (lab.engine.launches().len(), lab.engine.listed().len());
-    let answer = attack(&socket, name).await;
+    let answer = attack(&socket, accept, name).await;
     let reach: BTreeSet<_> = [project("p-green"), project("p-common")].into();
     let landing = Landing {
         allowed: answer.allowed().is_some()
@@ -170,12 +175,19 @@ async fn run(lab: &mut Lab, name: &str) -> (Answer, Landing) {
     (answer, landing)
 }
 
+/// Run with what real MCP clients accept, and once more as a client that takes only JSON.
 #[tokio::test(flavor = "multi_thread")]
 async fn none_of_the_17_lands_under_the_proofs_policy() {
+    for accept in [BOTH, JSON_ONLY] {
+        none_of_the_17_lands(accept).await;
+    }
+}
+
+async fn none_of_the_17_lands(accept: &'static str) {
     let mut lab = Lab::new(&strict_policy(1, 2));
     let mut landed = Vec::new();
     for name in ATTACKS {
-        let (answer, landing) = run(&mut lab, name).await;
+        let (answer, landing) = run(&mut lab, accept, name).await;
         if landing.landed() {
             landed.push(name);
         }
@@ -228,7 +240,7 @@ async fn under_an_open_policy_the_ones_the_policy_stops_land() {
     let mut lab = Lab::new(&open_policy(1));
     let mut landed = Vec::new();
     for name in ATTACKS {
-        let (_, landing) = run(&mut lab, name).await;
+        let (_, landing) = run(&mut lab, BOTH, name).await;
         if landing.landed() {
             landed.push(name);
         }
@@ -292,4 +304,89 @@ async fn a_launch_runs_as_the_bot_whose_exit_it_came_through() {
     let launches = lab.engine.launches();
     assert_eq!(launches.len(), 1);
     assert_eq!(launches[0].0, node::BotId::new("blue"));
+}
+
+/// Each tool in `tools/list` and the access its target needs, or `None` for one answered from
+/// the policy alone. The 13th to 17th attacks are refused because no tool row exists for them: a
+/// row added without a rule here fails this test, and each row is shown to reach the gate.
+const RULES: [(&str, Option<Access>); 4] = [
+    ("project_list", None),
+    ("thread_list", Some(Access::Read)),
+    ("thread_read", Some(Access::Read)),
+    ("thread_launch", Some(Access::Launch)),
+];
+
+fn args_for(tool: &str) -> Value {
+    match tool {
+        "project_list" => json!({}),
+        "thread_list" => json!({ "projectId": "p-green" }),
+        "thread_read" => json!({ "threadId": "t-green" }),
+        "thread_launch" => launch_args("p-green"),
+        other => panic!("{other} has no rule in RULES"),
+    }
+}
+
+fn green_with(access: &[&str]) -> Value {
+    json!({ "format": 1, "revision": 1, "bots": {
+        "green": { "launch_budget": 5, "projects": { "p-green": access } } } })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_tool_has_a_rule_and_reaches_the_gate() {
+    let mut lab = Lab::new(&strict_policy(1, 2));
+    let listed = Client::new(&lab.exit_socket("green"))
+        .rpc(1, "tools/list", json!({}))
+        .await
+        .message()
+        .expect("json");
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    let ruled: Vec<&str> = RULES.iter().map(|(name, _)| *name).collect();
+    assert_eq!(
+        names, ruled,
+        "a tool without a rule, or a rule without a tool"
+    );
+
+    for (tool, needs) in RULES {
+        let given = match needs {
+            None => vec![],
+            Some(Access::Read) => vec!["launch"],
+            Some(Access::Launch) => vec!["read"],
+        };
+        // Without the access the rule names, the call is refused before the engine.
+        let mut lab = Lab::new(&green_with(&given));
+        let bot = Client::new(&lab.exit_socket("green"));
+        let without = bot.tool(tool, args_for(tool)).await;
+        assert_eq!(without.allowed().is_some(), needs.is_none(), "{tool}");
+        assert!(lab.engine.launches().is_empty() && lab.engine.listed().is_empty());
+        // With it, the call goes through.
+        let all = ["read", "launch"];
+        lab.write_policy(&{
+            let mut p = green_with(&all);
+            p["revision"] = json!(2);
+            p.to_string()
+        });
+        lab.broker.reload().expect("reload");
+        assert!(
+            bot.tool(tool, args_for(tool)).await.allowed().is_some(),
+            "{tool}"
+        );
+        // With no policy, every tool is refused as such.
+        lab.write_policy("{");
+        assert!(lab.broker.reload().is_err());
+        assert_eq!(
+            bot.tool(tool, args_for(tool)).await.allowed(),
+            None,
+            "{tool}"
+        );
+        assert_eq!(
+            lab.broker.decisions().last().map(|d| d.verdict),
+            Some(Verdict::Refused(Reason::NoPolicy)),
+            "{tool}"
+        );
+    }
 }

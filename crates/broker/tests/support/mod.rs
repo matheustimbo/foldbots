@@ -123,6 +123,11 @@ impl FakeEngine {
         Hold { answered, release }
     }
 
+    /// Adds a thread to the engine's state.
+    pub fn add_thread(&self, view: ThreadView) {
+        self.world().threads.push(view);
+    }
+
     pub fn launches(&self) -> Vec<(BotId, Launch)> {
         self.world().launches.clone()
     }
@@ -367,10 +372,11 @@ pub const JSON_ONLY: &str = "application/json";
 pub const BOTH: &str = "application/json, text/event-stream";
 
 impl Client {
+    /// A client that accepts what real MCP clients accept: JSON or an event stream.
     pub fn new(socket: &Path) -> Self {
         Self {
             socket: socket.to_path_buf(),
-            accept: JSON_ONLY,
+            accept: BOTH,
             extra: Vec::new(),
         }
     }

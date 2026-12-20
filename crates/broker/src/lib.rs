@@ -25,8 +25,9 @@
 //!   `read` lets it list and read a project's threads; `launch` lets it start threads there.
 //! - **Reads are checked against the engine's state.** A thread's project comes from the engine,
 //!   not from the bot, and is checked after the engine answers, against the policy as it is
-//!   then. A listing checks each project again once the engine has answered for it. A thread outside the bot's reach and a thread that does not exist get the same
-//!   answer, byte for byte, after the same single engine call.
+//!   then. A listing checks each project again once the engine has answered for it. A thread
+//!   outside the bot's reach and a thread that does not exist get the same answer, byte for
+//!   byte, after the same single lookup, [`Engine::locate`]; the content of neither is fetched.
 //! - **Delegated work runs as the bot.** A launch carries the bot's identity to
 //!   [`Engine::launch`] and names no provider, workspace, runtime mode or path: the tool schema
 //!   has no such field, and a call with any field it does not name is refused.
@@ -51,8 +52,8 @@
 //!   bounded by the tool schemas in [`tools`].
 //! - **One refusal each.** A refused tool call, whatever the reason, gets one result with
 //!   `isError` and the text `refused`, framed as JSON or as an event stream by what the client
-//!   accepts and nothing else. A message the wire does not serve gets
-//!   [`wire::REFUSED`] with 400. `GET` and `DELETE` get 405, as the MCP spec asks.
+//!   accepts and nothing else. A message the wire does not serve gets [`wire::REFUSED`] with
+//!   400. `GET` and `DELETE` get 405, as the MCP spec asks.
 //! - **The log is shape only.** [`Broker::decisions`] holds, per call, the bot, what it asked
 //!   for and the verdict with its reason. A tool call is logged even when it is dropped at an
 //!   await. The log keeps each bot's newest [`DECISIONS_KEPT_PER_BOT`], so a bot's calls, pings
@@ -66,8 +67,14 @@
 //! - **Thread listings are trusted** to hold only threads of the project asked for.
 //! - **Text a bot reads is not cleaned.** A thread can carry instructions. What a bot can do with
 //!   them stays within its own policy.
-//! - **A revocation does not stop a call already past the gate.** A read checks the policy again
-//!   when the engine answers; a launch already sent is not recalled.
+//! - **A revocation does not stop a call already past the gate.** A read and a listing check the
+//!   policy again when the engine answers; a launch already sent is not recalled.
+//! - **The engine's own timing is not hidden.** A forbidden thread and a missing one cost the
+//!   engine the same one lookup, but the engine may take longer to find a thread than to miss
+//!   one. With T3 Code as the engine that difference is not measured.
+//! - **An authorization's lifetime runs on a monotonic clock**, which stops while the host
+//!   sleeps: a grant outlives its time by as long as the host was suspended. Neither the standard
+//!   library nor tokio offers a clock that counts suspend.
 //! - **Nothing is persisted.** Policy revisions seen, budgets, authorizations and decisions live
 //!   in memory and are gone when the broker drops. A restart refills budgets and forgets pending
 //!   authorizations and the highest revision seen.
@@ -93,7 +100,8 @@
 //!
 //! - Open one broker per node, hand a clone to each exit, and call [`Broker::reload`] when the
 //!   policy file changes. Check the result of [`Broker::open`] and of each reload.
-//! - Keep the policy file out of every sandbox, writable only by the node's user.
+//! - Keep the policy file out of every sandbox, writable only by the node's user, as a regular
+//!   file and not a symlink. Give every change a new revision, a restored backup too.
 //! - Give an [`Engine`] whose launches run inside the launching bot's confinement.
 //! - Hand an [`AuthorizationId`] only to the bot it was made for.
 
