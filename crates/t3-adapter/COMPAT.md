@@ -240,5 +240,5 @@ apart from one it never made.
   turn item of the thread.
 - Whether a request id can repeat within a thread, and whether a pending request's item can
   change what it asks under the same item id. The adapter keeps one record per request id, the
-  last it saw, and one item per item id, the last it saw; a change to either raises the request
-  again with what it now asks.
+  last it saw, and one item per item id, the last it saw, also when one snapshot lists either
+  twice; a change to either raises the request again with what it now asks. (unit tests)

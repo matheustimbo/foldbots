@@ -1,5 +1,7 @@
 //! Requests as they arrive and go away on the thread stream.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
@@ -181,14 +183,7 @@ impl RequestWatch {
                     .items
                     .drain(..)
                     .filter(|known| still_pending(known) && !listed(known));
-                self.items = kept
-                    .chain(
-                        items
-                            .iter()
-                            .filter(|item| item.item_id().is_some())
-                            .cloned(),
-                    )
-                    .collect();
+                self.items = kept.chain(one_per_item_id(items)).collect();
                 self.records = records;
             }
             Part::Record { thread_id, record } => {
@@ -269,6 +264,21 @@ impl RequestWatch {
         self.records
             .retain(|record| record.status == RequestStatus::Pending);
     }
+}
+
+/// The items of `items` that ask for a request, one per item id: the last one listed, in its
+/// place, as T3 Code's client reads the last item of a request.
+fn one_per_item_id(items: &[TurnItem]) -> impl Iterator<Item = TurnItem> {
+    let last: BTreeMap<&str, usize> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(at, item)| Some((item.item_id()?, at)))
+        .collect();
+    items
+        .iter()
+        .enumerate()
+        .filter(move |(at, item)| item.item_id().is_some_and(|id| last[id] == *at))
+        .map(|(_, item)| item.clone())
 }
 
 #[cfg(test)]
@@ -637,6 +647,37 @@ mod tests {
         );
         assert_eq!(changes.len(), 1, "{changes:?}");
         assert_eq!(watch.pending().len(), 1);
+    }
+
+    /// A snapshot that lists one item twice keeps the last copy, as T3 Code's client reads it, and
+    /// a later update of that item is what the request then asks.
+    #[test]
+    fn an_item_listed_twice_in_a_snapshot_is_one_item_the_last() {
+        let node = record(REQUEST, "command", "pending")["nodeId"].clone();
+        let mut watch = watch();
+        let changes = apply(
+            &mut watch,
+            &snapshot(
+                vec![record(REQUEST, "command", "pending")],
+                vec![
+                    approval_with(REQUEST, "i-1", node.clone(), "first"),
+                    approval_with(REQUEST, "i-1", node.clone(), "second"),
+                ],
+            ),
+        );
+        assert_eq!(changes.len(), 1);
+        assert_eq!(prompt_of(raised(&changes[0])), Some("second"));
+
+        let changes = apply(
+            &mut watch,
+            &event(
+                "turn-item.updated",
+                approval_with(REQUEST, "i-1", node, "later"),
+            ),
+        );
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert_eq!(prompt_of(raised(&changes[0])), Some("later"));
+        assert_eq!(prompt_of(&watch.pending()[0]), Some("later"));
     }
 
     #[test]
