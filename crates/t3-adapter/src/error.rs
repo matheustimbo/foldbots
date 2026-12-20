@@ -80,19 +80,44 @@ pub(crate) fn short(text: &str) -> String {
 
 /// Describes a failed decode into `T` from what serde reports without values: the kind of
 /// failure, the target type, and where in the text. serde's own message is never used, because
-/// it quotes what the server sent, and that can be a ticket or a signed URL.
+/// it quotes what the server sent, and that can be a ticket or a signed URL. The one exception is
+/// a missing field: serde takes its name from the Rust type, a `&'static str`, never from the text.
+/// A hand-written `Deserialize` can word its own error the same way, so the name is shown only
+/// when the message is exactly serde's and the name reads as an identifier. Such a decoder that
+/// puts an identifier it read from the server in that message would still be shown. So would
+/// digits it put at the end as ` at line L column C`, which serde_json reads back as the error's
+/// position. None exists here, and [`crate::rpc::Rpc`] and [`crate::rpc::StreamRpc`] ask the
+/// same of their implementers.
 pub(crate) fn decode_detail<T>(error: &serde_json::Error) -> String {
     let kind = match error.classify() {
-        serde_json::error::Category::Io => "read error",
-        serde_json::error::Category::Syntax => "malformed JSON",
-        serde_json::error::Category::Data => "unexpected shape",
-        serde_json::error::Category::Eof => "truncated JSON",
+        serde_json::error::Category::Io => "read error".to_owned(),
+        serde_json::error::Category::Syntax => "malformed JSON".to_owned(),
+        serde_json::error::Category::Data => missing_field(error).map_or_else(
+            || "unexpected shape".to_owned(),
+            |f| format!("missing field `{f}`"),
+        ),
+        serde_json::error::Category::Eof => "truncated JSON".to_owned(),
     };
     let target = std::any::type_name::<T>();
     match (error.line(), error.column()) {
         (0, _) => format!("{kind} for {target}"),
         (line, column) => format!("{kind} for {target} at line {line} column {column}"),
     }
+}
+
+fn missing_field(error: &serde_json::Error) -> Option<String> {
+    let text = error.to_string();
+    let (field, rest) = text.strip_prefix("missing field `")?.split_once('`')?;
+    let position = match (error.line(), error.column()) {
+        (0, _) => String::new(),
+        (line, column) => format!(" at line {line} column {column}"),
+    };
+    let identifier = !field.is_empty()
+        && field.len() <= 64
+        && field
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    (rest == position && identifier).then(|| field.to_owned())
 }
 
 #[cfg(test)]
@@ -118,6 +143,64 @@ mod tests {
         let shown = detail::<u32>("\"/api/assets/signed-secret\"");
         assert!(!shown.contains("signed-secret"), "{shown}");
         assert_eq!(shown, "unexpected shape for u32 at line 1 column 27");
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Stored {
+        #[allow(dead_code)]
+        created_by: String,
+    }
+
+    #[test]
+    fn decode_detail_names_a_missing_field_and_hides_the_values() {
+        let answer = serde_json::json!({ "author": "secret-xyz" });
+        let error = serde_json::from_value::<Stored>(answer).expect_err("createdBy is missing");
+        let shown = decode_detail::<Stored>(&error);
+        assert!(!shown.contains("secret-xyz"), "{shown}");
+        assert_eq!(
+            shown,
+            "missing field `createdBy` for t3_adapter::error::tests::Stored"
+        );
+    }
+
+    #[test]
+    fn decode_detail_names_a_missing_field_read_from_text() {
+        let shown = detail::<Stored>(r#"{"author":"secret-xyz"}"#);
+        assert!(!shown.contains("secret-xyz"), "{shown}");
+        assert_eq!(
+            shown,
+            "missing field `createdBy` for t3_adapter::error::tests::Stored at line 1 column 23"
+        );
+    }
+
+    /// A decoder that words its own error and puts in it what the server sent.
+    #[derive(Debug)]
+    struct Echo;
+
+    impl<'de> serde::Deserialize<'de> for Echo {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let sent = String::deserialize(deserializer)?;
+            Err(serde::de::Error::custom(sent))
+        }
+    }
+
+    #[test]
+    fn decode_detail_shows_a_field_name_only_from_serde_s_own_message() {
+        for sent in [
+            "missing field `secret xyz`",
+            "missing field `secret\nxyz`",
+            "missing field `a`b`",
+            "missing field ``",
+            "missing field `ok` and then secret-xyz",
+        ] {
+            let text = serde_json::to_string(sent).expect("a string serializes");
+            let shown = detail::<Echo>(&text);
+            assert!(
+                shown.starts_with("unexpected shape for "),
+                "{sent:?} was shown as {shown:?}"
+            );
+        }
     }
 
     #[test]
