@@ -212,7 +212,6 @@ async fn run(socket: Socket, mut inbox: mpsc::UnboundedReceiver<Command>) {
             break reason;
         }
     };
-    let _ = sink.close().await;
     for (_, call) in calls.drain() {
         call.end(reason.clone());
     }
@@ -222,6 +221,8 @@ async fn run(socket: Socket, mut inbox: mpsc::UnboundedReceiver<Command>) {
             call.end(CallError::Disconnected);
         }
     }
+    // Last, since it can wait on a peer that reads nothing.
+    let _ = sink.close().await;
 }
 
 async fn write(sink: &mut Sink, frame: &ClientFrame<'_>) -> Result<(), CallError> {
