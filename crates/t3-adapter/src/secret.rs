@@ -1,4 +1,5 @@
-//! Values that grant access. None of them can be printed, displayed, or serialized.
+//! Values that grant access. None of them can be printed, displayed, serialized, or compared. Only
+//! a session token can be built by hand; the others come from T3 Code's answers.
 
 use serde::Deserialize;
 use std::fmt;
@@ -6,14 +7,10 @@ use std::fmt;
 macro_rules! secret {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
-        #[derive(Clone, PartialEq, Eq)]
+        #[derive(Clone)]
         pub struct $name(String);
 
         impl $name {
-            pub fn new(value: impl Into<String>) -> Self {
-                Self(value.into())
-            }
-
             pub(crate) fn expose(&self) -> &str {
                 &self.0
             }
@@ -38,6 +35,12 @@ secret!(
     /// A bearer token for one T3 Code server, issued by `t3 auth session issue`.
     SessionToken
 );
+impl SessionToken {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+}
+
 secret!(
     /// A single-use ticket that opens one WebSocket.
     WsTicket
@@ -48,6 +51,12 @@ secret!(
 );
 
 #[cfg(test)]
+pub(crate) fn from_answer<T: serde::de::DeserializeOwned>(value: &str) -> T {
+    serde_json::from_value(serde_json::Value::String(value.into()))
+        .expect("a secret reads from a JSON string")
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -56,8 +65,8 @@ mod tests {
         let shown = format!(
             "{:?} {:?} {:?}",
             SessionToken::new("tok-abc123"),
-            WsTicket::new("tic-def456"),
-            SignedPath::new("/api/assets/sig-789")
+            from_answer::<WsTicket>("tic-def456"),
+            from_answer::<SignedPath>("/api/assets/sig-789")
         );
         assert_eq!(
             shown,

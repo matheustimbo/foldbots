@@ -432,6 +432,7 @@ mod tests {
     use crate::command::ModelSelection;
     use crate::ids::{CommandId, ProjectId, ProviderInstanceId};
     use crate::rpc::CreateProject;
+    use crate::secret::from_answer;
 
     #[test]
     fn an_endpoint_with_a_user_name_or_password_is_refused() {
@@ -474,14 +475,14 @@ mod tests {
         for path in refused {
             assert!(
                 matches!(
-                    endpoint.signed(&SignedPath::new(path), "test"),
+                    endpoint.signed(&from_answer(path), "test"),
                     Err(T3Error::ForeignPath { context: "test" })
                 ),
                 "{path:?} was accepted"
             );
         }
         let accepted = endpoint
-            .signed(&SignedPath::new("/api/assets/abc?sig=1"), "test")
+            .signed(&from_answer("/api/assets/abc?sig=1"), "test")
             .map(|url| url.to_string());
         assert_eq!(
             accepted.ok().as_deref(),
