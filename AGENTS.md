@@ -14,7 +14,7 @@ mise run client-contract-gen    # regenerate schema.json, fixtures, and the Type
 mise run client-contract-check  # client contract: generator tests, up to date, type checks, round trip
 ```
 
-Run `mise run check` before every commit. Run `mise run contract` before every push that touches `crates/t3-adapter`. Run `mise run client-contract-check` before every push that touches `crates/client-contract` or `packages/`.
+Run `mise run check` before every commit. Run `mise run contract` before every push that touches `crates/t3-adapter`. CI runs the contract suite on every pull request and push to `main`, against the pinned stable binary only. The installed `t3` is checked only by your local run. Run `mise run client-contract-check` before every push that touches `crates/client-contract` or `packages/`.
 
 `mise run contract` tests the T3 Code API. The client contract is a different thing: the wire between this project's service and its clients. Its rules are in `crates/client-contract/README.md`. Never edit generated files or recorded fixtures by hand.
 

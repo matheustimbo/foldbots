@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2329 # The cleanup functions run from the EXIT trap, which shellcheck does not follow.
 # Runs the adapter's contract tests against real T3 Code servers.
 # T3_BINS is a comma-separated list of label=path. By default it is the pinned stable
 # binary from .cache/ and the `t3` found in PATH.
@@ -9,6 +10,17 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
+
+# The lab signals process groups with /usr/bin/kill, its provider stand-in runs /usr/bin/tail, and
+# its guard and cleanup read /proc. Without them cleanup fails quietly and a test fails late with
+# a leftover, so stop here and say what is missing.
+for tool in /usr/bin/kill /usr/bin/tail /usr/bin/pkill; do
+  [ -x "$tool" ] || { echo "the contract lab needs ${tool}. On Debian or Ubuntu: apt-get install procps coreutils" >&2; exit 1; }
+done
+if ! [ -r /proc/mounts ] || ! grep -qa 'PATH=' /proc/self/environ; then
+  echo "the contract lab needs /proc with readable mounts and process environments" >&2
+  exit 1
+fi
 
 if [ -z "${T3_BINS:-}" ]; then
   stable="$(scripts/fetch-t3.sh)"
@@ -50,7 +62,7 @@ report_leftovers() {
     found=1
   done
   if [ -d "$T3_LAB_ROOT" ] && [ -n "$(ls -A "$T3_LAB_ROOT")" ]; then
-    echo "leftover files in ${T3_LAB_ROOT}: $(ls -A "$T3_LAB_ROOT" | tr '\n' ' ')" >&2
+    echo "leftover files in ${T3_LAB_ROOT}: $(find "$T3_LAB_ROOT" -mindepth 1 -maxdepth 1 -printf '%f ')" >&2
     found=1
   fi
   return "$found"
@@ -61,6 +73,7 @@ report_leftovers() {
 # afterwards and keeps the exit code of the run.
 clean_lab() {
   local pids mount
+  # shellcheck disable=SC2086 # $pids is PIDs, one per word.
   for _ in 1 2 3; do
     for mount in $(lab_mounts); do "$fusermount" -uz "$mount" 2>/dev/null || true; done
     pids="$(lab_processes)"

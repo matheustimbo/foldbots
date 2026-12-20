@@ -43,7 +43,7 @@ mise run client-contract-check  # client contract checks in TypeScript and Dart
 
 The two `client-contract-*` tasks install their own pinned Node, Dart, and TypeScript the first time they run. The other tasks need Rust alone.
 
-Contract tests start disposable T3 Code servers on loopback, with temporary profiles. They never read or change your own T3 Code profile.
+Contract tests start disposable T3 Code servers on loopback, with temporary profiles. They never read or change your own T3 Code profile. CI runs them against the pinned stable T3 Code on every pull request.
 
 ## License
 

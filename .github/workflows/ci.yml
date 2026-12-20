@@ -28,6 +28,40 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: mise run check
 
+  # Runs on every pull request and push, with no path filter: the adapter's behavior also depends
+  # on Cargo.lock, the toolchain, and the scripts, and a skipped job would leave a required check
+  # pending. Fork pull requests run here too: `pull_request` gives them no secret and a read-only
+  # token, and the checkout keeps no credential.
+  adapter-contract:
+    name: Adapter contract against stable T3 Code
+    runs-on: ubuntu-24.04
+    # A server that never gets ready costs each of the 20 tests 60 s, and the failure details print
+    # only once all of them end. This leaves room for that and a cold build.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          cache_key_prefix: mise-rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The package alone, keyed on the script that pins its version and SHA-256. fetch-t3.sh
+      # checks a restored package again and downloads it anew if it does not match.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/t3/downloads
+          key: t3-stable-linux-x64-${{ hashFiles('scripts/fetch-t3.sh') }}
+      - id: t3
+        run: |
+          bin="$(scripts/fetch-t3.sh)"
+          echo "bin=${bin}" >> "$GITHUB_OUTPUT"
+      # The pinned stable binary only, even if a runner image ever ships a `t3` of its own.
+      - run: mise run contract
+        env:
+          T3_BINS: stable=${{ steps.t3.outputs.bin }}
+          CARGO_TERM_COLOR: always
+
   client-contract:
     name: Client contract in TypeScript and Dart
     runs-on: ubuntu-24.04
