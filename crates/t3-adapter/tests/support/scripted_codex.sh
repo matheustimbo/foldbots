@@ -2,7 +2,10 @@
 # A stand-in for the Codex app server, of the lab's own making. T3 Code starts it as the
 # `codex` binary of one provider instance. It calls no model and opens no connection: it reads
 # T3 Code's JSON-RPC lines on stdin, writes canned answers on stdout, and runs only the shell and
-# the lab's tools. Every line it reads goes to `received.jsonl` beside it.
+# the lab's tools. It notes in `received.jsonl` beside it the method of every line it reads, and
+# the whole of each answer to one of its own asks. It writes no other part of a line: T3 Code's
+# `thread/start` carries a bearer token for T3 Code's MCP server, which the stand-in only notes
+# came (`"credential":true`).
 #
 # A turn whose text holds `lab-ask:<kind>` makes it ask T3 Code one request of that kind and wait.
 # When T3 Code answers, the turn completes. Kinds: command, file-change, question.
@@ -31,9 +34,15 @@ threads=0
 turns=0
 asks=0
 while IFS= read -r line; do
-  printf '%s\n' "$line" >>"$log"
   method=$(field method "$line")
   id=$(printf '%s' "$line" | grep -o '"id":\("[^"]*"\|[0-9]*\)' | head -n 1 | sed 's/^"id"://')
+  if [ -n "$method" ]; then
+    credential=
+    case "$line" in *'"Authorization"'*) credential=',"credential":true' ;; esac
+    printf '{"method":"%s"%s}\n' "$(printf '%s' "$method" | tr -cd 'A-Za-z0-9/_.-')" "$credential" >>"$log"
+  else
+    case "$id" in '"lab-ask-'*) printf '%s\n' "$line" >>"$log" ;; esac
+  fi
   case "$method" in
     initialize)
       answer "$id" "{\"codexHome\":\"$here/home\",\"platformFamily\":\"unix\",\"platformOs\":\"linux\",\"userAgent\":\"codex_cli_rs/0.179.0 (lab stand-in)\"}" ;;

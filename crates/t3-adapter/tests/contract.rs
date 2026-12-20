@@ -889,6 +889,42 @@ async fn a_scripted_provider_answers_t3_code_and_passes_the_guard() {
     .await;
 }
 
+/// T3 Code hands the Codex app server a bearer token for its own MCP server in `thread/start`. The
+/// scripted provider notes that it came and keeps no copy of it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn the_scripted_provider_keeps_no_credential() {
+    each_binary(|bin| async move {
+        let lab = Lab::start_with_scripted_provider(&bin, SCRIPTED_CODEX).await;
+        let client = lab.operator().await;
+        let (_, thread) = scripted_thread(&lab, &client).await;
+        start_run(&client, &thread, "nothing to ask").await;
+        within("the scripted provider", async {
+            while !lab
+                .scripted_received()
+                .iter()
+                .any(|line| line["method"] == "turn/start")
+            {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        let holding = lab.scripted_files_holding_a_credential();
+        assert!(
+            holding.is_empty(),
+            "the scripted provider wrote a credential to {holding:?}"
+        );
+        assert!(
+            lab.scripted_received()
+                .iter()
+                .any(|line| line["method"] == "thread/start" && line["credential"] == true),
+            "T3 Code sent no credential in thread/start, so this test proves nothing"
+        );
+        lab.finish().await;
+    })
+    .await;
+}
+
 /// Waits until `thread` has a pending request and reads them all.
 async fn wait_for_pending(client: &T3Client, thread: &ThreadId) -> Vec<PendingRequest> {
     within("a pending request", async {

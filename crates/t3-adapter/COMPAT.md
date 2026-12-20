@@ -68,9 +68,10 @@ Differences seen in answers the adapter does not read:
   the shell and the lab's tools, so the process watch still fails on anything else it would start.
   `the_lab_sees_a_scripted_provider_that_runs_another_program` and
   `a_scripted_lab_still_sees_a_provider_t3_code_finds_on_its_own` show the guard still fires.
-- T3 Code sends the Codex app server a bearer token for its own MCP server in `thread/start`. The
-  scripted provider writes what it reads to a file in the lab, which the lab removes; tests never
-  print those lines.
+- T3 Code sends the Codex app server a bearer token for its own MCP server in `thread/start`, as
+  an `Authorization` header. The scripted provider writes no part of it to disk: it notes only the
+  method of each line it reads, that a line carried the header, and its own asks' answers.
+  (`the_scripted_provider_keeps_no_credential`)
 - The installed `t3` wrapper, written by the desktop app, exports
   `T3CODE_CLI_PATH=<real home>/.t3/bin/t3` whatever the environment says, so a lab server started
   through it carries that path. A reviewer read that the server only checks the path's metadata;

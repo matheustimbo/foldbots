@@ -322,7 +322,32 @@ impl Lab {
         self.dir.join("provider")
     }
 
-    /// The JSON-RPC lines T3 Code sent the scripted provider, in order.
+    /// The files the scripted provider wrote that hold a credential, by name only. T3 Code sends
+    /// the Codex app server an `Authorization` header for its own MCP server.
+    pub fn scripted_files_holding_a_credential(&self) -> Vec<PathBuf> {
+        let script = self.scripted_dir().join("codex");
+        let mut found = Vec::new();
+        let mut dirs = vec![self.scripted_dir()];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path != script
+                    && fs::read(&path).is_ok_and(|bytes| {
+                        let text = String::from_utf8_lossy(&bytes);
+                        text.contains("Authorization") || text.contains("Bearer")
+                    })
+                {
+                    found.push(path);
+                }
+            }
+        }
+        found
+    }
+
+    /// What the scripted provider noted of each line T3 Code sent it, in order: the method of a
+    /// request or notification, and the whole of an answer to one of the provider's own asks.
     pub fn scripted_received(&self) -> Vec<serde_json::Value> {
         fs::read_to_string(self.scripted_dir().join("received.jsonl"))
             .unwrap_or_default()
