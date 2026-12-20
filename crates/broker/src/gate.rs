@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use node::BotId;
 use serde_json::{Value, json};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Instant, timeout_at};
 
 use crate::engine::{Engine, EngineError, Launch, ProjectId, ThreadId};
@@ -25,6 +26,8 @@ pub const MAX_MESSAGES: usize = 20;
 pub const MAX_MESSAGE_TEXT: usize = 2000;
 /// A title is cut to this many characters.
 pub const MAX_SHOWN_TITLE: usize = 200;
+/// Engine calls one bot may have running at once.
+pub const MAX_ENGINE_CALLS_PER_BOT: usize = 4;
 
 /// How long the broker waits, per call.
 #[derive(Clone, Copy, Debug)]
@@ -76,6 +79,8 @@ struct State {
     seen: Option<(u64, u64)>,
     /// Launches each bot spent since the broker started. A reload does not refill them.
     launched: HashMap<BotId, u32>,
+    /// Each bot's engine calls running now, up to [`MAX_ENGINE_CALLS_PER_BOT`].
+    engine_calls: HashMap<BotId, Arc<Semaphore>>,
     grants: Grants,
 }
 
@@ -214,7 +219,8 @@ impl<E: Engine> Broker<E> {
         };
         // Everything that decides runs here, under the lock, before the first await, so two calls
         // racing for one budget or one authorization cannot both pass.
-        let plan = match self.plan(bot, call) {
+        // The permit holds one of the bot's engine slots until the call ends or is dropped.
+        let (plan, _permit) = match self.plan(bot, call) {
             Ok(plan) => plan,
             Err(reason) => {
                 entry.verdict = Verdict::Refused(reason);
@@ -253,12 +259,33 @@ impl<E: Engine> Broker<E> {
         value
     }
 
-    fn plan(&self, bot: &BotId, call: Call) -> Result<Plan, Reason> {
+    /// Decides a call. A call that reaches the engine takes one of the bot's engine slots first,
+    /// so a bot at its bound spends no budget or authorization on a call it cannot make.
+    fn plan(
+        &self,
+        bot: &BotId,
+        call: Call,
+    ) -> Result<(Plan, Option<OwnedSemaphorePermit>), Reason> {
         let mut state = self.lock();
         let state = &mut *state;
         let policy = state.policy.as_ref().ok_or(Reason::NoPolicy)?;
         let mine = policy.bot(bot).ok_or(Reason::UnknownBot)?;
-        match call {
+        let permit = match call {
+            Call::ListProjects => None,
+            _ => {
+                let slots = state
+                    .engine_calls
+                    .entry(bot.clone())
+                    .or_insert_with(|| Arc::new(Semaphore::new(MAX_ENGINE_CALLS_PER_BOT)));
+                Some(
+                    slots
+                        .clone()
+                        .try_acquire_owned()
+                        .map_err(|_| Reason::Busy)?,
+                )
+            }
+        };
+        let plan = match call {
             Call::ListProjects => {
                 let projects: Vec<Value> = mine
                     .projects
@@ -314,7 +341,8 @@ impl<E: Engine> Broker<E> {
                 }
                 Ok(Plan::Launch(launch))
             }
-        }
+        }?;
+        Ok((plan, permit))
     }
 
     /// The threads of `projects`, each project checked against the policy again once the engine

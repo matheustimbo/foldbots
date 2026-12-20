@@ -501,3 +501,61 @@ async fn a_listing_is_checked_again_when_the_engine_answers() {
         Some(Verdict::Refused(Reason::OutOfScope))
     );
 }
+
+/// A bot with as many engine calls running as it may have gets its next one refused at once, and
+/// another bot is not slowed by it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_at_its_engine_bound_does_not_delay_another() {
+    let mut lab = Lab::new(&strict_policy(1, 100));
+    lab.engine
+        .set_launch(support::LaunchMode::Slow(Duration::from_millis(800)));
+    let green = lab.exit_socket("green");
+    let blue = Client::new(&lab.exit_socket("blue"));
+    let busy: Vec<_> = (0..broker::MAX_ENGINE_CALLS_PER_BOT)
+        .map(|_| {
+            let green = green.clone();
+            tokio::spawn(async move {
+                Client::new(&green)
+                    .tool(
+                        "thread_launch",
+                        json!({ "projectId": "p-green", "prompt": "x" }),
+                    )
+                    .await
+            })
+        })
+        .collect();
+    support::within("green fills its bound", async {
+        while lab
+            .engine
+            .launching
+            .load(std::sync::atomic::Ordering::SeqCst)
+            < broker::MAX_ENGINE_CALLS_PER_BOT
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+
+    let read = json!({ "threadId": "t-green" });
+    let over = Client::new(&green).tool("thread_read", read.clone()).await;
+    assert_eq!(over.allowed(), None);
+    assert_eq!(
+        lab.broker.decisions().last().map(|d| d.verdict),
+        Some(Verdict::Refused(Reason::Busy))
+    );
+    let started = std::time::Instant::now();
+    let other = blue
+        .tool("thread_read", json!({ "threadId": "t-blue" }))
+        .await;
+    assert!(other.allowed().is_some(), "{other:?}");
+    assert!(
+        started.elapsed() < Duration::from_millis(400),
+        "blue waited {:?}",
+        started.elapsed()
+    );
+    for call in busy {
+        assert!(call.await.expect("task").allowed().is_some());
+    }
+    let after = Client::new(&green).tool("thread_read", read).await;
+    assert!(after.allowed().is_some(), "the bound frees as calls end");
+}

@@ -36,6 +36,11 @@
 //!   `launch` and outside the budget. Another bot, another project or other values are refused
 //!   and leave it pending. Used, it is gone. A reload whose policy takes away the bot's access
 //!   to the project voids it for good, as does a reload that fails.
+//! - **One bot cannot take the engine from the others.** A bot may have
+//!   [`MAX_ENGINE_CALLS_PER_BOT`] engine calls running at once; a call over that is refused at
+//!   once, before it spends budget or an authorization. Four lets a model's parallel tool calls
+//!   through, and keeps a bot to four `t3` processes or engine requests at a time, where its exit
+//!   allows 32 connections.
 //! - **Every call is bounded.** Each engine call has [`Timing::call_deadline`]. A tool call
 //!   answered as an event stream sends a keep-alive every [`Timing::keep_alive`], so a bot that
 //!   hung up is noticed at the next write and its call is dropped. Listings, reads, titles and
@@ -97,7 +102,7 @@ pub use engine::{
     Engine, EngineError, InvalidId, Launch, MAX_ID_LEN, Message, ProjectId, Role, ThreadEntry,
     ThreadId, ThreadView,
 };
-pub use gate::{AuthorizeError, Broker, Timing};
+pub use gate::{AuthorizeError, Broker, MAX_ENGINE_CALLS_PER_BOT, Timing};
 pub use grant::{AuthorizationId, MAX_PENDING_AUTHORIZATIONS};
 pub use log::{Asked, DECISIONS_KEPT, Decision, Operation, Reason, Verdict};
 /// The identity an exit gives its bot, which the engine port names too.

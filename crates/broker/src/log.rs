@@ -64,6 +64,8 @@ pub enum Reason {
     Deadline,
     /// The call was dropped before the engine answered: the bot hung up, or its exit closed.
     Dropped,
+    /// The bot already has [`crate::MAX_ENGINE_CALLS_PER_BOT`] engine calls running.
+    Busy,
 }
 
 /// One decision.

@@ -80,6 +80,8 @@ pub struct FakeEngine {
     world: Arc<Mutex<World>>,
     /// Launch futures dropped before they finished.
     pub abandoned: Arc<AtomicUsize>,
+    /// Launches running now.
+    pub launching: Arc<AtomicUsize>,
 }
 
 pub const PROJECTS: [&str; 3] = ["p-green", "p-blue", "p-common"];
@@ -143,6 +145,22 @@ impl Drop for Abandoned {
     }
 }
 
+/// Counts one running launch until it drops.
+struct Running(Arc<AtomicUsize>);
+
+impl Running {
+    fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(count.clone())
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl Engine for FakeEngine {
     async fn threads(&self, project: &ProjectId) -> Result<Vec<ThreadEntry>, EngineError> {
         let (entries, hold) = {
@@ -174,6 +192,7 @@ impl Engine for FakeEngine {
 
     async fn launch(&self, bot: &BotId, launch: &Launch) -> Result<ThreadId, EngineError> {
         let mode = self.world().mode;
+        let _running = Running::new(&self.launching);
         let mut guard = Abandoned(self.abandoned.clone(), false);
         if let LaunchMode::Slow(wait) = mode {
             tokio::time::sleep(wait).await;
