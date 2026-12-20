@@ -24,7 +24,9 @@
 //! - **Model calls go to one origin.** The exit sends them to the [`Upstream`] origin and nowhere
 //!   else: no redirect is followed (a redirect answer reaches the bot as it came), and no proxy
 //!   from the environment is used. HTTPS is required unless the origin is a loopback address.
-//!   Hop-by-hop headers are dropped both ways, and `host` is set from the origin.
+//!   Hop-by-hop headers are dropped both ways, and `host` is set from the origin. Whatever
+//!   features the workspace turns on for reqwest, the client speaks HTTP/1 only, never retries a
+//!   call on its own, and never decompresses an answer.
 //! - **Model calls carry only allowed headers.** From the bot, only the names in [`FORWARDED`]
 //!   and those that start with one of [`FORWARDED_PREFIXES`] go upstream, plus the bot's own key
 //!   with [`UpstreamAuth::BotSupplied`]. The answer never carries `authorization` or

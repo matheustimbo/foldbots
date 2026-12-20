@@ -182,7 +182,21 @@ impl Upstream {
             // host. No test covers it: setting a proxy variable in a test needs `unsafe`, which
             // the workspace forbids. Checked by reading `ClientBuilder::no_proxy` in reqwest.
             .no_proxy()
-            .connect_timeout(CONNECT_TIMEOUT);
+            .connect_timeout(CONNECT_TIMEOUT)
+            // Set in code, so that a Cargo feature another crate of the workspace turns on for
+            // reqwest cannot change them. HTTP/1 only, even if `http2` is compiled in: no `h2`
+            // in ALPN. No retry of a call on reqwest's own, even of an HTTP/2 refusal. HTTPS
+            // only when the origin is HTTPS. And no decompression of an answer in the host's
+            // memory: these four exist without their features and do nothing then, and with a
+            // feature on they turn it off, so they also stop reqwest from adding
+            // `accept-encoding` to a call.
+            .http1_only()
+            .retry(reqwest::retry::never())
+            .https_only(self.origin.scheme() == "https")
+            .no_gzip()
+            .no_brotli()
+            .no_zstd()
+            .no_deflate();
         if self.origin.scheme() != "https" {
             if self.extra_root.is_some() {
                 return Err(ExitError::InvalidUpstream {

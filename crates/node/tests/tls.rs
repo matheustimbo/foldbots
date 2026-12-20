@@ -44,6 +44,8 @@ async fn a_model_call_over_tls_arrives_with_the_host_credential() {
     assert_eq!(seen.len(), 1);
     assert_eq!(shown(&seen[0].headers, "x-api-key"), ["<host credential>"]);
     assert_eq!(seen[0].body.as_ref(), b"{}");
+    // The upstream offers `h2`; the exit speaks HTTP/1 only, whatever features reqwest has.
+    assert_eq!(upstream.tls().alpn, [Some("http/1.1".to_owned())]);
     assert_eq!(upstream.tls().failed_handshakes, 0);
 }
 

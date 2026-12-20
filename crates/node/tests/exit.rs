@@ -1085,3 +1085,35 @@ async fn a_bot_that_hangs_up_drops_the_tools_call() {
         .await
         .expect("dropped");
 }
+
+#[tokio::test]
+async fn a_compressed_answer_reaches_the_bot_as_the_upstream_sent_it() {
+    // Not valid gzip on purpose: a client that tried to decompress it would fail the answer.
+    const COMPRESSED: &[u8] = b"\x1f\x8b\x08\x00not really gzip";
+    let lab = Lab::new();
+    let upstream = FakeUpstream::start(|_| {
+        Response::builder()
+            .header("content-encoding", "gzip")
+            .body(body(COMPRESSED))
+            .expect("response")
+    })
+    .await;
+    let tools = Tools::default();
+    let exit = lab.exit("bot-a", &upstream.origin, &tools);
+
+    // The bot asks for no encoding, so none may be asked for on its behalf.
+    let response = send(exit.socket(), post("/v1/messages", "{}")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-encoding"], "gzip");
+    let answer = within("answer", response.into_body().collect())
+        .await
+        .expect("answer")
+        .to_bytes();
+    assert_eq!(answer.as_ref(), COMPRESSED);
+    let seen = upstream.seen();
+    assert!(
+        !seen[0].headers.contains_key("accept-encoding"),
+        "{:?}",
+        seen[0].headers.get("accept-encoding")
+    );
+}
