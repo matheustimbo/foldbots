@@ -1,0 +1,12 @@
+{
+  "seq": "1",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "taskStateChanged",
+    "taskId": "t_1",
+    "botId": "bot_1",
+    "state": {
+      "state": "suspended"
+    }
+  }
+}

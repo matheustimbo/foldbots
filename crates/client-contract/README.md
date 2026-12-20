@@ -9,6 +9,7 @@ The Rust types in `src/` are the source of truth. Everything else is generated f
 | `src/` | The contract types, the glossary (in `lib.rs`), and `CONTRACT_VERSION` |
 | `schema.json` | The JSON Schema, emitted by schemars from the Rust types |
 | `golden/v<N>/` | The fixtures recorded for each contract version, with a `manifest.json` |
+| `must-reject/` | Inputs every language must refuse, written by hand, with a `manifest.json` |
 | `codegen/schema2code.mjs` | The generator from `schema.json` to TypeScript and Dart. It is a Node script with no dependencies |
 | `../../packages/client-contract-ts` | The generated TypeScript package (`src/index.ts`) and its checks (`check/`) |
 | `../../packages/client-contract-dart` | The generated Dart package (`lib/`) and its checks (`tool/`) |
@@ -29,7 +30,7 @@ mise run client-contract-check  # everything below, in all three languages
 3. **Type-level checks.**
    - Mixed-up ids do not compile in Rust, TypeScript, or Dart.
    - The step adds an event kind and an enum value to a copy of the schema. The exhaustive matches in `check/describe.ts` and `tool/describe.dart` must then stop compiling, and the Rust matches in `label.rs` must refuse a missing arm.
-4. **Round trip and compatibility.** TypeScript and Dart decode and re-encode every fixture of every recorded version. Then `client-contract verify` compares their output with Rust's.
+4. **Round trip and compatibility.** TypeScript and Dart decode and re-encode every fixture of every recorded version. Then `client-contract verify` compares their output with Rust's. It also checks that each language refused every input in `must-reject/`, and prints the counts per language.
 
 ## The wire
 
@@ -71,6 +72,17 @@ An unknown kind is not the same as a malformed known one. A known member with a 
 5. Run `mise run check` and `mise run client-contract-check`, and commit the generated files with the change.
 
 A new version does not mean a breaking change. It means the recorded examples changed. Every old version must still pass.
+
+## The must-reject corpus
+
+`must-reject/` holds inputs the contract refuses: a `Uint64` with a leading zero, an enum value written as an object, a known kind with a missing field. Each case is a file of raw JSON text. `must-reject/manifest.json` lists each case with its envelope and the rule it breaks. The gate feeds the same bytes to Rust, TypeScript, and Dart, and fails if any language accepts one. `mise run check` runs the Rust half.
+
+The corpus lives apart from `golden/` because the two change in opposite ways. A golden set records what one version writes, and it never changes once published. The corpus records what the current contract refuses. It has no version, and it grows:
+
+- When two languages disagree on an input, add the input here first, then fix the code.
+- Remove a case only when the contract deliberately starts to accept that input, and say so in the commit.
+
+The case files are written by hand. They are inputs, not generated output.
 
 ## When the compatibility gate fails
 

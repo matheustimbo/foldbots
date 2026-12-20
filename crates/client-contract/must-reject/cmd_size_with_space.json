@@ -1,0 +1,16 @@
+{
+  "commandId": "cmd_1",
+  "command": {
+    "type": "postMessage",
+    "channelId": "ch_1",
+    "text": "hi",
+    "attachments": [
+      {
+        "attachmentId": "att_a",
+        "mediaType": "image/png",
+        "sizeBytes": "1 ",
+        "sha256": "e3b0"
+      }
+    ]
+  }
+}

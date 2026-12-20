@@ -1,7 +1,8 @@
 // Decodes every recorded fixture with the generated Dart, encodes it again, and writes the
-// result and the kinds it decoded to, for `client-contract verify` to compare with Rust.
+// result and the kinds it decoded to, for `client-contract verify` to compare with Rust. Then
+// decodes every input of the must-reject corpus and writes whether it was refused.
 //
-//   dart run tool/roundtrip.dart <golden-dir> <out-dir>
+//   dart run tool/roundtrip.dart <golden-dir> <must-reject-dir> <out-dir>
 
 import 'dart:convert';
 import 'dart:io';
@@ -27,13 +28,13 @@ final _codecs = <String, _Codec>{
 };
 
 void main(List<String> args) {
-  if (args.length != 2) {
+  if (args.length != 3) {
     stderr.writeln(
-      'usage: dart run tool/roundtrip.dart <golden-dir> <out-dir>',
+      'usage: dart run tool/roundtrip.dart <golden-dir> <must-reject-dir> <out-dir>',
     );
     exit(2);
   }
-  final [golden, out] = args;
+  final [golden, mustReject, out] = args;
   final versions = Directory(golden)
       .listSync()
       .whereType<Directory>()
@@ -58,6 +59,23 @@ void main(List<String> args) {
     }
     File('${into.path}/labels.json').writeAsStringSync(jsonEncode(labels));
   }
+
+  final manifest = _read('$mustReject/manifest.json') as Map<String, Object?>;
+  final cases = manifest['cases'] as Map<String, Object?>;
+  final results = <String, String>{};
+  for (final MapEntry(key: name, value: entry) in cases.entries) {
+    final codec = _codecs[(entry as Map<String, Object?>)['envelope']]!;
+    // Only a refusal counts. Any other error is a bug in the decoder and stops the run.
+    try {
+      results[name] =
+          'accepted: ${codec.describe(_read('$mustReject/$name.json'))}';
+    } on ContractDecodeError catch (e) {
+      results[name] = 'rejected: $e';
+    } on FormatException catch (e) {
+      results[name] = 'rejected: $e';
+    }
+  }
+  File('$out/must-reject.json').writeAsStringSync(jsonEncode(results));
 }
 
 Object? _read(String path) => jsonDecode(File(path).readAsStringSync());

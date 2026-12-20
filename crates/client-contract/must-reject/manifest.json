@@ -1,0 +1,92 @@
+{
+  "cases": {
+    "cmd_decision_as_tagged_object": {
+      "envelope": "command",
+      "why": "An enum value is a string. Rust's derive took the externally tagged form."
+    },
+    "cmd_decision_as_number": {
+      "envelope": "command",
+      "why": "An enum value is a string."
+    },
+    "evt_suspend_reason_as_tagged_object": {
+      "envelope": "event",
+      "why": "An enum value is a string. Rust's derive took the externally tagged form."
+    },
+    "evt_seq_21_digits_with_leading_zeros": {
+      "envelope": "event",
+      "why": "A Uint64 has one spelling. Rust took any run of digits."
+    },
+    "evt_seq_with_leading_zero": {
+      "envelope": "event",
+      "why": "A Uint64 has one spelling, without leading zeros."
+    },
+    "evt_seq_above_u64_max": {
+      "envelope": "event",
+      "why": "A Uint64 is at most 18446744073709551615."
+    },
+    "evt_seq_as_number": {
+      "envelope": "event",
+      "why": "A Uint64 travels as a string."
+    },
+    "evt_seq_with_sign": {
+      "envelope": "event",
+      "why": "A Uint64 has no sign."
+    },
+    "cmd_size_with_space": {
+      "envelope": "command",
+      "why": "A Uint64 has no spaces."
+    },
+    "evt_reaction_count_above_u32": {
+      "envelope": "event",
+      "why": "A u32 is at most 4294967295."
+    },
+    "evt_reaction_count_negative": {
+      "envelope": "event",
+      "why": "A u32 is not negative."
+    },
+    "evt_reaction_count_fraction": {
+      "envelope": "event",
+      "why": "An integer has no fraction."
+    },
+    "evt_reactions_as_array": {
+      "envelope": "event",
+      "why": "A map is an object."
+    },
+    "evt_event_without_tag": {
+      "envelope": "event",
+      "why": "A union member carries its tag."
+    },
+    "cmd_tag_as_number": {
+      "envelope": "command",
+      "why": "A tag is a string."
+    },
+    "evt_known_kind_missing_field": {
+      "envelope": "event",
+      "why": "A known kind with a missing field is malformed, not unknown."
+    },
+    "evt_suspended_without_reason": {
+      "envelope": "event",
+      "why": "A known nested member with a missing field is malformed."
+    },
+    "evt_nullable_field_absent": {
+      "envelope": "event",
+      "why": "A nullable field is always present."
+    },
+    "evt_optional_field_wrong_type": {
+      "envelope": "event",
+      "why": "An optional field, when present, has its type."
+    },
+    "evt_author_as_string": {
+      "envelope": "event",
+      "why": "A union member is an object."
+    },
+    "cmd_id_as_number": {
+      "envelope": "command",
+      "why": "An id is a string."
+    },
+    "cmd_envelope_as_array": {
+      "envelope": "command",
+      "why": "An envelope is an object."
+    }
+  }
+}

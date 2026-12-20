@@ -1,0 +1,8 @@
+{
+  "commandId": "cmd_1",
+  "command": {
+    "type": "answerAuthorization",
+    "authorizationId": "auth_1",
+    "decision": 1
+  }
+}

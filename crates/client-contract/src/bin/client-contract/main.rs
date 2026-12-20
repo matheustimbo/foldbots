@@ -8,6 +8,8 @@
 //!     Checks every recorded version: the current contract decodes each fixture to the recorded
 //!     kinds and writes back everything it read. Then checks what each client wrote after
 //!     decoding and re-encoding the same fixtures (`<dir>/v<N>/<name>.json`, `<dir>/v<N>/labels.json`).
+//!     Then checks that the current contract refuses every input in must-reject/, and so does
+//!     each client (`<dir>/must-reject.json`).
 //! ```
 
 mod fixtures;
@@ -26,7 +28,8 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("write") => write(&crate_dir()),
         Some("verify") => clients(&args[1..]).and_then(|clients| {
-            let report = verify(&crate_dir().join("golden"), &clients)?;
+            let mut report = verify(&crate_dir().join("golden"), &clients)?;
+            verify_must_reject(&crate_dir().join("must-reject"), &clients, &mut report)?;
             println!("{}", report.summary());
             if report.failures.is_empty() {
                 Ok(())
@@ -202,7 +205,10 @@ fn holds(wider: &Value, narrower: &Value) -> bool {
 
 #[derive(Default)]
 pub struct Report {
+    /// Recorded fixtures each language read as recorded.
     pub passed: BTreeMap<String, usize>,
+    /// Must-reject inputs each language refused.
+    pub rejected: BTreeMap<String, usize>,
     pub failures: Vec<String>,
 }
 
@@ -213,13 +219,26 @@ impl Report {
             Err(why) => self.failures.push(format!("FAIL {who} {at}: {why}")),
         }
     }
+    fn refuse(&mut self, who: &str, at: &str, result: Result<(), String>) {
+        match result {
+            Ok(()) => *self.rejected.entry(who.into()).or_default() += 1,
+            Err(why) => self.failures.push(format!("FAIL {who} {at}: {why}")),
+        }
+    }
     fn summary(&self) -> String {
-        let passed: Vec<String> = self
-            .passed
-            .iter()
-            .map(|(who, n)| format!("{who} {n} passed"))
-            .collect();
-        format!("{}, {} failed", passed.join(", "), self.failures.len())
+        let counts = |counts: &BTreeMap<String, usize>, what: &str| {
+            counts
+                .iter()
+                .map(|(who, n)| format!("{who} {n} {what}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        format!(
+            "golden: {}\nmust reject: {}\n{} failed",
+            counts(&self.passed, "passed"),
+            counts(&self.rejected, "rejected"),
+            self.failures.len()
+        )
     }
 }
 
@@ -334,6 +353,70 @@ pub fn verify(golden: &Path, clients: &[(String, PathBuf)]) -> Result<Report, St
     Ok(report)
 }
 
+/// Checks that the current contract refuses every input in the must-reject corpus, and so does
+/// every client. Each client writes `<dir>/must-reject.json`: for each case, `rejected: <why>` or
+/// `accepted: <label>`.
+pub fn verify_must_reject(
+    dir: &Path,
+    clients: &[(String, PathBuf)],
+    report: &mut Report,
+) -> Result<(), String> {
+    let manifest = read_json(&dir.join("manifest.json"))?;
+    let cases = manifest["cases"]
+        .as_object()
+        .ok_or("must-reject/manifest.json without cases")?;
+    let mut files: Vec<String> = read_recording(dir)?
+        .into_keys()
+        .filter(|name| name != "manifest.json")
+        .collect();
+    let mut listed: Vec<String> = cases.keys().map(|name| format!("{name}.json")).collect();
+    files.sort();
+    listed.sort();
+    if files != listed {
+        return Err(format!(
+            "must-reject/manifest.json lists {listed:?}, the folder holds {files:?}"
+        ));
+    }
+    let client_results: Vec<(&String, Value)> = clients
+        .iter()
+        .map(|(lang, out)| {
+            (
+                lang,
+                read_json(&out.join("must-reject.json")).unwrap_or(Value::Null),
+            )
+        })
+        .collect();
+    for (name, case) in cases {
+        let at = format!("must-reject/{name}");
+        let envelope = case["envelope"].as_str().unwrap_or_default();
+        if !matches!(envelope, "command" | "event") {
+            return Err(format!("{at}: unknown envelope {envelope:?}"));
+        }
+        let path = dir.join(format!("{name}.json"));
+        let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let ours = serde_json::from_str(&text)
+            .map_err(|e| e.to_string())
+            .and_then(|value: Value| Decoded::read(envelope, &value));
+        report.refuse(
+            "rust",
+            &at,
+            match ours {
+                Ok(decoded) => Err(format!("accepted it as `{}`", decoded.label())),
+                Err(_) => Ok(()),
+            },
+        );
+        for (lang, results) in &client_results {
+            let result = match results.get(name).and_then(Value::as_str) {
+                None => Err("no result written".into()),
+                Some(result) if result.starts_with("rejected: ") => Ok(()),
+                Some(result) => Err(result.into()),
+            };
+            report.refuse(lang, &at, result);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,6 +442,15 @@ mod tests {
             "{} differs from the fixture set. {REGENERATE}",
             dir.display()
         );
+    }
+
+    #[test]
+    fn every_must_reject_input_fails_in_rust() {
+        let mut report = Report::default();
+        verify_must_reject(&crate_dir().join("must-reject"), &[], &mut report)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(report.failures.is_empty(), "{}", report.failures.join("\n"));
+        assert!(report.rejected.get("rust").is_some_and(|n| *n > 0));
     }
 
     #[test]

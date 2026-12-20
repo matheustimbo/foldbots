@@ -5,7 +5,8 @@
 #   3. type-level checks: mixed-up ids are refused, and exhaustive matches stop compiling when
 #      a kind is added, in Rust, TypeScript, and Dart
 #   4. round trip and compatibility: TypeScript and Dart decode and re-encode every recorded
-#      fixture of every version, and Rust compares the result with its own
+#      fixture of every version, and Rust compares the result with its own. Every language must
+#      refuse every input in the must-reject corpus
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -71,9 +72,9 @@ for addition in event-kind enum-value; do
     "tool/describe.dart.*non_exhaustive_switch" bash -c "cd '$grown/dart' && dart analyze"
 done
 
-step "4/4 round trip and compatibility of every recorded version"
-node "$ts/check/roundtrip.mjs" "$crate/golden" "$work/out/ts"
-(cd "$dart_pkg" && dart run tool/roundtrip.dart "$root/$crate/golden" "$work/out/dart")
+step "4/4 round trip and compatibility of every recorded version, and the must-reject corpus"
+node "$ts/check/roundtrip.mjs" "$crate/golden" "$crate/must-reject" "$work/out/ts"
+(cd "$dart_pkg" && dart run tool/roundtrip.dart "$root/$crate/golden" "$root/$crate/must-reject" "$work/out/dart")
 cargo run --quiet -p client-contract -- verify --client "ts=$work/out/ts" --client "dart=$work/out/dart"
 
 echo "== client contract: every check passed in $((SECONDS - started))s"
