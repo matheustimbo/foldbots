@@ -13,7 +13,7 @@ use http::header::{ACCEPT, CONTENT_TYPE, HeaderName};
 use http::{HeaderMap, Request, Response, StatusCode};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Full};
-use hyper::body::{Body as _, Incoming};
+use hyper::body::{Body as _, Frame, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -282,7 +282,22 @@ async fn forward<T>(shared: &Shared<T>, request: Request<Incoming>) -> Response<
     };
     let mut answer: Response<reqwest::Body> = answer.into();
     answer_headers(answer.headers_mut());
-    answer.map(|stream| stream.map_err(Into::into).boxed_unsync())
+    answer.map(|stream| {
+        stream
+            .map_frame(without_trailers)
+            .map_err(Into::into)
+            .boxed_unsync()
+    })
+}
+
+/// Trailers are headers at the end of an answer, and pass none of the checks the head does, so
+/// the bot gets none. A trailer frame becomes an empty piece of data, which hyper does not write.
+fn without_trailers(frame: Frame<Bytes>) -> Frame<Bytes> {
+    if frame.is_trailers() {
+        Frame::data(Bytes::new())
+    } else {
+        frame
+    }
 }
 
 /// Reads the bot's whole body, up to `cap` bytes, into memory held once. A failure is the

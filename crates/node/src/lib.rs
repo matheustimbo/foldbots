@@ -30,7 +30,8 @@
 //! - **Model calls carry only allowed headers.** From the bot, only the names in [`FORWARDED`]
 //!   and those that start with one of [`FORWARDED_PREFIXES`] go upstream, plus the bot's own key
 //!   with [`UpstreamAuth::BotSupplied`]. The answer never carries `authorization` or
-//!   `x-api-key`, so an upstream that echoes request headers cannot hand the credential back.
+//!   `x-api-key`, and never a trailer, so an upstream that echoes request headers cannot hand
+//!   the credential back.
 //! - **Answers stream.** The upstream's answer reaches the bot as it arrives, and a bot that
 //!   hangs up drops the upstream connection, with the one exception below.
 //! - **Failures are answers.** A body over its route's cap, [`MAX_MODEL_BODY`] for a model call
@@ -118,8 +119,8 @@
 //!   sends a single byte more, and then hangs up leaves its model call running until the answer
 //!   ends or the upstream is silent for [`Limits::upstream_silence`]. The call keeps its
 //!   connection's place under the cap meanwhile, so the cap bounds how many a bot can leave.
-//! - **The upstream's answer is trusted.** Apart from hop-by-hop headers, `authorization` and
-//!   `x-api-key`, it reaches the bot as it came.
+//! - **The upstream's answer is trusted.** Apart from hop-by-hop headers, `authorization`,
+//!   `x-api-key` and trailers, it reaches the bot as it came.
 //! - **A bot can stall itself.** A bot that opens [`Limits::max_connections`] connections and
 //!   sends nothing holds them until [`HEADER_READ_TIMEOUT`], and its next connection waits
 //!   until then. Only its own exit is affected. A client that keeps more idle connections open

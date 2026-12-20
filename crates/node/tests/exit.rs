@@ -1125,3 +1125,47 @@ async fn a_compressed_answer_reaches_the_bot_as_the_upstream_sent_it() {
         seen[0].headers.get("accept-encoding")
     );
 }
+
+#[tokio::test]
+async fn trailers_from_the_upstream_never_reach_the_bot() {
+    // The upstream names its trailers in the head and sends a credential among them.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let origin = format!("http://{}", listener.local_addr().expect("addr"));
+    let _upstream = background(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        read_head(&mut stream).await;
+        let _ = stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\
+                  trailer: x-api-key, x-upstream-note\r\n\r\n\
+                  5\r\nhello\r\n0\r\n\
+                  x-api-key: echoed-credential\r\nx-upstream-note: kept-out\r\n\r\n",
+            )
+            .await;
+        let mut rest = Vec::new();
+        let _ = stream.read_to_end(&mut rest).await;
+    });
+    let lab = Lab::new();
+    let tools = Tools::default();
+    let exit = lab.exit("bot-a", &origin, &tools);
+
+    // The bot says it accepts trailers, and reads until the exit closes after the answer.
+    let mut bot = UnixStream::connect(exit.socket()).await.expect("connect");
+    bot.write_all(
+        b"POST /v1/messages HTTP/1.1\r\nhost: x\r\nte: trailers\r\nconnection: close\r\n\
+          content-length: 2\r\n\r\n{}",
+    )
+    .await
+    .expect("write");
+    let mut answer = Vec::new();
+    within("the whole answer", bot.read_to_end(&mut answer))
+        .await
+        .expect("read");
+    let answer = String::from_utf8_lossy(&answer);
+    assert_eq!(status_of(&answer), 200, "{answer}");
+    // The body ends with the last chunk and no trailer field after it.
+    assert!(answer.ends_with("\r\n5\r\nhello\r\n0\r\n\r\n"), "{answer}");
+    for value in ["echoed-credential", "kept-out"] {
+        assert!(!answer.contains(value), "{value} reached the bot: {answer}");
+    }
+}
