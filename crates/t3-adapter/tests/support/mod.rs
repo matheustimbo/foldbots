@@ -407,6 +407,47 @@ impl Lab {
         .expect("connect")
     }
 
+    /// A WebSocket to this lab's server without the adapter, for the frames the adapter hides.
+    pub async fn raw_socket(&self, scopes: &[Scope]) -> RawSocket {
+        let mut args = vec!["auth", "session", "issue", "--token-only", "--ttl", "30m"];
+        for scope in scopes {
+            args.extend(["--scope", scope.as_str()]);
+        }
+        let output = within("t3 auth session issue", self.cli().command(&args).output())
+            .await
+            .expect("t3 auth session issue runs");
+        assert!(output.status.success(), "t3 auth session issue failed");
+        let token = String::from_utf8(output.stdout).expect("token is UTF-8");
+        let base = self.endpoint().url().clone();
+        let answer: serde_json::Value = within(
+            "websocket ticket",
+            reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .expect("http client")
+                .post(base.join("/api/auth/websocket-ticket/rpc").expect("url"))
+                .bearer_auth(token.trim())
+                .send(),
+        )
+        .await
+        .expect("ticket request")
+        .bytes()
+        .await
+        .ok()
+        .and_then(|body| serde_json::from_slice(&body).ok())
+        .expect("ticket answer");
+        let mut url = base.join("/ws").expect("url");
+        let _ = url.set_scheme("ws");
+        url.query_pairs_mut()
+            .append_pair("orchestrationProtocol", "2")
+            .append_pair("clientSurface", "web")
+            .append_pair("wsTicket", answer["ticket"].as_str().expect("ticket"));
+        within("websocket", tokio_tungstenite::connect_async(url.as_str()))
+            .await
+            .expect("websocket")
+            .0
+    }
+
     /// A client that reads and operates, the scopes of an ordinary app session.
     pub async fn operator(&self) -> T3Client {
         self.client(&[Scope::OrchestrationRead, Scope::OrchestrationOperate])
@@ -501,6 +542,37 @@ impl Drop for Lab {
         self.reap();
         sweep(&self.dir);
         let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+pub type RawSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Sends one frame on a raw socket.
+pub async fn send_frame(socket: &mut RawSocket, frame: serde_json::Value) {
+    use futures_util::SinkExt;
+    socket
+        .send(tokio_tungstenite::tungstenite::Message::text(
+            frame.to_string(),
+        ))
+        .await
+        .expect("send frame");
+}
+
+/// The frames of the next text message on a raw socket.
+pub async fn next_frames(socket: &mut RawSocket) -> Vec<serde_json::Value> {
+    use futures_util::StreamExt;
+    loop {
+        let message = within("a frame", socket.next())
+            .await
+            .expect("socket open")
+            .expect("socket readable");
+        if let tokio_tungstenite::tungstenite::Message::Text(text) = message {
+            return match serde_json::from_str(&text).expect("frame is JSON") {
+                serde_json::Value::Array(frames) => frames,
+                frame => vec![frame],
+            };
+        }
     }
 }
 

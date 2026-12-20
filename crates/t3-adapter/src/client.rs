@@ -1,5 +1,6 @@
 //! The client: one WebSocket for RPC, plain HTTP for the environment, uploads, and downloads.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::marker::PhantomData;
 use std::time::Duration;
@@ -17,7 +18,7 @@ use crate::ids::AttachmentId;
 use crate::model::{Attachment, AttachmentKind, EnvironmentDescriptor};
 use crate::rpc::{AssetResource, CreateAssetUrl, CreateUploadUrl, Disposition, Rpc, StreamRpc};
 use crate::secret::{SessionToken, SignedPath, WsTicket};
-use crate::transport::{CallError, StreamItems, Transport};
+use crate::transport::{CallError, Stream, Transport};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -256,20 +257,19 @@ impl T3Client {
     }
 
     /// Opens a stream and waits for its first item, so a refusal fails here and not on `next`.
+    /// A stream that sends nothing within the timeout is interrupted.
     pub async fn subscribe<R: StreamRpc>(&self, request: R) -> Result<Subscription<R::Item>> {
-        let mut items = self.transport.stream(R::TAG, payload(R::TAG, &request)?);
-        let first = tokio::time::timeout(self.timeout, items.recv())
-            .await
-            .map_err(|_| T3Error::Timeout { tag: R::TAG })?
-            .transpose()
-            .map_err(|error| call_error(R::TAG, error))?;
-        Ok(Subscription {
+        let mut subscription = Subscription {
             tag: R::TAG,
-            first,
+            buffered: VecDeque::new(),
             ended: false,
-            items,
+            stream: self.transport.stream(R::TAG, payload(R::TAG, &request)?),
             item: PhantomData,
-        })
+        };
+        tokio::time::timeout(self.timeout, subscription.fill())
+            .await
+            .map_err(|_| T3Error::Timeout { tag: R::TAG })??;
+        Ok(subscription)
     }
 
     /// Uploads a file the way T3 Code's own clients do. The answer goes on a message's
@@ -349,6 +349,8 @@ fn call_error(tag: &'static str, error: CallError) -> T3Error {
     match error {
         CallError::Disconnected => T3Error::Disconnected,
         CallError::Failure(cause) => T3Error::Rejected { tag, cause },
+        CallError::Defect(defect) => T3Error::Defect { tag, defect },
+        CallError::Protocol(detail) => T3Error::Decode { tag, detail },
     }
 }
 
@@ -374,31 +376,44 @@ fn socket_error(error: tungstenite::Error) -> T3Error {
     }
 }
 
-/// The items of one stream call, in order. After `Disconnected` or a rejection it ends.
+/// The items of one stream call, in order. After an error it ends.
+///
+/// Each chunk T3 Code sends is acked when `next` takes it, so a consumer that stops reading
+/// pauses the stream on the server. The subscription keeps the connection open, even after its
+/// `T3Client` is dropped. Dropping it tells T3 Code to stop the stream.
 pub struct Subscription<T> {
     tag: &'static str,
-    first: Option<Value>,
+    buffered: VecDeque<Value>,
     ended: bool,
-    items: StreamItems,
+    stream: Stream,
     item: PhantomData<fn() -> T>,
+}
+
+impl<T> Subscription<T> {
+    /// Waits until an item is buffered or the stream has ended. An error ends the stream.
+    async fn fill(&mut self) -> Result<()> {
+        while self.buffered.is_empty() && !self.ended {
+            match self.stream.next_chunk().await {
+                Some(Ok(values)) => self.buffered.extend(values),
+                Some(Err(error)) => {
+                    self.ended = true;
+                    return Err(call_error(self.tag, error));
+                }
+                None => self.ended = true,
+            }
+        }
+        Ok(())
+    }
 }
 
 impl<T: DeserializeOwned> Subscription<T> {
     pub async fn next(&mut self) -> Option<Result<T>> {
-        if self.ended {
-            return None;
+        if let Err(error) = self.fill().await {
+            return Some(Err(error));
         }
-        let next = match self.first.take() {
-            Some(value) => Ok(value),
-            None => self.items.recv().await?,
-        };
-        Some(match next {
-            Ok(value) => decode(self.tag, value),
-            Err(error) => {
-                self.ended = true;
-                Err(call_error(self.tag, error))
-            }
-        })
+        self.buffered
+            .pop_front()
+            .map(|value| decode(self.tag, value))
     }
 }
 

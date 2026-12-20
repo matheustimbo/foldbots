@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use serde::Serialize;
+use serde_json::json;
 use support::*;
 use t3_adapter::cli::Scope;
 use t3_adapter::command::Command;
@@ -248,6 +249,156 @@ async fn a_subscription_delivers_another_clients_messages() {
         }
         assert_eq!(seen, sent);
         assert!(chunks > 20, "only {chunks} items");
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// The frame the adapter sends when a subscription is dropped, checked without the adapter: T3
+/// Code ends the stream with an `Exit` and the connection goes on.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn an_interrupt_ends_a_stream_and_the_connection_goes_on() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let operator = lab.operator().await;
+        let (_, thread) = project_and_thread(&lab, &operator).await;
+        let mut socket = lab.raw_socket(&[Scope::OrchestrationRead]).await;
+        send_frame(
+            &mut socket,
+            json!({ "_tag": "Request", "id": "1", "tag": "orchestration.subscribeThread",
+                    "payload": { "threadId": thread.as_str() }, "headers": [] }),
+        )
+        .await;
+        let first = next_frames(&mut socket).await;
+        assert!(
+            first
+                .iter()
+                .any(|f| f["_tag"] == "Chunk" && f["requestId"] == "1"),
+            "{first:?}"
+        );
+        send_frame(&mut socket, json!({ "_tag": "Ack", "requestId": "1" })).await;
+        send_frame(
+            &mut socket,
+            json!({ "_tag": "Interrupt", "requestId": "1" }),
+        )
+        .await;
+
+        let mut ended = false;
+        while !ended {
+            for frame in next_frames(&mut socket).await {
+                assert_ne!(frame["_tag"], "Defect", "{frame}");
+                ended |= frame["_tag"] == "Exit" && frame["requestId"] == "1";
+            }
+        }
+        send_frame(
+            &mut socket,
+            json!({ "_tag": "Request", "id": "2", "tag": "server.getSettings",
+                    "payload": {}, "headers": [] }),
+        )
+        .await;
+        let answer = next_frames(&mut socket).await;
+        assert!(
+            answer.iter().any(|f| f["_tag"] == "Exit"
+                && f["requestId"] == "2"
+                && f["exit"]["_tag"] == "Success"),
+            "{answer:?}"
+        );
+        drop(socket);
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// A consumer that stops reading pauses the stream, and nothing is lost when it reads again.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_slow_consumer_gets_every_item_after_a_pause() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let writer = lab.operator().await;
+        let (_, thread) = project_and_thread(&lab, &writer).await;
+        let mut stream = lab
+            .client(&[Scope::OrchestrationRead])
+            .await
+            .subscribe(SubscribeThread {
+                thread_id: thread.clone(),
+            })
+            .await
+            .expect("subscribe");
+        let mut sent = Vec::new();
+        for n in 0..20 {
+            let message = deferred(&thread, &format!("while nobody reads {n}"));
+            sent.push(message.message_id.clone());
+            dispatch(&writer, Command::MessageDispatch(message)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+
+        let mut seen = Vec::new();
+        let mut items = 0;
+        while seen.len() < sent.len() {
+            let item = within(&format!("item {items}, saw {}", seen.len()), stream.next())
+                .await
+                .expect("stream open")
+                .expect("item decodes");
+            items += 1;
+            if let ThreadStreamItem::Event {
+                event: ThreadEvent::MessageUpdated(message),
+                ..
+            } = item
+                && sent.contains(&message.id)
+                && !seen.contains(&message.id)
+            {
+                seen.push(message.id);
+            }
+        }
+        assert_eq!(seen, sent);
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// Dropping a subscription leaves its client working, and a subscription keeps working after its
+/// client is dropped.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn subscriptions_and_clients_outlive_each_other() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let writer = lab.operator().await;
+        let (_, thread) = project_and_thread(&lab, &writer).await;
+        let reader = lab.client(&[Scope::OrchestrationRead]).await;
+        let subscribe = || {
+            reader.subscribe(SubscribeThread {
+                thread_id: thread.clone(),
+            })
+        };
+        drop(subscribe().await.expect("first subscribe"));
+        let mut kept = subscribe().await.expect("second subscribe");
+        within(
+            "a call after a dropped subscription",
+            reader.call(GetSettings {}),
+        )
+        .await
+        .expect("the client still answers");
+        drop(reader);
+
+        let message = deferred(&thread, "after the client is gone");
+        dispatch(&writer, Command::MessageDispatch(message.clone())).await;
+        loop {
+            let item = within("the kept stream", kept.next())
+                .await
+                .expect("stream open")
+                .expect("item decodes");
+            if let ThreadStreamItem::Event {
+                event: ThreadEvent::MessageUpdated(stored),
+                ..
+            } = item
+                && stored.id == message.message_id
+            {
+                break;
+            }
+        }
         lab.finish().await;
     })
     .await;

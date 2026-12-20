@@ -45,6 +45,11 @@ pub enum T3Error {
     #[error("{tag} was rejected: {}", excerpt(cause))]
     Rejected { tag: &'static str, cause: Value },
 
+    /// T3 Code reported a protocol defect, a failure of the connection and not of one call. The
+    /// adapter closes the connection, and every call on it ends with this.
+    #[error("{tag} ended: T3 Code reported a protocol defect: {}", excerpt(defect))]
+    Defect { tag: &'static str, defect: Value },
+
     /// T3 Code answered with a shape this adapter does not know. This is how API drift shows up.
     #[error("{tag} answered a shape the adapter does not know: {detail}")]
     Decode { tag: &'static str, detail: String },

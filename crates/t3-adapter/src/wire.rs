@@ -1,8 +1,11 @@
-//! The frames of T3 Code's WebSocket RPC. The client sends `Request` and `Ack`; the server sends
-//! `Chunk` for each part of a stream and `Exit` when a call ends.
+//! The frames of T3 Code's WebSocket RPC. The client sends `Request`, `Ack`, and `Interrupt`;
+//! the server sends `Chunk` for each part of a stream, `Exit` when a call ends, and `Defect` when
+//! the connection itself failed.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::error::decode_detail;
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "_tag")]
@@ -14,6 +17,10 @@ pub(crate) enum ClientFrame<'a> {
         headers: [(); 0],
     },
     Ack {
+        #[serde(rename = "requestId")]
+        request_id: &'a str,
+    },
+    Interrupt {
         #[serde(rename = "requestId")]
         request_id: &'a str,
     },
@@ -32,9 +39,13 @@ pub(crate) enum ServerFrame {
         request_id: String,
         exit: Exit,
     },
-    /// A frame this adapter does not act on.
-    #[serde(other)]
-    Other,
+    Defect {
+        #[serde(default)]
+        defect: Value,
+    },
+    /// A frame of a tag this adapter does not act on, such as `Pong`.
+    #[serde(skip)]
+    Ignored,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -53,12 +64,26 @@ pub(crate) fn encode(frame: &ClientFrame<'_>) -> String {
     serde_json::to_string(frame).expect("a client frame always serializes")
 }
 
-/// One WebSocket message holds one frame or an array of frames.
-pub(crate) fn decode(text: &str) -> serde_json::Result<Vec<ServerFrame>> {
-    if text.trim_start().starts_with('[') {
-        serde_json::from_str(text)
-    } else {
-        serde_json::from_str(text).map(|frame| vec![frame])
+/// One WebSocket message holds one frame or an array of frames. Each frame decodes on its own: a
+/// tag the adapter does not know is ignored, and a known tag with a wrong shape fails the whole
+/// message with a detail that holds no value the server sent.
+pub(crate) fn decode(text: &str) -> Result<Vec<ServerFrame>, String> {
+    let message: Value =
+        serde_json::from_str(text).map_err(|error| decode_detail::<Value>(&error))?;
+    let frames = match message {
+        Value::Array(frames) => frames,
+        frame => vec![frame],
+    };
+    frames.into_iter().map(decode_frame).collect()
+}
+
+fn decode_frame(frame: Value) -> Result<ServerFrame, String> {
+    match frame.get("_tag").and_then(Value::as_str) {
+        Some("Chunk" | "Exit" | "Defect") => {
+            serde_json::from_value(frame).map_err(|error| decode_detail::<ServerFrame>(&error))
+        }
+        Some(_) => Ok(ServerFrame::Ignored),
+        None => Err("a frame without a `_tag`".into()),
     }
 }
 
@@ -149,8 +174,45 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_frame_is_other() {
-        let frames = decode(r#"{"_tag":"Pong"}"#);
-        assert_eq!(frames.ok(), Some(vec![ServerFrame::Other]));
+    fn an_interrupt_names_the_request() {
+        let text = encode(&ClientFrame::Interrupt { request_id: "7" });
+        assert_eq!(
+            parsed(&text),
+            json!({ "_tag": "Interrupt", "requestId": "7" })
+        );
+    }
+
+    #[test]
+    fn a_frame_of_an_unknown_tag_is_ignored() {
+        let frames = decode(r#"[{"_tag":"Pong"},{"_tag":"SomethingNew","x":[1]}]"#);
+        assert_eq!(
+            frames.ok(),
+            Some(vec![ServerFrame::Ignored, ServerFrame::Ignored])
+        );
+    }
+
+    #[test]
+    fn a_known_tag_with_a_wrong_shape_fails_the_message_without_its_values() {
+        for text in [
+            r#"[{"_tag":"Exit","requestId":"1"}]"#,
+            r#"{"_tag":"Chunk","requestId":2,"values":["secret-value"]}"#,
+            r#"{"_tag":"Chunk","requestId":"2"}"#,
+            r#"[{"_tag":"Chunk","requestId":"2","values":[]}, "secret-value"]"#,
+        ] {
+            let error = decode(text).err().unwrap_or_default();
+            assert!(!error.is_empty(), "{text} decoded");
+            assert!(!error.contains("secret-value"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_defect_carries_its_defect() {
+        let frames = decode(r#"{"_tag":"Defect","defect":"Unknown request tag: X"}"#);
+        assert_eq!(
+            frames.ok(),
+            Some(vec![ServerFrame::Defect {
+                defect: json!("Unknown request tag: X")
+            }])
+        );
     }
 }
