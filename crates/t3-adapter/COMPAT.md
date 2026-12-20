@@ -140,6 +140,8 @@ and no `supportsFeedback`.
   question sets neither.
 - `thread.user-input.dismiss` is taken only for a `user_input` request whose response capability
   is `message`, which T3 Code then answers with `cancel` (read in the source, not exercised).
+  `PendingRequest::dismiss` refuses the rest before sending: questions the run waits on
+  (`NotDismissible`), an approval, and a request it does not read (`WrongAsk`).
 
 ### Refusals
 
@@ -154,7 +156,7 @@ and reads nothing else: a refusal of any other command reads as none, a missing 
 | Respond or dismiss on a thread that does not exist | `No orchestration projection exists for thread <id>.`, cause `ProjectionStoreThreadNotFoundError` | `ThreadNotFound` |
 | Respond to a request already answered, here by another client | `Runtime request <id> is resolved.` | `Ended(Resolved)`; `expired` and `cancelled` read the same way (unit tests only), and any other word, `pending` included, reads as none |
 | Respond with feedback to Codex | `Feedback requires a live approval that supports it and a decline decision.` | `FeedbackNotTaken` |
-| Dismiss a question the run waits on | `This question needs an answer. Answer it or stop the turn.` | `NeedsAnswer` |
+| Dismiss a question the run waits on, sent by hand | `This question needs an answer. Answer it or stop the turn.` | `NeedsAnswer`; the adapter refuses it first with `NotDismissible` |
 | Dismiss an answered question, or an id the thread never had | `This question has already been answered.` | `NotWaiting` |
 | Respond with an answer keyed by no question | `No question has the id "<key>". Key each answer by a question id.` | none; the adapter refuses it first with `UnknownQuestion` |
 | Respond to a `not_resumable` request | the request's own reason (read in the source) | none; the adapter refuses it first with `AnswerError::NotResumable` |

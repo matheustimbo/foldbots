@@ -190,8 +190,8 @@ impl Rpc for RespondToRequest {
 }
 
 /// `thread.user-input.dismiss`: puts a question aside without an answer. T3 Code allows it only
-/// for a question whose run goes on without it ([`ResponseCapability::Message`]), and refuses the
-/// rest itself. Made by [`PendingRequest::dismiss`].
+/// for a question whose run goes on without it ([`ResponseCapability::Message`]). Made only by
+/// [`PendingRequest::dismiss`], which refuses the rest first.
 ///
 /// [`ResponseCapability::Message`]: crate::requests::ResponseCapability::Message
 #[derive(Clone, Debug, Serialize)]

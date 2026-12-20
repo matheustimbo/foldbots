@@ -1459,8 +1459,12 @@ async fn a_refused_answer_says_why_as_far_as_t3_code_tells() {
             .await
             .try_into()
             .expect("one");
+        // The run waits on the question, so the adapter refuses to put it aside, and T3 Code
+        // refuses a dismiss built by hand.
+        assert_eq!(asked.dismiss().err(), Some(AnswerError::NotDismissible));
+        let dismiss = || command_for("thread.user-input.dismiss", &question, asked.id());
         assert_eq!(
-            refused(&client, asked.dismiss()).await,
+            refused(&client, dismiss()).await,
             RequestRefusal::NeedsAnswer
         );
         let red = BTreeMap::from([(QuestionId::new("color"), Answer::Choice("Red".into()))]);
@@ -1469,7 +1473,7 @@ async fn a_refused_answer_says_why_as_far_as_t3_code_tells() {
             .await
             .expect("answer");
         assert_eq!(
-            refused(&client, asked.dismiss()).await,
+            refused(&client, dismiss()).await,
             RequestRefusal::NotWaiting
         );
         lab.finish().await;

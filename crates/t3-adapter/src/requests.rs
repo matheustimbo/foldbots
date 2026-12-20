@@ -353,7 +353,7 @@ impl std::fmt::Debug for Answer {
     }
 }
 
-/// Why the adapter did not make an answer. Nothing was sent to T3 Code.
+/// Why the adapter did not make an answer or a dismiss. Nothing was sent to T3 Code.
 ///
 /// T3 Code itself takes an answer the request did not offer and passes it to the agent (see
 /// `COMPAT.md`), so the adapter checks it against what the request offered.
@@ -389,6 +389,9 @@ pub enum AnswerError {
     /// T3 Code can no longer pass an answer on ([`ResponseCapability::NotResumable`]).
     #[error("the request can no longer be answered")]
     NotResumable,
+    /// A dismiss of questions the run waits on: they need an answer.
+    #[error("the questions need an answer and cannot be put aside")]
+    NotDismissible,
 }
 
 impl PendingRequest {
@@ -453,9 +456,17 @@ impl PendingRequest {
         Ok(RespondToRequest::new(self, Reply::Answers { answers }))
     }
 
-    /// Puts a question aside without an answer. See [`DismissRequest`] for when T3 Code takes it.
-    pub fn dismiss(&self) -> DismissRequest {
-        DismissRequest::new(self)
+    /// Puts questions aside without an answer. T3 Code takes it only for questions whose run goes
+    /// on without them ([`ResponseCapability::Message`]), and the adapter refuses the rest first:
+    /// an approval, a request it does not read, and questions the run waits on.
+    pub fn dismiss(&self) -> Result<DismissRequest, AnswerError> {
+        let Ask::Questions(_) = &self.ask else {
+            return Err(AnswerError::WrongAsk);
+        };
+        if self.response_capability != ResponseCapability::Message {
+            return Err(AnswerError::NotDismissible);
+        }
+        Ok(DismissRequest::new(self))
     }
 }
 
@@ -1323,16 +1334,50 @@ mod tests {
         );
     }
 
+    fn with_capability(capability: ResponseCapability, request: PendingRequest) -> PendingRequest {
+        PendingRequest {
+            response_capability: capability,
+            ..request
+        }
+    }
+
     #[test]
     fn a_dismiss_is_sent_as_t3_code_reads_it() {
+        let request = with_capability(ResponseCapability::Message, questions(false, false));
         assert_eq!(
-            sent(&questions(false, false).dismiss()),
-            json!({
+            request.dismiss().as_ref().map(sent).ok(),
+            Some(json!({
                 "type": "thread.user-input.dismiss",
                 "commandId": "c",
                 "threadId": THREAD,
                 "requestId": REQUEST
-            })
+            }))
+        );
+    }
+
+    /// T3 Code puts aside only questions whose run goes on without them. The rest the adapter
+    /// refuses unsent: questions the run waits on, an approval, and a request it does not read.
+    #[test]
+    fn only_questions_the_run_does_not_wait_on_are_dismissed() {
+        assert_eq!(
+            questions(false, false).dismiss().err(),
+            Some(AnswerError::NotDismissible)
+        );
+        assert_eq!(
+            not_resumable(questions(false, false)).dismiss().err(),
+            Some(AnswerError::NotDismissible)
+        );
+        assert_eq!(
+            with_capability(ResponseCapability::Message, approval())
+                .dismiss()
+                .err(),
+            Some(AnswerError::WrongAsk)
+        );
+        let mut unread = record(REQUEST, "user_input", "pending");
+        unread["responseCapability"] = json!({ "type": "message" });
+        assert_eq!(
+            one(projection(vec![unread], vec![])).dismiss().err(),
+            Some(AnswerError::WrongAsk)
         );
     }
 
