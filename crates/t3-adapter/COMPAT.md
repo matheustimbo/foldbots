@@ -213,8 +213,12 @@ and no `supportsFeedback`.
     question left out. Sending what the client sends keeps the agent seeing what it sees from
     T3 Code's own client. Leaving the question out is taken too.
   - Blank decline feedback is refused. The server refuses it on the respond path with the same
-    words as feedback the request does not take (read in the source). It checks none of the
-    other rules above on the respond path.
+    words as feedback the request does not take (read in the source).
+  On a `live` request the server checks none of the other rules above about the answers, only
+  that each answer names a question. On a `message` request it also refuses, with "Answer each
+  question before sending.", a question not marked `required: false` whose answer is missing,
+  blank, or an empty list where "none of these" is not taken (`Orchestrator.ts`, read in the
+  source).
   `required`, `minSelections`, `multiSelect`, and the empty-list answer are read from the source
   and unit tests only: the lab's Codex question sets none of them.
 - `thread.user-input.dismiss` is taken only for a `user_input` request whose response capability
