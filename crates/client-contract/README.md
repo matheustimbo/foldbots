@@ -61,7 +61,7 @@ An unknown kind is not the same as a malformed known one. A known member with a 
 
    Renaming or removing a field, renaming a kind or a value, or changing a field's type breaks clients that are already installed.
 2. If you add a kind or a value, update everything that matches on it:
-   - The hand-written `Deserialize` of the union in `src/` (one arm per known kind).
+   - The hand-written `Deserialize` of the union or the enum in `src/` (one arm per known kind or value).
    - `src/bin/client-contract/label.rs`.
    - `packages/client-contract-ts/check/describe.ts`.
    - `packages/client-contract-dart/tool/describe.dart`.

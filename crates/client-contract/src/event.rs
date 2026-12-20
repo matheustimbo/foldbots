@@ -122,7 +122,7 @@ pub struct Suspension {
     pub reason: SuspendReason,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum SuspendReason {
     /// The task needs an answer to an authorization.
@@ -179,6 +179,18 @@ impl<'de> Deserialize<'de> for TaskState {
             "suspended" => Self::Suspended(member.known()?),
             "finished" => Self::Finished,
             _ => Self::Unknown(member.fields),
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for SuspendReason {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(d)?;
+        Ok(match value.as_str() {
+            "awaitingAuthorization" => Self::AwaitingAuthorization,
+            "rateLimited" => Self::RateLimited,
+            "serverOffline" => Self::ServerOffline,
+            _ => Self::Unknown(value),
         })
     }
 }

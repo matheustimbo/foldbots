@@ -246,3 +246,31 @@ fn a_union_member_without_its_tag_fails_loudly() {
         .expect_err("a tag that is not a string");
     decode::<Decision>(json!(1)).expect_err("an enum value that is not a string");
 }
+
+/// An enum value travels as a string and nothing else, as the schema and the other languages
+/// read it. serde's derive would also take the externally tagged form `{"approve": null}`.
+#[test]
+fn an_enum_value_is_only_a_string() {
+    for value in [
+        json!({ "approve": null }),
+        json!({ "deny": null }),
+        json!({ "x-unknown": null }),
+        json!(["approve"]),
+        json!(null),
+    ] {
+        let decoded = decode::<Decision>(value.clone());
+        assert!(decoded.is_err(), "{value} decoded to {decoded:?}");
+    }
+    for value in [
+        json!({ "rateLimited": null }),
+        json!({ "serverOffline": null }),
+    ] {
+        let decoded = decode::<SuspendReason>(value.clone());
+        assert!(decoded.is_err(), "{value} decoded to {decoded:?}");
+    }
+    assert_eq!(decode::<Decision>(json!("approve")), Ok(Decision::Approve));
+    assert_eq!(
+        decode::<SuspendReason>(json!("x-unknown")),
+        Ok(SuspendReason::Unknown("x-unknown".into()))
+    );
+}

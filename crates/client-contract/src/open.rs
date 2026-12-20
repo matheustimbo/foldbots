@@ -1,9 +1,13 @@
-//! Decoding of open unions.
+//! Decoding of open unions and open enums.
 //!
 //! serde's derive can fall back to an `Unknown` variant, but it also falls back when a known
 //! member is malformed, which hides the error. So each union's `Deserialize` is written by hand:
 //! read the tag, decode a known member strictly, and keep anything else as it arrived.
 //! `Serialize` and `JsonSchema` stay derived, and the derived schema marks the union as open.
+//!
+//! Each open enum's `Deserialize` is written by hand too, through a `String`. The derive would
+//! also take the externally tagged form `{"approve": null}`, which the schema and the other
+//! languages refuse.
 
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, Deserializer, Error};

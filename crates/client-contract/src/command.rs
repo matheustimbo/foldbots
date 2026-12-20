@@ -58,7 +58,7 @@ pub struct AnswerAuthorization {
     pub decision: Decision,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum Decision {
     Approve,
@@ -84,6 +84,17 @@ impl<'de> Deserialize<'de> for Command {
             "answerAuthorization" => Self::AnswerAuthorization(member.known()?),
             "renameBot" => Self::RenameBot(member.known()?),
             _ => Self::Unknown(member.fields),
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for Decision {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(d)?;
+        Ok(match value.as_str() {
+            "approve" => Self::Approve,
+            "deny" => Self::Deny,
+            _ => Self::Unknown(value),
         })
     }
 }
