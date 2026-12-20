@@ -25,14 +25,40 @@ Differences seen in answers the adapter does not read:
 - A message sent with `t3 thread send` is stored with `createdBy: "agent"` and
   `creationSource: "mcp"`, and it starts a run. The CLI has no deferred mode.
 - An attachment's id changes when the message is stored: the upload id starts with `pending-`.
-- A stream stops after a few unacked chunks (8 on 0.1.17).
+- The server writes a stream's next chunk only after the client acks the one before (a latch per
+  chunk in the RpcServer bundled with 0.1.17). A client that stops acking pauses the stream, and
+  nothing is lost when it acks again.
+- `{"_tag":"Interrupt","requestId":"<id>"}` ends a stream: the server answers an `Exit` for that
+  id, sends no `Defect`, and the socket stays open.
+- The server sends `{"_tag":"Defect","defect":…}` when it cannot handle a frame the client sent
+  (read in the bundled RpcServer, not triggered by the suite).
+- `freshContext` on `message.dispatch` is stored on the run the message prepares
+  (`runs[].freshContext`, matched by `runs[].userMessageId`), not on the message.
+- `thread.settle` sets the thread's `settledAt`.
+- A token the server never issued is refused by the ticket endpoint with 401 or 403.
+- `server.getConfig` lists every provider with `installed` and `status` (`ready`, `warning`,
+  `error`, `disabled`). With no provider CLI in reach, `codex` and `claudeAgent` are `error` and
+  the others `disabled`, all with `installed: false`.
 - An unknown RPC tag fails with a `Die` cause, `Unknown request tag: <tag>`. The socket stays open.
 - A read-only session's mutation fails with `EnvironmentAuthorizationError`, naming the missing
   `orchestration:operate` scope.
 - `thread.settle` is refused while the thread has a run that has not ended. `thread.stop` first.
-- At startup the server reads `PATH` from a login shell (`$SHELL -ilc`) and starts the Codex app
-  server it finds there. The contract lab gives it a `SHELL` that reads no profile and a `PATH`
-  with no provider CLI, so no provider process starts.
+- At startup the server reads `PATH` from a login shell (`$SHELL -ilc <command>`) and starts the
+  Codex app server it finds there. When `$SHELL` gives no `PATH`, it tries the user's shell from
+  `/etc/passwd`, then `/bin/bash`, which read the real profile. When none gives a `PATH`, it adds
+  `/home/linuxbrew/.linuxbrew/bin`, `/usr/local/bin`, and `$HOME/.local/bin` where they exist
+  (`hydratePosixPath` in 0.1.17).
+- The contract lab gives the server a `SHELL` stand-in that runs its last argument and reads no
+  profile, and a `PATH` with no provider CLI. That can fail open, and closing it needs a mount
+  namespace: inside `bwrap` the AppImage cannot mount itself, because the setuid `fusermount3`
+  does not work in a user namespace. So the lab detects instead. After each start it reads
+  `server.getConfig` until every provider has settled and fails on any `installed: true`, and a
+  watcher fails the test on any lab process whose executable is not T3 Code's own, a shell, or
+  one of the lab's tools. The guard has its own contract test with a `codex` stand-in.
+- The installed `t3` wrapper, written by the desktop app, exports
+  `T3CODE_CLI_PATH=<real home>/.t3/bin/t3` whatever the environment says, so a lab server started
+  through it carries that path. A reviewer read that the server only checks the path's metadata;
+  the suite does not check it.
 - The nightly's `t3` wrapper mounts the AppImage under `$TMPDIR/.mount_T3-Cod*` with two
   `--appimage-mount` helpers in their own session. After SIGKILL the mount and the helpers stay;
   `fusermount3 -uz` and SIGHUP to the helpers remove them.
