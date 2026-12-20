@@ -12,6 +12,8 @@
 //!     each client (`<dir>/must-reject.json`).
 //! ```
 
+#[cfg(test)]
+mod coverage;
 mod fixtures;
 mod label;
 
@@ -475,28 +477,75 @@ mod tests {
             .collect();
         assert!(missing.is_empty(), "no fixture covers {missing:?}");
 
-        let manifest: Value =
-            serde_json::from_str(&recording()["manifest.json"]).unwrap_or_default();
-        let tokens: BTreeSet<String> = manifest["fixtures"]
-            .as_object()
-            .into_iter()
-            .flat_map(|m| m.values())
-            .flat_map(|entry| {
-                entry["label"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .split(' ')
-                    .map(String::from)
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        let mut kinds = BTreeSet::new();
-        collect_kinds(&client_contract::schema(), &mut kinds);
-        let uncovered: Vec<&String> = kinds.iter().filter(|k| !tokens.contains(*k)).collect();
+        let schema = client_contract::schema();
+        let seen = seen(&schema);
+        let kinds = coverage::Schema::new(&schema).kinds();
+        let uncovered: Vec<&String> = kinds.difference(&seen.kinds).collect();
         assert!(
             !kinds.is_empty() && uncovered.is_empty(),
             "no fixture holds {uncovered:?}"
         );
+    }
+
+    /// Every integer field holds its lowest and its highest value in some fixture, and so does
+    /// the Uint64. A change that narrows the range then fails the compatibility gate.
+    #[test]
+    fn the_fixtures_hold_the_bounds_of_every_integer() {
+        let schema = client_contract::schema();
+        let seen = seen(&schema);
+        let missing: Vec<String> = coverage::Schema::new(&schema)
+            .integer_bounds()
+            .into_iter()
+            .flat_map(|(field, bounds)| {
+                let held = seen.integers.get(&field).cloned().unwrap_or_default();
+                bounds
+                    .into_iter()
+                    .filter(move |b| !held.contains(b))
+                    .map(move |b| format!("{field} = {b}"))
+            })
+            .chain(
+                ["0", "18446744073709551615"]
+                    .into_iter()
+                    .filter(|b| !seen.uint64s.contains(*b))
+                    .map(|b| format!("Uint64 = {b}")),
+            )
+            .collect();
+        assert!(missing.is_empty(), "no fixture holds {missing:?}");
+    }
+
+    /// Two unions that share a tag are covered apart.
+    #[test]
+    fn coverage_names_each_kind_with_its_type() {
+        let member = |tag: &str| json!({ "type": "object", "properties": { "kind": { "type": "string", "const": tag } }, "required": ["kind"] });
+        let open = json!({ "type": "object", "additionalProperties": true });
+        let schema = json!({ "$defs": {
+            "Root": { "type": "object", "properties": { "a": { "$ref": "#/$defs/A" }, "b": { "$ref": "#/$defs/B" } } },
+            "A": { "anyOf": [member("bot"), open.clone()] },
+            "B": { "anyOf": [member("bot"), member("person"), open] },
+        } });
+        let schema = coverage::Schema::new(&schema);
+        let mut seen = coverage::Seen::default();
+        schema.walk(
+            "Root",
+            &json!({ "a": { "kind": "bot" }, "b": { "kind": "person" } }),
+            &mut seen,
+        );
+        let uncovered: Vec<String> = schema.kinds().difference(&seen.kinds).cloned().collect();
+        assert_eq!(uncovered, ["B.bot"]);
+    }
+
+    /// What every fixture holds.
+    fn seen(schema: &Value) -> coverage::Seen {
+        let schema = coverage::Schema::new(schema);
+        let mut seen = coverage::Seen::default();
+        for fixture in fixtures::all() {
+            let root = match fixture.envelope {
+                Envelope::Command => "CommandEnvelope",
+                Envelope::Event => "EventEnvelope",
+            };
+            schema.walk(root, &fixture.json, &mut seen);
+        }
+        seen
     }
 
     /// A name the fixtures give to something unknown can never become a real kind, value, or
@@ -505,8 +554,12 @@ mod tests {
     /// unknown name starts with `x-unknown-`.
     #[test]
     fn unknown_names_in_the_fixtures_can_never_become_real() {
-        let mut kinds = BTreeSet::new();
-        collect_kinds(&client_contract::schema(), &mut kinds);
+        let schema = client_contract::schema();
+        let kinds: Vec<String> = coverage::Schema::new(&schema)
+            .kinds()
+            .into_iter()
+            .filter_map(|k| Some(k.split_once('.')?.1.to_string()))
+            .collect();
         let camel_case = |name: &str| {
             name.starts_with(|c: char| c.is_ascii_lowercase())
                 && name.chars().all(|c| c.is_ascii_alphanumeric())
@@ -557,23 +610,6 @@ mod tests {
             (Value::Array(r), Value::Array(w)) => {
                 r.iter().zip(w).for_each(|(r, w)| dropped_keys(r, w, into));
             }
-            _ => {}
-        }
-    }
-
-    /// Every union tag (`const`) and enum value (`enum`) in the schema.
-    fn collect_kinds(schema: &Value, kinds: &mut BTreeSet<String>) {
-        match schema {
-            Value::Object(fields) => {
-                if let Some(Value::String(tag)) = fields.get("const") {
-                    kinds.insert(tag.clone());
-                }
-                if let Some(Value::Array(values)) = fields.get("enum") {
-                    kinds.extend(values.iter().filter_map(Value::as_str).map(String::from));
-                }
-                fields.values().for_each(|v| collect_kinds(v, kinds));
-            }
-            Value::Array(items) => items.iter().for_each(|v| collect_kinds(v, kinds)),
             _ => {}
         }
     }

@@ -61,6 +61,13 @@
         "nestedUnion"
       ]
     },
+    "evt_integer_bounds": {
+      "envelope": "event",
+      "label": "messageAdded bot",
+      "cases": [
+        "integerBounds"
+      ]
+    },
     "evt_message_by_bot": {
       "envelope": "event",
       "label": "messageAdded bot",

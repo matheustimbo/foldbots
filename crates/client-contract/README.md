@@ -99,7 +99,7 @@ FAIL ts v1/evt_message_delta: decodes to `error: $.event: missing field chunk`, 
 - **Loses part of what it read:** an optional field was renamed or removed, so old data disappears on the next write.
 - **Decodes to `?value`:** a kind or a value was renamed, so old data becomes unknown.
 
-- **Never edit or delete a recorded `golden/v<N>/`.** Those files are what older clients and servers send.
+- **Never edit or delete a recorded `golden/v<N>/`.** Those files are what older clients and servers send. A version is published once its directory is on the base branch, and CI refuses a pull request that changes, adds, or deletes a file under a published version (`scripts/client-contract-golden-frozen.sh origin/main` runs the same check locally).
 - **Make the change additive instead.**
   - Add the new field as optional and keep the old one.
   - Add a new kind or value next to the old one.

@@ -11,6 +11,7 @@ pub enum Case {
     Null,
     U64AboveSafeInteger,
     U64Max,
+    IntegerBounds,
     Enum,
     Map,
     NestedUnion,
@@ -24,11 +25,12 @@ pub enum Case {
 
 impl Case {
     #[cfg(test)]
-    pub const ALL: [Case; 13] = [
+    pub const ALL: [Case; 14] = [
         Case::Absent,
         Case::Null,
         Case::U64AboveSafeInteger,
         Case::U64Max,
+        Case::IntegerBounds,
         Case::Enum,
         Case::Map,
         Case::NestedUnion,
@@ -46,6 +48,7 @@ impl Case {
             Case::Null => "null",
             Case::U64AboveSafeInteger => "u64AboveSafeInteger",
             Case::U64Max => "u64Max",
+            Case::IntegerBounds => "integerBounds",
             Case::Enum => "enum",
             Case::Map => "map",
             Case::NestedUnion => "nestedUnion",
@@ -155,6 +158,36 @@ pub fn all() -> Vec<Fixture> {
                         "👍".into(),
                         Reaction {
                             count: 3,
+                            by_me: true,
+                        },
+                    ),
+                ]),
+            }),
+        ),
+        event(
+            "evt_integer_bounds",
+            &[IntegerBounds],
+            0,
+            Event::MessageAdded(MessageAdded {
+                message_id: MessageId("m_4".into()),
+                channel_id: channel(),
+                author: Author::Bot(BotAuthor { bot_id: bot() }),
+                text: "".into(),
+                attachments: vec![attachment("att_c", "text/plain", 0)],
+                reply_to: None,
+                edited_at: None,
+                reactions: BTreeMap::from([
+                    (
+                        "none".into(),
+                        Reaction {
+                            count: 0,
+                            by_me: false,
+                        },
+                    ),
+                    (
+                        "most".into(),
+                        Reaction {
+                            count: u32::MAX,
                             by_me: true,
                         },
                     ),
