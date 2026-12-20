@@ -32,10 +32,7 @@
 //!   with [`UpstreamAuth::BotSupplied`]. The answer never carries `authorization` or
 //!   `x-api-key`, so an upstream that echoes request headers cannot hand the credential back.
 //! - **Answers stream.** The upstream's answer reaches the bot as it arrives, and a bot that
-//!   hangs up drops the upstream connection, with one exception: hyper does not see a hang-up
-//!   while bytes the bot sent after its request sit unread in its buffer. A bot that sends one
-//!   byte more and closes leaves its call running until the answer ends or the upstream goes
-//!   silent. That call keeps its connection's place under the cap, so it ends nothing else.
+//!   hangs up drops the upstream connection, with the one exception below.
 //! - **Failures are answers.** A body over its route's cap, [`MAX_MODEL_BODY`] for a model call
 //!   or [`MAX_TOOLS_BODY`] for a tool call, gets 413 and goes nowhere. A body that waits past
 //!   [`BUDGET_WAIT`] for its exit's budget gets 503, one that arrives late 408. An upstream that
@@ -106,6 +103,11 @@
 //! - **With [`UpstreamAuth::BotSupplied`]**, the bot's own `authorization` and `x-api-key` go
 //!   upstream as sent. The key then lives in the sandbox, where the model can read it and copy it
 //!   anywhere it can send text, and the exit can neither see nor revoke it.
+//! - **Cancel on hang-up has an exception.** hyper does not see a hang-up while bytes the bot
+//!   sent after its request sit unread in its buffer. A bot that pipelines a second request, or
+//!   sends a single byte more, and then hangs up leaves its model call running until the answer
+//!   ends or the upstream is silent for [`Limits::upstream_silence`]. The call keeps its
+//!   connection's place under the cap meanwhile, so the cap bounds how many a bot can leave.
 //! - **The upstream's answer is trusted.** Apart from hop-by-hop headers, `authorization` and
 //!   `x-api-key`, it reaches the bot as it came.
 //! - **A bot can stall itself.** A bot that opens [`Limits::max_connections`] connections and
@@ -121,6 +123,13 @@
 //! - **The log lives in memory.** It keeps the newest [`DECISIONS_KEPT`] decisions and is gone
 //!   when the exit drops.
 //! - **HTTP/1 only, on both sides.**
+//! - **The credential is not zeroized.** The secret stays in memory as a plain header value
+//!   until it is freed, and [`Credential`] is `Clone`, so a copy can outlive the exit.
+//! - **The socket starts with the umask's mode.** Between binding the socket and setting it to
+//!   600, it has the mode the umask gives. The directory's mode 700 keeps others out meanwhile.
+//! - **reqwest adds `accept: */*`** to a model call whose bot sent no `accept`.
+//! - **The lock file lists crates never compiled here**: those for other platforms, and optional
+//!   ones such as rcgen's `x509-parser`.
 
 pub mod error;
 pub mod exit;
