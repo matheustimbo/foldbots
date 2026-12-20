@@ -1,0 +1,74 @@
+//! The contract between the t3-bots service and its clients.
+//!
+//! A client sends [`CommandEnvelope`]s and renders the stream of [`EventEnvelope`]s it receives.
+//! Every rule lives in the service. The web client (TypeScript) and the mobile client (Dart) use
+//! types generated from this crate, by way of the committed `schema.json`. The desktop client
+//! uses this crate directly. The crate's `README.md` says how to change the contract.
+//!
+//! # The wire
+//!
+//! JSON text. Field names are camelCase. A union carries its kind in a tag field (`type`,
+//! `kind`, or `state`). A [`Uint64`] travels as a decimal string. An optional field is absent
+//! when it has no value and never travels as `null`. A nullable field is always present and
+//! travels as `null` when it has no value.
+//!
+//! # Forward compatibility
+//!
+//! An older build must keep working when a newer one talks to it. Every union and every enum
+//! has an `Unknown` case, in all three languages:
+//!
+//! - A union member with a tag this build does not know decodes to `Unknown`, which keeps
+//!   every field that arrived. This holds for commands, events, and nested unions.
+//! - An enum value this build does not know decodes to `Unknown`, which keeps the value.
+//! - An unknown field in a known member is ignored.
+//!
+//! None of these fails the envelope. A member with a known tag that is malformed does fail,
+//! with an error that names the member. So does a member without a tag.
+//!
+//! # Glossary
+//!
+//! Each name means one thing, here and in every client.
+//!
+//! | Name | Meaning |
+//! |---|---|
+//! | Space | The privacy boundary. Every T3 Code project belongs to one space. Nothing crosses spaces without the person's choice. |
+//! | Bot | An identity with a name, a persona, and a policy. |
+//! | Presence | A bot in one space, on one machine. Each presence has its own provider instance, confinement, state folder, and socket. It is the unit of isolation. |
+//! | Channel | An endless conversation between a person and one or more bots. |
+//! | Segment | A T3 Code thread that holds one stretch of a channel. A channel moves to a new segment when the model's context fills up. |
+//! | Source | Where a message or an attachment lives in T3 Code. The bot sees a short reference, and the service resolves it. |
+//! | Note | A preference or a correction a bot saved. The service stamps its date and source and puts it in front of every new session. |
+//! | Task | Autonomous work in steps that must finish even if the machine running it dies. An ordinary reply in a channel is not a task. |
+//! | EffectDestination | An outside system a task changes. Each one is classed by how it recognizes a repeated effect. |
+//! | Authorization | A one-time permission from a person, bound to a bot, a conversation, an operation, and a value, with an expiry. |
+//! | Routine | A schedule or a trigger that creates work for the bot responsible for it. |
+//! | Device | A phone or a browser registered to receive push notifications. |
+
+mod command;
+mod event;
+mod open;
+mod scalar;
+
+pub use command::*;
+pub use event::*;
+pub use scalar::*;
+
+/// The version of this contract. It grows by one whenever the recorded fixtures change, and
+/// every older version's fixtures must still decode. See the crate's `README.md`.
+pub const CONTRACT_VERSION: u32 = 1;
+
+/// The JSON Schema of the contract, as committed in `schema.json`. TypeScript and Dart are
+/// generated from it.
+pub fn schema() -> serde_json::Value {
+    let mut generator = schemars::generate::SchemaSettings::draft2020_12().into_generator();
+    generator.subschema_for::<CommandEnvelope>();
+    generator.subschema_for::<EventEnvelope>();
+    serde_json::json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$comment": "Generated from crates/client-contract by `mise run client-contract-gen`. Do not edit.",
+        "title": "t3-bots client contract",
+        "x-contract-version": CONTRACT_VERSION,
+        "x-roots": ["CommandEnvelope", "EventEnvelope"],
+        "$defs": generator.take_definitions(true),
+    })
+}

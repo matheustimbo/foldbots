@@ -1,0 +1,444 @@
+//! Writes and checks the contract's committed artifacts.
+//!
+//! ```text
+//! client-contract write
+//!     Writes schema.json, and records the fixtures under golden/v<CONTRACT_VERSION>/ unless they
+//!     are recorded already. Refuses to change fixtures that are recorded.
+//! client-contract verify [--client <lang>=<dir>]...
+//!     Checks every recorded version: the current contract decodes each fixture to the recorded
+//!     kinds and writes back everything it read. Then checks what each client wrote after
+//!     decoding and re-encoding the same fixtures (`<dir>/v<N>/<name>.json`, `<dir>/v<N>/labels.json`).
+//! ```
+
+mod fixtures;
+mod label;
+
+use client_contract::{CONTRACT_VERSION, CommandEnvelope, EventEnvelope};
+use fixtures::{Case, Envelope};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.first().map(String::as_str) {
+        Some("write") => write(&crate_dir()),
+        Some("verify") => clients(&args[1..]).and_then(|clients| {
+            let report = verify(&crate_dir().join("golden"), &clients)?;
+            println!("{}", report.summary());
+            if report.failures.is_empty() {
+                Ok(())
+            } else {
+                Err(report.failures.join("\n"))
+            }
+        }),
+        _ => Err("usage: client-contract write | verify [--client <lang>=<dir>]...".into()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn crate_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn clients(args: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
+    args.chunks(2)
+        .map(|pair| match pair {
+            [flag, value] if flag == "--client" => value
+                .split_once('=')
+                .map(|(lang, dir)| (lang.to_string(), PathBuf::from(dir)))
+                .ok_or_else(|| format!("expected <lang>=<dir>, got {value}")),
+            _ => Err(format!("unexpected arguments {pair:?}")),
+        })
+        .collect()
+}
+
+// ---------- recording ----------
+
+/// Every file of one recorded version, by file name.
+type Recording = BTreeMap<String, String>;
+
+fn pretty(value: &Value) -> String {
+    let mut text = serde_json::to_string_pretty(value).unwrap_or_default();
+    text.push('\n');
+    text
+}
+
+pub fn schema_text() -> String {
+    pretty(&client_contract::schema())
+}
+
+/// What the current contract records for its own version.
+pub fn recording() -> Recording {
+    let mut manifest = Map::new();
+    let mut files = Recording::new();
+    for fixture in fixtures::all() {
+        let label = match fixture.envelope {
+            Envelope::Command => label::command(
+                &decode::<CommandEnvelope>(&fixture.json).unwrap_or_else(|e| panic!("{e}")),
+            ),
+            Envelope::Event => label::event(
+                &decode::<EventEnvelope>(&fixture.json).unwrap_or_else(|e| panic!("{e}")),
+            ),
+        };
+        manifest.insert(fixture.name.into(), json!({
+            "envelope": match fixture.envelope { Envelope::Command => "command", Envelope::Event => "event" },
+            "label": label,
+            "cases": fixture.cases.iter().map(|c| c.name()).collect::<Vec<_>>(),
+        }));
+        files.insert(format!("{}.json", fixture.name), pretty(&fixture.json));
+    }
+    files.insert(
+        "manifest.json".into(),
+        pretty(&json!({ "contractVersion": CONTRACT_VERSION, "fixtures": manifest })),
+    );
+    files
+}
+
+fn read_recording(dir: &Path) -> Result<Recording, String> {
+    let mut files = Recording::new();
+    for entry in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string();
+        files.insert(
+            name,
+            fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?,
+        );
+    }
+    Ok(files)
+}
+
+fn write(crate_dir: &Path) -> Result<(), String> {
+    fs::write(crate_dir.join("schema.json"), schema_text()).map_err(|e| e.to_string())?;
+    let dir = crate_dir
+        .join("golden")
+        .join(format!("v{CONTRACT_VERSION}"));
+    let now = recording();
+    if dir.exists() {
+        let recorded = read_recording(&dir)?;
+        if recorded == now {
+            return Ok(());
+        }
+        let changed: Vec<&String> = now
+            .keys()
+            .chain(recorded.keys())
+            .filter(|name| now.get(*name) != recorded.get(*name))
+            .collect();
+        return Err(format!(
+            "The fixtures the contract writes now differ from the ones recorded in {}: {changed:?}.\n\
+             Recorded fixtures never change. Increase CONTRACT_VERSION in src/lib.rs and run again.\n\
+             If this branch created {} and it was never merged, delete it and run again.",
+            dir.display(),
+            dir.display(),
+        ));
+    }
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    for (name, text) in &now {
+        fs::write(dir.join(name), text).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+// ---------- verifying ----------
+
+fn decode<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, String> {
+    serde_json::from_value(value.clone()).map_err(|e| e.to_string())
+}
+
+/// A fixture as the current contract reads it.
+#[derive(PartialEq, Debug)]
+enum Decoded {
+    Command(CommandEnvelope),
+    Event(EventEnvelope),
+}
+
+impl Decoded {
+    fn read(envelope: &str, value: &Value) -> Result<Self, String> {
+        match envelope {
+            "command" => decode(value).map(Decoded::Command),
+            "event" => decode(value).map(Decoded::Event),
+            other => Err(format!("unknown envelope {other}")),
+        }
+    }
+    fn label(&self) -> String {
+        match self {
+            Decoded::Command(c) => label::command(c),
+            Decoded::Event(e) => label::event(e),
+        }
+    }
+    fn encode(&self) -> Value {
+        match self {
+            Decoded::Command(c) => serde_json::to_value(c),
+            Decoded::Event(e) => serde_json::to_value(e),
+        }
+        .unwrap_or_default()
+    }
+}
+
+/// Whether `wider` holds everything in `narrower`, with the same values. Extra fields are fine.
+fn holds(wider: &Value, narrower: &Value) -> bool {
+    match (wider, narrower) {
+        (Value::Object(w), Value::Object(n)) => n
+            .iter()
+            .all(|(k, v)| w.get(k).is_some_and(|wv| holds(wv, v))),
+        (Value::Array(w), Value::Array(n)) => {
+            w.len() == n.len() && w.iter().zip(n).all(|(wv, nv)| holds(wv, nv))
+        }
+        _ => wider == narrower,
+    }
+}
+
+#[derive(Default)]
+pub struct Report {
+    pub passed: BTreeMap<String, usize>,
+    pub failures: Vec<String>,
+}
+
+impl Report {
+    fn check(&mut self, who: &str, at: &str, result: Result<(), String>) {
+        match result {
+            Ok(()) => *self.passed.entry(who.into()).or_default() += 1,
+            Err(why) => self.failures.push(format!("FAIL {who} {at}: {why}")),
+        }
+    }
+    fn summary(&self) -> String {
+        let passed: Vec<String> = self
+            .passed
+            .iter()
+            .map(|(who, n)| format!("{who} {n} passed"))
+            .collect();
+        format!("{}, {} failed", passed.join(", "), self.failures.len())
+    }
+}
+
+fn read_json(path: &Path) -> Result<Value, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The recorded versions, oldest first. They must run from v1 to the current version.
+fn versions(golden: &Path) -> Result<Vec<u32>, String> {
+    let mut found: Vec<u32> = fs::read_dir(golden)
+        .map_err(|e| format!("{}: {e}", golden.display()))?
+        .filter_map(|entry| {
+            entry
+                .ok()?
+                .file_name()
+                .to_str()?
+                .strip_prefix('v')?
+                .parse()
+                .ok()
+        })
+        .collect();
+    found.sort_unstable();
+    let expected: Vec<u32> = (1..=CONTRACT_VERSION).collect();
+    if found == expected {
+        Ok(found)
+    } else {
+        Err(format!(
+            "golden/ must hold v1 to v{CONTRACT_VERSION}, found {found:?}"
+        ))
+    }
+}
+
+pub fn verify(golden: &Path, clients: &[(String, PathBuf)]) -> Result<Report, String> {
+    let mut report = Report::default();
+    for version in versions(golden)? {
+        let dir = golden.join(format!("v{version}"));
+        let manifest = read_json(&dir.join("manifest.json"))?;
+        let entries = manifest["fixtures"]
+            .as_object()
+            .ok_or("manifest without fixtures")?;
+        let client_labels: Vec<(&String, &PathBuf, Value)> = clients
+            .iter()
+            .map(|(lang, out)| {
+                (
+                    lang,
+                    out,
+                    read_json(&out.join(format!("v{version}/labels.json"))).unwrap_or(Value::Null),
+                )
+            })
+            .collect();
+        for (name, entry) in entries {
+            let at = format!("v{version}/{name}");
+            let envelope = entry["envelope"].as_str().unwrap_or_default();
+            let recorded_label = entry["label"].as_str().unwrap_or_default();
+            let keeps_every_field = !entry["cases"]
+                .as_array()
+                .is_some_and(|cases| cases.iter().any(|c| c == Case::UnknownField.name()));
+            let golden_json = read_json(&dir.join(format!("{name}.json")))?;
+            let ours = Decoded::read(envelope, &golden_json);
+            report.check(
+                "rust",
+                &at,
+                match &ours {
+                    Err(e) => Err(format!("the current contract cannot decode it: {e}")),
+                    Ok(decoded) if decoded.label() != recorded_label => Err(format!(
+                        "decodes to `{}`, recorded as `{recorded_label}`",
+                        decoded.label()
+                    )),
+                    Ok(decoded) if keeps_every_field && !holds(&decoded.encode(), &golden_json) => {
+                        Err(format!(
+                            "writes back {} and loses part of what it read",
+                            decoded.encode()
+                        ))
+                    }
+                    Ok(_) => Ok(()),
+                },
+            );
+            let Ok(ours) = ours else { continue };
+            let canonical = ours.encode();
+            for (lang, out, labels) in &client_labels {
+                let result = (|| {
+                    let label = labels
+                        .get(name)
+                        .and_then(Value::as_str)
+                        .ok_or("no label written")?;
+                    if label != recorded_label {
+                        return Err(format!(
+                            "decodes to `{label}`, recorded as `{recorded_label}`"
+                        ));
+                    }
+                    let written = read_json(&out.join(format!("v{version}/{name}.json")))?;
+                    let theirs = Decoded::read(envelope, &written)
+                        .map_err(|e| format!("wrote something the contract cannot decode: {e}"))?;
+                    if theirs != ours {
+                        return Err(format!("value changed: wrote {written}"));
+                    }
+                    if written != canonical {
+                        return Err(format!(
+                            "JSON changed: wrote {written}, expected {canonical}"
+                        ));
+                    }
+                    Ok(())
+                })();
+                report.check(lang, &at, result);
+            }
+        }
+    }
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    const REGENERATE: &str = "Run `mise run client-contract-gen` and commit the result.";
+
+    #[test]
+    fn schema_json_is_up_to_date() {
+        let committed = fs::read_to_string(crate_dir().join("schema.json")).unwrap_or_default();
+        assert!(
+            committed == schema_text(),
+            "schema.json is stale. {REGENERATE}"
+        );
+    }
+
+    #[test]
+    fn the_current_version_is_recorded_as_the_contract_writes_it() {
+        let dir = crate_dir().join(format!("golden/v{CONTRACT_VERSION}"));
+        let recorded = read_recording(&dir).unwrap_or_default();
+        assert!(
+            recorded == recording(),
+            "{} differs from the fixture set. {REGENERATE}",
+            dir.display()
+        );
+    }
+
+    #[test]
+    fn every_recorded_version_still_decodes_in_rust() {
+        let report = verify(&crate_dir().join("golden"), &[]).unwrap_or_else(|e| panic!("{e}"));
+        assert!(report.failures.is_empty(), "{}", report.failures.join("\n"));
+    }
+
+    /// Every case, every union member, and every enum value appears in some fixture, so the
+    /// round trip exercises all of them in every language.
+    #[test]
+    fn the_fixtures_cover_every_case_kind_and_value() {
+        let fixtures = fixtures::all();
+        let used: BTreeSet<Case> = fixtures
+            .iter()
+            .flat_map(|f| f.cases.iter().copied())
+            .collect();
+        let missing: Vec<&str> = Case::ALL
+            .iter()
+            .filter(|c| !used.contains(c))
+            .map(|c| c.name())
+            .collect();
+        assert!(missing.is_empty(), "no fixture covers {missing:?}");
+
+        let manifest: Value =
+            serde_json::from_str(&recording()["manifest.json"]).unwrap_or_default();
+        let tokens: BTreeSet<String> = manifest["fixtures"]
+            .as_object()
+            .into_iter()
+            .flat_map(|m| m.values())
+            .flat_map(|entry| {
+                entry["label"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .split(' ')
+                    .map(String::from)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let mut kinds = BTreeSet::new();
+        collect_kinds(&client_contract::schema(), &mut kinds);
+        let uncovered: Vec<&String> = kinds.iter().filter(|k| !tokens.contains(*k)).collect();
+        assert!(
+            !kinds.is_empty() && uncovered.is_empty(),
+            "no fixture holds {uncovered:?}"
+        );
+    }
+
+    /// Every union tag (`const`) and enum value (`enum`) in the schema.
+    fn collect_kinds(schema: &Value, kinds: &mut BTreeSet<String>) {
+        match schema {
+            Value::Object(fields) => {
+                if let Some(Value::String(tag)) = fields.get("const") {
+                    kinds.insert(tag.clone());
+                }
+                if let Some(Value::Array(values)) = fields.get("enum") {
+                    kinds.extend(values.iter().filter_map(Value::as_str).map(String::from));
+                }
+                fields.values().for_each(|v| collect_kinds(v, kinds));
+            }
+            Value::Array(items) => items.iter().for_each(|v| collect_kinds(v, kinds)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn holds_allows_extra_fields_and_nothing_else() {
+        let read = json!({ "a": 1, "b": [{ "c": null }] });
+        assert!(holds(
+            &json!({ "a": 1, "b": [{ "c": null, "d": 2 }], "e": 3 }),
+            &read
+        ));
+        assert!(
+            !holds(&json!({ "a": 1, "b": [{}] }), &read),
+            "null turned into absent"
+        );
+        assert!(
+            !holds(&json!({ "a": "1", "b": [{ "c": null }] }), &read),
+            "number turned into string"
+        );
+        assert!(
+            !holds(&json!({ "b": [{ "c": null }] }), &read),
+            "field lost"
+        );
+    }
+}

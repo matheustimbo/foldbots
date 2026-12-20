@@ -1,0 +1,369 @@
+//! The fixture set: one envelope per case the wire must carry, as the current contract writes it.
+//! `write` records it under `golden/v<CONTRACT_VERSION>/`.
+
+use client_contract::*;
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Case {
+    Absent,
+    Null,
+    U64AboveSafeInteger,
+    U64Max,
+    Enum,
+    Map,
+    NestedUnion,
+    ContentByReference,
+    UnknownCommandKind,
+    UnknownEventKind,
+    UnknownUnionMember,
+    UnknownEnumValue,
+    UnknownField,
+}
+
+impl Case {
+    #[cfg(test)]
+    pub const ALL: [Case; 13] = [
+        Case::Absent,
+        Case::Null,
+        Case::U64AboveSafeInteger,
+        Case::U64Max,
+        Case::Enum,
+        Case::Map,
+        Case::NestedUnion,
+        Case::ContentByReference,
+        Case::UnknownCommandKind,
+        Case::UnknownEventKind,
+        Case::UnknownUnionMember,
+        Case::UnknownEnumValue,
+        Case::UnknownField,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Case::Absent => "absent",
+            Case::Null => "null",
+            Case::U64AboveSafeInteger => "u64AboveSafeInteger",
+            Case::U64Max => "u64Max",
+            Case::Enum => "enum",
+            Case::Map => "map",
+            Case::NestedUnion => "nestedUnion",
+            Case::ContentByReference => "contentByReference",
+            Case::UnknownCommandKind => "unknownCommandKind",
+            Case::UnknownEventKind => "unknownEventKind",
+            Case::UnknownUnionMember => "unknownUnionMember",
+            Case::UnknownEnumValue => "unknownEnumValue",
+            Case::UnknownField => "unknownField",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Envelope {
+    Command,
+    Event,
+}
+
+pub struct Fixture {
+    pub name: &'static str,
+    pub envelope: Envelope,
+    pub cases: Vec<Case>,
+    pub json: Value,
+}
+
+const U64_ABOVE_SAFE_INTEGER: u64 = (1 << 53) + 1;
+
+pub fn all() -> Vec<Fixture> {
+    use Case::*;
+    vec![
+        command(
+            "cmd_post_message",
+            &[ContentByReference, U64Max, U64AboveSafeInteger],
+            post_message(vec![
+                attachment("att_a", "image/png", u64::MAX),
+                attachment("att_b", "text/plain", U64_ABOVE_SAFE_INTEGER),
+            ]),
+        ),
+        command("cmd_post_message_text_only", &[], post_message(vec![])),
+        command(
+            "cmd_answer_authorization_approve",
+            &[Enum],
+            answer(Decision::Approve),
+        ),
+        command(
+            "cmd_answer_authorization_deny",
+            &[Enum],
+            answer(Decision::Deny),
+        ),
+        command(
+            "cmd_rename_bot",
+            &[],
+            Command::RenameBot(RenameBot {
+                bot_id: bot(),
+                name: "Scout".into(),
+            }),
+        ),
+        command(
+            "cmd_unknown_kind",
+            &[UnknownCommandKind],
+            Command::Unknown(raw(json!({
+                "type": "archiveChannel", "channelId": "ch_1", "reason": { "note": "done" }
+            }))),
+        ),
+        command(
+            "cmd_unknown_decision",
+            &[UnknownEnumValue],
+            answer(Decision::Unknown("defer".into())),
+        ),
+        event(
+            "evt_message_by_person",
+            &[
+                Absent,
+                Null,
+                Map,
+                U64Max,
+                U64AboveSafeInteger,
+                ContentByReference,
+                NestedUnion,
+            ],
+            u64::MAX,
+            Event::MessageAdded(MessageAdded {
+                message_id: MessageId("m_1".into()),
+                channel_id: channel(),
+                author: Author::Person(PersonAuthor {
+                    person_id: PersonId("p_1".into()),
+                }),
+                text: "see attached ✓ \"quoted\"".into(),
+                attachments: vec![attachment("att_a", "image/png", U64_ABOVE_SAFE_INTEGER)],
+                reply_to: None,
+                edited_at: None,
+                reactions: BTreeMap::from([
+                    (
+                        "eyes".into(),
+                        Reaction {
+                            count: 1,
+                            by_me: false,
+                        },
+                    ),
+                    (
+                        "👍".into(),
+                        Reaction {
+                            count: 3,
+                            by_me: true,
+                        },
+                    ),
+                ]),
+            }),
+        ),
+        event(
+            "evt_message_by_bot",
+            &[NestedUnion],
+            2,
+            Event::MessageAdded(MessageAdded {
+                message_id: MessageId("m_2".into()),
+                channel_id: channel(),
+                author: Author::Bot(BotAuthor { bot_id: bot() }),
+                text: "done".into(),
+                attachments: vec![],
+                reply_to: Some(MessageId("m_1".into())),
+                edited_at: Some(Timestamp("2026-12-19T10:05:00Z".into())),
+                reactions: BTreeMap::new(),
+            }),
+        ),
+        event(
+            "evt_message_delta",
+            &[U64AboveSafeInteger],
+            U64_ABOVE_SAFE_INTEGER,
+            Event::MessageDelta(MessageDelta {
+                message_id: MessageId("m_2".into()),
+                delta: " more".into(),
+            }),
+        ),
+        event(
+            "evt_task_waiting",
+            &[NestedUnion],
+            4,
+            task(TaskState::Waiting),
+        ),
+        event(
+            "evt_task_running",
+            &[NestedUnion],
+            5,
+            task(TaskState::Running),
+        ),
+        event(
+            "evt_task_suspended_awaiting_authorization",
+            &[NestedUnion, Enum],
+            6,
+            suspended(SuspendReason::AwaitingAuthorization),
+        ),
+        event(
+            "evt_task_suspended_rate_limited",
+            &[NestedUnion, Enum],
+            7,
+            suspended(SuspendReason::RateLimited),
+        ),
+        event(
+            "evt_task_suspended_server_offline",
+            &[NestedUnion, Enum],
+            8,
+            suspended(SuspendReason::ServerOffline),
+        ),
+        event(
+            "evt_task_finished",
+            &[NestedUnion],
+            9,
+            task(TaskState::Finished),
+        ),
+        event(
+            "evt_authorization_pending",
+            &[],
+            10,
+            Event::AuthorizationPending(AuthorizationPending {
+                authorization_id: AuthorizationId("auth_1".into()),
+                task_id: TaskId("t_1".into()),
+                bot_id: bot(),
+                summary: "Push branch fix/login to origin".into(),
+            }),
+        ),
+        event(
+            "evt_unknown_kind",
+            &[UnknownEventKind],
+            11,
+            Event::Unknown(raw(json!({
+                "type": "botCreated", "botId": "bot_9", "name": "New", "config": { "x": [1, 2, 3], "y": null }
+            }))),
+        ),
+        event(
+            "evt_unknown_task_state",
+            &[UnknownUnionMember],
+            12,
+            task(TaskState::Unknown(raw(json!({
+                "state": "paused", "resumeAt": "2026-12-20T00:00:00Z"
+            })))),
+        ),
+        event(
+            "evt_unknown_author",
+            &[UnknownUnionMember],
+            13,
+            Event::MessageAdded(MessageAdded {
+                message_id: MessageId("m_3".into()),
+                channel_id: channel(),
+                author: Author::Unknown(raw(json!({ "kind": "routine", "routineId": "r_1" }))),
+                text: "daily report".into(),
+                attachments: vec![],
+                reply_to: None,
+                edited_at: None,
+                reactions: BTreeMap::new(),
+            }),
+        ),
+        event(
+            "evt_unknown_suspend_reason",
+            &[UnknownEnumValue],
+            14,
+            suspended(SuspendReason::Unknown("quotaExhausted".into())),
+        ),
+        unknown_fields(),
+    ]
+}
+
+/// A newer service added fields to a known event and to the envelope. Only this fixture is
+/// written as JSON, because the current types cannot hold the extra fields.
+fn unknown_fields() -> Fixture {
+    let mut fixture = event(
+        "evt_unknown_fields",
+        &[Case::UnknownField],
+        15,
+        Event::MessageDelta(MessageDelta {
+            message_id: MessageId("m_2".into()),
+            delta: "!".into(),
+        }),
+    );
+    fixture.json["traceId"] = json!("abc");
+    fixture.json["event"]["style"] = json!({ "bold": true });
+    fixture
+}
+
+fn command(name: &'static str, cases: &[Case], command: Command) -> Fixture {
+    let envelope = CommandEnvelope {
+        command_id: CommandId(format!("cmd_{name}")),
+        command,
+    };
+    Fixture {
+        name,
+        envelope: Envelope::Command,
+        cases: cases.to_vec(),
+        json: to_json(&envelope),
+    }
+}
+
+fn event(name: &'static str, cases: &[Case], seq: u64, event: Event) -> Fixture {
+    let envelope = EventEnvelope {
+        seq: Uint64(seq),
+        at: Timestamp("2026-12-19T10:00:00Z".into()),
+        event,
+    };
+    Fixture {
+        name,
+        envelope: Envelope::Event,
+        cases: cases.to_vec(),
+        json: to_json(&envelope),
+    }
+}
+
+fn to_json<T: serde::Serialize>(value: &T) -> Value {
+    serde_json::to_value(value)
+        .unwrap_or_else(|e| panic!("the contract cannot fail to encode: {e}"))
+}
+
+fn raw(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(fields) => fields,
+        other => panic!("an unknown member is an object, got {other}"),
+    }
+}
+
+fn channel() -> ChannelId {
+    ChannelId("ch_1".into())
+}
+
+fn bot() -> BotId {
+    BotId("bot_1".into())
+}
+
+fn attachment(id: &str, media_type: &str, size: u64) -> AttachmentRef {
+    AttachmentRef {
+        attachment_id: AttachmentId(id.into()),
+        media_type: media_type.into(),
+        size_bytes: Uint64(size),
+        sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+    }
+}
+
+fn post_message(attachments: Vec<AttachmentRef>) -> Command {
+    Command::PostMessage(PostMessage {
+        channel_id: channel(),
+        text: "hello".into(),
+        attachments,
+    })
+}
+
+fn answer(decision: Decision) -> Command {
+    Command::AnswerAuthorization(AnswerAuthorization {
+        authorization_id: AuthorizationId("auth_1".into()),
+        decision,
+    })
+}
+
+fn task(state: TaskState) -> Event {
+    Event::TaskStateChanged(TaskStateChanged {
+        task_id: TaskId("t_1".into()),
+        bot_id: bot(),
+        state,
+    })
+}
+
+fn suspended(reason: SuspendReason) -> Event {
+    task(TaskState::Suspended(Suspension { reason }))
+}

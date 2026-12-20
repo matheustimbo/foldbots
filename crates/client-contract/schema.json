@@ -1,0 +1,576 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Generated from crates/client-contract by `mise run client-contract-gen`. Do not edit.",
+  "title": "t3-bots client contract",
+  "x-contract-version": 1,
+  "x-roots": [
+    "CommandEnvelope",
+    "EventEnvelope"
+  ],
+  "$defs": {
+    "CommandEnvelope": {
+      "type": "object",
+      "properties": {
+        "commandId": {
+          "$ref": "#/$defs/CommandId"
+        },
+        "command": {
+          "$ref": "#/$defs/Command"
+        }
+      },
+      "required": [
+        "commandId",
+        "command"
+      ],
+      "description": "One command from a client.\n\nThe client picks `command_id`. Sending the same envelope again, after a lost connection or a\ntimeout, has the effect of sending it once: the service recognizes the id and does not apply\nthe command a second time."
+    },
+    "CommandId": {
+      "type": "string"
+    },
+    "Command": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PostMessage",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "postMessage"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/AnswerAuthorization",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "answerAuthorization"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/RenameBot",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "renameBot"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "A kind this build does not know, sent by a newer client. Keeps every field that arrived."
+        }
+      ]
+    },
+    "ChannelId": {
+      "type": "string"
+    },
+    "AttachmentRef": {
+      "type": "object",
+      "properties": {
+        "attachmentId": {
+          "$ref": "#/$defs/AttachmentId"
+        },
+        "mediaType": {
+          "type": "string"
+        },
+        "sizeBytes": {
+          "$ref": "#/$defs/Uint64"
+        },
+        "sha256": {
+          "type": "string",
+          "description": "Lowercase hex of the SHA-256 of the content."
+        }
+      },
+      "required": [
+        "attachmentId",
+        "mediaType",
+        "sizeBytes",
+        "sha256"
+      ],
+      "description": "Content stored apart from the message that refers to it."
+    },
+    "AttachmentId": {
+      "type": "string"
+    },
+    "Uint64": {
+      "type": "string",
+      "pattern": "^[0-9]{1,20}$",
+      "description": "An unsigned 64-bit integer as a decimal string."
+    },
+    "PostMessage": {
+      "type": "object",
+      "properties": {
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        },
+        "text": {
+          "type": "string"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AttachmentRef"
+          },
+          "description": "Uploaded beforehand. The message carries only references."
+        }
+      },
+      "required": [
+        "channelId",
+        "text",
+        "attachments"
+      ],
+      "description": "Post a message to a channel, as the person using the client."
+    },
+    "AuthorizationId": {
+      "type": "string"
+    },
+    "Decision": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "approve",
+            "deny"
+          ]
+        },
+        {
+          "type": "string",
+          "description": "A value this build does not know, sent by a newer client."
+        }
+      ]
+    },
+    "AnswerAuthorization": {
+      "type": "object",
+      "properties": {
+        "authorizationId": {
+          "$ref": "#/$defs/AuthorizationId"
+        },
+        "decision": {
+          "$ref": "#/$defs/Decision"
+        }
+      },
+      "required": [
+        "authorizationId",
+        "decision"
+      ],
+      "description": "Answer an authorization that a bot is waiting on."
+    },
+    "BotId": {
+      "type": "string"
+    },
+    "RenameBot": {
+      "type": "object",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "botId",
+        "name"
+      ],
+      "description": "Give a bot a new display name."
+    },
+    "EventEnvelope": {
+      "type": "object",
+      "properties": {
+        "seq": {
+          "$ref": "#/$defs/Uint64"
+        },
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "event": {
+          "$ref": "#/$defs/Event"
+        }
+      },
+      "required": [
+        "seq",
+        "at",
+        "event"
+      ],
+      "description": "One event in the stream the service sends to a client.\n\n- `seq` grows strictly within one stream. It can skip numbers. A client that sees a `seq`\n  at or below the last one it applied ignores the event.\n- `at` is when the service recorded the event. Order events by `seq`, never by `at`.\n- A client does not rely on seeing every event. After a reconnect it reads the current state\n  again and then follows the stream."
+    },
+    "Timestamp": {
+      "type": "string"
+    },
+    "Event": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MessageAdded",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "messageAdded"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/MessageDelta",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "messageDelta"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/TaskStateChanged",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "taskStateChanged"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/AuthorizationPending",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "authorizationPending"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "A kind this build does not know, sent by a newer service. Keeps every field that arrived."
+        }
+      ]
+    },
+    "MessageId": {
+      "type": "string"
+    },
+    "Author": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PersonAuthor",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "person"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "$ref": "#/$defs/BotAuthor",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bot"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "A kind of author this build does not know. Keeps every field that arrived."
+        }
+      ],
+      "description": "Who wrote a message."
+    },
+    "PersonId": {
+      "type": "string"
+    },
+    "PersonAuthor": {
+      "type": "object",
+      "properties": {
+        "personId": {
+          "$ref": "#/$defs/PersonId"
+        }
+      },
+      "required": [
+        "personId"
+      ]
+    },
+    "BotAuthor": {
+      "type": "object",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        }
+      },
+      "required": [
+        "botId"
+      ]
+    },
+    "Reaction": {
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "byMe": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "count",
+        "byMe"
+      ]
+    },
+    "MessageAdded": {
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "$ref": "#/$defs/MessageId"
+        },
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        },
+        "author": {
+          "$ref": "#/$defs/Author"
+        },
+        "text": {
+          "type": "string"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AttachmentRef"
+          }
+        },
+        "replyTo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MessageId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent when the message answers nothing in particular."
+        },
+        "editedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Always present. Null until the message is edited."
+        },
+        "reactions": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Reaction"
+          },
+          "description": "From an emoji to the reactions made with it."
+        }
+      },
+      "required": [
+        "messageId",
+        "channelId",
+        "author",
+        "text",
+        "attachments",
+        "editedAt",
+        "reactions"
+      ],
+      "description": "A message was added to a channel."
+    },
+    "MessageDelta": {
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "$ref": "#/$defs/MessageId"
+        },
+        "delta": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "messageId",
+        "delta"
+      ],
+      "description": "More text for a message that a bot is still writing. Append `delta` to what came before."
+    },
+    "TaskId": {
+      "type": "string"
+    },
+    "TaskState": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "waiting"
+            }
+          },
+          "required": [
+            "state"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "running"
+            }
+          },
+          "required": [
+            "state"
+          ]
+        },
+        {
+          "$ref": "#/$defs/Suspension",
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "suspended"
+            }
+          },
+          "required": [
+            "state"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "finished"
+            }
+          },
+          "required": [
+            "state"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "A state this build does not know. Keeps every field that arrived."
+        }
+      ]
+    },
+    "SuspendReason": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "rateLimited"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "awaitingAuthorization",
+          "description": "The task needs an answer to an authorization."
+        },
+        {
+          "type": "string",
+          "const": "serverOffline",
+          "description": "The T3 Code server that runs the task cannot be reached."
+        },
+        {
+          "type": "string",
+          "description": "A value this build does not know, sent by a newer service."
+        }
+      ]
+    },
+    "Suspension": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/SuspendReason"
+        }
+      },
+      "required": [
+        "reason"
+      ]
+    },
+    "TaskStateChanged": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "state": {
+          "$ref": "#/$defs/TaskState"
+        }
+      },
+      "required": [
+        "taskId",
+        "botId",
+        "state"
+      ],
+      "description": "A task moved to another state."
+    },
+    "AuthorizationPending": {
+      "type": "object",
+      "properties": {
+        "authorizationId": {
+          "$ref": "#/$defs/AuthorizationId"
+        },
+        "taskId": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "summary": {
+          "type": "string",
+          "description": "What the bot wants to do, written for a person to judge."
+        }
+      },
+      "required": [
+        "authorizationId",
+        "taskId",
+        "botId",
+        "summary"
+      ],
+      "description": "A bot waits for an answer to an authorization."
+    }
+  }
+}

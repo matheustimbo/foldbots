@@ -1,0 +1,17 @@
+{
+  "seq": "13",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "messageAdded",
+    "messageId": "m_3",
+    "channelId": "ch_1",
+    "author": {
+      "kind": "routine",
+      "routineId": "r_1"
+    },
+    "text": "daily report",
+    "attachments": [],
+    "editedAt": null,
+    "reactions": {}
+  }
+}

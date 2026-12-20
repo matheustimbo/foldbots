@@ -1,0 +1,9 @@
+{
+  "commandId": "cmd_cmd_post_message_text_only",
+  "command": {
+    "type": "postMessage",
+    "channelId": "ch_1",
+    "text": "hello",
+    "attachments": []
+  }
+}

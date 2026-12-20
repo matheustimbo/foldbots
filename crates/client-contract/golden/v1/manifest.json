@@ -1,0 +1,164 @@
+{
+  "contractVersion": 1,
+  "fixtures": {
+    "cmd_post_message": {
+      "envelope": "command",
+      "label": "postMessage",
+      "cases": [
+        "contentByReference",
+        "u64Max",
+        "u64AboveSafeInteger"
+      ]
+    },
+    "cmd_post_message_text_only": {
+      "envelope": "command",
+      "label": "postMessage",
+      "cases": []
+    },
+    "cmd_answer_authorization_approve": {
+      "envelope": "command",
+      "label": "answerAuthorization approve",
+      "cases": [
+        "enum"
+      ]
+    },
+    "cmd_answer_authorization_deny": {
+      "envelope": "command",
+      "label": "answerAuthorization deny",
+      "cases": [
+        "enum"
+      ]
+    },
+    "cmd_rename_bot": {
+      "envelope": "command",
+      "label": "renameBot",
+      "cases": []
+    },
+    "cmd_unknown_kind": {
+      "envelope": "command",
+      "label": "?archiveChannel",
+      "cases": [
+        "unknownCommandKind"
+      ]
+    },
+    "cmd_unknown_decision": {
+      "envelope": "command",
+      "label": "answerAuthorization ?defer",
+      "cases": [
+        "unknownEnumValue"
+      ]
+    },
+    "evt_message_by_person": {
+      "envelope": "event",
+      "label": "messageAdded person",
+      "cases": [
+        "absent",
+        "null",
+        "map",
+        "u64Max",
+        "u64AboveSafeInteger",
+        "contentByReference",
+        "nestedUnion"
+      ]
+    },
+    "evt_message_by_bot": {
+      "envelope": "event",
+      "label": "messageAdded bot",
+      "cases": [
+        "nestedUnion"
+      ]
+    },
+    "evt_message_delta": {
+      "envelope": "event",
+      "label": "messageDelta",
+      "cases": [
+        "u64AboveSafeInteger"
+      ]
+    },
+    "evt_task_waiting": {
+      "envelope": "event",
+      "label": "taskStateChanged waiting",
+      "cases": [
+        "nestedUnion"
+      ]
+    },
+    "evt_task_running": {
+      "envelope": "event",
+      "label": "taskStateChanged running",
+      "cases": [
+        "nestedUnion"
+      ]
+    },
+    "evt_task_suspended_awaiting_authorization": {
+      "envelope": "event",
+      "label": "taskStateChanged suspended awaitingAuthorization",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "evt_task_suspended_rate_limited": {
+      "envelope": "event",
+      "label": "taskStateChanged suspended rateLimited",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "evt_task_suspended_server_offline": {
+      "envelope": "event",
+      "label": "taskStateChanged suspended serverOffline",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "evt_task_finished": {
+      "envelope": "event",
+      "label": "taskStateChanged finished",
+      "cases": [
+        "nestedUnion"
+      ]
+    },
+    "evt_authorization_pending": {
+      "envelope": "event",
+      "label": "authorizationPending",
+      "cases": []
+    },
+    "evt_unknown_kind": {
+      "envelope": "event",
+      "label": "?botCreated",
+      "cases": [
+        "unknownEventKind"
+      ]
+    },
+    "evt_unknown_task_state": {
+      "envelope": "event",
+      "label": "taskStateChanged ?paused",
+      "cases": [
+        "unknownUnionMember"
+      ]
+    },
+    "evt_unknown_author": {
+      "envelope": "event",
+      "label": "messageAdded ?routine",
+      "cases": [
+        "unknownUnionMember"
+      ]
+    },
+    "evt_unknown_suspend_reason": {
+      "envelope": "event",
+      "label": "taskStateChanged suspended ?quotaExhausted",
+      "cases": [
+        "unknownEnumValue"
+      ]
+    },
+    "evt_unknown_fields": {
+      "envelope": "event",
+      "label": "messageDelta",
+      "cases": [
+        "unknownField"
+      ]
+    }
+  }
+}
