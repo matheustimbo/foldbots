@@ -11,7 +11,7 @@ use serde_json::json;
 use support::*;
 use t3_adapter::cli::Scope;
 use t3_adapter::command::Command;
-use t3_adapter::ids::{CommandId, ProviderInstanceId};
+use t3_adapter::ids::{CommandId, MessageId, ProviderInstanceId, ThreadId};
 use t3_adapter::model::{
     Actor, CreationSource, ProviderInstance, ProviderInstanceConfig, Role, Settings, ThreadEvent,
     ThreadStreamItem,
@@ -443,6 +443,12 @@ async fn search_finds_settled_threads_and_skips_archived_ones() {
             },
         )
         .await;
+        let after_settle = projection(&client, &thread).await;
+        assert!(
+            after_settle.thread.settled_at.is_some(),
+            "{:?}",
+            after_settle.thread
+        );
         let settled = search().await.expect("search after settle");
         assert!(
             settled.matches.iter().any(|m| m.thread_id == thread),
@@ -624,27 +630,59 @@ async fn messages_and_files_survive_a_restart_and_a_replay_stays_single() {
     .await;
 }
 
+/// The runs of a thread, raw: the adapter does not read them yet.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadRuns {
+    thread_id: ThreadId,
+    fields: [&'static str; 1],
+}
+
+impl Rpc for ThreadRuns {
+    const TAG: &'static str = "orchestration.getThreadProjection";
+    type Response = serde_json::Value;
+}
+
+/// T3 Code keeps `freshContext` on the run a message prepares, not on the message.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
-async fn a_deferred_message_with_fresh_context_is_accepted() {
+async fn fresh_context_reaches_the_run_of_its_message() {
     each_binary(|bin| async move {
         let lab = Lab::start(&bin).await;
         let client = lab.operator().await;
         let (_, thread) = project_and_thread(&lab, &client).await;
-        dispatch(
-            &client,
-            Command::MessageDispatch(deferred(&thread, "earlier")),
-        )
-        .await;
+        let earlier = deferred(&thread, "earlier");
+        dispatch(&client, Command::MessageDispatch(earlier.clone())).await;
         let mut message = deferred(&thread, "start over");
         message.fresh_context = Some(true);
         dispatch(&client, Command::MessageDispatch(message.clone())).await;
-        let stored = projection(&client, &thread).await;
+
+        let runs = client
+            .call(ThreadRuns {
+                thread_id: thread.clone(),
+                fields: ["runs"],
+            })
+            .await
+            .expect("thread runs");
+        let fresh_context_of = |message: &MessageId| {
+            runs["runs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|run| run["userMessageId"] == message.as_str())
+                .map(|run| run["freshContext"].clone())
+        };
+        assert_eq!(
+            fresh_context_of(&message.message_id),
+            Some(json!(true)),
+            "{runs}"
+        );
         assert!(
-            stored
-                .messages
-                .iter()
-                .any(|m| m.id == message.message_id && m.text == "start over")
+            matches!(
+                fresh_context_of(&earlier.message_id),
+                Some(serde_json::Value::Null | serde_json::Value::Bool(false))
+            ),
+            "{runs}"
         );
         lab.finish().await;
     })
