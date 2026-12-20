@@ -17,11 +17,15 @@
 //! A project whose access list is empty reads as if it were not named: the bot does not reach it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::OpenOptions;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use node::BotId;
+use rustix::fs::OFlags;
+use rustix::io::Errno;
 use serde::Deserialize;
 
 use crate::engine::ProjectId;
@@ -125,9 +129,22 @@ impl Policy {
         })
     }
 
-    /// Reads and parses the file at `path`: a regular file of at most [`MAX_POLICY_FILE`] bytes.
+    /// Reads and parses the file at `path`: a regular file, not a symlink, of at most
+    /// [`MAX_POLICY_FILE`] bytes.
     pub fn read(path: &Path) -> Result<Self, PolicyError> {
-        let file = std::fs::File::open(path).map_err(|e| PolicyError::Read(e.kind()))?;
+        // `O_NOFOLLOW` refuses a symlink at the path. `O_NONBLOCK` keeps a FIFO from blocking the
+        // open and `O_NOCTTY` a terminal from becoming this process's; neither changes how a
+        // regular file reads. The checks below read the open file, so the file checked is the
+        // file read.
+        let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(flags.bits() as i32)
+            .open(path)
+            .map_err(|e| match Errno::from_io_error(&e) {
+                Some(Errno::LOOP) => PolicyError::NotAFile,
+                _ => PolicyError::Read(e.kind()),
+            })?;
         let meta = file.metadata().map_err(|e| PolicyError::Read(e.kind()))?;
         if !meta.is_file() {
             return Err(PolicyError::NotAFile);
@@ -234,5 +251,49 @@ mod tests {
         let p = ProjectId::parse("p").expect("id");
         assert_eq!(green.launch_budget, 1);
         assert!(green.may(&p, Access::Read) && !green.may(&p, Access::Launch));
+    }
+
+    /// Reads in a thread, so a read that blocks fails the test instead of hanging it.
+    fn read_soon(path: &Path) -> Result<Policy, PolicyError> {
+        let path = path.to_owned();
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(Policy::read(&path)));
+        result
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the read returns")
+    }
+
+    #[test]
+    fn only_a_regular_file_within_the_bound_is_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let valid = r#"{"format":1,"revision":1,"bots":{}}"#;
+        let file = dir.path().join("policy.json");
+        std::fs::write(&file, valid).expect("write");
+        assert!(read_soon(&file).is_ok());
+
+        let link = dir.path().join("link.json");
+        std::os::unix::fs::symlink(&file, &link).expect("symlink");
+        assert!(matches!(read_soon(&link), Err(PolicyError::NotAFile)));
+
+        let fifo = dir.path().join("fifo.json");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o600),
+            0,
+        )
+        .expect("mkfifo");
+        assert!(matches!(read_soon(&fifo), Err(PolicyError::NotAFile)));
+
+        assert!(matches!(read_soon(dir.path()), Err(PolicyError::NotAFile)));
+
+        let mut padded = valid.as_bytes().to_vec();
+        padded.resize(usize::try_from(MAX_POLICY_FILE).expect("fits"), b' ');
+        std::fs::write(&file, &padded).expect("write");
+        assert!(read_soon(&file).is_ok(), "a file of exactly the bound");
+        padded.push(b' ');
+        std::fs::write(&file, &padded).expect("write");
+        assert!(matches!(read_soon(&file), Err(PolicyError::TooLarge)));
     }
 }

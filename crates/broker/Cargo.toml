@@ -20,6 +20,9 @@ http-body-util = "0.1.5"
 hyper = "1.13.1"
 # The exit: `ToolsEndpoint` and `BotId`.
 node = { path = "../node" }
+# Opening the policy file without following a symlink or blocking on a FIFO, as the node's
+# credential reader does. Already in the workspace through `node`.
+rustix = { version = "1.1.6", features = ["fs"] }
 # The policy file and MCP's JSON-RPC.
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
