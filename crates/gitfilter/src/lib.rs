@@ -11,4 +11,10 @@
     )
 )]
 
+mod backing;
+mod fs;
+mod mount;
 pub mod policy;
+
+pub use fs::GitFilter;
+pub use mount::{FS_NAME, Settings, StartError, check, mount};
