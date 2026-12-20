@@ -1,0 +1,25 @@
+[package]
+name = "gitfilter"
+version = "0.0.0"
+description = "A FUSE filter over a bot's project that refuses every write that would make the host's git run a program"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "foldbots-gitfilter"
+path = "src/main.rs"
+
+[dependencies]
+fuser = { version = "0.23.0", default-features = false }
+rustix = { version = "1.1.6", features = ["fs", "process"] }
+signal-hook = "0.4.6"
+thiserror = "2.0.21"
+
+[dev-dependencies]
+tempfile = "3.27.0"

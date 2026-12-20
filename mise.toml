@@ -22,6 +22,10 @@ run = "scripts/fetch-t3.sh"
 description = "Contract tests against real T3 Code servers (stable from .cache, installed from PATH)"
 run = "scripts/contract.sh"
 
+[tasks.gitfilter]
+description = "The .git filter's tests that mount a real FUSE filesystem and judge from the host"
+run = "scripts/gitfilter.sh"
+
 [tasks.client-contract-gen]
 extends = "client-contract-tools"
 description = "Client contract: regenerate schema.json, the current version's fixtures, and the TypeScript and Dart packages"
