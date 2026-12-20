@@ -3,7 +3,8 @@
 //!
 //! The connection is open until the socket closes, T3 Code sends a `Defect`, or a frame breaks the
 //! protocol. Then every call still waiting ends with that reason, and every later call with
-//! `Disconnected`. The task also ends once no `T3Client` and no stream holds the transport.
+//! `Disconnected`. The task also ends once no `T3Client` and no stream that has not ended holds
+//! the transport.
 //!
 //! Each call id the task knows is in one of two states:
 //!
@@ -137,7 +138,7 @@ impl Transport {
         let (chunks, receiver) = mpsc::unbounded_channel();
         self.submit(id, tag, payload, Call::Stream { chunks, unacked: 0 });
         Stream {
-            transport: self.clone(),
+            commands: Some(self.commands.clone()),
             id,
             chunks: receiver,
         }
@@ -157,10 +158,11 @@ impl Drop for CancelOnDrop<'_> {
     }
 }
 
-/// The chunks of one stream call. It keeps the connection open while it lives, and dropping it
-/// interrupts the stream.
+/// The chunks of one stream call. It keeps the connection open until the stream ends, and
+/// dropping it before then interrupts the stream.
 pub(crate) struct Stream {
-    transport: Transport,
+    /// `None` once the stream has ended, which releases the connection.
+    commands: Option<mpsc::UnboundedSender<Command>>,
     id: u64,
     chunks: mpsc::UnboundedReceiver<Chunk>,
 }
@@ -168,17 +170,23 @@ pub(crate) struct Stream {
 impl Stream {
     /// The next chunk. Taking it acks it. `None` once the stream has ended.
     pub(crate) async fn next_chunk(&mut self) -> Option<Chunk> {
-        let chunk = self.chunks.recv().await?;
-        if chunk.is_ok() {
-            let _ = self.transport.commands.send(Command::Ack(self.id));
+        let chunk = self.chunks.recv().await;
+        match (&chunk, &self.commands) {
+            (Some(Ok(_)), Some(commands)) => {
+                let _ = commands.send(Command::Ack(self.id));
+            }
+            // An error is the stream's last chunk.
+            _ => self.commands = None,
         }
-        Some(chunk)
+        chunk
     }
 }
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        let _ = self.transport.commands.send(Command::Cancel(self.id));
+        if let Some(commands) = &self.commands {
+            let _ = commands.send(Command::Cancel(self.id));
+        }
     }
 }
 

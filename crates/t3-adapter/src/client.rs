@@ -381,8 +381,9 @@ fn socket_error(error: tungstenite::Error) -> T3Error {
 /// The items of one stream call, in order. After an error it ends.
 ///
 /// Each chunk T3 Code sends is acked when `next` takes it, so a consumer that stops reading
-/// pauses the stream on the server. The subscription keeps the connection open, even after its
-/// `T3Client` is dropped. Dropping it tells T3 Code to stop the stream.
+/// pauses the stream on the server. Until the stream ends, the subscription keeps the connection
+/// open, even after its `T3Client` is dropped. Dropping it before then tells T3 Code to stop the
+/// stream.
 pub struct Subscription<T> {
     tag: &'static str,
     buffered: VecDeque<Value>,

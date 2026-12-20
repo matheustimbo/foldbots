@@ -387,6 +387,31 @@ async fn a_subscription_outlives_its_client() {
     );
 }
 
+/// A subscription kept after its stream ended holds no connection open.
+#[tokio::test]
+async fn an_ended_subscription_releases_the_connection() {
+    let (report, mut reports) = mpsc::unbounded_channel();
+    let endpoint = with_socket(move |mut ws| {
+        let report = report.clone();
+        async move {
+            let Some((id, _)) = next_request(&mut ws).await else {
+                return;
+            };
+            send(&mut ws, chunk(&id, json!([1]))).await;
+            send(&mut ws, success(&id, Value::Null)).await;
+            hold(&mut ws).await;
+            let _ = report.send("closed");
+        }
+    })
+    .await;
+    let client = connect(&endpoint, LIMIT).await;
+    let mut stream = client.subscribe(Watch {}).await.expect("subscribe");
+    drop(client);
+    assert!(matches!(within(stream.next()).await, Some(Ok(_))));
+    assert!(within(stream.next()).await.is_none());
+    assert_eq!(within(reports.recv()).await, Some("closed"), "{stream:?}");
+}
+
 #[tokio::test]
 async fn a_server_that_ignores_acks_breaks_the_connection_with_decode() {
     let endpoint = with_socket(|mut ws| async move {
