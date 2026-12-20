@@ -24,7 +24,7 @@ use crate::error::ExitError;
 use crate::log::{Decision, DecisionLog};
 use crate::route::{Route, route};
 use crate::socket;
-use crate::upstream::{Upstream, drop_hop_by_hop};
+use crate::upstream::{Upstream, answer_headers, drop_hop_by_hop};
 
 /// The socket's file name inside the exit's directory.
 pub const SOCKET_NAME: &str = "egress.sock";
@@ -233,7 +233,7 @@ async fn forward<T>(shared: &Shared<T>, request: Request<Incoming>) -> Response<
         return status(StatusCode::BAD_GATEWAY);
     };
     let mut answer: Response<reqwest::Body> = answer.into();
-    drop_hop_by_hop(answer.headers_mut());
+    answer_headers(answer.headers_mut());
     answer.map(|stream| stream.map_err(Into::into).boxed_unsync())
 }
 

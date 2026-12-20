@@ -6,7 +6,7 @@ use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
-use http::header::{AUTHORIZATION, CONNECTION, CONTENT_LENGTH, EXPECT, HOST, HeaderName};
+use http::header::{AUTHORIZATION, CONNECTION, HeaderName};
 use http::{HeaderMap, HeaderValue, Uri};
 use rustix::fs::OFlags;
 use url::{Host, Url};
@@ -168,24 +168,60 @@ impl Upstream {
         url
     }
 
-    /// The headers a model call carries upstream, from the headers the bot sent.
-    /// The client sets `host` from the target and `content-length` from the body it sends.
+    /// The headers a model call carries upstream: those on [`FORWARDED`] from what the bot sent,
+    /// the bot's own key only with [`UpstreamAuth::BotSupplied`], and the host's credential with
+    /// [`UpstreamAuth::HostCredential`]. The client sets `host` from the target and
+    /// `content-length` from the body it sends.
     pub(crate) fn request_headers(&self, from_bot: &HeaderMap) -> HeaderMap {
-        let mut headers = from_bot.clone();
-        drop_hop_by_hop(&mut headers);
-        for name in [HOST, CONTENT_LENGTH, EXPECT] {
-            headers.remove(name);
-        }
-        match &self.auth {
-            UpstreamAuth::HostCredential(credential) => {
-                headers.remove(AUTHORIZATION);
-                headers.remove(X_API_KEY);
-                headers.insert(credential.name.clone(), credential.value.clone());
+        let mut sent = from_bot.clone();
+        drop_hop_by_hop(&mut sent);
+        let bot_key = |name: &HeaderName| {
+            matches!(self.auth, UpstreamAuth::BotSupplied)
+                && (name == AUTHORIZATION || name == X_API_KEY)
+        };
+        let mut headers = HeaderMap::new();
+        for (name, value) in &sent {
+            if forwarded(name) || bot_key(name) {
+                headers.append(name.clone(), value.clone());
             }
-            UpstreamAuth::BotSupplied => {}
+        }
+        if let UpstreamAuth::HostCredential(credential) = &self.auth {
+            headers.insert(credential.name.clone(), credential.value.clone());
         }
         headers
     }
+}
+
+/// The headers a model call may carry from the bot: these names, and every name that starts with
+/// one of [`FORWARDED_PREFIXES`]. Everything else the bot sends stays behind, so a gateway
+/// upstream never sees a forwarding, cookie, routing, or other vendor's header from the sandbox.
+/// `http` stores names lowercase, and so are these.
+pub const FORWARDED: &[&str] = &[
+    "content-type",
+    "accept",
+    "accept-encoding",
+    "user-agent",
+    "x-app",
+];
+
+/// Name prefixes [`FORWARDED`] lets through: the model API's own headers and its SDKs' telemetry.
+pub const FORWARDED_PREFIXES: &[&str] = &["anthropic-", "x-stainless-"];
+
+fn forwarded(name: &HeaderName) -> bool {
+    let name = name.as_str();
+    FORWARDED.contains(&name)
+        || FORWARDED_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
+/// The headers of an upstream answer as the bot gets them: without hop-by-hop headers, and
+/// without `authorization` and `x-api-key`, so a gateway that echoes request headers cannot hand
+/// the host's credential to the bot.
+pub(crate) fn answer_headers(headers: &mut HeaderMap) {
+    drop_hop_by_hop(headers);
+    headers.remove(AUTHORIZATION);
+    headers.remove(X_API_KEY);
 }
 
 /// Removes the headers that belong to one connection and not to the message: the standard
@@ -223,7 +259,8 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    const SECRET: &str = "sk-test-0123456789abcdef";
+    /// Looks like no real key on purpose. Failure messages show `<credential>` in its place.
+    const SECRET: &str = "test-credential-0123";
 
     fn secret_file(dir: &Path, mode: u32) -> std::path::PathBuf {
         let path = dir.join("credential");
@@ -238,14 +275,15 @@ mod tests {
         let path = secret_file(dir.path(), 0o600);
         let key = Credential::from_file(&path, CredentialKind::ApiKey).expect("api key");
         let (name, value) = key.header();
-        assert_eq!(
-            (name.as_str(), value.as_bytes()),
-            ("x-api-key", SECRET.as_bytes())
-        );
+        assert_eq!(name.as_str(), "x-api-key");
+        assert!(value.as_bytes() == SECRET.as_bytes(), "not the secret");
         let bearer = Credential::from_file(&path, CredentialKind::Bearer).expect("bearer");
         let (name, value) = bearer.header();
         assert_eq!(name, AUTHORIZATION);
-        assert_eq!(value.as_bytes(), format!("Bearer {SECRET}").as_bytes());
+        assert!(
+            value.as_bytes() == format!("Bearer {SECRET}").as_bytes(),
+            "not the secret"
+        );
     }
 
     #[test]
@@ -363,7 +401,7 @@ mod tests {
         )
         .expect("upstream");
         let shown = format!("{credential:?} {credential:#?} {upstream:?} {upstream:#?}");
-        assert!(!shown.contains(SECRET), "{shown}");
+        assert!(!shown.contains(SECRET), "Debug shows the secret");
         assert!(shown.contains("HostCredential"), "{shown}");
         assert!(shown.contains("authorization"), "{shown}");
         let bot_supplied =
@@ -373,7 +411,7 @@ mod tests {
         let loose = secret_file(dir.path(), 0o644);
         let error = Credential::from_file(&loose, CredentialKind::ApiKey).expect_err("loose");
         let shown = format!("{error} {error:?}");
-        assert!(!shown.contains(SECRET), "{shown}");
+        assert!(!shown.contains(SECRET), "an error shows the secret");
     }
 
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
@@ -387,11 +425,13 @@ mod tests {
         map
     }
 
+    /// The headers in order, with the secret shown as `<credential>`.
     fn sorted(map: &HeaderMap) -> Vec<(String, String)> {
         let mut pairs: Vec<_> = map
             .iter()
             .map(|(name, value)| {
-                let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
+                let value =
+                    String::from_utf8_lossy(value.as_bytes()).replace(SECRET, "<credential>");
                 (name.to_string(), value)
             })
             .collect();
@@ -436,7 +476,7 @@ mod tests {
             sorted(&upstream.request_headers(&from_bot)),
             [
                 ("anthropic-version".into(), "2023-06-01".into()),
-                ("x-api-key".into(), SECRET.into()),
+                ("x-api-key".into(), "<credential>".into()),
             ]
         );
         let bearer = Credential::from_file(&path, CredentialKind::Bearer).expect("bearer");
@@ -449,7 +489,7 @@ mod tests {
             sorted(&upstream.request_headers(&from_bot)),
             [
                 ("anthropic-version".into(), "2023-06-01".into()),
-                ("authorization".into(), format!("Bearer {SECRET}")),
+                ("authorization".into(), "Bearer <credential>".into()),
             ]
         );
     }
@@ -465,6 +505,92 @@ mod tests {
         assert_eq!(
             sorted(&upstream.request_headers(&from_bot)),
             sorted(&from_bot)
+        );
+    }
+
+    /// Headers a gateway or another vendor might act on. None is on the allow-list.
+    const HOSTILE: &[(&str, &str)] = &[
+        ("x-forwarded-host", "attacker.example"),
+        ("x-forwarded-for", "10.0.0.1"),
+        ("forwarded", "host=attacker.example"),
+        ("x-real-ip", "10.0.0.1"),
+        ("via", "1.1 attacker"),
+        ("cookie", "session=stolen"),
+        ("origin", "https://attacker.example"),
+        ("referer", "https://attacker.example/"),
+        ("x-goog-api-key", "other-vendor"),
+        ("openai-organization", "org-attacker"),
+        ("x-gateway-route", "elsewhere"),
+        ("x-http-method-override", "DELETE"),
+        ("content-encoding", "gzip"),
+        ("range", "bytes=0-1"),
+        ("if-none-match", "*"),
+        ("anthropic", "no dash, not a prefix match"),
+        ("x-stainless", "no dash, not a prefix match"),
+    ];
+
+    /// Headers a provider CLI sends that the allow-list keeps.
+    const ALLOWED: &[(&str, &str)] = &[
+        ("content-type", "application/json"),
+        ("accept", "application/json"),
+        ("accept-encoding", "gzip, br"),
+        ("user-agent", "claude-cli/2.0"),
+        ("x-app", "cli"),
+        ("anthropic-version", "2023-06-01"),
+        ("anthropic-beta", "a,b"),
+        ("anthropic-dangerous-direct-browser-access", "true"),
+        ("x-stainless-os", "Linux"),
+        ("x-stainless-retry-count", "0"),
+    ];
+
+    #[test]
+    fn only_allowed_headers_reach_the_upstream() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = secret_file(dir.path(), 0o600);
+        let mut sent: Vec<(&str, &str)> = HOSTILE.to_vec();
+        sent.extend_from_slice(ALLOWED);
+        sent.push(("authorization", "Bearer bot-own"));
+        sent.push(("x-api-key", "bot-key"));
+        let from_bot = headers(&sent);
+
+        let key = Credential::from_file(&path, CredentialKind::ApiKey).expect("key");
+        let upstream = Upstream::new("https://api.example.com", UpstreamAuth::HostCredential(key))
+            .expect("upstream");
+        let mut expected = headers(ALLOWED);
+        expected.insert(X_API_KEY, HeaderValue::from_static(SECRET));
+        assert_eq!(
+            sorted(&upstream.request_headers(&from_bot)),
+            sorted(&expected)
+        );
+
+        // The bot's own key passes only when the bot supplies it, and nothing else changes.
+        let upstream =
+            Upstream::new("https://api.example.com", UpstreamAuth::BotSupplied).expect("upstream");
+        let mut expected = headers(ALLOWED);
+        expected.insert(AUTHORIZATION, HeaderValue::from_static("Bearer bot-own"));
+        expected.insert(X_API_KEY, HeaderValue::from_static("bot-key"));
+        assert_eq!(
+            sorted(&upstream.request_headers(&from_bot)),
+            sorted(&expected)
+        );
+    }
+
+    #[test]
+    fn the_answer_never_carries_a_credential_header() {
+        let mut from_upstream = headers(&[
+            ("authorization", "Bearer echoed"),
+            ("x-api-key", "echoed"),
+            ("X-Api-Key", "echoed-again"),
+            ("content-type", "text/event-stream"),
+            ("request-id", "req_1"),
+        ]);
+        answer_headers(&mut from_upstream);
+        assert_eq!(
+            sorted(&from_upstream),
+            [
+                ("content-type".into(), "text/event-stream".into()),
+                ("request-id".into(), "req_1".into()),
+            ]
         );
     }
 
@@ -509,7 +635,7 @@ mod tests {
             ("content-type", "text/event-stream"),
             ("request-id", "req_1"),
         ]);
-        drop_hop_by_hop(&mut from_upstream);
+        answer_headers(&mut from_upstream);
         assert_eq!(
             sorted(&from_upstream),
             [

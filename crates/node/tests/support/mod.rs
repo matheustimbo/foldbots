@@ -27,7 +27,18 @@ use tokio::sync::{Barrier, mpsc};
 use tokio::task::{JoinHandle, JoinSet};
 
 pub const LIMIT: Duration = Duration::from_secs(5);
-pub const SECRET: &str = "sk-host-only-5f1e9a2b7c";
+/// The host's credential in tests. It looks like no real key, and [`shown`] hides it anyway.
+pub const SECRET: &str = "host-credential-for-tests";
+
+/// The values of header `name`, with the host's credential shown as `<host credential>`, so a
+/// failure message never prints it.
+pub fn shown(headers: &HeaderMap, name: &str) -> Vec<String> {
+    headers
+        .get_all(name)
+        .iter()
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).replace(SECRET, "<host credential>"))
+        .collect()
+}
 
 pub async fn within<F: Future>(what: &str, future: F) -> F::Output {
     match tokio::time::timeout(LIMIT, future).await {

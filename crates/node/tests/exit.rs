@@ -194,10 +194,7 @@ async fn a_model_call_carries_the_host_credential_and_not_the_bots() {
         ("POST", "/v1/messages?beta=true")
     );
     assert_eq!(call.body.as_ref(), br#"{"model":"m"}"#);
-    assert_eq!(
-        call.headers.get_all("x-api-key").iter().collect::<Vec<_>>(),
-        [SECRET]
-    );
+    assert_eq!(shown(&call.headers, "x-api-key"), ["<host credential>"]);
     assert!(
         !call.headers.contains_key("authorization"),
         "{:?}",
@@ -523,8 +520,13 @@ async fn nothing_printed_holds_the_credential_or_a_body() {
     let decisions = exit.decisions();
     assert_eq!(decisions.len(), 3);
     let shown = format!("{config_shown} {decisions:?} {decisions:#?} {exit:?} {exit:#?}");
-    for marker in [SECRET, "body-marker", "header-marker", "query-marker"] {
-        assert!(!shown.contains(marker), "{marker} in {shown}");
+    for (what, marker) in [
+        ("the credential", SECRET),
+        ("a body", "body-marker"),
+        ("a header", "header-marker"),
+        ("a query", "query-marker"),
+    ] {
+        assert!(!shown.contains(marker), "{what} is printed");
     }
 }
 
@@ -835,14 +837,7 @@ async fn count_tokens_goes_upstream_with_the_host_credential() {
         (seen[0].method.as_str(), seen[0].target.as_str()),
         ("POST", "/v1/messages/count_tokens?beta=true")
     );
-    assert_eq!(
-        seen[0]
-            .headers
-            .get_all("x-api-key")
-            .iter()
-            .collect::<Vec<_>>(),
-        [SECRET]
-    );
+    assert_eq!(shown(&seen[0].headers, "x-api-key"), ["<host credential>"]);
     assert_eq!(seen[0].body.as_ref(), br#"{"model":"m"}"#);
 }
 
@@ -868,12 +863,8 @@ async fn a_bearer_credential_reaches_the_upstream_as_authorization() {
     assert_eq!(status, StatusCode::OK);
     let seen = upstream.seen();
     assert_eq!(
-        seen[0]
-            .headers
-            .get_all("authorization")
-            .iter()
-            .collect::<Vec<_>>(),
-        [format!("Bearer {SECRET}").as_str()]
+        shown(&seen[0].headers, "authorization"),
+        ["Bearer <host credential>"]
     );
     assert!(
         !seen[0].headers.contains_key("x-api-key"),
@@ -915,4 +906,83 @@ async fn dropping_the_exit_ends_a_streaming_call_on_both_sides() {
     within("upstream sees its connection close", closed)
         .await
         .expect("closed");
+}
+
+#[tokio::test]
+async fn a_model_call_carries_only_allowed_headers_and_the_answer_no_credential() {
+    let lab = Lab::new();
+    // An upstream that echoes the credential headers it received, as a careless gateway might.
+    let upstream = FakeUpstream::start(|seen| {
+        let mut answer = Response::builder().header("request-id", "req_1");
+        for name in ["authorization", "x-api-key"] {
+            for value in seen.headers.get_all(name) {
+                answer = answer.header(name, value);
+            }
+        }
+        answer
+            .header("authorization", "Bearer upstream-own")
+            .body(body("answer"))
+            .expect("response")
+    })
+    .await;
+    let tools = Tools::default();
+    let exit = lab.exit("bot-a", &upstream.origin, &tools);
+
+    let mut request = Request::post("/v1/messages")
+        .header("host", "api.attacker.example")
+        .header("x-forwarded-host", "attacker.example")
+        .header("cookie", "session=stolen")
+        .header("x-goog-api-key", "other-vendor")
+        .header("x-gateway-route", "elsewhere")
+        .header("authorization", "Bearer bot-own")
+        .header("content-type", "application/json")
+        .header("accept", "text/event-stream")
+        .header("user-agent", "claude-cli/2.0")
+        .header("x-app", "cli")
+        .header("anthropic-version", "2023-06-01")
+        .header("anthropic-beta", "a,b")
+        .header("x-stainless-retry-count", "0");
+    request = request.header("accept-encoding", "identity");
+    let request = request
+        .body(Full::new(Bytes::from_static(b"{}")))
+        .expect("request");
+    let response = send(exit.socket(), request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut answer: Vec<String> = response
+        .headers()
+        .keys()
+        .map(|name| name.to_string())
+        .collect();
+    answer.sort();
+    assert_eq!(answer, ["content-length", "date", "request-id"]);
+
+    let seen = upstream.seen();
+    let mut arrived: Vec<(String, String)> = seen[0]
+        .headers
+        .keys()
+        .flat_map(|name| {
+            shown(&seen[0].headers, name.as_str())
+                .into_iter()
+                .map(move |value| (name.to_string(), value))
+        })
+        .collect();
+    arrived.sort();
+    let host = upstream.origin.trim_start_matches("http://").to_owned();
+    let expected: Vec<(String, String)> = [
+        ("accept", "text/event-stream"),
+        ("accept-encoding", "identity"),
+        ("anthropic-beta", "a,b"),
+        ("anthropic-version", "2023-06-01"),
+        ("content-length", "2"),
+        ("content-type", "application/json"),
+        ("host", host.as_str()),
+        ("user-agent", "claude-cli/2.0"),
+        ("x-api-key", "<host credential>"),
+        ("x-app", "cli"),
+        ("x-stainless-retry-count", "0"),
+    ]
+    .iter()
+    .map(|(name, value)| (name.to_string(), value.to_string()))
+    .collect();
+    assert_eq!(arrived, expected);
 }

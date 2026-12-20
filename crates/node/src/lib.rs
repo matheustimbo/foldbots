@@ -24,6 +24,10 @@
 //!   else: no redirect is followed (a redirect answer reaches the bot as it came), and no proxy
 //!   from the environment is used. HTTPS is required unless the origin is a loopback address.
 //!   Hop-by-hop headers are dropped both ways, and `host` is set from the origin.
+//! - **Model calls carry only allowed headers.** From the bot, only the names in [`FORWARDED`]
+//!   and those that start with one of [`FORWARDED_PREFIXES`] go upstream, plus the bot's own key
+//!   with [`UpstreamAuth::BotSupplied`]. The answer never carries `authorization` or
+//!   `x-api-key`, so an upstream that echoes request headers cannot hand the credential back.
 //! - **Answers stream.** The upstream's answer reaches the bot as it arrives, and a bot that
 //!   hangs up drops the upstream connection.
 //! - **Failures are answers.** A body over [`MAX_REQUEST_BODY`] gets 413 and goes nowhere. An
@@ -52,8 +56,8 @@
 //! - **With [`UpstreamAuth::BotSupplied`]**, the bot's own `authorization` and `x-api-key` go
 //!   upstream as sent. The key then lives in the sandbox, where the model can read it and copy it
 //!   anywhere it can send text, and the exit can neither see nor revoke it.
-//! - **The upstream's answer is trusted.** Apart from hop-by-hop headers it reaches the bot as it
-//!   came.
+//! - **The upstream's answer is trusted.** Apart from hop-by-hop headers, `authorization` and
+//!   `x-api-key`, it reaches the bot as it came.
 //! - **No idle timeout.** A bot that opens connections and sends nothing holds them. Only its own
 //!   exit is affected.
 //! - **The sandbox is not built here.** That the sandbox sees the socket's directory, read-only,
@@ -80,4 +84,6 @@ pub use exit::{
 pub use log::{DECISIONS_KEPT, Decision, LOGGED_PATH_LEN};
 pub use route::{Route, route};
 pub use socket::MAX_SOCKET_PATH;
-pub use upstream::{Credential, CredentialKind, Upstream, UpstreamAuth};
+pub use upstream::{
+    Credential, CredentialKind, FORWARDED, FORWARDED_PREFIXES, Upstream, UpstreamAuth,
+};
