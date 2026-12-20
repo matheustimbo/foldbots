@@ -10,7 +10,7 @@ use crate::model::{
     ThreadProjection, ThreadStreamItem, UploadUrl,
 };
 use crate::requests::{
-    Answer, ApprovalDecision, PendingRequest, PendingRequests, RequestStreamItem,
+    Answer, ApprovalDecision, FreeText, PendingRequest, PendingRequests, RequestStreamItem,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -162,7 +162,7 @@ pub(crate) enum Reply {
     Decision {
         decision: ApprovalDecision,
         #[serde(skip_serializing_if = "Option::is_none")]
-        feedback: Option<String>,
+        feedback: Option<FreeText>,
     },
     Answers {
         answers: BTreeMap<QuestionId, Answer>,

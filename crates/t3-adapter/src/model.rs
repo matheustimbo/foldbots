@@ -9,7 +9,31 @@ use std::path::PathBuf;
 
 /// A string enum that keeps values it does not know, so one new value in T3 Code does not make a
 /// whole projection unreadable.
+///
+/// With `redacted` first, `Debug` names a known value and hides an unknown one, which is server
+/// text. `other: "..."` adds to the documentation of `Other`.
 macro_rules! open_enum {
+    (redacted $(#[$doc:meta])* $name:ident { $($variant:ident = $wire:literal),* $(,)? } $(other: $other:literal)?) => {
+        $(#[$doc])*
+        #[derive(Clone, PartialEq, Eq, Hash)]
+        pub enum $name {
+            $($variant,)*
+            /// A value this adapter does not know yet. `Debug` does not show it.
+            $(#[doc = ""] #[doc = $other])?
+            Other(String),
+        }
+
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                match self {
+                    $(Self::$variant => f.write_str(stringify!($variant)),)*
+                    Self::Other(_) => f.write_str("Other(<redacted>)"),
+                }
+            }
+        }
+
+        open_enum!(@wire $name { $($variant = $wire),* });
+    };
     ($(#[$doc:meta])* $name:ident { $($variant:ident = $wire:literal),* $(,)? }) => {
         $(#[$doc])*
         #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -19,6 +43,9 @@ macro_rules! open_enum {
             Other(String),
         }
 
+        open_enum!(@wire $name { $($variant = $wire),* });
+    };
+    (@wire $name:ident { $($variant:ident = $wire:literal),* }) => {
         impl $name {
             pub fn as_str(&self) -> &str {
                 match self {

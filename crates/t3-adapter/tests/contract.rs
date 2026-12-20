@@ -1088,8 +1088,13 @@ async fn requests_of_each_kind_are_read_while_they_wait() {
         let Ask::Approval(approval) = command.ask() else {
             panic!("{command:?}")
         };
-        let prompt = approval.prompt().unwrap_or_default();
-        assert!(prompt.starts_with("printf lab"), "{prompt}");
+        // A prompt is a command line, which can hold a credential: it is never printed.
+        assert!(
+            approval
+                .prompt()
+                .is_some_and(|p| p.starts_with("printf lab")),
+            "the prompt does not name the lab's command"
+        );
         assert_eq!(approval.reason(), Some("The lab asks to run a command."));
         let offered: Vec<_> = approval
             .options()

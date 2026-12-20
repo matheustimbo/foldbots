@@ -17,6 +17,7 @@ mod watch;
 pub use watch::{RequestChange, RequestStreamItem, RequestWatch};
 
 open_enum!(
+    redacted
     /// What a request asks for. T3 Code adds kinds over time, and an unknown one is kept.
     RequestKind {
         Command = "command",
@@ -30,6 +31,7 @@ open_enum!(
     }
 );
 open_enum!(
+    redacted
     /// Where a request stands. Only `Pending` can be answered.
     RequestStatus {
         Pending = "pending",
@@ -39,6 +41,7 @@ open_enum!(
     }
 );
 open_enum!(
+    redacted
     /// An answer to an approval.
     ApprovalDecision {
         Accept = "accept",
@@ -47,7 +50,45 @@ open_enum!(
         Decline = "decline",
         Cancel = "cancel",
     }
+    other: "A request that offers one is answered with it as it came, its word unchanged, and the \
+        adapter cannot say what it does. A screen must show it as dangerous."
 );
+
+/// Text from T3 Code, its provider, or the owner: a prompt, a label, an answer. `Debug` does not
+/// show it, since a command line can hold a credential and a panic message can reach a public log.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub struct FreeText(String);
+
+impl FreeText {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for FreeText {
+    fn from(text: &str) -> Self {
+        Self(text.into())
+    }
+}
+
+impl From<String> for FreeText {
+    fn from(text: String) -> Self {
+        Self(text)
+    }
+}
+
+impl Serialize for FreeText {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl std::fmt::Debug for FreeText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
 
 /// How an answer reaches the agent.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -64,7 +105,7 @@ pub enum ResponseCapability {
     /// question can be dismissed.
     Message,
     /// The request can no longer be answered. `reason` is T3 Code's own text.
-    NotResumable { reason: String },
+    NotResumable { reason: FreeText },
     /// A way this adapter does not know.
     #[serde(other)]
     Other,
@@ -163,20 +204,20 @@ pub enum Ask {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Approval {
-    prompt: Option<String>,
-    reason: Option<String>,
+    prompt: Option<FreeText>,
+    reason: Option<FreeText>,
     options: Vec<ApprovalOption>,
 }
 
 impl Approval {
     /// What the agent wants to do, in T3 Code's words: a command and its directory, for one.
     pub fn prompt(&self) -> Option<&str> {
-        self.prompt.as_deref()
+        self.prompt.as_ref().map(FreeText::as_str)
     }
 
     /// Why the agent asks.
     pub fn reason(&self) -> Option<&str> {
-        self.reason.as_deref()
+        self.reason.as_ref().map(FreeText::as_str)
     }
 
     /// The answers this request accepts. When the provider names none, these are the four that
@@ -189,9 +230,9 @@ impl Approval {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ApprovalOption {
     decision: ApprovalDecision,
-    label: String,
+    label: FreeText,
     #[serde(default)]
-    warning: Option<String>,
+    warning: Option<FreeText>,
 }
 
 impl ApprovalOption {
@@ -200,12 +241,12 @@ impl ApprovalOption {
     }
 
     pub fn label(&self) -> &str {
-        &self.label
+        self.label.as_str()
     }
 
     /// What choosing it means, when the provider warns about it.
     pub fn warning(&self) -> Option<&str> {
-        self.warning.as_deref()
+        self.warning.as_ref().map(FreeText::as_str)
     }
 }
 
@@ -213,8 +254,8 @@ impl ApprovalOption {
 #[serde(rename_all = "camelCase")]
 pub struct Question {
     id: QuestionId,
-    header: String,
-    question: String,
+    header: FreeText,
+    question: FreeText,
     #[serde(default)]
     options: Vec<QuestionOption>,
     #[serde(default)]
@@ -230,11 +271,11 @@ impl Question {
 
     /// A short title for the question.
     pub fn header(&self) -> &str {
-        &self.header
+        self.header.as_str()
     }
 
     pub fn question(&self) -> &str {
-        &self.question
+        self.question.as_str()
     }
 
     pub fn options(&self) -> &[QuestionOption] {
@@ -254,29 +295,29 @@ impl Question {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct QuestionOption {
-    label: String,
-    description: String,
+    label: FreeText,
+    description: FreeText,
     #[serde(default)]
-    value: Option<String>,
+    value: Option<FreeText>,
 }
 
 impl QuestionOption {
     pub fn label(&self) -> &str {
-        &self.label
+        self.label.as_str()
     }
 
     pub fn description(&self) -> &str {
-        &self.description
+        self.description.as_str()
     }
 
     /// What an answer that picks this option carries: its value, or its label when it has none.
     pub fn answer(&self) -> &str {
-        self.value.as_deref().unwrap_or(&self.label)
+        self.value.as_ref().unwrap_or(&self.label).as_str()
     }
 }
 
-/// An answer to one question.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+/// An answer to one question. `Debug` shows its shape and not its words.
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum Answer {
     /// One option, named by [`QuestionOption::answer`].
@@ -285,6 +326,16 @@ pub enum Answer {
     Choices(Vec<String>),
     /// The owner's own words, for a question that takes them.
     Text(String),
+}
+
+impl std::fmt::Debug for Answer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Choice(_) => f.write_str("Choice(<redacted>)"),
+            Self::Choices(choices) => write!(f, "Choices(<{} redacted>)", choices.len()),
+            Self::Text(_) => f.write_str("Text(<redacted>)"),
+        }
+    }
 }
 
 /// Why the adapter did not make an answer. Nothing was sent to T3 Code.
@@ -334,7 +385,7 @@ impl PendingRequest {
             self,
             Reply::Decision {
                 decision: ApprovalDecision::Decline,
-                feedback: Some(feedback.into()),
+                feedback: Some(FreeText(feedback.into())),
             },
         ))
     }
@@ -538,9 +589,9 @@ pub(crate) enum TurnItem {
     Approval {
         request_id: RuntimeRequestId,
         #[serde(default)]
-        prompt: Option<String>,
+        prompt: Option<FreeText>,
         #[serde(default)]
-        reason: Option<String>,
+        reason: Option<FreeText>,
         #[serde(default)]
         options: Option<Vec<ApprovalOption>>,
     },
@@ -791,7 +842,7 @@ mod tests {
         assert_eq!(questions.len(), 1);
         let question = &questions[0];
         assert_eq!(question.id, QuestionId::new("color"));
-        assert_eq!(question.question, "Which color does the lab paint?");
+        assert_eq!(question.question(), "Which color does the lab paint?");
         assert!(!question.multi_select && !question.allow_custom_answer);
         let answers: Vec<&str> = question
             .options
@@ -1055,10 +1106,83 @@ mod tests {
         );
     }
 
+    /// Server text and the owner's words show in no `Debug` or `Display` of this module's types:
+    /// prompts, reasons, question text, labels, descriptions, values, warnings, feedback, answers,
+    /// a not-resumable reason, and words T3 Code puts where a kind, status, or decision goes.
     #[test]
-    fn an_answer_error_shows_nothing_the_server_sent() {
-        let error = AnswerError::NotAnOption(QuestionId::new("secret-question-id"));
-        assert!(!error.to_string().contains("secret-question-id"));
+    fn nothing_shows_server_text_or_the_owners_words() {
+        let mut approval = approval_item(REQUEST);
+        approval["prompt"] = json!("SECRET-prompt");
+        approval["reason"] = json!("SECRET-reason");
+        approval["options"] = json!([
+            { "decision": "accept", "label": "SECRET-label", "warning": "SECRET-warning" },
+            { "decision": "SECRET-decision", "label": "SECRET-label-2" },
+            { "decision": "decline", "label": "No" }
+        ]);
+        let mut question = question_item("r-question");
+        question["questions"][0]["header"] = json!("SECRET-header");
+        question["questions"][0]["question"] = json!("SECRET-question");
+        question["questions"][0]["options"] = json!([{
+            "label": "SECRET-option", "description": "SECRET-description", "value": "SECRET-value"
+        }]);
+        let mut not_resumable = record("r-question", "user_input", "pending");
+        not_resumable["responseCapability"] =
+            json!({ "type": "not_resumable", "reason": "SECRET-not-resumable" });
+        let records = vec![
+            record(REQUEST, "permission", "pending"),
+            not_resumable,
+            record("r-kind", "SECRET-kind", "pending"),
+        ];
+        let items = vec![approval, question];
+        let read: PendingRequests =
+            serde_json::from_value(projection(records.clone(), items.clone())).expect("decodes");
+        let mut shown = vec![format!("{read:?}")];
+
+        let snapshot: RequestStreamItem = serde_json::from_value(json!({
+            "kind": "snapshot",
+            "projection": { "thread": { "id": THREAD }, "runtimeRequests": records, "turnItems": items }
+        }))
+        .expect("snapshot decodes");
+        let ended: RequestStreamItem = serde_json::from_value(json!({
+            "kind": "event",
+            "event": {
+                "threadId": THREAD,
+                "type": "runtime-request.updated",
+                "payload": record(REQUEST, "permission", "SECRET-status")
+            }
+        }))
+        .expect("event decodes");
+        let mut watch = RequestWatch::new(ThreadId::new(THREAD));
+        shown.push(format!("{snapshot:?} {ended:?}"));
+        shown.push(format!("{:?}", watch.apply(&snapshot)));
+        shown.push(format!("{:?}", watch.apply(&ended)));
+        shown.push(format!("{watch:?}"));
+
+        let approval = &read.requests[0];
+        let question = &read.requests[1];
+        shown.push(format!("{:?}", approval.decide(ApprovalDecision::Accept)));
+        shown.push(format!(
+            "{:?}",
+            approval.decide(ApprovalDecision::Other("SECRET-decision".into()))
+        ));
+        shown.push(format!(
+            "{:?}",
+            approval.decline_with_feedback("SECRET-feedback")
+        ));
+        let error = approval
+            .decide(ApprovalDecision::Other("SECRET-unoffered".into()))
+            .expect_err("not offered");
+        shown.push(format!("{error:?} {error}"));
+        let choice = answers([("color", Answer::Choice("SECRET-value".into()))]);
+        shown.push(format!("{choice:?} {:?}", question.answer(choice.clone())));
+        shown.push(format!(
+            "{:?} {:?}",
+            Answer::Text("SECRET-words".into()),
+            Answer::Choices(vec!["SECRET-choice".into()])
+        ));
+        for text in shown {
+            assert!(!text.contains("SECRET"), "{text}");
+        }
     }
 
     #[test]
