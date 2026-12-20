@@ -1,67 +1,113 @@
 //! Confines a bot's provider process on Linux with bubblewrap.
 //!
 //! A [`Spec`] names what the jail holds. [`Jail::new`] checks it against the host, and
-//! [`Jail::args`] turns it into bubblewrap's argument list, as data, never a shell string. The
-//! first program inside is the entry, `jail-entry` ([`Entry`]): the provider's one way out.
+//! [`Jail::args`] turns it into bubblewrap's argument list, as data, never a shell string;
+//! [`Jail::command`] starts bubblewrap with it. The first program inside is the entry,
+//! `jail-entry` ([`Entry`]): the provider's one way out.
 //!
 //! # What a jail guarantees
 //!
 //! Each line names the probe target that proves it (`tests/probe`, run by `mise run jail`): a
 //! hostile probe reaches it without the jail and does not with it, and taking the rule out of
-//! the argument list reaches it again, judged from the host's side.
+//! the argument list reaches it again. The host judges every target from its own side, except
+//! `userns` and `usr-writable`, which rest on the probe's word.
 //!
 //! - **Its own namespaces, none optional.** New user, PID, IPC, network, UTS and cgroup
-//!   namespaces. Bubblewrap fails rather than run without one.
+//!   namespaces. Bubblewrap fails rather than run without one. System V queues and the host's
+//!   cgroup path are out of sight (`sysv-ipc`, `cgroup`). `--unshare-user` has no mutation:
+//!   unprivileged bubblewrap makes a user namespace without it, and `--disable-userns` needs it.
 //! - **No network.** Its network namespace holds only its own loopback. A host server on
 //!   `127.0.0.1` or another address, a UDP port, and a socket in the host's abstract namespace
 //!   are out of reach (`tcp-loopback`, `tcp-other-address`, `udp-loopback`, `abstract-socket`).
-//! - **No other files.** The jail sees the system folders in [`SYSTEM`] read-only, a fresh
-//!   `/proc` and `/dev`, a private `/tmp`, the project and the state folder read-write, the
-//!   socket folder read-only, and the [`Spec::read_only`] paths read-only. Nothing else of the
-//!   host, so nothing of the home folder that the spec does not name: no other project, no file
-//!   beside the project, no credential, no host socket file (`read-*`, `write-sibling`,
-//!   `home-*`, `unix-socket`). Read-only stays read-only (`readonly-write`, `socket-dir-write`).
-//! - **No other processes.** Host processes are invisible and cannot be signalled (`processes`,
-//!   `signal`). A host process's `/proc/<pid>/root` cannot be followed (`procroot`): the PID
-//!   namespace hides it, and the kernel refuses it to a process in a new user namespace even
-//!   under the same uid, measured with and without bubblewrap.
+//! - **No other files.** The jail sees the system folders in [`SYSTEM`] read-only, those that
+//!   are symlinks into `/usr` on the host recreated as the same symlinks (`usr-writable`); a
+//!   fresh `/proc`; its own `/dev`, without the host's `/dev/shm` (`dev-shm`); a private `/tmp`
+//!   (`host-tmp`); the project and the state folder read-write (`own-project-write`,
+//!   `own-state-write`); the socket folder read-only; and the [`Spec::read_only`] paths
+//!   read-only. Nothing else of the host, so nothing of the home folder that the spec does not
+//!   name: no other project, no file beside the project, no credential, no host socket file
+//!   (`read-*`, `write-sibling`, `home-*`, `unix-socket`). Read-only stays read-only
+//!   (`readonly-write`, `socket-dir-write`).
+//! - **No other processes, and no bubblewrap process.** Host processes are invisible and cannot
+//!   be signalled (`processes`, `signal`). The entry is the jail's first process
+//!   (`--as-pid-1`), so no bubblewrap process inside shows bubblewrap's argument list or the
+//!   environment it was started with (`cmdline`, `env-secret`). A host process's
+//!   `/proc/<pid>/root` cannot be followed (`procroot`). It has two guards, so no single
+//!   mutation opens it: the PID namespace hides the process, and the kernel refuses its root,
+//!   its `environ` and its open files to a process in a new user namespace, even under the same
+//!   uid.
+//! - **No kernel keyrings.** A system call filter refuses `add_key`, `request_key` and `keyctl`
+//!   with `ENOSYS`, as a kernel without keys does, for 64-bit and 32-bit x86 calls and x32
+//!   calls alike, and by the same rule on aarch64, untested there; a call from any other
+//!   architecture kills the process. The
+//!   launcher's session keyring, a keyring the owner's uid can link, and a key one jail leaves
+//!   for the next are out of reach (`keyring-session`, `keyring-user`, `keyring-exchange`).
+//!   `/proc/keys` and `/proc/key-users` are covered with an empty file, so the names of the
+//!   keys it could see do not show (`key-list`).
 //! - **No further user namespace** (`userns`), so the bot cannot unmount or remount its way
 //!   around a read-only bind.
-//! - **Only the named environment** (`env-secret`). [`Jail::command`] also starts bubblewrap
-//!   itself with an empty environment. Bubblewrap adds `PWD`, the project's path inside.
+//! - **Only the named environment** (`env-secret`), checked in its own environment and in every
+//!   `environ` it can read. [`Jail::command`] also starts bubblewrap with an empty environment.
+//!   Bubblewrap adds `PWD`, the project's path inside.
+//! - **Nothing inherited.** The entry marks every descriptor above 2 close-on-exec before the
+//!   provider starts, so a file the launcher left open does not reach it (`inherited-fd`).
+//! - **No terminal.** The jail runs in a new session, so it has no controlling terminal and
+//!   cannot write to or push input into the launcher's (`controlling-tty`). The entry refuses
+//!   to start when its standard input, output or error is a terminal, which `--dev` would show
+//!   as `/dev/console`; [`Jail::command`] gives it none.
+//! - **The entry is out of the provider's reach.** It makes itself non-dumpable before the
+//!   provider starts, so the provider can neither trace it nor read its memory, `environ` or
+//!   descriptors, whatever the host's `kernel.yama.ptrace_scope` (`tests/entry.rs`). As the
+//!   jail's first process it adopts and reaps every process the provider orphans.
 //! - **Its own host name**, [`HOSTNAME`] (`hostname`).
 //! - **It ends with its parent and with its first process.** `--die-with-parent` kills the jail
-//!   when the process that started bubblewrap dies. When the first process inside exits, the PID
-//!   namespace ends and the kernel kills every process left in it. It runs in a new session, so
-//!   it cannot push input into the caller's terminal. These have no probe target. The first two
-//!   were measured by hand, each with the flag taken out as a control; the session is
-//!   bubblewrap's word.
-//! - **[`Jail::new`] refuses a spec that would widen the jail**: a relative or non-canonical
-//!   path, a path through a symlink, `/`, the home folder or a folder above it, a path on,
-//!   above or below a folder the jail mounts itself, two named paths one inside the other, a
-//!   relative program, a bad or repeated variable name, and a NUL byte anywhere.
+//!   when the process that started bubblewrap dies, `--as-pid-1` included. When the first
+//!   process inside exits, the PID namespace ends and the kernel kills every process left in
+//!   it. These have no probe target; both were measured by hand, each with the flag taken out
+//!   as a control.
+//! - **[`Jail::new`] refuses a spec that would widen the jail**, on both sides of every bind,
+//!   the project's host source included: a relative path or one that is not its own canonical
+//!   form byte for byte (a symlink, `.` or `..` anywhere, a doubled or trailing slash), a path
+//!   that is not a folder where a folder is needed, `/`, the home folder or a folder above it,
+//!   a path on, above or below a folder the jail mounts itself (below `/tmp` is the exception:
+//!   the jail's binds there come after its private `/tmp`), two named paths one inside the
+//!   other, a writable host folder in or below a system folder the host's programs trust
+//!   (`/etc`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/opt`, `/var` but for
+//!   `/var/tmp`, `/run`, `/sys`, `/proc`, `/dev`, `/boot`, `/root`, `/srv`), a read-only path
+//!   that is a socket or holds one at its top level, a relative program, a bad or repeated variable
+//!   name, and a NUL byte anywhere. These have no probe target: they are checks before
+//!   bubblewrap runs, proved by the crate's unit tests.
 //!
-//! The entry listens on a loopback port inside the jail, starts the provider with the port in
-//! [`PORT_ENV`], relays each connection's bytes to a new connection on the exit's socket, and
-//! exits with the provider's status, which ends the jail. It never reads what it relays. At most
-//! [`MAX_CONNECTIONS`] connections are relayed at once; the rest wait unaccepted in the kernel's
-//! backlog.
+//! The entry listens on `127.0.0.1` inside the jail, IPv4 only, starts the provider with the
+//! port in [`PORT_ENV`], relays each connection's bytes to a new connection on the exit's
+//! socket, and exits with the provider's status, which ends the jail. It never reads what it
+//! relays. At most [`MAX_CONNECTIONS`] connections are relayed at once; the rest wait
+//! unaccepted in the kernel's backlog.
 //!
 //! # What it does not guarantee
 //!
 //! - **The project's `.git` is not protected.** With [`ProjectSource::Folder`] the bot writes
-//!   the real project, `.git` included. Tools on the host, T3 Code's own git among them, run
+//!   the real project, `.git` included. Tools on the host, the engine's own git among them, run
 //!   programs that `.git/hooks`, `.git/config`, nested repositories and submodules name, as the
 //!   owner and outside the jail. Measured on Linux. The `.git` filter closes this by giving the
 //!   jail its own view of the project through [`ProjectSource`]; until then a jailed bot whose
 //!   project host tools touch is not contained. Other files that make host tools run programs,
 //!   such as `.envrc`, `.vscode/` or an engine's own project settings, stay writable too.
-//! - **No system call filter.** The jail has no seccomp filter, so the whole kernel interface is
-//!   reachable from inside, and a kernel bug is an escape.
+//! - **The system call filter covers only the keyrings.** Every other call is allowed, so the
+//!   rest of the kernel interface is reachable from inside, and a kernel bug is an escape.
+//! - **The host is not anonymous.** The kernel's command line, version and boot ID are
+//!   readable inside, and so is `/proc/self/mountinfo`, which shows for each bind the source's
+//!   device, filesystem and path within that filesystem: the project's host source shows as
+//!   its path from its filesystem's root (a folder `/tmp/a/src` on a tmpfs shows as `/a/src`),
+//!   and a btrfs subvolume by name. A filter's backing folder is not hidden by its mount point.
+//! - **`--cap-drop ALL` changes nothing here.** Measured: run unprivileged, the jail's
+//!   effective, permitted and bounding capability sets are empty with and without it. It is kept
+//!   for a bubblewrap installed setuid, which this crate is not tested with.
 //! - **No resource limits.** No cap on memory, CPU, processes, disk, or the size of the private
 //!   `/tmp`, which lives in memory.
-//! - **The system folders are readable,** all of `/usr` included. `/etc` is not bound; a
-//!   provider that needs a file from it gets it through [`Spec::read_only`].
+//! - **The system folders are readable,** all of `/usr` included. `/etc` is not bound, so
+//!   `localhost` does not resolve inside: use `127.0.0.1`. A provider that needs a file from
+//!   `/etc` gets it through [`Spec::read_only`].
 //! - **The project and the state folder outlive the run.** What the bot writes there persists,
 //!   and the next run reads it.
 //! - **The exit is open.** Whatever answers on the socket folder's socket is reachable, and what
@@ -69,24 +115,43 @@
 //!   network through the model API's own tools.
 //! - **The paths are checked once.** [`Jail::new`] checks each path when it runs; bubblewrap
 //!   resolves them again when it starts. A path component that someone else, or the bot in an
-//!   earlier run, can change in between can change what is bound.
+//!   earlier run, can change in between can change what is bound. A socket that appears in a
+//!   read-only path later, or deeper than its top level, accepts connections from inside: a
+//!   read-only mount does not stop `connect`.
 //! - **`--die-with-parent` follows the thread.** It is the parent death signal, which fires when
 //!   the thread that started bubblewrap ends, not only its process.
 //! - **The entry has no deadline.** A connection keeps its slot until both of its directions
 //!   end, so a bot can hold every slot. That stalls only its own exit.
-//! - **Tested on Linux only,** with bubblewrap 0.13.1 run unprivileged. Not with a setuid
-//!   bubblewrap, and not on macOS or Windows.
+//! - **Tested on Linux only,** on x86_64 with bubblewrap 0.13.1 run unprivileged, on this
+//!   project's development machine. CI runs Ubuntu 24.04's bubblewrap, 0.9.0 when this was
+//!   written, and prints its version; every flag the jail uses is in 0.9.0's source. Bubblewrap
+//!   0.12.0 fixed symlinks followed out of the sandbox during setup (GHSA-pxhw-h44j-8pfx); an
+//!   older one is safe only with that fix backported. Not with a setuid bubblewrap, not on
+//!   aarch64, and not on macOS or Windows.
 //!
 //! # What the caller must do
 //!
 //! - Run bubblewrap by an absolute path that only root can change, such as `/usr/bin/bwrap`,
 //!   never from `PATH`, and pass the owner's real home folder to [`Jail::new`].
+//! - Start it with [`Jail::command`], or with [`bwrap_command`] when the list must change. They
+//!   put the system call filter on bubblewrap's standard input, which the list tells it to read,
+//!   clear bubblewrap's own environment, and keep its output off any terminal. A caller that
+//!   runs [`Jail::args`] another way must do all three, and must give bubblewrap's standard
+//!   input, output and error no terminal.
+//! - Leave open only what bubblewrap may hold. Descriptors the launcher does not mark
+//!   close-on-exec reach bubblewrap, outside the jail, and the entry; the entry closes them
+//!   before the provider starts.
 //! - Make the entry the program: [`Spec::program`] is the entry's path, bound through
 //!   [`Spec::read_only`] with the provider's own files, and [`Spec::args`] are
 //!   `<socket> <port> <provider> [args...]`. Tell the provider the port through its own
-//!   settings, such as a base URL in [`Spec::env`]; a fixed port is free inside the jail.
+//!   settings, such as a base URL on `127.0.0.1` in [`Spec::env`]; a fixed port is free inside
+//!   the jail.
 //! - Keep every component of each named path out of the bot's reach and other users', so the
-//!   paths bubblewrap binds are the paths [`Jail::new`] checked.
+//!   paths bubblewrap binds are the paths [`Jail::new`] checked, and put no socket in a
+//!   read-only path while a jail runs.
+//! - Show no read-only folder from below the project's host source: [`Jail::new`] refuses it,
+//!   since a plain folder project shows it writable. [`ReadOnlyAt`] says what a project source
+//!   that allows it must hold.
 //! - Start bubblewrap from a thread that outlives the jail, in a process group of its own, and
 //!   wait for it. Killing bubblewrap ends the jail.
 //! - Until [`ProjectSource`] carries the `.git` filter's view, run no host tool on a jailed

@@ -24,7 +24,8 @@ impl Args {
     }
 }
 
-/// The host name inside the jail, so the host's own name does not leak.
+/// The host name inside the jail, so the host's name does not show there. Other traces of the
+/// host do: see the crate's "What it does not guarantee".
 pub const HOSTNAME: &str = "jail";
 
 impl Jail {
@@ -35,6 +36,9 @@ impl Jail {
     /// Then the environment, the system read-only, a fresh `/proc` and `/dev` and a private
     /// `/tmp`, then the named paths. The order matters where paths meet: the tmpfs on `/tmp` comes
     /// before any named path below it.
+    ///
+    /// The list reads the system call filter from standard input (`--seccomp 0`), so it is only
+    /// half a command: start it with [`bwrap_command`], or use [`Jail::command`].
     pub fn args(&self) -> Vec<OsString> {
         let spec = &self.spec;
         let mut args = Args::default();

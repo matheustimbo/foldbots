@@ -42,6 +42,11 @@ pub struct Project {
 /// every path inside. A source below the project's host source is refused: a plain folder
 /// project shows that folder writable through the project anyway, so the read-only view would
 /// protect nothing.
+///
+/// The `.git` filter needs exactly that case: the owner's `objects` folder, below the project,
+/// shown read-only elsewhere. A [`ProjectSource`] that lifts the refusal for it must hold two
+/// things: its view of the project does not show that folder writable anywhere, and the read-only
+/// path's inside path is below nothing the jail binds writable.
 #[derive(Debug, Clone)]
 pub struct ReadOnlyAt {
     /// The path on the host.
