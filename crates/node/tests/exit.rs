@@ -1045,9 +1045,13 @@ async fn the_tools_endpoint_gets_only_allowed_headers() {
     );
 }
 
-/// A tools endpoint that never answers, and says when its future is dropped.
+/// A tools endpoint that never answers. It says when a call reaches it, and when the call's
+/// future is dropped.
 #[derive(Clone)]
-struct NeverAnswers(Arc<std::sync::Mutex<Option<oneshot::Sender<()>>>>);
+struct NeverAnswers {
+    reached: Arc<std::sync::Mutex<Option<oneshot::Sender<()>>>>,
+    dropped: Arc<std::sync::Mutex<Option<oneshot::Sender<()>>>>,
+}
 
 struct SaysWhenDropped(Option<oneshot::Sender<()>>);
 
@@ -1059,9 +1063,16 @@ impl Drop for SaysWhenDropped {
     }
 }
 
+fn take(slot: &std::sync::Mutex<Option<oneshot::Sender<()>>>) -> Option<oneshot::Sender<()>> {
+    slot.lock().ok().and_then(|mut tell| tell.take())
+}
+
 impl node::ToolsEndpoint for NeverAnswers {
     async fn call(&self, _: &node::BotId, _: Request<Bytes>) -> Response<ExitBody> {
-        let _guard = SaysWhenDropped(self.0.lock().ok().and_then(|mut tell| tell.take()));
+        let _guard = SaysWhenDropped(take(&self.dropped));
+        if let Some(tell) = take(&self.reached) {
+            let _ = tell.send(());
+        }
         std::future::pending().await
     }
 }
@@ -1069,8 +1080,12 @@ impl node::ToolsEndpoint for NeverAnswers {
 #[tokio::test]
 async fn a_bot_that_hangs_up_drops_the_tools_call() {
     let lab = Lab::new();
-    let (tell, dropped) = oneshot::channel();
-    let tools = NeverAnswers(Arc::new(std::sync::Mutex::new(Some(tell))));
+    let (tell_reached, reached) = oneshot::channel();
+    let (tell_dropped, dropped) = oneshot::channel();
+    let tools = NeverAnswers {
+        reached: Arc::new(std::sync::Mutex::new(Some(tell_reached))),
+        dropped: Arc::new(std::sync::Mutex::new(Some(tell_dropped))),
+    };
     let config = lab.config("bot-a", "http://127.0.0.1:9", UpstreamAuth::BotSupplied);
     let exit = node::Exit::open(config, tools).expect("open");
 
@@ -1081,13 +1096,10 @@ async fn a_bot_that_hangs_up_drops_the_tools_call() {
     )
     .await
     .expect("write");
-    // Wait until the call has started, then hang up.
-    within("the call starts", async {
-        while exit.decisions().is_empty() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
+    // Hang up once the call is inside the endpoint.
+    within("the call reaches the endpoint", reached)
+        .await
+        .expect("reached");
     drop(bot);
     within("the tools call is dropped", dropped)
         .await

@@ -203,10 +203,19 @@ async fn a_directory_owned_by_another_user_is_refused_before_anything_changes() 
 #[tokio::test]
 async fn a_socket_path_too_long_for_an_address_is_refused_before_anything_changes() {
     let lab = Lab::new();
-    let base = lab.dir.path().as_os_str().len();
+    let base = lab.root.as_os_str().len();
     // One byte more than an address can hold once the separator and the socket's name are added.
     let limit = node::MAX_SOCKET_PATH;
-    let name_len = limit + 1 - base - 1 - 1 - SOCKET_NAME.len();
+    let name_len = (limit + 1)
+        .checked_sub(base + 1 + 1 + SOCKET_NAME.len())
+        .filter(|len| *len >= 2)
+        .unwrap_or_else(|| {
+            panic!(
+                "the temporary directory {} is {base} bytes long, too long to build a socket \
+                 path of {limit} bytes under it; set TMPDIR to a shorter directory, such as /tmp",
+                lab.root.display()
+            )
+        });
     let mut config = lab.config("bot-a", "http://127.0.0.1:9", UpstreamAuth::BotSupplied);
     config.dir = lab.path(&"d".repeat(name_len));
     let dir = config.dir.clone();

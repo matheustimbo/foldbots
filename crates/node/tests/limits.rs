@@ -1,8 +1,8 @@
 //! What one bot can take from the host through its exit, and where it stops. Tests whose deadlines
 //! run on the exit's own constants use Tokio's paused clock: they talk to the exit over a Unix
 //! socket only, which delivers in the same call, so the clock moves only when the exit has
-//! nothing left to do. Tests that need a TCP upstream run on the real clock, with deadlines
-//! under a second.
+//! nothing left to do. Tests that need a TCP upstream run on the real clock, with a silence
+//! deadline twenty times the gaps they mean to stay under.
 
 mod support;
 
@@ -302,7 +302,9 @@ async fn mute_upstream() -> (String, Background) {
     (origin, task)
 }
 
-const SILENCE: Duration = Duration::from_millis(300);
+/// The silence deadline for tests on the real clock. Every gap a test means to stay under it is
+/// at most a twentieth of it, so a runner that stalls for most of a second does not fail them.
+const SILENCE: Duration = Duration::from_secs(1);
 
 fn quick_silence() -> Limits {
     Limits {
@@ -358,7 +360,7 @@ async fn an_upstream_silent_mid_answer_ends_the_call() {
 
 #[tokio::test]
 async fn an_answer_that_keeps_talking_runs_past_the_silence_deadline() {
-    const EVENTS: u32 = 10;
+    const EVENTS: u32 = 25;
     const GAP: Duration = Duration::from_millis(50);
     let upstream = FakeUpstream::start(|_| {
         let (sender, receiver) = mpsc::unbounded_channel();
@@ -382,6 +384,7 @@ async fn an_answer_that_keeps_talking_runs_past_the_silence_deadline() {
     assert_eq!(text, expected);
     assert!(start.elapsed() >= GAP * EVENTS, "{:?}", start.elapsed());
     assert!(GAP * EVENTS > SILENCE);
+    assert!(GAP * 20 <= SILENCE);
 }
 
 #[tokio::test]
@@ -421,7 +424,9 @@ async fn a_call_whose_bot_left_a_trailing_byte_and_hung_up_keeps_its_connection_
     drop(abandoned);
 
     let mut next = sent(exit.socket(), &tools_call(2)).await;
-    let early = tokio::time::timeout(Duration::from_millis(250), answer(&mut next)).await;
+    // Nothing may serve it while the call runs. The wait can only miss a fault, never fail on a
+    // slow runner, so it is long enough to give the fault a whole second to show.
+    let early = tokio::time::timeout(Duration::from_secs(1), answer(&mut next)).await;
     assert!(
         early.is_err(),
         "served while the abandoned call ran: {early:?}"
