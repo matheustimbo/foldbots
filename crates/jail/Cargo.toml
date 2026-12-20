@@ -10,3 +10,10 @@ publish = false
 
 [lints]
 workspace = true
+
+# No dependencies: the command line is data, and the entry program relays bytes with std's
+# sockets and threads.
+
+[[bin]]
+name = "jail-entry"
+path = "src/bin/jail-entry.rs"
