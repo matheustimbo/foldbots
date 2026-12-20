@@ -62,8 +62,11 @@ const sample = {
         nested: { type: "object", additionalProperties: { type: "object", additionalProperties: { $ref: "#/$defs/Point" } } },
         color: { $ref: "#/$defs/Color" },
         shapes: { type: "array", items: { $ref: "#/$defs/Shape" } },
+        // schemars writes a nullable primitive as a type array.
+        done: { type: ["boolean", "null"] },
+        note: { type: ["string", "null"] },
       },
-      required: ["name", "ok", "constructor", "size", "since", "grid", "nested", "color", "shapes"],
+      required: ["name", "ok", "constructor", "size", "since", "grid", "nested", "color", "shapes", "note"],
     },
   },
 };
@@ -84,6 +87,23 @@ const full = {
     { shape: "empty" },
     { shape: "hexagon", sides: 6 },
   ],
+  done: false,
+  note: null,
+};
+
+// The fewest shapes: no integer, list, map, u64, enum, or union. Its generated code needs few
+// helpers, and must still compile under the strictest settings.
+const minimal = {
+  "x-contract-version": 1,
+  $defs: { Id: { type: "string" }, Thing: { type: "object", properties: { id: { $ref: "#/$defs/Id" } }, required: ["id"] } },
+};
+
+const tool = (name) => {
+  try {
+    execFileSync(name, ["--version"], { stdio: "pipe" });
+  } catch {
+    assert.fail(`${name} is not in PATH. Run \`mise install\` and run the tests through \`mise exec\`.`);
+  }
 };
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -113,6 +133,14 @@ describe("generated TypeScript", () => {
   });
 
   test("the contract version is exported", () => assert.equal(C.CONTRACT_VERSION, 7));
+
+  test("a nullable primitive written as a type array", () => {
+    assert.equal(C.decodeRoot(full).done, false);
+    assert.equal("done" in C.decodeRoot(without("done")), false);
+    assert.equal(C.decodeRoot(withField("note", "x")).note, "x");
+    assert.equal(C.encodeRoot(C.decodeRoot(full)).note, null);
+    decodeError(without("note"), "$");
+  });
 
   test("u64 is a bigint at full range, and nothing else is accepted", () => {
     assert.equal(C.decodeRoot(full).size, 18446744073709551615n);
@@ -183,13 +211,7 @@ describe("generated TypeScript", () => {
 
 describe("generated Dart", () => {
   test("behaves like the TypeScript on the same cases", () => {
-    let dart;
-    try {
-      dart = execFileSync("dart", ["--version"], { stdio: "pipe" });
-    } catch {
-      assert.fail("dart is not in PATH. Run `mise install` and run the tests through `mise exec`.");
-    }
-    assert.ok(dart);
+    tool("dart");
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "schema2code-dart-"));
     try {
       fs.mkdirSync(path.join(dir, "lib"));
@@ -210,6 +232,42 @@ describe("generated Dart", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe("generated code compiles under the strictest settings", () => {
+  for (const [name, schema] of Object.entries({ sample, minimal })) {
+    test(`TypeScript for the ${name} schema`, () => {
+      tool("tsc");
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "schema2code-tsc-"));
+      try {
+        fs.mkdirSync(path.join(dir, "src"));
+        fs.writeFileSync(path.join(dir, "package.json"), '{ "type": "module" }');
+        fs.writeFileSync(path.join(dir, "src", "index.ts"), generate(schema).ts);
+        fs.copyFileSync(path.join(here, "..", "..", "..", "packages", "client-contract-ts", "tsconfig.json"), path.join(dir, "tsconfig.json"));
+        execFileSync("tsc", ["-p", dir], { stdio: "pipe" });
+      } catch (e) {
+        assert.fail(String(e.stdout ?? e));
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+    test(`Dart for the ${name} schema`, () => {
+      tool("dart");
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "schema2code-analyze-"));
+      try {
+        fs.mkdirSync(path.join(dir, "lib"));
+        fs.writeFileSync(path.join(dir, "pubspec.yaml"), "name: sample\nenvironment:\n  sdk: ^3.14.0\n");
+        fs.copyFileSync(path.join(here, "..", "..", "..", "packages", "client-contract-dart", "analysis_options.yaml"), path.join(dir, "analysis_options.yaml"));
+        fs.writeFileSync(path.join(dir, "lib", "sample.dart"), generate(schema).dart);
+        execFileSync("dart", ["pub", "get", "--offline"], { cwd: dir, stdio: "pipe" });
+        execFileSync("dart", ["analyze", "--fatal-infos"], { cwd: dir, stdio: "pipe" });
+      } catch (e) {
+        assert.fail(String(e.stdout ?? e));
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
 });
 
 describe("shapes the generator refuses", () => {

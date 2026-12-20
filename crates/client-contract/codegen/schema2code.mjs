@@ -91,10 +91,16 @@ export function readSchema(schema) {
     return unsupported(where, `field schema ${JSON.stringify(p)} is not supported; name the type in Rust`);
   };
 
-  const nullableOf = (p) =>
-    p.anyOf?.length === 2 && p.anyOf.some((a) => a.type === "null" && Object.keys(a).length === 1)
-      ? p.anyOf.find((a) => a.type !== "null")
-      : null;
+  // A nullable field: `anyOf: [T, {type: null}]`, or for a primitive `type: [T, "null"]`.
+  const nullableOf = (p) => {
+    if (p.anyOf?.length === 2 && p.anyOf.some((a) => a.type === "null" && Object.keys(a).length === 1)) {
+      return p.anyOf.find((a) => a.type !== "null");
+    }
+    if (Array.isArray(p.type) && p.type.length === 2 && p.type.includes("null")) {
+      return { ...p, type: p.type.find((t) => t !== "null") };
+    }
+    return null;
+  };
 
   const fieldsOf = (obj, where, skip) => {
     if (obj.additionalProperties !== undefined) unsupported(where, "an object with additionalProperties is not supported");
@@ -183,6 +189,26 @@ const docLines = (doc) => (doc ? doc.split("\n") : []);
 const tsAt = (at, suffix) => `${at.slice(0, -1)}${suffix}\``;
 const dartAt = (at, suffix) => `${at.slice(0, -1)}${suffix}'`;
 
+// Helpers are emitted only when the generated code calls them, directly or through another
+// helper: an unused one breaks a strict build (`noUnusedLocals` in TypeScript, `unused_element`
+// in Dart). Each helper is [name, lines].
+function usedHelpers(helpers, body) {
+  const calls = (text, name) => new RegExp(`(?<![\\w$.])${name}\\(`).test(text);
+  const used = new Set();
+  let text = body.join("\n");
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [name, lines] of helpers) {
+      if (!used.has(name) && calls(text, name)) {
+        used.add(name);
+        text += "\n" + lines.join("\n");
+        grew = true;
+      }
+    }
+  }
+  return helpers.filter(([name]) => used.has(name)).flatMap(([, lines]) => lines);
+}
+
 // ---------- TypeScript ----------
 
 function typescript({ version, types }) {
@@ -193,7 +219,10 @@ function typescript({ version, types }) {
       case "str": return "string";
       case "bool": return "boolean";
       case "int": return "number";
-      case "list": return `readonly ${tsType(t.of)}[]`;
+      case "list": {
+        const of = tsType(t.of);
+        return /^\w+$/.test(of) ? `readonly ${of}[]` : `readonly (${of})[]`;
+      }
       case "map": return `Readonly<Record<string, ${tsType(t.of)}>>`;
     }
   };
@@ -283,26 +312,35 @@ function typescript({ version, types }) {
     `    this.at = at;`,
     `  }`,
     `}`,
-    `const fail = (at: string, problem: string): never => {`,
-    `  throw new ContractDecodeError(at, problem);`,
-    `};`,
-    `const obj = (j: unknown, at: string): Readonly<Record<string, unknown>> =>`,
-    `  typeof j === "object" && j !== null && !Array.isArray(j) ? (j as Record<string, unknown>) : fail(at, "expected an object");`,
-    `const arr = (j: unknown, at: string): readonly unknown[] => (Array.isArray(j) ? j : fail(at, "expected an array"));`,
-    `const str = (j: unknown, at: string): string => (typeof j === "string" ? j : fail(at, "expected a string"));`,
-    `const bool = (j: unknown, at: string): boolean => (typeof j === "boolean" ? j : fail(at, "expected a boolean"));`,
-    `const int = (j: unknown, at: string, min: number, max: number): number =>`,
-    `  typeof j === "number" && Number.isInteger(j) && j >= min && j <= max ? j : fail(at, \`expected an integer from \${min} to \${max}\`);`,
-    `const U64_MAX = 18446744073709551615n;`,
-    `const u64 = (j: unknown, at: string): bigint => {`,
-    `  const s = str(j, at);`,
-    `  return /^[0-9]{1,20}$/.test(s) && BigInt(s) <= U64_MAX ? BigInt(s) : fail(at, "expected a u64 as a decimal string");`,
-    `};`,
-    `const own = (o: Readonly<Record<string, unknown>>, key: string): unknown => (Object.hasOwn(o, key) ? o[key] : undefined);`,
-    `const need = (o: Readonly<Record<string, unknown>>, key: string, at: string): unknown =>`,
-    `  Object.hasOwn(o, key) ? o[key] : fail(at, \`missing field \${key}\`);`,
-    `const tagOf = (o: Readonly<Record<string, unknown>>, key: string, at: string): string => str(need(o, key, at), \`\${at}.\${key}\`);`,
   ];
+  const helpers = [
+    ["fail", [`const fail = (at: string, problem: string): never => {`, `  throw new ContractDecodeError(at, problem);`, `};`]],
+    ["obj", [
+      `const obj = (j: unknown, at: string): Readonly<Record<string, unknown>> =>`,
+      `  typeof j === "object" && j !== null && !Array.isArray(j) ? (j as Record<string, unknown>) : fail(at, "expected an object");`,
+    ]],
+    ["arr", [`const arr = (j: unknown, at: string): readonly unknown[] => (Array.isArray(j) ? j : fail(at, "expected an array"));`]],
+    ["str", [`const str = (j: unknown, at: string): string => (typeof j === "string" ? j : fail(at, "expected a string"));`]],
+    ["bool", [`const bool = (j: unknown, at: string): boolean => (typeof j === "boolean" ? j : fail(at, "expected a boolean"));`]],
+    ["int", [
+      `const int = (j: unknown, at: string, min: number, max: number): number =>`,
+      `  typeof j === "number" && Number.isInteger(j) && j >= min && j <= max ? j : fail(at, \`expected an integer from \${min} to \${max}\`);`,
+    ]],
+    ["u64", [
+      `const U64_MAX = 18446744073709551615n;`,
+      `const u64 = (j: unknown, at: string): bigint => {`,
+      `  const s = str(j, at);`,
+      `  return /^[0-9]{1,20}$/.test(s) && BigInt(s) <= U64_MAX ? BigInt(s) : fail(at, "expected a u64 as a decimal string");`,
+      `};`,
+    ]],
+    ["own", [`const own = (o: Readonly<Record<string, unknown>>, key: string): unknown => (Object.hasOwn(o, key) ? o[key] : undefined);`]],
+    ["need", [
+      `const need = (o: Readonly<Record<string, unknown>>, key: string, at: string): unknown =>`,
+      `  Object.hasOwn(o, key) ? o[key] : fail(at, \`missing field \${key}\`);`,
+    ]],
+    ["tagOf", [`const tagOf = (o: Readonly<Record<string, unknown>>, key: string, at: string): string => str(need(o, key, at), \`\${at}.\${key}\`);`]],
+  ];
+  const prelude = out.splice(0);
   for (const [name, t] of Object.entries(types)) {
     out.push("");
     switch (t.kind) {
@@ -342,7 +380,7 @@ function typescript({ version, types }) {
       }
     }
   }
-  return out.join("\n") + "\n";
+  return [...prelude, ...usedHelpers(helpers, out), ...out].join("\n") + "\n";
 }
 
 // ---------- Dart ----------
@@ -445,23 +483,30 @@ function dart({ version, types }) {
     `  @override`,
     `  String toString() => 'ContractDecodeError: $at: $problem';`,
     `}`,
-    `Never _fail(String at, String problem) => throw ContractDecodeError(at, problem);`,
-    `Map<String, Object?> _obj(Object? j, String at) => j is Map<String, Object?> ? j : _fail(at, 'expected an object');`,
-    `List<Object?> _list(Object? j, String at) => j is List<Object?> ? j : _fail(at, 'expected an array');`,
-    `String _str(Object? j, String at) => j is String ? j : _fail(at, 'expected a string');`,
-    `bool _bool(Object? j, String at) => j is bool ? j : _fail(at, 'expected a boolean');`,
-    `int _int(Object? j, String at, int min, int max) =>`,
-    `    j is int && j >= min && j <= max ? j : _fail(at, 'expected an integer from $min to $max');`,
-    `final _u64Max = BigInt.parse('18446744073709551615');`,
-    `final _u64Digits = RegExp(r'^[0-9]{1,20}$');`,
-    `BigInt _u64(Object? j, String at) {`,
-    `  final s = _str(j, at);`,
-    `  final v = _u64Digits.hasMatch(s) ? BigInt.parse(s) : null;`,
-    `  return v != null && v <= _u64Max ? v : _fail(at, 'expected a u64 as a decimal string');`,
-    `}`,
-    `Object? _need(Map<String, Object?> o, String key, String at) => o.containsKey(key) ? o[key] : _fail(at, 'missing field $key');`,
-    `String _tag(Map<String, Object?> o, String key, String at) => _str(_need(o, key, at), '$at.$key');`,
   ];
+  const helpers = [
+    ["_fail", [`Never _fail(String at, String problem) => throw ContractDecodeError(at, problem);`]],
+    ["_obj", [`Map<String, Object?> _obj(Object? j, String at) => j is Map<String, Object?> ? j : _fail(at, 'expected an object');`]],
+    ["_list", [`List<Object?> _list(Object? j, String at) => j is List<Object?> ? j : _fail(at, 'expected an array');`]],
+    ["_str", [`String _str(Object? j, String at) => j is String ? j : _fail(at, 'expected a string');`]],
+    ["_bool", [`bool _bool(Object? j, String at) => j is bool ? j : _fail(at, 'expected a boolean');`]],
+    ["_int", [
+      `int _int(Object? j, String at, int min, int max) =>`,
+      `    j is int && j >= min && j <= max ? j : _fail(at, 'expected an integer from $min to $max');`,
+    ]],
+    ["_u64", [
+      `final _u64Max = BigInt.parse('18446744073709551615');`,
+      `final _u64Digits = RegExp(r'^[0-9]{1,20}$');`,
+      `BigInt _u64(Object? j, String at) {`,
+      `  final s = _str(j, at);`,
+      `  final v = _u64Digits.hasMatch(s) ? BigInt.parse(s) : null;`,
+      `  return v != null && v <= _u64Max ? v : _fail(at, 'expected a u64 as a decimal string');`,
+      `}`,
+    ]],
+    ["_need", [`Object? _need(Map<String, Object?> o, String key, String at) => o.containsKey(key) ? o[key] : _fail(at, 'missing field $key');`]],
+    ["_tag", [`String _tag(Map<String, Object?> o, String key, String at) => _str(_need(o, key, at), '$at.$key');`]],
+  ];
+  const prelude = out.splice(0);
   for (const [name, t] of Object.entries(types)) {
     out.push("");
     switch (t.kind) {
@@ -495,7 +540,7 @@ function dart({ version, types }) {
         break;
     }
   }
-  return out.join("\n") + "\n";
+  return [...prelude, ...usedHelpers(helpers, out), ...out].join("\n") + "\n";
 }
 
 export function generate(schema) {
