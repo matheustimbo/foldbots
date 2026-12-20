@@ -32,10 +32,15 @@
 //!   with [`UpstreamAuth::BotSupplied`]. The answer never carries `authorization` or
 //!   `x-api-key`, so an upstream that echoes request headers cannot hand the credential back.
 //! - **Answers stream.** The upstream's answer reaches the bot as it arrives, and a bot that
-//!   hangs up drops the upstream connection.
-//! - **Failures are answers.** A body over [`MAX_REQUEST_BODY`] gets 413 and goes nowhere. An
-//!   upstream that cannot be reached gets 502. Bad HTTP ends that one connection. Nothing the
-//!   bot sends makes the exit panic.
+//!   hangs up drops the upstream connection, with one exception: hyper does not see a hang-up
+//!   while bytes the bot sent after its request sit unread in its buffer. A bot that sends one
+//!   byte more and closes leaves its call running until the answer ends or the upstream goes
+//!   silent. That call keeps its connection's place under the cap, so it ends nothing else.
+//! - **Failures are answers.** A body over its route's cap, [`MAX_MODEL_BODY`] for a model call
+//!   or [`MAX_TOOLS_BODY`] for a tool call, gets 413 and goes nowhere. A body that waits past
+//!   [`BUDGET_WAIT`] for its exit's budget gets 503, one that arrives late 408. An upstream that
+//!   cannot be reached gets 502, and one silent before its answer starts 504. Bad HTTP ends that
+//!   one connection. Nothing the bot sends makes the exit panic.
 //! - **The socket is private, and its place cannot be redirected.** Its directory is mode 700
 //!   and the socket 600. The directory must belong to this process's user, and its parent to
 //!   that user or to root, closed to writes from group and others; otherwise the exit does not
@@ -49,6 +54,35 @@
 //!   alone too, and the exit does not open. Dropping the exit removes its socket.
 //! - **Every request is logged, and only its shape.** [`Exit::decisions`] holds the route, the
 //!   method, and the path without its query, cut to [`LOGGED_PATH_LEN`] bytes.
+//!
+//! # Limits
+//!
+//! Each exit has its own [`Limits`], so one bot cannot spend another's share.
+//!
+//! - **Connections.** At most [`Limits::max_connections`] are served at once. The rest wait in
+//!   the kernel's backlog, unaccepted, with no task and no buffer in this process. A connection
+//!   keeps its place until hyper is done with it, the call it carries included.
+//! - **Bodies.** A request body reserves its size from [`Limits::body_budget`] before it is
+//!   read, its declared length or, for a chunked body, its route's cap. It is read once, into
+//!   memory that the tools endpoint or the upstream call then shares; the exit does not copy it
+//!   again. The reservation lasts until the last copy of the bytes drops: for a model call,
+//!   until the answer's head arrives; for a tool call, until the endpoint drops the request, so
+//!   an endpoint that keeps a body keeps its budget.
+//! - **Deadlines.** A request head must arrive within [`HEADER_READ_TIMEOUT`], and the same
+//!   timer closes a kept-alive connection that idles that long, both without an answer. A body
+//!   must arrive within [`BODY_READ_TIMEOUT`] once its read starts. An upstream silent for
+//!   [`Limits::upstream_silence`] ends the call. There is no deadline on a whole answer.
+//! - **Buffers.** hyper keeps at most [`MAX_HEAD`] of a request head, and a longer head gets
+//!   431. At most [`IDLE_UPSTREAM_CONNECTIONS`] upstream connections stay open idle.
+//! - **The accept loop** pauses [`ACCEPT_ERROR_PAUSE`] after an error, such as running out of
+//!   descriptors, rather than spin.
+//!
+//! The worst case for one exit with the defaults, estimated from these limits and not measured:
+//! 64 MiB of bodies, plus about 0.5 MiB per connection (16 KiB of head buffer, up to 16 KiB
+//! queued for the bot, hyper's default 408 KiB read buffer on the upstream side, and TLS
+//! buffers), so about 16 MiB for 32 connections, plus about 2 MiB for the idle upstream
+//! connections: about 82 MiB in all. In descriptors, at most 32 for the bot, 36 upstream and
+//! the listener.
 //!
 //! # TLS
 //!
@@ -70,8 +104,10 @@
 //!   anywhere it can send text, and the exit can neither see nor revoke it.
 //! - **The upstream's answer is trusted.** Apart from hop-by-hop headers, `authorization` and
 //!   `x-api-key`, it reaches the bot as it came.
-//! - **No idle timeout.** A bot that opens connections and sends nothing holds them. Only its own
-//!   exit is affected.
+//! - **A bot can stall itself.** A bot that opens [`Limits::max_connections`] connections and
+//!   sends nothing holds them until [`HEADER_READ_TIMEOUT`], and its next connection waits
+//!   until then. Only its own exit is affected. A client that keeps more idle connections open
+//!   than the cap waits the same way.
 //! - **The sandbox is not built here.** That the sandbox sees the socket's directory, read-only,
 //!   and nothing else is the launcher's job. A bot that could write there could put a symlink or
 //!   a file in the socket's place for the next open. Mode 600 keeps out other users, not other
@@ -84,6 +120,7 @@
 
 pub mod error;
 pub mod exit;
+pub mod limits;
 pub mod log;
 pub mod route;
 mod socket;
@@ -91,8 +128,12 @@ pub mod upstream;
 
 pub use error::ExitError;
 pub use exit::{
-    BotId, Exit, ExitBody, ExitConfig, MAX_REQUEST_BODY, SOCKET_NAME, TOOLS_HEADERS, ToolsEndpoint,
-    body,
+    BotId, Exit, ExitBody, ExitConfig, SOCKET_NAME, TOOLS_HEADERS, ToolsEndpoint, body,
+};
+pub use limits::{
+    ACCEPT_ERROR_PAUSE, BODY_BUDGET, BODY_READ_TIMEOUT, BUDGET_WAIT, HEADER_READ_TIMEOUT,
+    IDLE_UPSTREAM_CONNECTIONS, Limits, MAX_CONNECTIONS, MAX_HEAD, MAX_MODEL_BODY, MAX_TOOLS_BODY,
+    UPSTREAM_SILENCE,
 };
 pub use log::{DECISIONS_KEPT, Decision, LOGGED_PATH_LEN};
 pub use route::{Route, route};

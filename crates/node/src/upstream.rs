@@ -13,6 +13,7 @@ use rustix::fs::OFlags;
 use url::{Host, Url};
 
 use crate::error::ExitError;
+use crate::limits::IDLE_UPSTREAM_CONNECTIONS;
 
 const X_API_KEY: HeaderName = HeaderName::from_static("x-api-key");
 
@@ -174,7 +175,7 @@ impl Upstream {
     /// The HTTP client for this upstream. With an `http` origin, the client trusts no root at
     /// all and reads no certificate store: it never speaks TLS. With an `https` origin, it trusts
     /// the platform's roots and the extra root, if one is set.
-    pub(crate) fn client(&self) -> Result<reqwest::Client, ExitError> {
+    pub(crate) fn client(&self, silence: Duration) -> Result<reqwest::Client, ExitError> {
         let builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             // Ignores `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and the system's proxy settings,
@@ -183,6 +184,11 @@ impl Upstream {
             // the workspace forbids. Checked by reading `ClientBuilder::no_proxy` in reqwest.
             .no_proxy()
             .connect_timeout(CONNECT_TIMEOUT)
+            // Ends a call when the upstream sends nothing for `silence`, while waiting for the
+            // answer's head and between two pieces of its body. No deadline on the whole call.
+            .read_timeout(silence)
+            // reqwest's default keeps every idle connection, for 90 seconds.
+            .pool_max_idle_per_host(IDLE_UPSTREAM_CONNECTIONS)
             // Set in code, so that a Cargo feature another crate of the workspace turns on for
             // reqwest cannot change them. HTTP/1 only, even if `http2` is compiled in: no `h2`
             // in ALPN. No retry of a call on reqwest's own, even of an HTTP/2 refusal. HTTPS

@@ -8,8 +8,8 @@ use bytes::Bytes;
 use http::{Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full};
 use node::{
-    DECISIONS_KEPT, Decision, ExitBody, LOGGED_PATH_LEN, MAX_REQUEST_BODY, Route, UpstreamAuth,
-    body,
+    DECISIONS_KEPT, Decision, ExitBody, LOGGED_PATH_LEN, MAX_MODEL_BODY, MAX_TOOLS_BODY, Route,
+    UpstreamAuth, body,
 };
 use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -374,16 +374,19 @@ async fn two_exits_each_carry_only_their_own_bot() {
     }
 }
 
+/// Each route's body cap: model calls carry images, tool calls are one small JSON message.
+const CAPS: [(&str, usize); 2] = [("/v1/messages", MAX_MODEL_BODY), ("/mcp", MAX_TOOLS_BODY)];
+
 #[tokio::test]
-async fn a_body_over_the_cap_gets_413_and_goes_nowhere() {
+async fn a_body_over_its_routes_cap_gets_413_and_goes_nowhere() {
     let lab = Lab::new();
     let upstream = FakeUpstream::ok().await;
     let tools = Tools::default();
     let exit = lab.exit("bot-a", &upstream.origin, &tools);
-    let over = vec![b'x'; MAX_REQUEST_BODY + 1];
 
-    for target in ["/v1/messages", "/mcp"] {
-        let (status, text) = text(send(exit.socket(), post(target, over.clone())).await).await;
+    for (target, cap) in CAPS {
+        let over = vec![b'x'; cap + 1];
+        let (status, text) = text(send(exit.socket(), post(target, over)).await).await;
         assert_eq!(
             (status, text.as_str()),
             (StatusCode::PAYLOAD_TOO_LARGE, ""),
@@ -391,11 +394,11 @@ async fn a_body_over_the_cap_gets_413_and_goes_nowhere() {
         );
     }
     // A chunked body has no length up front. It is cut where it passes the cap.
-    for target in ["/v1/messages", "/mcp"] {
+    for (target, cap) in CAPS {
         let head =
             format!("POST {target} HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\n\r\n");
         let mut request = head.into_bytes();
-        for _ in 0..33 {
+        for _ in 0..=cap >> 20 {
             request.extend_from_slice(format!("{:x}\r\n", 1 << 20).as_bytes());
             request.extend(std::iter::repeat_n(b'x', 1 << 20));
             request.extend_from_slice(b"\r\n");
@@ -408,30 +411,35 @@ async fn a_body_over_the_cap_gets_413_and_goes_nowhere() {
         );
     }
     // A declared length over the cap is refused before the body arrives.
-    let head = format!(
-        "POST /v1/messages HTTP/1.1\r\nhost: x\r\ncontent-length: {}\r\n\r\n",
-        MAX_REQUEST_BODY + 1
-    );
-    assert_eq!(status_of(&raw(exit.socket(), head.as_bytes()).await), 413);
+    for (target, cap) in CAPS {
+        let head = format!(
+            "POST {target} HTTP/1.1\r\nhost: x\r\ncontent-length: {}\r\n\r\n",
+            cap + 1
+        );
+        assert_eq!(
+            status_of(&raw(exit.socket(), head.as_bytes()).await),
+            413,
+            "declared {target}"
+        );
+    }
 
     assert!(upstream.seen().is_empty());
     assert!(tools.calls().is_empty());
 }
 
 #[tokio::test]
-async fn a_body_at_the_cap_goes_through() {
+async fn a_body_at_its_routes_cap_goes_through() {
     let lab = Lab::new();
     let upstream = FakeUpstream::ok().await;
     let tools = Tools::default();
     let exit = lab.exit("bot-a", &upstream.origin, &tools);
-    let at_cap = vec![b'x'; MAX_REQUEST_BODY];
 
-    let (status, _) = text(send(exit.socket(), post("/mcp", at_cap.clone())).await).await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, _) = text(send(exit.socket(), post("/v1/messages", at_cap)).await).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(tools.calls()[0].body.len(), MAX_REQUEST_BODY);
-    assert_eq!(upstream.seen()[0].body.len(), MAX_REQUEST_BODY);
+    for (target, cap) in CAPS {
+        let (status, _) = text(send(exit.socket(), post(target, vec![b'x'; cap])).await).await;
+        assert_eq!(status, StatusCode::OK, "{target}");
+    }
+    assert_eq!(upstream.seen()[0].body.len(), MAX_MODEL_BODY);
+    assert_eq!(tools.calls()[0].body.len(), MAX_TOOLS_BODY);
 }
 
 fn decision(route: Route, method: &str, path: &str) -> Decision {

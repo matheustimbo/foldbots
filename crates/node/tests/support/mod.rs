@@ -18,7 +18,7 @@ use hyper::body::{Frame, Incoming};
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use node::{
-    BotId, Credential, CredentialKind, Exit, ExitBody, ExitConfig, ToolsEndpoint, Upstream,
+    BotId, Credential, CredentialKind, Exit, ExitBody, ExitConfig, Limits, ToolsEndpoint, Upstream,
     UpstreamAuth, body,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -41,10 +41,25 @@ pub fn shown(headers: &HeaderMap, name: &str) -> Vec<String> {
 }
 
 pub async fn within<F: Future>(what: &str, future: F) -> F::Output {
-    match tokio::time::timeout(LIMIT, future).await {
+    within_for(what, LIMIT, future).await
+}
+
+/// Like [`within`], with its own limit. On a paused clock the limit costs no real time.
+pub async fn within_for<F: Future>(what: &str, limit: Duration, future: F) -> F::Output {
+    match tokio::time::timeout(limit, future).await {
         Ok(output) => output,
-        Err(_) => panic!("{what}: no result within {LIMIT:?}"),
+        Err(_) => panic!("{what}: no result within {limit:?}"),
     }
+}
+
+/// Waits until `done` holds, checking every millisecond.
+pub async fn until(what: &str, done: impl Fn() -> bool) {
+    within(what, async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
 }
 
 /// A helper task that ends with the test: dropping the guard aborts it.
@@ -104,12 +119,21 @@ impl Lab {
             bot: BotId::new(bot),
             dir: self.path(&format!("{bot}-egress")),
             upstream: Upstream::new(origin, auth).expect("upstream"),
+            limits: Limits::default(),
         }
     }
 
     pub fn exit(&self, bot: &str, origin: &str, tools: &Tools) -> Exit {
+        self.exit_with(bot, origin, tools, Limits::default())
+    }
+
+    pub fn exit_with(&self, bot: &str, origin: &str, tools: &Tools, limits: Limits) -> Exit {
         let auth = UpstreamAuth::HostCredential(self.credential(CredentialKind::ApiKey));
-        Exit::open(self.config(bot, origin, auth), tools.clone()).expect("open exit")
+        let config = ExitConfig {
+            limits,
+            ..self.config(bot, origin, auth)
+        };
+        Exit::open(config, tools.clone()).expect("open exit")
     }
 }
 
@@ -456,7 +480,7 @@ pub async fn raw_answers(socket: &Path, bytes: &[u8], count: usize) -> String {
 }
 
 /// How many final answers `bytes` holds whole.
-fn complete_answers(bytes: &[u8]) -> usize {
+pub fn complete_answers(bytes: &[u8]) -> usize {
     let mut done = 0;
     let mut at = 0;
     while let Some(end) = bytes[at..].windows(4).position(|w| w == b"\r\n\r\n") {

@@ -12,15 +12,21 @@ use bytes::Bytes;
 use http::header::{ACCEPT, CONTENT_TYPE, HeaderName};
 use http::{HeaderMap, Request, Response, StatusCode};
 use http_body_util::combinators::UnsyncBoxBody;
-use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use http_body_util::{BodyExt, Full};
 use hyper::body::{Body as _, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::UnixListener;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::timeout;
 
 use crate::error::ExitError;
+use crate::limits::{
+    ACCEPT_ERROR_PAUSE, BODY_READ_TIMEOUT, BUDGET_WAIT, HEADER_READ_TIMEOUT, Limits, MAX_HEAD,
+    MAX_MODEL_BODY, MAX_TOOLS_BODY,
+};
 use crate::log::{Decision, DecisionLog};
 use crate::route::{Route, route};
 use crate::socket;
@@ -28,11 +34,6 @@ use crate::upstream::{Upstream, answer_headers};
 
 /// The socket's file name inside the exit's directory.
 pub const SOCKET_NAME: &str = "egress.sock";
-
-/// The largest request body an exit accepts, 32 MiB. The model API caps a Messages request at
-/// 32 MB, and images travel inside it as base64, so a call with several large images fits and
-/// nothing a model would accept is cut. Each request in flight holds its body in memory once.
-pub const MAX_REQUEST_BODY: usize = 32 * 1024 * 1024;
 
 /// A response body: the upstream's stream, or what the tools endpoint answers.
 pub type ExitBody = UnsyncBoxBody<Bytes, Box<dyn Error + Send + Sync>>;
@@ -76,6 +77,8 @@ impl fmt::Display for BotId {
 /// - **The future is dropped when the bot hangs up**, at whatever await it has reached. An
 ///   implementation must be safe to cancel at any await: no half-applied effect may depend on
 ///   running to the end.
+/// - **The body counts against the exit's budget** until the last copy of its bytes drops. An
+///   endpoint that keeps a body for later keeps that budget; copy what you keep.
 pub trait ToolsEndpoint: Send + Sync + 'static {
     fn call(
         &self,
@@ -104,6 +107,8 @@ pub struct ExitConfig {
     /// sees this directory, read-only, and nothing else of the host.
     pub dir: PathBuf,
     pub upstream: Upstream,
+    /// This exit's share of the host. [`Limits::default`] unless the host says otherwise.
+    pub limits: Limits,
 }
 
 /// One bot's exit. Dropping it stops the exit and every connection on it, and removes its socket.
@@ -128,6 +133,9 @@ struct Shared<T> {
     log: Arc<DecisionLog>,
     upstream: Upstream,
     client: reqwest::Client,
+    /// Request-body bytes this exit may still hold, one permit per byte.
+    budget: Arc<Semaphore>,
+    budget_size: usize,
     tools: T,
 }
 
@@ -138,21 +146,25 @@ impl Exit {
         tokio::runtime::Handle::try_current().map_err(|_| ExitError::NoRuntime)?;
         // The client first: it can fail on the upstream's configuration, and then no socket is
         // left behind.
-        let client = config.upstream.client()?;
+        let limits = config.limits;
+        let client = config.upstream.client(limits.upstream_silence)?;
         let (listener, socket) = socket::bind(&config.dir, SOCKET_NAME)?;
         let log = Arc::new(DecisionLog::default());
+        let budget_size = limits.body_budget.min(Semaphore::MAX_PERMITS);
         let shared = Arc::new(Shared {
             bot: config.bot.clone(),
             log: log.clone(),
             upstream: config.upstream,
             client,
+            budget: Arc::new(Semaphore::new(budget_size)),
+            budget_size,
             tools,
         });
         Ok(Self {
             bot: config.bot,
             socket,
             log,
-            serving: tokio::spawn(serve(listener, shared)),
+            serving: tokio::spawn(serve(listener, shared, limits.max_connections)),
         })
     }
 
@@ -177,23 +189,45 @@ impl Drop for Exit {
 
 /// Accepts connections until the exit is dropped. Each connection lives in `connections`, so
 /// aborting this task ends them all.
-async fn serve<T: ToolsEndpoint>(listener: UnixListener, shared: Arc<Shared<T>>) {
+///
+/// A connection is accepted only with a permit in hand, and keeps the permit until hyper is done
+/// with it, the call it is serving included. Over the cap, connections wait in the kernel's
+/// backlog and cost this process nothing.
+async fn serve<T: ToolsEndpoint>(
+    listener: UnixListener,
+    shared: Arc<Shared<T>>,
+    max_connections: usize,
+) {
+    let permits = Arc::new(Semaphore::new(
+        max_connections.clamp(1, Semaphore::MAX_PERMITS),
+    ));
+    let mut http = http1::Builder::new();
+    http.timer(TokioTimer::new())
+        .header_read_timeout(HEADER_READ_TIMEOUT)
+        .max_buf_size(MAX_HEAD);
     let mut connections = JoinSet::new();
     loop {
-        tokio::select! {
-            accepted = listener.accept() => {
-                let Ok((stream, _)) = accepted else { continue };
-                let shared = shared.clone();
-                connections.spawn(async move {
-                    let service = service_fn(move |request| handle(shared.clone(), request));
-                    // A connection that breaks or speaks bad HTTP ends here. Nothing to report.
-                    let _ = http1::Builder::new()
-                        .serve_connection(TokioIo::new(stream), service)
-                        .await;
-                });
+        while connections.try_join_next().is_some() {}
+        // The semaphore is never closed.
+        let Ok(permit) = permits.clone().acquire_owned().await else {
+            return;
+        };
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(_) => {
+                // Out of descriptors, most likely. Retrying at once would spin.
+                drop(permit);
+                tokio::time::sleep(ACCEPT_ERROR_PAUSE).await;
+                continue;
             }
-            Some(_) = connections.join_next(), if !connections.is_empty() => {}
-        }
+        };
+        let (shared, http) = (shared.clone(), http.clone());
+        connections.spawn(async move {
+            let _permit = permit;
+            let service = service_fn(move |request| handle(shared.clone(), request));
+            // A connection that breaks or speaks bad HTTP ends here. Nothing to report.
+            let _ = http.serve_connection(TokioIo::new(stream), service).await;
+        });
     }
 }
 
@@ -208,7 +242,7 @@ async fn handle<T: ToolsEndpoint>(
         Route::Model => forward(&shared, request).await,
         Route::Tools => {
             let (mut parts, incoming) = request.into_parts();
-            let bytes = match read_body(incoming).await {
+            let bytes = match read_body(&shared, incoming, MAX_TOOLS_BODY).await {
                 Ok(bytes) => bytes,
                 Err(refusal) => return Ok(refusal),
             };
@@ -222,10 +256,12 @@ async fn handle<T: ToolsEndpoint>(
 }
 
 /// Sends a model call upstream and streams the answer back as it arrives. Dropping the returned
-/// body, as hyper does when the bot hangs up, drops the upstream connection.
+/// body, as hyper does when the bot hangs up, drops the upstream connection. An upstream silent
+/// for longer than the exit's [`Limits::upstream_silence`] ends the call: with 504 before the
+/// answer starts, by cutting the answer after.
 async fn forward<T>(shared: &Shared<T>, request: Request<Incoming>) -> Response<ExitBody> {
     let (parts, incoming) = request.into_parts();
-    let bytes = match read_body(incoming).await {
+    let bytes = match read_body(shared, incoming, MAX_MODEL_BODY).await {
         Ok(bytes) => bytes,
         Err(refusal) => return refusal,
     };
@@ -237,24 +273,86 @@ async fn forward<T>(shared: &Shared<T>, request: Request<Incoming>) -> Response<
         .body(bytes)
         .send()
         .await;
-    let Ok(answer) = sent else {
-        return status(StatusCode::BAD_GATEWAY);
+    let answer = match sent {
+        Ok(answer) => answer,
+        Err(error) if error.is_timeout() => return status(StatusCode::GATEWAY_TIMEOUT),
+        Err(_) => return status(StatusCode::BAD_GATEWAY),
     };
     let mut answer: Response<reqwest::Body> = answer.into();
     answer_headers(answer.headers_mut());
     answer.map(|stream| stream.map_err(Into::into).boxed_unsync())
 }
 
-/// Reads the bot's whole body, up to [`MAX_REQUEST_BODY`]. A failure is the answer to give.
-async fn read_body(incoming: Incoming) -> Result<Bytes, Response<ExitBody>> {
+/// Reads the bot's whole body, up to `cap` bytes, into memory held once. A failure is the
+/// answer to give.
+///
+/// The body first reserves its size from the exit's budget: its declared length, or the cap
+/// when it has none. Past [`BUDGET_WAIT`] it gets 503 unread. Then it must arrive within
+/// [`BODY_READ_TIMEOUT`], or it gets 408. The bytes returned carry the reservation, and give it
+/// back when the last copy of them drops.
+async fn read_body<T>(
+    shared: &Shared<T>,
+    mut incoming: Incoming,
+    cap: usize,
+) -> Result<Bytes, Response<ExitBody>> {
+    let hint = incoming.size_hint();
     // A declared length over the cap is refused before any of the body is read.
-    if incoming.size_hint().lower() > MAX_REQUEST_BODY as u64 {
+    if hint.lower() > cap as u64 {
         return Err(status(StatusCode::PAYLOAD_TOO_LARGE));
     }
-    match Limited::new(incoming, MAX_REQUEST_BODY).collect().await {
-        Ok(collected) => Ok(collected.to_bytes()),
-        Err(error) if error.is::<LengthLimitError>() => Err(status(StatusCode::PAYLOAD_TOO_LARGE)),
-        Err(_) => Err(status(StatusCode::BAD_REQUEST)),
+    // A declared length is at most `cap` here, so it fits a usize.
+    let declared = hint.exact().and_then(|n| usize::try_from(n).ok());
+    let reserved = declared.unwrap_or(cap.min(shared.budget_size));
+    // More than the whole budget would wait forever.
+    let permits = u32::try_from(reserved)
+        .ok()
+        .filter(|_| reserved <= shared.budget_size);
+    let Some(permits) = permits else {
+        return Err(status(StatusCode::SERVICE_UNAVAILABLE));
+    };
+    let reservation = match timeout(
+        BUDGET_WAIT,
+        shared.budget.clone().acquire_many_owned(permits),
+    )
+    .await
+    {
+        Ok(Ok(reservation)) => reservation,
+        _ => return Err(status(StatusCode::SERVICE_UNAVAILABLE)),
+    };
+    let read = async {
+        let mut held = Vec::with_capacity(declared.unwrap_or(0));
+        while let Some(frame) = incoming.frame().await {
+            let Ok(frame) = frame else {
+                return Err(status(StatusCode::BAD_REQUEST));
+            };
+            if let Ok(data) = frame.into_data() {
+                if data.len() > reserved - held.len() {
+                    return Err(status(StatusCode::PAYLOAD_TOO_LARGE));
+                }
+                held.extend_from_slice(&data);
+            }
+        }
+        Ok(held)
+    };
+    match timeout(BODY_READ_TIMEOUT, read).await {
+        Ok(Ok(held)) => Ok(Bytes::from_owner(Held {
+            bytes: held,
+            _reservation: reservation,
+        })),
+        Ok(Err(refusal)) => Err(refusal),
+        Err(_) => Err(status(StatusCode::REQUEST_TIMEOUT)),
+    }
+}
+
+/// A body's bytes and its share of the budget, freed together.
+struct Held {
+    bytes: Vec<u8>,
+    _reservation: OwnedSemaphorePermit,
+}
+
+impl AsRef<[u8]> for Held {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
     }
 }
 
