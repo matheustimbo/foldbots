@@ -124,6 +124,8 @@ and no `supportsFeedback`.
   items join this way (the stream and read tests see an `Approval`, not `Ask::Unread`). Several
   items for one request, or an item on another node, are unit tests only. A record listed twice
   is read once, as the last one listed (unit tests only: the lab never saw one listed twice).
+  The watch matches an item to a record the same way, by request id and node, when it keeps an
+  item a snapshot leaves out and when it drops the items of a request that ended. (unit tests)
 - An option's answer is its `value`, or its `label` when it has none, as in T3 Code's client.
 - An `approval_request` item can also carry `fullAccessOverride`, `appName`, and `pushHooks`
   (branch, hook files, hook commands). For a push hook approval the prompt is one generic

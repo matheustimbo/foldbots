@@ -882,16 +882,6 @@ pub(crate) fn pending(
 }
 
 impl TurnItem {
-    /// The request this item asks for, if it asks for one.
-    pub(crate) fn request_id(&self) -> Option<&RuntimeRequestId> {
-        match self {
-            Self::Approval { request_id, .. } | Self::Questions { request_id, .. } => {
-                Some(request_id)
-            }
-            Self::Other => None,
-        }
-    }
-
     /// The item's own id, if it asks for a request.
     pub(crate) fn item_id(&self) -> Option<&str> {
         match self {
@@ -910,24 +900,34 @@ impl TurnItem {
         }
     }
 
-    /// Whether the item sits on the node of `record`. An item or record that names no node
-    /// joins on the request id alone.
-    fn on_node_of(&self, record: &RequestRecord) -> bool {
-        let node = match self {
-            Self::Approval { node_id, .. } | Self::Questions { node_id, .. } => node_id,
+    /// Whether the item belongs to `record`: it names the record's request id, and it sits on the
+    /// record's node. An item or record that names no node joins on the request id alone.
+    pub(crate) fn belongs_to(&self, record: &RequestRecord) -> bool {
+        let (request_id, node) = match self {
+            Self::Approval {
+                request_id,
+                node_id,
+                ..
+            }
+            | Self::Questions {
+                request_id,
+                node_id,
+                ..
+            } => (request_id, node_id),
             Self::Other => return false,
         };
-        match (node, &record.node_id) {
+        let on_node = match (node, &record.node_id) {
             (Some(item), Some(request)) => item == request,
             _ => true,
-        }
+        };
+        request_id == &record.id && on_node
     }
 
-    /// What this item asks, if it is the item of `record`, on its node, and of the type its kind
-    /// takes: an approval for an approval kind this adapter knows, questions for `user_input`.
+    /// What this item asks, if it belongs to `record` and is of the type its kind takes: an
+    /// approval for an approval kind this adapter knows, questions for `user_input`.
     fn ask_for(&self, record: &RequestRecord) -> Option<Ask> {
         use RequestKind::*;
-        if self.request_id() != Some(&record.id) || !self.on_node_of(record) {
+        if !self.belongs_to(record) {
             return None;
         }
         match self {

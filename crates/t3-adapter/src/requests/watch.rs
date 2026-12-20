@@ -170,8 +170,7 @@ impl RequestWatch {
                 let records = one_per_id(records);
                 let still_pending = |known: &TurnItem| {
                     records.iter().any(|record| {
-                        Some(&record.id) == known.request_id()
-                            && record.status == RequestStatus::Pending
+                        known.belongs_to(record) && record.status == RequestStatus::Pending
                     })
                 };
                 let listed = |known: &TurnItem| {
@@ -252,15 +251,12 @@ impl RequestWatch {
     /// item whose record has not arrived stays while it is open.
     fn drop_what_ended(&mut self) {
         let records = &self.records;
-        self.items.retain(|item| {
-            match records
-                .iter()
-                .find(|record| Some(&record.id) == item.request_id())
-            {
+        self.items.retain(
+            |item| match records.iter().find(|record| item.belongs_to(record)) {
                 Some(record) => record.status == RequestStatus::Pending,
                 None => !item.ended(),
-            }
-        });
+            },
+        );
         self.records
             .retain(|record| record.status == RequestStatus::Pending);
     }
@@ -678,6 +674,79 @@ mod tests {
         assert_eq!(changes.len(), 1, "{changes:?}");
         assert_eq!(prompt_of(raised(&changes[0])), Some("later"));
         assert_eq!(prompt_of(&watch.pending()[0]), Some("later"));
+    }
+
+    fn record_on(node: &str, status: &str) -> Value {
+        let mut record = record(REQUEST, "command", status);
+        record["nodeId"] = json!(node);
+        record
+    }
+
+    /// The end of a request on one node does not drop an item that names the same request id on
+    /// another node: that item never belonged to it.
+    #[test]
+    fn the_end_of_a_request_keeps_an_item_on_another_node() {
+        let mut watch = watch();
+        apply(
+            &mut watch,
+            &snapshot(
+                vec![record_on("node:a", "pending")],
+                vec![approval_with(REQUEST, "i-a", json!("node:a"), "a")],
+            ),
+        );
+        apply(
+            &mut watch,
+            &event(
+                "turn-item.updated",
+                approval_with(REQUEST, "i-b", json!("node:b"), "b"),
+            ),
+        );
+        apply(
+            &mut watch,
+            &event("runtime-request.updated", record_on("node:a", "resolved")),
+        );
+        let changes = apply(
+            &mut watch,
+            &event("runtime-request.updated", record_on("node:b", "pending")),
+        );
+        let [change] = changes.as_slice() else {
+            panic!("one change: {changes:?}");
+        };
+        assert_eq!(prompt_of(raised(change)), Some("b"));
+    }
+
+    /// A snapshot keeps an item it leaves out only for a request it lists as pending, matched as
+    /// the join matches it: an item on another node is not that request's.
+    #[test]
+    fn a_snapshot_keeps_no_item_on_another_node_of_a_pending_request() {
+        let mut watch = watch();
+        apply(
+            &mut watch,
+            &snapshot(
+                vec![record_on("node:a", "pending")],
+                vec![approval_with(REQUEST, "i-a", json!("node:a"), "a")],
+            ),
+        );
+        apply(
+            &mut watch,
+            &event(
+                "turn-item.updated",
+                approval_with(REQUEST, "i-b", json!("node:b"), "b"),
+            ),
+        );
+        apply(
+            &mut watch,
+            &snapshot(vec![record_on("node:a", "pending")], vec![]),
+        );
+        assert_eq!(prompt_of(&watch.pending()[0]), Some("a"));
+        let changes = apply(
+            &mut watch,
+            &event("runtime-request.updated", record_on("node:b", "pending")),
+        );
+        let [change] = changes.as_slice() else {
+            panic!("one change: {changes:?}");
+        };
+        assert_eq!(raised(change).ask(), &Ask::Unread);
     }
 
     #[test]
