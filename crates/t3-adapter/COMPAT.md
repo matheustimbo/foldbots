@@ -164,13 +164,32 @@ and no `supportsFeedback`.
   `{"answers": {"color": {"answers": ["Green"]}}}`. (`an_approval_and_answers_reach_the_agent`)
   A question that says `false` is read from the source and unit tests only: neither the Codex nor
   the Claude adapter in T3 Code sets the field.
-- The adapter also refuses, before sending, what T3 Code's own client would not send: no answer
-  to a question not marked optional (`required: false`), a multiple choice with no option or
-  fewer different ones than its `minSelections`, and own words or decline feedback that are
-  blank. The server checks none of these on the respond path except blank feedback, which it
-  refuses with the same words as feedback the request does not take (read in the source).
-  `required` and `minSelections` are read from the source and unit tests only: the lab's Codex
-  question sets neither.
+- `PendingRequest::answer` sends an answer only in a form T3 Code's own client would submit
+  (`resolvePendingUserInputAnswer` in `pendingUserInput.ts`, read in the source), and refuses
+  the rest before sending:
+  - Own words are taken unless the question says `allowCustomAnswer: false` or is a multiple
+    choice that requires options: `multiSelect: true`, `required: true`, and a `minSelections`.
+    The client says "Text or attachments cannot stand in for a required minimum of checked
+    options".
+  - A multiple choice is always sent as a list, each option once, in the order first given. One
+    `Answer::Choice` is a list of one. An empty list ("none of these") is taken unless the
+    question says `required: true`; the server reads it as "None selected" on the message path.
+    Codex and Claude do not set `required`, so an empty list answers their multiple choices. A
+    list that is not empty names at least `minSelections` different options, or one.
+  - A single choice takes one option, never a list.
+  - A question left out is taken only when it says `required: false`.
+  - Blank own words are refused, with one exception. For a question marked `required: false`
+    with no options, the client submits `""` when the owner gives no words, whether or not the
+    question takes own words, and the adapter takes blank words there and sends `""`. On the
+    message path the server reads `""` and a question left out the same way, as skipped. On the
+    live path they differ: Codex is passed `{"answers": [""]}` for `""` and nothing for a
+    question left out. Sending what the client sends keeps the agent seeing what it sees from
+    T3 Code's own client. Leaving the question out is taken too.
+  - Blank decline feedback is refused. The server refuses it on the respond path with the same
+    words as feedback the request does not take (read in the source). It checks none of the
+    other rules above on the respond path.
+  `required`, `minSelections`, `multiSelect`, and the empty-list answer are read from the source
+  and unit tests only: the lab's Codex question sets none of them.
 - `thread.user-input.dismiss` is taken only for a `user_input` request whose response capability
   is `message`, which T3 Code then answers with `cancel` (read in the source, not exercised).
   `PendingRequest::dismiss` refuses the rest before sending: questions the run waits on

@@ -4,7 +4,7 @@
 //! item that names the request holds what it asks. The adapter joins the two into a
 //! [`PendingRequest`] and carries what T3 Code offers. It does not judge whether an answer is safe.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -366,19 +366,33 @@ impl Question {
     }
 
     /// An answer of the owner's own words is accepted. T3 Code's own client takes them unless the
-    /// question says `allowCustomAnswer: false`, and so does the adapter.
+    /// question says `allowCustomAnswer: false`, or it is a multiple choice that requires a
+    /// number of options (see [`Question::min_selections`]), and so does the adapter.
     pub fn allow_custom_answer(&self) -> bool {
-        self.allow_custom_answer != Some(false)
+        self.allow_custom_answer != Some(false) && !self.selections_required()
     }
 
-    /// The question needs an answer. Only `required: false` makes it optional.
+    /// The question must be in the answers. Only `required: false` makes it optional.
     pub fn required(&self) -> bool {
         self.required != Some(false)
     }
 
-    /// The fewest different options an answer to a multiple choice names: `minSelections`, or one.
+    /// The fewest different options an answer to a multiple choice names when it names any:
+    /// `minSelections`, or one.
     pub fn min_selections(&self) -> u32 {
         self.min_selections.unwrap_or(1).max(1)
+    }
+
+    /// A multiple choice answered with no option: "none of these". T3 Code's client sends it as
+    /// an empty list unless the question says `required: true`.
+    pub fn takes_none(&self) -> bool {
+        self.multi_select && self.required != Some(true)
+    }
+
+    /// T3 Code's client lets nothing but options answer a multiple choice marked `required: true`
+    /// with a `minSelections`.
+    fn selections_required(&self) -> bool {
+        self.multi_select && self.required == Some(true) && self.min_selections.is_some()
     }
 }
 
@@ -406,14 +420,20 @@ impl QuestionOption {
 }
 
 /// An answer to one question. `Debug` shows its shape and not its words.
+///
+/// It is sent as T3 Code's own client would send it: an answer to a multiple choice is a list of
+/// its options, each once, in the order first given, even when it is one [`Answer::Choice`].
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum Answer {
     /// One option, named by [`QuestionOption::answer`].
     Choice(String),
-    /// Several options, for a question that takes several.
+    /// Options of a multiple choice. An empty list is "none of these"
+    /// ([`Question::takes_none`]).
     Choices(Vec<String>),
-    /// The owner's own words, for a question that takes them.
+    /// The owner's own words, for a question that takes them. Blank words answer only a question
+    /// marked `required: false` that has no options, and are sent as `""`, as T3 Code's client
+    /// sends that question when it is skipped.
     Text(String),
 }
 
@@ -445,15 +465,19 @@ pub enum AnswerError {
     NotAnOption(QuestionId),
     #[error("a question that takes one option got several")]
     OneOption(QuestionId),
+    /// Own words for a question that says `allowCustomAnswer: false`, or for a multiple choice
+    /// that requires a number of options.
     #[error("a question that takes only its options got an answer in the owner's words")]
     NoOwnWords(QuestionId),
     /// A question T3 Code did not mark optional (`required: false`) has no answer.
     #[error("a question that needs an answer has none")]
     Unanswered(QuestionId),
-    /// A multiple choice got no option, or fewer different ones than its `minSelections`.
+    /// A multiple choice got fewer different options than its `minSelections`, or none when it
+    /// says `required: true`.
     #[error("a multiple choice got fewer options than it needs")]
     TooFewChoices(QuestionId),
-    /// An answer in the owner's words is empty or only blanks.
+    /// An answer in the owner's words is empty or only blanks, for a question that has options or
+    /// is not marked `required: false`.
     #[error("an answer in the owner's words is blank")]
     Blank(QuestionId),
     /// Feedback with a decline is empty or only blanks. T3 Code refuses it with the same words as
@@ -504,8 +528,8 @@ impl PendingRequest {
         ))
     }
 
-    /// Answers questions, keyed by their ids, each with an answer its question takes. Every
-    /// question that is not optional needs one.
+    /// Answers questions, keyed by their ids, each with an answer its question takes, as T3 Code's
+    /// own client would submit it. Every question that is not optional needs one.
     pub fn answer(
         &self,
         answers: BTreeMap<QuestionId, Answer>,
@@ -514,13 +538,16 @@ impl PendingRequest {
         let Ask::Questions(questions) = &self.ask else {
             return Err(AnswerError::WrongAsk);
         };
-        for (id, answer) in &answers {
-            let question = questions
-                .iter()
-                .find(|question| &question.id == id)
-                .ok_or_else(|| AnswerError::UnknownQuestion(id.clone()))?;
-            question.takes(answer)?;
-        }
+        let answers = answers
+            .into_iter()
+            .map(|(id, answer)| {
+                let question = questions
+                    .iter()
+                    .find(|question| question.id == id)
+                    .ok_or_else(|| AnswerError::UnknownQuestion(id.clone()))?;
+                Ok((id, question.submitted(answer)?))
+            })
+            .collect::<Result<BTreeMap<_, _>, _>>()?;
         if let Some(unanswered) = questions
             .iter()
             .find(|question| question.required() && !answers.contains_key(&question.id))
@@ -570,25 +597,54 @@ impl PendingRequest {
 }
 
 impl Question {
-    fn takes(&self, answer: &Answer) -> Result<(), AnswerError> {
-        let is_option = |value: &String| self.options.iter().any(|o| o.answer() == value);
+    /// `answer` as T3 Code's client would submit it (`resolvePendingUserInputAnswer` in
+    /// `pendingUserInput.ts`), or why that client would submit none.
+    fn submitted(&self, answer: Answer) -> Result<Answer, AnswerError> {
         let id = || self.id.clone();
         match answer {
-            Answer::Choice(value) if !is_option(value) => Err(AnswerError::NotAnOption(id())),
-            Answer::Choices(_) if !self.multi_select => Err(AnswerError::OneOption(id())),
-            Answer::Choices(values) if !values.iter().all(is_option) => {
-                Err(AnswerError::NotAnOption(id()))
-            }
-            Answer::Choices(values)
-                if values.iter().collect::<BTreeSet<_>>().len()
-                    < self.min_selections() as usize =>
-            {
-                Err(AnswerError::TooFewChoices(id()))
+            Answer::Text(words) if words.trim().is_empty() => {
+                if self.required == Some(false) && self.options.is_empty() {
+                    Ok(Answer::Text(String::new()))
+                } else {
+                    Err(AnswerError::Blank(id()))
+                }
             }
             Answer::Text(_) if !self.allow_custom_answer() => Err(AnswerError::NoOwnWords(id())),
-            Answer::Text(words) if words.trim().is_empty() => Err(AnswerError::Blank(id())),
-            _ => Ok(()),
+            Answer::Text(_) => Ok(answer),
+            Answer::Choices(_) if !self.multi_select => Err(AnswerError::OneOption(id())),
+            Answer::Choice(value) if !self.multi_select && self.offers(&value) => {
+                Ok(Answer::Choice(value))
+            }
+            Answer::Choice(_) if !self.multi_select => Err(AnswerError::NotAnOption(id())),
+            Answer::Choice(value) => self.selections(vec![value]),
+            Answer::Choices(values) => self.selections(values),
         }
+    }
+
+    /// Options of a multiple choice: each once, in the order first given.
+    fn selections(&self, values: Vec<String>) -> Result<Answer, AnswerError> {
+        if !values.iter().all(|value| self.offers(value)) {
+            return Err(AnswerError::NotAnOption(self.id.clone()));
+        }
+        let mut distinct: Vec<String> = Vec::with_capacity(values.len());
+        for value in values {
+            if !distinct.contains(&value) {
+                distinct.push(value);
+            }
+        }
+        let enough = if distinct.is_empty() {
+            self.takes_none()
+        } else {
+            distinct.len() >= self.min_selections() as usize
+        };
+        if !enough {
+            return Err(AnswerError::TooFewChoices(self.id.clone()));
+        }
+        Ok(Answer::Choices(distinct))
+    }
+
+    fn offers(&self, value: &str) -> bool {
+        self.options.iter().any(|option| option.answer() == value)
     }
 }
 
@@ -1521,10 +1577,6 @@ mod tests {
                 ]))
                 .err()
         };
-        assert_eq!(
-            with(None, &[]),
-            Some(AnswerError::TooFewChoices(color.clone()))
-        );
         assert_eq!(with(None, &["Red"]), None);
         assert_eq!(
             with(Some(2), &["Red"]),
@@ -1535,6 +1587,168 @@ mod tests {
             Some(AnswerError::TooFewChoices(color.clone()))
         );
         assert_eq!(with(Some(2), &["Red", "blue"]), None);
+    }
+
+    /// One multiple choice, `color`, with options `Red`, `blue` (the value of `Blue`), and
+    /// `Green`, marked as T3 Code may mark it.
+    fn multiple_choice(required: Option<bool>, min: Option<u32>) -> PendingRequest {
+        let mut item = question_item(REQUEST);
+        let color = &mut item["questions"][0];
+        color["multiSelect"] = json!(true);
+        if let Some(required) = required {
+            color["required"] = json!(required);
+        }
+        if let Some(min) = min {
+            color["minSelections"] = json!(min);
+        }
+        color["options"]
+            .as_array_mut()
+            .expect("options")
+            .push(json!({ "label": "Green", "description": "Paint it green." }));
+        one(projection(
+            vec![record(REQUEST, "user_input", "pending")],
+            vec![item],
+        ))
+    }
+
+    /// What reaches T3 Code as `answers` when `color` is answered with `answer`.
+    fn color_sent(request: &PendingRequest, answer: Answer) -> Result<Value, AnswerError> {
+        request
+            .answer(answers([("color", answer)]))
+            .map(|respond| sent(&respond)["answers"]["color"].clone())
+    }
+
+    fn choices(values: &[&str]) -> Answer {
+        Answer::Choices(values.iter().map(|v| (*v).into()).collect())
+    }
+
+    /// T3 Code's client sends a multiple choice as a list, always, and one option is one
+    /// selection: it counts against `minSelections` like any other.
+    #[test]
+    fn one_choice_on_a_multiple_choice_is_a_list_of_one() {
+        let color = QuestionId::new("color");
+        assert_eq!(
+            color_sent(
+                &multiple_choice(None, Some(2)),
+                Answer::Choice("Red".into())
+            ),
+            Err(AnswerError::TooFewChoices(color.clone()))
+        );
+        assert_eq!(
+            color_sent(&multiple_choice(None, None), Answer::Choice("Red".into())),
+            Ok(json!(["Red"]))
+        );
+        assert_eq!(
+            color_sent(&multiple_choice(None, None), Answer::Choice("Teal".into())),
+            Err(AnswerError::NotAnOption(color))
+        );
+    }
+
+    /// "Text or attachments cannot stand in for a required minimum of checked options", in
+    /// T3 Code's client: a multiple choice marked `required: true` with a `minSelections`.
+    #[test]
+    fn own_words_do_not_stand_in_for_a_required_minimum() {
+        let words = || Answer::Text("Teal".into());
+        assert_eq!(
+            color_sent(&multiple_choice(Some(true), Some(2)), words()),
+            Err(AnswerError::NoOwnWords(QuestionId::new("color")))
+        );
+        let Ask::Questions(questions) = multiple_choice(Some(true), Some(2)).ask else {
+            panic!("questions")
+        };
+        assert!(!questions[0].allow_custom_answer());
+        for (required, min) in [(Some(true), None), (None, Some(2)), (Some(false), Some(2))] {
+            assert_eq!(
+                color_sent(&multiple_choice(required, min), words()),
+                Ok(json!("Teal")),
+                "{required:?} {min:?}"
+            );
+        }
+    }
+
+    /// Checking nothing answers "none of these", which T3 Code's client sends as `[]` and the
+    /// server reads as "None selected", unless the question says `required: true`.
+    #[test]
+    fn none_of_these_answers_a_multiple_choice_not_marked_required() {
+        for required in [None, Some(false)] {
+            let request = multiple_choice(required, Some(2));
+            assert_eq!(
+                color_sent(&request, choices(&[])),
+                Ok(json!([])),
+                "{required:?}"
+            );
+            let Ask::Questions(questions) = request.ask() else {
+                panic!("questions")
+            };
+            assert!(questions[0].takes_none(), "{required:?}");
+        }
+    }
+
+    #[test]
+    fn none_of_these_does_not_answer_a_multiple_choice_marked_required() {
+        for min in [None, Some(2)] {
+            let request = multiple_choice(Some(true), min);
+            assert_eq!(
+                color_sent(&request, choices(&[])),
+                Err(AnswerError::TooFewChoices(QuestionId::new("color"))),
+                "{min:?}"
+            );
+            let Ask::Questions(questions) = request.ask() else {
+                panic!("questions")
+            };
+            assert!(!questions[0].takes_none(), "{min:?}");
+        }
+    }
+
+    /// T3 Code's client sends each option once, in the order first chosen, and counts them so.
+    #[test]
+    fn an_option_chosen_twice_is_sent_once() {
+        assert_eq!(
+            color_sent(
+                &multiple_choice(None, Some(2)),
+                choices(&["blue", "Red", "blue", "Red"])
+            ),
+            Ok(json!(["blue", "Red"]))
+        );
+        assert_eq!(
+            color_sent(&multiple_choice(None, Some(2)), choices(&["Red", "Red"])),
+            Err(AnswerError::TooFewChoices(QuestionId::new("color")))
+        );
+    }
+
+    /// A single choice takes one option, and never a list, not even a list of one.
+    #[test]
+    fn a_single_choice_takes_one_option() {
+        let request = questions(false, true);
+        assert_eq!(
+            color_sent(&request, Answer::Choice("blue".into())),
+            Ok(json!("blue"))
+        );
+        for list in [choices(&["blue"]), choices(&[])] {
+            assert_eq!(
+                color_sent(&request, list),
+                Err(AnswerError::OneOption(QuestionId::new("color")))
+            );
+        }
+    }
+
+    /// T3 Code's client sends `""` for a question marked `required: false` that has no options
+    /// and gets no words, whether or not it takes own words. Blank words there are sent the
+    /// same way; anywhere else they are no answer.
+    #[test]
+    fn blank_words_skip_an_optional_question_without_options() {
+        for allow_custom_answer in [true, false] {
+            for blank in ["", "  \n\t"] {
+                let request = questions(false, allow_custom_answer);
+                let sent = request
+                    .answer(answers([
+                        ("color", Answer::Choice("Red".into())),
+                        ("size", Answer::Text(blank.into())),
+                    ]))
+                    .map(|respond| sent(&respond)["answers"]["size"].clone());
+                assert_eq!(sent, Ok(json!("")), "{allow_custom_answer} {blank:?}");
+            }
+        }
     }
 
     #[test]
