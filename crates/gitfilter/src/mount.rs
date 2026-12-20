@@ -142,19 +142,19 @@ fn place(a: &Path, b: &Path) -> io::Result<Place> {
 
 /// The project's own git directories, canonical: where its `.git` leads (a folder, a symlink to
 /// one, or a file naming one with `gitdir:`), and that folder's `commondir` when it has one. None
-/// when the project has no `.git`.
+/// when the project has no `.git`. A `.git` or `commondir` that exists but leads nowhere, or is
+/// neither a folder nor a regular file, is an error: the start cannot tell what git would read.
 fn owner_git_dirs(project: &Path) -> io::Result<Vec<PathBuf>> {
     let dot = project.join(".git");
-    let meta = match std::fs::metadata(&dot) {
-        Ok(meta) => meta,
+    match std::fs::symlink_metadata(&dot) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(err),
+        other => other?,
     };
     let named = |text: &str| PathBuf::from(text.trim_end_matches(['\n', '\r']));
-    let dir = if meta.is_dir() {
+    let dir = if std::fs::metadata(&dot)?.is_dir() {
         canonical(&dot)?
     } else {
-        let text = std::fs::read_to_string(&dot)?;
+        let text = git_file(&dot)?;
         let Some(path) = text.strip_prefix("gitdir: ") else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -165,12 +165,43 @@ fn owner_git_dirs(project: &Path) -> io::Result<Vec<PathBuf>> {
         canonical(&project.join(named(path)))?
     };
     let mut dirs = vec![dir.clone()];
-    match std::fs::read_to_string(dir.join("commondir")) {
-        Ok(text) => dirs.push(canonical(&dir.join(named(&text)))?),
+    let common = dir.join("commondir");
+    match std::fs::symlink_metadata(&common) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err),
+        other => {
+            other?;
+            dirs.push(canonical(&dir.join(named(&git_file(&common)?)))?);
+        }
     }
     Ok(dirs)
+}
+
+/// The bytes a `.git` file or a `commondir` may hold: a path, its prefix and a line end.
+const GIT_FILE_BYTES: u64 = 4096 + 64;
+
+/// The text of the regular file at `path`, a symlink followed, as git reads a `.git` file or a
+/// `commondir`. Anything but a regular file, or a file past [`GIT_FILE_BYTES`], is an error, and
+/// a FIFO is not waited on.
+fn git_file(path: &Path) -> io::Result<String> {
+    use std::io::Read;
+    let fd = rustix::fs::open(
+        path,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )?;
+    let file = std::fs::File::from(fd);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "neither a folder nor a regular file",
+        ));
+    }
+    let mut text = String::new();
+    file.take(GIT_FILE_BYTES + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > GIT_FILE_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "too long"));
+    }
+    Ok(text)
 }
 
 /// The folder must be on a filesystem known to compare names exactly, and not casefolded.
@@ -422,5 +453,63 @@ mod tests {
         assert_eq!(place(&common, &own).unwrap(), Place::Holds);
         assert_eq!(place(&common, &common).unwrap(), Place::Same);
         assert_eq!(place(&project, &common).unwrap(), Place::Apart);
+    }
+
+    /// A project folder `p` in a fresh lab, canonical.
+    fn project_lab() -> (tempfile::TempDir, PathBuf) {
+        let lab = tempfile::tempdir().unwrap();
+        let project = lab.path().canonicalize().unwrap().join("p");
+        std::fs::create_dir(&project).unwrap();
+        (lab, project)
+    }
+
+    /// E2: a `.git` symlink that leads nowhere refuses the start.
+    #[test]
+    fn a_dangling_git_symlink_refuses() {
+        let (_lab, project) = project_lab();
+        std::os::unix::fs::symlink("../nowhere", project.join(".git")).unwrap();
+        assert!(owner_git_dirs(&project).is_err());
+    }
+
+    /// E2: a `commondir` that leads nowhere refuses the start.
+    #[test]
+    fn a_dangling_commondir_refuses() {
+        let (_lab, project) = project_lab();
+        std::fs::create_dir(project.join(".git")).unwrap();
+        std::os::unix::fs::symlink("../nowhere", project.join(".git/commondir")).unwrap();
+        assert!(owner_git_dirs(&project).is_err());
+    }
+
+    /// E2: a `.git` file or `commondir` is read only up to its bound.
+    #[test]
+    fn a_git_file_is_read_up_to_its_bound() {
+        let (_lab, project) = project_lab();
+        let file = project.join("f");
+        let fits = "a".repeat(GIT_FILE_BYTES as usize);
+        std::fs::write(&file, &fits).unwrap();
+        assert_eq!(git_file(&file).unwrap(), fits);
+        std::fs::write(&file, fits + "a").unwrap();
+        assert!(git_file(&file).is_err());
+    }
+
+    /// E2: a FIFO at `.git` refuses the start, which neither waits on it nor takes what a
+    /// writer put in it.
+    #[test]
+    fn a_fifo_at_git_refuses_without_waiting() {
+        use rustix::fs::{CWD, FileType, Mode, OFlags};
+        let (_lab, project) = project_lab();
+        let dot = project.join(".git");
+        rustix::fs::mknodat(CWD, &dot, FileType::Fifo, Mode::from_raw_mode(0o600), 0).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let empty = project.clone();
+        std::thread::spawn(move || tx.send(owner_git_dirs(&empty).is_err()));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(true));
+
+        let writer =
+            rustix::fs::open(&dot, OFlags::RDWR | OFlags::NONBLOCK, Mode::empty()).unwrap();
+        rustix::io::write(&writer, b"gitdir: .\n").unwrap();
+        assert!(owner_git_dirs(&project).is_err());
+        let mut left = [0u8; 16];
+        assert_eq!(rustix::io::read(&writer, &mut left), Ok(10));
     }
 }
