@@ -346,8 +346,18 @@ impl Lab {
         found
     }
 
+    /// What the scripted provider did not expect, one line each. It names methods and ids, never
+    /// what a line held.
+    pub fn scripted_unexpected(&self) -> Vec<String> {
+        fs::read_to_string(self.scripted_dir().join("unexpected.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// What the scripted provider noted of each line T3 Code sent it, in order: the method of a
-    /// request or notification, and the whole of an answer to one of the provider's own asks.
+    /// request or notification, and the id and result of an answer to one of its own asks.
     pub fn scripted_received(&self) -> Vec<serde_json::Value> {
         fs::read_to_string(self.scripted_dir().join("received.jsonl"))
             .unwrap_or_default()
@@ -655,6 +665,12 @@ impl Lab {
         }
         self.stop().await;
         self.watch.stop();
+        let unexpected = self.scripted_unexpected();
+        assert!(
+            unexpected.is_empty(),
+            "the scripted provider saw what it did not expect:\n{}",
+            unexpected.join("\n")
+        );
         if self.guard_test {
             assert!(
                 !self.watch.seen().is_empty(),
@@ -1164,4 +1180,54 @@ pub async fn start_run(client: &T3Client, thread: &ThreadId, text: &str) {
         })
         .await
         .expect("start a run");
+}
+
+/// What the scripted provider did with some lines, run on its own outside any lab.
+pub struct ScriptedRun {
+    /// What it wrote to T3 Code, one JSON value per line.
+    pub sent: Vec<serde_json::Value>,
+    /// What it noted in `received.jsonl`.
+    pub received: Vec<serde_json::Value>,
+    /// What it named in `unexpected.log`.
+    pub unexpected: Vec<String>,
+}
+
+/// Runs `SCRIPTED_CODEX` as T3 Code does, with `lines` on its standard input.
+pub fn run_scripted_codex(lines: &[&str]) -> ScriptedRun {
+    use std::io::Write;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let script = dir.path().join("codex");
+    fs::write(&script, SCRIPTED_CODEX).expect("script");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).expect("script mode");
+    let mut child = Command::new(&script)
+        .arg("app-server")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start the scripted provider");
+    let mut input = child.stdin.take().expect("stdin");
+    for line in lines {
+        writeln!(input, "{line}").expect("write a line");
+    }
+    drop(input);
+    let output = child
+        .wait_with_output()
+        .expect("the scripted provider ends");
+    let json_lines = |text: &str| -> Vec<serde_json::Value> {
+        text.lines()
+            .map(|line| serde_json::from_str(line).expect("a JSON line"))
+            .collect()
+    };
+    ScriptedRun {
+        sent: json_lines(&String::from_utf8_lossy(&output.stdout)),
+        received: json_lines(
+            &fs::read_to_string(dir.path().join("received.jsonl")).unwrap_or_default(),
+        ),
+        unexpected: fs::read_to_string(dir.path().join("unexpected.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect(),
+    }
 }

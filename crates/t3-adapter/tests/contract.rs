@@ -889,6 +889,91 @@ async fn a_scripted_provider_answers_t3_code_and_passes_the_guard() {
     .await;
 }
 
+/// The scripted provider reads a line's own `method`, `id`, `params`, and `result`, never a key
+/// nested in a value or written inside a string.
+#[test]
+fn the_scripted_provider_reads_only_a_lines_own_fields() {
+    let run = run_scripted_codex(&[
+        r#"{"params":{"id":99,"method":"thread/start"},"method":"model/list","id":7}"#,
+        r#"{"method":"initialized","params":{"id":5,"method":"turn/start"}}"#,
+        r#"{"id":8,"method":"turn/start","params":{"input":[{"type":"text","text":"{\"threadId\":\"t-wrong\"} lab-ask:command"}],"threadId":"t-1"}}"#,
+        r#"{"result":{"decision":"decline","note":"{\"id\":\"lab-ask-9\",\"method\":\"x\"}"},"id":"lab-ask-1"}"#,
+    ]);
+    assert_eq!(run.unexpected, Vec::<String>::new());
+    assert_eq!(run.sent[0], json!({ "id": 7, "result": { "data": [] } }));
+    assert_eq!(run.sent[1]["id"], 8);
+    assert_eq!(run.sent[2]["method"], "turn/started");
+    assert_eq!(run.sent[2]["params"]["threadId"], "t-1");
+    assert_eq!(run.sent[3]["id"], "lab-ask-1");
+    assert_eq!(
+        run.sent[3]["method"],
+        "item/commandExecution/requestApproval"
+    );
+    assert_eq!(run.sent[3]["params"]["threadId"], "t-1");
+    assert_eq!(run.sent[4]["method"], "turn/completed");
+    assert_eq!(run.sent[4]["params"]["threadId"], "t-1");
+    assert_eq!(run.sent.len(), 5, "{:?}", run.sent);
+    assert_eq!(
+        run.received,
+        [
+            json!({ "method": "model/list" }),
+            json!({ "method": "initialized" }),
+            json!({ "method": "turn/start" }),
+            json!({ "id": "lab-ask-1", "result": {
+                "decision": "decline", "note": "{\"id\":\"lab-ask-9\",\"method\":\"x\"}"
+            } }),
+        ]
+    );
+}
+
+/// What the scripted provider did not expect, it names, and the lab fails the test for it.
+#[test]
+fn the_scripted_provider_names_what_it_did_not_expect() {
+    let run = run_scripted_codex(&[
+        r#"{"id":3,"method":"lab/unknown","params":{}}"#,
+        r#"{"id":"lab-ask-5","result":{}}"#,
+        r#"{"id":4,"method":"turn/start","params":{"input":[]}}"#,
+        "not json",
+    ]);
+    assert_eq!(
+        run.unexpected,
+        [
+            "an unknown method lab/unknown",
+            "an answer to lab-ask-5, which the stand-in never asked",
+            "turn/start without a threadId",
+            "a line with neither a method nor an id",
+        ]
+    );
+    assert_eq!(run.sent[0]["id"], 3);
+    assert_eq!(run.sent[0]["error"]["code"], -32601);
+    assert_eq!(run.sent[1]["id"], 4);
+    assert_eq!(run.sent.len(), 2, "{:?}", run.sent);
+}
+
+/// A scripted lab fails the test when its provider names something it did not expect.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_scripted_lab_fails_when_its_provider_saw_the_unexpected() {
+    use futures_util::FutureExt;
+    each_binary(|bin| async move {
+        let lab = Lab::start_with_scripted_provider(&bin, SCRIPTED_CODEX).await;
+        std::fs::write(
+            lab.scripted_dir().join("unexpected.log"),
+            "an unknown method lab/planted\n",
+        )
+        .expect("plant a line");
+        let finished = std::panic::AssertUnwindSafe(lab.finish())
+            .catch_unwind()
+            .await;
+        let message = finished
+            .err()
+            .and_then(|panic| panic.downcast::<String>().ok())
+            .expect("the lab fails the test");
+        assert!(message.contains("lab/planted"), "{message}");
+    })
+    .await;
+}
+
 /// T3 Code hands the Codex app server a bearer token for its own MCP server in `thread/start`. The
 /// scripted provider notes that it came and keeps no copy of it.
 #[tokio::test(flavor = "multi_thread")]

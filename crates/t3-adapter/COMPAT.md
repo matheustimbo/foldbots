@@ -68,6 +68,13 @@ Differences seen in answers the adapter does not read:
   the shell and the lab's tools, so the process watch still fails on anything else it would start.
   `the_lab_sees_a_scripted_provider_that_runs_another_program` and
   `a_scripted_lab_still_sees_a_provider_t3_code_finds_on_its_own` show the guard still fires.
+- Besides the calls the scripted provider answers, both versions send it
+  `configRequirements/read`, `thread/name/set`, and `thread/sample`. It refuses them, as the
+  Codex app server refuses a method it does not have, and T3 Code goes on. It reads only a line's
+  own `method`, `id`, `params`, and `result`, and it names anything else it did not expect (an
+  unknown method, an answer to an ask it never made, a line that is not one JSON object), which
+  fails the test. (`the_scripted_provider_reads_only_a_lines_own_fields`,
+  `a_scripted_lab_fails_when_its_provider_saw_the_unexpected`)
 - T3 Code sends the Codex app server a bearer token for its own MCP server in `thread/start`, as
   an `Authorization` header. The scripted provider writes no part of it to disk: it notes only the
   method of each line it reads, that a line carried the header, and its own asks' answers.
