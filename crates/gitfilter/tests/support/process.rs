@@ -269,7 +269,8 @@ pub fn in_casefold(lab: &Lab, script: &str) -> std::process::Output {
         .env("BIN", BIN)
         .env("G", &lab.botgit)
         .env("MNT", &lab.mnt)
-        .env("PATH", "/usr/bin:/bin")
+        // The caller's PATH, like every other start of the filter: the daemon finds
+        // `fusermount3` on it, and CI puts a newer one ahead of the system's.
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
