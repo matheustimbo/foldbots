@@ -18,6 +18,9 @@ pub enum Route {
 /// or normalized first, so a path that only normalizes to one of these is not one of these.
 const MODEL_PATHS: [&str; 2] = ["/v1/messages", "/v1/messages/count_tokens"];
 const TOOLS_PATH: &str = "/mcp";
+/// The methods of MCP's Streamable HTTP transport: a message, the server's stream, and the end of
+/// a session.
+const TOOLS_METHODS: [Method; 3] = [Method::POST, Method::GET, Method::DELETE];
 
 /// Routes a request on its method, its target, and whether it asks for an upgrade. Nothing else
 /// about the request matters.
@@ -30,7 +33,10 @@ pub fn route<B>(request: &Request<B>) -> Route {
     let path = uri.path();
     if request.method() == Method::POST && MODEL_PATHS.contains(&path) {
         Route::Model
-    } else if path == TOOLS_PATH && uri.query().is_none() && request.method() != Method::CONNECT {
+    } else if path == TOOLS_PATH
+        && uri.query().is_none()
+        && TOOLS_METHODS.contains(request.method())
+    {
         Route::Tools
     } else {
         Route::Refused
@@ -75,6 +81,13 @@ mod tests {
             ("POST", "/mcp", Tools),
             ("GET", "/mcp", Tools),
             ("DELETE", "/mcp", Tools),
+            // Another method on the tools path.
+            ("PUT", "/mcp", Refused),
+            ("PATCH", "/mcp", Refused),
+            ("HEAD", "/mcp", Refused),
+            ("OPTIONS", "/mcp", Refused),
+            ("TRACE", "/mcp", Refused),
+            ("FROBNICATE", "/mcp", Refused),
             // Another method on a model path.
             ("GET", "/v1/messages", Refused),
             ("PUT", "/v1/messages", Refused),

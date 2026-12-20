@@ -38,6 +38,8 @@ const REFUSED: &[&str] = &[
     "POST http://evil.example/mcp HTTP/1.1\r\nhost: evil.example\r\ncontent-length: 2\r\n\r\n{}",
     "CONNECT api.example.com:443 HTTP/1.1\r\nhost: api.example.com:443\r\n\r\n",
     "CONNECT /mcp HTTP/1.1\r\nhost: x\r\n\r\n",
+    "PUT /mcp HTTP/1.1\r\nhost: x\r\ncontent-length: 2\r\n\r\n{}",
+    "OPTIONS /mcp HTTP/1.1\r\nhost: x\r\n\r\n",
     "GET /mcp HTTP/1.1\r\nhost: x\r\nconnection: Upgrade\r\nupgrade: websocket\r\nsec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
     "POST /v1/messages HTTP/1.1\r\nhost: x\r\nconnection: Upgrade, HTTP2-Settings\r\nupgrade: h2c\r\nhttp2-settings: AAMAAABkAARAAAAAAAIAAAAA\r\ncontent-length: 2\r\n\r\n{}",
 ];
@@ -469,7 +471,7 @@ async fn the_log_holds_route_method_and_a_short_path() {
             decision(Route::Tools, "POST", "/mcp"),
             decision(Route::Refused, "POST", &long[..LOGGED_PATH_LEN]),
             decision(Route::Refused, "GET", "/x"),
-            decision(Route::Tools, "FROBNICATEFROBNI", "/mcp"),
+            decision(Route::Refused, "FROBNICATEFROBNI", "/mcp"),
         ]
     );
 }
@@ -985,4 +987,101 @@ async fn a_model_call_carries_only_allowed_headers_and_the_answer_no_credential(
     .map(|(name, value)| (name.to_string(), value.to_string()))
     .collect();
     assert_eq!(arrived, expected);
+}
+
+#[tokio::test]
+async fn the_tools_endpoint_gets_only_allowed_headers() {
+    let lab = Lab::new();
+    let upstream = FakeUpstream::ok().await;
+    let tools = Tools::default();
+    let exit = lab.exit("bot-a", &upstream.origin, &tools);
+
+    let request = Request::post("/mcp")
+        .header("host", "bot-b.example")
+        .header("x-bot", "bot-b")
+        .header("authorization", "Bearer bot-b")
+        .header("cookie", "session=bot-b")
+        .header("x-forwarded-for", "10.0.0.1")
+        .header("x-custom", "1")
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-session-id", "session-1")
+        .header("mcp-protocol-version", "2025-06-18")
+        .header("last-event-id", "41")
+        .body(Full::new(Bytes::from_static(b"{}")))
+        .expect("request");
+    let (status, _) = text(send(exit.socket(), request).await).await;
+    assert_eq!(status, StatusCode::OK);
+    let calls = tools.calls();
+    let mut names: Vec<(String, String)> = calls[0]
+        .headers
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.to_string(),
+                String::from_utf8_lossy(value.as_bytes()).into_owned(),
+            )
+        })
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            ("accept", "application/json, text/event-stream"),
+            ("content-type", "application/json"),
+            ("last-event-id", "41"),
+            ("mcp-protocol-version", "2025-06-18"),
+            ("mcp-session-id", "session-1"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+    );
+}
+
+/// A tools endpoint that never answers, and says when its future is dropped.
+#[derive(Clone)]
+struct NeverAnswers(Arc<std::sync::Mutex<Option<oneshot::Sender<()>>>>);
+
+struct SaysWhenDropped(Option<oneshot::Sender<()>>);
+
+impl Drop for SaysWhenDropped {
+    fn drop(&mut self) {
+        if let Some(tell) = self.0.take() {
+            let _ = tell.send(());
+        }
+    }
+}
+
+impl node::ToolsEndpoint for NeverAnswers {
+    async fn call(&self, _: &node::BotId, _: Request<Bytes>) -> Response<ExitBody> {
+        let _guard = SaysWhenDropped(self.0.lock().ok().and_then(|mut tell| tell.take()));
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn a_bot_that_hangs_up_drops_the_tools_call() {
+    let lab = Lab::new();
+    let (tell, dropped) = oneshot::channel();
+    let tools = NeverAnswers(Arc::new(std::sync::Mutex::new(Some(tell))));
+    let config = lab.config("bot-a", "http://127.0.0.1:9", UpstreamAuth::BotSupplied);
+    let exit = node::Exit::open(config, tools).expect("open");
+
+    let mut bot = UnixStream::connect(exit.socket()).await.expect("connect");
+    within(
+        "write",
+        bot.write_all(b"POST /mcp HTTP/1.1\r\nhost: x\r\ncontent-length: 2\r\n\r\n{}"),
+    )
+    .await
+    .expect("write");
+    // Wait until the call has started, then hang up.
+    within("the call starts", async {
+        while exit.decisions().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    drop(bot);
+    within("the tools call is dropped", dropped)
+        .await
+        .expect("dropped");
 }

@@ -7,12 +7,13 @@
 //! # What an exit guarantees
 //!
 //! - **Identity comes from the exit.** A tool call reaches the [`ToolsEndpoint`] with the
-//!   [`BotId`] of the exit it arrived on. No header, path, or body can name or change it. Two
-//!   exits share no mutable state: each has its own socket, upstream client, and log.
+//!   [`BotId`] of the exit it arrived on. No header, path, or body can name or change it, and of
+//!   the bot's headers the endpoint gets only [`TOOLS_HEADERS`]. Two exits share no mutable
+//!   state: each has its own socket, upstream client, budgets, and log.
 //! - **Three routes, decided by [`route()`].** `POST /v1/messages` and
 //!   `POST /v1/messages/count_tokens` go to the model upstream with their query. The query keeps
-//!   its bytes, except that `'` and bytes above 0x7F are percent-encoded on the way. `/mcp` with
-//!   no query goes to the tools endpoint. Everything else gets 403 and an empty body. Paths
+//!   its bytes, except that `'` and bytes above 0x7F are percent-encoded on the way. `POST`, `GET`
+//!   and `DELETE /mcp` with no query go to the tools endpoint. Everything else gets 403 and an empty body. Paths
 //!   compare byte for byte, so a path that only decodes or normalizes to an allowed one is
 //!   refused, as are absolute-form and `CONNECT` targets and upgrade requests.
 //! - **The credential stays on the host.** With [`UpstreamAuth::HostCredential`], the exit removes the
@@ -49,8 +50,8 @@
 //!
 //! # What it does not guarantee
 //!
-//! - **Tool calls are not judged here.** The exit hands every `/mcp` request to the tools
-//!   endpoint, batches and malformed JSON included. Policy is the broker's job.
+//! - **Tool calls are not judged here.** The exit hands every `/mcp` request it routes to the
+//!   tools endpoint, batches and malformed JSON included. Policy is the broker's job.
 //! - **Model calls are not judged either.** No model allow-list, token budget, rate limit, cap on
 //!   the answer's size, or deadline on a long answer.
 //! - **With [`UpstreamAuth::BotSupplied`]**, the bot's own `authorization` and `x-api-key` go
@@ -79,7 +80,8 @@ pub mod upstream;
 
 pub use error::ExitError;
 pub use exit::{
-    BotId, Exit, ExitBody, ExitConfig, MAX_REQUEST_BODY, SOCKET_NAME, ToolsEndpoint, body,
+    BotId, Exit, ExitBody, ExitConfig, MAX_REQUEST_BODY, SOCKET_NAME, TOOLS_HEADERS, ToolsEndpoint,
+    body,
 };
 pub use log::{DECISIONS_KEPT, Decision, LOGGED_PATH_LEN};
 pub use route::{Route, route};

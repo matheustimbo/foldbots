@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::{Request, Response, StatusCode};
+use http::header::{ACCEPT, CONTENT_TYPE, HeaderName};
+use http::{HeaderMap, Request, Response, StatusCode};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::{Body as _, Incoming};
@@ -24,7 +25,7 @@ use crate::error::ExitError;
 use crate::log::{Decision, DecisionLog};
 use crate::route::{Route, route};
 use crate::socket;
-use crate::upstream::{Upstream, answer_headers, drop_hop_by_hop};
+use crate::upstream::{Upstream, answer_headers};
 
 /// The socket's file name inside the exit's directory.
 pub const SOCKET_NAME: &str = "egress.sock";
@@ -67,8 +68,17 @@ impl fmt::Display for BotId {
     }
 }
 
-/// Where tool calls go. The exit calls it with the identity of the exit the call arrived on, and
-/// the request as the bot sent it, minus its hop-by-hop headers.
+/// Where tool calls go. The exit calls it with the identity of the exit the call arrived on and
+/// the request, its headers cut to [`TOOLS_HEADERS`].
+///
+/// - **Identity is the [`BotId`] argument**, and nothing in the request. The exit drops every
+///   other header, but a body, a path, or a session id is still the bot's to choose.
+/// - **A session id comes from the bot.** `mcp-session-id` is whatever the bot sent, so key
+///   sessions by `(BotId, session id)`, never by the id alone, or one bot can name another's
+///   session.
+/// - **The future is dropped when the bot hangs up**, at whatever await it has reached. An
+///   implementation must be safe to cancel at any await: no half-applied effect may depend on
+///   running to the end.
 pub trait ToolsEndpoint: Send + Sync + 'static {
     fn call(
         &self,
@@ -76,6 +86,17 @@ pub trait ToolsEndpoint: Send + Sync + 'static {
         request: Request<Bytes>,
     ) -> impl Future<Output = Response<ExitBody>> + Send;
 }
+
+/// The headers a tool call keeps on its way to the [`ToolsEndpoint`]: what MCP's Streamable HTTP
+/// transport needs. Everything else the bot sent, `host`, `authorization` and `cookie` included,
+/// stays behind.
+pub const TOOLS_HEADERS: [HeaderName; 5] = [
+    CONTENT_TYPE,
+    ACCEPT,
+    HeaderName::from_static("mcp-session-id"),
+    HeaderName::from_static("mcp-protocol-version"),
+    HeaderName::from_static("last-event-id"),
+];
 
 /// What an exit needs to open.
 #[derive(Debug)]
@@ -204,7 +225,7 @@ async fn handle<T: ToolsEndpoint>(
                 Ok(bytes) => bytes,
                 Err(refusal) => return Ok(refusal),
             };
-            drop_hop_by_hop(&mut parts.headers);
+            parts.headers = tools_headers(&parts.headers);
             shared
                 .tools
                 .call(&shared.bot, Request::from_parts(parts, bytes))
@@ -248,6 +269,16 @@ async fn read_body(incoming: Incoming) -> Result<Bytes, Response<ExitBody>> {
         Err(error) if error.is::<LengthLimitError>() => Err(status(StatusCode::PAYLOAD_TOO_LARGE)),
         Err(_) => Err(status(StatusCode::BAD_REQUEST)),
     }
+}
+
+fn tools_headers(from_bot: &HeaderMap) -> HeaderMap {
+    let mut kept = HeaderMap::new();
+    for name in TOOLS_HEADERS {
+        for value in from_bot.get_all(&name) {
+            kept.append(name.clone(), value.clone());
+        }
+    }
+    kept
 }
 
 fn status(code: StatusCode) -> Response<ExitBody> {
