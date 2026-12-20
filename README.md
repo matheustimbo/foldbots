@@ -1,0 +1,43 @@
+# t3-bots
+
+Always-on bots that work through your own [T3 Code](https://github.com/pingdotgg/t3code) servers.
+
+The project is at an early stage. Nothing here is usable yet.
+
+## What it will be
+
+- **Bots with an identity.** Each bot has a name, a persona, and a policy that says what it can reach.
+- **Channels.** A conversation with one or more bots that never ends, even when the model's context does.
+- **Routines and triggers.** Work that starts on a schedule or on a signal, without anyone asking.
+- **Clients for web, desktop, and mobile**, with push notifications.
+
+T3 Code runs the agents and keeps the original conversations. This project does not modify T3 Code. It adds a local service beside it.
+
+## Design rules
+
+- A bot's provider process runs inside an operating-system confinement. A rule in a prompt is not a guarantee.
+- A bot reaches T3 Code, the model, and outside systems only through a local broker that checks every call against the bot's policy.
+- A task survives the death of the machine that ran it, with one owner at a time and no duplicated outside effect.
+
+## Layout
+
+| Path | What it holds |
+|---|---|
+| `crates/t3-adapter` | Client for the T3 Code orchestration API, with contract tests against real T3 Code binaries |
+
+## Development
+
+The toolchain is pinned in `mise.toml` and `rust-toolchain.toml`.
+
+```bash
+mise install
+mise run check      # format, lint, unit tests
+mise run fetch-t3   # download the pinned stable T3 Code into .cache/
+mise run contract   # contract tests against real T3 Code servers
+```
+
+Contract tests start disposable T3 Code servers on loopback, with temporary profiles. They never read or change your own T3 Code profile.
+
+## License
+
+[AGPL-3.0-only](LICENSE).

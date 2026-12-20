@@ -1,0 +1,46 @@
+# Rules for agents working in this repository
+
+## Language
+
+Code, comments, commit messages, and docs in this repository are in English.
+
+## Commands
+
+```bash
+mise run check      # cargo fmt --check, cargo clippy -D warnings, unit tests
+mise run fetch-t3   # download and verify the pinned stable T3 Code into .cache/t3/
+mise run contract   # contract tests against every binary in T3_BINS
+```
+
+Run `mise run check` before every commit. Run `mise run contract` before every push that touches `crates/t3-adapter`.
+
+## Safety of the test lab
+
+Contract tests start real T3 Code servers. These rules have no exception.
+
+- Use temporary profiles only. Every server gets its own `HOME`, `TMPDIR`, and `T3CODE_HOME` inside a fresh temporary directory.
+- Bind to `127.0.0.1` on a free port. Never connect to port 3773 or to any T3 Code server the test did not start.
+- Never read or write `~/.t3`, `~/.claude`, or any other real profile.
+- Kill the whole process group of every server you start, even when a test panics. The installed `t3` command runs from an AppImage and leaves a FUSE mount and two helper processes behind when killed. Unmount and stop them.
+- A test run leaves no process, no temporary directory, and no mount behind. The suite checks it.
+- Never print a session token, a ticket, or any credential. Types that hold one have a redacted `Debug`.
+
+## Risky paths
+
+Changes under these paths need a full independent review before push. The list grows as the crates appear.
+
+- Confinement launchers and anything that builds a sandbox command line
+- The broker: policy checks, identity, single-use grants
+- The coordinator: leases, fences, the effect ledger
+- Authentication and credential handling
+
+## Tests
+
+- Write the failing test first.
+- Assert what a caller can observe. A contract test asserts what T3 Code answers, not how the adapter is built.
+- Never skip a test silently. A test that cannot run fails with the reason and the command that fixes it.
+
+## Scope
+
+- This project never modifies T3 Code. It configures provider instances and talks to the public orchestration API.
+- T3 Code's API is at 0.1.x and changes. Parse T3 Code's answers at the adapter boundary. Tolerate unknown fields. Fail loudly on a missing field the code needs.

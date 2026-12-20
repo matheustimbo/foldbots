@@ -1,0 +1,12 @@
+[package]
+name = "t3-adapter"
+version = "0.0.0"
+description = "Client for the T3 Code orchestration API"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
