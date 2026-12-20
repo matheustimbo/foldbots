@@ -28,11 +28,15 @@ read -r major minor <<<"${version:-0 0}"
 if [ "$major" -lt 3 ] || { [ "$major" -eq 3 ] && [ "$minor" -lt 15 ]; }; then
   fail "the filter needs fusermount3 3.15 or later: older helpers leave an auto_unmount mount behind after a kill, and ${helper} is ${major}.${minor}. Install libfuse 3.15 or later (the CI job builds it from source)."
 fi
-for tool in git unshare chattr pkill; do
-  command -v "$tool" >/dev/null || fail "the gitfilter tests need ${tool}. On Debian or Ubuntu: sudo apt-get install git util-linux e2fsprogs procps"
+for tool in git chattr pkill tail; do
+  command -v "$tool" >/dev/null || fail "the gitfilter tests need ${tool}. On Debian or Ubuntu: sudo apt-get install git e2fsprogs procps coreutils"
 done
-unshare -Ur true 2>/dev/null ||
-  fail "the gitfilter tests need unprivileged user namespaces. On Ubuntu: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0"
+# Only the casefold start test uses a user namespace, and only when no casefold folder is given.
+if [ -z "${FOLDBOTS_GITFILTER_CASEFOLD:-}" ]; then
+  command -v unshare >/dev/null || fail "the gitfilter tests need unshare. On Debian or Ubuntu: sudo apt-get install util-linux"
+  unshare -Ur true 2>/dev/null ||
+    fail "the casefold start test needs unprivileged user namespaces. On Ubuntu: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0. Or set FOLDBOTS_GITFILTER_CASEFOLD to a folder on an ext4 filesystem made with mkfs.ext4 -O casefold"
+fi
 [ -r /proc/self/mountinfo ] || fail "the gitfilter tests need /proc"
 
 # Labs of earlier runs: their processes and mounts.
@@ -43,7 +47,9 @@ stale() {
       echo "process ${dir#/proc/}: $(tr '\0' ' ' <"$dir/cmdline" | cut -c1-160)"
     fi
   done
-  awk '$9 == "fuse.foldbots-gitfilter" { print "mount " $5 }' /proc/self/mountinfo
+  # The optional fields before " - " vary in number, so the type is the first field after it.
+  awk -F ' - ' '{ split($1, head, " "); split($2, tail, " ") }
+    tail[1] == "fuse.foldbots-gitfilter" { print "mount " head[5] }' /proc/self/mountinfo
 }
 leftover="$(stale)"
 [ -z "$leftover" ] || fail "an earlier run left this behind. Stop it first (fusermount3 -uz MOUNT, kill PID):
@@ -122,6 +128,7 @@ on_exit() {
     [ "$code" -ne 0 ] || code=1
   fi
   clean_lab
+  rm -f "$OUT"
   if [ -e "$LAB" ] || [ -n "$(lab_processes)" ] || [ -n "$(lab_mounts)" ]; then
     echo "could not clean ${LAB}:" >&2
     report_leftovers || true
@@ -130,16 +137,33 @@ on_exit() {
   exit "$code"
 }
 
+# The suite must not pass by running nothing: a run of the whole suite runs every test the binary
+# lists, and the list holds at least this many.
+MIN_TESTS=40
+
 LAB="$(mktemp -d /tmp/foldbots-gitfilter.XXXXXX)"
+OUT="$(mktemp /tmp/foldbots-gitfilter-out.XXXXXX)"
 export FOLDBOTS_GITFILTER_LAB="$LAB"
 trap on_exit EXIT
 trap 'interrupted=INT; exit 130' INT
 trap 'interrupted=TERM; exit 143' TERM
 
+listed="$(cargo test -q -p gitfilter --test mount -- --ignored --list | grep -c ': test$' || true)"
+[ "$listed" -ge "$MIN_TESTS" ] ||
+  fail "the mount suite lists ${listed} tests, fewer than the ${MIN_TESTS} it must hold"
+
 # In the background, so `wait` returns as soon as a signal arrives and the trap runs at once.
-cargo test -p gitfilter --test mount -- --ignored "$@" &
+cargo test -p gitfilter --test mount -- --ignored "$@" >"$OUT" 2>&1 &
 cargo_pid=$!
+tail -n +1 -f --pid="$cargo_pid" "$OUT" &
 status=0
 wait "$cargo_pid" || status=$?
 cargo_pid=
-exit "$status"
+wait
+[ "$status" -eq 0 ] || exit "$status"
+ran="$(sed -n 's/^test result: ok\. \([0-9]*\) passed.*/\1/p' "$OUT" | tail -n 1)"
+if [ "$#" -eq 0 ]; then
+  [ "${ran:-0}" -eq "$listed" ] || fail "the mount suite ran ${ran:-0} of its ${listed} tests"
+else
+  [ "${ran:-0}" -ge 1 ] || fail "no mount test matched: $*"
+fi

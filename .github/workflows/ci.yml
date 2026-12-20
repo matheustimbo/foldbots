@@ -108,8 +108,6 @@ jobs:
           sudo install -o root -g root -m 4755 libfuse-build/util/fusermount3 /usr/local/bin/fusermount3
           sudo modprobe fuse
           fusermount3 -V
-      - name: Allow unprivileged user namespaces
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # tmpfs takes casefold only from Linux 6.13. An ext4 image with casefold works on any runner
       # kernel, and the casefold start test uses it when this variable names it.
       - name: Prepare a casefold folder
