@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use crate::error::JailError;
 use crate::paths::{
-    Bound, apart, canonical, folder, has_nul, lexically_normal, outside_home_and_system, untrusted,
+    Bound, apart, canonical, folder, has_nul, lexically_normal, no_socket, outside_home_and_system,
+    untrusted,
 };
 
 /// Everything a jail holds. [`Jail::new`] checks it.
@@ -17,8 +18,8 @@ pub struct Spec {
     pub state: PathBuf,
     /// The folder that holds the exit's socket, read-only, at its own path.
     pub socket_dir: PathBuf,
-    /// More files or folders, read-only, each at its own path.
-    pub read_only: Vec<PathBuf>,
+    /// More files or folders, read-only.
+    pub read_only: Vec<ReadOnlyAt>,
     /// The whole environment inside. Nothing else from the caller's environment goes in.
     pub env: Vec<(String, OsString)>,
     /// The program to run, as an absolute path inside the jail.
@@ -32,6 +33,30 @@ pub struct Project {
     /// The folder's path inside the jail, which is also the working folder.
     pub inside: PathBuf,
     pub source: ProjectSource,
+}
+
+/// A host file or folder shown read-only inside the jail.
+///
+/// Its source follows the same rules as every host path, and its inside path the same rules as
+/// every path inside. A source below the project's host source is refused: a plain folder
+/// project shows that folder writable through the project anyway, so the read-only view would
+/// protect nothing.
+#[derive(Debug, Clone)]
+pub struct ReadOnlyAt {
+    /// The path on the host.
+    pub source: PathBuf,
+    /// The path inside the jail.
+    pub inside: PathBuf,
+}
+
+/// The path at the same place inside as on the host.
+impl From<PathBuf> for ReadOnlyAt {
+    fn from(path: PathBuf) -> ReadOnlyAt {
+        ReadOnlyAt {
+            source: path.clone(),
+            inside: path,
+        }
+    }
 }
 
 /// Where the project's files come from on the host.
@@ -80,7 +105,8 @@ impl Jail {
         folder(&spec.state, "state")?;
         folder(&spec.socket_dir, "socket folder")?;
         for path in &spec.read_only {
-            canonical(path, "read-only path")?;
+            canonical(&path.source, "read-only path")?;
+            lexically_normal(&path.inside, "read-only path inside")?;
         }
         let (host, inside) = (host_paths(&spec), inside_paths(&spec));
         for bound in host.iter().chain(&inside) {
@@ -91,6 +117,9 @@ impl Jail {
         }
         apart(&host, |_, _| false)?;
         apart(&inside, |_, _| false)?;
+        for path in &spec.read_only {
+            no_socket(&path.source, "read-only path")?;
+        }
         if !spec.program.is_absolute() {
             return Err(JailError::RelativeProgram(spec.program.clone()));
         }
@@ -135,7 +164,7 @@ fn host_paths(spec: &Spec) -> Vec<Bound<'_>> {
     ];
     bound.extend(spec.read_only.iter().map(|path| Bound {
         what: "read-only path",
-        path,
+        path: &path.source,
         writable: false,
     }));
     bound
@@ -144,11 +173,12 @@ fn host_paths(spec: &Spec) -> Vec<Bound<'_>> {
 /// Every path bound inside the jail, as the jail sees it.
 fn inside_paths(spec: &Spec) -> Vec<Bound<'_>> {
     let mut bound = host_paths(spec);
-    bound[0] = Bound {
-        what: "project",
-        path: &spec.project.inside,
-        writable: true,
-    };
+    bound[0].what = "project";
+    bound[0].path = &spec.project.inside;
+    for (bound, path) in bound[3..].iter_mut().zip(&spec.read_only) {
+        bound.what = "read-only path inside";
+        bound.path = &path.inside;
+    }
     bound
 }
 
@@ -157,7 +187,7 @@ mod tests {
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
 
-    use super::{Jail, Project, ProjectSource, Spec};
+    use super::{Jail, Project, ProjectSource, ReadOnlyAt, Spec};
     use crate::error::JailError;
     use crate::test_support::Scratch;
 
@@ -170,7 +200,7 @@ mod tests {
             },
             state: scratch.dir("state"),
             socket_dir: scratch.dir("exit"),
-            read_only: vec![scratch.file("tools/helper")],
+            read_only: vec![scratch.file("tools/helper").into()],
             env: vec![("PATH".into(), "/usr/bin".into())],
             program: "/usr/bin/provider".into(),
             args: vec![],
@@ -310,7 +340,8 @@ mod tests {
         // `/tmp` itself is also above this test's home folder, so it is left to the next test.
         for path in ["/usr", "/usr/share", "/proc/self", "/dev"] {
             let path = std::fs::canonicalize(path).expect("exists on Linux");
-            let error = check(&scratch, |s| s.read_only = vec![path.clone()]).expect_err("system");
+            let error =
+                check(&scratch, |s| s.read_only = vec![path.clone().into()]).expect_err("system");
             assert!(
                 matches!(error, JailError::System { .. }),
                 "{}: {error}",
@@ -324,7 +355,7 @@ mod tests {
         let scratch = Scratch::new();
         let home = scratch.dir("home");
         let mut first = spec(&scratch);
-        first.read_only = vec!["/tmp".into()];
+        first.read_only = vec![PathBuf::from("/tmp").into()];
         let error = Jail::new(first, &home).expect_err("tmp");
         assert!(
             matches!(
@@ -334,7 +365,7 @@ mod tests {
             "{error}"
         );
         let mut second = spec(&scratch);
-        second.read_only = vec!["/tmp".into()];
+        second.read_only = vec![PathBuf::from("/tmp").into()];
         let elsewhere = std::fs::canonicalize("/usr/share").expect("exists");
         let error = Jail::new(second, &elsewhere).expect_err("tmp with home elsewhere");
         assert!(matches!(error, JailError::System { .. }), "{error}");
@@ -350,7 +381,7 @@ mod tests {
             ("project/state", |s, p| s.state = p),
             ("project/exit", |s, p| s.socket_dir = p),
             ("state/exit", |s, p| s.socket_dir = p),
-            ("exit/tool", |s, p| s.read_only = vec![p]),
+            ("exit/tool", |s, p| s.read_only = vec![p.into()]),
         ];
         for (path, set) in cases {
             let path = scratch.dir(path);
@@ -362,7 +393,8 @@ mod tests {
             );
         }
         let above = scratch.root().join("project");
-        let error = check(&scratch, |s| s.read_only = vec![above]).expect_err("same as project");
+        let error =
+            check(&scratch, |s| s.read_only = vec![above.into()]).expect_err("same as project");
         assert!(matches!(error, JailError::Nested { .. }), "{error}");
     }
 
@@ -438,7 +470,7 @@ mod tests {
         let cases: [(&str, Set); 4] = [
             ("outer/src/exit", |s, p| s.socket_dir = p),
             ("outer/src/state", |s, p| s.state = p),
-            ("outer/src/tools", |s, p| s.read_only = vec![p]),
+            ("outer/src/tools", |s, p| s.read_only = vec![p.into()]),
             ("outer", |s, p| s.state = p),
         ];
         for (path, set) in cases {
@@ -499,6 +531,66 @@ mod tests {
             );
         }
         let passwd = std::fs::canonicalize("/etc/passwd").expect("exists");
-        check(&scratch, |s| s.read_only = vec![passwd]).expect("read-only is fine");
+        check(&scratch, |s| s.read_only = vec![passwd.into()]).expect("read-only is fine");
+    }
+
+    fn shown_at(source: PathBuf, inside: &str) -> ReadOnlyAt {
+        ReadOnlyAt {
+            source,
+            inside: inside.into(),
+        }
+    }
+
+    #[test]
+    fn a_read_only_path_can_be_shown_at_a_path_of_its_own() {
+        let scratch = Scratch::new();
+        let tools = scratch.dir("tools");
+        check(&scratch, |s| {
+            s.read_only = vec![shown_at(tools.clone(), "/opt/tools")]
+        })
+        .expect("valid");
+    }
+
+    #[test]
+    fn a_read_only_paths_inside_path_follows_the_rules_inside() {
+        let scratch = Scratch::new();
+        let tools = scratch.dir("tools");
+        let project = scratch.path("project").display().to_string();
+        let cases = [
+            (format!("{project}/tools"), "nested"),
+            ("/usr/local/tools".to_owned(), "system"),
+            ("/opt/./tools".to_owned(), "canonical"),
+            (scratch.root().display().to_string(), "home"),
+        ];
+        for (inside, why) in cases {
+            let error = check(&scratch, |s| {
+                s.read_only = vec![shown_at(tools.clone(), &inside)]
+            })
+            .expect_err(why);
+            let right = match why {
+                "nested" => matches!(error, JailError::Nested { .. }),
+                "system" => matches!(error, JailError::System { .. }),
+                "canonical" => matches!(error, JailError::NotCanonical { .. }),
+                _ => matches!(error, JailError::CoversHome { .. }),
+            };
+            assert!(right, "{inside}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_read_only_path_that_holds_a_socket_is_refused() {
+        let scratch = Scratch::new();
+        let tools = scratch.dir("tools");
+        let socket = tools.join("service.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).expect("a socket");
+        for path in [tools, socket] {
+            let error =
+                check(&scratch, |s| s.read_only = vec![path.clone().into()]).expect_err("a socket");
+            assert!(
+                matches!(error, JailError::HoldsSocket { .. }),
+                "{}: {error}",
+                path.display()
+            );
+        }
     }
 }

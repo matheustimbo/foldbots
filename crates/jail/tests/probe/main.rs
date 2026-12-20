@@ -138,7 +138,11 @@ fn jail(lab: &Lab) -> Jail {
         },
         state: lab.state.clone(),
         socket_dir: lab.exit.clone(),
-        read_only: vec![lab.tools.clone(), probe_exe(), canonical(ENTRY)],
+        read_only: vec![
+            lab.tools.clone().into(),
+            probe_exe().into(),
+            canonical(ENTRY).into(),
+        ],
         env: vec![
             ("PATH".into(), "/usr/bin".into()),
             ("HOME".into(), lab.state.clone().into()),

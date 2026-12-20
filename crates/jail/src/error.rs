@@ -25,6 +25,8 @@ pub enum JailError {
     NotADirectory { path: PathBuf, what: &'static str },
     /// A folder the jail binds read-write is, or sits below, one that host programs trust.
     Trusted { path: PathBuf, what: &'static str },
+    /// A read-only path is a socket or holds one, and read-only does not stop a connection.
+    HoldsSocket { path: PathBuf, what: &'static str },
     /// One bound path sits on or below another.
     Nested {
         path: PathBuf,
@@ -81,6 +83,11 @@ impl fmt::Display for JailError {
             JailError::Trusted { path, what } => write!(
                 f,
                 "the {what} {} would be writable, and host programs trust it or a folder above it",
+                path.display()
+            ),
+            JailError::HoldsSocket { path, what } => write!(
+                f,
+                "the {what} {} is or holds a socket, which a read-only bind leaves open",
                 path.display()
             ),
             JailError::Nested {

@@ -62,7 +62,7 @@ impl Jail {
         args.op("--dev", ["/dev"]);
         args.op("--tmpfs", ["/tmp"]);
         for path in &spec.read_only {
-            args.op("--ro-bind", [path, path]);
+            args.op("--ro-bind", [&path.source, &path.inside]);
         }
         let project = &spec.project;
         args.op("--bind", [project.source.path(), &project.inside]);
@@ -89,7 +89,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::HOSTNAME;
-    use crate::spec::{Jail, Project, ProjectSource, SYSTEM, Spec};
+    use crate::spec::{Jail, Project, ProjectSource, ReadOnlyAt, SYSTEM, Spec};
     use crate::test_support::Scratch;
 
     /// One bubblewrap option and its values.
@@ -144,7 +144,7 @@ mod tests {
             },
             state: dirs[2].clone(),
             socket_dir: dirs[3].clone(),
-            read_only: vec![tool],
+            read_only: vec![tool.into()],
             env: vec![
                 ("HOME".into(), dirs[2].clone().into()),
                 ("PATH".into(), "/usr/bin".into()),
@@ -263,6 +263,22 @@ mod tests {
             &ops,
             "--ro-bind",
             &[os(&fixture.scratch.path("tools/helper")); 2]
+        ));
+    }
+
+    #[test]
+    fn a_read_only_path_is_bound_from_its_source_at_its_inside_path() {
+        let mut fixture = fixture();
+        let tools = fixture.scratch.path("tools");
+        fixture.spec.read_only = vec![ReadOnlyAt {
+            source: tools.clone(),
+            inside: "/opt/tools".into(),
+        }];
+        let ops = ops(&fixture);
+        assert!(has(
+            &ops,
+            "--ro-bind",
+            &[os(&tools), OsStr::new("/opt/tools")]
         ));
     }
 

@@ -1,6 +1,7 @@
 //! The rules every path a jail binds must follow, on the host and inside.
 
 use std::ffi::OsStr;
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 
 use crate::error::JailError;
@@ -125,6 +126,35 @@ pub(crate) fn apart(
                     other: other.path.to_path_buf(),
                     other_what: other.what,
                 });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A read-only bind does not stop `connect()`, so a read-only path may not be a socket or hold
+/// one at its top level. Deeper, or later, is the caller's to keep out.
+pub(crate) fn no_socket(path: &Path, what: &'static str) -> Result<(), JailError> {
+    let unreadable = |source| JailError::Missing {
+        path: path.to_path_buf(),
+        what,
+        source,
+    };
+    let holds = |path: &Path| JailError::HoldsSocket {
+        path: path.to_path_buf(),
+        what,
+    };
+    let kind = std::fs::symlink_metadata(path)
+        .map_err(unreadable)?
+        .file_type();
+    if kind.is_socket() {
+        return Err(holds(path));
+    }
+    if kind.is_dir() {
+        for entry in std::fs::read_dir(path).map_err(unreadable)? {
+            let entry = entry.map_err(unreadable)?;
+            if entry.file_type().map_err(unreadable)?.is_socket() {
+                return Err(holds(&entry.path()));
             }
         }
     }
