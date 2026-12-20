@@ -25,6 +25,7 @@ T3 Code runs the agents and keeps the original conversations. This project does 
 |---|---|
 | `crates/t3-adapter` | Client for the T3 Code orchestration API, with contract tests against real T3 Code binaries |
 | `crates/jail` | The sandbox on Linux: bubblewrap's command line for a bot's provider, the entry program inside it, and a hostile probe that tests both |
+| `crates/broker` | The broker: checks each tool call a bot makes against the node's policy before the engine sees it |
 | `crates/client-contract` | The wire contract between the service and its clients, in Rust. See its [README](crates/client-contract/README.md) |
 | `packages/client-contract-ts` | TypeScript types for the client contract, generated from the Rust types |
 | `packages/client-contract-dart` | Dart types for the client contract, generated from the Rust types |

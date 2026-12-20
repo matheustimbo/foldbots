@@ -1,0 +1,281 @@
+//! The wire: the MCP subset a provider speaks, one refusal for the rest, keep-alives on a stream,
+//! a deadline per call, and a log that keeps only the shape of each call.
+
+mod support;
+
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use broker::wire::REFUSED;
+use broker::{Asked, Operation, Reason, Timing, Verdict};
+use bytes::Bytes;
+use http::Request;
+use http_body_util::Full;
+use serde_json::{Value, json};
+use support::{BOTH, Client, Lab, LaunchMode, strict_policy};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_can_initialize_list_and_call() {
+    let mut lab = Lab::new(&strict_policy(1, 2));
+    let bot = Client::new(&lab.exit_socket("green"));
+
+    let init = bot
+        .rpc(
+            7,
+            "initialize",
+            json!({ "protocolVersion": "2025-06-18", "capabilities": {},
+                                       "clientInfo": { "name": "t", "version": "0" } }),
+        )
+        .await;
+    let init = init.message().expect("json");
+    assert_eq!(init["id"], 7);
+    assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+    assert!(init["result"]["capabilities"]["tools"].is_object());
+
+    let unknown = bot
+        .rpc(8, "initialize", json!({ "protocolVersion": "1999-01-01" }))
+        .await;
+    assert_eq!(
+        unknown.message().expect("json")["result"]["protocolVersion"],
+        broker::wire::PROTOCOL_VERSIONS[0]
+    );
+
+    let initialized = bot
+        .post(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string())
+        .await;
+    assert_eq!(initialized.status, 202);
+    assert!(initialized.body.is_empty());
+
+    let ping = bot.rpc(9, "ping", json!({})).await;
+    assert_eq!(ping.message().expect("json")["result"], json!({}));
+
+    let tools = bot.rpc(10, "tools/list", json!({})).await;
+    let names: Vec<String> = tools.message().expect("json")["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .map(|t| t["name"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "project_list",
+            "thread_list",
+            "thread_read",
+            "thread_launch"
+        ]
+    );
+
+    let projects = bot
+        .tool("project_list", json!({}))
+        .await
+        .allowed()
+        .expect("allowed");
+    let projects: Value = serde_json::from_str(&projects).expect("json");
+    assert_eq!(
+        projects,
+        json!({ "projects": [
+            { "id": "p-common", "access": ["read"] },
+            { "id": "p-green", "access": ["read", "launch"] },
+        ] })
+    );
+    let threads = bot
+        .tool("thread_list", json!({}))
+        .await
+        .allowed()
+        .expect("allowed");
+    assert!(threads.contains("t-green") && threads.contains("t-common"));
+    assert!(!threads.contains("t-blue"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn everything_else_gets_one_refusal() {
+    let mut lab = Lab::new(&strict_policy(1, 2));
+    let socket = lab.exit_socket("green");
+    let bot = Client::new(&socket);
+    let refusals = [
+        "{".to_owned(),
+        "[]".into(),
+        json!([{ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }]).to_string(),
+        json!({ "jsonrpc": "1.0", "id": 1, "method": "tools/list" }).to_string(),
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/list" }).to_string(),
+        json!({ "jsonrpc": "2.0", "id": null, "method": "tools/list" }).to_string(),
+        json!({ "jsonrpc": "2.0", "method": "tools/list" }).to_string(),
+        json!({ "jsonrpc": "2.0", "method": "notifications/other" }).to_string(),
+        json!({ "jsonrpc": "2.0", "id": 1, "result": {} }).to_string(),
+        json!({ "jsonrpc": "2.0", "id": 1.5, "method": "ping" }).to_string(),
+        json!({ "jsonrpc": "2.0", "id": "x".repeat(129), "method": "ping" }).to_string(),
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "ping", "extra": 1 }).to_string(),
+    ];
+    for body in refusals {
+        let answer = bot.post(body.clone()).await;
+        assert_eq!(
+            (answer.status.as_u16(), answer.body.as_str()),
+            (400, REFUSED),
+            "{body}"
+        );
+    }
+
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }).to_string();
+    let wrong_type = Request::post("/mcp")
+        .header("host", "localhost")
+        .header("content-type", "text/plain")
+        .body(Full::new(Bytes::from(ping.clone())))
+        .expect("request");
+    assert_eq!(bot.send(wrong_type).await.body, REFUSED);
+    let old_version = Client {
+        extra: vec![("mcp-protocol-version", "2024-11-05".into())],
+        ..Client::new(&socket)
+    };
+    assert_eq!(old_version.post(ping.clone()).await.body, REFUSED);
+    let known_version = Client {
+        extra: vec![("mcp-protocol-version", "2025-06-18".into())],
+        ..Client::new(&socket)
+    };
+    assert_eq!(known_version.post(ping).await.status, 200);
+
+    for method in [http::Method::GET, http::Method::DELETE] {
+        let request = Request::builder()
+            .method(method.clone())
+            .uri("/mcp")
+            .header("host", "localhost")
+            .body(Full::new(Bytes::new()))
+            .expect("request");
+        let answer = bot.send(request).await;
+        assert_eq!(answer.status, 405, "{method}");
+        assert!(answer.body.is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_call_streams_keep_alives_then_its_result() {
+    let timing = Timing {
+        call_deadline: Duration::from_secs(5),
+        keep_alive: Duration::from_millis(20),
+    };
+    let mut lab = Lab::with_timing(&strict_policy(1, 2), timing);
+    lab.engine
+        .set_launch(LaunchMode::Slow(Duration::from_millis(150)));
+    let bot = Client {
+        accept: BOTH,
+        ..Client::new(&lab.exit_socket("green"))
+    };
+    let answer = bot
+        .tool(
+            "thread_launch",
+            json!({ "projectId": "p-green", "prompt": "x" }),
+        )
+        .await;
+    assert_eq!(answer.content_type, "text/event-stream");
+    assert!(
+        answer.body.starts_with(": keep-alive\n\n"),
+        "{:?}",
+        answer.body
+    );
+    assert!(answer.body.ends_with("\n\n"));
+    assert!(answer.allowed().is_some(), "{answer:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_past_its_deadline_is_refused_and_a_launch_stays_spent() {
+    let timing = Timing {
+        call_deadline: Duration::from_millis(50),
+        keep_alive: Duration::from_secs(10),
+    };
+    let mut lab = Lab::with_timing(&strict_policy(1, 1), timing);
+    lab.engine
+        .set_launch(LaunchMode::Slow(Duration::from_secs(60)));
+    let bot = Client::new(&lab.exit_socket("green"));
+    let launch = json!({ "projectId": "p-green", "prompt": "x" });
+    let answer = bot.tool("thread_launch", launch.clone()).await;
+    assert_eq!(answer.allowed(), None);
+    assert_eq!(
+        lab.broker.decisions().last().map(|d| d.verdict),
+        Some(Verdict::Unknown(Reason::Deadline))
+    );
+    lab.engine.set_launch(LaunchMode::Fail);
+    assert_eq!(bot.tool("thread_launch", launch).await.allowed(), None);
+    assert_eq!(
+        lab.broker.decisions().last().map(|d| d.verdict),
+        Some(Verdict::Refused(Reason::Budget))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_that_hangs_up_on_a_stream_drops_its_call_at_the_next_keep_alive() {
+    let timing = Timing {
+        call_deadline: Duration::from_secs(60),
+        keep_alive: Duration::from_millis(20),
+    };
+    let mut lab = Lab::with_timing(&strict_policy(1, 2), timing);
+    lab.engine
+        .set_launch(LaunchMode::Slow(Duration::from_secs(60)));
+    let socket = lab.exit_socket("green");
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": { "name": "thread_launch",
+                                   "arguments": { "projectId": "p-green", "prompt": "x" } } })
+    .to_string();
+    let mut stream = UnixStream::connect(&socket).await.expect("connect");
+    let request = format!(
+        "POST /mcp HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\n\
+         accept: {BOTH}\r\ncontent-length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).await.expect("write");
+    let mut head = [0u8; 64];
+    let read = support::within("the stream starts", stream.read(&mut head))
+        .await
+        .expect("read");
+    assert!(read > 0);
+    drop(stream);
+    support::within("the call is dropped", async {
+        while lab.engine.abandoned.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert!(lab.engine.launches().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_log_keeps_the_shape_of_each_call_and_nothing_the_bot_wrote() {
+    let mut lab = Lab::new(&strict_policy(1, 2));
+    let bot = Client::new(&lab.exit_socket("green"));
+    let secret = "SECRET-PROMPT-TEXT";
+    bot.rpc(1, "initialize", json!({})).await;
+    bot.tool(
+        "thread_launch",
+        json!({ "projectId": "p-green", "prompt": secret }),
+    )
+    .await;
+    bot.tool(
+        "thread_launch",
+        json!({ "projectId": "p-blue", "prompt": secret }),
+    )
+    .await;
+    bot.tool(secret, json!({})).await;
+    bot.tool("thread_read", json!({ "threadId": secret, "x": secret }))
+        .await;
+    let decisions = lab.broker.decisions();
+    let shapes: Vec<_> = decisions.iter().map(|d| (d.asked, d.verdict)).collect();
+    assert_eq!(
+        shapes,
+        [
+            (Asked::Initialize, Verdict::Allowed),
+            (Asked::Tool(Operation::LaunchThread), Verdict::Allowed),
+            (
+                Asked::Tool(Operation::LaunchThread),
+                Verdict::Refused(Reason::OutOfScope)
+            ),
+            (Asked::UnknownTool, Verdict::Refused(Reason::NotATool)),
+            (
+                Asked::Tool(Operation::ReadThread),
+                Verdict::Refused(Reason::BadArguments)
+            ),
+        ]
+    );
+    assert!(decisions.iter().all(|d| d.bot == node::BotId::new("green")));
+    assert!(!format!("{decisions:?}").contains(secret));
+}

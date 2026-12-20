@@ -1,0 +1,200 @@
+//! The node's policy file: per bot, which projects it may reach, what it may do there, and how
+//! many threads it may launch.
+//!
+//! ```json
+//! {
+//!   "format": 1,
+//!   "revision": 7,
+//!   "bots": {
+//!     "green": {
+//!       "launch_budget": 2,
+//!       "projects": { "p-green": ["read", "launch"], "p-common": ["read"] }
+//!     }
+//!   }
+//! }
+//! ```
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Read;
+use std::path::Path;
+
+use node::BotId;
+use serde::Deserialize;
+
+use crate::engine::ProjectId;
+
+/// The one file format this broker reads.
+pub const POLICY_FORMAT: u64 = 1;
+/// A policy file over this many bytes is not read.
+pub const MAX_POLICY_FILE: u64 = 1024 * 1024;
+
+/// What a bot may do in one project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Access {
+    /// List the project's threads and read them.
+    Read,
+    /// Start threads in the project, within the bot's launch budget.
+    Launch,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    format: u64,
+    revision: u64,
+    bots: BTreeMap<String, BotFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BotFile {
+    launch_budget: u32,
+    projects: BTreeMap<ProjectId, BTreeSet<Access>>,
+}
+
+/// A parsed policy. Only [`Policy::parse`] makes one, so a policy in hand is a valid one.
+#[derive(Clone, Debug)]
+pub struct Policy {
+    revision: u64,
+    bots: HashMap<BotId, BotPolicy>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct BotPolicy {
+    pub(crate) launch_budget: u32,
+    pub(crate) projects: BTreeMap<ProjectId, BTreeSet<Access>>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PolicyError {
+    #[error("cannot read the policy file: {0}")]
+    Read(std::io::ErrorKind),
+    #[error("the policy file is not a regular file")]
+    NotAFile,
+    #[error("the policy file is over {MAX_POLICY_FILE} bytes")]
+    TooLarge,
+    #[error("the policy file is not valid: {0}")]
+    Invalid(String),
+    #[error("the policy file has format {0}, and this broker reads only format {POLICY_FORMAT}")]
+    Format(u64),
+    #[error("the policy file has revision {offered}, older than revision {seen} already loaded")]
+    Rollback { offered: u64, seen: u64 },
+}
+
+impl Policy {
+    pub fn parse(bytes: &[u8]) -> Result<Self, PolicyError> {
+        let file: File =
+            serde_json::from_slice(bytes).map_err(|e| PolicyError::Invalid(e.to_string()))?;
+        if file.format != POLICY_FORMAT {
+            return Err(PolicyError::Format(file.format));
+        }
+        let mut bots = HashMap::new();
+        for (name, bot) in file.bots {
+            if name.is_empty() {
+                return Err(PolicyError::Invalid("a bot with an empty name".into()));
+            }
+            bots.insert(
+                BotId::new(name),
+                BotPolicy {
+                    launch_budget: bot.launch_budget,
+                    projects: bot.projects,
+                },
+            );
+        }
+        Ok(Self {
+            revision: file.revision,
+            bots,
+        })
+    }
+
+    /// Reads and parses the file at `path`: a regular file of at most [`MAX_POLICY_FILE`] bytes.
+    pub fn read(path: &Path) -> Result<Self, PolicyError> {
+        let file = std::fs::File::open(path).map_err(|e| PolicyError::Read(e.kind()))?;
+        let meta = file.metadata().map_err(|e| PolicyError::Read(e.kind()))?;
+        if !meta.is_file() {
+            return Err(PolicyError::NotAFile);
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_POLICY_FILE + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| PolicyError::Read(e.kind()))?;
+        if bytes.len() as u64 > MAX_POLICY_FILE {
+            return Err(PolicyError::TooLarge);
+        }
+        Self::parse(&bytes)
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(crate) fn bot(&self, bot: &BotId) -> Option<&BotPolicy> {
+        self.bots.get(bot)
+    }
+
+    /// Whether `bot` has any access to `project`. An authorization lives only as long as this
+    /// holds.
+    pub(crate) fn reaches(&self, bot: &BotId, project: &ProjectId) -> bool {
+        self.bot(bot)
+            .is_some_and(|p| p.projects.contains_key(project))
+    }
+}
+
+impl BotPolicy {
+    pub(crate) fn may(&self, project: &ProjectId, access: Access) -> bool {
+        self.projects
+            .get(project)
+            .is_some_and(|granted| granted.contains(&access))
+    }
+
+    pub(crate) fn readable(&self) -> impl Iterator<Item = &ProjectId> {
+        self.projects
+            .iter()
+            .filter(|(_, granted)| granted.contains(&Access::Read))
+            .map(|(project, _)| project)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> Result<Policy, PolicyError> {
+        Policy::parse(text.as_bytes())
+    }
+
+    #[test]
+    fn a_policy_names_projects_and_what_each_bot_may_do_there() {
+        let policy = parse(
+            r#"{"format":1,"revision":3,"bots":{"green":{"launch_budget":2,
+                "projects":{"p-green":["read","launch"],"p-common":["read"]}}}}"#,
+        )
+        .expect("valid");
+        let green = policy.bot(&BotId::new("green")).expect("green");
+        let common = ProjectId::parse("p-common").expect("id");
+        assert!(green.may(&common, Access::Read));
+        assert!(!green.may(&common, Access::Launch));
+        assert_eq!(green.launch_budget, 2);
+        assert_eq!(policy.revision(), 3);
+        assert!(policy.bot(&BotId::new("blue")).is_none());
+    }
+
+    #[test]
+    fn anything_unexpected_makes_the_whole_file_invalid() {
+        for text in [
+            "",
+            "{",
+            r#"{"format":2,"revision":1,"bots":{}}"#,
+            r#"{"format":1,"bots":{}}"#,
+            r#"{"format":1,"revision":1,"bots":{},"extra":1}"#,
+            r#"{"format":1,"revision":1,"bots":{"g":{"launch_budget":1,"projects":{},"x":1}}}"#,
+            r#"{"format":1,"revision":1,"bots":{"g":{"launch_budget":-1,"projects":{}}}}"#,
+            r#"{"format":1,"revision":1,"bots":{"g":{"launch_budget":1,"projects":{"../p":["read"]}}}}"#,
+            r#"{"format":1,"revision":1,"bots":{"g":{"launch_budget":1,"projects":{"p":["write"]}}}}"#,
+            r#"{"format":1,"revision":1,"bots":{"":{"launch_budget":1,"projects":{}}}}"#,
+        ] {
+            assert!(parse(text).is_err(), "{text}");
+        }
+    }
+}

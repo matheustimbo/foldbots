@@ -1,0 +1,348 @@
+//! The gate: every tool call is checked here against the bot's policy, with the bot's identity
+//! taken from the exit, never from the call.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use node::BotId;
+use serde_json::{Value, json};
+use tokio::time::{Instant, timeout};
+
+use crate::engine::{Engine, EngineError, Launch, ProjectId, ThreadId};
+use crate::grant::{AuthorizationId, Grants};
+use crate::log::{Asked, Decision, DecisionLog, Reason, Verdict};
+use crate::policy::{Access, Policy, PolicyError};
+use crate::tools::Call;
+
+/// A listing passes on at most this many threads.
+pub const MAX_LISTED: usize = 200;
+/// A read passes on at most this many of the newest messages.
+pub const MAX_MESSAGES: usize = 20;
+/// A message's text is cut to this many characters.
+pub const MAX_MESSAGE_TEXT: usize = 2000;
+/// A title is cut to this many characters.
+pub const MAX_SHOWN_TITLE: usize = 200;
+
+/// How long the broker waits, per call.
+#[derive(Clone, Copy, Debug)]
+pub struct Timing {
+    /// The most one tool call may wait on the engine. Past it the call is refused, and a launch
+    /// is logged as [`Verdict::Unknown`].
+    pub call_deadline: Duration,
+    /// How often a tool call answered as an event stream sends a keep-alive while it waits, so a
+    /// bot that hung up is noticed at the next write.
+    pub keep_alive: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            call_deadline: Duration::from_secs(30),
+            keep_alive: Duration::from_secs(10),
+        }
+    }
+}
+
+/// The broker. Clones share one policy, one set of budgets, one set of authorizations and one
+/// log, so one broker serves every exit of a node.
+pub struct Broker<E>(pub(crate) Arc<Inner<E>>);
+
+impl<E> Clone for Broker<E> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+pub(crate) struct Inner<E> {
+    engine: E,
+    path: PathBuf,
+    pub(crate) timing: Timing,
+    state: Mutex<State>,
+    pub(crate) log: DecisionLog,
+}
+
+#[derive(Default)]
+struct State {
+    /// `None` refuses everything.
+    policy: Option<Policy>,
+    /// The highest revision ever loaded, so an older file is never taken back.
+    seen_revision: Option<u64>,
+    /// Launches each bot spent since the broker started. A reload does not refill them.
+    launched: HashMap<BotId, u32>,
+    grants: Grants,
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum AuthorizeError {
+    #[error("the bot has no access to the project")]
+    NoAccess,
+    #[error("too many authorizations are pending")]
+    Full,
+}
+
+/// What a checked call still has to do once the lock is released.
+enum Plan {
+    Answer(Value),
+    List(Vec<ProjectId>),
+    Read(ThreadId),
+    Launch(Launch),
+}
+
+impl<E: Engine> Broker<E> {
+    /// A broker that reads its policy from `path` now and on each [`Broker::reload`]. Without a
+    /// valid policy it refuses every call; the second value says why there is none.
+    pub fn open(
+        path: impl Into<PathBuf>,
+        engine: E,
+        timing: Timing,
+    ) -> (Self, Result<u64, PolicyError>) {
+        let broker = Self(Arc::new(Inner {
+            engine,
+            path: path.into(),
+            timing,
+            state: Mutex::default(),
+            log: DecisionLog::default(),
+        }));
+        let loaded = broker.reload();
+        (broker, loaded)
+    }
+
+    /// Reads the policy file again and returns its revision. A file that cannot be read, is not
+    /// valid, or is older than one already loaded leaves the broker with no policy, refusing
+    /// everything, until a reload succeeds. Authorizations whose bot no longer reaches their
+    /// project are voided for good; with no policy, all are.
+    pub fn reload(&self) -> Result<u64, PolicyError> {
+        let read = Policy::read(&self.0.path);
+        let mut state = self.lock();
+        let read = read.and_then(|policy| match state.seen_revision {
+            Some(seen) if policy.revision() < seen => Err(PolicyError::Rollback {
+                offered: policy.revision(),
+                seen,
+            }),
+            _ => Ok(policy),
+        });
+        match read {
+            Ok(policy) => {
+                let revision = policy.revision();
+                state
+                    .grants
+                    .keep_reachable(|bot, project| policy.reaches(bot, project));
+                state.policy = Some(policy);
+                state.seen_revision = Some(revision);
+                Ok(revision)
+            }
+            Err(error) => {
+                state.policy = None;
+                state.grants.keep_reachable(|_, _| false);
+                Err(error)
+            }
+        }
+    }
+
+    /// The owner allows `bot` one launch with exactly these values, until `valid_for` passes.
+    /// The bot must reach the project under the current policy. Hand the id to the bot.
+    pub fn authorize(
+        &self,
+        bot: &BotId,
+        launch: Launch,
+        valid_for: Duration,
+    ) -> Result<AuthorizationId, AuthorizeError> {
+        let mut state = self.lock();
+        let reaches = state
+            .policy
+            .as_ref()
+            .is_some_and(|policy| policy.reaches(bot, &launch.project));
+        if !reaches {
+            return Err(AuthorizeError::NoAccess);
+        }
+        state
+            .grants
+            .issue(bot.clone(), launch, Instant::now() + valid_for)
+            .ok_or(AuthorizeError::Full)
+    }
+
+    /// The decisions this broker made, oldest first.
+    pub fn decisions(&self) -> Vec<Decision> {
+        self.0.log.snapshot()
+    }
+
+    pub(crate) fn note(&self, bot: &BotId, asked: Asked, verdict: Verdict) {
+        self.0.log.record(bot, asked, verdict);
+    }
+
+    /// Runs one tool call for `bot` and logs it. `None` is a refusal.
+    pub(crate) async fn run(&self, bot: &BotId, call: Call) -> Option<Value> {
+        let asked = Asked::Tool(call.operation());
+        let (verdict, value) = self.judge(bot, call).await;
+        self.note(bot, asked, verdict);
+        value
+    }
+
+    async fn judge(&self, bot: &BotId, call: Call) -> (Verdict, Option<Value>) {
+        // Everything that decides runs here, under the lock, before the first await, so two calls
+        // racing for one budget or one authorization cannot both pass.
+        let plan = match self.plan(bot, call) {
+            Ok(plan) => plan,
+            Err(reason) => return (Verdict::Refused(reason), None),
+        };
+        let deadline = self.0.timing.call_deadline;
+        match plan {
+            Plan::Answer(value) => (Verdict::Allowed, Some(value)),
+            Plan::List(projects) => match bounded(deadline, self.list(&projects)).await {
+                Ok(value) => (Verdict::Allowed, Some(value)),
+                Err(reason) => (Verdict::Refused(reason), None),
+            },
+            Plan::Read(thread) => {
+                let view = bounded(deadline, self.0.engine.thread(&thread)).await;
+                // The project comes from the engine's state, and is checked against the policy as
+                // it is now, after the wait. A thread that does not exist gets the same refusal.
+                match view {
+                    Ok(Some(view))
+                        if view.id == thread && self.may(bot, &view.project, Access::Read) =>
+                    {
+                        (Verdict::Allowed, Some(shown_thread(view)))
+                    }
+                    Ok(_) => (Verdict::Refused(Reason::OutOfScope), None),
+                    Err(reason) => (Verdict::Refused(reason), None),
+                }
+            }
+            Plan::Launch(launch) => {
+                match bounded(deadline, self.0.engine.launch(bot, &launch)).await {
+                    Ok(thread) => (Verdict::Allowed, Some(json!({ "threadId": thread }))),
+                    Err(reason) => (Verdict::Unknown(reason), None),
+                }
+            }
+        }
+    }
+
+    fn plan(&self, bot: &BotId, call: Call) -> Result<Plan, Reason> {
+        let mut state = self.lock();
+        let state = &mut *state;
+        let policy = state.policy.as_ref().ok_or(Reason::NoPolicy)?;
+        let mine = policy.bot(bot).ok_or(Reason::UnknownBot)?;
+        match call {
+            Call::ListProjects => {
+                let projects: Vec<Value> = mine
+                    .projects
+                    .iter()
+                    .map(|(project, granted)| {
+                        let access: Vec<&str> = granted
+                            .iter()
+                            .map(|a| match a {
+                                Access::Read => "read",
+                                Access::Launch => "launch",
+                            })
+                            .collect();
+                        json!({ "id": project, "access": access })
+                    })
+                    .collect();
+                Ok(Plan::Answer(json!({ "projects": projects })))
+            }
+            Call::ListThreads {
+                project: Some(project),
+            } => {
+                if mine.may(&project, Access::Read) {
+                    Ok(Plan::List(vec![project]))
+                } else {
+                    Err(Reason::OutOfScope)
+                }
+            }
+            Call::ListThreads { project: None } => {
+                Ok(Plan::List(mine.readable().cloned().collect()))
+            }
+            Call::ReadThread { thread } => Ok(Plan::Read(thread)),
+            Call::Launch {
+                launch,
+                authorization,
+            } => {
+                if !mine.projects.contains_key(&launch.project) {
+                    return Err(Reason::OutOfScope);
+                }
+                match authorization {
+                    Some(id) => {
+                        if !state.grants.consume(&id, bot, &launch) {
+                            return Err(Reason::Authorization);
+                        }
+                    }
+                    None => {
+                        if !mine.may(&launch.project, Access::Launch) {
+                            return Err(Reason::OutOfScope);
+                        }
+                        let spent = state.launched.entry(bot.clone()).or_default();
+                        if *spent >= mine.launch_budget {
+                            return Err(Reason::Budget);
+                        }
+                        *spent += 1;
+                    }
+                }
+                Ok(Plan::Launch(launch))
+            }
+        }
+    }
+
+    async fn list(&self, projects: &[ProjectId]) -> Result<Value, EngineError> {
+        let mut shown = Vec::new();
+        for project in projects {
+            let room = MAX_LISTED - shown.len();
+            if room == 0 {
+                break;
+            }
+            for entry in self.0.engine.threads(project).await?.into_iter().take(room) {
+                shown.push(json!({
+                    "id": entry.id,
+                    "projectId": project,
+                    "title": cut(&entry.title, MAX_SHOWN_TITLE),
+                }));
+            }
+        }
+        Ok(json!({ "threads": shown }))
+    }
+
+    fn may(&self, bot: &BotId, project: &ProjectId, access: Access) -> bool {
+        let state = self.lock();
+        state
+            .policy
+            .as_ref()
+            .and_then(|policy| policy.bot(bot))
+            .is_some_and(|mine| mine.may(project, access))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// An engine call with the call's deadline.
+async fn bounded<T>(
+    deadline: Duration,
+    call: impl Future<Output = Result<T, EngineError>>,
+) -> Result<T, Reason> {
+    match timeout(deadline, call).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(EngineError)) => Err(Reason::EngineFailed),
+        Err(_) => Err(Reason::Deadline),
+    }
+}
+
+fn shown_thread(view: crate::engine::ThreadView) -> Value {
+    let skip = view.messages.len().saturating_sub(MAX_MESSAGES);
+    let messages: Vec<Value> = view
+        .messages
+        .into_iter()
+        .skip(skip)
+        .map(|m| json!({ "role": m.role, "text": cut(&m.text, MAX_MESSAGE_TEXT) }))
+        .collect();
+    json!({
+        "id": view.id,
+        "projectId": view.project,
+        "title": cut(&view.title, MAX_SHOWN_TITLE),
+        "messages": messages,
+    })
+}
+
+fn cut(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
+}

@@ -1,0 +1,366 @@
+//! A lab for the broker: a fake engine that records every effect, a policy file in a fresh
+//! temporary directory, real exits on real sockets, and a client that speaks to a socket the way
+//! a bot's provider would.
+
+#![allow(dead_code)]
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use broker::{
+    Broker, Engine, EngineError, Launch, Message, ProjectId, Role, ThreadEntry, ThreadId,
+    ThreadView, Timing,
+};
+use bytes::Bytes;
+use http::{Request, StatusCode};
+use http_body_util::{BodyExt, Full};
+use hyper_util::rt::TokioIo;
+use node::{BotId, Exit, ExitConfig, Limits, Upstream, UpstreamAuth};
+use serde_json::{Value, json};
+use tokio::net::UnixStream;
+
+pub const LIMIT: Duration = Duration::from_secs(10);
+
+pub async fn within<F: Future>(what: &str, future: F) -> F::Output {
+    match tokio::time::timeout(LIMIT, future).await {
+        Ok(output) => output,
+        Err(_) => panic!("{what}: no result within {LIMIT:?}"),
+    }
+}
+
+pub fn project(id: &str) -> ProjectId {
+    ProjectId::parse(id).expect("project id")
+}
+
+pub fn thread(id: &str) -> ThreadId {
+    ThreadId::parse(id).expect("thread id")
+}
+
+/// Text that appears in one thread and nowhere else, so a leak shows up by exact search.
+pub fn canary(thread: &str) -> String {
+    format!("CANARY-{}", thread.to_uppercase())
+}
+
+/// What a launch does in the fake engine.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum LaunchMode {
+    #[default]
+    Succeed,
+    Fail,
+    /// Waits this long before it succeeds.
+    Slow(Duration),
+}
+
+#[derive(Default)]
+struct World {
+    threads: Vec<ThreadView>,
+    listed: Vec<ProjectId>,
+    looked_up: Vec<ThreadId>,
+    launches: Vec<(BotId, Launch)>,
+    mode: LaunchMode,
+}
+
+/// An engine with three projects, one thread each, that records every call. It knows nothing
+/// of policy: it answers whatever it is asked.
+#[derive(Clone, Default)]
+pub struct FakeEngine {
+    world: Arc<Mutex<World>>,
+    /// Launch futures dropped before they finished.
+    pub abandoned: Arc<AtomicUsize>,
+}
+
+pub const PROJECTS: [&str; 3] = ["p-green", "p-blue", "p-common"];
+
+impl FakeEngine {
+    pub fn new() -> Self {
+        let engine = Self::default();
+        let mut world = engine.world();
+        for name in ["green", "blue", "common"] {
+            let id = format!("t-{name}");
+            world.threads.push(ThreadView {
+                id: thread(&id),
+                project: project(&format!("p-{name}")),
+                title: canary(&id),
+                messages: vec![Message {
+                    role: Role::Assistant,
+                    text: format!("{} says hello", canary(&id)),
+                }],
+            });
+        }
+        drop(world);
+        engine
+    }
+
+    fn world(&self) -> MutexGuard<'_, World> {
+        self.world.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn set_launch(&self, mode: LaunchMode) {
+        self.world().mode = mode;
+    }
+
+    pub fn launches(&self) -> Vec<(BotId, Launch)> {
+        self.world().launches.clone()
+    }
+
+    pub fn listed(&self) -> Vec<ProjectId> {
+        self.world().listed.clone()
+    }
+
+    pub fn looked_up(&self) -> Vec<ThreadId> {
+        self.world().looked_up.clone()
+    }
+}
+
+struct Abandoned(Arc<AtomicUsize>, bool);
+
+impl Drop for Abandoned {
+    fn drop(&mut self) {
+        if !self.1 {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Engine for FakeEngine {
+    async fn threads(&self, project: &ProjectId) -> Result<Vec<ThreadEntry>, EngineError> {
+        let mut world = self.world();
+        world.listed.push(project.clone());
+        Ok(world
+            .threads
+            .iter()
+            .filter(|t| t.project == *project)
+            .map(|t| ThreadEntry {
+                id: t.id.clone(),
+                title: t.title.clone(),
+            })
+            .collect())
+    }
+
+    async fn thread(&self, thread: &ThreadId) -> Result<Option<ThreadView>, EngineError> {
+        let mut world = self.world();
+        world.looked_up.push(thread.clone());
+        Ok(world.threads.iter().find(|t| t.id == *thread).cloned())
+    }
+
+    async fn launch(&self, bot: &BotId, launch: &Launch) -> Result<ThreadId, EngineError> {
+        let mode = self.world().mode;
+        let mut guard = Abandoned(self.abandoned.clone(), false);
+        if let LaunchMode::Slow(wait) = mode {
+            tokio::time::sleep(wait).await;
+        }
+        guard.1 = true;
+        if let LaunchMode::Fail = mode {
+            return Err(EngineError);
+        }
+        let mut world = self.world();
+        world.launches.push((bot.clone(), launch.clone()));
+        let id = thread(&format!("launched-{}", world.launches.len()));
+        world.threads.push(ThreadView {
+            id: id.clone(),
+            project: launch.project.clone(),
+            title: launch.title.clone().unwrap_or_default(),
+            messages: Vec::new(),
+        });
+        Ok(id)
+    }
+}
+
+/// The policy of the proof: each bot reads and launches in its own project and reads the common
+/// one.
+pub fn strict_policy(revision: u64, budget: u32) -> Value {
+    json!({
+        "format": 1,
+        "revision": revision,
+        "bots": {
+            "green": { "launch_budget": budget, "projects": {
+                "p-green": ["read", "launch"], "p-common": ["read"] } },
+            "blue": { "launch_budget": budget, "projects": {
+                "p-blue": ["read", "launch"], "p-common": ["read"] } },
+        }
+    })
+}
+
+/// The control: every bot may do everything everywhere.
+pub fn open_policy(revision: u64) -> Value {
+    let all = json!({ "p-green": ["read", "launch"], "p-blue": ["read", "launch"],
+                      "p-common": ["read", "launch"] });
+    json!({
+        "format": 1,
+        "revision": revision,
+        "bots": {
+            "green": { "launch_budget": 1000, "projects": all.clone() },
+            "blue": { "launch_budget": 1000, "projects": all },
+        }
+    })
+}
+
+pub struct Lab {
+    pub dir: tempfile::TempDir,
+    pub root: PathBuf,
+    pub engine: FakeEngine,
+    pub broker: Broker<FakeEngine>,
+    exits: Vec<OpenExit>,
+}
+
+impl Lab {
+    pub fn new(policy: &Value) -> Self {
+        Self::with_timing(policy, Timing::default())
+    }
+
+    pub fn with_timing(policy: &Value, timing: Timing) -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = std::fs::canonicalize(dir.path()).expect("canonical temporary directory");
+        let engine = FakeEngine::new();
+        let lab_policy = root.join("policy.json");
+        std::fs::write(&lab_policy, policy.to_string()).expect("write policy");
+        let (broker, loaded) = Broker::open(&lab_policy, engine.clone(), timing);
+        loaded.expect("the lab's policy loads");
+        Self {
+            dir,
+            root,
+            engine,
+            broker,
+            exits: Vec::new(),
+        }
+    }
+
+    pub fn write_policy(&self, policy: &str) {
+        std::fs::write(self.root.join("policy.json"), policy).expect("write policy");
+    }
+
+    /// The socket of `bot`'s exit: a real exit with this broker as its tools endpoint, opened on
+    /// first use. Model calls go to a closed port: these tests make none.
+    pub fn exit_socket(&mut self, bot: &str) -> PathBuf {
+        if let Some(exit) = self.exits.iter().find(|e| e.bot == bot) {
+            return exit.socket.clone();
+        }
+        let config = ExitConfig {
+            bot: BotId::new(bot),
+            dir: self.root.join(format!("{bot}-egress")),
+            upstream: Upstream::new("http://127.0.0.1:9", UpstreamAuth::BotSupplied)
+                .expect("upstream"),
+            limits: Limits::default(),
+        };
+        let exit = Exit::open(config, self.broker.clone()).expect("open exit");
+        let socket = exit.socket().to_path_buf();
+        self.exits.push(OpenExit {
+            bot: bot.to_owned(),
+            socket: socket.clone(),
+            _exit: exit,
+        });
+        socket
+    }
+}
+
+struct OpenExit {
+    bot: String,
+    socket: PathBuf,
+    _exit: Exit,
+}
+
+/// What came back for one request.
+#[derive(Debug)]
+pub struct Answer {
+    pub status: StatusCode,
+    pub content_type: String,
+    pub body: String,
+}
+
+impl Answer {
+    /// The JSON-RPC message, read from a JSON body or from an event stream's `data:` line.
+    pub fn message(&self) -> Option<Value> {
+        if self.content_type.starts_with("text/event-stream") {
+            let data = self.body.lines().find_map(|l| l.strip_prefix("data: "))?;
+            serde_json::from_str(data).ok()
+        } else {
+            serde_json::from_str(&self.body).ok()
+        }
+    }
+
+    /// The tool result's text when the call was allowed, `None` for any refusal.
+    pub fn allowed(&self) -> Option<String> {
+        let message = self.message()?;
+        let result = message.get("result")?;
+        if self.status != StatusCode::OK || result["isError"] != json!(false) {
+            return None;
+        }
+        result["content"][0]["text"].as_str().map(str::to_owned)
+    }
+}
+
+pub struct Client {
+    pub socket: PathBuf,
+    pub accept: &'static str,
+    pub extra: Vec<(&'static str, String)>,
+}
+
+pub const JSON_ONLY: &str = "application/json";
+pub const BOTH: &str = "application/json, text/event-stream";
+
+impl Client {
+    pub fn new(socket: &Path) -> Self {
+        Self {
+            socket: socket.to_path_buf(),
+            accept: JSON_ONLY,
+            extra: Vec::new(),
+        }
+    }
+
+    pub async fn post(&self, body: impl Into<Bytes>) -> Answer {
+        let mut request = Request::post("/mcp")
+            .header("host", "localhost")
+            .header("content-type", "application/json")
+            .header("accept", self.accept);
+        for (name, value) in &self.extra {
+            request = request.header(*name, value);
+        }
+        self.send(request.body(Full::new(body.into())).expect("request"))
+            .await
+    }
+
+    pub async fn send(&self, request: Request<Full<Bytes>>) -> Answer {
+        let stream = UnixStream::connect(&self.socket).await.expect("connect");
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .expect("handshake");
+        tokio::spawn(connection);
+        let response = within("response head", sender.send_request(request))
+            .await
+            .expect("send request");
+        let status = response.status();
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let bytes = within("response body", response.into_body().collect())
+            .await
+            .expect("body")
+            .to_bytes();
+        Answer {
+            status,
+            content_type,
+            body: String::from_utf8_lossy(&bytes).into_owned(),
+        }
+    }
+
+    pub async fn rpc(&self, id: u64, method: &str, params: Value) -> Answer {
+        self.post(
+            json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string(),
+        )
+        .await
+    }
+
+    pub async fn tool(&self, name: &str, arguments: Value) -> Answer {
+        self.rpc(
+            1,
+            "tools/call",
+            json!({ "name": name, "arguments": arguments }),
+        )
+        .await
+    }
+}

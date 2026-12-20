@@ -1,0 +1,98 @@
+//! The broker: the one trusted component that decides what a bot may ask the engine to do.
+//!
+//! A bot's provider runs in a sandbox whose only way out is its exit's socket. The exit hands
+//! every `/mcp` request to a [`node::ToolsEndpoint`] with the [`node::BotId`] of the socket it
+//! arrived on. [`Broker`] is that endpoint. It speaks a small subset of MCP, checks each tool call
+//! against the node's policy file, and only then asks the [`Engine`], which holds a session with
+//! power over every project. An error here is a full compromise, so the crate stays small and
+//! knows no engine's types.
+//!
+//! # What it guarantees
+//!
+//! - **Identity is the exit's.** The gate takes the bot from the argument the exit passes. No
+//!   field, header or session id of a request names or changes it.
+//! - **No valid policy, no call.** The policy is a local file with a format and a revision,
+//!   read by [`Broker::open`] and again on each [`Broker::reload`]. A file that cannot be read,
+//!   does not parse exactly, has another format, or has a revision older than one already
+//!   loaded leaves the broker with no policy, and every tool call is refused until a reload
+//!   succeeds. A bot the policy does not name is refused everything.
+//! - **Per bot: projects, operations, budget.** A bot sees only the projects its policy names.
+//!   `read` lets it list and read a project's threads; `launch` lets it start threads there.
+//! - **Reads are checked against the engine's state.** A thread's project comes from the engine,
+//!   not from the bot, and is checked after the engine answers, against the policy as it is
+//!   then. A thread outside the bot's reach and a thread that does not exist get the same
+//!   answer, byte for byte, after the same single engine call.
+//! - **Delegated work runs as the bot.** A launch carries the bot's identity to
+//!   [`Engine::launch`] and names no provider, workspace, runtime mode or path: the tool schema
+//!   has no such field, and a call with any field it does not name is refused.
+//! - **The launch budget holds under a race.** A launch is checked and its budget spent under
+//!   one lock, before the first await. Six launches at once with one left give one. A launch
+//!   the engine fails or does not confirm in time keeps its budget spent, since it may have
+//!   happened. A reload does not refill budgets.
+//! - **An authorization is single-use.** [`Broker::authorize`] lets one bot launch once, in one
+//!   project, with an exact title and prompt, until it expires, also where the policy gives no
+//!   `launch` and outside the budget. Another bot, another project or other values are refused
+//!   and leave it pending. Used, it is gone. A reload whose policy takes away the bot's access
+//!   to the project voids it for good, as does a reload that fails.
+//! - **Every call is bounded.** Each engine call has [`Timing::call_deadline`]. A tool call
+//!   answered as an event stream sends a keep-alive every [`Timing::keep_alive`], so a bot that
+//!   hung up is noticed at the next write and its call is dropped. Listings, reads, titles and
+//!   message texts are cut to the bounds in [`gate`]; prompts, titles and ids in arguments are
+//!   bounded by the tool schemas in [`tools`].
+//! - **One refusal each.** A refused tool call, whatever the reason, gets one result with
+//!   `isError` and the text `refused`. A message the wire does not serve gets
+//!   [`wire::REFUSED`] with 400. `GET` and `DELETE` get 405, as the MCP spec asks.
+//! - **The log is shape only.** [`Broker::decisions`] holds, per call, the bot, what it asked
+//!   for and the verdict with its reason. Never an argument, a name the bot chose, a message,
+//!   or a credential.
+//!
+//! # What it does not guarantee
+//!
+//! - **The engine is trusted** to report a thread's project truly and to run a launch as the bot
+//!   it names. The broker checks the bot, not the engine.
+//! - **Thread listings are trusted** to hold only threads of the project asked for.
+//! - **Text a bot reads is not cleaned.** A thread can carry instructions. What a bot can do with
+//!   them stays within its own policy.
+//! - **A revocation does not stop a call already past the gate.** A read checks the policy again
+//!   when the engine answers; a launch already sent is not recalled.
+//! - **Nothing is persisted.** Policy revisions seen, budgets, authorizations and decisions live
+//!   in memory and are gone when the broker drops. A restart refills budgets and forgets pending
+//!   authorizations and the highest revision seen.
+//! - **Identity is per bot, not per thread.** The broker knows which bot called, not from which of
+//!   its threads.
+//! - **A launch is not reconciled.** When the engine fails or times out, the launch is logged as
+//!   [`Verdict::Unknown`]; finding whether the thread exists is the caller's job.
+//! - **Model calls are not judged here.** A model call can name the model API's server-side tools,
+//!   which reach the network on the host's credential. Closing that needs the exit to read model
+//!   bodies; see the evidence of this unit.
+//! - **No `Origin` check.** The MCP spec asks a server to check `Origin` against DNS rebinding.
+//!   The exit does not pass `Origin` on, and its socket is reached by no browser.
+//! - **No session, no resumption.** No `Mcp-Session-Id` is issued, `Last-Event-ID` is ignored,
+//!   and `initialize` is not required before other calls.
+//! - **A duplicate key in a JSON object reads as its last value**, in the policy file and in a
+//!   call. The value read is the one checked and used.
+//!
+//! # What the caller must do
+//!
+//! - Open one broker per node, hand a clone to each exit, and call [`Broker::reload`] when the
+//!   policy file changes. Check the result of [`Broker::open`] and of each reload.
+//! - Keep the policy file out of every sandbox, writable only by the node's user.
+//! - Give an [`Engine`] whose launches run inside the launching bot's confinement.
+//! - Hand an [`AuthorizationId`] only to the bot it was made for.
+
+pub mod engine;
+pub mod gate;
+mod grant;
+pub mod log;
+pub mod policy;
+pub mod tools;
+pub mod wire;
+
+pub use engine::{
+    Engine, EngineError, InvalidId, Launch, MAX_ID_LEN, Message, ProjectId, Role, ThreadEntry,
+    ThreadId, ThreadView,
+};
+pub use gate::{AuthorizeError, Broker, Timing};
+pub use grant::{AuthorizationId, MAX_PENDING_AUTHORIZATIONS};
+pub use log::{Asked, DECISIONS_KEPT, Decision, Operation, Reason, Verdict};
+pub use policy::{MAX_POLICY_FILE, POLICY_FORMAT, PolicyError};
