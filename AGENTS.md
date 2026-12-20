@@ -36,6 +36,7 @@ Contract tests start real T3 Code servers. These rules have no exception.
 Changes under these paths need a full independent review before push. The list grows as the crates appear.
 
 - Confinement launchers and anything that builds a sandbox command line
+- `crates/jail`: the bubblewrap jail that confines a bot's provider process, its entry, and the hostile probe that tests it
 - `crates/gitfilter`: the FUSE filter that gives a bot its own git directory and keeps it from making the host's git run a program
 - The broker: policy checks, identity, single-use grants
 - The coordinator: leases, fences, the effect ledger
