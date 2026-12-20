@@ -795,6 +795,7 @@ pub(crate) enum TurnItem {
     #[serde(rename = "approval_request", rename_all = "camelCase")]
     Approval {
         id: String,
+        thread_id: ThreadId,
         #[serde(default)]
         node_id: Option<String>,
         #[serde(default)]
@@ -816,6 +817,7 @@ pub(crate) enum TurnItem {
     #[serde(rename = "user_input_request", rename_all = "camelCase")]
     Questions {
         id: String,
+        thread_id: ThreadId,
         #[serde(default)]
         node_id: Option<String>,
         #[serde(default)]
@@ -857,7 +859,8 @@ pub(crate) fn one_per_id(records: &[RequestRecord]) -> Vec<RequestRecord> {
 }
 
 /// The pending requests among `records`, one per id, each with what its latest turn item asks,
-/// as T3 Code's own client reads it: the last item listed for the request.
+/// as T3 Code's own client reads it: the last item listed for the request. An item that names
+/// another thread than `thread_id` asks nothing.
 pub(crate) fn pending(
     thread_id: &ThreadId,
     records: &[RequestRecord],
@@ -875,6 +878,7 @@ pub(crate) fn pending(
             ask: items
                 .iter()
                 .rev()
+                .filter(|item| item.thread_id() == Some(thread_id))
                 .find_map(|item| item.ask_for(record))
                 .unwrap_or(Ask::Unread),
         })
@@ -882,6 +886,14 @@ pub(crate) fn pending(
 }
 
 impl TurnItem {
+    /// The thread the item names as its own, if it asks for a request.
+    pub(crate) fn thread_id(&self) -> Option<&ThreadId> {
+        match self {
+            Self::Approval { thread_id, .. } | Self::Questions { thread_id, .. } => Some(thread_id),
+            Self::Other => None,
+        }
+    }
+
     /// The item's own id, if it asks for a request.
     pub(crate) fn item_id(&self) -> Option<&str> {
         match self {
@@ -1283,6 +1295,18 @@ mod tests {
             };
             assert_eq!(approval.options(), default_options(), "{kind}");
         }
+    }
+
+    /// An item that names another thread than the projection's asks nothing of its requests.
+    #[test]
+    fn an_item_of_another_thread_joins_no_request() {
+        let mut item = approval_item(REQUEST);
+        item["threadId"] = json!("thread:other");
+        let request = one(projection(
+            vec![record(REQUEST, "command", "pending")],
+            vec![item],
+        ));
+        assert_eq!(request.ask(), &Ask::Unread);
     }
 
     #[test]

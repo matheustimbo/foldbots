@@ -13,7 +13,7 @@ use crate::ids::{RuntimeRequestId, ThreadId};
 ///
 /// A snapshot, or an event about a request or a turn item, that does not decode fails to decode
 /// as a whole: the subscription yields the error for it and goes on. An event of any other type
-/// decodes and changes nothing.
+/// decodes, keeps the thread it names, and changes nothing.
 #[derive(Clone, Debug)]
 pub struct RequestStreamItem(Part);
 
@@ -32,7 +32,10 @@ enum Part {
         thread_id: ThreadId,
         item: TurnItem,
     },
-    Other,
+    /// Anything else, with the thread its event names, if it is an event that names one.
+    Other {
+        thread_id: Option<ThreadId>,
+    },
 }
 
 impl<'de> Deserialize<'de> for RequestStreamItem {
@@ -93,9 +96,11 @@ impl<'de> Deserialize<'de> for RequestStreamItem {
                     item: serde_json::from_value(event.payload)
                         .map_err(serde::de::Error::custom)?,
                 },
-                _ => Part::Other,
+                _ => Part::Other {
+                    thread_id: event.thread_id,
+                },
             },
-            Raw::Other => Part::Other,
+            Raw::Other => Part::Other { thread_id: None },
         };
         Ok(Self(part))
     }
@@ -151,7 +156,9 @@ impl RequestWatch {
     }
 
     /// Takes one stream item and says what changed. An item about another thread is refused
-    /// and changes nothing.
+    /// and changes nothing: a snapshot of another thread, an event that names another thread, of
+    /// any type, and a turn item that names another thread as its own, in an event or in a
+    /// snapshot.
     ///
     /// A snapshot replaces what the watch knows, except that a request the snapshot still lists
     /// as pending keeps the turn items the watch already has for it: a snapshot after a
@@ -167,6 +174,9 @@ impl RequestWatch {
                 items,
             } => {
                 self.check(thread_id)?;
+                for item in items {
+                    item.thread_id().map_or(Ok(()), |own| self.check(own))?;
+                }
                 let records = one_per_id(records);
                 let still_pending = |known: &TurnItem| {
                     records.iter().any(|record| {
@@ -194,6 +204,7 @@ impl RequestWatch {
             }
             Part::Item { thread_id, item } => {
                 self.check(thread_id)?;
+                item.thread_id().map_or(Ok(()), |own| self.check(own))?;
                 let Some(id) = item.item_id() else {
                     return Ok(Vec::new());
                 };
@@ -206,7 +217,10 @@ impl RequestWatch {
                     None => self.items.push(item.clone()),
                 }
             }
-            Part::Other => return Ok(Vec::new()),
+            Part::Other { thread_id } => {
+                thread_id.as_ref().map_or(Ok(()), |sent| self.check(sent))?;
+                return Ok(Vec::new());
+            }
         }
         let now = pending(&self.thread_id, &self.records, &self.items);
         let ended = self
@@ -556,6 +570,74 @@ mod tests {
                 Some("printf lab\ncwd /tmp/lab")
             );
         }
+    }
+
+    /// A turn item names its own thread (`threadId` is required in T3 Code's schema). One that
+    /// names another thread is refused like an event from another thread, in an event or in a
+    /// snapshot, and changes nothing.
+    #[test]
+    fn a_turn_item_that_names_another_thread_is_refused() {
+        let mut watch = watch();
+        apply(
+            &mut watch,
+            &snapshot(
+                vec![record(REQUEST, "command", "pending")],
+                vec![approval_item(REQUEST)],
+            ),
+        );
+        let before = watch.clone();
+        let mut elsewhere = approval_with(REQUEST, "i-other", Value::Null, "other");
+        elsewhere["threadId"] = json!("thread:other");
+        for other in [
+            event("turn-item.updated", elsewhere.clone()),
+            snapshot(vec![record(REQUEST, "command", "pending")], vec![elsewhere]),
+        ] {
+            assert_eq!(
+                watch.apply(&other),
+                Err(RequestWatchError::OtherThread {
+                    watched: ThreadId::new(THREAD),
+                    sent: ThreadId::new("thread:other"),
+                }),
+            );
+            assert_eq!(watch.pending(), before.pending());
+            assert_eq!(
+                prompt_of(&watch.pending()[0]),
+                Some("printf lab\ncwd /tmp/lab")
+            );
+        }
+    }
+
+    /// An event of a type the watch does not read is refused too when it names another thread.
+    #[test]
+    fn an_event_of_any_type_from_another_thread_is_refused() {
+        let mut watch = watch();
+        let elsewhere = item(json!({
+            "kind": "event",
+            "sequence": 8,
+            "event": {
+                "id": "e", "threadId": "thread:other", "type": "message.updated",
+                "payload": { "id": "m", "text": "hi" }
+            }
+        }));
+        assert_eq!(
+            watch.apply(&elsewhere),
+            Err(RequestWatchError::OtherThread {
+                watched: ThreadId::new(THREAD),
+                sent: ThreadId::new("thread:other"),
+            })
+        );
+    }
+
+    #[test]
+    fn a_turn_item_without_its_thread_fails_to_decode() {
+        let mut item = approval_item(REQUEST);
+        item.as_object_mut().map(|o| o.remove("threadId"));
+        let decoded = serde_json::from_value::<RequestStreamItem>(json!({
+            "kind": "event",
+            "sequence": 7,
+            "event": { "id": "e", "threadId": THREAD, "type": "turn-item.updated", "payload": item }
+        }));
+        assert!(decoded.is_err());
     }
 
     #[test]

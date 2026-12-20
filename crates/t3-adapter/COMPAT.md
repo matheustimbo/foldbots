@@ -141,10 +141,16 @@ and no `supportsFeedback`.
   answer from another client ends the request on every reader's stream.
   (`the_stream_shows_a_request_arrive_and_go_away`)
 - The snapshot names its thread in `projection.thread.id`, and every event in `event.threadId`.
-  The watch reads both and refuses an item about another thread with
-  `RequestWatchError::OtherThread`, changing nothing. A request or turn item event without
-  `threadId` fails to decode. On both binaries, another thread's snapshot is refused this way.
-  (`the_stream_shows_a_request_arrive_and_go_away`)
+  A turn item also names its own thread in `threadId`, which the schema requires
+  (`orchestrationV2.ts`). The watch reads all three and refuses an item about another thread
+  with `RequestWatchError::OtherThread`, changing nothing: another thread's snapshot, an event of
+  any type that names another thread, and a snapshot or event whose request turn item names
+  another thread. A request or turn item event without `threadId`, and a request turn item
+  without its own, fail to decode; an event of another type without one is taken. On both
+  binaries, another thread's snapshot is refused this way
+  (`the_stream_shows_a_request_arrive_and_go_away`); the rest is unit tests.
+  `GetPendingRequests` joins no item that names another thread than the projection's: the
+  request reads as `Ask::Unread`. (unit tests)
 - The same snapshot applied again raises nothing (both binaries). A later snapshot that leaves out
   the item of a request it still lists as pending keeps the item the watch already has, so the
   request does not turn into `Ask::Unread` (unit tests only: the lab cannot make T3 Code leave
