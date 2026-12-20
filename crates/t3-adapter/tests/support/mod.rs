@@ -340,13 +340,12 @@ impl Lab {
     pub async fn finish(mut self) {
         self.stop().await;
         let left = leftovers(&self.dir);
-        let dir = self.dir.clone();
-        let removed = fs::remove_dir_all(&dir);
         assert!(left.is_empty(), "the lab left {left:?} behind");
+        let removed = fs::remove_dir_all(&self.dir);
         assert!(
-            removed.is_ok() && !dir.exists(),
+            removed.is_ok() && !self.dir.exists(),
             "the lab directory {} remains: {removed:?}",
-            dir.display()
+            self.dir.display()
         );
     }
 }
@@ -426,12 +425,25 @@ fn mounts_under(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// `fusermount3` where FUSE 3 is installed, `fusermount` otherwise.
+fn fusermount() -> &'static str {
+    [
+        "/usr/bin/fusermount3",
+        "/bin/fusermount3",
+        "/usr/bin/fusermount",
+        "/bin/fusermount",
+    ]
+    .into_iter()
+    .find(|path| Path::new(path).exists())
+    .unwrap_or("fusermount")
+}
+
 /// Unmounts what the installed `t3` left under `dir` and stops the processes that still name it,
 /// such as the AppImage's two `--appimage-mount` helpers.
 fn sweep(dir: &Path) {
     for _ in 0..3 {
         for mount in mounts_under(dir) {
-            let _ = Command::new("/usr/bin/fusermount3")
+            let _ = Command::new(fusermount())
                 .args(["-uz", &mount])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
