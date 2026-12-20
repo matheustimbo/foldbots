@@ -141,7 +141,13 @@ impl Table {
         }
         node.links
             .iter()
-            .map(|link| Ok(self.dir_path(link.parent)?.join(&link.name)))
+            .map(|link| {
+                let path = self.dir_path(link.parent)?.join(&link.name);
+                if !path.fits() {
+                    return Err(Errno::NAMETOOLONG);
+                }
+                Ok(path)
+            })
             .collect()
     }
 

@@ -21,10 +21,13 @@ pub const SPARE_DESCRIPTORS: u64 = 256;
 pub const LINKS_PER_NODE: usize = 64;
 
 /// The nodes the daemon records: every file and folder the kernel holds, until the kernel
-/// forgets it. Past the cap, a lookup or a create of a file the daemon holds no node for fails
-/// with `ENFILE`; a work tree of a few hundred thousand files still fits while the kernel keeps
-/// them all. With every node at [`NODE_PATH_BYTES`] the table holds about 2 GiB; a node usually
-/// holds a few hundred bytes.
+/// forgets it. The cap is 250,000 files and folders held at once, whatever the work tree's size.
+/// Past it, a lookup or a create of a file the daemon holds no node for fails with `ENFILE`: a
+/// tool that walks a larger tree (`git status`, `find`) sees "Too many open files in system" on
+/// the entries past the cap until the kernel forgets others. Memory, estimated from the struct
+/// sizes and not measured: a node with one short name takes about 250 bytes with its two map
+/// entries, some 60 to 120 MB at the cap as the maps grow by doubling; with every node at
+/// [`NODE_PATH_BYTES`], about 2 GiB.
 pub const NODES: usize = 250_000;
 
 /// The bytes of the names of one node's links. A link past it fails with `EMLINK`, as past

@@ -309,3 +309,38 @@ fn a_node_keeps_so_many_bytes_of_names() {
     t.unlinked(f, at, &name("f"));
     assert!(t.paths(f).is_err());
 }
+
+/// E7: a link's path is within the caps, as a folder's is: one name past a folder at the depth
+/// or byte cap is too long.
+#[test]
+fn a_link_s_path_is_within_the_caps() {
+    use crate::limits::{PATH_BYTES, PATH_DEPTH};
+    let mut t = table();
+    let mut at = ROOT;
+    for ino in 0..PATH_DEPTH as u64 {
+        at = t
+            .entered(at, &name("d"), key(1000 + ino), true, Some(false))
+            .unwrap();
+    }
+    assert_eq!(t.dir_path(at).unwrap().components().len(), PATH_DEPTH);
+    let deep = t
+        .entered(at, &name("f"), key(1), false, Some(false))
+        .unwrap();
+    assert_eq!(t.paths(deep), Err(Errno::NAMETOOLONG));
+
+    // 16 folders of 255 bytes: 4096 bytes, each with its separator.
+    let mut t = table();
+    let mut at = ROOT;
+    for ino in 0..16u64 {
+        let long = name(&"x".repeat(255));
+        at = t
+            .entered(at, &long, key(2000 + ino), true, Some(false))
+            .unwrap();
+    }
+    let bytes = t.dir_path(at).unwrap().to_os_string().len() + 1;
+    assert_eq!(bytes, PATH_BYTES);
+    let long = t
+        .entered(at, &name("f"), key(2), false, Some(false))
+        .unwrap();
+    assert_eq!(t.paths(long), Err(Errno::NAMETOOLONG));
+}
