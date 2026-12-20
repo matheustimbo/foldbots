@@ -466,9 +466,14 @@ impl QuestionOption {
         self.description.as_str()
     }
 
-    /// What an answer that picks this option carries: its value, or its label when it has none.
+    /// What an answer that picks this option carries: its value as sent, or, when it has none,
+    /// its label without the blanks around it, as T3 Code's client sends it. An option with no
+    /// value and a blank label carries nothing and cannot be picked.
     pub fn answer(&self) -> &str {
-        self.value.as_ref().unwrap_or(&self.label).as_str()
+        match &self.value {
+            Some(value) => value.as_str(),
+            None => self.label.as_str().trim(),
+        }
     }
 }
 
@@ -484,7 +489,8 @@ pub enum Answer {
     /// Options of a multiple choice. An empty list is "none of these"
     /// ([`Question::takes_none`]).
     Choices(Vec<String>),
-    /// The owner's own words, for a question that takes them. Blank words answer only a question
+    /// The owner's own words, for a question that takes them, sent without the blanks around
+    /// them. Blank words answer only a question
     /// marked `required: false` that has no options, and are sent as `""`, as T3 Code's client
     /// sends that question when it is skipped.
     Text(String),
@@ -663,7 +669,7 @@ impl Question {
                 }
             }
             Answer::Text(_) if !self.allow_custom_answer() => Err(AnswerError::NoOwnWords(id())),
-            Answer::Text(_) => Ok(answer),
+            Answer::Text(words) => Ok(Answer::Text(words.trim().to_owned())),
             Answer::Choices(_) if !self.multi_select => Err(AnswerError::OneOption(id())),
             Answer::Choice(value) if !self.multi_select && self.offers(&value) => {
                 Ok(Answer::Choice(value))
@@ -696,8 +702,12 @@ impl Question {
         Ok(Answer::Choices(distinct))
     }
 
+    /// `value` is what one of the options carries ([`QuestionOption::answer`]).
     fn offers(&self, value: &str) -> bool {
-        self.options.iter().any(|option| option.answer() == value)
+        self.options.iter().any(|option| match &option.value {
+            Some(exact) => exact.as_str() == value,
+            None => !value.is_empty() && option.answer() == value,
+        })
     }
 }
 
@@ -1819,6 +1829,51 @@ mod tests {
             color_sent(&multiple_choice(None, Some(2)), choices(&["Red", "Red"])),
             Err(AnswerError::TooFewChoices(QuestionId::new("color")))
         );
+    }
+
+    /// T3 Code's client trims the owner's own words, and sends an option that has no value by
+    /// its trimmed label. An option's value stays exact, blanks included.
+    #[test]
+    fn own_words_and_a_label_are_sent_trimmed() {
+        let mut item = question_item(REQUEST);
+        item["questions"][0]["options"] = json!([
+            { "label": " Red ", "description": "Paint it red." },
+            { "label": "Blue", "description": "Paint it blue.", "value": " blue " },
+            { "label": "  ", "description": "No name." }
+        ]);
+        let request = one(projection(
+            vec![record(REQUEST, "user_input", "pending")],
+            vec![item],
+        ));
+        let Ask::Questions(questions) = request.ask() else {
+            panic!("questions")
+        };
+        let offered: Vec<&str> = questions[0]
+            .options()
+            .iter()
+            .map(QuestionOption::answer)
+            .collect();
+        assert_eq!(offered, ["Red", " blue ", ""]);
+
+        assert_eq!(
+            color_sent(&request, Answer::Choice("Red".into())),
+            Ok(json!("Red"))
+        );
+        assert_eq!(
+            color_sent(&request, Answer::Choice(" blue ".into())),
+            Ok(json!(" blue "))
+        );
+        assert_eq!(
+            color_sent(&request, Answer::Text("  Large \n".into())),
+            Ok(json!("Large"))
+        );
+        for no_option in ["blue", " Red ", ""] {
+            assert_eq!(
+                color_sent(&request, Answer::Choice(no_option.into())),
+                Err(AnswerError::NotAnOption(QuestionId::new("color"))),
+                "{no_option:?}"
+            );
+        }
     }
 
     /// A single choice takes one option, and never a list, not even a list of one.

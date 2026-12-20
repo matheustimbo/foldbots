@@ -212,15 +212,27 @@ and no `supportsFeedback`.
     live path they differ: Codex is passed `{"answers": [""]}` for `""` and nothing for a
     question left out. Sending what the client sends keeps the agent seeing what it sees from
     T3 Code's own client. Leaving the question out is taken too.
+  - Own words are sent without the blanks around them. An option with no `value` is picked and
+    sent by its label without the blanks around it, and one whose label is blank cannot be
+    picked. An option's `value` stays exact. (`own_words_and_a_label_are_sent_trimmed`)
   - Blank decline feedback is refused. The server refuses it on the respond path with the same
     words as feedback the request does not take (read in the source).
+  Where the adapter still differs from that client:
+  - Blank own words on a multiple choice that takes "none of these" are refused. The client
+    sends `[]` there. `Answer::Choices(vec![])` gives the same answer.
+  - A multiple choice left out of the answers, when it is marked `required: false`, is sent as
+    no entry. The client sends `[]`, or `""` when the question has no options. On the message
+    path the server reads `[]` as "None selected" and the other two as skipped.
+  - `initialAnswer` (a prefilled answer, whose blanks the client keeps) is not read.
+  - An answer that is only attachments cannot be given.
   On a `live` request the server checks none of the other rules above about the answers, only
   that each answer names a question. On a `message` request it also refuses, with "Answer each
   question before sending.", a question not marked `required: false` whose answer is missing,
   blank, or an empty list where "none of these" is not taken (`Orchestrator.ts`, read in the
   source).
-  `required`, `minSelections`, `multiSelect`, and the empty-list answer are read from the source
-  and unit tests only: the lab's Codex question sets none of them.
+  `required`, `minSelections`, `multiSelect`, the empty-list answer, the trimming, and what
+  Codex is passed for `""` against a question left out are read from the source and unit tests
+  only: the lab's Codex question sets none of them.
 - `thread.user-input.dismiss` is taken only for a `user_input` request whose response capability
   is `message`, which T3 Code then answers with `cancel` (read in the source, not exercised).
   `PendingRequest::dismiss` refuses the rest before sending: questions the run waits on

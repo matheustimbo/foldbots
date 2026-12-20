@@ -41,8 +41,8 @@ parse() {
       start) [ "$token" = '{' ] || break; depth=1; state=key ;;
       key)
         case $token in
-          '}') state=done ;;
-          '"'*) key=${token:1:${#token}-2}; state=colon ;;
+          '}') state='done' ;;
+          '"'*) key=${token:1:${#token}-2}; state='colon' ;;
           *) break ;;
         esac ;;
       colon) [ "$token" = : ] || break; value=; state=value ;;
@@ -53,7 +53,7 @@ parse() {
             if [ "$depth" -eq 1 ]; then
               [ -n "$value" ] && [ "$token" != ']' ] || break
               [ -z "$key" ] || top[$key]=$value
-              if [ "$token" = , ]; then state=key; else state=done; fi
+              if [ "$token" = , ]; then state=key; else state='done'; fi
               continue
             fi
             [ "$token" = , ] || depth=$((depth - 1)) ;;
@@ -62,7 +62,7 @@ parse() {
       *) state=bad; break ;;
     esac
   done < <(printf '%s' "$1" | grep -oE '"([^"\\]|\\.)*"|[][{}:,]|[^][{}:,"[:space:]]+')
-  [ "$state" = done ] || { top=(); return 1; }
+  [ "$state" = 'done' ] || { top=(); return 1; }
 }
 # A value safe to name in a log: its letters, digits, and a few marks, at most 64 of them.
 named() { printf '%s' "$1" | tr -cd 'A-Za-z0-9/_.:-' | head -c 64; }
