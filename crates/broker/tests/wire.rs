@@ -12,7 +12,7 @@ use bytes::Bytes;
 use http::Request;
 use http_body_util::Full;
 use serde_json::{Value, json};
-use support::{BOTH, Client, Lab, LaunchMode, strict_policy};
+use support::{BOTH, Client, JSON_ONLY, Lab, LaunchMode, strict_policy};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
@@ -239,6 +239,62 @@ async fn a_bot_that_hangs_up_on_a_stream_drops_its_call_at_the_next_keep_alive()
     })
     .await;
     assert!(lab.engine.launches().is_empty());
+    // The launch was sent and may have happened: the log says so, and its budget stays spent.
+    assert_eq!(
+        lab.broker.decisions().last().map(|d| (d.asked, d.verdict)),
+        Some((
+            Asked::Tool(Operation::LaunchThread),
+            Verdict::Unknown(Reason::Dropped)
+        ))
+    );
+    let bot = Client::new(&socket);
+    let args = json!({ "projectId": "p-green", "prompt": "x" });
+    lab.engine.set_launch(LaunchMode::Succeed);
+    assert!(
+        bot.tool("thread_launch", args.clone())
+            .await
+            .allowed()
+            .is_some()
+    );
+    assert_eq!(
+        bot.tool("thread_launch", args).await.allowed(),
+        None,
+        "one of two was spent"
+    );
+}
+
+/// A bot that hangs up on a plain JSON answer: whatever the exit does with the call, the launch
+/// is in the log.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_that_hangs_up_on_a_json_answer_leaves_its_launch_in_the_log() {
+    let mut lab = Lab::new(&strict_policy(1, 2));
+    lab.engine
+        .set_launch(LaunchMode::Slow(Duration::from_millis(300)));
+    let socket = lab.exit_socket("green");
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": { "name": "thread_launch",
+                                   "arguments": { "projectId": "p-green", "prompt": "x" } } })
+    .to_string();
+    let mut stream = UnixStream::connect(&socket).await.expect("connect");
+    let request = format!(
+        "POST /mcp HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\n\
+         accept: {JSON_ONLY}\r\ncontent-length: {}\r\n\r\n{body}X",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).await.expect("write");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    drop(stream);
+    support::within("the launch is logged", async {
+        while !lab
+            .broker
+            .decisions()
+            .iter()
+            .any(|d| d.asked == Asked::Tool(Operation::LaunchThread))
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

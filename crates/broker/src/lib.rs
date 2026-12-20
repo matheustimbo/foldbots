@@ -27,8 +27,8 @@
 //!   has no such field, and a call with any field it does not name is refused.
 //! - **The launch budget holds under a race.** A launch is checked and its budget spent under
 //!   one lock, before the first await. Six launches at once with one left give one. A launch
-//!   the engine fails or does not confirm in time keeps its budget spent, since it may have
-//!   happened. A reload does not refill budgets.
+//!   the engine fails or does not confirm in time, or one whose bot hangs up first, keeps its
+//!   budget spent, since it may have happened. A reload does not refill budgets.
 //! - **An authorization is single-use.** [`Broker::authorize`] lets one bot launch once, in one
 //!   project, with an exact title and prompt, until it expires, also where the policy gives no
 //!   `launch` and outside the budget. Another bot, another project or other values are refused
@@ -43,7 +43,8 @@
 //!   `isError` and the text `refused`. A message the wire does not serve gets
 //!   [`wire::REFUSED`] with 400. `GET` and `DELETE` get 405, as the MCP spec asks.
 //! - **The log is shape only.** [`Broker::decisions`] holds, per call, the bot, what it asked
-//!   for and the verdict with its reason. Never an argument, a name the bot chose, a message,
+//!   for and the verdict with its reason. A tool call is logged even when it is dropped at an
+//!   await. Never an argument, a name the bot chose, a message,
 //!   or a credential.
 //!
 //! # What it does not guarantee
@@ -60,8 +61,9 @@
 //!   authorizations and the highest revision seen.
 //! - **Identity is per bot, not per thread.** The broker knows which bot called, not from which of
 //!   its threads.
-//! - **A launch is not reconciled.** When the engine fails or times out, the launch is logged as
-//!   [`Verdict::Unknown`]; finding whether the thread exists is the caller's job.
+//! - **A launch is not reconciled.** When the engine fails or times out, or the bot hangs up
+//!   before the engine answers, the launch is logged as [`Verdict::Unknown`]; finding whether the
+//!   thread exists is the caller's job.
 //! - **Model calls are not judged here.** A model call can name the model API's server-side tools,
 //!   which reach the network on the host's credential. Closing that needs the exit to read each
 //!   model call's body and ask a policy check, which this crate does not offer yet.

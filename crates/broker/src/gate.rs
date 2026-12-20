@@ -174,22 +174,28 @@ impl<E: Engine> Broker<E> {
     }
 
     /// Runs one tool call for `bot` and logs it. `None` is a refusal.
+    ///
+    /// The decision is logged when `entry` drops, so a call dropped at an await, as when the bot
+    /// hangs up, is logged too: as [`Verdict::Unknown`] once a launch has spent its budget or
+    /// authorization, else as refused.
     pub(crate) async fn run(&self, bot: &BotId, call: Call) -> Option<Value> {
-        let asked = Asked::Tool(call.operation());
-        let (verdict, value) = self.judge(bot, call).await;
-        self.note(bot, asked, verdict);
-        value
-    }
-
-    async fn judge(&self, bot: &BotId, call: Call) -> (Verdict, Option<Value>) {
+        let mut entry = Entry {
+            log: &self.0.log,
+            bot,
+            asked: Asked::Tool(call.operation()),
+            verdict: Verdict::Refused(Reason::Dropped),
+        };
         // Everything that decides runs here, under the lock, before the first await, so two calls
         // racing for one budget or one authorization cannot both pass.
         let plan = match self.plan(bot, call) {
             Ok(plan) => plan,
-            Err(reason) => return (Verdict::Refused(reason), None),
+            Err(reason) => {
+                entry.verdict = Verdict::Refused(reason);
+                return None;
+            }
         };
         let deadline = self.0.timing.call_deadline;
-        match plan {
+        let (verdict, value) = match plan {
             Plan::Answer(value) => (Verdict::Allowed, Some(value)),
             Plan::List(projects) => match bounded(deadline, self.list(&projects)).await {
                 Ok(value) => (Verdict::Allowed, Some(value)),
@@ -208,12 +214,15 @@ impl<E: Engine> Broker<E> {
                 }
             }
             Plan::Launch(launch) => {
+                entry.verdict = Verdict::Unknown(Reason::Dropped);
                 match bounded(deadline, self.0.engine.launch(bot, &launch)).await {
                     Ok(thread) => (Verdict::Allowed, Some(json!({ "threadId": thread }))),
                     Err(reason) => (Verdict::Unknown(reason), None),
                 }
             }
-        }
+        };
+        entry.verdict = verdict;
+        value
     }
 
     fn plan(&self, bot: &BotId, call: Call) -> Result<Plan, Reason> {
@@ -309,6 +318,20 @@ impl<E: Engine> Broker<E> {
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// One tool call's line in the log, written when it drops, whether the call ended or was dropped.
+struct Entry<'a> {
+    log: &'a DecisionLog,
+    bot: &'a BotId,
+    asked: Asked,
+    verdict: Verdict,
+}
+
+impl Drop for Entry<'_> {
+    fn drop(&mut self) {
+        self.log.record(self.bot, self.asked, self.verdict);
     }
 }
 

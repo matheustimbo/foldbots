@@ -62,6 +62,8 @@ pub enum Reason {
     Wire,
     EngineFailed,
     Deadline,
+    /// The call was dropped before the engine answered: the bot hung up, or its exit closed.
+    Dropped,
 }
 
 /// One decision.
