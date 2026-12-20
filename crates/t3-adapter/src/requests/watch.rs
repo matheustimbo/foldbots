@@ -710,20 +710,52 @@ mod tests {
         assert_eq!(watch.pending(), known);
     }
 
+    /// A snapshot that lists one record twice holds one request, as the last copy says, whichever
+    /// copy comes last.
     #[test]
     fn a_record_listed_twice_is_one_request() {
-        let mut watch = watch();
-        let changes = apply(
-            &mut watch,
-            &snapshot(
-                vec![
-                    record(REQUEST, "command", "pending"),
-                    record(REQUEST, "command", "pending"),
-                ],
-                vec![approval_item(REQUEST)],
+        let live = record(REQUEST, "command", "pending");
+        let mut message = record(REQUEST, "command", "pending");
+        message["responseCapability"] = json!({ "type": "message" });
+        let resolved = record(REQUEST, "command", "resolved");
+        for (first, last, capability) in [
+            (&live, &message, Some(ResponseCapability::Message)),
+            (
+                &message,
+                &live,
+                Some(ResponseCapability::Live {
+                    supports_feedback: false,
+                }),
             ),
+            (&live, &resolved, None),
+        ] {
+            let mut watch = watch();
+            let changes = apply(
+                &mut watch,
+                &snapshot(
+                    vec![first.clone(), last.clone()],
+                    vec![approval_item(REQUEST)],
+                ),
+            );
+            assert_eq!(
+                changes.len(),
+                usize::from(capability.is_some()),
+                "{changes:?}"
+            );
+            assert_eq!(
+                watch
+                    .pending()
+                    .iter()
+                    .map(|request| request.response_capability.clone())
+                    .collect::<Vec<_>>(),
+                Vec::from_iter(capability),
+            );
+        }
+        let mut watch = watch();
+        apply(
+            &mut watch,
+            &snapshot(vec![resolved, live], vec![approval_item(REQUEST)]),
         );
-        assert_eq!(changes.len(), 1, "{changes:?}");
         assert_eq!(watch.pending().len(), 1);
     }
 
@@ -829,6 +861,36 @@ mod tests {
             panic!("one change: {changes:?}");
         };
         assert_eq!(raised(change).ask(), &Ask::Unread);
+    }
+
+    /// An open item whose record arrives already ended goes with it. An open item that arrives
+    /// after its ended record was dropped stays until it ends.
+    #[test]
+    fn an_open_item_is_dropped_with_its_ended_record_or_when_it_ends() {
+        let mut watch = watch();
+        apply(&mut watch, &snapshot(vec![], vec![]));
+        apply(
+            &mut watch,
+            &event("turn-item.updated", approval_item(REQUEST)),
+        );
+        apply(
+            &mut watch,
+            &event(
+                "runtime-request.updated",
+                record(REQUEST, "command", "resolved"),
+            ),
+        );
+        assert_eq!((watch.records.len(), watch.items.len()), (0, 0));
+
+        apply(
+            &mut watch,
+            &event("turn-item.updated", approval_item(REQUEST)),
+        );
+        assert_eq!((watch.records.len(), watch.items.len()), (0, 1));
+        let mut done = approval_item(REQUEST);
+        done["status"] = json!("completed");
+        apply(&mut watch, &event("turn-item.updated", done));
+        assert_eq!((watch.records.len(), watch.items.len()), (0, 0));
     }
 
     #[test]

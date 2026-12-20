@@ -156,8 +156,12 @@ and no `supportsFeedback`.
   request does not turn into `Ask::Unread` (unit tests only: the lab cannot make T3 Code leave
   an item out).
 - The watch drops the records of requests that ended and their items, and turn items that ended
-  before their record arrived. An item that is still open and whose record never arrives, or
-  arrives already ended before the item ends, stays. (unit tests)
+  before their record arrived. An open item whose record arrives already ended is dropped with
+  it. An open item stays while no record it belongs to is held: one whose record never arrives,
+  and one that arrives after its ended record was dropped. That one stays until it ends or the
+  next snapshot. The watch keeps one entry per item id, so the leftover is one entry for each
+  item T3 Code sends for that request: one per request in the lab, whose requests each have one
+  item. (unit tests)
 - A snapshot, or a request or turn item event, that does not decode is an error for that item;
   the subscription goes on and the watch keeps what it had. An unknown response capability or
   kind decodes and is kept as unknown. (unit tests)

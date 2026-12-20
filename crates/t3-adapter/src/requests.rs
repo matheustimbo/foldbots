@@ -169,9 +169,52 @@ pub struct PendingRequest {
     id: RuntimeRequestId,
     thread_id: ThreadId,
     kind: RequestKind,
-    created_at: String,
+    created_at: CreatedAt,
     response_capability: ResponseCapability,
     ask: Ask,
+}
+
+/// When T3 Code raised a request, as T3 Code wrote it. `Debug` shows it only when it reads as an
+/// ISO 8601 time: anything else there is server text.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct CreatedAt(String);
+
+impl std::fmt::Debug for CreatedAt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if reads_as_time(&self.0) {
+            write!(f, "{:?}", self.0)
+        } else {
+            f.write_str("<redacted>")
+        }
+    }
+}
+
+/// `YYYY-MM-DDTHH:MM:SS`, an optional fraction, then `Z` or an offset `+HH:MM` or `-HH:MM`.
+fn reads_as_time(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let digits = |at: &[usize]| at.iter().all(|&i| bytes[i].is_ascii_digit());
+    let date_and_time = bytes.len() >= 20
+        && digits(&[0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18])
+        && [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')]
+            .iter()
+            .all(|&(i, mark)| bytes[i] == mark);
+    if !date_and_time {
+        return false;
+    }
+    let mut rest = &text[19..];
+    if let Some(fraction) = rest.strip_prefix('.') {
+        let length = fraction.bytes().take_while(u8::is_ascii_digit).count();
+        if length == 0 {
+            return false;
+        }
+        rest = &fraction[length..];
+    }
+    match rest.as_bytes() {
+        [b'Z'] => true,
+        [b'+' | b'-', h1, h2, b':', m1, m2] => [h1, h2, m1, m2].iter().all(|d| d.is_ascii_digit()),
+        _ => false,
+    }
 }
 
 impl PendingRequest {
@@ -187,9 +230,10 @@ impl PendingRequest {
         &self.kind
     }
 
-    /// When T3 Code raised it, as T3 Code wrote it (ISO 8601, UTC).
+    /// When T3 Code raised it, as T3 Code wrote it (ISO 8601, UTC). `Debug` shows it only when it
+    /// reads as such a time.
     pub fn created_at(&self) -> &str {
-        &self.created_at
+        &self.created_at.0
     }
 
     pub fn response_capability(&self) -> &ResponseCapability {
@@ -785,7 +829,7 @@ pub(crate) struct RequestRecord {
     pub(crate) kind: RequestKind,
     pub(crate) status: RequestStatus,
     pub(crate) response_capability: ResponseCapability,
-    pub(crate) created_at: String,
+    pub(crate) created_at: CreatedAt,
 }
 
 /// A turn item, read only for what a request asks.
@@ -1099,7 +1143,7 @@ mod tests {
                 id: RuntimeRequestId::new(REQUEST),
                 thread_id: ThreadId::new(THREAD),
                 kind: RequestKind::Command,
-                created_at: "2026-12-20T04:54:17.895Z".into(),
+                created_at: CreatedAt("2026-12-20T04:54:17.895Z".into()),
                 response_capability: ResponseCapability::Live {
                     supports_feedback: false
                 },
@@ -1930,12 +1974,18 @@ mod tests {
         let mut not_resumable = record("r-question", "user_input", "pending");
         not_resumable["responseCapability"] =
             json!({ "type": "not_resumable", "reason": "SECRET-not-resumable" });
+        let mut open = question.clone();
+        open["id"] = json!("turn-item:question:r-open");
+        open["requestId"] = json!("r-open");
+        let mut created = record(REQUEST, "permission", "pending");
+        created["createdAt"] = json!("SECRET-created");
         let records = vec![
-            record(REQUEST, "permission", "pending"),
+            created,
             not_resumable,
             record("r-kind", "SECRET-kind", "pending"),
+            record("r-open", "user_input", "pending"),
         ];
-        let items = vec![approval, question];
+        let items = vec![approval, question, open];
         let read: PendingRequests =
             serde_json::from_value(projection(records.clone(), items.clone())).expect("decodes");
         let mut shown = vec![format!("{read:?}")];
@@ -1977,6 +2027,20 @@ mod tests {
         shown.push(format!("{error:?} {error}"));
         let choice = answers([("color", Answer::Choice("SECRET-value".into()))]);
         shown.push(format!("{choice:?} {:?}", question.answer(choice.clone())));
+        let open = read
+            .requests
+            .iter()
+            .find(|request| request.id().as_str() == "r-open")
+            .expect("the open question");
+        for answer in [
+            Answer::Choice("SECRET-value".into()),
+            Answer::Text("SECRET-words".into()),
+        ] {
+            let respond = open
+                .answer(answers([("color", answer)]))
+                .expect("an answer the question takes");
+            shown.push(format!("{respond:?}"));
+        }
         shown.push(format!(
             "{:?} {:?}",
             Answer::Text("SECRET-words".into()),
@@ -1984,6 +2048,38 @@ mod tests {
         ));
         for text in shown {
             assert!(!text.contains("SECRET"), "{text}");
+        }
+    }
+
+    /// T3 Code writes `createdAt` as an ISO 8601 time, and `Debug` shows it only when it reads as
+    /// one: anything else there is server text.
+    #[test]
+    fn created_at_shows_in_debug_only_when_it_reads_as_a_timestamp() {
+        let with_created_at = |created_at: &str| {
+            let mut record = record(REQUEST, "command", "pending");
+            record["createdAt"] = json!(created_at);
+            one(projection(vec![record], vec![approval_item(REQUEST)]))
+        };
+        for time in [
+            "2026-12-20T04:54:17.895Z",
+            "2026-12-20T04:54:17Z",
+            "2026-12-20T04:54:17.895+02:00",
+        ] {
+            let request = with_created_at(time);
+            assert_eq!(request.created_at(), time);
+            assert!(format!("{request:?}").contains(time), "{time}");
+        }
+        for text in [
+            "SECRET",
+            "2026-12-20T04:54:17.895Z SECRET",
+            "2026-12-20 SECRET",
+            "",
+        ] {
+            let request = with_created_at(text);
+            assert_eq!(request.created_at(), text);
+            let shown = format!("{request:?}");
+            assert!(!shown.contains("SECRET"), "{shown}");
+            assert!(shown.contains("created_at: <redacted>"), "{shown}");
         }
     }
 
