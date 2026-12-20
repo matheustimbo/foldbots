@@ -12,8 +12,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::{Request, Response, StatusCode};
 use http_body_util::combinators::UnsyncBoxBody;
-use http_body_util::{BodyExt, Full};
-use hyper::body::Incoming;
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use hyper::body::{Body as _, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
@@ -27,6 +27,11 @@ use crate::upstream::{Upstream, drop_hop_by_hop};
 
 /// The socket's file name inside the exit's directory.
 pub const SOCKET_NAME: &str = "egress.sock";
+
+/// The largest request body an exit accepts, 32 MiB. The model API caps a Messages request at
+/// 32 MB, and images travel inside it as base64, so a call with several large images fits and
+/// nothing a model would accept is cut. Each request in flight holds its body in memory once.
+pub const MAX_REQUEST_BODY: usize = 32 * 1024 * 1024;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -173,8 +178,9 @@ async fn handle<T: ToolsEndpoint>(
         Route::Model => forward(&shared, request).await,
         Route::Tools => {
             let (mut parts, incoming) = request.into_parts();
-            let Ok(bytes) = read_body(incoming).await else {
-                return Ok(status(StatusCode::BAD_REQUEST));
+            let bytes = match read_body(incoming).await {
+                Ok(bytes) => bytes,
+                Err(refusal) => return Ok(refusal),
             };
             drop_hop_by_hop(&mut parts.headers);
             shared
@@ -189,8 +195,9 @@ async fn handle<T: ToolsEndpoint>(
 /// body, as hyper does when the bot hangs up, drops the upstream connection.
 async fn forward<T>(shared: &Shared<T>, request: Request<Incoming>) -> Response<ExitBody> {
     let (parts, incoming) = request.into_parts();
-    let Ok(bytes) = read_body(incoming).await else {
-        return status(StatusCode::BAD_REQUEST);
+    let bytes = match read_body(incoming).await {
+        Ok(bytes) => bytes,
+        Err(refusal) => return refusal,
     };
     let upstream = &shared.upstream;
     let sent = shared
@@ -208,8 +215,17 @@ async fn forward<T>(shared: &Shared<T>, request: Request<Incoming>) -> Response<
     answer.map(|stream| stream.map_err(Into::into).boxed_unsync())
 }
 
-async fn read_body(incoming: Incoming) -> Result<Bytes, hyper::Error> {
-    Ok(incoming.collect().await?.to_bytes())
+/// Reads the bot's whole body, up to [`MAX_REQUEST_BODY`]. A failure is the answer to give.
+async fn read_body(incoming: Incoming) -> Result<Bytes, Response<ExitBody>> {
+    // A declared length over the cap is refused before any of the body is read.
+    if incoming.size_hint().lower() > MAX_REQUEST_BODY as u64 {
+        return Err(status(StatusCode::PAYLOAD_TOO_LARGE));
+    }
+    match Limited::new(incoming, MAX_REQUEST_BODY).collect().await {
+        Ok(collected) => Ok(collected.to_bytes()),
+        Err(error) if error.is::<LengthLimitError>() => Err(status(StatusCode::PAYLOAD_TOO_LARGE)),
+        Err(_) => Err(status(StatusCode::BAD_REQUEST)),
+    }
 }
 
 fn status(code: StatusCode) -> Response<ExitBody> {
