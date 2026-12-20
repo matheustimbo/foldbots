@@ -517,3 +517,41 @@ async fn a_path_with_multibyte_text_at_the_cut_is_logged_without_a_panic() {
     let logged = format!("/{}", "a".repeat(LOGGED_PATH_LEN - 2));
     assert_eq!(exit.decisions(), [decision(Route::Refused, "GET", &logged)]);
 }
+
+#[tokio::test]
+async fn a_bot_that_hangs_up_before_the_answer_starts_cancels_the_upstream_call() {
+    // A raw upstream that reads the request, answers nothing, and waits to see its connection
+    // close.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let origin = format!("http://{}", listener.local_addr().expect("addr"));
+    let (arrived_tx, arrived) = oneshot::channel();
+    let (closed_tx, closed) = oneshot::channel();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 4096];
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = stream.read(&mut buffer).await.expect("read");
+            request.extend_from_slice(&buffer[..n]);
+        }
+        let _ = arrived_tx.send(());
+        let mut rest = Vec::new();
+        let _ = stream.read_to_end(&mut rest).await;
+        let _ = closed_tx.send(());
+    });
+    let lab = Lab::new();
+    let tools = Tools::default();
+    let exit = lab.exit("bot-a", &origin, &tools);
+
+    let mut bot = UnixStream::connect(exit.socket()).await.expect("connect");
+    bot.write_all(b"POST /v1/messages HTTP/1.1\r\nhost: x\r\ncontent-length: 2\r\n\r\n{}")
+        .await
+        .expect("write");
+    within("request reaches the upstream", arrived)
+        .await
+        .expect("arrived");
+    drop(bot);
+    within("upstream sees its connection close", closed)
+        .await
+        .expect("closed");
+}
