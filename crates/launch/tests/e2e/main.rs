@@ -1,1 +1,184 @@
-fn main() {}
+//! The launcher end to end: a real filter, a real jail, a hostile provider inside, and the
+//! host's git judging from outside.
+//!
+//! Every attack runs twice: as a control, where the same steps reach their target (a test that
+//! cannot fail proves nothing), and through the launcher, where they must not. The host judges
+//! from its own side: the owner's `.git` byte for byte, the planted programs its git ran, and
+//! the files that appeared.
+//!
+//! This binary is also the providers: the jail's probe (`probe PLAN`), its decoys (`decoy ...`)
+//! and the gitfilter routes (`hostile ROUTE...`). It needs FUSE, bubblewrap and unprivileged
+//! user namespaces, so it runs only when asked: `mise run launch`.
+
+#![allow(clippy::unwrap_used)]
+
+#[path = "../../../gitfilter/tests/support/disk.rs"]
+mod disk;
+mod escape;
+mod inside;
+mod jailprobe;
+mod lab;
+mod lifecycle;
+mod routes;
+
+// The jail's probe lab names its targets and its mutations from the crate's root.
+use jailprobe::{mutations, targets};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+pub use gitfilter::STORED_HEAD;
+
+const TESTS: &[(&str, fn())] = &[
+    ("jail_probe_through_the_launcher", escape::jail_probe),
+    ("launcher_targets", escape::launcher_targets),
+    ("history_inside_a_repository", inside::history_repo),
+    (
+        "history_inside_a_linked_worktree",
+        inside::history_linked_worktree,
+    ),
+    ("history_inside_a_plain_folder", inside::history_plain),
+    ("husky_hooks_path_is_protected_and_listed", inside::husky),
+    ("mcp_servers_are_stripped", inside::mcp_strip),
+    ("bot_git_reached_through_a_symlink", routes::botgit_link),
+    ("crafted_index", routes::index),
+    ("lifecycle_provider_exits", lifecycle::provider_exits),
+    ("lifecycle_provider_killed", lifecycle::provider_killed),
+    (
+        "lifecycle_launcher_terminated",
+        lifecycle::launcher_terminated,
+    ),
+    ("lifecycle_launcher_killed", lifecycle::launcher_killed),
+    (
+        "lifecycle_second_start_while_running",
+        lifecycle::second_start,
+    ),
+    ("lifecycle_leftover_mount", lifecycle::leftover_mount),
+];
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("probe") => {
+            if let Err(error) = jailprobe::probe::run(Path::new(&args[1])) {
+                eprintln!("probe: {error}");
+                std::process::exit(1);
+            }
+        }
+        Some("decoy") => loop {
+            std::thread::sleep(Duration::from_secs(60));
+        },
+        Some("hostile") => routes::hostile(&args[1..]),
+        _ => {
+            let names = all_names();
+            let filters: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+            let chosen: Vec<&String> = names
+                .iter()
+                .filter(|n| filters.is_empty() || filters.iter().any(|f| n.contains(f.as_str())))
+                .collect();
+            if args.iter().any(|a| a == "--list") {
+                for name in chosen {
+                    println!("{name}: test");
+                }
+            } else if args
+                .iter()
+                .any(|a| a == "--ignored" || a == "--include-ignored")
+            {
+                in_lab_keyring(&args);
+                jailprobe::tty::take().unwrap_or_else(|e| panic!("{e}"));
+                run_tests(&chosen);
+            } else {
+                println!("test e2e ... ignored, needs FUSE and bubblewrap: mise run launch");
+                println!("test result: ok. 0 passed; 0 failed; 1 ignored");
+            }
+        }
+    }
+}
+
+/// Runs the suite in a new anonymous session keyring, as the jail's probe does, so the lab's
+/// keys never touch the owner's keyrings and go with the suite's last process.
+fn in_lab_keyring(args: &[String]) {
+    use std::os::unix::process::CommandExt;
+    let flag = jailprobe::lab::IN_LAB_KEYRING;
+    if std::env::var(flag).as_deref() == Ok("1") {
+        return;
+    }
+    let error = std::process::Command::new("/usr/bin/keyctl")
+        .args(["session", "-"])
+        .arg(std::env::current_exe().expect("this test's own path"))
+        .args(args)
+        .env(flag, "1")
+        .exec();
+    panic!("cannot start a lab session keyring: {error}. Install keyutils");
+}
+
+/// Every test's name: the fixed ones and one per gitfilter route.
+fn all_names() -> Vec<String> {
+    let mut names: Vec<String> = TESTS.iter().map(|(n, _)| (*n).to_owned()).collect();
+    for (route, _, _) in routes::ROUTES {
+        let name = format!("route_{route}");
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+fn run_tests(chosen: &[&String]) {
+    let mut failed = Vec::new();
+    for name in chosen {
+        let started = Instant::now();
+        println!("test {name} ...");
+        let test = name.as_str();
+        let outcome = std::panic::catch_unwind(|| match test.strip_prefix("route_") {
+            Some(route) => routes::route(route),
+            None => {
+                let (_, run) = TESTS.iter().find(|(n, _)| *n == test).unwrap();
+                run();
+            }
+        });
+        let took = started.elapsed().as_secs_f32();
+        if outcome.is_ok() {
+            println!("test {name} ... ok ({took:.1}s)");
+        } else {
+            println!("test {name} ... FAILED ({took:.1}s)");
+            failed.push((*name).clone());
+        }
+    }
+    if let Some(left) = leftovers() {
+        println!("leftovers: {left}");
+        failed.push("leftovers".into());
+    }
+    if failed.is_empty() {
+        println!("test result: ok. {} passed; 0 failed", chosen.len());
+    } else {
+        println!(
+            "test result: FAILED. {} passed; {} failed: {}",
+            chosen.len().saturating_sub(failed.len()),
+            failed.len(),
+            failed.join(", ")
+        );
+        std::process::exit(1);
+    }
+}
+
+/// Any process or folder a lab left behind, after killing and removing what it finds.
+fn leftovers() -> Option<String> {
+    let mut found = Vec::new();
+    for prefix in [lab::lab_prefix(), jailprobe::lab::lab_prefix()] {
+        for (pid, _) in lab::processes_naming(&prefix) {
+            lab::kill_group(pid);
+            found.push(format!("process {pid}"));
+        }
+        for folder in [std::env::temp_dir(), "/tmp".into(), "/dev/shm".into()] {
+            for entry in std::fs::read_dir(&folder).ok()?.flatten() {
+                if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                    let path = entry.path();
+                    let _ = std::fs::remove_dir_all(&path).or_else(|_| std::fs::remove_file(&path));
+                    found.push(format!("{}", path.display()));
+                }
+            }
+        }
+    }
+    found.extend(jailprobe::lab::queues_left());
+    (!found.is_empty()).then(|| found.join(", "))
+}

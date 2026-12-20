@@ -30,6 +30,10 @@ run = "scripts/contract.sh"
 description = "The .git filter's tests that mount a real FUSE filesystem and judge from the host"
 run = "scripts/gitfilter.sh"
 
+[tasks.launch]
+description = "The launcher end to end: a hostile provider in the jail over a real .git filter mount, judged from the host"
+run = "scripts/launch.sh"
+
 [tasks.client-contract-gen]
 extends = "client-contract-tools"
 description = "Client contract: regenerate schema.json, the current version's fixtures, and the TypeScript and Dart packages"
