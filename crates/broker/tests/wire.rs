@@ -367,3 +367,81 @@ async fn arguments_past_their_bounds_are_refused_before_the_engine() {
     }
     assert_eq!(lab.engine.launches().len(), 1);
 }
+
+/// Every refused tool call gets the same status, headers and bytes, whatever the reason, in the
+/// framing the client asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_refusal_reads_the_same_in_each_framing() {
+    for accept in [JSON_ONLY, BOTH] {
+        let mut lab = Lab::new(&strict_policy(1, 0));
+        let green = Client {
+            accept,
+            ..Client::new(&lab.exit_socket("green"))
+        };
+        let red = Client {
+            accept,
+            ..Client::new(&lab.exit_socket("red"))
+        };
+        let launch = json!({ "projectId": "p-green", "prompt": "x" });
+        let mut refusals = vec![
+            (Reason::NotATool, green.tool("thread_send", json!({})).await),
+            (
+                Reason::BadArguments,
+                green.tool("thread_read", json!({})).await,
+            ),
+            (
+                Reason::OutOfScope,
+                green
+                    .tool("thread_read", json!({ "threadId": "t-blue" }))
+                    .await,
+            ),
+            (
+                Reason::OutOfScope,
+                green
+                    .tool("thread_list", json!({ "projectId": "p-blue" }))
+                    .await,
+            ),
+            (
+                Reason::Budget,
+                green.tool("thread_launch", launch.clone()).await,
+            ),
+            (
+                Reason::Authorization,
+                green
+                    .tool(
+                        "thread_launch",
+                        json!({ "projectId": "p-green", "prompt": "x", "authorization": "no" }),
+                    )
+                    .await,
+            ),
+            (
+                Reason::UnknownBot,
+                red.tool("project_list", json!({})).await,
+            ),
+        ];
+        lab.write_policy("{");
+        assert!(lab.broker.reload().is_err());
+        refusals.push((
+            Reason::NoPolicy,
+            green.tool("project_list", json!({})).await,
+        ));
+
+        let first = &refusals[0].1;
+        assert_eq!(first.allowed(), None);
+        for (reason, answer) in &refusals {
+            assert_eq!(
+                (answer.status, &answer.headers, &answer.body),
+                (first.status, &first.headers, &first.body),
+                "{reason:?} with accept {accept}"
+            );
+        }
+        let streamed = first.content_type == "text/event-stream";
+        assert_eq!(streamed, accept == BOTH, "{accept}: {first:?}");
+        let logged: Vec<_> = lab.broker.decisions().iter().map(|d| d.verdict).collect();
+        let expected: Vec<_> = refusals
+            .iter()
+            .map(|(reason, _)| Verdict::Refused(*reason))
+            .collect();
+        assert_eq!(logged, expected);
+    }
+}

@@ -42,7 +42,8 @@
 //!   message texts are cut to the bounds in [`gate`]; prompts, titles and ids in arguments are
 //!   bounded by the tool schemas in [`tools`].
 //! - **One refusal each.** A refused tool call, whatever the reason, gets one result with
-//!   `isError` and the text `refused`. A message the wire does not serve gets
+//!   `isError` and the text `refused`, framed as JSON or as an event stream by what the client
+//!   accepts and nothing else. A message the wire does not serve gets
 //!   [`wire::REFUSED`] with 400. `GET` and `DELETE` get 405, as the MCP spec asks.
 //! - **The log is shape only.** [`Broker::decisions`] holds, per call, the bot, what it asked
 //!   for and the verdict with its reason. A tool call is logged even when it is dropped at an

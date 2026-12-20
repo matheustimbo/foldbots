@@ -293,6 +293,8 @@ struct OpenExit {
 pub struct Answer {
     pub status: StatusCode,
     pub content_type: String,
+    /// Every header but `date`, which tells only when the answer was sent.
+    pub headers: Vec<(String, String)>,
     pub body: String,
 }
 
@@ -364,6 +366,15 @@ impl Client {
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
             .to_owned();
+        let headers = response
+            .headers()
+            .iter()
+            .filter(|(name, _)| *name != "date")
+            .map(|(name, value)| {
+                let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
+                (name.as_str().to_owned(), value)
+            })
+            .collect();
         let bytes = within("response body", response.into_body().collect())
             .await
             .expect("body")
@@ -371,6 +382,7 @@ impl Client {
         Answer {
             status,
             content_type,
+            headers,
             body: String::from_utf8_lossy(&bytes).into_owned(),
         }
     }

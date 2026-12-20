@@ -135,19 +135,27 @@ impl<E: Engine> Broker<E> {
             .and_then(|params| serde_json::from_value::<CallParams>(params).ok())
             .ok_or(Unparsed::NotATool)
             .and_then(|params| tools::parse(&params.name, params.arguments));
+        // A call that does not parse is refused in the same framing as one the gate refuses, so
+        // the framing tells nothing of the reason.
         let call = match parsed {
-            Ok(call) => call,
+            Ok(call) => Some(call),
             Err(unparsed) => {
                 let (asked, reason) = match unparsed {
                     Unparsed::NotATool => (Asked::UnknownTool, Reason::NotATool),
                     Unparsed::BadArguments(op) => (Asked::Tool(op), Reason::BadArguments),
                 };
                 self.note(&bot, asked, Verdict::Refused(reason));
-                return json_answer(&id, tool_result(None));
+                None
             }
         };
         let broker = self.clone();
-        let result = async move { tool_result(broker.run(&bot, call).await) };
+        let result = async move {
+            let value = match call {
+                Some(call) => broker.run(&bot, call).await,
+                None => None,
+            };
+            tool_result(value)
+        };
         if !streams {
             return json_answer(&id, result.await);
         }
