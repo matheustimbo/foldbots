@@ -168,6 +168,12 @@ and no `supportsFeedback`.
 
 ### Answering
 
+- The checks below guard against mistakes in the code that calls the adapter. They are not a
+  security boundary against that code: a caller can decode a `PendingRequests` from JSON of its
+  own, since every `Rpc::Response` and `StreamRpc::Item` implements `Deserialize`, and can send a
+  command it wrote by hand through the public `Rpc` trait, as the contract tests do. Private
+  fields stop the calling code from editing by mistake what T3 Code sent. T3 Code itself, and
+  later the project's broker, are the boundaries.
 - `runtime-request.respond` with `decision` reaches Codex as `{"decision": …}`. With
   `answers: {"color": "Blue"}` it reaches Codex as `{"answers": {"color": {"answers": ["Blue"]}}}`.
   (`an_approval_and_answers_reach_the_agent`)

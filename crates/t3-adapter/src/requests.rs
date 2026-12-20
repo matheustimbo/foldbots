@@ -124,9 +124,9 @@ pub enum ResponseCapability {
 
 /// A request that waits for an answer.
 ///
-/// Only T3 Code's answers make one, and an answer is made only from one, so an answer names a
-/// request T3 Code sent and holds what that request offered. A caller can neither build one nor
-/// change one:
+/// The adapter makes one only by decoding T3 Code's answers, and makes an answer only from one,
+/// so code that uses these types as meant answers a request T3 Code sent with what that request
+/// offered. The fields are private, so such code cannot edit what T3 Code sent by mistake:
 ///
 /// ```compile_fail
 /// # use t3_adapter::{ids::ThreadId, requests::PendingRequest};
@@ -164,6 +164,13 @@ pub enum ResponseCapability {
 ///     QuestionOption { value: None, ..option.clone() }
 /// }
 /// ```
+///
+/// This guards against mistakes in the code that calls the adapter. It is not a security
+/// boundary against that code. [`PendingRequests`] and [`RequestStreamItem`] implement
+/// `Deserialize`, as an [`Rpc::Response`](crate::rpc::Rpc::Response) and a
+/// [`StreamRpc::Item`](crate::rpc::StreamRpc::Item) must, so a caller can decode a request from
+/// JSON of its own. [`Rpc`](crate::rpc::Rpc) is a public trait, so a caller can also send a
+/// command it wrote by hand. The boundaries are T3 Code itself and, later, the project's broker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingRequest {
     id: RuntimeRequestId,

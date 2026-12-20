@@ -138,7 +138,9 @@ impl Rpc for GetPendingRequests {
 
 /// `runtime-request.respond`: an answer to a pending request. Only the request makes one, with
 /// [`PendingRequest::decide`], [`PendingRequest::decline_with_feedback`], or
-/// [`PendingRequest::answer`], so it holds an answer the request offered.
+/// [`PendingRequest::answer`], so it holds an answer the request offered. That guards against a
+/// mistake in the calling code, not against code that means to send something else: see
+/// [`PendingRequest`].
 ///
 /// Sending the same value again is a retry: it carries the same command id.
 #[derive(Clone, Debug, Serialize)]
