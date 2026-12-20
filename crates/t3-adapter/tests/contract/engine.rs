@@ -1,0 +1,209 @@
+//! `T3Engine`, the broker's engine, against real T3 Code servers: the shapes its unit tests
+//! (`tests/engine.rs`) assume.
+
+use std::collections::HashMap;
+
+use broker::{BotId, Engine, Launch};
+use t3_adapter::T3Engine;
+use t3_adapter::ids::ProjectId;
+use t3_adapter::model::ThreadOnly;
+use t3_adapter::rpc::{CreateProject, GetThreadSummary};
+
+use super::*;
+
+fn engine(lab: &Lab, client: T3Client) -> T3Engine {
+    T3Engine::new(
+        client,
+        lab.cli(),
+        HashMap::from([(BotId::new("green"), model())]),
+    )
+}
+
+fn port_project(project: &ProjectId) -> broker::ProjectId {
+    broker::ProjectId::parse(project.as_str()).expect("a T3 Code project id is a port id")
+}
+
+fn port_thread(thread: &ThreadId) -> broker::ThreadId {
+    broker::ThreadId::parse(thread.as_str()).expect("a T3 Code thread id is a port id")
+}
+
+/// `t3 thread list --project=<id> --json` lists the project's threads, and only those, in the
+/// shape the engine reads.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_listing_has_the_shape_the_engine_reads() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let client = lab.operator().await;
+        let (project, first) = project_and_thread(&lab, &client).await;
+        let second = new_thread(&client, &project).await;
+        let other = client
+            .call(CreateProject {
+                project_id: ProjectId::random(),
+                command_id: CommandId::random(),
+                title: "Elsewhere".into(),
+                workspace_root: lab.dir().join("elsewhere"),
+                create_workspace_root_if_missing: true,
+                default_model_selection: model(),
+            })
+            .await
+            .expect("a second project");
+        let elsewhere = new_thread(&client, &other.id).await;
+        let engine = engine(&lab, lab.operator().await);
+
+        let listed = engine
+            .threads(&port_project(&project))
+            .await
+            .expect("the listing reads");
+        let mut ids: Vec<&str> = listed.iter().map(|t| t.id.as_str()).collect();
+        ids.sort_unstable();
+        let mut expected = vec![first.as_str(), second.as_str()];
+        expected.sort_unstable();
+        assert_sent!(ids, expected, "the listed thread ids");
+        assert!(!ids.contains(&elsewhere.as_str()));
+        assert!(
+            listed.iter().all(|t| t.title == "Lab thread"),
+            "the listed titles are not the threads' titles"
+        );
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// A thread T3 Code does not have: `getThreadProjection` fails with the cause the engine reads
+/// as not found, and the engine answers `None` for both its lookups.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_missing_thread_is_not_found() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let client = lab.operator().await;
+        let missing = ThreadId::random();
+        let answer = client.call(GetThreadSummary::new(missing.clone())).await;
+        let Err(T3Error::Rejected { cause, .. }) = &answer else {
+            panic!("a missing thread answered {}", outcome(&answer));
+        };
+        let failure = &cause[0];
+        assert_sent!(cause.as_array().map(Vec::len), Some(1), "the causes");
+        assert_sent!(failure["_tag"], "Fail", "the cause's tag");
+        assert_sent!(
+            failure["error"]["_tag"],
+            "OrchestrationV2GetThreadProjectionError",
+            "the error's tag"
+        );
+        assert_sent!(
+            failure["error"]["cause"]["cause"]["name"],
+            "ProjectionStoreThreadNotFoundError",
+            "the error's root cause"
+        );
+
+        let engine = engine(&lab, client);
+        let missing = port_thread(&missing);
+        assert!(matches!(engine.locate(&missing).await, Ok(None)));
+        assert!(matches!(engine.thread(&missing).await, Ok(None)));
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// Locating answers the thread's project with no message; reading answers the messages.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn locating_answers_the_project_and_no_message() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let client = lab.operator().await;
+        let (project, thread) = project_and_thread(&lab, &client).await;
+        let text = marker("located");
+        dispatch(&client, Command::MessageDispatch(deferred(&thread, &text))).await;
+
+        #[derive(serde::Deserialize)]
+        struct Raw {
+            thread: serde_json::Value,
+            messages: Vec<serde_json::Value>,
+        }
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RawSummary {
+            thread_id: ThreadId,
+            fields: [&'static str; 0],
+        }
+        impl Rpc for RawSummary {
+            const TAG: &'static str = "orchestration.getThreadProjection";
+            type Response = Raw;
+        }
+        let raw = client
+            .call(RawSummary {
+                thread_id: thread.clone(),
+                fields: [],
+            })
+            .await
+            .expect("the summary");
+        assert!(raw.messages.is_empty(), "the summary carried messages");
+        assert_sent!(
+            raw.thread["projectId"],
+            project.as_str(),
+            "the summary's project"
+        );
+        let _: ThreadOnly = client
+            .call(GetThreadSummary::new(thread.clone()))
+            .await
+            .expect("the summary reads");
+
+        let engine = engine(&lab, client);
+        let located = engine.locate(&port_thread(&thread)).await;
+        assert!(matches!(located, Ok(Some(ref p)) if *p == port_project(&project)));
+        let view = engine
+            .thread(&port_thread(&thread))
+            .await
+            .expect("the read")
+            .expect("the thread");
+        assert!(
+            view.messages
+                .iter()
+                .any(|m| m.text == text && m.role == broker::Role::User)
+        );
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// A launch, as far as a lab without a provider lets it go: T3 Code takes both commands, the
+/// thread exists in the project on the bot's instance, and its first message is the prompt. The
+/// run that message starts finds no provider binary, so it stops there, before any model call.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_launch_creates_the_thread_and_its_first_message() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let client = lab.operator().await;
+        let (project, _) = project_and_thread(&lab, &client).await;
+        let engine = engine(&lab, lab.operator().await);
+        let prompt = marker("launched");
+        let launch = Launch {
+            project: port_project(&project),
+            title: Some("Delegated".into()),
+            prompt: prompt.clone(),
+        };
+        let launched = engine
+            .launch(&BotId::new("green"), &launch)
+            .await
+            .expect("the launch");
+        assert!(matches!(
+            engine.locate(&launched).await,
+            Ok(Some(ref p)) if *p == launch.project
+        ));
+        let thread = ThreadId::new(launched.as_str());
+        let stored = projection(&client, &thread).await;
+        assert_sent!(stored.thread.title, "Delegated", "the launched title");
+        let first = stored
+            .messages
+            .iter()
+            .find(|m| m.text == prompt)
+            .expect("the prompt is the thread's message");
+        assert_sent!(first.role, Role::User, "the prompt's role");
+        dispatch(&client, Command::ThreadStop { thread_id: thread }).await;
+        lab.finish().await;
+    })
+    .await;
+}
