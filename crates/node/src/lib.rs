@@ -51,7 +51,9 @@
 //! - **One exit per directory.** At open, a leftover socket is removed only when nothing answers
 //!   on it. One that answers fails with [`ExitError::SocketInUse`] and is left alone, so each
 //!   exit needs its own directory. A symlink or any other file in the socket's place is left
-//!   alone too, and the exit does not open. Dropping the exit removes its socket.
+//!   alone too, and the exit does not open. Dropping the exit removes its socket, through a
+//!   handle of the directory and only while the entry is still the socket it bound, so a newer
+//!   socket in the same place is left alone.
 //! - **Every request is logged, and only its shape.** [`Exit::decisions`] holds the route, the
 //!   method, and the path without its query, cut to [`LOGGED_PATH_LEN`] bytes.
 //!

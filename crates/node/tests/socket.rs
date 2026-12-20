@@ -321,3 +321,21 @@ async fn a_symlinked_parent_resolves_and_the_socket_path_is_canonical() {
     assert!(is_socket(&real.join("bot-a-egress").join(SOCKET_NAME)));
     serves(&exit).await;
 }
+
+#[tokio::test]
+async fn dropping_an_old_exit_leaves_a_newer_socket_in_its_place_alone() {
+    let lab = Lab::new();
+    let config = lab.config("bot-a", "http://127.0.0.1:9", UpstreamAuth::BotSupplied);
+    let dir = config.dir.clone();
+    let old = Exit::open(config, Tools::default()).expect("old exit");
+    let socket = old.socket().to_owned();
+    // The old exit's entry goes, and a newer exit binds in its place.
+    fs::remove_file(&socket).expect("remove the old socket");
+    let mut config = lab.config("bot-b", "http://127.0.0.1:9", UpstreamAuth::BotSupplied);
+    config.dir = dir;
+    let new = Exit::open(config, Tools::default()).expect("newer exit");
+
+    drop(old);
+    assert!(is_socket(&socket), "the old exit removed the newer socket");
+    serves(&new).await;
+}

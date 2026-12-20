@@ -13,7 +13,7 @@ use std::io;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat};
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketType};
 use tokio::net::UnixListener;
@@ -29,11 +29,39 @@ pub const MAX_SOCKET_PATH: usize = 107;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub const MAX_SOCKET_PATH: usize = 103;
 
+/// A socket bound by [`bind`]: its listener, its canonical path, and its entry.
+pub(crate) struct Bound {
+    pub(crate) listener: UnixListener,
+    pub(crate) path: PathBuf,
+    pub(crate) entry: Entry,
+}
+
+/// A bound socket's entry, held through an open handle of its directory, with the file it was
+/// bound as.
+pub(crate) struct Entry {
+    dir: OwnedFd,
+    name: &'static str,
+    bound: Stat,
+}
+
+impl Entry {
+    /// Removes the entry if it is still the socket that was bound. It goes through the
+    /// directory's handle, so a relative path or a changed working directory does not matter,
+    /// and a newer socket in the same place is left alone. Best effort.
+    pub(crate) fn remove(&self) {
+        let ours = rustix::fs::statat(&self.dir, self.name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(
+            |found| (found.st_dev, found.st_ino) == (self.bound.st_dev, self.bound.st_ino),
+        );
+        if ours {
+            let _ = rustix::fs::unlinkat(&self.dir, self.name, AtFlags::empty());
+        }
+    }
+}
+
 /// Makes `dir` a directory only its owner can enter, clears a leftover socket named `name` in
 /// it, and binds a new one only its owner can connect to. Anything else in the socket's place
-/// stays, and the call fails. Every check that can fail runs before the step it guards. The path
-/// returned is the socket's canonical path.
-pub(crate) fn bind(dir: &Path, name: &str) -> Result<(UnixListener, PathBuf), ExitError> {
+/// stays, and the call fails. Every check that can fail runs before the step it guards.
+pub(crate) fn bind(dir: &Path, name: &'static str) -> Result<Bound, ExitError> {
     let invalid_dir = |reason| ExitError::InvalidSocketDir {
         path: dir.to_owned(),
         reason,
@@ -106,7 +134,17 @@ pub(crate) fn bind(dir: &Path, name: &str) -> Result<(UnixListener, PathBuf), Ex
     let listener = UnixListener::bind(&socket).map_err(ExitError::io("bind exit socket"))?;
     rustix::fs::chmodat(&dir_fd, name, Mode::from_raw_mode(0o600), AtFlags::empty())
         .map_err(io_error("make socket owner-only"))?;
-    Ok((listener, socket))
+    let bound = rustix::fs::statat(&dir_fd, name, AtFlags::SYMLINK_NOFOLLOW)
+        .map_err(io_error("stat the bound socket"))?;
+    Ok(Bound {
+        listener,
+        path: socket,
+        entry: Entry {
+            dir: dir_fd,
+            name,
+            bound,
+        },
+    })
 }
 
 fn open_dir(

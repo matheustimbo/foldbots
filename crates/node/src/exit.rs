@@ -104,8 +104,9 @@ pub struct ExitConfig {
     pub bot: BotId,
     /// The directory that holds the socket, one per exit. Its parent must exist. Every directory
     /// from the root down to the parent's canonical path must belong to this process's user or
-    /// to root, and be closed to writes from group and others unless it is sticky. The sandbox
-    /// sees this directory, read-only, and nothing else of the host.
+    /// to root, and be closed to writes from group and others unless it is sticky. A relative
+    /// path resolves against the working directory at open, and the exit keeps working after
+    /// that changes. The sandbox sees this directory, read-only, and nothing else of the host.
     pub dir: PathBuf,
     pub upstream: Upstream,
     /// This exit's share of the host. [`Limits::default`] unless the host says otherwise.
@@ -116,6 +117,7 @@ pub struct ExitConfig {
 pub struct Exit {
     bot: BotId,
     socket: PathBuf,
+    entry: socket::Entry,
     log: Arc<DecisionLog>,
     serving: JoinHandle<()>,
 }
@@ -149,7 +151,7 @@ impl Exit {
         let limits = config.limits;
         limits.check()?;
         let client = config.upstream.client(limits.upstream_silence)?;
-        let (listener, socket) = socket::bind(&config.dir, SOCKET_NAME)?;
+        let bound = socket::bind(&config.dir, SOCKET_NAME)?;
         let log = Arc::new(DecisionLog::default());
         let shared = Arc::new(Shared {
             bot: config.bot.clone(),
@@ -161,9 +163,10 @@ impl Exit {
         });
         Ok(Self {
             bot: config.bot,
-            socket,
+            socket: bound.path,
+            entry: bound.entry,
             log,
-            serving: tokio::spawn(serve(listener, shared, limits.max_connections)),
+            serving: tokio::spawn(serve(bound.listener, shared, limits.max_connections)),
         })
     }
 
@@ -179,10 +182,12 @@ impl Exit {
 
 impl Drop for Exit {
     fn drop(&mut self) {
+        // The entry goes first, while the listener still answers: until then `open` refuses this
+        // place, so no newer exit can have bound there. Aborting closes the listener on another
+        // thread, after which a newer exit may replace the socket at any time, and the entry
+        // check leaves such a socket alone anyway.
+        self.entry.remove();
         self.serving.abort();
-        // Best effort. No other exit can own this path while this one is open: `open` refuses a
-        // socket that answers.
-        let _ = std::fs::remove_file(&self.socket);
     }
 }
 
