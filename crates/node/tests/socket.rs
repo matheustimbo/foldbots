@@ -5,7 +5,7 @@ mod support;
 use std::fs;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
 
-use node::{Exit, ExitError, SOCKET_NAME};
+use node::{Exit, ExitError, SOCKET_NAME, UpstreamAuth};
 use support::*;
 
 fn mode(path: &std::path::Path) -> u32 {
@@ -24,7 +24,7 @@ async fn serves(exit: &Exit) {
 #[tokio::test]
 async fn the_directory_is_private_and_the_socket_is_owner_only() {
     let lab = Lab::new();
-    let config = lab.config("bot-a", "http://127.0.0.1:9", None);
+    let config = lab.config("bot-a", "http://127.0.0.1:9", UpstreamAuth::BotSupplied);
     let dir = config.dir.clone();
     let exit = Exit::open(config, Tools::default()).expect("open");
     assert_eq!(exit.socket(), dir.join(SOCKET_NAME));
@@ -42,7 +42,7 @@ async fn the_directory_is_private_and_the_socket_is_owner_only() {
 #[tokio::test]
 async fn an_existing_directory_is_made_private() {
     let lab = Lab::new();
-    let config = lab.config("bot-a", "http://127.0.0.1:9", None);
+    let config = lab.config("bot-a", "http://127.0.0.1:9", UpstreamAuth::BotSupplied);
     fs::create_dir(&config.dir).expect("mkdir");
     fs::set_permissions(&config.dir, fs::Permissions::from_mode(0o755)).expect("chmod");
     let dir = config.dir.clone();
@@ -54,7 +54,7 @@ async fn an_existing_directory_is_made_private() {
 #[tokio::test]
 async fn a_leftover_socket_is_replaced() {
     let lab = Lab::new();
-    let config = lab.config("bot-a", "http://127.0.0.1:9", None);
+    let config = lab.config("bot-a", "http://127.0.0.1:9", UpstreamAuth::BotSupplied);
     fs::create_dir(&config.dir).expect("mkdir");
     let leftover = config.dir.join(SOCKET_NAME);
     drop(std::os::unix::net::UnixListener::bind(&leftover).expect("leftover"));
@@ -89,7 +89,11 @@ async fn anything_else_in_the_socket_place_is_left_alone() {
         ("directory", |at, _| fs::create_dir(at).expect("mkdir")),
     ];
     for (i, (what, plant)) in plants.into_iter().enumerate() {
-        let config = lab.config(&format!("bot-{i}"), "http://127.0.0.1:9", None);
+        let config = lab.config(
+            &format!("bot-{i}"),
+            "http://127.0.0.1:9",
+            UpstreamAuth::BotSupplied,
+        );
         fs::create_dir(&config.dir).expect("mkdir");
         let at = config.dir.join(SOCKET_NAME);
         plant(&at, &target);
@@ -114,7 +118,7 @@ async fn a_socket_directory_that_is_not_a_directory_is_refused() {
     let elsewhere = lab.path("elsewhere");
     fs::create_dir(&elsewhere).expect("mkdir");
 
-    let config = lab.config("bot-link", "http://127.0.0.1:9", None);
+    let config = lab.config("bot-link", "http://127.0.0.1:9", UpstreamAuth::BotSupplied);
     symlink(&elsewhere, &config.dir).expect("symlink");
     assert!(matches!(
         Exit::open(config, Tools::default()),
@@ -122,7 +126,7 @@ async fn a_socket_directory_that_is_not_a_directory_is_refused() {
     ));
     assert!(fs::read_dir(&elsewhere).expect("read").next().is_none());
 
-    let config = lab.config("bot-file", "http://127.0.0.1:9", None);
+    let config = lab.config("bot-file", "http://127.0.0.1:9", UpstreamAuth::BotSupplied);
     fs::write(&config.dir, "").expect("write");
     assert!(matches!(
         Exit::open(config, Tools::default()),
@@ -137,11 +141,11 @@ fn is_socket(path: &std::path::Path) -> bool {
 #[tokio::test]
 async fn a_live_socket_is_not_taken_over() {
     let lab = Lab::new();
-    let config = lab.config("bot-a", "http://127.0.0.1:9", None);
+    let config = lab.config("bot-a", "http://127.0.0.1:9", UpstreamAuth::BotSupplied);
     let dir = config.dir.clone();
     let first = Exit::open(config, Tools::default()).expect("first exit");
 
-    let mut second = lab.config("bot-b", "http://127.0.0.1:9", None);
+    let mut second = lab.config("bot-b", "http://127.0.0.1:9", UpstreamAuth::BotSupplied);
     second.dir = dir.clone();
     match Exit::open(second, Tools::default()) {
         Err(ExitError::SocketInUse { path }) => assert_eq!(path, first.socket()),
@@ -163,7 +167,7 @@ async fn a_parent_others_can_write_is_refused_before_anything_changes() {
         let parent = lab.path(&format!("shared-{mode:o}"));
         fs::create_dir(&parent).expect("mkdir");
         fs::set_permissions(&parent, fs::Permissions::from_mode(mode)).expect("chmod");
-        let mut config = lab.config("bot-a", "http://127.0.0.1:9", None);
+        let mut config = lab.config("bot-a", "http://127.0.0.1:9", UpstreamAuth::BotSupplied);
         config.dir = parent.join("bot-a-egress");
         match Exit::open(config, Tools::default()) {
             Err(ExitError::UnsafeSocketDir { path, .. }) => assert_eq!(path, parent),
@@ -184,7 +188,7 @@ async fn a_directory_owned_by_another_user_is_refused_before_anything_changes() 
         "this test needs a user other than root: root owns /usr, so the exit would make it private"
     );
     let lab = Lab::new();
-    let mut config = lab.config("bot-a", "http://127.0.0.1:9", None);
+    let mut config = lab.config("bot-a", "http://127.0.0.1:9", UpstreamAuth::BotSupplied);
     config.dir = "/usr".into();
     let before = mode(std::path::Path::new("/usr"));
     match Exit::open(config, Tools::default()) {
@@ -203,7 +207,7 @@ async fn a_socket_path_too_long_for_an_address_is_refused_before_anything_change
     // One byte more than an address can hold once the separator and the socket's name are added.
     let limit = node::MAX_SOCKET_PATH;
     let name_len = limit + 1 - base - 1 - 1 - SOCKET_NAME.len();
-    let mut config = lab.config("bot-a", "http://127.0.0.1:9", None);
+    let mut config = lab.config("bot-a", "http://127.0.0.1:9", UpstreamAuth::BotSupplied);
     config.dir = lab.path(&"d".repeat(name_len));
     let dir = config.dir.clone();
     assert_eq!(dir.join(SOCKET_NAME).as_os_str().len(), limit + 1);
@@ -218,7 +222,7 @@ async fn a_socket_path_too_long_for_an_address_is_refused_before_anything_change
     assert!(!dir.exists());
 
     // At the limit it opens.
-    let mut config = lab.config("bot-a", "http://127.0.0.1:9", None);
+    let mut config = lab.config("bot-a", "http://127.0.0.1:9", UpstreamAuth::BotSupplied);
     config.dir = lab.path(&"d".repeat(name_len - 1));
     let exit = Exit::open(config, Tools::default()).expect("at the limit");
     serves(&exit).await;
@@ -227,7 +231,7 @@ async fn a_socket_path_too_long_for_an_address_is_refused_before_anything_change
 #[tokio::test]
 async fn dropping_an_exit_removes_its_socket() {
     let lab = Lab::new();
-    let config = lab.config("bot-a", "http://127.0.0.1:9", None);
+    let config = lab.config("bot-a", "http://127.0.0.1:9", UpstreamAuth::BotSupplied);
     let dir = config.dir.clone();
     let exit = Exit::open(config, Tools::default()).expect("open");
     let socket = exit.socket().to_owned();
@@ -237,7 +241,7 @@ async fn dropping_an_exit_removes_its_socket() {
     assert!(dir.is_dir());
 
     // The directory takes a new exit at once.
-    let mut config = lab.config("bot-b", "http://127.0.0.1:9", None);
+    let mut config = lab.config("bot-b", "http://127.0.0.1:9", UpstreamAuth::BotSupplied);
     config.dir = dir;
     let exit = Exit::open(config, Tools::default()).expect("reopen");
     serves(&exit).await;
@@ -246,7 +250,7 @@ async fn dropping_an_exit_removes_its_socket() {
 #[test]
 fn opening_outside_a_runtime_is_an_error() {
     let lab = Lab::new();
-    let config = lab.config("bot-a", "http://127.0.0.1:9", None);
+    let config = lab.config("bot-a", "http://127.0.0.1:9", UpstreamAuth::BotSupplied);
     let dir = config.dir.clone();
     match Exit::open(config, Tools::default()) {
         Err(ExitError::NoRuntime) => {}

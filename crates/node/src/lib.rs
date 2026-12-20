@@ -15,7 +15,7 @@
 //!   no query goes to the tools endpoint. Everything else gets 403 and an empty body. Paths
 //!   compare byte for byte, so a path that only decodes or normalizes to an allowed one is
 //!   refused, as are absolute-form and `CONNECT` targets and upgrade requests.
-//! - **The credential stays on the host.** With a [`Credential`] configured, the exit removes the
+//! - **The credential stays on the host.** With [`UpstreamAuth::HostCredential`], the exit removes the
 //!   bot's `authorization` and `x-api-key` and sets its own. The credential is read from a
 //!   regular file that belongs to this process's user and allows no access to group or others,
 //!   opened without following a symlink and without blocking on a FIFO or acting on a device,
@@ -49,7 +49,9 @@
 //!   endpoint, batches and malformed JSON included. Policy is the broker's job.
 //! - **Model calls are not judged either.** No model allow-list, token budget, rate limit, cap on
 //!   the answer's size, or deadline on a long answer.
-//! - **Without a credential**, the bot's own `authorization` and `x-api-key` go upstream as sent.
+//! - **With [`UpstreamAuth::BotSupplied`]**, the bot's own `authorization` and `x-api-key` go
+//!   upstream as sent. The key then lives in the sandbox, where the model can read it and copy it
+//!   anywhere it can send text, and the exit can neither see nor revoke it.
 //! - **The upstream's answer is trusted.** Apart from hop-by-hop headers it reaches the bot as it
 //!   came.
 //! - **No idle timeout.** A bot that opens connections and sends nothing holds them. Only its own
@@ -78,4 +80,4 @@ pub use exit::{
 pub use log::{DECISIONS_KEPT, Decision, LOGGED_PATH_LEN};
 pub use route::{Route, route};
 pub use socket::MAX_SOCKET_PATH;
-pub use upstream::{Credential, CredentialKind, Upstream};
+pub use upstream::{Credential, CredentialKind, Upstream, UpstreamAuth};

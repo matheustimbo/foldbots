@@ -18,7 +18,8 @@ use hyper::body::{Frame, Incoming};
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use node::{
-    BotId, Credential, CredentialKind, Exit, ExitBody, ExitConfig, ToolsEndpoint, Upstream, body,
+    BotId, Credential, CredentialKind, Exit, ExitBody, ExitConfig, ToolsEndpoint, Upstream,
+    UpstreamAuth, body,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UnixStream};
@@ -87,17 +88,17 @@ impl Lab {
         Credential::from_file(&path, kind).expect("credential")
     }
 
-    pub fn config(&self, bot: &str, origin: &str, credential: Option<Credential>) -> ExitConfig {
+    pub fn config(&self, bot: &str, origin: &str, auth: UpstreamAuth) -> ExitConfig {
         ExitConfig {
             bot: BotId::new(bot),
             dir: self.path(&format!("{bot}-egress")),
-            upstream: Upstream::new(origin, credential).expect("upstream"),
+            upstream: Upstream::new(origin, auth).expect("upstream"),
         }
     }
 
     pub fn exit(&self, bot: &str, origin: &str, tools: &Tools) -> Exit {
-        let credential = Some(self.credential(CredentialKind::ApiKey));
-        Exit::open(self.config(bot, origin, credential), tools.clone()).expect("open exit")
+        let auth = UpstreamAuth::HostCredential(self.credential(CredentialKind::ApiKey));
+        Exit::open(self.config(bot, origin, auth), tools.clone()).expect("open exit")
     }
 }
 

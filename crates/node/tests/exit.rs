@@ -7,7 +7,10 @@ use std::sync::Arc;
 use bytes::Bytes;
 use http::{Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full};
-use node::{DECISIONS_KEPT, Decision, ExitBody, LOGGED_PATH_LEN, MAX_REQUEST_BODY, Route, body};
+use node::{
+    DECISIONS_KEPT, Decision, ExitBody, LOGGED_PATH_LEN, MAX_REQUEST_BODY, Route, UpstreamAuth,
+    body,
+};
 use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UnixStream};
@@ -503,7 +506,7 @@ async fn nothing_printed_holds_the_credential_or_a_body() {
     let config = lab.config(
         "bot-a",
         &upstream.origin,
-        Some(lab.credential(node::CredentialKind::Bearer)),
+        UpstreamAuth::HostCredential(lab.credential(node::CredentialKind::Bearer)),
     );
     let config_shown = format!("{config:?} {config:#?}");
     let exit = node::Exit::open(config, tools.clone()).expect("open");
@@ -851,7 +854,7 @@ async fn a_bearer_credential_reaches_the_upstream_as_authorization() {
     let config = lab.config(
         "bot-a",
         &upstream.origin,
-        Some(lab.credential(node::CredentialKind::Bearer)),
+        UpstreamAuth::HostCredential(lab.credential(node::CredentialKind::Bearer)),
     );
     let exit = node::Exit::open(config, tools.clone()).expect("open");
 

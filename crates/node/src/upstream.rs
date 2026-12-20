@@ -109,17 +109,30 @@ impl fmt::Debug for Credential {
     }
 }
 
-/// The model upstream: an origin and an optional credential.
+/// Whose key a model call carries upstream. There is no default: the caller names one.
+#[derive(Clone, Debug)]
+pub enum UpstreamAuth {
+    /// The exit removes the bot's `authorization` and `x-api-key` and sets this credential on
+    /// every model call. The secret never enters the sandbox.
+    HostCredential(Credential),
+    /// The bot's own `authorization` and `x-api-key` go upstream as sent, and the exit sets
+    /// nothing. This gives up what [`UpstreamAuth::HostCredential`] guarantees: the key lives in
+    /// the sandbox, where the model can read it and copy it into any request it makes, a model
+    /// call's body included, and the exit can neither see nor revoke it.
+    BotSupplied,
+}
+
+/// The model upstream: an origin, and whose key goes there.
 #[derive(Clone, Debug)]
 pub struct Upstream {
     origin: Url,
-    credential: Option<Credential>,
+    auth: UpstreamAuth,
 }
 
 impl Upstream {
     /// `origin` is a scheme, a host, and an optional port, with nothing after. It must be HTTPS
     /// unless the host is a loopback address.
-    pub fn new(origin: &str, credential: Option<Credential>) -> Result<Self, ExitError> {
+    pub fn new(origin: &str, auth: UpstreamAuth) -> Result<Self, ExitError> {
         let origin = Url::parse(origin).map_err(|_| ExitError::InvalidUpstream {
             reason: "not a URL",
         })?;
@@ -142,7 +155,7 @@ impl Upstream {
         if origin.path() != "/" || origin.query().is_some() || origin.fragment().is_some() {
             return invalid("the URL has a path, a query, or a fragment");
         }
-        Ok(Self { origin, credential })
+        Ok(Self { origin, auth })
     }
 
     /// The URL a model call goes to: the origin, then the path and query as the bot sent them,
@@ -163,10 +176,13 @@ impl Upstream {
         for name in [HOST, CONTENT_LENGTH, EXPECT] {
             headers.remove(name);
         }
-        if let Some(credential) = &self.credential {
-            headers.remove(AUTHORIZATION);
-            headers.remove(X_API_KEY);
-            headers.insert(credential.name.clone(), credential.value.clone());
+        match &self.auth {
+            UpstreamAuth::HostCredential(credential) => {
+                headers.remove(AUTHORIZATION);
+                headers.remove(X_API_KEY);
+                headers.insert(credential.name.clone(), credential.value.clone());
+            }
+            UpstreamAuth::BotSupplied => {}
         }
         headers
     }
@@ -341,11 +357,18 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = secret_file(dir.path(), 0o600);
         let credential = Credential::from_file(&path, CredentialKind::Bearer).expect("bearer");
-        let upstream =
-            Upstream::new("https://api.example.com", Some(credential.clone())).expect("upstream");
+        let upstream = Upstream::new(
+            "https://api.example.com",
+            UpstreamAuth::HostCredential(credential.clone()),
+        )
+        .expect("upstream");
         let shown = format!("{credential:?} {credential:#?} {upstream:?} {upstream:#?}");
         assert!(!shown.contains(SECRET), "{shown}");
+        assert!(shown.contains("HostCredential"), "{shown}");
         assert!(shown.contains("authorization"), "{shown}");
+        let bot_supplied =
+            Upstream::new("https://api.example.com", UpstreamAuth::BotSupplied).expect("upstream");
+        assert!(format!("{bot_supplied:?}").contains("BotSupplied"));
 
         let loose = secret_file(dir.path(), 0o644);
         let error = Credential::from_file(&loose, CredentialKind::ApiKey).expect_err("loose");
@@ -378,7 +401,8 @@ mod tests {
 
     #[test]
     fn the_target_is_the_origin_with_the_path_and_query() {
-        let upstream = Upstream::new("https://api.example.com:8444", None).expect("upstream");
+        let upstream = Upstream::new("https://api.example.com:8444", UpstreamAuth::BotSupplied)
+            .expect("upstream");
         for (sent, expected) in [
             ("/v1/messages", "https://api.example.com:8444/v1/messages"),
             (
@@ -406,7 +430,8 @@ mod tests {
             ("anthropic-version", "2023-06-01"),
         ]);
         let key = Credential::from_file(&path, CredentialKind::ApiKey).expect("key");
-        let upstream = Upstream::new("https://api.example.com", Some(key)).expect("upstream");
+        let upstream = Upstream::new("https://api.example.com", UpstreamAuth::HostCredential(key))
+            .expect("upstream");
         assert_eq!(
             sorted(&upstream.request_headers(&from_bot)),
             [
@@ -415,7 +440,11 @@ mod tests {
             ]
         );
         let bearer = Credential::from_file(&path, CredentialKind::Bearer).expect("bearer");
-        let upstream = Upstream::new("https://api.example.com", Some(bearer)).expect("upstream");
+        let upstream = Upstream::new(
+            "https://api.example.com",
+            UpstreamAuth::HostCredential(bearer),
+        )
+        .expect("upstream");
         assert_eq!(
             sorted(&upstream.request_headers(&from_bot)),
             [
@@ -426,12 +455,13 @@ mod tests {
     }
 
     #[test]
-    fn without_a_credential_the_bot_headers_pass() {
+    fn bot_supplied_auth_passes_the_bots_own_key() {
         let from_bot = headers(&[
             ("authorization", "Bearer bot-own"),
             ("x-api-key", "bot-key"),
         ]);
-        let upstream = Upstream::new("http://127.0.0.1:9", None).expect("upstream");
+        let upstream =
+            Upstream::new("http://127.0.0.1:9", UpstreamAuth::BotSupplied).expect("upstream");
         assert_eq!(
             sorted(&upstream.request_headers(&from_bot)),
             sorted(&from_bot)
@@ -460,7 +490,8 @@ mod tests {
             ("anthropic-version", "2023-06-01"),
             ("accept", "text/event-stream"),
         ]);
-        let upstream = Upstream::new("http://127.0.0.1:9", None).expect("upstream");
+        let upstream =
+            Upstream::new("http://127.0.0.1:9", UpstreamAuth::BotSupplied).expect("upstream");
         assert_eq!(
             sorted(&upstream.request_headers(&from_bot)),
             [
@@ -497,7 +528,10 @@ mod tests {
             "http://127.8.0.1:9000",
             "http://[::1]:9000",
         ] {
-            assert!(Upstream::new(good, None).is_ok(), "{good}");
+            assert!(
+                Upstream::new(good, UpstreamAuth::BotSupplied).is_ok(),
+                "{good}"
+            );
         }
         for bad in [
             "http://api.example.com",
@@ -514,7 +548,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    Upstream::new(bad, None),
+                    Upstream::new(bad, UpstreamAuth::BotSupplied),
                     Err(ExitError::InvalidUpstream { .. })
                 ),
                 "{bad}"
