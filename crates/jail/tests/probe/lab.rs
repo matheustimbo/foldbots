@@ -248,7 +248,6 @@ impl Lab {
         let log = self.root.join("run.log");
         let out = File::create(&log).expect("a log file");
         let mut child = command
-            .stdin(Stdio::null())
             .stdout(out.try_clone().expect("log"))
             .stderr(out)
             .process_group(0)

@@ -214,8 +214,12 @@ const MUTATIONS: &[Mutation] = &[
         ],
     },
     Mutation {
+        // `--as-pid-1` needs a PID namespace, so it goes too.
         name: "drop --unshare-pid",
-        apply: |a, _| drop_flag(a, "--unshare-pid", 0),
+        apply: |a, _| {
+            drop_flag(a, "--as-pid-1", 0);
+            drop_flag(a, "--unshare-pid", 0);
+        },
         // `procroot` stays held: from a new user namespace the kernel refuses to follow a host
         // process's `/proc/<pid>/root` even under the same uid, so it has two guards.
         opens: &["processes", "signal"],
@@ -293,15 +297,19 @@ fn run(how: &How) -> HashMap<&'static str, bool> {
                 .args(provider_args(&lab))
                 .env_clear()
                 .envs(host_env(&lab))
+                .stdin(std::process::Stdio::null())
                 .current_dir(&lab.project);
             command
         }
-        How::Jailed => jail(&lab).command(Path::new(BWRAP)),
+        How::Jailed => jail(&lab)
+            .command(Path::new(BWRAP))
+            .unwrap_or_else(|e| fail(&format!("the jail's command: {e}"))),
         How::Mutated(mutation) => {
             let mut args = jail(&lab).args();
             (mutation.apply)(&mut args, &lab);
-            let mut command = Command::new(BWRAP);
-            command.args(args).env_clear().envs(host_env(&lab));
+            let mut command = jail::bwrap_command(Path::new(BWRAP), &args)
+                .unwrap_or_else(|e| fail(&format!("the mutated command: {e}")));
+            command.envs(host_env(&lab));
             command
         }
     };

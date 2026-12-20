@@ -1,8 +1,11 @@
 //! A [`Jail`] as bubblewrap's argument list.
 
 use std::ffi::{OsStr, OsString};
+use std::io::{self, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+
+use crate::filter::program;
 
 use crate::spec::Jail;
 use crate::system::SystemMount;
@@ -45,8 +48,9 @@ impl Jail {
             "--unshare-cgroup",
         ]);
         args.op("--hostname", [HOSTNAME]);
-        args.flags(&["--die-with-parent", "--new-session"]);
+        args.flags(&["--die-with-parent", "--new-session", "--as-pid-1"]);
         args.op("--cap-drop", ["ALL"]);
+        args.op("--seccomp", ["0"]);
         args.flags(&["--clearenv"]);
         for (name, value) in &spec.env {
             args.op("--setenv", [OsStr::new(name), value]);
@@ -60,6 +64,8 @@ impl Jail {
             }
         }
         args.op("--proc", ["/proc"]);
+        args.op("--ro-bind", ["/dev/null", "/proc/keys"]);
+        args.op("--ro-bind", ["/dev/null", "/proc/key-users"]);
         args.op("--dev", ["/dev"]);
         args.op("--tmpfs", ["/tmp"]);
         for path in &spec.read_only {
@@ -76,12 +82,32 @@ impl Jail {
         args.0
     }
 
-    /// A command that runs `bwrap` with [`Jail::args`] and an empty environment of its own.
-    pub fn command(&self, bwrap: &Path) -> Command {
-        let mut command = Command::new(bwrap);
-        command.args(self.args()).env_clear();
-        command
+    /// The command that starts this jail: [`bwrap_command`] with [`Jail::args`].
+    pub fn command(&self, bwrap: &Path) -> io::Result<Command> {
+        bwrap_command(bwrap, &self.args())
     }
+}
+
+/// A command that runs `bwrap` with `args` the way a jail must start: the system call filter on
+/// its standard input, which `--seccomp 0` reads; an empty environment of its own; and standard
+/// output and error on `/dev/null`, never a terminal. Set them to pipes or files if the
+/// provider's output matters; the entry refuses a terminal.
+///
+/// [`Jail::command`] is this with [`Jail::args`]. It is here for a caller that must change the
+/// list first, such as the probe's mutations. Running bubblewrap any other way loses the filter.
+pub fn bwrap_command(bwrap: &Path, args: &[OsString]) -> io::Result<Command> {
+    let (filter, mut writer) = io::pipe()?;
+    // A few hundred bytes, far below a pipe's buffer, so this never waits for a reader.
+    writer.write_all(&program())?;
+    drop(writer);
+    let mut command = Command::new(bwrap);
+    command
+        .args(args)
+        .env_clear()
+        .stdin(filter)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    Ok(command)
 }
 
 #[cfg(test)]
@@ -107,8 +133,9 @@ mod tests {
         let arity = |flag: &str| match flag {
             "--unshare-user" | "--disable-userns" | "--unshare-pid" | "--unshare-ipc"
             | "--unshare-net" | "--unshare-uts" | "--unshare-cgroup" | "--die-with-parent"
-            | "--new-session" | "--clearenv" => 0,
-            "--hostname" | "--proc" | "--dev" | "--tmpfs" | "--chdir" | "--cap-drop" => 1,
+            | "--new-session" | "--clearenv" | "--as-pid-1" => 0,
+            "--hostname" | "--proc" | "--dev" | "--tmpfs" | "--chdir" | "--cap-drop"
+            | "--seccomp" => 1,
             "--setenv" | "--bind" | "--ro-bind" | "--symlink" => 2,
             other => panic!("the jail emitted {other}, which no test knows"),
         };
@@ -337,6 +364,8 @@ mod tests {
             .filter(|(_, link)| link.is_none())
             .map(|(path, _)| PathBuf::from(path))
             .collect();
+        // `/dev/null` over the kernel's key lists.
+        expected.extend(["/proc/keys", "/proc/key-users"].map(PathBuf::from));
         expected
             .extend(["project", "state", "exit", "tools/helper"].map(|p| fixture.scratch.path(p)));
         expected.sort();
@@ -348,15 +377,22 @@ mod tests {
         assert_eq!(mounts.len(), 3, "{mounts:?}");
     }
 
+    /// Bubblewrap mounts in order, so a tmpfs on `/tmp` after a bind below it would hide the bind.
     #[test]
-    fn the_tmpfs_comes_before_any_bind_below_tmp() {
+    fn every_bind_below_tmp_comes_after_the_tmpfs_on_tmp() {
         let fixture = fixture();
         let ops = ops(&fixture);
         let tmpfs = index(&ops, "--tmpfs", &[OsStr::new("/tmp")]);
-        let first_bind = ops
+        let below_tmp: Vec<usize> = ops
             .iter()
-            .position(|op| op.flag.contains("bind") && !SYSTEM.iter().any(|s| op.values[1] == **s));
-        assert!(first_bind.is_some_and(|bind| bind > tmpfs), "{ops:?}");
+            .enumerate()
+            .filter(|(_, op)| {
+                op.flag.contains("bind") && Path::new(&op.values[1]).starts_with("/tmp")
+            })
+            .map(|(i, _)| i)
+            .collect();
+        assert!(!below_tmp.is_empty(), "the fixture's paths live below /tmp");
+        assert!(below_tmp.iter().all(|i| *i > tmpfs), "{ops:?}");
     }
 
     #[test]
@@ -405,15 +441,64 @@ mod tests {
     }
 
     #[test]
-    fn the_command_is_bwrap_with_the_args() {
+    fn the_entry_is_the_jails_first_process_and_no_bubblewrap_process_is_inside() {
+        assert!(has(&ops(&fixture()), "--as-pid-1", &[]));
+    }
+
+    #[test]
+    fn the_keyring_filter_is_read_from_standard_input_and_the_key_lists_are_hidden() {
+        let ops = ops(&fixture());
+        assert!(has(&ops, "--seccomp", &[OsStr::new("0")]));
+        let proc = index(&ops, "--proc", &[OsStr::new("/proc")]);
+        for file in ["/proc/keys", "/proc/key-users"] {
+            let mask = index(
+                &ops,
+                "--ro-bind",
+                &[OsStr::new("/dev/null"), OsStr::new(file)],
+            );
+            assert!(mask > proc, "{file} is masked before /proc is mounted");
+        }
+    }
+
+    /// A stand-in for bubblewrap that records its environment, its standard input, and where its
+    /// output goes.
+    fn recorder(scratch: &crate::test_support::Scratch) -> PathBuf {
+        let script = scratch.path("bwrap");
+        let out = scratch.path("recorded");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n/usr/bin/env > {o}.env\n/usr/bin/timeout 3 /usr/bin/cat > {o}.stdin\n\
+                 /usr/bin/readlink /proc/$$/fd/1 /proc/$$/fd/2 > {o}.stdio\n",
+                o = out.display()
+            ),
+        )
+        .expect("a script");
+        let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&script, executable).expect("executable");
+        script
+    }
+
+    #[test]
+    fn the_command_feeds_the_filter_clears_the_environment_and_keeps_off_the_terminal() {
         let fixture = fixture();
-        let jail = jail(&fixture);
-        let command = jail.command(Path::new("/usr/bin/bwrap"));
-        assert_eq!(command.get_program(), "/usr/bin/bwrap");
+        let bwrap = recorder(&fixture.scratch);
+        let status = jail(&fixture)
+            .command(&bwrap)
+            .expect("a command")
+            .status()
+            .expect("run the stand-in");
+        assert!(status.success());
+        let read = |ext: &str| {
+            std::fs::read(fixture.scratch.path(&format!("recorded.{ext}"))).expect("recorded")
+        };
+        assert_eq!(read("stdin"), crate::filter::program());
+        let env = String::from_utf8(read("env")).expect("text");
+        let names: Vec<&str> = env.lines().filter_map(|l| l.split('=').next()).collect();
         assert!(
-            command
-                .get_args()
-                .eq(jail.args().iter().map(OsString::as_os_str))
+            names.iter().all(|n| matches!(*n, "PWD" | "SHLVL" | "_")),
+            "bubblewrap started with {names:?}"
         );
+        assert_eq!(read("stdio"), b"/dev/null\n/dev/null\n");
     }
 }
