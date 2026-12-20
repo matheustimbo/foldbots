@@ -24,3 +24,7 @@ run = "scripts/contract.sh"
 [tasks.client-contract-gen]
 description = "Client contract: regenerate schema.json, the current version's fixtures, and the TypeScript and Dart packages"
 run = "scripts/client-contract-gen.sh"
+
+[tasks.client-contract-check]
+description = "Client contract: generator tests, up to date, type-level checks, round trip and compatibility in TypeScript and Dart"
+run = "scripts/client-contract-check.sh"
