@@ -78,3 +78,79 @@ Differences seen in answers the adapter does not read:
 - The nightly's `t3` wrapper mounts the AppImage under `$TMPDIR/.mount_T3-Cod*` with two
   `--appimage-mount` helpers in their own session. After SIGKILL the mount and the helpers stay;
   `fusermount3 -uz` and SIGHUP to the helpers remove them.
+
+## Pending requests
+
+Both versions behave the same for every call below. The lab made each request with the scripted
+provider: kinds `command`, `file-change`, and `user_input`, each with a `live` response capability
+and no `supportsFeedback`.
+
+### Reading
+
+- `orchestration.getThreadProjection` with `fields: ["runtimeRequests", "turnItems"]` gives both
+  halves of a request: the runtime request (`id`, `kind`, `status`, `responseCapability`,
+  `createdAt`) and the turn item whose `requestId` names it, `approval_request` (`prompt`,
+  `reason`, optional `options`) or `user_input_request` (`questions`). Only `status: "pending"`
+  waits. (`requests_of_each_kind_are_read_while_they_wait`)
+- Codex approvals come with no `options`. T3 Code's own client then offers `cancel`, `decline`,
+  `acceptForSession`, and `accept`, and the adapter offers the same four.
+- An option's answer is its `value`, or its `label` when it has none, as in T3 Code's client.
+
+### The stream
+
+- The `orchestration.subscribeThread` snapshot holds `runtimeRequests` and `turnItems`. One
+  request then shows as `turn-item.updated` (waiting), `runtime-request.updated` (`pending`),
+  `runtime-request.updated` (`resolved`), and `turn-item.updated` (completed), in that order. An
+  answer from another client ends the request on every reader's stream.
+  (`the_stream_shows_a_request_arrive_and_go_away`)
+
+### Answering
+
+- `runtime-request.respond` with `decision` reaches Codex as `{"decision": …}`. With
+  `answers: {"color": "Blue"}` it reaches Codex as `{"answers": {"color": {"answers": ["Blue"]}}}`.
+  (`an_approval_and_answers_reach_the_agent`)
+- T3 Code does not check an answer against what the request offered. It takes `acceptAlways`,
+  which its own client never offers, and passes Codex `acceptForSession`. It takes free words for
+  a question without `allowCustomAnswer` and passes them on. The adapter therefore checks a
+  decision or an answer against the request and refuses the rest with `AnswerError`, sending
+  nothing. (`t3_code_passes_on_an_answer_the_request_did_not_offer`)
+- `thread.user-input.dismiss` is taken only for a `user_input` request whose response capability
+  is `message`, which T3 Code then answers with `cancel` (read in the source, not exercised).
+
+### Refusals
+
+Every refusal is a `Fail` cause whose error is `OrchestrationV2DispatchCommandError`, with the
+command in `commandType` and the reason in `detail`. `RequestRefusal::read` maps them as below
+and reads nothing else. (`a_refused_answer_says_why_as_far_as_t3_code_tells`)
+
+| Case | `detail` | `RequestRefusal` |
+|---|---|---|
+| Respond with an id the thread never had | `Runtime request <id> was not found.` | `NotFound` |
+| Respond with an id from another thread | the same | `NotFound` |
+| Respond or dismiss on a thread that does not exist | `No orchestration projection exists for thread <id>.`, cause `ProjectionStoreThreadNotFoundError` | `ThreadNotFound` |
+| Respond to a request already answered, here by another client | `Runtime request <id> is resolved.` | `Ended(Resolved)` |
+| Respond with feedback to Codex | `Feedback requires a live approval that supports it and a decline decision.` | `FeedbackNotTaken` |
+| Dismiss a question the run waits on | `This question needs an answer. Answer it or stop the turn.` | `NeedsAnswer` |
+| Dismiss an answered question, or an id the thread never had | `This question has already been answered.` | `NotWaiting` |
+| Respond with an answer keyed by no question | `No question has the id "<key>". Key each answer by a question id.` | none; the adapter refuses it first with `UnknownQuestion` |
+| Respond to a `not_resumable` request | the request's own reason | none |
+
+T3 Code looks a request up by thread and id together, so an id from another thread cannot be told
+apart from one it never made.
+
+### Unproven
+
+- Kinds `permission`, `file-read`, `mcp-elicitation`, `dynamic_tool_call`, and `auth_refresh`,
+  and any provider other than Codex.
+- A question with a `message` response capability, and so a dismiss T3 Code accepts. Such a
+  question comes from T3 Code's own MCP tool, which the scripted provider cannot call without a
+  connection.
+- Approval options a provider names, `supportsFeedback: true` and feedback T3 Code accepts,
+  `not_resumable`, and the `expired` and `cancelled` statuses. Unit tests cover how the adapter
+  reads them.
+- Questions with `multiSelect` or `allowCustomAnswer`, and answers with several options or the
+  owner's own words. Unit tests only.
+- Long threads. The snapshot can leave older turn items out (`hasMoreHistory`,
+  `turnItemsOmitLocalVisible`), and a pending request whose item it leaves out reads as
+  `Ask::Unread` until the item arrives. Whether `getThreadProjection` bounds `turnItems` is not
+  checked, and reading them loads every turn item of the thread.
