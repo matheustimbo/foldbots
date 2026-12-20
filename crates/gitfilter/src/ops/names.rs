@@ -157,7 +157,7 @@ impl Filter {
         };
         fs::unlinkat(dir, name.as_os_str(), flags)?;
         if let Some(victim) = victim {
-            st.table.unlinked(victim, parent, name);
+            st.table.unlinked(victim, parent, &child.name);
         }
         Ok(())
     }
@@ -229,7 +229,7 @@ impl Filter {
             }
         };
         st.table
-            .renamed((parent, from_name), (newparent, to_name), moved);
+            .renamed((parent, &from.name), (newparent, &to.name), moved);
         Ok(())
     }
 

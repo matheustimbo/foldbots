@@ -16,7 +16,7 @@ use std::sync::{Mutex, MutexGuard};
 use rustix::fs::{FileType, Mode, OFlags, Stat};
 use rustix::io::Errno;
 
-use crate::backing::{Backing, Key, casefolded, open_in, stat_in};
+use crate::backing::{Backing, Key, casefolded, on_disk, open_in, stat_in};
 use crate::policy::{Found, Name, Op, Place, Policy, ProjectPath, Refusal, Side};
 use crate::table::{GIT_ROOT, Handles, NodeId, ROOT, Table};
 
@@ -58,7 +58,10 @@ struct Folder {
 struct Child {
     parent: NodeId,
     folder: Folder,
+    /// The name as the mount shows it, which the node table records.
     name: Name,
+    /// The name on disk: [`on_disk`].
+    disk: Name,
     /// The path the policy judges: the folder's path joined with the name, or the bot's git
     /// directory's root for `.git` in the mount's root.
     path: ProjectPath,
@@ -83,7 +86,7 @@ impl Child {
         if self.git_root {
             return Err(Errno::PERM);
         }
-        Ok((&self.folder.fd, &self.name))
+        Ok((&self.folder.fd, &self.disk))
     }
 }
 
@@ -175,6 +178,7 @@ impl Filter {
         if folder.side == Side::Project && folder.casefold && !name.is_ascii() {
             return Err(Errno::ACCESS);
         }
+        let disk = on_disk(folder.side, &name).ok_or(Errno::NOENT)?;
         let git_root = parent == ROOT && name.as_os_str() == ".git";
         let path = if git_root {
             ProjectPath::root()
@@ -185,6 +189,7 @@ impl Filter {
             parent,
             folder,
             name,
+            disk,
             path,
             git_root,
         })
@@ -202,15 +207,14 @@ impl Filter {
             else {
                 continue;
             };
-            let Ok(stat) = stat_in(&dir, name) else {
+            let Some(name) = on_disk(key.side, name) else {
+                continue;
+            };
+            let Ok(stat) = stat_in(&dir, &name) else {
                 continue;
             };
             if root.key_of(&stat) == Ok(key) {
-                return Ok(Located {
-                    dir,
-                    name: name.clone(),
-                    stat,
-                });
+                return Ok(Located { dir, name, stat });
             }
         }
         Err(Errno::STALE)
@@ -218,14 +222,14 @@ impl Filter {
 
     /// Records that the kernel now holds the entry `child` names, and answers with it.
     fn enter(&self, st: &mut State, child: &Child) -> Res<Reply> {
-        let (dir, name) = child.target()?;
-        let stat = stat_in(dir, name)?;
+        let (dir, disk) = child.target()?;
+        let stat = stat_in(dir, disk)?;
         let key: Key = self.backing.root(child.folder.side).key_of(&stat)?;
         let folder = is_dir(&stat);
-        let casefold = folder && child.folder.side == Side::Project && casefold_in(dir, name);
+        let casefold = folder && child.folder.side == Side::Project && casefold_in(dir, disk);
         let node = st
             .table
-            .entered(child.parent, name, key, folder, casefold)?;
+            .entered(child.parent, &child.name, key, folder, casefold)?;
         Ok(Reply { node, stat })
     }
 

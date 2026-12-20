@@ -175,3 +175,48 @@ pub fn touch(path: &Path) {
 pub fn is_fifo(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_fifo())
 }
+
+/// Renames every entry named `HEAD` at or below `dir` to [`super::STORED_HEAD`]: the stored form
+/// of the bot's git directory, which the launcher makes.
+pub fn store_heads(dir: &Path) {
+    for entry in fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if entry.file_name() == "HEAD" {
+            fs::rename(&path, dir.join(super::STORED_HEAD)).unwrap();
+        } else if entry.file_type().unwrap().is_dir() {
+            store_heads(&path);
+        }
+    }
+}
+
+/// Every entry named `HEAD` at or below `dir`, and every folder there git takes as its git
+/// directory when it runs in it.
+pub fn heads_and_repositories(dir: &Path, ceiling: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut heads, mut repos) = (Vec::new(), Vec::new());
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(at) = pending.pop() {
+        let out = Command::new("git")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("HOME", ceiling)
+            .env("GIT_CEILING_DIRECTORIES", ceiling)
+            .arg("-C")
+            .arg(&at)
+            .args(["rev-parse", "--git-dir"])
+            .output()
+            .unwrap();
+        if out.status.success() {
+            repos.push(at.clone());
+        }
+        for entry in fs::read_dir(&at).unwrap().flatten() {
+            if entry.file_name() == "HEAD" {
+                heads.push(entry.path());
+            }
+            if entry.file_type().unwrap().is_dir() {
+                pending.push(entry.path());
+            }
+        }
+    }
+    (heads, repos)
+}

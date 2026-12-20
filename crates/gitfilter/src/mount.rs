@@ -138,6 +138,15 @@ fn open_bot_git(settings: &Settings, project: &Path) -> Result<Root, StartError>
     if project.starts_with(&canonical) {
         return refuse("holds the project");
     }
+    match rustix::fs::statat(root.fd(), "HEAD", rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
+        Err(rustix::io::Errno::NOENT) => {}
+        Ok(_) => {
+            return refuse(
+                "holds an entry named HEAD. The filter stores HEAD as .foldbots-HEAD at every depth, so that git on the host takes no folder of it as a repository: create it empty, or rename each HEAD to .foldbots-HEAD",
+            );
+        }
+        Err(err) => return Err(StartError::BotGitOpen(at.clone(), err.into())),
+    }
     Ok(root)
 }
 

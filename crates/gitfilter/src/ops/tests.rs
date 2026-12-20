@@ -11,7 +11,7 @@ use rustix::io::Errno;
 
 use super::files::{Changes, OpenRequest};
 use super::{Filter, Res};
-use crate::backing::{Backing, Root};
+use crate::backing::{Backing, Root, STORED_HEAD};
 use crate::policy::{Policy, ProjectPath, Side};
 use crate::table::{GIT_ROOT, NodeId, ROOT};
 
@@ -322,4 +322,83 @@ fn an_unreadable_folder_counts_as_a_repository() {
     let result = lab.filter.setattr(node, &changes, None).map(drop);
     fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(result, Err(Errno::PERM));
+}
+
+/// D1: `HEAD` in the bot's git directory is stored under [`STORED_HEAD`] at every depth, the mount
+/// shows it as `HEAD`, and the stored name does not exist for the bot.
+#[test]
+fn head_in_the_bot_s_git_is_stored_under_another_name() {
+    let lab = Lab::new();
+    let (head, fh) = lab.create(GIT_ROOT, "HEAD").unwrap();
+    lab.filter.write(fh, 0, b"ref: refs/heads/main\n").unwrap();
+    let x = lab
+        .filter
+        .mkdir(GIT_ROOT, OsStr::new("x"), 0o755)
+        .unwrap()
+        .node;
+    lab.create(x, "HEAD.lock").unwrap();
+    lab.filter
+        .rename(
+            x,
+            OsStr::new("HEAD.lock"),
+            x,
+            OsStr::new("HEAD"),
+            false,
+            false,
+        )
+        .unwrap();
+    let g = lab.git();
+    assert!(!g.join("HEAD").exists() && !g.join("x/HEAD").exists());
+    assert_eq!(
+        fs::read(g.join(STORED_HEAD)).unwrap(),
+        b"ref: refs/heads/main\n"
+    );
+    assert!(g.join("x").join(STORED_HEAD).is_file());
+    assert_eq!(lab.look(GIT_ROOT, "HEAD").unwrap(), head);
+    assert_eq!(lab.paths(head), [p("HEAD")]);
+
+    let stored = OsStr::new(STORED_HEAD);
+    assert_eq!(lab.look(GIT_ROOT, STORED_HEAD).err(), Some(Errno::NOENT));
+    assert!(lab.create(x, STORED_HEAD).is_err());
+    assert!(lab.filter.mkdir(GIT_ROOT, stored, 0o755).is_err());
+    assert!(
+        lab.filter
+            .rename(GIT_ROOT, OsStr::new("HEAD"), GIT_ROOT, stored, false, false)
+            .is_err()
+    );
+    let config = lab.look(GIT_ROOT, "config").unwrap();
+    assert!(lab.filter.link(config, x, stored).is_err());
+    assert_eq!(listed(&lab, GIT_ROOT), ["HEAD", "config", "x"]);
+    assert_eq!(listed(&lab, x), ["HEAD"]);
+
+    lab.filter.unlink(x, OsStr::new("HEAD"), false).unwrap();
+    assert!(!g.join("x").join(STORED_HEAD).exists());
+    // A folder named `HEAD`, and what is below it.
+    let folder = lab.filter.mkdir(x, OsStr::new("HEAD"), 0o755).unwrap().node;
+    let (file, fh) = lab.create(folder, "f").unwrap();
+    lab.filter.write(fh, 0, b"f").unwrap();
+    assert_eq!(lab.paths(file), [p("x/HEAD/f")]);
+    assert_eq!(
+        fs::read(g.join("x").join(STORED_HEAD).join("f")).unwrap(),
+        b"f"
+    );
+    // In the project, `HEAD` is a name like any other.
+    lab.create(ROOT, "HEAD").unwrap();
+    assert!(lab.project().join("HEAD").is_file());
+}
+
+/// The names a folder node lists, without `.` and `..`, sorted.
+fn listed(lab: &Lab, node: NodeId) -> Vec<String> {
+    let fh = lab.filter.opendir(node).unwrap();
+    let mut names = Vec::new();
+    lab.filter
+        .readdir(fh, 0, |entry, _, _| {
+            names.push(entry.name.to_string_lossy().into_owned());
+            false
+        })
+        .unwrap();
+    lab.filter.release(fh);
+    names.retain(|n| n != "." && n != "..");
+    names.sort();
+    names
 }

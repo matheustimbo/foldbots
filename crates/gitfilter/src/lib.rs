@@ -27,9 +27,31 @@
 //! - change the mode of either root.
 //!
 //! Inside the bot's git directory everything else is allowed, `config` and `hooks/` included: it
-//! is the bot's, and the owner's git never reads it. Reads are never refused. A request the
+//! is the bot's, and the owner's git never reads it. On disk no folder of it is a repository to
+//! git (see below), so no git on the host runs what it names, by any path. Reads are never refused. A request the
 //! filter does not implement fails (see the table below), so nothing reaches a backing folder
 //! without the policy's answer.
+//!
+//! # The bot's git directory on disk
+//!
+//! Git takes a folder as a repository only when it holds an entry named exactly `HEAD`, with
+//! `objects` and `refs` or with `commondir` (measured with git 2.56.1: a folder without `HEAD` is
+//! "not a git repository", reftable format included, and so is one whose `HEAD` is spelled in
+//! another letter case on a case-sensitive filesystem). The bot's git directory needs a `HEAD`
+//! for the bot's git, and the host reaches it by paths the filter cannot see: a symlink the bot
+//! makes in the work tree to the host path of its git directory (`docs -> ../botgit`), the
+//! owner's shell in that folder, or a repository-shaped folder the bot makes inside it. So on
+//! disk, at every depth of the bot's git directory, `HEAD` is stored as [`STORED_HEAD`]
+//! (`.foldbots-HEAD`), and the mount shows it as `HEAD`. Through the mount the stored name itself
+//! does not exist: it cannot be looked up, created, renamed to, linked to or listed. A `HEAD` on
+//! disk there, which only the host can put, does not show through the mount. The start refuses a
+//! bot git directory that holds `HEAD` at its root. No other name changes, and nothing in the
+//! project. The filesystems the filter serves compare names exactly, so `head` or `Head` on disk
+//! is no `HEAD` to git.
+//!
+//! This is the stored form: a launcher creates the folder empty, or copies a git directory into
+//! it with each `HEAD` renamed. Reading it back, such as for an import tool, reverses that one
+//! name, and still treats every byte as hostile (see the last section).
 //!
 //! # Repositories made of plain folders
 //!
@@ -135,17 +157,19 @@
 //!
 //! # What the launcher must do
 //!
-//! - Prepare the bot's git directory before the mount: `HEAD`, refs, an index copied from the
-//!   owner's, and `objects/info/alternates` naming the owner's objects. Never hard-link a file
-//!   of it to the project, or from the owner's `.git`.
+//! - Prepare the bot's git directory before the mount, in the stored form: `HEAD` (as
+//!   [`STORED_HEAD`]), refs, an index copied from the owner's, and `objects/info/alternates`
+//!   naming the owner's objects. Never hard-link a file of it to the project, or from the
+//!   owner's `.git`.
 //! - Never run the owner's git, or any git, inside the bot's git directory or with it as
 //!   `GIT_DIR`, outside the sandbox.
 //! - Protect every work-tree path the owner's git config names as a program (`--protect`).
 //!
 //! # What an import tool must assume
 //!
-//! A tool that later brings the bot's commits to the owner must treat every byte of the bot's git
-//! directory as hostile: config, hooks, symrefs in `HEAD` and under `refs/` (`ref: ../../..`),
+//! A tool that later brings the bot's commits to the owner reads the bot's git directory in the
+//! stored form (`HEAD` named [`STORED_HEAD`] at every depth), and must treat every byte of it as
+//! hostile: config, hooks, symrefs in `HEAD` and under `refs/` (`ref: ../../..`),
 //! packed refs, the index and its extensions, alternates, `commondir`, `gitdir` files, symlinks,
 //! and objects. It must not run git with that directory as its repository or read its config. It
 //! should copy the objects it needs by id into a repository of its own, under its own config and
@@ -171,5 +195,6 @@ mod ops;
 pub mod policy;
 mod table;
 
+pub use backing::STORED_HEAD;
 pub use fuse::Fuse;
 pub use mount::{FS_NAME, Settings, StartError, check, mount};

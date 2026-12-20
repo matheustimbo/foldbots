@@ -12,6 +12,7 @@
 #[path = "../support/mod.rs"]
 mod support;
 
+mod botgit;
 mod lifecycle;
 mod mechanics;
 mod policy;
@@ -30,8 +31,8 @@ use gitfilter::limits;
 use rustix::fs::{Access, AtFlags, CWD, FileType, Mode, OFlags, RenameFlags};
 use rustix::io::Errno;
 use support::{
-    BOT, Filter, HOST, Lab, Shape, crafted_index, eventually, is_fifo, mounted, processes_naming,
-    refused, refused_with, signal, spawn_with, wait_for,
+    BOT, Filter, HOST, Lab, STORED_HEAD, Shape, crafted_index, eventually, is_fifo, mounted,
+    processes_naming, refused, refused_with, signal, spawn_with, wait_for,
 };
 
 #[derive(Clone, Copy, Debug)]

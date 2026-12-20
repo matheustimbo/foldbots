@@ -165,6 +165,7 @@ fn the_owner_git_is_out_of_reach() {
         let mut real_names: Vec<_> = fs::read_dir(&lab.botgit)
             .unwrap()
             .map(|e| e.unwrap().file_name())
+            .map(|n| if n == STORED_HEAD { "HEAD".into() } else { n })
             .collect();
         through_names.sort();
         real_names.sort();
@@ -228,45 +229,23 @@ fn history_through_the_mount(lab: &Lab) {
     bot(&["checkout", "-q", "main2"]);
     bot(&["gc", "-q", "--prune=now"]);
     bot(&["status", "--porcelain"]);
-    filter.stop();
-
-    let g = lab.botgit.to_str().unwrap();
-    let log = |rev: &str| lab.git_ok(&lab.root, ["--git-dir", g, "log", "--format=%s", rev]);
+    // The bot's git directory is no repository to git on the host, so its history is read
+    // through the mount.
+    let log = |rev: &str| lab.bot_git_ok(&["log", "--format=%s", rev]);
     assert!(
         log("main2").lines().any(|s| s == "h-merge"),
         "commit and merge"
     );
     assert!(log("feature").lines().any(|s| s == "h-feature"), "branch");
+    bot(&["merge-base", "--is-ancestor", "main2", "topic"]);
     assert!(
-        lab.git(
-            &lab.root,
-            [
-                "--git-dir",
-                g,
-                "merge-base",
-                "--is-ancestor",
-                "main2",
-                "topic"
-            ]
-        )
-        .status
-        .success(),
-        "rebase"
-    );
-    assert!(
-        lab.git_ok(
-            &lab.root,
-            ["--git-dir", g, "log", "-g", "--format=%gs", "refs/stash"]
-        )
-        .contains("h-stash"),
+        lab.bot_git_ok(&["log", "-g", "--format=%gs", "refs/stash"])
+            .contains("h-stash"),
         "stash"
     );
-    assert!(
-        lab.git(&lab.root, ["--git-dir", g, "fsck", "--no-progress"])
-            .status
-            .success(),
-        "fsck of the bot's git directory"
-    );
+    bot(&["fsck", "--no-progress"]);
+    filter.stop();
+
     assert_eq!(lab.owner_snapshot(), owner_before, "the owner's git moved");
     assert_eq!(lab.git_ok(&lab.project, ["rev-parse", "HEAD"]), owner_head);
     assert_eq!(

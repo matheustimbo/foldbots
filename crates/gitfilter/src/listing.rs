@@ -11,6 +11,7 @@ use std::os::unix::ffi::OsStrExt;
 use rustix::fs::{AtFlags, Dir, FileType};
 use rustix::io::Errno;
 
+use crate::backing::shown;
 use crate::policy::Side;
 
 /// One entry of the listing.
@@ -111,13 +112,16 @@ impl Listing {
                 return Ok(None);
             };
             let entry = entry?;
-            let name = OsStr::from_bytes(entry.file_name().to_bytes());
-            if self.root && name.as_bytes() == b".git" {
+            let disk = OsStr::from_bytes(entry.file_name().to_bytes());
+            if self.root && disk.as_bytes() == b".git" {
                 continue;
             }
+            let Some(name) = shown(self.side, disk) else {
+                continue;
+            };
             let kind = match entry.file_type() {
                 FileType::Unknown => {
-                    rustix::fs::statat(self.dir.fd()?, name, AtFlags::SYMLINK_NOFOLLOW)
+                    rustix::fs::statat(self.dir.fd()?, disk, AtFlags::SYMLINK_NOFOLLOW)
                         .map(|stat| FileType::from_raw_mode(stat.st_mode))
                         .unwrap_or(FileType::RegularFile)
                 }

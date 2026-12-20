@@ -237,6 +237,8 @@ fn start_refusals() {
     check(p, &p.join("src"), m, "is inside the project");
     check(p, p.join(".git").as_path(), m, "is inside the project");
     check(p, &lab.root, m, "holds the project");
+    fs::write(g.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    check(p, g, m, "holds an entry named HEAD");
 }
 
 /// A backing folder on a filesystem the daemon does not know to be case-sensitive is refused, by

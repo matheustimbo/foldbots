@@ -3,7 +3,9 @@
 //! RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV`, or an `*at` call on a folder
 //! opened that way, with a single [`Name`] and no symlink followed.
 
+use std::ffi::OsStr;
 use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use rustix::fs::{self, AtFlags, Mode, OFlags, ResolveFlags, Stat};
@@ -15,6 +17,39 @@ const RESOLVE: ResolveFlags = ResolveFlags::BENEATH
     .union(ResolveFlags::NO_SYMLINKS)
     .union(ResolveFlags::NO_MAGICLINKS)
     .union(ResolveFlags::NO_XDEV);
+
+/// The name `HEAD` has on disk in the bot's git directory, at every depth. Git takes no folder
+/// without an entry named exactly `HEAD` as a repository, so git on the host takes no folder of
+/// the bot's git directory as one, by any path. A ref name component cannot start with `.`, so
+/// git never makes an entry of this name itself.
+pub const STORED_HEAD: &str = ".foldbots-HEAD";
+
+/// The name on disk of the entry the mount shows as `name` in a folder of `side`. `None` for
+/// [`STORED_HEAD`] in the bot's git directory: it does not exist for the bot.
+pub fn on_disk(side: Side, name: &Name) -> Option<Name> {
+    if side == Side::Project {
+        return Some(name.clone());
+    }
+    match name.as_os_str().as_bytes() {
+        b"HEAD" => Name::new(OsStr::new(STORED_HEAD)),
+        bytes if bytes == STORED_HEAD.as_bytes() => None,
+        _ => Some(name.clone()),
+    }
+}
+
+/// The name the mount shows for the entry `disk` of a folder of `side`: [`on_disk`] backwards.
+/// `None` for an entry named `HEAD` on disk in the bot's git directory, which only the host can
+/// have put there, and which no name through the mount reaches.
+pub fn shown(side: Side, disk: &OsStr) -> Option<&OsStr> {
+    if side == Side::Project {
+        return Some(disk);
+    }
+    match disk.as_bytes() {
+        b"HEAD" => None,
+        bytes if bytes == STORED_HEAD.as_bytes() => Some(OsStr::new("HEAD")),
+        _ => Some(disk),
+    }
+}
 
 /// `FS_CASEFOLD_FL`, the folder flag of case-insensitive lookups on ext4, f2fs and tmpfs.
 const FS_CASEFOLD_FL: u32 = 0x4000_0000;
@@ -122,13 +157,17 @@ impl Root {
         &self.fd
     }
 
-    /// Opens a path beneath this root. Fails rather than follow a symlink, leave the root, or
-    /// cross into another mount.
+    /// Opens a path beneath this root, given by the names the mount shows. Fails rather than
+    /// follow a symlink, leave the root, or cross into another mount.
     pub fn open(&self, path: &ProjectPath, flags: OFlags, mode: Mode) -> Result<OwnedFd, Errno> {
+        let mut disk = ProjectPath::root();
+        for name in path.components() {
+            disk = disk.join(&on_disk(self.side, name).ok_or(Errno::NOENT)?);
+        }
         retry(|| {
             fs::openat2(
                 &self.fd,
-                path.to_os_string(),
+                disk.to_os_string(),
                 flags | OFlags::CLOEXEC,
                 mode,
                 RESOLVE,

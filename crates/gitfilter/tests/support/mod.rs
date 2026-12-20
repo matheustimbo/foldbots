@@ -17,6 +17,8 @@ mod process;
 pub use disk::*;
 pub use process::*;
 
+pub use gitfilter::STORED_HEAD;
+
 pub const BIN: &str = env!("CARGO_BIN_EXE_foldbots-gitfilter");
 const ROUTES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/routes.sh");
 const IDENT: [(&str, &str); 4] = [
@@ -105,6 +107,7 @@ impl Lab {
         }
         lab.new_repo(&lab.source);
         lab.prepare_botgit();
+        store_heads(&lab.botgit);
         lab.entries = names(&lab.root);
         lab
     }
@@ -120,9 +123,9 @@ impl Lab {
 
     /// The bot's git directory as a launcher would make it: a repository of its own with the
     /// owner's refs, `HEAD` and index, whose objects come from the owner's through
-    /// `objects/info/alternates`. The launcher shows the sandbox a read-only view of the owner's
-    /// objects; here that view is a copy, so the bot's git, which these tests run on the host,
-    /// never reaches the owner's `.git` by the alternates path either.
+    /// `objects/info/alternates`, in the stored form (`HEAD` named [`STORED_HEAD`] on disk). The
+    /// launcher shows the sandbox a read-only view of the owner's objects; here that view is a
+    /// copy, so the bot's git never reaches the owner's `.git` by the alternates path either.
     fn prepare_botgit(&self) {
         let g = self.botgit.to_str().unwrap();
         self.git_ok(&self.root, ["init", "-q", "--bare", "-b", "main", g]);
@@ -165,6 +168,17 @@ impl Lab {
             .trim(),
         );
         fs::copy(index, self.botgit.join("index")).unwrap();
+    }
+
+    /// git as the bot, through the mount, failing the test when it fails.
+    pub fn bot_git_ok(&self, args: &[&str]) -> String {
+        let out = self.git_as(BOT, &self.mnt, args);
+        assert!(
+            out.status.success(),
+            "git {args:?} through the mount: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
     /// git from an environment built from nothing, as `actor`.
