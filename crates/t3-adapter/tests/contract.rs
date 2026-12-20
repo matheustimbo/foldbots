@@ -219,9 +219,10 @@ async fn a_subscription_delivers_another_clients_messages() {
             "{first:?}"
         );
 
-        // Each message is several chunks. Delivery past the first chunk needs every chunk acked.
+        // T3 Code stops a stream after a few unacked chunks (8 on 0.1.17), so twenty messages
+        // arrive only if every chunk is acked.
         let mut sent = Vec::new();
-        for n in 0..5 {
+        for n in 0..20 {
             let message = deferred(&thread, &format!("streamed {n}"));
             sent.push(message.message_id.clone());
             dispatch(&writer, Command::MessageDispatch(message)).await;
@@ -239,14 +240,14 @@ async fn a_subscription_delivers_another_clients_messages() {
                 event: ThreadEvent::MessageUpdated(message),
                 ..
             } = item
+                && sent.contains(&message.id)
+                && !seen.contains(&message.id)
             {
-                if sent.contains(&message.id) && !seen.contains(&message.id) {
-                    seen.push(message.id);
-                }
+                seen.push(message.id);
             }
         }
         assert_eq!(seen, sent);
-        assert!(chunks > 5, "only {chunks} items");
+        assert!(chunks > 20, "only {chunks} items");
         lab.finish().await;
     })
     .await;
@@ -560,7 +561,10 @@ async fn killing_the_server_ends_pending_calls_and_streams_with_disconnected() {
         })
         .await
         .expect("stream ended in time");
-        assert!(matches!(item, Some(Err(T3Error::Disconnected))), "{item:?}");
+        assert!(
+            matches!(item, Some(Err(T3Error::Disconnected))),
+            "the stream ended without Disconnected: {item:?}"
+        );
         assert!(
             stream.next().await.is_none(),
             "the stream ends after Disconnected"
