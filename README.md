@@ -24,17 +24,24 @@ T3 Code runs the agents and keeps the original conversations. This project does 
 | Path | What it holds |
 |---|---|
 | `crates/t3-adapter` | Client for the T3 Code orchestration API, with contract tests against real T3 Code binaries |
+| `crates/client-contract` | The wire contract between the service and its clients, in Rust. See its [README](crates/client-contract/README.md) |
+| `packages/client-contract-ts` | TypeScript types for the client contract, generated from the Rust types |
+| `packages/client-contract-dart` | Dart types for the client contract, generated from the Rust types |
 
 ## Development
 
 The toolchain is pinned in `mise.toml` and `rust-toolchain.toml`.
 
 ```bash
-mise install
+mise install        # Rust
 mise run check      # format, lint, unit tests
 mise run fetch-t3   # download the pinned stable T3 Code into .cache/
 mise run contract   # contract tests against real T3 Code servers
+mise run client-contract-gen    # regenerate the client contract's schema and TypeScript and Dart packages
+mise run client-contract-check  # client contract checks in TypeScript and Dart
 ```
+
+The two `client-contract-*` tasks install their own pinned Node, Dart, and TypeScript the first time they run. The other tasks need Rust alone.
 
 Contract tests start disposable T3 Code servers on loopback, with temporary profiles. They never read or change your own T3 Code profile.
 

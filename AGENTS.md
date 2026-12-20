@@ -10,9 +10,13 @@ Code, comments, commit messages, and docs in this repository are in English.
 mise run check      # cargo fmt --check, cargo clippy -D warnings, unit tests
 mise run fetch-t3   # download and verify the pinned stable T3 Code into .cache/t3/
 mise run contract   # contract tests against every binary in T3_BINS
+mise run client-contract-gen    # regenerate schema.json, fixtures, and the TypeScript and Dart packages
+mise run client-contract-check  # client contract: generator tests, up to date, type checks, round trip
 ```
 
-Run `mise run check` before every commit. Run `mise run contract` before every push that touches `crates/t3-adapter`.
+Run `mise run check` before every commit. Run `mise run contract` before every push that touches `crates/t3-adapter`. Run `mise run client-contract-check` before every push that touches `crates/client-contract` or `packages/`.
+
+`mise run contract` tests the T3 Code API. The client contract is a different thing: the wire between this project's service and its clients. Its rules are in `crates/client-contract/README.md`. Never edit generated files or recorded fixtures by hand.
 
 ## Safety of the test lab
 

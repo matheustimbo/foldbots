@@ -1,0 +1,8 @@
+{
+  "commandId": 7,
+  "command": {
+    "type": "renameBot",
+    "botId": "bot_1",
+    "name": "x"
+  }
+}

@@ -1,3 +1,5 @@
 /target
 /.cache
 .audit/
+.dart_tool/
+pubspec.lock

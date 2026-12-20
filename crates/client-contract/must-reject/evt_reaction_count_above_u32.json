@@ -1,0 +1,22 @@
+{
+  "seq": "1",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "messageAdded",
+    "messageId": "m_1",
+    "channelId": "ch_1",
+    "author": {
+      "kind": "person",
+      "personId": "p_1"
+    },
+    "text": "hi",
+    "attachments": [],
+    "editedAt": null,
+    "reactions": {
+      "eyes": {
+        "count": 4294967296,
+        "byMe": false
+      }
+    }
+  }
+}

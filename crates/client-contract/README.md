@@ -1,0 +1,148 @@
+# client-contract
+
+The wire contract between the t3-bots service and its clients: the commands a client sends and the events it receives.
+
+The Rust types in `src/` are the source of truth. Everything else is generated from them and committed:
+
+| Path | What it holds |
+|---|---|
+| `src/` | The contract types, the glossary (in `lib.rs`), and `CONTRACT_VERSION` |
+| `schema.json` | The JSON Schema, emitted by schemars from the Rust types |
+| `golden/v<N>/` | The fixtures recorded for each contract version, with a `manifest.json` |
+| `must-reject/` | Inputs every language must refuse, written by hand, with a `manifest.json` |
+| `codegen/schema2code.mjs` | The generator from `schema.json` to TypeScript and Dart. It is a Node script with no dependencies |
+| `../../packages/client-contract-ts` | The generated TypeScript package (`src/index.ts`) and its checks (`check/`) |
+| `../../packages/client-contract-dart` | The generated Dart package (`lib/`) and its checks (`tool/`) |
+| `src/bin/client-contract/` | The `write` and `verify` tool, the fixtures, and the Rust labels |
+
+## Commands
+
+```bash
+mise run check                  # the Rust gate: schema up to date, fixtures, wire tests
+mise run client-contract-gen    # regenerate schema.json, the current fixtures, TypeScript, and Dart
+mise run client-contract-check  # everything below, in all three languages
+```
+
+`client-contract-check` runs four steps:
+
+1. **Generator tests.** These are `node --test` over `codegen/`. They cover the behavior of the generated code in both languages, strict compilation of the output, and a refusal for each shape the generator does not support.
+2. **Up to date.** The step generates everything into a temporary directory and fails if a committed file differs. It never writes to the working tree.
+3. **Type-level checks.**
+   - Mixed-up ids do not compile in Rust, TypeScript, or Dart. In Dart, each line of `tool/must_not_compile/mixed_ids.dart` marked `// error: <code>` must raise that error.
+   - The step adds an event kind and an enum value to a copy of the schema. The exhaustive matches in `check/describe.ts` and `tool/describe.dart` must then stop compiling, and the Rust matches in `label.rs` must refuse a missing arm.
+4. **Round trip and compatibility.** TypeScript and Dart decode and re-encode every fixture of every recorded version. Then `client-contract verify` compares their output with Rust's. It also checks that each language refused every input in `must-reject/`, and prints the counts per language.
+
+## The wire
+
+- The wire format is JSON with camelCase field names.
+- A union carries its kind in a tag field: `type` for commands and events, `kind` for an author, `state` for a task state.
+- A `Uint64` travels as a decimal string, because JSON numbers lose precision above 2^53.
+- An absent field and a `null` field are different things:
+  - An optional field (an `Option` with `skip_serializing_if`) is absent when it has no value. A writer never sends it as `null`. A reader in every language takes `null` as absent, and writes it back absent.
+  - A nullable field (an `Option` marked required) is always present and travels as `null` when it has no value.
+
+### Forward compatibility
+
+Every union and every enum is open. A client that meets a kind or a value it does not know keeps what arrived instead of failing:
+
+| | Rust | TypeScript | Dart |
+|---|---|---|---|
+| Unknown union member | `Unknown(Map<String, Value>)` | `{ tag: "$unknown", raw }` | `XUnknown(raw)` |
+| Unknown enum value | `Unknown(String)` | `{ raw }` | `XUnknown(raw)` |
+| Unknown field | ignored | ignored | ignored |
+
+An unknown kind is not the same as a malformed known one. A known member with a missing or wrong field fails to decode, with the path to the field.
+
+## Changing the contract
+
+1. Change the Rust types in `src/`. Keep the change additive whenever you can:
+   - A new command or event kind.
+   - A new enum value.
+   - A new optional field.
+
+   Renaming or removing a field, renaming a kind or a value, or changing a field's type breaks clients that are already installed.
+2. If you add a kind or a value, update everything that matches on it:
+   - The hand-written `Deserialize` of the union or the enum in `src/` (one arm per known kind or value).
+   - `src/bin/client-contract/label.rs`.
+   - `packages/client-contract-ts/check/describe.ts`.
+   - `packages/client-contract-dart/tool/describe.dart`.
+   - At least one fixture in `src/bin/client-contract/fixtures.rs`. The test `the_fixtures_cover_every_case_kind_and_value` fails until every kind and value appears in a fixture.
+3. Run `mise run client-contract-gen`.
+4. If the fixtures changed, `write` refuses to change a recorded version. Increase `CONTRACT_VERSION` in `src/lib.rs` and run the generator again. This records `golden/v<N+1>/` beside the old versions.
+5. Run `mise run check` and `mise run client-contract-check`, and commit the generated files with the change.
+
+A new version does not mean a breaking change. It means the recorded examples changed. Every old version must still pass.
+
+## The must-reject corpus
+
+`must-reject/` holds inputs the contract refuses: a `Uint64` with a leading zero, an enum value written as an object, a known kind with a missing field. Each case is a file of raw JSON text. `must-reject/manifest.json` lists each case with its envelope and the rule it breaks. The gate feeds the same bytes to Rust, TypeScript, and Dart, and fails if any language accepts one. `mise run check` runs the Rust half.
+
+The corpus lives apart from `golden/` because the two change in opposite ways. A golden set records what one version writes, and it never changes once published. The corpus records what the current contract refuses. It has no version, and it grows:
+
+- When two languages disagree on an input, add the input here first, then fix the code.
+- Remove a case only when the contract deliberately starts to accept that input, and say so in the commit.
+
+The case files are written by hand. They are inputs, not generated output.
+
+### Known limits
+
+The three languages do not agree on every input, and the corpus does not cover these:
+
+- **An integer written as a float.** Rust and Dart refuse `1.0` and `1e2` where an integer belongs. TypeScript accepts them, because `JSON.parse` gives the same number for `1`, `1.0`, and `1e2` and the decoder cannot tell them apart. A fraction such as `1.5` is refused everywhere and is in the corpus. Writers in all three languages send integers without a fraction or an exponent.
+- **A key that appears twice in one object.** Rust refuses a duplicate key in a struct read directly, such as the envelope's `seq`. Inside a union member or a map, Rust keeps the last value, because serde buffers the object first. TypeScript and Dart always keep the last value. No writer sends a duplicate key.
+- **`Unknown` keeps the object it received.** In TypeScript and Dart, the unknown case holds the decoded object itself, not a copy, so a caller that changes the input object after decoding also changes `raw`.
+
+Closing any of these needs a JSON parser of our own in TypeScript and Dart, which this contract does not justify.
+
+## When the compatibility gate fails
+
+The gate decodes every fixture of every recorded version with the current types. A failure like this means the change breaks a client or a server that speaks an older version:
+
+```
+FAIL rust v1/evt_message_delta: the current contract cannot decode it: messageDelta: missing field `chunk`
+FAIL rust v1/evt_message_by_bot: writes back {...} and loses part of what it read
+FAIL rust v1/evt_task_suspended_rate_limited: decodes to `taskStateChanged suspended ?rateLimited`, recorded as `taskStateChanged suspended rateLimited`
+FAIL ts v1/evt_message_delta: decodes to `error: $.event: missing field chunk`, recorded as `messageDelta`
+```
+
+- **Cannot decode:** a field was renamed, removed, or became required, or its type changed.
+- **Loses part of what it read:** an optional field was renamed or removed, so old data disappears on the next write.
+- **Decodes to `?value`:** a kind or a value was renamed, so old data becomes unknown.
+
+- **Never edit or delete a recorded `golden/v<N>/`.** Those files are what older clients and servers send. A version is published once its directory is on the base branch, and CI refuses a pull request that changes, adds, or deletes a file under a published version (`scripts/client-contract-golden-frozen.sh origin/main` runs the same check locally).
+- **Make the change additive instead.**
+  - Add the new field as optional and keep the old one.
+  - Add a new kind or value next to the old one.
+  - Widen a type only in a new field.
+- **Delete `golden/v<N>/` only if your branch created it.** A version that has not landed on `main` is not a promise yet.
+
+A failure for `ts` or `dart` with no failure for `rust` means the generated code or the generator is wrong. Fix the generator in `codegen/`, not the generated files.
+
+## What the generator supports
+
+The generator understands only the shapes this contract uses. It throws `UnsupportedSchema` on anything else, with the JSON Pointer of the node, so a new shape never becomes an `any` or a `dynamic` and no keyword is dropped. It is not a JSON Schema implementation:
+
+| Shape | Supported as |
+|---|---|
+| Struct with camelCase fields | TypeScript interface, Dart final class |
+| Field types | `String`, `bool`, integers up to 32 bits, `Uint64`, `Vec<T>`, `BTreeMap<String, T>`, a named type, `Option<T>` |
+| Branded string id | TypeScript `string & { __brand }`, Dart extension type |
+| Open enum of camelCase strings | literal union with an unknown case |
+| Open union tagged by one field | sum type with an unknown case |
+
+Each shape lists the keywords it may hold. Any other keyword stops generation, wherever it appears. It refuses:
+
+- A closed enum or union.
+- A 64-bit integer that is not a `Uint64`, and floating point numbers.
+- A `minimum` or `maximum` that narrows an integer's format, such as `#[schemars(range(min = 1))]`.
+- A `format` on a string, and any keyword beside a `$ref`.
+- A field that may be absent but is not an `Option`, as `#[serde(default)]` on another type makes it.
+- An inline object.
+- A union member without exactly one required camelCase tag, a tag or an enum value that appears twice, and a struct that is a member of two unions.
+- A struct used both as a union member and as a field.
+- A doc comment with a carriage return, a line separator, or another control character. It would end a Dart doc comment early.
+- A type name that another generated type also takes (`ShapeDot`, `ColorUnknown`, `ColorKnown`), or that the generated code or its language uses (`Error`, `Object`, `Map`, `ContractDecodeError`, ...).
+
+In Dart, a field or an enum value named like a Dart keyword or a member the class already has (`default`, `hashCode`, `noSuchMethod`, `toJson`, and for an enum value `values`, `index`, `name`) gets a trailing `_`. No contract name has an `_`, so the new name cannot collide with another.
+
+If you need a new shape, add it to the generator together with a test in `codegen/schema2code.test.mjs`.

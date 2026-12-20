@@ -1,0 +1,8 @@
+{
+  "commandId": "cmd_cmd_answer_authorization_approve",
+  "command": {
+    "type": "answerAuthorization",
+    "authorizationId": "auth_1",
+    "decision": "approve"
+  }
+}

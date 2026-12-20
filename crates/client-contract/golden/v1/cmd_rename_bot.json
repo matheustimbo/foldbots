@@ -1,0 +1,8 @@
+{
+  "commandId": "cmd_cmd_rename_bot",
+  "command": {
+    "type": "renameBot",
+    "botId": "bot_1",
+    "name": "Scout"
+  }
+}

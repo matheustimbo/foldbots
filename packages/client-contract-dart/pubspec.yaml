@@ -1,0 +1,7 @@
+name: t3_bots_client_contract
+description: Generated Dart types for the t3-bots client contract.
+version: 0.0.0
+publish_to: none
+
+environment:
+  sdk: ^3.14.0
