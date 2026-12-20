@@ -312,6 +312,9 @@ impl T3Client {
     }
 
     /// Downloads a stored attachment by the id its message carries.
+    ///
+    /// It reads the whole body into memory, with no size limit yet. Bounding it, or streaming it
+    /// to the caller, is a follow-up.
     pub async fn download_asset(&self, attachment_id: &AttachmentId) -> Result<Vec<u8>> {
         const CONTEXT: &str = "asset download";
         let asset = self

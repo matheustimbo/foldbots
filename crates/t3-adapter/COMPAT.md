@@ -54,7 +54,9 @@ Differences seen in answers the adapter does not read:
   does not work in a user namespace. So the lab detects instead. After each start it reads
   `server.getConfig` until every provider has settled and fails on any `installed: true`, and a
   watcher fails the test on any lab process whose executable is not T3 Code's own, a shell, or
-  one of the lab's tools. The guard has its own contract test with a `codex` stand-in.
+  one of the lab's tools. The guard has its own contract tests with `codex` stand-ins. A
+  `codex` that answers and exits at once can run between two looks of the watcher, and T3 Code
+  then reports it `installed: true` with `status: "error"`, which the status check catches.
 - The installed `t3` wrapper, written by the desktop app, exports
   `T3CODE_CLI_PATH=<real home>/.t3/bin/t3` whatever the environment says, so a lab server started
   through it carries that path. A reviewer read that the server only checks the path's metadata;
