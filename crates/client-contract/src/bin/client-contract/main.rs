@@ -131,7 +131,7 @@ fn write(crate_dir: &Path) -> Result<(), String> {
         if recorded == now {
             return Ok(());
         }
-        let changed: Vec<&String> = now
+        let changed: std::collections::BTreeSet<&String> = now
             .keys()
             .chain(recorded.keys())
             .filter(|name| now.get(*name) != recorded.get(*name))
@@ -298,8 +298,7 @@ pub fn verify(golden: &Path, clients: &[(String, PathBuf)]) -> Result<Report, St
                     Ok(_) => Ok(()),
                 },
             );
-            let Ok(ours) = ours else { continue };
-            let canonical = ours.encode();
+            let canonical = ours.as_ref().map(Decoded::encode);
             for (lang, out, labels) in &client_labels {
                 let result = (|| {
                     let label = labels
@@ -311,13 +310,17 @@ pub fn verify(golden: &Path, clients: &[(String, PathBuf)]) -> Result<Report, St
                             "decodes to `{label}`, recorded as `{recorded_label}`"
                         ));
                     }
+                    // Without Rust's own reading there is nothing to compare the output with.
+                    let (Ok(ours), Ok(canonical)) = (&ours, &canonical) else {
+                        return Ok(());
+                    };
                     let written = read_json(&out.join(format!("v{version}/{name}.json")))?;
                     let theirs = Decoded::read(envelope, &written)
                         .map_err(|e| format!("wrote something the contract cannot decode: {e}"))?;
-                    if theirs != ours {
+                    if &theirs != ours {
                         return Err(format!("value changed: wrote {written}"));
                     }
-                    if written != canonical {
+                    if &written != canonical {
                         return Err(format!(
                             "JSON changed: wrote {written}, expected {canonical}"
                         ));
@@ -419,6 +422,41 @@ mod tests {
             Value::Array(items) => items.iter().for_each(|v| collect_kinds(v, kinds)),
             _ => {}
         }
+    }
+
+    /// A fixture the current Rust cannot decode is reported for every language that cannot
+    /// decode it either, not for Rust alone.
+    #[test]
+    fn clients_are_checked_even_when_rust_cannot_decode() {
+        let root =
+            std::env::temp_dir().join(format!("client-contract-verify-{}", std::process::id()));
+        let golden = root.join("golden/v1");
+        let client = root.join("ts/v1");
+        fs::create_dir_all(&golden).unwrap_or_default();
+        fs::create_dir_all(&client).unwrap_or_default();
+        let manifest = json!({ "fixtures": { "old": { "envelope": "event", "label": "messageDelta", "cases": [] } } });
+        let write =
+            |path: PathBuf, value: Value| fs::write(path, value.to_string()).unwrap_or_default();
+        write(golden.join("manifest.json"), manifest);
+        write(
+            golden.join("old.json"),
+            json!({ "seq": "1", "at": "t", "event": { "type": "messageDelta", "chunk": "x" } }),
+        );
+        write(
+            client.join("labels.json"),
+            json!({ "old": "error: $.event: missing field delta" }),
+        );
+
+        let report = verify(&root.join("golden"), &[("ts".into(), root.join("ts"))]);
+        fs::remove_dir_all(&root).unwrap_or_default();
+        let failures = report.map(|r| r.failures).unwrap_or_else(|e| vec![e]);
+        assert_eq!(failures.len(), 2, "{failures:#?}");
+        assert!(failures[0].starts_with("FAIL rust v1/old"), "{failures:#?}");
+        assert!(
+            failures[1]
+                .starts_with("FAIL ts v1/old: decodes to `error: $.event: missing field delta`"),
+            "{failures:#?}"
+        );
     }
 
     #[test]
