@@ -20,6 +20,7 @@ use hyper_util::rt::TokioIo;
 use node::{BotId, Exit, ExitConfig, Limits, Upstream, UpstreamAuth};
 use serde_json::{Value, json};
 use tokio::net::UnixStream;
+use tokio::sync::oneshot;
 
 pub const LIMIT: Duration = Duration::from_secs(10);
 
@@ -60,6 +61,16 @@ struct World {
     looked_up: Vec<ThreadId>,
     launches: Vec<(BotId, Launch)>,
     mode: LaunchMode,
+    /// The next listing says it has its answer, then waits to be released before it returns it.
+    list_hold: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+}
+
+/// A listing held between the engine's answer and the broker's reply.
+pub struct Hold {
+    /// Resolves once the engine has its answer.
+    pub answered: oneshot::Receiver<()>,
+    /// Send to let the answer go back to the broker.
+    pub release: oneshot::Sender<()>,
 }
 
 /// An engine with three projects, one thread each, that records every call. It knows nothing
@@ -101,6 +112,14 @@ impl FakeEngine {
         self.world().mode = mode;
     }
 
+    /// Holds the next listing once the engine has its answer, until the test releases it.
+    pub fn hold_next_listing(&self) -> Hold {
+        let (answered_tx, answered) = oneshot::channel();
+        let (release, release_rx) = oneshot::channel();
+        self.world().list_hold = Some((answered_tx, release_rx));
+        Hold { answered, release }
+    }
+
     pub fn launches(&self) -> Vec<(BotId, Launch)> {
         self.world().launches.clone()
     }
@@ -126,17 +145,25 @@ impl Drop for Abandoned {
 
 impl Engine for FakeEngine {
     async fn threads(&self, project: &ProjectId) -> Result<Vec<ThreadEntry>, EngineError> {
-        let mut world = self.world();
-        world.listed.push(project.clone());
-        Ok(world
-            .threads
-            .iter()
-            .filter(|t| t.project == *project)
-            .map(|t| ThreadEntry {
-                id: t.id.clone(),
-                title: t.title.clone(),
-            })
-            .collect())
+        let (entries, hold) = {
+            let mut world = self.world();
+            world.listed.push(project.clone());
+            let entries: Vec<ThreadEntry> = world
+                .threads
+                .iter()
+                .filter(|t| t.project == *project)
+                .map(|t| ThreadEntry {
+                    id: t.id.clone(),
+                    title: t.title.clone(),
+                })
+                .collect();
+            (entries, world.list_hold.take())
+        };
+        if let Some((answered, release)) = hold {
+            let _ = answered.send(());
+            let _ = release.await;
+        }
+        Ok(entries)
     }
 
     async fn thread(&self, thread: &ThreadId) -> Result<Option<ThreadView>, EngineError> {

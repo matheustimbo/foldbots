@@ -449,3 +449,55 @@ async fn emptying_a_projects_access_list_revokes_it() {
     assert!(!projects.contains("p-green"), "{projects}");
     assert!(lab.engine.launches().is_empty());
 }
+
+/// A listing is checked against the policy as it is when the engine answers: a project revoked,
+/// or a reload that failed, while the engine worked keeps its threads from the bot.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listing_is_checked_again_when_the_engine_answers() {
+    let mut lab = Lab::new(&strict_policy(1, 2));
+    let socket = lab.exit_socket("green");
+
+    // Green loses p-common, listed first, while the engine lists it.
+    let hold = lab.engine.hold_next_listing();
+    let all = tokio::spawn({
+        let socket = socket.clone();
+        async move { Client::new(&socket).tool("thread_list", json!({})).await }
+    });
+    support::within("the engine answers", hold.answered)
+        .await
+        .expect("answered");
+    let mut policy = strict_policy(2, 2);
+    policy["bots"]["green"]["projects"]
+        .as_object_mut()
+        .expect("projects")
+        .remove("p-common");
+    lab.write_policy(&policy.to_string());
+    lab.broker.reload().expect("reload");
+    hold.release.send(()).expect("release");
+    let all = all.await.expect("task").allowed().expect("allowed");
+    assert!(all.contains("t-green"), "{all}");
+    assert!(!all.contains("t-common"), "{all}");
+
+    // A reload fails while the engine lists p-green.
+    let hold = lab.engine.hold_next_listing();
+    let one = tokio::spawn({
+        let socket = socket.clone();
+        async move {
+            Client::new(&socket)
+                .tool("thread_list", json!({ "projectId": "p-green" }))
+                .await
+        }
+    });
+    support::within("the engine answers", hold.answered)
+        .await
+        .expect("answered");
+    lab.write_policy("{");
+    assert!(lab.broker.reload().is_err());
+    hold.release.send(()).expect("release");
+    let one = one.await.expect("task");
+    assert_eq!(one.allowed(), None, "{one:?}");
+    assert_eq!(
+        lab.broker.decisions().last().map(|d| d.verdict),
+        Some(Verdict::Refused(Reason::OutOfScope))
+    );
+}

@@ -22,7 +22,7 @@
 //!   `read` lets it list and read a project's threads; `launch` lets it start threads there.
 //! - **Reads are checked against the engine's state.** A thread's project comes from the engine,
 //!   not from the bot, and is checked after the engine answers, against the policy as it is
-//!   then. A thread outside the bot's reach and a thread that does not exist get the same
+//!   then. A listing checks each project again once the engine has answered for it. A thread outside the bot's reach and a thread that does not exist get the same
 //!   answer, byte for byte, after the same single engine call.
 //! - **Delegated work runs as the bot.** A launch carries the bot's identity to
 //!   [`Engine::launch`] and names no provider, workspace, runtime mode or path: the tool schema

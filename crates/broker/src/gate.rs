@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use node::BotId;
 use serde_json::{Value, json};
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, timeout_at};
 
 use crate::engine::{Engine, EngineError, Launch, ProjectId, ThreadId};
 use crate::grant::{AuthorizationId, Grants};
@@ -221,14 +221,14 @@ impl<E: Engine> Broker<E> {
                 return None;
             }
         };
-        let deadline = self.0.timing.call_deadline;
         let (verdict, value) = match plan {
             Plan::Answer(value) => (Verdict::Allowed, Some(value)),
-            Plan::List(projects) => match bounded(deadline, self.list(&projects)).await {
+            Plan::List(projects) => match self.list(bot, &projects).await {
                 Ok(value) => (Verdict::Allowed, Some(value)),
                 Err(reason) => (Verdict::Refused(reason), None),
             },
             Plan::Read(thread) => {
+                let deadline = Instant::now() + self.0.timing.call_deadline;
                 let view = bounded(deadline, self.0.engine.thread(&thread)).await;
                 // The project comes from the engine's state, and is checked against the policy as
                 // it is now, after the wait. A thread that does not exist gets the same refusal.
@@ -241,6 +241,7 @@ impl<E: Engine> Broker<E> {
                 }
             }
             Plan::Launch(launch) => {
+                let deadline = Instant::now() + self.0.timing.call_deadline;
                 entry.verdict = Verdict::Unknown(Reason::Dropped);
                 match bounded(deadline, self.0.engine.launch(bot, &launch)).await {
                     Ok(thread) => (Verdict::Allowed, Some(json!({ "threadId": thread }))),
@@ -316,14 +317,25 @@ impl<E: Engine> Broker<E> {
         }
     }
 
-    async fn list(&self, projects: &[ProjectId]) -> Result<Value, EngineError> {
+    /// The threads of `projects`, each project checked against the policy again once the engine
+    /// has answered for it. A project the bot no longer reads is left out, and a listing of one
+    /// such project is refused.
+    async fn list(&self, bot: &BotId, projects: &[ProjectId]) -> Result<Value, Reason> {
+        let deadline = Instant::now() + self.0.timing.call_deadline;
         let mut shown = Vec::new();
         for project in projects {
             let room = MAX_LISTED - shown.len();
             if room == 0 {
                 break;
             }
-            for entry in self.0.engine.threads(project).await?.into_iter().take(room) {
+            let entries = bounded(deadline, self.0.engine.threads(project)).await?;
+            if !self.may(bot, project, Access::Read) {
+                if projects.len() == 1 {
+                    return Err(Reason::OutOfScope);
+                }
+                continue;
+            }
+            for entry in entries.into_iter().take(room) {
                 shown.push(json!({
                     "id": entry.id,
                     "projectId": project,
@@ -365,12 +377,12 @@ impl Drop for Entry<'_> {
 #[cfg(test)]
 mod tests;
 
-/// An engine call with the call's deadline.
+/// An engine call that must end by the call's deadline.
 async fn bounded<T>(
-    deadline: Duration,
+    deadline: Instant,
     call: impl Future<Output = Result<T, EngineError>>,
 ) -> Result<T, Reason> {
-    match timeout(deadline, call).await {
+    match timeout_at(deadline, call).await {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(EngineError)) => Err(Reason::EngineFailed),
         Err(_) => Err(Reason::Deadline),
