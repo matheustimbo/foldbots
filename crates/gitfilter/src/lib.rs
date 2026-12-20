@@ -172,14 +172,36 @@
 //!
 //! # What stays open
 //!
-//! - Owner config that names a path inside the project (a hooks path such as husky's
-//!   `core.hooksPath = .husky/_`, a filter or diff driver that runs a script from the work tree):
-//!   the bot can edit that script unless the launcher protects it, and the owner's next git
-//!   command runs it.
+//! The filter judges writes by where they land. Some of the owner's own configuration runs code
+//! that lives in the work tree, where the bot writes by design, and the filter cannot close that:
+//!
+//! - Config the owner's config includes from the work tree (`include.path`, `includeIf`) is config
+//!   the bot can write. A reviewer reproduced it: a bot-written `.gitconfig` that the owner's
+//!   config includes, with `core.fsmonitor` set, ran on a plain `git status`.
+//! - A program the owner's config names in the work tree (a hooks path such as husky's
+//!   `core.hooksPath = .husky/_`, a filter or diff driver's script), and everything that program
+//!   runs or reads from the work tree: a hook that runs `npm run lint` runs what `package.json`
+//!   says.
+//! - Drivers the owner's global config defines (filters, diff and merge drivers, LFS) that a
+//!   bot-written `.gitattributes` or `.lfsconfig` switches on for any file.
+//!
+//! The launcher can protect the files config names directly (`--protect`), found with
+//! `git config --show-origin --list --includes` in the project. It cannot find what a shell
+//! string goes on to run. So a project whose owner config runs code from the work tree is
+//! safe only if the owner's own git commands there run with those hooks and drivers off, or if
+//! the launcher refuses the project. That choice belongs to the launcher.
+//!
+//! Also open:
+//!
 //! - Git's own checks: the filter relies on host git refusing a tree with a `.git` entry and on
 //!   `.gitmodules` update commands being ignored.
-//! - Hard links the owner made between the work tree and a `.git`: the bot can write those
-//!   through their work-tree path.
+//! - Hard links the owner made, between the work tree and a `.git`, to a protected file, or into
+//!   a repository-shaped folder: a change is judged only under the names the daemon knows for the
+//!   file, the ones the bot reached it by, so the bot can write such a file through its work-tree
+//!   name.
+//! - A folder the kernel forgot before a child of it that has another live link: the child's path
+//!   through that folder cannot be told, and changes to the child answer `ESTALE` until it is
+//!   looked up again.
 //! - Changes the host makes in the backing folders while the mount is serving are outside the
 //!   threat model; a node they moved answers `ESTALE` rather than acting elsewhere.
 //! - Mounts and other filesystems (btrfs subvolumes) inside either folder cannot be reached
@@ -196,9 +218,17 @@
 //!   [`STORED_HEAD`]), refs, an index copied from the owner's, and `objects/info/alternates`
 //!   naming the owner's objects. Never hard-link a file of it to the project, or from the
 //!   owner's `.git`.
-//! - Never run the owner's git, or any git, inside the bot's git directory or with it as
-//!   `GIT_DIR`, outside the sandbox.
-//! - Protect every work-tree path the owner's git config names as a program (`--protect`).
+//! - Set `core.checkStat = minimal` in the bot's git directory. The index copied from the owner's
+//!   holds the host's inode and device numbers; through the mount a file shows the daemon's node
+//!   id and the mount's device instead, new on every mount. Measured with git 2.56.1 on a
+//!   20-file project: `git diff-files` through the mount names all 20 files as changed with the
+//!   default, and none with `minimal`, which leaves inode, device, owner and ctime out.
+//! - Keep both backing folders out of the sandbox's reach by any path. The daemon never follows a
+//!   symlink, but in the bot's view the kernel does, and a path that reaches a backing folder
+//!   directly skips the filter.
+//! - Never run git with the bot's git directory as `GIT_DIR`, inside it, or reading its config,
+//!   outside the sandbox, whatever its `HEAD` is called on disk.
+//! - Protect every work-tree path the owner's git config names, found as above (`--protect`).
 //!
 //! # What an import tool must assume
 //!
