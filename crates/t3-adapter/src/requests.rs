@@ -236,9 +236,11 @@ impl Approval {
         self.reason.as_ref().map(FreeText::as_str)
     }
 
-    /// The answers this request accepts. When the provider names none, these are the four that
-    /// T3 Code's own client offers then: cancel, decline, accept for the session, and accept.
-    /// They are the client's default, not options the provider offered.
+    /// The answers this request accepts. When the item carries no `options`, these are the four
+    /// that T3 Code's own client offers then: cancel, decline, accept for the session, and accept.
+    /// They are the client's default, not options the provider offered. When it carries an empty
+    /// list, there are none, as in T3 Code's client: no decision can be sent, and the owner can
+    /// only stop the run.
     pub fn options(&self) -> &[ApprovalOption] {
         &self.options
     }
@@ -1163,6 +1165,34 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// T3 Code's clients (web and both mobile apps) fall back to their default options only when
+    /// the item has no `options` at all (`??`). An empty list shows no answer, and the adapter
+    /// offers none either: the owner can only stop the run.
+    #[test]
+    fn an_empty_option_list_offers_no_answer_as_in_t3_codes_client() {
+        let mut item = approval_item(REQUEST);
+        item["options"] = json!([]);
+        let request = one(projection(
+            vec![record(REQUEST, "permission", "pending")],
+            vec![item],
+        ));
+        let Ask::Approval(approval) = request.ask() else {
+            panic!("{request:?}")
+        };
+        assert_eq!(approval.options(), []);
+        for decision in [
+            ApprovalDecision::Accept,
+            ApprovalDecision::AcceptForSession,
+            ApprovalDecision::Decline,
+            ApprovalDecision::Cancel,
+        ] {
+            assert_eq!(
+                request.decide(decision.clone()).err(),
+                Some(AnswerError::NotOffered(decision))
+            );
+        }
     }
 
     #[test]

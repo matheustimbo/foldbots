@@ -108,6 +108,11 @@ and no `supportsFeedback`.
   `acceptForSession`, and `accept`, and the adapter offers the same four. They are the client's
   default, not options Codex offered, and the adapter gives them only to the approval kinds it
   knows (`command`, `file-read`, `file-change`, `permission`, `mcp-elicitation`).
+- An item whose `options` is an empty list gets no defaults: the web client and both mobile
+  clients fall back with `??`, which keeps `[]`, so they show no answer at all
+  (`ComposerPendingApprovalActions.tsx`, `PendingApprovalCard.tsx`, `RequestCards.tsx`, read in
+  the source). The adapter does the same and refuses every decision for it with `NotOffered`.
+  The owner can only stop the run. (unit tests: the lab's Codex approvals carry no `options`)
 - T3 Code's client pairs a `user_input` request only with a `user_input_request` item, an
   approval only with an `approval_request` item, and skips `auth_refresh` and
   `dynamic_tool_call` (`threadRequests.ts`, read in the source). The adapter joins the same way.
