@@ -131,6 +131,13 @@ and no `supportsFeedback`.
   `{"answers": {"color": {"answers": ["Green"]}}}`. (`an_approval_and_answers_reach_the_agent`)
   A question that says `false` is read from the source and unit tests only: neither the Codex nor
   the Claude adapter in T3 Code sets the field.
+- The adapter also refuses, before sending, what T3 Code's own client would not send: no answer
+  to a question not marked optional (`required: false`), a multiple choice with no option or
+  fewer different ones than its `minSelections`, and own words or decline feedback that are
+  blank. The server checks none of these on the respond path except blank feedback, which it
+  refuses with the same words as feedback the request does not take (read in the source).
+  `required` and `minSelections` are read from the source and unit tests only: the lab's Codex
+  question sets neither.
 - `thread.user-input.dismiss` is taken only for a `user_input` request whose response capability
   is `message`, which T3 Code then answers with `cancel` (read in the source, not exercised).
 

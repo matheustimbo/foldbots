@@ -4,7 +4,7 @@
 //! item that names the request holds what it asks. The adapter joins the two into a
 //! [`PendingRequest`] and carries what T3 Code offers. It does not judge whether an answer is safe.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -262,6 +262,10 @@ pub struct Question {
     multi_select: bool,
     #[serde(default)]
     allow_custom_answer: Option<bool>,
+    #[serde(default)]
+    required: Option<bool>,
+    #[serde(default)]
+    min_selections: Option<u32>,
 }
 
 impl Question {
@@ -291,6 +295,16 @@ impl Question {
     /// question says `allowCustomAnswer: false`, and so does the adapter.
     pub fn allow_custom_answer(&self) -> bool {
         self.allow_custom_answer != Some(false)
+    }
+
+    /// The question needs an answer. Only `required: false` makes it optional.
+    pub fn required(&self) -> bool {
+        self.required != Some(false)
+    }
+
+    /// The fewest different options an answer to a multiple choice names: `minSelections`, or one.
+    pub fn min_selections(&self) -> u32 {
+        self.min_selections.unwrap_or(1).max(1)
     }
 }
 
@@ -359,6 +373,19 @@ pub enum AnswerError {
     OneOption(QuestionId),
     #[error("a question that takes only its options got an answer in the owner's words")]
     NoOwnWords(QuestionId),
+    /// A question T3 Code did not mark optional (`required: false`) has no answer.
+    #[error("a question that needs an answer has none")]
+    Unanswered(QuestionId),
+    /// A multiple choice got no option, or fewer different ones than its `minSelections`.
+    #[error("a multiple choice got fewer options than it needs")]
+    TooFewChoices(QuestionId),
+    /// An answer in the owner's words is empty or only blanks.
+    #[error("an answer in the owner's words is blank")]
+    Blank(QuestionId),
+    /// Feedback with a decline is empty or only blanks. T3 Code refuses it with the same words as
+    /// feedback the request does not take.
+    #[error("the feedback is blank")]
+    BlankFeedback,
 }
 
 impl PendingRequest {
@@ -382,16 +409,21 @@ impl PendingRequest {
         feedback: impl Into<String>,
     ) -> Result<RespondToRequest, AnswerError> {
         self.offered(&ApprovalDecision::Decline)?;
+        let feedback = feedback.into();
+        if feedback.trim().is_empty() {
+            return Err(AnswerError::BlankFeedback);
+        }
         Ok(RespondToRequest::new(
             self,
             Reply::Decision {
                 decision: ApprovalDecision::Decline,
-                feedback: Some(FreeText(feedback.into())),
+                feedback: Some(FreeText(feedback)),
             },
         ))
     }
 
-    /// Answers questions, keyed by their ids, each with an answer its question takes.
+    /// Answers questions, keyed by their ids, each with an answer its question takes. Every
+    /// question that is not optional needs one.
     pub fn answer(
         &self,
         answers: BTreeMap<QuestionId, Answer>,
@@ -405,6 +437,12 @@ impl PendingRequest {
                 .find(|question| &question.id == id)
                 .ok_or_else(|| AnswerError::UnknownQuestion(id.clone()))?;
             question.takes(answer)?;
+        }
+        if let Some(unanswered) = questions
+            .iter()
+            .find(|question| question.required() && !answers.contains_key(&question.id))
+        {
+            return Err(AnswerError::Unanswered(unanswered.id.clone()));
         }
         Ok(RespondToRequest::new(self, Reply::Answers { answers }))
     }
@@ -442,7 +480,14 @@ impl Question {
             Answer::Choices(values) if !values.iter().all(is_option) => {
                 Err(AnswerError::NotAnOption(id()))
             }
+            Answer::Choices(values)
+                if values.iter().collect::<BTreeSet<_>>().len()
+                    < self.min_selections() as usize =>
+            {
+                Err(AnswerError::TooFewChoices(id()))
+            }
             Answer::Text(_) if !self.allow_custom_answer() => Err(AnswerError::NoOwnWords(id())),
+            Answer::Text(words) if words.trim().is_empty() => Err(AnswerError::Blank(id())),
             _ => Ok(()),
         }
     }
@@ -921,7 +966,7 @@ mod tests {
             .expect("questions")
             .push(json!({
                 "id": "size", "header": "Size", "question": "How big?", "options": [],
-                "allowCustomAnswer": allow_custom_answer
+                "allowCustomAnswer": allow_custom_answer, "required": false
             }));
         one(projection(
             vec![record(REQUEST, "user_input", "pending")],
@@ -1138,6 +1183,102 @@ mod tests {
             read(Some(false)).answer(own_words()).err(),
             Some(AnswerError::NoOwnWords(QuestionId::new("color")))
         );
+    }
+
+    /// Questions as T3 Code may mark them: `color` takes one or more options, at least `min` when
+    /// it says so; `size` takes words; `note` is optional.
+    fn marked(min: Option<u32>) -> PendingRequest {
+        let mut item = question_item(REQUEST);
+        item["questions"][0]["multiSelect"] = json!(true);
+        if let Some(min) = min {
+            item["questions"][0]["minSelections"] = json!(min);
+        }
+        item["questions"][0]["options"]
+            .as_array_mut()
+            .expect("options")
+            .push(json!({ "label": "Green", "description": "Paint it green." }));
+        let questions = item["questions"].as_array_mut().expect("questions");
+        questions
+            .push(json!({ "id": "size", "header": "Size", "question": "How big?", "options": [] }));
+        questions.push(json!({
+            "id": "note", "header": "Note", "question": "Anything else?", "options": [],
+            "required": false
+        }));
+        one(projection(
+            vec![record(REQUEST, "user_input", "pending")],
+            vec![item],
+        ))
+    }
+
+    #[test]
+    fn a_question_not_marked_optional_needs_an_answer() {
+        let request = marked(None);
+        assert_eq!(
+            request.answer(BTreeMap::new()).err(),
+            Some(AnswerError::Unanswered(QuestionId::new("color")))
+        );
+        assert_eq!(
+            request
+                .answer(answers([("color", Answer::Choice("Red".into()))]))
+                .err(),
+            Some(AnswerError::Unanswered(QuestionId::new("size")))
+        );
+        let without_the_optional = request.answer(answers([
+            ("color", Answer::Choice("Red".into())),
+            ("size", Answer::Text("Large".into())),
+        ]));
+        assert!(without_the_optional.is_ok(), "{without_the_optional:?}");
+    }
+
+    #[test]
+    fn a_multiple_choice_needs_its_fewest_selections() {
+        let color = QuestionId::new("color");
+        let with = |min: Option<u32>, choices: &[&str]| {
+            marked(min)
+                .answer(answers([
+                    (
+                        "color",
+                        Answer::Choices(choices.iter().map(|c| (*c).into()).collect()),
+                    ),
+                    ("size", Answer::Text("Large".into())),
+                ]))
+                .err()
+        };
+        assert_eq!(
+            with(None, &[]),
+            Some(AnswerError::TooFewChoices(color.clone()))
+        );
+        assert_eq!(with(None, &["Red"]), None);
+        assert_eq!(
+            with(Some(2), &["Red"]),
+            Some(AnswerError::TooFewChoices(color.clone()))
+        );
+        assert_eq!(
+            with(Some(2), &["Red", "Red"]),
+            Some(AnswerError::TooFewChoices(color.clone()))
+        );
+        assert_eq!(with(Some(2), &["Red", "blue"]), None);
+    }
+
+    #[test]
+    fn blank_words_are_no_answer() {
+        for blank in ["", "  \n\t"] {
+            assert_eq!(
+                marked(None)
+                    .answer(answers([
+                        ("color", Answer::Choice("Red".into())),
+                        ("size", Answer::Text(blank.into())),
+                    ]))
+                    .err(),
+                Some(AnswerError::Blank(QuestionId::new("size"))),
+                "{blank:?}"
+            );
+            assert_eq!(
+                approval().decline_with_feedback(blank).err(),
+                Some(AnswerError::BlankFeedback),
+                "{blank:?}"
+            );
+        }
     }
 
     #[test]
