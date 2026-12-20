@@ -130,7 +130,17 @@ pub fn spawn_with(
 /// Runs the filter expecting it to refuse to start: its exit status and stderr. A filter that
 /// starts instead is stopped, and the test fails.
 pub fn refused(project: &Path, botgit: &Path, mnt: &Path) -> (ExitStatus, String) {
-    let mut child = spawn(project, botgit, mnt, &[]);
+    refused_with(Command::new(BIN), project, botgit, mnt)
+}
+
+/// [`refused`], starting the filter through `cmd`.
+pub fn refused_with(
+    cmd: Command,
+    project: &Path,
+    botgit: &Path,
+    mnt: &Path,
+) -> (ExitStatus, String) {
+    let mut child = spawn_with(cmd, project, botgit, mnt, &[]);
     if wait_for(&mut child, Duration::from_secs(10)).is_none() {
         signal(&child, rustix::process::Signal::TERM);
         if wait_for(&mut child, Duration::from_secs(10)).is_none() {

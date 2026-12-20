@@ -322,3 +322,29 @@ fn start_refuses_a_casefold_project() {
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains("casefold"), "{err}");
 }
+
+/// M2: the daemon raises its soft limit on open files to the hard one, and refuses to start when
+/// the hard one is below its handle caps plus the descriptors it keeps spare to unmount.
+#[test]
+#[ignore = "mounts a filesystem: run with `mise run gitfilter`"]
+fn start_needs_descriptors_for_its_caps() {
+    let lab = Lab::new();
+    let need = (limits::FILE_HANDLES + limits::DIR_HANDLES) as u64 + limits::SPARE_DESCRIPTORS;
+    let mut low = Command::new("/bin/sh");
+    let script = format!("ulimit -n {} && exec \"$0\" \"$@\"", need - 1);
+    low.args(["-c", &script, support::BIN]);
+    let (status, err) = refused_with(low, &lab.project, &lab.botgit, &lab.mnt);
+    assert_eq!(status.code(), Some(1), "{err}");
+    assert!(err.contains("RLIMIT_NOFILE"), "{err}");
+
+    let mut soft = Command::new("/bin/sh");
+    soft.args(["-c", "ulimit -S -n 64 && exec \"$0\" \"$@\"", support::BIN]);
+    let filter = Filter::start_with(soft, &lab.project, &lab.botgit, &lab.mnt, &[]);
+    let opened: Vec<_> = (0..200)
+        .map(|_| fs::File::open(lab.mnt.join("README.md")).map_err(errno))
+        .collect();
+    let failed = opened.iter().filter(|o| o.is_err()).count();
+    drop(opened);
+    filter.stop();
+    assert_eq!(failed, 0, "a soft limit of 64 was not raised");
+}
