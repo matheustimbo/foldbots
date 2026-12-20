@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat};
 use rustix::io::Errno;
+#[cfg(not(target_vendor = "apple"))]
+use rustix::net::SocketFlags;
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketType};
 use tokio::net::UnixListener;
 
@@ -198,15 +200,30 @@ fn check_ancestors(parent: &Path) -> Result<(), ExitError> {
 /// Whether something accepts connections on the socket at `path`. A full backlog counts as an
 /// answer.
 fn answers(path: &Path) -> Result<bool, ExitError> {
-    let probe = rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None)
-        .map_err(io_error("open a probe socket"))?;
-    rustix::io::ioctl_fionbio(&probe, true).map_err(io_error("open a probe socket"))?;
+    let probe = probe_socket().map_err(io_error("open a probe socket"))?;
     let address = SocketAddrUnix::new(path).map_err(io_error("address the socket path"))?;
     match rustix::net::connect(&probe, &address) {
         Ok(()) | Err(Errno::AGAIN | Errno::INPROGRESS) => Ok(true),
         Err(Errno::CONNREFUSED | Errno::NOENT) => Ok(false),
         Err(error) => Err(io_error("probe the leftover socket")(error)),
     }
+}
+
+/// A non-blocking Unix stream socket that a child this process starts does not inherit.
+#[cfg(not(target_vendor = "apple"))]
+fn probe_socket() -> rustix::io::Result<OwnedFd> {
+    let flags = SocketFlags::CLOEXEC | SocketFlags::NONBLOCK;
+    rustix::net::socket_with(AddressFamily::UNIX, SocketType::STREAM, flags, None)
+}
+
+/// A non-blocking Unix stream socket that a child this process starts does not inherit. macOS
+/// has no flags for this at creation, so they are set right after.
+#[cfg(target_vendor = "apple")]
+fn probe_socket() -> rustix::io::Result<OwnedFd> {
+    let probe = rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
+    rustix::io::ioctl_fioclex(&probe)?;
+    rustix::io::ioctl_fionbio(&probe, true)?;
+    Ok(probe)
 }
 
 fn io_error(context: &'static str) -> impl FnOnce(Errno) -> ExitError {
