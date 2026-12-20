@@ -4,10 +4,13 @@
 //! item that names the request holds what it asks. The adapter joins the two into a
 //! [`PendingRequest`] and carries what T3 Code offers. It does not judge whether an answer is safe.
 
-use serde::{Deserialize, Deserializer};
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::ids::{QuestionId, RuntimeRequestId, ThreadId};
 use crate::model::open_enum;
+use crate::rpc::{DismissRequest, Reply, RespondToRequest};
 
 open_enum!(
     /// What a request asks for. T3 Code adds kinds over time, and an unknown one is kept.
@@ -134,6 +137,127 @@ impl QuestionOption {
     /// What an answer that picks this option carries: its value, or its label when it has none.
     pub fn answer(&self) -> &str {
         self.value.as_deref().unwrap_or(&self.label)
+    }
+}
+
+/// An answer to one question.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum Answer {
+    /// One option, named by [`QuestionOption::answer`].
+    Choice(String),
+    /// Several options, for a question that takes several.
+    Choices(Vec<String>),
+    /// The owner's own words, for a question that takes them.
+    Text(String),
+}
+
+/// Why the adapter did not make an answer. Nothing was sent to T3 Code.
+///
+/// T3 Code itself takes an answer the request did not offer and passes it to the agent (see
+/// `COMPAT.md`), so the adapter checks it against what the request offered.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum AnswerError {
+    /// A decision for questions, or answers for an approval, or a request the adapter does not
+    /// read.
+    #[error("the request asks something else")]
+    WrongAsk,
+    #[error("the request does not offer this decision")]
+    NotOffered(ApprovalDecision),
+    #[error("an answer names a question the request does not ask")]
+    UnknownQuestion(QuestionId),
+    #[error("an answer is none of its question's options")]
+    NotAnOption(QuestionId),
+    #[error("a question that takes one option got several")]
+    OneOption(QuestionId),
+    #[error("a question that takes only its options got an answer in the owner's words")]
+    NoOwnWords(QuestionId),
+}
+
+impl PendingRequest {
+    /// Answers an approval with one of the decisions it offered.
+    pub fn decide(&self, decision: ApprovalDecision) -> Result<RespondToRequest, AnswerError> {
+        self.offered(&decision)?;
+        Ok(RespondToRequest::new(
+            self,
+            Reply::Decision {
+                decision,
+                feedback: None,
+            },
+        ))
+    }
+
+    /// Declines an approval with a message for the agent. T3 Code takes it only from a provider
+    /// that supports it ([`ResponseCapability::Live`] with `supports_feedback`), and refuses the
+    /// rest itself.
+    pub fn decline_with_feedback(
+        &self,
+        feedback: impl Into<String>,
+    ) -> Result<RespondToRequest, AnswerError> {
+        self.offered(&ApprovalDecision::Decline)?;
+        Ok(RespondToRequest::new(
+            self,
+            Reply::Decision {
+                decision: ApprovalDecision::Decline,
+                feedback: Some(feedback.into()),
+            },
+        ))
+    }
+
+    /// Answers questions, keyed by their ids, each with an answer its question takes.
+    pub fn answer(
+        &self,
+        answers: BTreeMap<QuestionId, Answer>,
+    ) -> Result<RespondToRequest, AnswerError> {
+        let Ask::Questions(questions) = &self.ask else {
+            return Err(AnswerError::WrongAsk);
+        };
+        for (id, answer) in &answers {
+            let question = questions
+                .iter()
+                .find(|question| &question.id == id)
+                .ok_or_else(|| AnswerError::UnknownQuestion(id.clone()))?;
+            question.takes(answer)?;
+        }
+        Ok(RespondToRequest::new(self, Reply::Answers { answers }))
+    }
+
+    /// Puts a question aside without an answer. See [`DismissRequest`] for when T3 Code takes it.
+    pub fn dismiss(&self) -> DismissRequest {
+        DismissRequest::new(self)
+    }
+}
+
+impl PendingRequest {
+    fn offered(&self, decision: &ApprovalDecision) -> Result<(), AnswerError> {
+        let Ask::Approval(approval) = &self.ask else {
+            return Err(AnswerError::WrongAsk);
+        };
+        if approval
+            .options
+            .iter()
+            .any(|option| &option.decision == decision)
+        {
+            Ok(())
+        } else {
+            Err(AnswerError::NotOffered(decision.clone()))
+        }
+    }
+}
+
+impl Question {
+    fn takes(&self, answer: &Answer) -> Result<(), AnswerError> {
+        let is_option = |value: &String| self.options.iter().any(|o| o.answer() == value);
+        let id = || self.id.clone();
+        match answer {
+            Answer::Choice(value) if !is_option(value) => Err(AnswerError::NotAnOption(id())),
+            Answer::Choices(_) if !self.multi_select => Err(AnswerError::OneOption(id())),
+            Answer::Choices(values) if !values.iter().all(is_option) => {
+                Err(AnswerError::NotAnOption(id()))
+            }
+            Answer::Text(_) if !self.allow_custom_answer => Err(AnswerError::NoOwnWords(id())),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -483,6 +607,218 @@ mod tests {
             vec![item],
         ));
         assert!(decoded.is_err());
+    }
+
+    fn one(value: Value) -> PendingRequest {
+        read(value).into_iter().next().expect("one pending request")
+    }
+
+    fn approval() -> PendingRequest {
+        one(projection(
+            vec![record(REQUEST, "command", "pending")],
+            vec![approval_item(REQUEST)],
+        ))
+    }
+
+    fn questions(multi_select: bool, allow_custom_answer: bool) -> PendingRequest {
+        let mut item = question_item(REQUEST);
+        item["questions"][0]["multiSelect"] = json!(multi_select);
+        item["questions"][0]["allowCustomAnswer"] = json!(allow_custom_answer);
+        item["questions"]
+            .as_array_mut()
+            .expect("questions")
+            .push(json!({
+                "id": "size", "header": "Size", "question": "How big?", "options": [],
+                "allowCustomAnswer": allow_custom_answer
+            }));
+        one(projection(
+            vec![record(REQUEST, "user_input", "pending")],
+            vec![item],
+        ))
+    }
+
+    fn sent(command: &impl Serialize) -> Value {
+        let mut value = serde_json::to_value(command).expect("serializes");
+        value["commandId"] = json!("c");
+        value
+    }
+
+    fn answers<const N: usize>(pairs: [(&str, Answer); N]) -> BTreeMap<QuestionId, Answer> {
+        pairs
+            .into_iter()
+            .map(|(id, answer)| (QuestionId::new(id), answer))
+            .collect()
+    }
+
+    #[test]
+    fn an_offered_decision_is_sent_as_t3_code_reads_it() {
+        let respond = approval().decide(ApprovalDecision::AcceptForSession);
+        assert_eq!(
+            respond.as_ref().map(sent).ok(),
+            Some(json!({
+                "type": "runtime-request.respond",
+                "commandId": "c",
+                "threadId": THREAD,
+                "requestId": REQUEST,
+                "decision": "acceptForSession"
+            }))
+        );
+    }
+
+    #[test]
+    fn a_decision_the_request_did_not_offer_is_refused() {
+        assert_eq!(
+            approval().decide(ApprovalDecision::AcceptAlways).err(),
+            Some(AnswerError::NotOffered(ApprovalDecision::AcceptAlways))
+        );
+        assert_eq!(
+            approval()
+                .decide(ApprovalDecision::Other("acceptForever".into()))
+                .err(),
+            Some(AnswerError::NotOffered(ApprovalDecision::Other(
+                "acceptForever".into()
+            )))
+        );
+    }
+
+    #[test]
+    fn a_decline_with_feedback_is_sent_with_its_message() {
+        let respond = approval().decline_with_feedback("Use the staging database.");
+        assert_eq!(
+            respond.as_ref().map(sent).ok(),
+            Some(json!({
+                "type": "runtime-request.respond",
+                "commandId": "c",
+                "threadId": THREAD,
+                "requestId": REQUEST,
+                "decision": "decline",
+                "feedback": "Use the staging database."
+            }))
+        );
+    }
+
+    #[test]
+    fn feedback_needs_an_offered_decline() {
+        let mut item = approval_item(REQUEST);
+        item["options"] = json!([{ "decision": "accept", "label": "Yes" }]);
+        let request = one(projection(
+            vec![record(REQUEST, "permission", "pending")],
+            vec![item],
+        ));
+        assert_eq!(
+            request.decline_with_feedback("no").err(),
+            Some(AnswerError::NotOffered(ApprovalDecision::Decline))
+        );
+    }
+
+    #[test]
+    fn an_approval_and_questions_take_only_their_own_kind_of_answer() {
+        assert_eq!(
+            approval()
+                .answer(answers([("color", Answer::Choice("Red".into()))]))
+                .err(),
+            Some(AnswerError::WrongAsk)
+        );
+        assert_eq!(
+            questions(false, false)
+                .decide(ApprovalDecision::Accept)
+                .err(),
+            Some(AnswerError::WrongAsk)
+        );
+        let unread = one(projection(
+            vec![record(REQUEST, "telepathy", "pending")],
+            vec![],
+        ));
+        assert_eq!(
+            unread.decide(ApprovalDecision::Accept).err(),
+            Some(AnswerError::WrongAsk)
+        );
+    }
+
+    #[test]
+    fn answers_are_sent_as_t3_code_reads_them() {
+        let single =
+            questions(false, false).answer(answers([("color", Answer::Choice("blue".into()))]));
+        assert_eq!(
+            single.as_ref().map(sent).ok(),
+            Some(json!({
+                "type": "runtime-request.respond",
+                "commandId": "c",
+                "threadId": THREAD,
+                "requestId": REQUEST,
+                "answers": { "color": "blue" }
+            }))
+        );
+        let several = questions(true, true).answer(answers([
+            ("color", Answer::Choices(vec!["Red".into(), "blue".into()])),
+            ("size", Answer::Text("Large".into())),
+        ]));
+        assert_eq!(
+            several
+                .as_ref()
+                .map(sent)
+                .map(|v| v["answers"].clone())
+                .ok(),
+            Some(json!({ "color": ["Red", "blue"], "size": "Large" }))
+        );
+    }
+
+    #[test]
+    fn an_answer_the_question_did_not_offer_is_refused() {
+        let request = questions(false, false);
+        let color = QuestionId::new("color");
+        let refused = |answer: Answer| request.answer(answers([("color", answer)])).err();
+        // The second option has a value, and an answer names the value, not the label.
+        assert_eq!(
+            refused(Answer::Choice("Blue".into())),
+            Some(AnswerError::NotAnOption(color.clone()))
+        );
+        assert_eq!(
+            refused(Answer::Choice("Green".into())),
+            Some(AnswerError::NotAnOption(color.clone()))
+        );
+        assert_eq!(
+            refused(Answer::Choices(vec!["Red".into(), "blue".into()])),
+            Some(AnswerError::OneOption(color.clone()))
+        );
+        assert_eq!(
+            refused(Answer::Text("Green".into())),
+            Some(AnswerError::NoOwnWords(color.clone()))
+        );
+        assert_eq!(
+            request
+                .answer(answers([("shape", Answer::Choice("Red".into()))]))
+                .err(),
+            Some(AnswerError::UnknownQuestion(QuestionId::new("shape")))
+        );
+        assert_eq!(
+            questions(true, false)
+                .answer(answers([(
+                    "color",
+                    Answer::Choices(vec!["Red".into(), "Green".into()])
+                )]))
+                .err(),
+            Some(AnswerError::NotAnOption(color))
+        );
+    }
+
+    #[test]
+    fn a_dismiss_is_sent_as_t3_code_reads_it() {
+        assert_eq!(
+            sent(&questions(false, false).dismiss()),
+            json!({
+                "type": "thread.user-input.dismiss",
+                "commandId": "c",
+                "threadId": THREAD,
+                "requestId": REQUEST
+            })
+        );
+    }
+
+    #[test]
+    fn an_answer_error_shows_nothing_the_server_sent() {
+        let error = AnswerError::NotAnOption(QuestionId::new("secret-question-id"));
+        assert!(!error.to_string().contains("secret-question-id"));
     }
 
     #[test]

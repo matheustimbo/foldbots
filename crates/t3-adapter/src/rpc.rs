@@ -2,12 +2,14 @@
 //! new call is a new type and never a new branch in the client.
 
 use crate::command::{Command, ModelSelection};
-use crate::ids::{AttachmentId, CommandId, ProjectId, ProviderInstanceId, ThreadId};
+use crate::ids::{
+    AttachmentId, CommandId, ProjectId, ProviderInstanceId, QuestionId, RuntimeRequestId, ThreadId,
+};
 use crate::model::{
     AssetUrl, AttachmentKind, CommandReceipt, Project, ProviderInstance, SearchResult, Settings,
     ThreadProjection, ThreadStreamItem, UploadUrl,
 };
-use crate::requests::PendingRequests;
+use crate::requests::{Answer, ApprovalDecision, PendingRequest, PendingRequests};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
@@ -130,6 +132,95 @@ impl GetPendingRequests {
 impl Rpc for GetPendingRequests {
     const TAG: &'static str = "orchestration.getThreadProjection";
     type Response = PendingRequests;
+}
+
+/// `runtime-request.respond`: an answer to a pending request. Only the request makes one, with
+/// [`PendingRequest::decide`], [`PendingRequest::decline_with_feedback`], or
+/// [`PendingRequest::answer`], so it holds an answer the request offered.
+///
+/// Sending the same value again is a retry: it carries the same command id.
+#[derive(Clone, Debug, Serialize)]
+#[serde(
+    tag = "type",
+    rename = "runtime-request.respond",
+    rename_all = "camelCase"
+)]
+pub struct RespondToRequest {
+    command_id: CommandId,
+    thread_id: ThreadId,
+    request_id: RuntimeRequestId,
+    #[serde(flatten)]
+    reply: Reply,
+}
+
+/// What goes to the agent: a decision for an approval, or answers keyed by question.
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub(crate) enum Reply {
+    Decision {
+        decision: ApprovalDecision,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        feedback: Option<String>,
+    },
+    Answers {
+        answers: BTreeMap<QuestionId, Answer>,
+    },
+}
+
+impl RespondToRequest {
+    pub(crate) fn new(request: &PendingRequest, reply: Reply) -> Self {
+        Self {
+            command_id: CommandId::random(),
+            thread_id: request.thread_id.clone(),
+            request_id: request.id.clone(),
+            reply,
+        }
+    }
+
+    pub fn command_id(&self) -> &CommandId {
+        &self.command_id
+    }
+}
+
+impl Rpc for RespondToRequest {
+    const TAG: &'static str = "orchestration.dispatchCommand";
+    type Response = CommandReceipt;
+}
+
+/// `thread.user-input.dismiss`: puts a question aside without an answer. T3 Code allows it only
+/// for a question whose run goes on without it ([`ResponseCapability::Message`]), and refuses the
+/// rest itself. Made by [`PendingRequest::dismiss`].
+///
+/// [`ResponseCapability::Message`]: crate::requests::ResponseCapability::Message
+#[derive(Clone, Debug, Serialize)]
+#[serde(
+    tag = "type",
+    rename = "thread.user-input.dismiss",
+    rename_all = "camelCase"
+)]
+pub struct DismissRequest {
+    command_id: CommandId,
+    thread_id: ThreadId,
+    request_id: RuntimeRequestId,
+}
+
+impl DismissRequest {
+    pub(crate) fn new(request: &PendingRequest) -> Self {
+        Self {
+            command_id: CommandId::random(),
+            thread_id: request.thread_id.clone(),
+            request_id: request.id.clone(),
+        }
+    }
+
+    pub fn command_id(&self) -> &CommandId {
+        &self.command_id
+    }
+}
+
+impl Rpc for DismissRequest {
+    const TAG: &'static str = "orchestration.dispatchCommand";
+    type Response = CommandReceipt;
 }
 
 /// A snapshot of the thread, then each change as an event.

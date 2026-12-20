@@ -17,7 +17,8 @@ use t3_adapter::model::{
     ThreadStreamItem,
 };
 use t3_adapter::requests::{
-    ApprovalDecision, Ask, PendingRequest, QuestionOption, RequestKind, ResponseCapability,
+    Answer, AnswerError, ApprovalDecision, Ask, PendingRequest, QuestionOption, RequestKind,
+    ResponseCapability,
 };
 use t3_adapter::rpc::{
     DispatchCommand, GetPendingRequests, GetSettings, Rpc, SearchThreads, SettingsPatch,
@@ -992,18 +993,159 @@ async fn requests_of_each_kind_are_read_while_they_wait() {
         let answers: Vec<&str> = color.options.iter().map(QuestionOption::answer).collect();
         assert_eq!(answers, ["Red", "Blue"]);
 
-        for thread in [&quiet].into_iter().chain(&asked) {
-            dispatch(
-                &client,
-                Command::ThreadStop {
-                    thread_id: thread.clone(),
-                },
-            )
-            .await;
-        }
         lab.finish().await;
     })
     .await;
+}
+
+/// The answers T3 Code has sent the scripted provider, in order, once there are `count`.
+async fn answers_received(lab: &Lab, count: usize) -> Vec<serde_json::Value> {
+    within(&format!("{count} answers at the provider"), async {
+        loop {
+            let answers: Vec<_> = lab
+                .scripted_received()
+                .into_iter()
+                .filter(|line| {
+                    line["method"].is_null()
+                        && line["id"]
+                            .as_str()
+                            .is_some_and(|id| id.starts_with("lab-ask-"))
+                })
+                .map(|line| line["result"].clone())
+                .collect();
+            if answers.len() >= count {
+                return answers;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+}
+
+/// The owner answers in another client than the one that read the request, as the bots app and
+/// T3 Code do.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn an_approval_and_answers_reach_the_agent() {
+    each_binary(|bin| async move {
+        let lab = Lab::start_with_scripted_provider(&bin, SCRIPTED_CODEX).await;
+        let client = lab.operator().await;
+        let answering = lab.operator().await;
+        let (project, command) = scripted_thread(&lab, &client).await;
+
+        start_run(&client, &command, "please lab-ask:command").await;
+        let [request] = wait_for_pending(&client, &command)
+            .await
+            .try_into()
+            .expect("one");
+        let respond = request
+            .decide(ApprovalDecision::Decline)
+            .expect("decline is offered");
+        answering.call(respond).await.expect("decline");
+        assert_eq!(
+            answers_received(&lab, 1).await,
+            [json!({ "decision": "decline" })]
+        );
+        let left = client
+            .call(GetPendingRequests::new(command.clone()))
+            .await
+            .expect("pending requests");
+        assert!(left.requests.is_empty(), "{:?}", left.requests);
+
+        let question = scripted_thread_in(&client, &project).await;
+        start_run(&client, &question, "please lab-ask:question").await;
+        let [request] = wait_for_pending(&client, &question)
+            .await
+            .try_into()
+            .expect("one");
+        let respond = request
+            .answer(BTreeMap::from([(
+                QuestionId::new("color"),
+                Answer::Choice("Blue".into()),
+            )]))
+            .expect("Blue is offered");
+        answering.call(respond).await.expect("answer");
+        assert_eq!(
+            answers_received(&lab, 2).await[1],
+            json!({ "answers": { "color": { "answers": ["Blue"] } } })
+        );
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// Why the adapter checks an answer against what the request offered: T3 Code does not. It takes
+/// a decision outside the four its own client offers, and an answer in the owner's words to a
+/// question that takes only its options, and passes both to the agent.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn t3_code_passes_on_an_answer_the_request_did_not_offer() {
+    each_binary(|bin| async move {
+        let lab = Lab::start_with_scripted_provider(&bin, SCRIPTED_CODEX).await;
+        let client = lab.operator().await;
+        let (project, command) = scripted_thread(&lab, &client).await;
+        start_run(&client, &command, "please lab-ask:command").await;
+        let [request] = wait_for_pending(&client, &command)
+            .await
+            .try_into()
+            .expect("one");
+        assert_eq!(
+            request.decide(ApprovalDecision::AcceptAlways).err(),
+            Some(AnswerError::NotOffered(ApprovalDecision::AcceptAlways))
+        );
+        client
+            .call(RawCommand(json!({
+                "type": "runtime-request.respond",
+                "commandId": CommandId::random(),
+                "threadId": command,
+                "requestId": request.id,
+                "decision": "acceptAlways",
+            })))
+            .await
+            .expect("T3 Code takes acceptAlways");
+        assert_eq!(
+            answers_received(&lab, 1).await,
+            [json!({ "decision": "acceptForSession" })]
+        );
+
+        let question = scripted_thread_in(&client, &project).await;
+        start_run(&client, &question, "please lab-ask:question").await;
+        let [request] = wait_for_pending(&client, &question)
+            .await
+            .try_into()
+            .expect("one");
+        let own_words = BTreeMap::from([(QuestionId::new("color"), Answer::Text("Green".into()))]);
+        assert_eq!(
+            request.answer(own_words).err(),
+            Some(AnswerError::NoOwnWords(QuestionId::new("color")))
+        );
+        client
+            .call(RawCommand(json!({
+                "type": "runtime-request.respond",
+                "commandId": CommandId::random(),
+                "threadId": question,
+                "requestId": request.id,
+                "answers": { "color": "Green" },
+            })))
+            .await
+            .expect("T3 Code takes words the question did not offer");
+        assert_eq!(
+            answers_received(&lab, 2).await[1],
+            json!({ "answers": { "color": { "answers": ["Green"] } } })
+        );
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// A command the adapter has no type for, as T3 Code reads it.
+#[derive(Serialize)]
+#[serde(transparent)]
+struct RawCommand(serde_json::Value);
+
+impl Rpc for RawCommand {
+    const TAG: &'static str = "orchestration.dispatchCommand";
+    type Response = serde_json::Value;
 }
 
 /// A server binary in a shared directory such as `/usr/local/bin` must not allow its neighbors,
