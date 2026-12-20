@@ -14,6 +14,10 @@ pub enum ExitError {
     #[error("credential file {path} has mode {mode:o}; it must allow no access to group or others")]
     CredentialPermissions { path: PathBuf, mode: u32 },
 
+    /// The credential file belongs to another user. Nothing was read from it.
+    #[error("credential file {path} belongs to user {owner}, not to this process's user")]
+    CredentialOwner { path: PathBuf, owner: u32 },
+
     /// The credential file is not a regular file, or its content cannot be a header value.
     #[error("credential file {path}: {reason}")]
     InvalidCredential { path: PathBuf, reason: &'static str },

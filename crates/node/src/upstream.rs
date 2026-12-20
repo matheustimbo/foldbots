@@ -8,6 +8,7 @@ use std::path::Path;
 
 use http::header::{AUTHORIZATION, CONNECTION, CONTENT_LENGTH, EXPECT, HOST, HeaderName};
 use http::{HeaderMap, HeaderValue, Uri};
+use rustix::fs::OFlags;
 use url::{Host, Url};
 
 use crate::error::ExitError;
@@ -35,16 +36,21 @@ pub struct Credential {
 }
 
 impl Credential {
-    /// Reads the secret from `path`. The file must be a regular file, not a symlink, and allow no
-    /// access to group or others. Surrounding whitespace, such as a final newline, is dropped.
+    /// Reads the secret from `path`. The file must be a regular file, not a symlink, belong to
+    /// this process's user, and allow no access to group or others. Surrounding whitespace, such
+    /// as a final newline, is dropped.
     pub fn from_file(path: &Path, kind: CredentialKind) -> Result<Self, ExitError> {
         let invalid = |reason| ExitError::InvalidCredential {
             path: path.to_owned(),
             reason,
         };
+        // `O_NONBLOCK` keeps a FIFO at the path from blocking the open, and `O_NOCTTY` keeps a
+        // terminal from becoming this process's controlling terminal. Neither changes how a
+        // regular file reads.
+        let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
         let file = OpenOptions::new()
             .read(true)
-            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+            .custom_flags(flags.bits() as i32)
             .open(path)
             .map_err(ExitError::io("open credential file"))?;
         // The checks read the open file, so the file checked is the file read.
@@ -53,6 +59,12 @@ impl Credential {
             .map_err(ExitError::io("stat credential file"))?;
         if !metadata.is_file() {
             return Err(invalid("not a regular file"));
+        }
+        if metadata.uid() != rustix::process::geteuid().as_raw() {
+            return Err(ExitError::CredentialOwner {
+                path: path.to_owned(),
+                owner: metadata.uid(),
+            });
         }
         if metadata.mode() & 0o077 != 0 {
             return Err(ExitError::CredentialPermissions {
@@ -250,6 +262,59 @@ mod tests {
             Credential::from_file(&sub, CredentialKind::ApiKey),
             Err(ExitError::InvalidCredential { .. })
         ));
+    }
+
+    #[test]
+    fn a_fifo_is_refused_at_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fifo = dir.path().join("credential");
+        rustix::fs::mkfifoat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::Mode::from_raw_mode(0o600),
+        )
+        .expect("mkfifo");
+        let (done, result) = std::sync::mpsc::channel();
+        let path = fifo.clone();
+        let reader = std::thread::spawn(move || {
+            let _ = done.send(Credential::from_file(&path, CredentialKind::ApiKey));
+        });
+        let outcome = result.recv_timeout(std::time::Duration::from_secs(1));
+        if outcome.is_err() {
+            // Release the blocked open so the thread ends, then fail.
+            let _writer = OpenOptions::new()
+                .write(true)
+                .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+                .open(&fifo);
+            let _ = reader.join();
+            panic!("reading a FIFO blocked");
+        }
+        assert!(
+            matches!(outcome, Ok(Err(ExitError::InvalidCredential { .. }))),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn a_device_is_refused() {
+        assert!(matches!(
+            Credential::from_file(Path::new("/dev/null"), CredentialKind::ApiKey),
+            Err(ExitError::InvalidCredential { .. })
+        ));
+    }
+
+    #[test]
+    fn a_file_another_user_owns_is_refused() {
+        assert_ne!(
+            rustix::process::geteuid().as_raw(),
+            0,
+            "this test needs a user other than root: it reads a file root owns"
+        );
+        // Root owns `/etc/passwd` on every Unix this crate builds for.
+        match Credential::from_file(Path::new("/etc/passwd"), CredentialKind::ApiKey) {
+            Err(ExitError::CredentialOwner { owner, .. }) => assert_eq!(owner, 0),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

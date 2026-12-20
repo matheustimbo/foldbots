@@ -17,7 +17,8 @@
 //!   refused, as are absolute-form and `CONNECT` targets and upgrade requests.
 //! - **The credential stays on the host.** With a [`Credential`] configured, the exit removes the
 //!   bot's `authorization` and `x-api-key` and sets its own. The credential is read from a
-//!   regular file that allows no access to group or others, opened without following a symlink,
+//!   regular file that belongs to this process's user and allows no access to group or others,
+//!   opened without following a symlink and without blocking on a FIFO or acting on a device,
 //!   and its `Debug` shows only the header name. It is never logged or put in a response.
 //! - **Model calls go to one origin.** The exit sends them to the [`Upstream`] origin and nowhere
 //!   else: no redirect is followed (a redirect answer reaches the bot as it came), and no proxy
