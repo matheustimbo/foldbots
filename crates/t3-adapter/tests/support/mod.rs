@@ -17,7 +17,6 @@ use std::any::Any;
 use std::ffi::OsString;
 use std::fs;
 use std::future::Future;
-use std::io::Read;
 use std::net::TcpListener;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
@@ -94,9 +93,12 @@ const TOOLS: &[&str] = &[
 /// command, whatever flags come before it, and reads no profile, so `PATH` stays the lab's.
 pub const SHELL_SHIM: &str = "#!/bin/sh\nfor command; do :; done\nexec /bin/sh -c \"$command\"\n";
 
-/// A provider CLI of the lab's own making. T3 Code finds it in `PATH` as `codex` and starts it;
-/// it only waits. The guard's own test uses it to see the guard fire.
-const PROVIDER_STAND_IN: &str = "#!/bin/sh\nexec /usr/bin/tail -f /dev/null\n";
+/// Provider CLIs of the lab's own making. T3 Code finds one in `PATH` as `codex` and starts it.
+/// The guard's own tests use them to see the guard fire. This one only waits.
+pub const WAITING_PROVIDER: &str = "#!/bin/sh\nexec /usr/bin/tail -f /dev/null\n";
+
+/// Answers any arguments with a version and exits at once, faster than the process watch looks.
+pub const ANSWERING_PROVIDER: &str = "#!/bin/sh\necho 'codex-cli 0.130.0'\n";
 
 /// Shells T3 Code and the installed `t3` wrapper run. They are allowed in the lab.
 const SHELLS: &[&str] = &[
@@ -197,21 +199,21 @@ pub struct Lab {
     server: Option<Child>,
     endpoint: Option<Endpoint>,
     watch: ProcessWatch,
-    /// Set only by the guard's own test, which puts a provider stand-in in `PATH`.
-    expect_provider: bool,
+    /// Set only by the guard's own tests: the provider stand-in they put in `PATH`.
+    stand_in: Option<&'static str>,
 }
 
 impl Lab {
     pub async fn start(bin: &Binary) -> Lab {
-        Self::start_inner(bin, false).await
+        Self::start_inner(bin, None).await
     }
 
-    /// A lab whose `PATH` holds a harmless `codex` stand-in, to see the provider guard fire.
-    pub async fn start_with_provider_stand_in(bin: &Binary) -> Lab {
-        Self::start_inner(bin, true).await
+    /// A lab whose `PATH` holds `stand_in` as a harmless `codex`, to see the provider guard fire.
+    pub async fn start_with_provider_stand_in(bin: &Binary, stand_in: &'static str) -> Lab {
+        Self::start_inner(bin, Some(stand_in)).await
     }
 
-    async fn start_inner(bin: &Binary, expect_provider: bool) -> Lab {
+    async fn start_inner(bin: &Binary, stand_in: Option<&'static str>) -> Lab {
         fs::create_dir_all(lab_root()).expect("lab root");
         let dir = tempfile::Builder::new()
             .prefix("lab-")
@@ -225,7 +227,7 @@ impl Lab {
             server: None,
             endpoint: None,
             watch,
-            expect_provider,
+            stand_in,
         };
         lab.prepare();
         lab.serve().await;
@@ -246,9 +248,9 @@ impl Lab {
         let shim = shell.join("sh");
         fs::write(&shim, SHELL_SHIM).expect("shell shim");
         fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).expect("shim mode");
-        if self.expect_provider {
+        if let Some(script) = self.stand_in {
             let stand_in = bin.join("codex");
-            fs::write(&stand_in, PROVIDER_STAND_IN).expect("provider stand-in");
+            fs::write(&stand_in, script).expect("provider stand-in");
             fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o700))
                 .expect("stand-in mode");
         }
@@ -351,7 +353,7 @@ impl Lab {
                 }
                 return;
             }
-            if config.providers.iter().all(ProviderStatus::settled) {
+            if providers_settled(&config.providers) {
                 return;
             }
             if Instant::now() >= deadline {
@@ -368,7 +370,7 @@ impl Lab {
     /// Fails the test if a provider was resolved or a provider process ran in this lab. Runs
     /// before anything is stopped, so the evidence is still there.
     fn assert_no_provider(&self) {
-        if self.expect_provider {
+        if self.stand_in.is_some() {
             return;
         }
         let seen = self.watch.seen();
@@ -515,7 +517,7 @@ impl Lab {
         }
         self.stop().await;
         self.watch.stop();
-        if self.expect_provider {
+        if self.stand_in.is_some() {
             assert!(
                 !self.watch.seen().is_empty(),
                 "the provider stand-in was in PATH, and the guard saw nothing"
@@ -593,7 +595,7 @@ struct ServerConfig {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ProviderStatus {
+pub struct ProviderStatus {
     instance_id: String,
     installed: bool,
     status: String,
@@ -604,6 +606,11 @@ impl ProviderStatus {
     fn settled(&self) -> bool {
         !self.installed && matches!(self.status.as_str(), "error" | "disabled")
     }
+}
+
+/// T3 Code has settled the status of every provider and resolved none.
+pub fn providers_settled(providers: &[ProviderStatus]) -> bool {
+    !providers.is_empty() && providers.iter().all(ProviderStatus::settled)
 }
 
 /// Watches the lab's processes from start to finish, every 50 ms, and records each one that runs
@@ -660,36 +667,36 @@ impl ProcessWatch {
 }
 
 /// The executables a lab process may run: T3 Code's own files, shells, and `TOOLS`.
-struct Allowed {
+pub struct Allowed {
     dir: PathBuf,
+    /// The server binary, shells, and `TOOLS`.
     files: Vec<PathBuf>,
-    /// The stable package's directory, which also holds its resource monitor. Not set for a
-    /// script such as the installed wrapper, whose directory can hold anything.
-    package: Option<PathBuf>,
+    /// The stable package's resource monitor directory, beside its server binary. Only that
+    /// subtree: the server's own directory can be a shared one such as `/usr/local/bin`.
+    monitor: PathBuf,
 }
 
 impl Allowed {
-    fn new(dir: &Path, server: &Path) -> Self {
+    pub fn new(dir: &Path, server: &Path) -> Self {
+        let server = fs::canonicalize(server).expect("the server binary exists");
+        let monitor = server.with_file_name("resource-monitor");
         let files = SHELLS
             .iter()
             .map(PathBuf::from)
             .chain(TOOLS.iter().map(|tool| Path::new("/usr/bin").join(tool)))
             .filter_map(|path| fs::canonicalize(path).ok())
+            .chain([server])
             .collect();
-        let package = fs::canonicalize(server)
-            .ok()
-            .filter(|path| is_elf(path))
-            .and_then(|path| path.parent().map(Path::to_path_buf));
         Self {
             dir: dir.to_path_buf(),
             files,
-            package,
+            monitor,
         }
     }
 
-    fn allows(&self, exe: &Path, mounts: &[String]) -> bool {
+    pub fn allows(&self, exe: &Path, mounts: &[String]) -> bool {
         self.files.iter().any(|file| file == exe)
-            || self.package.as_ref().is_some_and(|dir| exe.starts_with(dir))
+            || exe.starts_with(&self.monitor)
             // The installed AppImage: the image itself and the files of its FUSE mount.
             || exe.extension().is_some_and(|ext| ext == "AppImage")
             || mounts.iter().any(|mount| exe.starts_with(mount))
@@ -712,13 +719,6 @@ impl Allowed {
             })
             .collect()
     }
-}
-
-fn is_elf(path: &Path) -> bool {
-    let mut magic = [0u8; 4];
-    fs::File::open(path)
-        .and_then(|mut file| file.read_exact(&mut magic))
-        .is_ok_and(|()| magic == *b"\x7fELF")
 }
 
 fn free_port() -> u16 {

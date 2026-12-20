@@ -310,7 +310,9 @@ async fn an_interrupt_ends_a_stream_and_the_connection_goes_on() {
     .await;
 }
 
-/// A consumer that stops reading pauses the stream, and nothing is lost when it reads again.
+/// A consumer that stops reading pauses the stream, and nothing is lost when it reads again. It
+/// would pass with eager acks too: `a_chunk_is_acked_only_when_the_consumer_takes_it` in
+/// `tests/transport.rs` is the test that guards acking on consume.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
 async fn a_slow_consumer_gets_every_item_after_a_pause() {
@@ -786,7 +788,7 @@ async fn killing_the_server_ends_pending_calls_and_streams_with_disconnected() {
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
 async fn the_lab_sees_a_provider_process_that_starts() {
     each_binary(|bin| async move {
-        let lab = Lab::start_with_provider_stand_in(&bin).await;
+        let lab = Lab::start_with_provider_stand_in(&bin, WAITING_PROVIDER).await;
         let seen = lab.provider_evidence().await;
         assert!(
             seen.iter().any(|line| line.contains("/usr/bin/tail")),
@@ -795,6 +797,74 @@ async fn the_lab_sees_a_provider_process_that_starts() {
         lab.finish().await;
     })
     .await;
+}
+
+/// A provider that answers T3 Code's probe and exits can run between two looks of the process
+/// watch. T3 Code then reports it installed, and the lab must notice that instead.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn the_lab_sees_a_provider_that_t3_code_reports_installed() {
+    each_binary(|bin| async move {
+        let lab = Lab::start_with_provider_stand_in(&bin, ANSWERING_PROVIDER).await;
+        let seen = lab.provider_evidence().await;
+        assert!(
+            seen.iter()
+                .any(|line| line.starts_with("T3 Code resolved provider")),
+            "T3 Code resolved the stand-in unseen: {seen:?}"
+        );
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// A server binary in a shared directory such as `/usr/local/bin` must not allow its neighbors,
+/// a provider CLI among them. What the stable package ships under its own tree stays allowed.
+#[test]
+fn the_guard_allows_the_server_and_its_package_and_not_its_neighbors() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let bin = std::fs::canonicalize(dir.path()).expect("temp dir path");
+    let executable = |path: &std::path::Path, bytes: &[u8]| {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        std::fs::write(path, bytes).expect("write");
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .expect("mode");
+    };
+    let server = bin.join("t3");
+    let monitor = bin.join("resource-monitor/linux-x64/t3-resource-monitor");
+    executable(&server, b"\x7fELF stand-in");
+    executable(&monitor, b"\x7fELF stand-in");
+    for neighbor in ["codex", "claude"] {
+        executable(&bin.join(neighbor), b"#!/bin/sh\n");
+    }
+    let lab = tempfile::tempdir().expect("lab dir");
+    let allowed = Allowed::new(lab.path(), &server);
+    assert!(allowed.allows(&server, &[]), "the server");
+    assert!(
+        allowed.allows(&monitor, &[]),
+        "the package's resource monitor"
+    );
+    for neighbor in ["codex", "claude"] {
+        assert!(
+            !allowed.allows(&bin.join(neighbor), &[]),
+            "{neighbor} next to the server was allowed"
+        );
+    }
+}
+
+/// A status with no provider in it has settled nothing. The guard waits, and fails closed.
+#[test]
+fn an_empty_provider_status_is_not_settled() {
+    let status = |installed: bool, status: &str| -> ProviderStatus {
+        serde_json::from_value(json!({
+            "instanceId": "codex",
+            "installed": installed,
+            "status": status,
+        }))
+        .expect("provider status")
+    };
+    assert!(!providers_settled(&[]), "an empty list settled");
+    assert!(providers_settled(&[status(false, "error")]));
+    assert!(!providers_settled(&[status(true, "ready")]));
 }
 
 /// T3 Code runs the login shell with `-ilc <command>` today. Any other argv shape must still run
