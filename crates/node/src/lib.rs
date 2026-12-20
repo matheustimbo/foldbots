@@ -99,6 +99,10 @@
 //!   tools endpoint, batches and malformed JSON included. Policy is the broker's job.
 //! - **Model calls are not judged either.** No model allow-list, token budget, rate limit, cap on
 //!   the answer's size, or deadline on a long answer.
+//! - **A model call can reach the network.** The exit does not read a model call's body, so a
+//!   bot can ask the model API to reach the network on its behalf, on the host's credential: the
+//!   API's server-side tools (web fetch, web search, code execution, an MCP connector with any
+//!   URL) are named in the body. Which tools a call may name is policy, the broker's job.
 //! - **With [`UpstreamAuth::BotSupplied`]**, the bot's own `authorization` and `x-api-key` go
 //!   upstream as sent. The key then lives in the sandbox, where the model can read it and copy it
 //!   anywhere it can send text, and the exit can neither see nor revoke it.
