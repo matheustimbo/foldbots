@@ -19,6 +19,11 @@ const fail = (at: string, problem: string): never => {
 const obj = (j: unknown, at: string): Readonly<Record<string, unknown>> =>
   typeof j === "object" && j !== null && !Array.isArray(j) ? (j as Record<string, unknown>) : fail(at, "expected an object");
 const arr = (j: unknown, at: string): readonly unknown[] => (Array.isArray(j) ? j : fail(at, "expected an array"));
+const record = <T>(o: Readonly<Record<string, unknown>>, f: (x: unknown, k: string) => T): Readonly<Record<string, T>> => {
+  const r: Record<string, T> = Object.create(null);
+  for (const [k, x] of Object.entries(o)) r[k] = f(x, k);
+  return r;
+};
 const str = (j: unknown, at: string): string => (typeof j === "string" ? j : fail(at, "expected a string"));
 const bool = (j: unknown, at: string): boolean => (typeof j === "boolean" ? j : fail(at, "expected a boolean"));
 const int = (j: unknown, at: string, min: number, max: number): number =>
@@ -102,6 +107,7 @@ export interface PostMessage {
 }
 export function decodePostMessage(j: unknown, at = "$"): PostMessage {
   const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "postMessage") fail(`${at}.type`, "expected postMessage");
   return {
     type: "postMessage",
     channelId: (str(need(o, "channelId", at), `${at}.channelId`) as ChannelId),
@@ -125,6 +131,7 @@ export interface AnswerAuthorization {
 }
 export function decodeAnswerAuthorization(j: unknown, at = "$"): AnswerAuthorization {
   const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "answerAuthorization") fail(`${at}.type`, "expected answerAuthorization");
   return {
     type: "answerAuthorization",
     authorizationId: (str(need(o, "authorizationId", at), `${at}.authorizationId`) as AuthorizationId),
@@ -146,6 +153,7 @@ export interface RenameBot {
 }
 export function decodeRenameBot(j: unknown, at = "$"): RenameBot {
   const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "renameBot") fail(`${at}.type`, "expected renameBot");
   return {
     type: "renameBot",
     botId: (str(need(o, "botId", at), `${at}.botId`) as BotId),
@@ -303,6 +311,7 @@ export interface MessageAdded {
 }
 export function decodeMessageAdded(j: unknown, at = "$"): MessageAdded {
   const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "messageAdded") fail(`${at}.type`, "expected messageAdded");
   const $replyTo = own(o, "replyTo");
   const $editedAt = need(o, "editedAt", at);
   return {
@@ -314,7 +323,7 @@ export function decodeMessageAdded(j: unknown, at = "$"): MessageAdded {
     attachments: arr(need(o, "attachments", at), `${at}.attachments`).map((x0, i0) => decodeAttachmentRef(x0, `${at}.attachments[${i0}]`)),
     ...($replyTo === undefined || $replyTo === null ? {} : { replyTo: (str($replyTo, `${at}.replyTo`) as MessageId) }),
     editedAt: $editedAt === null ? null : (str($editedAt, `${at}.editedAt`) as Timestamp),
-    reactions: Object.fromEntries(Object.entries(obj(need(o, "reactions", at), `${at}.reactions`)).map(([k0, x0]) => [k0, decodeReaction(x0, `${at}.reactions.${k0}`)])),
+    reactions: record(obj(need(o, "reactions", at), `${at}.reactions`), (x0, k0) => decodeReaction(x0, `${at}.reactions.${k0}`)),
   };
 }
 export function encodeMessageAdded(v: MessageAdded): Record<string, unknown> {
@@ -338,6 +347,7 @@ export interface MessageDelta {
 }
 export function decodeMessageDelta(j: unknown, at = "$"): MessageDelta {
   const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "messageDelta") fail(`${at}.type`, "expected messageDelta");
   return {
     type: "messageDelta",
     messageId: (str(need(o, "messageId", at), `${at}.messageId`) as MessageId),
@@ -360,6 +370,7 @@ export interface TaskStateChanged {
 }
 export function decodeTaskStateChanged(j: unknown, at = "$"): TaskStateChanged {
   const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "taskStateChanged") fail(`${at}.type`, "expected taskStateChanged");
   return {
     type: "taskStateChanged",
     taskId: (str(need(o, "taskId", at), `${at}.taskId`) as TaskId),
@@ -386,6 +397,7 @@ export interface AuthorizationPending {
 }
 export function decodeAuthorizationPending(j: unknown, at = "$"): AuthorizationPending {
   const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "authorizationPending") fail(`${at}.type`, "expected authorizationPending");
   return {
     type: "authorizationPending",
     authorizationId: (str(need(o, "authorizationId", at), `${at}.authorizationId`) as AuthorizationId),
@@ -441,6 +453,7 @@ export interface PersonAuthor {
 }
 export function decodePersonAuthor(j: unknown, at = "$"): PersonAuthor {
   const o = obj(j, at);
+  if (tagOf(o, "kind", at) !== "person") fail(`${at}.kind`, "expected person");
   return {
     kind: "person",
     personId: (str(need(o, "personId", at), `${at}.personId`) as PersonId),
@@ -458,6 +471,7 @@ export interface BotAuthor {
 }
 export function decodeBotAuthor(j: unknown, at = "$"): BotAuthor {
   const o = obj(j, at);
+  if (tagOf(o, "kind", at) !== "bot") fail(`${at}.kind`, "expected bot");
   return {
     kind: "bot",
     botId: (str(need(o, "botId", at), `${at}.botId`) as BotId),
@@ -533,7 +547,8 @@ export interface TaskStateWaiting {
   readonly state: "waiting";
 }
 export function decodeTaskStateWaiting(j: unknown, at = "$"): TaskStateWaiting {
-  obj(j, at);
+  const o = obj(j, at);
+  if (tagOf(o, "state", at) !== "waiting") fail(`${at}.state`, "expected waiting");
   return {
     state: "waiting",
   };
@@ -547,7 +562,8 @@ export interface TaskStateRunning {
   readonly state: "running";
 }
 export function decodeTaskStateRunning(j: unknown, at = "$"): TaskStateRunning {
-  obj(j, at);
+  const o = obj(j, at);
+  if (tagOf(o, "state", at) !== "running") fail(`${at}.state`, "expected running");
   return {
     state: "running",
   };
@@ -563,6 +579,7 @@ export interface Suspension {
 }
 export function decodeSuspension(j: unknown, at = "$"): Suspension {
   const o = obj(j, at);
+  if (tagOf(o, "state", at) !== "suspended") fail(`${at}.state`, "expected suspended");
   return {
     state: "suspended",
     reason: decodeSuspendReason(need(o, "reason", at), `${at}.reason`),
@@ -578,7 +595,8 @@ export interface TaskStateFinished {
   readonly state: "finished";
 }
 export function decodeTaskStateFinished(j: unknown, at = "$"): TaskStateFinished {
-  obj(j, at);
+  const o = obj(j, at);
+  if (tagOf(o, "state", at) !== "finished") fail(`${at}.state`, "expected finished");
   return {
     state: "finished",
   };

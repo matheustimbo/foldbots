@@ -32,5 +32,15 @@ void main() {
     },
     'noSinceError': errorAt('noSince'),
     'leadingZeroError': errorAt('leadingZero'),
+    'circleAsDotError': _errorAt(() => Circle.fromJson(cases['circleAsDot'])),
   }));
+}
+
+String? _errorAt(void Function() decode) {
+  try {
+    decode();
+  } on ContractDecodeError catch (e) {
+    return e.at;
+  }
+  return null;
 }

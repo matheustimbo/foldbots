@@ -102,6 +102,9 @@ final class PostMessage extends Command {
   final List<AttachmentRef> attachments;
   factory PostMessage.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'postMessage') {
+      _fail('$at.type', 'expected postMessage');
+    }
     return PostMessage(
       channelId: ChannelId(_str(_need(o, 'channelId', at), '$at.channelId')),
       text: _str(_need(o, 'text', at), '$at.text'),
@@ -133,6 +136,9 @@ final class AnswerAuthorization extends Command {
   final Decision decision;
   factory AnswerAuthorization.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'answerAuthorization') {
+      _fail('$at.type', 'expected answerAuthorization');
+    }
     return AnswerAuthorization(
       authorizationId: AuthorizationId(
         _str(_need(o, 'authorizationId', at), '$at.authorizationId'),
@@ -155,6 +161,9 @@ final class RenameBot extends Command {
   final String name_;
   factory RenameBot.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'renameBot') {
+      _fail('$at.type', 'expected renameBot');
+    }
     return RenameBot(
       botId: BotId(_str(_need(o, 'botId', at), '$at.botId')),
       name_: _str(_need(o, 'name', at), '$at.name'),
@@ -323,6 +332,9 @@ final class MessageAdded extends Event {
   final Map<String, Reaction> reactions;
   factory MessageAdded.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'messageAdded') {
+      _fail('$at.type', 'expected messageAdded');
+    }
     return MessageAdded(
       messageId: MessageId(_str(_need(o, 'messageId', at), '$at.messageId')),
       channelId: ChannelId(_str(_need(o, 'channelId', at), '$at.channelId')),
@@ -379,6 +391,9 @@ final class MessageDelta extends Event {
   final String delta;
   factory MessageDelta.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'messageDelta') {
+      _fail('$at.type', 'expected messageDelta');
+    }
     return MessageDelta(
       messageId: MessageId(_str(_need(o, 'messageId', at), '$at.messageId')),
       delta: _str(_need(o, 'delta', at), '$at.delta'),
@@ -404,6 +419,9 @@ final class TaskStateChanged extends Event {
   final TaskState state;
   factory TaskStateChanged.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'taskStateChanged') {
+      _fail('$at.type', 'expected taskStateChanged');
+    }
     return TaskStateChanged(
       taskId: TaskId(_str(_need(o, 'taskId', at), '$at.taskId')),
       botId: BotId(_str(_need(o, 'botId', at), '$at.botId')),
@@ -435,6 +453,9 @@ final class AuthorizationPending extends Event {
   final String summary;
   factory AuthorizationPending.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'authorizationPending') {
+      _fail('$at.type', 'expected authorizationPending');
+    }
     return AuthorizationPending(
       authorizationId: AuthorizationId(
         _str(_need(o, 'authorizationId', at), '$at.authorizationId'),
@@ -483,6 +504,9 @@ final class PersonAuthor extends Author {
   final PersonId personId;
   factory PersonAuthor.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
+    if (_tag(o, 'kind', at) != 'person') {
+      _fail('$at.kind', 'expected person');
+    }
     return PersonAuthor(
       personId: PersonId(_str(_need(o, 'personId', at), '$at.personId')),
     );
@@ -499,6 +523,9 @@ final class BotAuthor extends Author {
   final BotId botId;
   factory BotAuthor.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
+    if (_tag(o, 'kind', at) != 'bot') {
+      _fail('$at.kind', 'expected bot');
+    }
     return BotAuthor(botId: BotId(_str(_need(o, 'botId', at), '$at.botId')));
   }
   @override
@@ -549,7 +576,10 @@ final class TaskStateUnknown extends TaskState {
 final class TaskStateWaiting extends TaskState {
   const TaskStateWaiting();
   factory TaskStateWaiting.fromJson(Object? j, [String at = r'$']) {
-    _obj(j, at);
+    final o = _obj(j, at);
+    if (_tag(o, 'state', at) != 'waiting') {
+      _fail('$at.state', 'expected waiting');
+    }
     return TaskStateWaiting();
   }
   @override
@@ -559,7 +589,10 @@ final class TaskStateWaiting extends TaskState {
 final class TaskStateRunning extends TaskState {
   const TaskStateRunning();
   factory TaskStateRunning.fromJson(Object? j, [String at = r'$']) {
-    _obj(j, at);
+    final o = _obj(j, at);
+    if (_tag(o, 'state', at) != 'running') {
+      _fail('$at.state', 'expected running');
+    }
     return TaskStateRunning();
   }
   @override
@@ -571,6 +604,9 @@ final class Suspension extends TaskState {
   final SuspendReason reason;
   factory Suspension.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
+    if (_tag(o, 'state', at) != 'suspended') {
+      _fail('$at.state', 'expected suspended');
+    }
     return Suspension(
       reason: SuspendReason.fromJson(_need(o, 'reason', at), '$at.reason'),
     );
@@ -585,7 +621,10 @@ final class Suspension extends TaskState {
 final class TaskStateFinished extends TaskState {
   const TaskStateFinished();
   factory TaskStateFinished.fromJson(Object? j, [String at = r'$']) {
-    _obj(j, at);
+    final o = _obj(j, at);
+    if (_tag(o, 'state', at) != 'finished') {
+      _fail('$at.state', 'expected finished');
+    }
     return TaskStateFinished();
   }
   @override

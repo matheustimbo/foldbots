@@ -239,7 +239,7 @@ function typescript({ version, types }) {
       case "bool": return `bool(${v}, ${at})`;
       case "int": return `int(${v}, ${at}, ${t.min}, ${t.max})`;
       case "list": return `arr(${v}, ${at}).map((x${d}, i${d}) => ${dec(t.of, `x${d}`, tsAt(at, `[\${i${d}}]`), d + 1)})`;
-      case "map": return `Object.fromEntries(Object.entries(obj(${v}, ${at})).map(([k${d}, x${d}]) => [k${d}, ${dec(t.of, `x${d}`, tsAt(at, `.\${k${d}}`), d + 1)}]))`;
+      case "map": return `record(obj(${v}, ${at}), (x${d}, k${d}) => ${dec(t.of, `x${d}`, tsAt(at, `.\${k${d}}`), d + 1)})`;
     }
   };
   const enc = (t, v, d = 0) => {
@@ -271,7 +271,9 @@ function typescript({ version, types }) {
       out.push(`  readonly ${f.name}${f.presence === "optional" ? "?" : ""}: ${type};`);
     }
     out.push("}");
-    out.push(`export function decode${name}(j: unknown, at = "$"): ${name} {`, fields.length ? `  const o = obj(j, at);` : `  obj(j, at);`);
+    out.push(`export function decode${name}(j: unknown, at = "$"): ${name} {`, fields.length || tag ? `  const o = obj(j, at);` : `  obj(j, at);`);
+    // A member's own decoder is public, so it checks the tag the union already switched on.
+    if (tag) out.push(`  if (tagOf(o, ${JSON.stringify(tag.prop)}, at) !== ${JSON.stringify(tag.value)}) fail(\`\${at}.${tag.prop}\`, ${JSON.stringify(`expected ${tag.value}`)});`);
     // Locals start with `$`, which no field name and no helper has.
     for (const f of fields) {
       if (f.presence === "optional") out.push(`  const $${f.name} = own(o, ${JSON.stringify(f.name)});`);
@@ -321,6 +323,14 @@ function typescript({ version, types }) {
       `  typeof j === "object" && j !== null && !Array.isArray(j) ? (j as Record<string, unknown>) : fail(at, "expected an object");`,
     ]],
     ["arr", [`const arr = (j: unknown, at: string): readonly unknown[] => (Array.isArray(j) ? j : fail(at, "expected an array"));`]],
+    // A decoded map has no prototype, so a key such as "toString" or "__proto__" is only ever a key.
+    ["record", [
+      `const record = <T>(o: Readonly<Record<string, unknown>>, f: (x: unknown, k: string) => T): Readonly<Record<string, T>> => {`,
+      `  const r: Record<string, T> = Object.create(null);`,
+      `  for (const [k, x] of Object.entries(o)) r[k] = f(x, k);`,
+      `  return r;`,
+      `};`,
+    ]],
     ["str", [`const str = (j: unknown, at: string): string => (typeof j === "string" ? j : fail(at, "expected a string"));`]],
     ["bool", [`const bool = (j: unknown, at: string): boolean => (typeof j === "boolean" ? j : fail(at, "expected a boolean"));`]],
     ["int", [
@@ -448,7 +458,11 @@ function dart({ version, types }) {
     for (const f of fields) {
       out.push(...doc(f.doc, "  "), `  final ${dType(f.type)}${f.presence === "required" ? "" : "?"} ${dartId(f.name)};`);
     }
-    out.push(`  factory ${name}.fromJson(Object? j, [String at = r'$']) {`, fields.length ? `    final o = _obj(j, at);` : `    _obj(j, at);`, `    return ${name}(`);
+    out.push(`  factory ${name}.fromJson(Object? j, [String at = r'$']) {`, fields.length || tag ? `    final o = _obj(j, at);` : `    _obj(j, at);`);
+    if (tag) {
+      out.push(`    if (_tag(o, ${dartStr(tag.prop)}, at) != ${dartStr(tag.value)}) {`, `      _fail('$at.${tag.prop}', ${dartStr(`expected ${tag.value}`)});`, `    }`);
+    }
+    out.push(`    return ${name}(`);
     for (const f of fields) {
       const id = dartId(f.name), at = `'$at.${f.name}'`, key = dartStr(f.name);
       if (f.presence === "required") out.push(`      ${id}: ${dec(f.type, `_need(o, ${key}, at)`, at)},`);

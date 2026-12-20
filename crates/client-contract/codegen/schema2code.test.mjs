@@ -203,6 +203,24 @@ describe("generated TypeScript", () => {
     decodeError(bad, "$.shapes[1]");
   });
 
+  test("a decoded map holds only what arrived, with no prototype", () => {
+    const { nested } = C.decodeRoot(full);
+    assert.equal(Object.getPrototypeOf(nested), null);
+    assert.equal(Object.getPrototypeOf(nested.a), null);
+    assert.equal("toString" in nested, false);
+    assert.equal(nested.constructor, undefined);
+    assert.deepEqual(Object.keys(nested), ["a", "__proto__"]);
+    assert.deepEqual(C.encodeRoot(C.decodeRoot(full)).nested, JSON.parse(JSON.stringify(full)).nested);
+  });
+
+  test("a member's own decoder refuses another member's tag", () => {
+    const circle = { shape: "circle", center: { x: 1, y: 2 }, radius: 3 };
+    assert.equal(C.decodeCircle(circle).radius, 3);
+    assert.throws(() => C.decodeCircle({ ...circle, shape: "dot", at: { x: 0, y: 0 } }), (e) => e.at === "$.shape");
+    assert.throws(() => C.decodeShapeDot({ ...circle, at: { x: 0, y: 0 } }), (e) => e.at === "$.shape");
+    assert.throws(() => C.decodeShapeEmpty({}), (e) => e.at === "$");
+  });
+
   test("a member without a string tag fails", () => {
     const bad = clone(full);
     bad.shapes[2] = { center: { x: 1, y: 1 } };
@@ -228,6 +246,7 @@ describe("generated Dart", () => {
         unknownColor: withField("color", "blue"),
         noSince: without("since"),
         leadingZero: withField("size", "01"),
+        circleAsDot: { shape: "dot", center: { x: 1, y: 2 }, radius: 3, at: { x: 0, y: 0 } },
       });
       const out = JSON.parse(execFileSync("dart", ["run", "bin/main.dart"], { cwd: dir, input, encoding: "utf8" }));
       assert.deepEqual(out.roundTrip, JSON.parse(JSON.stringify(full)));
@@ -237,6 +256,7 @@ describe("generated Dart", () => {
       assert.deepEqual(out.unknownShape, { shape: "hexagon", sides: 6 });
       assert.equal(out.noSinceError, "$");
       assert.equal(out.leadingZeroError, "$.size");
+      assert.equal(out.circleAsDotError, "$.shape");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
