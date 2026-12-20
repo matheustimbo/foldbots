@@ -15,8 +15,8 @@ macro_rules! id {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
         ///
-        /// One to [`MAX_ID_LEN`] bytes of ASCII letters, digits, `-` and `_`, so an id never
-        /// reads as a path, a query, or a command.
+        /// One to [`MAX_ID_LEN`] bytes of ASCII letters, digits, `-` and `_`, the first a letter
+        /// or a digit, so an id never reads as a path, a query, or a command-line option.
         #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
         #[serde(try_from = "String", into = "String")]
         pub struct $name(String);
@@ -24,6 +24,7 @@ macro_rules! id {
         impl $name {
             pub fn parse(text: &str) -> Result<Self, InvalidId> {
                 let fits = (1..=MAX_ID_LEN).contains(&text.len())
+                    && text.as_bytes()[0].is_ascii_alphanumeric()
                     && text
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
@@ -161,6 +162,9 @@ mod tests {
             "a b",
             "a.b",
             "é",
+            "-x",
+            "--project",
+            "_x",
             &"x".repeat(MAX_ID_LEN + 1),
         ] {
             assert_eq!(ThreadId::parse(bad), Err(InvalidId), "{bad:?}");

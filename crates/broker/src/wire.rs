@@ -55,7 +55,8 @@ enum Id {
 #[serde(deny_unknown_fields)]
 struct Message {
     jsonrpc: String,
-    #[serde(default)]
+    /// Absent on a notification. A `null` id is refused, not read as absent.
+    #[serde(default, deserialize_with = "present")]
     id: Option<Id>,
     method: String,
     #[serde(default)]
@@ -191,21 +192,30 @@ impl<E: Engine> Broker<E> {
     }
 }
 
-/// One JSON-RPC message the wire may serve, or `None`. The content type must be JSON, a protocol
-/// version header must name a version this broker speaks, and the message must be one JSON-RPC
-/// 2.0 object with a bounded id. A batch, a reply, or anything else is `None`.
+/// An id that is there: `null` does not read as one.
+fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Id>, D::Error> {
+    Id::deserialize(deserializer).map(Some)
+}
+
+/// One JSON-RPC message the wire may serve, or `None`. The body must fit
+/// [`node::MAX_TOOLS_BODY`], every content type header must be JSON, a protocol version header
+/// must name a version this broker speaks, and the message must be one JSON-RPC 2.0 object with a
+/// bounded id. A batch, a reply, or anything else is `None`.
 fn read(headers: &HeaderMap, bytes: &[u8]) -> Option<Message> {
-    let json = headers
-        .get(CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(';').next())
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
+    let mut types = headers.get_all(CONTENT_TYPE).iter().peekable();
+    let json = types.peek().is_some()
+        && types.all(|v| {
+            v.to_str()
+                .ok()
+                .and_then(|v| v.split(';').next())
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"))
+        });
     let version_ok = headers.get_all("mcp-protocol-version").iter().all(|v| {
         PROTOCOL_VERSIONS
             .iter()
             .any(|known| v.as_bytes() == known.as_bytes())
     });
-    if !json || !version_ok {
+    if !json || !version_ok || bytes.len() > node::MAX_TOOLS_BODY {
         return None;
     }
     let message: Message = serde_json::from_slice(bytes).ok()?;

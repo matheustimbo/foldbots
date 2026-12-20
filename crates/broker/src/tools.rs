@@ -96,7 +96,9 @@ const TOOLS: [Tool; 4] = [
                     "projectId": id(),
                     "prompt": text(MAX_PROMPT),
                     "title": text(MAX_TITLE),
-                    "authorization": { "type": "string", "maxLength": MAX_AUTHORIZATION },
+                    "authorization": {
+                        "type": "string", "minLength": 1, "maxLength": MAX_AUTHORIZATION,
+                    },
                 }),
                 &["projectId", "prompt"],
             )
@@ -171,7 +173,7 @@ fn object(properties: Value, required: &[&str]) -> Value {
 }
 
 fn id() -> Value {
-    json!({ "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" })
+    json!({ "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$" })
 }
 
 fn text(max: usize) -> Value {
@@ -238,6 +240,17 @@ mod tests {
                 parse(name, Some(Value::Object(full.clone()))).is_ok(),
                 "{name}"
             );
+            // A schema that allows an empty string where the parse refuses one, or the other
+            // way round, would tell a client a call is valid when it is not.
+            for key in properties.keys() {
+                let mut empty = full.clone();
+                empty.insert(key.clone(), json!(""));
+                let parsed = parse(name, Some(Value::Object(empty))).is_ok();
+                let schema = &properties[key];
+                let schema_allows = schema.get("pattern").is_none()
+                    && schema.get("minLength").is_none_or(|min| *min == json!(0));
+                assert_eq!(parsed, schema_allows, "{name}.{key}");
+            }
             full.insert("extra".into(), json!("x"));
             assert!(parse(name, Some(Value::Object(full))).is_err(), "{name}");
         }

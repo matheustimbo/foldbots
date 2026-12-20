@@ -10,7 +10,7 @@ use broker::wire::REFUSED;
 use broker::{Asked, Operation, Reason, Timing, Verdict};
 use bytes::Bytes;
 use http::Request;
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full};
 use serde_json::{Value, json};
 use support::{BOTH, Client, JSON_ONLY, Lab, LaunchMode, strict_policy};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -108,6 +108,8 @@ async fn everything_else_gets_one_refusal() {
         json!({ "jsonrpc": "2.0", "id": 1.5, "method": "ping" }).to_string(),
         json!({ "jsonrpc": "2.0", "id": "x".repeat(129), "method": "ping" }).to_string(),
         json!({ "jsonrpc": "2.0", "id": 1, "method": "ping", "extra": 1 }).to_string(),
+        json!({ "jsonrpc": "2.0", "id": null, "method": "notifications/initialized" }).to_string(),
+        r#"{"jsonrpc":"2.0","id":1,"method":"ping","method":"tools/list"}"#.to_owned(),
     ];
     for body in refusals {
         let answer = bot.post(body.clone()).await;
@@ -125,6 +127,13 @@ async fn everything_else_gets_one_refusal() {
         .body(Full::new(Bytes::from(ping.clone())))
         .expect("request");
     assert_eq!(bot.send(wrong_type).await.body, REFUSED);
+    let two_types = Request::post("/mcp")
+        .header("host", "localhost")
+        .header("content-type", "application/json")
+        .header("content-type", "text/plain")
+        .body(Full::new(Bytes::from(ping.clone())))
+        .expect("request");
+    assert_eq!(bot.send(two_types).await.body, REFUSED);
     let old_version = Client {
         extra: vec![("mcp-protocol-version", "2024-11-05".into())],
         ..Client::new(&socket)
@@ -444,4 +453,28 @@ async fn every_refusal_reads_the_same_in_each_framing() {
             .collect();
         assert_eq!(logged, expected);
     }
+}
+
+/// The broker bounds a message itself, for a caller that is not the exit.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_over_the_tools_bound_is_refused_without_the_exit() {
+    use node::ToolsEndpoint;
+    let lab = Lab::new(&strict_policy(1, 2));
+    let call = |body: Vec<u8>| {
+        Request::post("/mcp")
+            .header("content-type", "application/json")
+            .body(Bytes::from(body))
+            .expect("request")
+    };
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }).to_string();
+    let mut padded = ping.clone().into_bytes();
+    padded.resize(node::MAX_TOOLS_BODY, b' ');
+    let green = node::BotId::new("green");
+    let fits = lab.broker.call(&green, call(padded.clone())).await;
+    assert_eq!(fits.status(), 200);
+    padded.push(b' ');
+    let over = lab.broker.call(&green, call(padded)).await;
+    assert_eq!(over.status(), 400);
+    let body = over.into_body().collect().await.expect("body").to_bytes();
+    assert_eq!(body, REFUSED.as_bytes());
 }

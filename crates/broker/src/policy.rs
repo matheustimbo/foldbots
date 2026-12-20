@@ -214,8 +214,25 @@ mod tests {
             r#"{"format":1,"revision":1,"bots":{"g":{"launch_budget":1,"projects":{"../p":["read"]}}}}"#,
             r#"{"format":1,"revision":1,"bots":{"g":{"launch_budget":1,"projects":{"p":["write"]}}}}"#,
             r#"{"format":1,"revision":1,"bots":{"":{"launch_budget":1,"projects":{}}}}"#,
+            r#"{"format":1,"revision":1,"revision":2,"bots":{}}"#,
+            r#"{"format":1,"revision":1,"bots":{"g":{"launch_budget":1,"launch_budget":2,"projects":{}}}}"#,
+            r#"{"format":1,"revision":1,"bots":{"g":{"launch_budget":1,"projects":{"-p":["read"]}}}}"#,
         ] {
             assert!(parse(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn a_repeated_bot_or_project_reads_as_its_last_entry() {
+        let policy = parse(
+            r#"{"format":1,"revision":1,"bots":{
+                "g":{"launch_budget":5,"projects":{"p":["launch"]}},
+                "g":{"launch_budget":1,"projects":{"p":["launch"],"p":["read"]}}}}"#,
+        )
+        .expect("valid");
+        let green = policy.bot(&BotId::new("g")).expect("g");
+        let p = ProjectId::parse("p").expect("id");
+        assert_eq!(green.launch_budget, 1);
+        assert!(green.may(&p, Access::Read) && !green.may(&p, Access::Launch));
     }
 }

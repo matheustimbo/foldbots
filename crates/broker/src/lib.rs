@@ -17,8 +17,11 @@
 //!   or changed and kept the revision already loaded leaves the broker with no policy, and every
 //!   tool call is refused until a reload succeeds. Reloads run one at a time, each reading the
 //!   file when its turn comes, so overlapping reloads install the newest file and never undo a
-//!   later failure. A bot the policy does not name is refused everything.
-//! - **Per bot: projects, operations, budget.** A bot sees only the projects its policy names.
+//!   later failure. A bot the policy does not name is refused every tool call. `initialize`,
+//!   `ping`, `tools/list` and the two notifications answer any bot, with or without a policy:
+//!   they show only the wire and the tool list, the same for every bot.
+//! - **Per bot: projects, operations, budget.** A bot sees only the projects its policy names
+//!   with a non-empty access list.
 //!   `read` lets it list and read a project's threads; `launch` lets it start threads there.
 //! - **Reads are checked against the engine's state.** A thread's project comes from the engine,
 //!   not from the bot, and is checked after the engine answers, against the policy as it is
@@ -80,8 +83,11 @@
 //!   The exit does not pass `Origin` on, and its socket is reached by no browser.
 //! - **No session, no resumption.** No `Mcp-Session-Id` is issued, `Last-Event-ID` is ignored,
 //!   and `initialize` is not required before other calls.
-//! - **A duplicate key in a JSON object reads as its last value**, in the policy file and in a
-//!   call. The value read is the one checked and used.
+//! - **A repeated key in a JSON map reads as its last value**: a bot or a project named twice in
+//!   the policy file, and any key in a call's `params` or `arguments`. The value read is the one
+//!   checked and used. A repeated field of the policy file's own structure (`format`, `revision`,
+//!   `bots`, `launch_budget`, `projects`) makes the file invalid, and a repeated top-level field of
+//!   a JSON-RPC message is refused.
 //!
 //! # What the caller must do
 //!
