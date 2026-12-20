@@ -14,6 +14,7 @@ mod lab;
 mod mutations;
 mod probe;
 mod targets;
+mod tty;
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -276,6 +277,7 @@ fn outside(names: Vec<&'static str>) -> Vec<&'static str> {
 }
 
 fn lab_main() -> Result<(), String> {
+    tty::take()?;
     preflight()?;
     let only = std::env::var("JAIL_LAB_MUTATION").ok();
     if let Some(name) = &only

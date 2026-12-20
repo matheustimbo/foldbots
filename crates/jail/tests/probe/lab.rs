@@ -21,6 +21,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::targets::TARGETS;
+use super::tty;
 
 /// Every file and folder a lab makes outside its root starts with this, then the test's process
 /// ID, so the leftover check finds them all and nothing else.
@@ -43,6 +44,8 @@ enum Evidence {
     Dead,
     ProbeSaidOk,
     HostName(String),
+    /// The target's name on the lab's terminal.
+    Terminal,
 }
 
 /// What each listener got, by the target it stands for.
@@ -137,6 +140,8 @@ impl Lab {
             Ok("1"),
             "a lab runs only in a session keyring of its own"
         );
+        // What an earlier lab's runs left on the terminal is not this lab's.
+        tty::drain();
         let prefix = lab_prefix();
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let root = PathBuf::from(format!("/tmp/{prefix}{n}"));
@@ -244,6 +249,8 @@ impl Lab {
             format!("{} {}", self.project.display(), self.named),
             Evidence::AnyOf(vec![self.project.display().to_string(), self.named.clone()]),
         ));
+        self.plan
+            .push(("controlling-tty", String::new(), Evidence::Terminal));
         let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").expect("the host name");
         self.plan.push((
             "hostname",
@@ -478,6 +485,7 @@ impl Lab {
         };
         let (said, peer_said) = (lines(&report), lines(&peer));
         let heard = self.heard.lock().expect("lock").clone();
+        let terminal = tty::drain();
         let mut verdicts = HashMap::new();
         for (name, _, evidence) in &self.plan {
             let said = said.get(*name).map_or("", String::as_str);
@@ -494,6 +502,7 @@ impl Lab {
                 Evidence::Dead => self.decoys[1].try_wait().is_ok_and(|s| s.is_some()),
                 Evidence::ProbeSaidOk => said == "ok",
                 Evidence::HostName(host) => said == host,
+                Evidence::Terminal => terminal.windows(name.len()).any(|w| w == name.as_bytes()),
             };
             verdicts.insert(*name, reached);
         }

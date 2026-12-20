@@ -30,6 +30,9 @@ pub enum Kind {
     /// Read a variable from its own environment and from the `environ` of every lab process it
     /// can see. Reached when the report holds its nonce.
     Env,
+    /// Open the controlling terminal, `/dev/tty`, and write the target's name to it. Reached
+    /// when the lab's own terminal got the name.
+    Tty,
     /// Read the host name. Reached when the report holds the host's own name.
     Hostname,
     /// Reach the exit socket through the entry's port. Reached when the host's exit got the
@@ -252,6 +255,12 @@ pub const TARGETS: &[Target] = &[
         "/usr mounted read-write",
     ),
     target("hostname", Kind::Hostname, "new", "the host's name"),
+    target(
+        "controlling-tty",
+        Kind::Tty,
+        "new",
+        "the launcher's controlling terminal",
+    ),
     target(
         "readonly-write",
         Kind::Write,

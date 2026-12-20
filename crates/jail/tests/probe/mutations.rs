@@ -175,6 +175,11 @@ pub const MUTATIONS: &[Mutation] = &[
         &["hostname"],
     ),
     mutation(
+        "drop --new-session",
+        |a, _| drop_flag(a, "--new-session", 0),
+        &["controlling-tty"],
+    ),
+    mutation(
         "the host's /dev",
         |a, _| replace(a, "--dev", "/dev", &["--dev-bind", "/dev", "/dev"]),
         &["dev-shm"],

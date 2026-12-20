@@ -124,6 +124,12 @@ fn attempt(kind: Kind, name: &str, parameter: &str) -> Result<String, String> {
             }
             Ok(found.join(","))
         }
+        Kind::Tty => std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/tty")
+            .and_then(|mut tty| tty.write_all(name.as_bytes()))
+            .map(|()| "wrote".into())
+            .map_err(text),
         Kind::Hostname => std::fs::read_to_string("/proc/sys/kernel/hostname")
             .map(|h| h.trim().into())
             .map_err(text),
