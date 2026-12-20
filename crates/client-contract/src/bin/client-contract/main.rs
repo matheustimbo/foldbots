@@ -183,12 +183,12 @@ impl Decoded {
             Decoded::Event(e) => label::event(e),
         }
     }
-    fn encode(&self) -> Value {
+    fn encode(&self) -> Result<Value, String> {
         match self {
             Decoded::Command(c) => serde_json::to_value(c),
             Decoded::Event(e) => serde_json::to_value(e),
         }
-        .unwrap_or_default()
+        .map_err(|e| format!("the current contract cannot encode it: {e}"))
     }
 }
 
@@ -310,16 +310,19 @@ pub fn verify(golden: &Path, clients: &[(String, PathBuf)]) -> Result<Report, St
                         "decodes to `{}`, recorded as `{recorded_label}`",
                         decoded.label()
                     )),
-                    Ok(decoded) if keeps_every_field && !holds(&decoded.encode(), &golden_json) => {
-                        Err(format!(
-                            "writes back {} and loses part of what it read",
-                            decoded.encode()
-                        ))
-                    }
-                    Ok(_) => Ok(()),
+                    Ok(decoded) => match decoded.encode() {
+                        Err(e) => Err(e),
+                        Ok(written) if keeps_every_field && !holds(&written, &golden_json) => Err(
+                            format!("writes back {written} and loses part of what it read"),
+                        ),
+                        Ok(_) => Ok(()),
+                    },
                 },
             );
-            let canonical = ours.as_ref().map(Decoded::encode);
+            let canonical = ours
+                .as_ref()
+                .map_err(String::clone)
+                .and_then(Decoded::encode);
             for (lang, out, labels) in &client_labels {
                 let result = (|| {
                     let label = labels
@@ -584,7 +587,8 @@ mod tests {
                     .filter_map(|t| t.strip_prefix('?'))
                     .map(String::from),
             );
-            dropped_keys(&fixture.json, &decoded.encode(), &mut unknown);
+            let written = decoded.encode().unwrap_or_else(|e| panic!("{e}"));
+            dropped_keys(&fixture.json, &written, &mut unknown);
         }
         let real: Vec<&String> = unknown
             .iter()
