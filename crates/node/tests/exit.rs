@@ -7,7 +7,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use http::{Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full};
-use node::{ExitBody, MAX_REQUEST_BODY, body};
+use node::{DECISIONS_KEPT, Decision, ExitBody, LOGGED_PATH_LEN, MAX_REQUEST_BODY, Route, body};
 use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UnixStream};
@@ -406,4 +406,114 @@ async fn a_body_at_the_cap_goes_through() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(tools.calls()[0].body.len(), MAX_REQUEST_BODY);
     assert_eq!(upstream.seen()[0].body.len(), MAX_REQUEST_BODY);
+}
+
+fn decision(route: Route, method: &str, path: &str) -> Decision {
+    Decision {
+        route,
+        method: method.into(),
+        path: path.into(),
+    }
+}
+
+#[tokio::test]
+async fn the_log_holds_route_method_and_a_short_path() {
+    let lab = Lab::new();
+    let upstream = FakeUpstream::ok().await;
+    let tools = Tools::default();
+    let exit = lab.exit("bot-a", &upstream.origin, &tools);
+    let long = format!("/{}", "a".repeat(300));
+
+    send(exit.socket(), post("/v1/messages?beta=true", "{}")).await;
+    send(exit.socket(), post("/mcp", "{}")).await;
+    send(exit.socket(), post(&format!("{long}?q=1"), "{}")).await;
+    raw(
+        exit.socket(),
+        b"GET http://user:pass@evil.example/x HTTP/1.1\r\nhost: x\r\n\r\n",
+    )
+    .await;
+    raw(
+        exit.socket(),
+        b"FROBNICATEFROBNICATEFROBNICATE /mcp HTTP/1.1\r\nhost: x\r\n\r\n",
+    )
+    .await;
+
+    assert_eq!(
+        exit.decisions(),
+        [
+            decision(Route::Model, "POST", "/v1/messages"),
+            decision(Route::Tools, "POST", "/mcp"),
+            decision(Route::Refused, "POST", &long[..LOGGED_PATH_LEN]),
+            decision(Route::Refused, "GET", "/x"),
+            decision(Route::Tools, "FROBNICATEFROBNI", "/mcp"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_log_keeps_the_newest_decisions() {
+    let lab = Lab::new();
+    let tools = Tools::default();
+    let exit = lab.exit("bot-a", "http://127.0.0.1:9", &tools);
+    for i in 0..DECISIONS_KEPT + 3 {
+        raw(
+            exit.socket(),
+            format!("GET /{i} HTTP/1.1\r\nhost: x\r\n\r\n").as_bytes(),
+        )
+        .await;
+    }
+    let decisions = exit.decisions();
+    assert_eq!(decisions.len(), DECISIONS_KEPT);
+    assert_eq!(decisions[0].path, "/3");
+    assert_eq!(
+        decisions[DECISIONS_KEPT - 1].path,
+        format!("/{}", DECISIONS_KEPT + 2)
+    );
+}
+
+#[tokio::test]
+async fn nothing_printed_holds_the_credential_or_a_body() {
+    let lab = Lab::new();
+    let upstream = FakeUpstream::ok().await;
+    let tools = Tools::default();
+    let config = lab.config(
+        "bot-a",
+        &upstream.origin,
+        Some(lab.credential(node::CredentialKind::Bearer)),
+    );
+    let config_shown = format!("{config:?} {config:#?}");
+    let exit = node::Exit::open(config, tools.clone()).expect("open");
+
+    for target in ["/v1/messages?token=query-marker", "/mcp", "/elsewhere"] {
+        let request = Request::post(target)
+            .header("host", "localhost")
+            .header("authorization", "Bearer header-marker")
+            .header("x-api-key", "header-marker")
+            .body(Full::new(Bytes::from_static(b"body-marker")))
+            .expect("request");
+        send(exit.socket(), request).await;
+    }
+    let decisions = exit.decisions();
+    assert_eq!(decisions.len(), 3);
+    let shown = format!("{config_shown} {decisions:?} {decisions:#?} {exit:?} {exit:#?}");
+    for marker in [SECRET, "body-marker", "header-marker", "query-marker"] {
+        assert!(!shown.contains(marker), "{marker} in {shown}");
+    }
+}
+
+#[tokio::test]
+async fn a_path_with_multibyte_text_at_the_cut_is_logged_without_a_panic() {
+    let lab = Lab::new();
+    let tools = Tools::default();
+    let exit = lab.exit("bot-a", "http://127.0.0.1:9", &tools);
+    let path = format!("/{}é{}", "a".repeat(LOGGED_PATH_LEN - 2), "b".repeat(10));
+    let answer = raw(
+        exit.socket(),
+        format!("GET {path} HTTP/1.1\r\nhost: x\r\n\r\n").as_bytes(),
+    )
+    .await;
+    assert_eq!(status_of(&answer), 403, "{answer}");
+    // The cut falls inside `é`, so it backs up to the character before.
+    let logged = format!("/{}", "a".repeat(LOGGED_PATH_LEN - 2));
+    assert_eq!(exit.decisions(), [decision(Route::Refused, "GET", &logged)]);
 }

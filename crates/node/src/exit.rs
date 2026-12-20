@@ -21,6 +21,7 @@ use tokio::net::UnixListener;
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::error::ExitError;
+use crate::log::{Decision, DecisionLog};
 use crate::route::{Route, route};
 use crate::socket;
 use crate::upstream::{Upstream, drop_hop_by_hop};
@@ -90,6 +91,7 @@ pub struct ExitConfig {
 pub struct Exit {
     bot: BotId,
     socket: PathBuf,
+    log: Arc<DecisionLog>,
     serving: JoinHandle<()>,
 }
 
@@ -104,6 +106,7 @@ impl fmt::Debug for Exit {
 
 struct Shared<T> {
     bot: BotId,
+    log: Arc<DecisionLog>,
     upstream: Upstream,
     client: reqwest::Client,
     tools: T,
@@ -123,8 +126,10 @@ impl Exit {
                 context: "build upstream client",
                 source: std::io::Error::other(error.without_url()),
             })?;
+        let log = Arc::new(DecisionLog::default());
         let shared = Arc::new(Shared {
             bot: config.bot.clone(),
+            log: log.clone(),
             upstream: config.upstream,
             client,
             tools,
@@ -132,12 +137,18 @@ impl Exit {
         Ok(Self {
             bot: config.bot,
             socket,
+            log,
             serving: tokio::spawn(serve(listener, shared)),
         })
     }
 
     pub fn socket(&self) -> &Path {
         &self.socket
+    }
+
+    /// The decisions this exit made, oldest first.
+    pub fn decisions(&self) -> Vec<Decision> {
+        self.log.snapshot()
     }
 }
 
@@ -173,7 +184,9 @@ async fn handle<T: ToolsEndpoint>(
     shared: Arc<Shared<T>>,
     request: Request<Incoming>,
 ) -> Result<Response<ExitBody>, Infallible> {
-    Ok(match route(&request) {
+    let route = route(&request);
+    shared.log.record(route, request.method(), request.uri());
+    Ok(match route {
         Route::Refused => status(StatusCode::FORBIDDEN),
         Route::Model => forward(&shared, request).await,
         Route::Tools => {
