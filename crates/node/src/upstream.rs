@@ -133,8 +133,9 @@ impl Upstream {
         Ok(Self { origin, credential })
     }
 
-    /// The URL a model call goes to: the origin, then the path and query exactly as the bot sent
-    /// them.
+    /// The URL a model call goes to: the origin, then the path and query as the bot sent them,
+    /// except that `Url` percent-encodes `'` and every byte above 0x7F in the query. A fragment
+    /// never gets this far: `http` drops it when it parses the request line.
     pub(crate) fn target(&self, uri: &Uri) -> Url {
         let mut url = self.origin.clone();
         url.set_path(uri.path());
@@ -311,7 +312,7 @@ mod tests {
     }
 
     #[test]
-    fn the_target_is_the_origin_with_the_path_and_query_unchanged() {
+    fn the_target_is_the_origin_with_the_path_and_query() {
         let upstream = Upstream::new("https://api.example.com:8444", None).expect("upstream");
         for (sent, expected) in [
             ("/v1/messages", "https://api.example.com:8444/v1/messages"),

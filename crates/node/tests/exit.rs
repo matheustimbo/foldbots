@@ -39,14 +39,34 @@ const REFUSED: &[&str] = &[
     "POST /v1/messages HTTP/1.1\r\nhost: x\r\nconnection: Upgrade, HTTP2-Settings\r\nupgrade: h2c\r\nhttp2-settings: AAMAAABkAARAAAAAAAIAAAAA\r\ncontent-length: 2\r\n\r\n{}",
 ];
 
-/// Bytes that are not an HTTP/1 request an exit should serve.
-const GARBAGE: &[&[u8]] = &[
-    b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n",
-    b"\x16\x03\x01\x00\xa5\x01\x00\x00\xa1\x03\x03",
-    b"POST /v1/messages HTTP/1.1\r\nhost: x\r\ncontent-length: 2\r\ncontent-length: 3\r\n\r\n{}",
-    b"POST /v1/messages HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\n\r\nzz\r\n",
-    b"GET \xff\xfe HTTP/1.1\r\n\r\n",
-    b"\r\n\r\n\r\n",
+/// What the exit does with a request it must not serve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    /// One answer with this status, then the connection closes.
+    Status(u16),
+    /// The connection closes with no answer.
+    Close,
+}
+
+/// Bytes that are not an HTTP/1 request an exit should serve, and what each gets.
+const GARBAGE: &[(&[u8], Outcome)] = &[
+    // hyper stops at an HTTP/2 preface and writes nothing.
+    (b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", Outcome::Close),
+    (b"\x16\x03\x01\x00\xa5\x01\x00\x00\xa1\x03\x03", Outcome::Status(400)),
+    (
+        b"POST /v1/messages HTTP/1.1\r\nhost: x\r\ncontent-length: 2\r\ncontent-length: 3\r\n\r\n{}",
+        Outcome::Status(400),
+    ),
+    (
+        b"POST /v1/messages HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\n\r\nzz\r\n",
+        Outcome::Status(400),
+    ),
+    (
+        b"POST /v1/messages HTTP/1.0\r\ntransfer-encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n",
+        Outcome::Status(400),
+    ),
+    (b"GET \xff\xfe HTTP/1.1\r\n\r\n", Outcome::Status(400)),
+    (b"\r\n\r\n\r\n", Outcome::Close),
 ];
 
 #[tokio::test]
@@ -65,14 +85,21 @@ async fn refused_requests_reach_nothing() {
             "{head}: a body came back: {answer:?}"
         );
     }
-    for bytes in GARBAGE {
+    let mut wrong = Vec::new();
+    for (bytes, expected) in GARBAGE {
         let answer = raw_then_hang_up(exit.socket(), bytes).await;
-        assert!(
-            matches!(status_of(&answer), 0 | 400..=499 | 505),
-            "{}: {answer}",
-            String::from_utf8_lossy(bytes)
-        );
+        let outcome = match status_of(&answer) {
+            0 if answer.is_empty() => Outcome::Close,
+            code => Outcome::Status(code),
+        };
+        if outcome != *expected {
+            wrong.push(format!(
+                "{}: {outcome:?}, expected {expected:?}: {answer:?}",
+                String::from_utf8_lossy(bytes)
+            ));
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
     assert!(upstream.seen().is_empty(), "{:#?}", upstream.seen());
     assert!(tools.calls().is_empty(), "{:#?}", tools.calls());
 
@@ -228,14 +255,9 @@ async fn a_bot_that_hangs_up_cancels_the_upstream_call() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let origin = format!("http://{}", listener.local_addr().expect("addr"));
     let (closed_tx, closed) = oneshot::channel();
-    tokio::spawn(async move {
+    let _upstream = background(async move {
         let (mut stream, _) = listener.accept().await.expect("accept");
-        let mut request = Vec::new();
-        let mut buffer = [0u8; 4096];
-        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-            let n = stream.read(&mut buffer).await.expect("read");
-            request.extend_from_slice(&buffer[..n]);
-        }
+        read_head(&mut stream).await;
         stream
             .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n6\r\nping\n\n\r\n")
             .await
@@ -253,7 +275,9 @@ async fn a_bot_that_hangs_up_cancels_the_upstream_call() {
         hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
             .await
             .expect("handshake");
-    let connection = tokio::spawn(connection);
+    let connection = background(async move {
+        let _ = connection.await;
+    });
     let response = within(
         "response head",
         sender.send_request(post("/v1/messages", "{}")),
@@ -266,7 +290,7 @@ async fn a_bot_that_hangs_up_cancels_the_upstream_call() {
 
     drop(answer);
     drop(sender);
-    connection.abort();
+    drop(connection);
     within("upstream sees its connection close", closed)
         .await
         .expect("closed");
@@ -526,14 +550,9 @@ async fn a_bot_that_hangs_up_before_the_answer_starts_cancels_the_upstream_call(
     let origin = format!("http://{}", listener.local_addr().expect("addr"));
     let (arrived_tx, arrived) = oneshot::channel();
     let (closed_tx, closed) = oneshot::channel();
-    tokio::spawn(async move {
+    let _upstream = background(async move {
         let (mut stream, _) = listener.accept().await.expect("accept");
-        let mut request = Vec::new();
-        let mut buffer = [0u8; 4096];
-        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-            let n = stream.read(&mut buffer).await.expect("read");
-            request.extend_from_slice(&buffer[..n]);
-        }
+        read_head(&mut stream).await;
         let _ = arrived_tx.send(());
         let mut rest = Vec::new();
         let _ = stream.read_to_end(&mut rest).await;
@@ -551,6 +570,345 @@ async fn a_bot_that_hangs_up_before_the_answer_starts_cancels_the_upstream_call(
         .await
         .expect("arrived");
     drop(bot);
+    within("upstream sees its connection close", closed)
+        .await
+        .expect("closed");
+}
+
+/// Writes `bytes` on one connection and returns everything the exit wrote back until it closed
+/// the connection or gave `answers` final answers.
+async fn exchange(exit: &node::Exit, bytes: &[u8], answers: usize) -> String {
+    raw_answers(exit.socket(), bytes, answers).await
+}
+
+#[tokio::test]
+async fn framing_tricks_reach_only_what_they_frame() {
+    let lab = Lab::new();
+    let upstream = FakeUpstream::ok().await;
+    let tools = Tools::default();
+    let exit = lab.exit("bot-a", &upstream.origin, &tools);
+
+    // Transfer-Encoding and Content-Length together: the chunked framing wins, the length is
+    // dropped, and the connection closes after the answer.
+    let answer = exchange(
+        &exit,
+        b"POST /v1/messages HTTP/1.1\r\nhost: x\r\ncontent-length: 40\r\ntransfer-encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\nGET /api/auth/session HTTP/1.1\r\nhost: x\r\n\r\n",
+        2,
+    )
+    .await;
+    assert_eq!(answer.matches("HTTP/1.1 ").count(), 1, "{answer}");
+    assert_eq!(status_of(&answer), 200, "{answer}");
+
+    // A body that holds a second request is only a body.
+    let inner = "GET /api/auth/session HTTP/1.1\r\nhost: x\r\n\r\n";
+    let answer = exchange(
+        &exit,
+        format!(
+            "POST /v1/messages HTTP/1.1\r\nhost: x\r\ncontent-length: {}\r\n\r\n{inner}",
+            inner.len()
+        )
+        .as_bytes(),
+        1,
+    )
+    .await;
+    assert_eq!(answer.matches("HTTP/1.1 ").count(), 1, "{answer}");
+
+    // Three requests pipelined on one connection are three requests, routed one by one.
+    let answer = exchange(
+        &exit,
+        b"POST /v1/messages HTTP/1.1\r\nhost: x\r\ncontent-length: 2\r\n\r\n{}\
+GET /api/auth/session HTTP/1.1\r\nhost: x\r\n\r\n\
+POST /mcp HTTP/1.1\r\nhost: x\r\ncontent-length: 2\r\n\r\n[]",
+        3,
+    )
+    .await;
+    let statuses: Vec<&str> = answer
+        .split("HTTP/1.1 ")
+        .skip(1)
+        .map(|rest| &rest[..3])
+        .collect();
+    assert_eq!(statuses, ["200", "403", "200"], "{answer}");
+
+    // HTTP/1.0 is served and forwarded as HTTP/1.1.
+    let answer = exchange(
+        &exit,
+        b"POST /v1/messages HTTP/1.0\r\ncontent-length: 7\r\n\r\n{\"v\":0}",
+        2,
+    )
+    .await;
+    assert!(answer.starts_with("HTTP/1.0 200 "), "{answer}");
+
+    // `Expect: 100-continue` is answered by the exit and goes no further.
+    let answer = exchange(
+        &exit,
+        b"POST /v1/messages HTTP/1.1\r\nhost: x\r\nexpect: 100-continue\r\ncontent-length: 7\r\n\r\n{\"e\":1}",
+        1,
+    )
+    .await;
+    assert!(
+        answer.starts_with("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 "),
+        "{answer}"
+    );
+
+    let bodies: Vec<String> = upstream
+        .seen()
+        .iter()
+        .map(|seen| String::from_utf8_lossy(&seen.body).into_owned())
+        .collect();
+    assert_eq!(bodies, ["{}", inner, "{}", r#"{"v":0}"#, r#"{"e":1}"#]);
+    for seen in upstream.seen() {
+        assert_eq!(
+            (seen.method.as_str(), seen.target.as_str()),
+            ("POST", "/v1/messages")
+        );
+        for name in ["transfer-encoding", "expect", "connection"] {
+            assert!(!seen.headers.contains_key(name), "{name}: {seen:?}");
+        }
+        assert_eq!(
+            seen.headers["content-length"],
+            seen.body.len().to_string().as_str()
+        );
+    }
+    let calls = tools.calls();
+    assert_eq!(calls.len(), 1, "{calls:#?}");
+    assert_eq!(calls[0].body.as_ref(), b"[]");
+    assert_eq!(
+        exit.decisions()
+            .iter()
+            .map(|decision| decision.route)
+            .collect::<Vec<_>>(),
+        [
+            Route::Model,
+            Route::Model,
+            Route::Model,
+            Route::Refused,
+            Route::Tools,
+            Route::Model,
+            Route::Model,
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_fragment_never_goes_upstream() {
+    let lab = Lab::new();
+    let upstream = FakeUpstream::ok().await;
+    let tools = Tools::default();
+    let exit = lab.exit("bot-a", &upstream.origin, &tools);
+
+    // `http` drops everything from `#` on when it parses the target, so the route and the
+    // upstream see the target without its fragment.
+    for (target, routed) in [
+        ("/v1/messages#x", "/v1/messages"),
+        ("/v1/messages?beta=true#x?y", "/v1/messages?beta=true"),
+        ("/v1/messages#/../../api/auth/session", "/v1/messages"),
+        ("/mcp#x", "/mcp"),
+    ] {
+        let answer = exchange(
+            &exit,
+            format!("POST {target} HTTP/1.1\r\nhost: x\r\ncontent-length: 2\r\n\r\n{{}}")
+                .as_bytes(),
+            1,
+        )
+        .await;
+        assert_eq!(status_of(&answer), 200, "{target}: {answer}");
+        let last = upstream.seen().last().map(|seen| seen.target.clone());
+        if routed != "/mcp" {
+            assert_eq!(last.as_deref(), Some(routed), "{target}");
+        }
+    }
+    assert_eq!(upstream.seen().len(), 3);
+    assert_eq!(tools.calls()[0].target, "/mcp");
+    assert!(
+        upstream
+            .seen()
+            .iter()
+            .all(|seen| !seen.target.contains('#')),
+        "{:#?}",
+        upstream.seen()
+    );
+}
+
+#[tokio::test]
+async fn the_query_reaches_the_upstream_with_some_characters_percent_encoded() {
+    let lab = Lab::new();
+    let upstream = FakeUpstream::ok().await;
+    let tools = Tools::default();
+    let exit = lab.exit("bot-a", &upstream.origin, &tools);
+    let request = |query: &[u8]| {
+        let mut bytes = b"POST /v1/messages?".to_vec();
+        bytes.extend_from_slice(query);
+        bytes.extend_from_slice(b" HTTP/1.1\r\nhost: x\r\ncontent-length: 2\r\n\r\n{}");
+        bytes
+    };
+
+    // `Url` percent-encodes `'` and every byte above 0x7F in a query. What was already
+    // percent-encoded, and the other characters hyper accepts, pass as sent.
+    let answer = exchange(
+        &exit,
+        &request(b"a='b'&g=\xc3\xa9&h=%2F&i=%27&j=`{|}^\\"),
+        1,
+    )
+    .await;
+    assert_eq!(status_of(&answer), 200, "{answer}");
+    assert_eq!(
+        upstream.seen()[0].target,
+        "/v1/messages?a=%27b%27&g=%C3%A9&h=%2F&i=%27&j=`{|}^\\"
+    );
+    // hyper refuses `"`, `<`, `>` and DEL in a target before any route.
+    for query in [&b"c=\"d\""[..], b"e=<f>", b"x=\x7f"] {
+        let answer = exchange(&exit, &request(query), 1).await;
+        assert_eq!(
+            status_of(&answer),
+            400,
+            "{}: {answer}",
+            String::from_utf8_lossy(query)
+        );
+    }
+    assert_eq!(upstream.seen().len(), 1);
+}
+
+#[tokio::test]
+async fn an_upstream_that_resets_mid_answer_ends_only_that_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let origin = format!("http://{}", listener.local_addr().expect("addr"));
+    let _upstream = background(async move {
+        // The first call gets one chunk, then a reset. The next gets a whole answer.
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        read_head(&mut stream).await;
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n6\r\nping\n\n\r\n")
+            .await
+            .expect("write");
+        stream.set_zero_linger().expect("linger");
+        drop(stream);
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        read_head(&mut stream).await;
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nfine!")
+            .await
+            .expect("write");
+        let mut rest = Vec::new();
+        let _ = stream.read_to_end(&mut rest).await;
+    });
+    let lab = Lab::new();
+    let tools = Tools::default();
+    let exit = lab.exit("bot-a", &origin, &tools);
+
+    let response = send(exit.socket(), post("/v1/messages", "{}")).await;
+    let mut answer = response.into_body();
+    let first = within("first chunk", answer.frame())
+        .await
+        .expect("a frame")
+        .expect("data");
+    assert_eq!(first.into_data().expect("data").as_ref(), b"ping\n\n");
+    let rest = within("the end of the answer", answer.collect()).await;
+    assert!(rest.is_err(), "the cut answer ended cleanly: {rest:?}");
+
+    let (status, text) = text(send(exit.socket(), post("/v1/messages", "{}")).await).await;
+    assert_eq!((status, text.as_str()), (StatusCode::OK, "fine!"));
+}
+
+#[tokio::test]
+async fn count_tokens_goes_upstream_with_the_host_credential() {
+    let lab = Lab::new();
+    let upstream = FakeUpstream::start(|_| Response::new(body(r#"{"input_tokens":3}"#))).await;
+    let tools = Tools::default();
+    let exit = lab.exit("bot-a", &upstream.origin, &tools);
+
+    let request = Request::post("/v1/messages/count_tokens?beta=true")
+        .header("host", "localhost")
+        .header("x-api-key", "bot-own-key")
+        .body(Full::new(Bytes::from_static(br#"{"model":"m"}"#)))
+        .expect("request");
+    let (status, text) = text(send(exit.socket(), request).await).await;
+    assert_eq!(
+        (status, text.as_str()),
+        (StatusCode::OK, r#"{"input_tokens":3}"#)
+    );
+    let seen = upstream.seen();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        (seen[0].method.as_str(), seen[0].target.as_str()),
+        ("POST", "/v1/messages/count_tokens?beta=true")
+    );
+    assert_eq!(
+        seen[0]
+            .headers
+            .get_all("x-api-key")
+            .iter()
+            .collect::<Vec<_>>(),
+        [SECRET]
+    );
+    assert_eq!(seen[0].body.as_ref(), br#"{"model":"m"}"#);
+}
+
+#[tokio::test]
+async fn a_bearer_credential_reaches_the_upstream_as_authorization() {
+    let lab = Lab::new();
+    let upstream = FakeUpstream::ok().await;
+    let tools = Tools::default();
+    let config = lab.config(
+        "bot-a",
+        &upstream.origin,
+        Some(lab.credential(node::CredentialKind::Bearer)),
+    );
+    let exit = node::Exit::open(config, tools.clone()).expect("open");
+
+    let request = Request::post("/v1/messages")
+        .header("host", "localhost")
+        .header("authorization", "Bearer bot-own-token")
+        .header("x-api-key", "bot-own-key")
+        .body(Full::new(Bytes::from_static(b"{}")))
+        .expect("request");
+    let (status, _) = text(send(exit.socket(), request).await).await;
+    assert_eq!(status, StatusCode::OK);
+    let seen = upstream.seen();
+    assert_eq!(
+        seen[0]
+            .headers
+            .get_all("authorization")
+            .iter()
+            .collect::<Vec<_>>(),
+        [format!("Bearer {SECRET}").as_str()]
+    );
+    assert!(
+        !seen[0].headers.contains_key("x-api-key"),
+        "{:?}",
+        seen[0].headers.keys().collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn dropping_the_exit_ends_a_streaming_call_on_both_sides() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let origin = format!("http://{}", listener.local_addr().expect("addr"));
+    let (closed_tx, closed) = oneshot::channel();
+    let _upstream = background(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        read_head(&mut stream).await;
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n6\r\nping\n\n\r\n")
+            .await
+            .expect("write");
+        let mut rest = Vec::new();
+        let _ = stream.read_to_end(&mut rest).await;
+        let _ = closed_tx.send(());
+    });
+    let lab = Lab::new();
+    let tools = Tools::default();
+    let exit = lab.exit("bot-a", &origin, &tools);
+
+    let response = send(exit.socket(), post("/v1/messages", "{}")).await;
+    let mut answer = response.into_body();
+    within("first chunk", answer.frame())
+        .await
+        .expect("a frame")
+        .expect("data");
+
+    drop(exit);
+    let rest = within("the bot's connection ends", answer.collect()).await;
+    assert!(rest.is_err(), "the cut answer ended cleanly: {rest:?}");
     within("upstream sees its connection close", closed)
         .await
         .expect("closed");

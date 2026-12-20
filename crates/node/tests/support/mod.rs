@@ -20,10 +20,10 @@ use hyper_util::rt::TokioIo;
 use node::{
     BotId, Credential, CredentialKind, Exit, ExitBody, ExitConfig, ToolsEndpoint, Upstream, body,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UnixStream};
 use tokio::sync::{Barrier, mpsc};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 pub const LIMIT: Duration = Duration::from_secs(5);
 pub const SECRET: &str = "sk-host-only-5f1e9a2b7c";
@@ -33,6 +33,32 @@ pub async fn within<F: Future>(what: &str, future: F) -> F::Output {
         Ok(output) => output,
         Err(_) => panic!("{what}: no result within {LIMIT:?}"),
     }
+}
+
+/// A helper task that ends with the test: dropping the guard aborts it.
+pub struct Background(JoinHandle<()>);
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub fn background(future: impl Future<Output = ()> + Send + 'static) -> Background {
+    Background(tokio::spawn(future))
+}
+
+/// Reads until the end of an HTTP head and returns everything read. Fails if the stream ends
+/// first.
+pub async fn read_head(stream: &mut (impl AsyncRead + Unpin)) -> Vec<u8> {
+    let mut head = Vec::new();
+    let mut buffer = [0u8; 4096];
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = stream.read(&mut buffer).await.expect("read head");
+        assert!(n > 0, "the stream ended inside a head: {head:?}");
+        head.extend_from_slice(&buffer[..n]);
+    }
+    head
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -106,12 +132,15 @@ impl FakeUpstream {
         let task = tokio::spawn({
             let seen = seen.clone();
             async move {
+                // Aborting the accept loop drops this set, which aborts every connection.
+                let mut connections = JoinSet::new();
                 loop {
                     let Ok((stream, _)) = listener.accept().await else {
                         return;
                     };
+                    while connections.try_join_next().is_some() {}
                     let (seen, reply) = (seen.clone(), reply.clone());
-                    tokio::spawn(async move {
+                    connections.spawn(async move {
                         let service = service_fn(move |request: Request<Incoming>| {
                             let (seen, reply) = (seen.clone(), reply.clone());
                             async move {
@@ -260,8 +289,9 @@ pub async fn text(response: Response<Incoming>) -> (StatusCode, String) {
 /// or until the exit closes the connection.
 pub async fn raw(socket: &Path, bytes: &[u8]) -> String {
     let mut stream = UnixStream::connect(socket).await.expect("connect");
-    // The exit may close before it reads everything; that is an answer too.
-    let _ = stream.write_all(bytes).await;
+    // The exit may close before it reads everything; that is an answer too. An exit that neither
+    // reads nor closes fails the test.
+    let _ = within("raw write", stream.write_all(bytes)).await;
     let mut answer = Vec::new();
     within("raw answer", async {
         let mut buffer = [0u8; 4096];
@@ -287,12 +317,58 @@ pub async fn raw(socket: &Path, bytes: &[u8]) -> String {
     String::from_utf8_lossy(&answer).into_owned()
 }
 
+/// Writes `bytes` on a new connection and reads until the exit has given `count` final answers
+/// (an informational `1xx` does not count) or closed the connection. Each answer's body must have
+/// a `content-length`.
+pub async fn raw_answers(socket: &Path, bytes: &[u8], count: usize) -> String {
+    let mut stream = UnixStream::connect(socket).await.expect("connect");
+    let _ = within("raw write", stream.write_all(bytes)).await;
+    let mut answer = Vec::new();
+    within("raw answers", async {
+        let mut buffer = [0u8; 4096];
+        loop {
+            if complete_answers(&answer) >= count {
+                return;
+            }
+            match stream.read(&mut buffer).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => answer.extend_from_slice(&buffer[..n]),
+            }
+        }
+    })
+    .await;
+    String::from_utf8_lossy(&answer).into_owned()
+}
+
+/// How many final answers `bytes` holds whole.
+fn complete_answers(bytes: &[u8]) -> usize {
+    let mut done = 0;
+    let mut at = 0;
+    while let Some(end) = bytes[at..].windows(4).position(|w| w == b"\r\n\r\n") {
+        let head = String::from_utf8_lossy(&bytes[at..at + end]).to_ascii_lowercase();
+        let length: usize = head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .and_then(|n| n.trim().parse().ok())
+            .unwrap_or(0);
+        let next = at + end + 4 + length;
+        if next > bytes.len() {
+            break;
+        }
+        if status_of(&head) >= 200 {
+            done += 1;
+        }
+        at = next;
+    }
+    done
+}
+
 /// Writes `bytes` on a new connection, closes the writing half, and reads until the exit closes
 /// the connection.
 pub async fn raw_then_hang_up(socket: &Path, bytes: &[u8]) -> String {
     let mut stream = UnixStream::connect(socket).await.expect("connect");
-    let _ = stream.write_all(bytes).await;
-    let _ = stream.shutdown().await;
+    let _ = within("raw write", stream.write_all(bytes)).await;
+    let _ = within("raw shutdown", stream.shutdown()).await;
     let mut answer = Vec::new();
     let _ = within("answer to garbage", stream.read_to_end(&mut answer)).await;
     String::from_utf8_lossy(&answer).into_owned()
@@ -300,8 +376,10 @@ pub async fn raw_then_hang_up(socket: &Path, bytes: &[u8]) -> String {
 
 /// The status code of the first response in `answer`, or 0 when there is none.
 pub fn status_of(answer: &str) -> u16 {
+    let answer = answer.to_ascii_uppercase();
     answer
         .strip_prefix("HTTP/1.1 ")
+        .or_else(|| answer.strip_prefix("HTTP/1.0 "))
         .and_then(|rest| rest.get(..3))
         .and_then(|code| code.parse().ok())
         .unwrap_or(0)

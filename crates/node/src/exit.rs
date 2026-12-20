@@ -119,6 +119,10 @@ impl Exit {
         let listener = socket::bind(&config.dir, &socket)?;
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            // Ignores `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and the system's proxy settings,
+            // so the environment cannot send model calls and the credential through another
+            // host. No test covers it: setting a proxy variable in a test needs `unsafe`, which
+            // the workspace forbids. Checked by reading `ClientBuilder::no_proxy` in reqwest.
             .no_proxy()
             .connect_timeout(CONNECT_TIMEOUT)
             .build()

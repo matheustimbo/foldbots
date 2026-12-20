@@ -10,8 +10,9 @@
 //!   [`BotId`] of the exit it arrived on. No header, path, or body can name or change it. Two
 //!   exits share no mutable state: each has its own socket, upstream client, and log.
 //! - **Three routes, decided by [`route()`].** `POST /v1/messages` and
-//!   `POST /v1/messages/count_tokens` go to the model upstream with their query unchanged. `/mcp`
-//!   with no query goes to the tools endpoint. Everything else gets 403 and an empty body. Paths
+//!   `POST /v1/messages/count_tokens` go to the model upstream with their query. The query keeps
+//!   its bytes, except that `'` and bytes above 0x7F are percent-encoded on the way. `/mcp` with
+//!   no query goes to the tools endpoint. Everything else gets 403 and an empty body. Paths
 //!   compare byte for byte, so a path that only decodes or normalizes to an allowed one is
 //!   refused, as are absolute-form and `CONNECT` targets and upgrade requests.
 //! - **The credential stays on the host.** With a [`Credential`] configured, the exit removes the

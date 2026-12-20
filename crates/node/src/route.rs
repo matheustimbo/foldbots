@@ -126,18 +126,22 @@ mod tests {
 
     #[test]
     fn a_double_slash_target_is_refused() {
-        // `//v1/messages` reads as a scheme-relative reference in some parsers. Whatever `http`
-        // makes of it, it is not an allowed target.
-        if let Ok(uri) = "//v1/messages".parse::<Uri>() {
-            let mut request = Request::new(());
-            *request.method_mut() = http::Method::POST;
-            *request.uri_mut() = uri;
-            assert_eq!(route(&request), Route::Refused);
-        }
-        if let Ok(uri) = "//mcp".parse::<Uri>() {
-            let mut request = Request::new(());
-            *request.uri_mut() = uri;
-            assert_eq!(route(&request), Route::Refused);
+        // `//v1/messages` reads as a scheme-relative reference in some parsers. Each target either
+        // does not parse at all, so hyper answers 400 before any route, or parses and is refused.
+        for (method, target) in [
+            ("POST", "//v1/messages"),
+            ("POST", "//mcp"),
+            ("GET", "//mcp"),
+        ] {
+            match target.parse::<Uri>() {
+                Err(_) => {}
+                Ok(uri) => {
+                    let mut request = Request::new(());
+                    *request.method_mut() = method.parse().expect("method");
+                    *request.uri_mut() = uri;
+                    assert_eq!(route(&request), Route::Refused, "{method} {target}");
+                }
+            }
         }
     }
 
