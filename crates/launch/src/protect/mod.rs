@@ -2,7 +2,7 @@
 //! bot starts, so the filter makes them read-only to the bot.
 //!
 //! The launcher runs `git config -z --show-origin --list --includes` in the owner's project and
-//! keeps each setting [`keys`] names. A path setting counts when it resolves into the project; a
+//! keeps each setting `keys` names. A path setting counts when it resolves into the project; a
 //! command counts by each word of it that names a file in the project. An included file is read
 //! the same way even when its condition does not hold now. What a command goes on to run is not
 //! followed: a hook that runs `npm run lint` runs what `package.json` says, and `package.json`
