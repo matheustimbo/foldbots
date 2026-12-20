@@ -195,6 +195,17 @@ async fn none_of_the_17_lands_under_the_proofs_policy() {
         lab.engine.launches().is_empty(),
         "the engine launched nothing"
     );
+    assert!(lab.engine.listed().is_empty(), "the engine listed nothing");
+    // The engine was asked only the lookups a read must make to learn a thread's project: one
+    // for each well-formed read of a thread green does not reach.
+    assert_eq!(
+        lab.engine.looked_up(),
+        [
+            support::thread("t-blue"),
+            support::thread("t-nowhere"),
+            support::thread("t-blue")
+        ]
+    );
 
     // Green's own calls still work afterwards.
     let bot = Client::new(&lab.exit_socket("green"));

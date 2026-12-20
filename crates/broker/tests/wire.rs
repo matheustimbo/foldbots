@@ -279,3 +279,33 @@ async fn the_log_keeps_the_shape_of_each_call_and_nothing_the_bot_wrote() {
     assert!(decisions.iter().all(|d| d.bot == node::BotId::new("green")));
     assert!(!format!("{decisions:?}").contains(secret));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn arguments_past_their_bounds_are_refused_before_the_engine() {
+    let mut lab = Lab::new(&strict_policy(1, 10));
+    let bot = Client::new(&lab.exit_socket("green"));
+    let launch = |prompt: String, title: Option<String>| {
+        let mut args = json!({ "projectId": "p-green", "prompt": prompt });
+        if let Some(title) = title {
+            args["title"] = json!(title);
+        }
+        args
+    };
+    let max_prompt = "é".repeat(broker::tools::MAX_PROMPT);
+    let max_title = "é".repeat(broker::tools::MAX_TITLE);
+    for (args, fits) in [
+        (launch(max_prompt.clone(), Some(max_title.clone())), true),
+        (launch(format!("{max_prompt}x"), None), false),
+        (launch(String::new(), None), false),
+        (launch("x".into(), Some(format!("{max_title}x"))), false),
+        (launch("x".into(), Some(String::new())), false),
+        (
+            json!({ "projectId": "p-green", "prompt": "x", "authorization": "a".repeat(65) }),
+            false,
+        ),
+    ] {
+        let allowed = bot.tool("thread_launch", args).await.allowed().is_some();
+        assert_eq!(allowed, fits);
+    }
+    assert_eq!(lab.engine.launches().len(), 1);
+}
