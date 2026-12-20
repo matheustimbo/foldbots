@@ -437,6 +437,12 @@ mod tests {
         let manifest = json!({ "fixtures": { "old": { "envelope": "event", "label": "messageDelta", "cases": [] } } });
         let write =
             |path: PathBuf, value: Value| fs::write(path, value.to_string()).unwrap_or_default();
+        // Every version up to the current one must exist. Only v1 holds a fixture here.
+        for version in (1..=CONTRACT_VERSION).skip(1) {
+            let dir = root.join(format!("golden/v{version}"));
+            fs::create_dir_all(&dir).unwrap_or_default();
+            write(dir.join("manifest.json"), json!({ "fixtures": {} }));
+        }
         write(golden.join("manifest.json"), manifest);
         write(
             golden.join("old.json"),
