@@ -64,14 +64,32 @@ struct World {
     mode: LaunchMode,
     /// The next listing says it has its answer, then waits to be released before it returns it.
     list_hold: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    /// The same for the next fetch of a thread's content.
+    fetch_hold: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
 }
 
-/// A listing held between the engine's answer and the broker's reply.
+/// An engine call held between the engine's answer and the broker's reply.
 pub struct Hold {
     /// Resolves once the engine has its answer.
     pub answered: oneshot::Receiver<()>,
     /// Send to let the answer go back to the broker.
     pub release: oneshot::Sender<()>,
+}
+
+impl Hold {
+    fn new() -> (Self, (oneshot::Sender<()>, oneshot::Receiver<()>)) {
+        let (answered_tx, answered) = oneshot::channel();
+        let (release, release_rx) = oneshot::channel();
+        (Self { answered, release }, (answered_tx, release_rx))
+    }
+}
+
+/// Says the answer is ready and waits for the release, if the call is held.
+async fn held(hold: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>) {
+    if let Some((answered, release)) = hold {
+        let _ = answered.send(());
+        let _ = release.await;
+    }
 }
 
 /// An engine with three projects, one thread each, that records every call. It knows nothing
@@ -117,10 +135,16 @@ impl FakeEngine {
 
     /// Holds the next listing once the engine has its answer, until the test releases it.
     pub fn hold_next_listing(&self) -> Hold {
-        let (answered_tx, answered) = oneshot::channel();
-        let (release, release_rx) = oneshot::channel();
-        self.world().list_hold = Some((answered_tx, release_rx));
-        Hold { answered, release }
+        let (hold, held) = Hold::new();
+        self.world().list_hold = Some(held);
+        hold
+    }
+
+    /// Holds the next fetch of a thread's content once the engine has it, until released.
+    pub fn hold_next_fetch(&self) -> Hold {
+        let (hold, held) = Hold::new();
+        self.world().fetch_hold = Some(held);
+        hold
     }
 
     /// Adds a thread to the engine's state.
@@ -189,10 +213,7 @@ impl Engine for FakeEngine {
                 .collect();
             (entries, world.list_hold.take())
         };
-        if let Some((answered, release)) = hold {
-            let _ = answered.send(());
-            let _ = release.await;
-        }
+        held(hold).await;
         Ok(entries)
     }
 
@@ -207,9 +228,14 @@ impl Engine for FakeEngine {
     }
 
     async fn thread(&self, thread: &ThreadId) -> Result<Option<ThreadView>, EngineError> {
-        let mut world = self.world();
-        world.fetched.push(thread.clone());
-        Ok(world.threads.iter().find(|t| t.id == *thread).cloned())
+        let (view, hold) = {
+            let mut world = self.world();
+            world.fetched.push(thread.clone());
+            let view = world.threads.iter().find(|t| t.id == *thread).cloned();
+            (view, world.fetch_hold.take())
+        };
+        held(hold).await;
+        Ok(view)
     }
 
     async fn launch(&self, bot: &BotId, launch: &Launch) -> Result<ThreadId, EngineError> {

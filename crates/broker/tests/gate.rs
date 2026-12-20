@@ -502,3 +502,28 @@ async fn a_listing_is_checked_again_when_the_engine_answers() {
         Some(Verdict::Refused(Reason::OutOfScope))
     );
 }
+
+/// A read is checked again once the engine has the thread's content: a project revoked while it
+/// was fetched keeps that content from the bot.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_is_checked_again_when_the_content_arrives() {
+    let mut lab = Lab::new(&strict_policy(1, 2));
+    let socket = lab.exit_socket("green");
+    let hold = lab.engine.hold_next_fetch();
+    let read = tokio::spawn(async move {
+        Client::new(&socket)
+            .tool("thread_read", json!({ "threadId": "t-green" }))
+            .await
+    });
+    support::within("the engine answers", hold.answered)
+        .await
+        .expect("answered");
+    let mut policy = strict_policy(2, 2);
+    policy["bots"]["green"]["projects"]["p-green"] = json!(["launch"]);
+    lab.write_policy(&policy.to_string());
+    lab.broker.reload().expect("reload");
+    hold.release.send(()).expect("release");
+    let read = read.await.expect("task");
+    assert_eq!(read.allowed(), None, "{read:?}");
+    assert!(!read.body.contains(&support::canary("t-green")));
+}
