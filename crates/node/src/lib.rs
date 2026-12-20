@@ -1,4 +1,57 @@
 //! The node service: the host side of each bot's sandbox.
+//!
+//! A bot's provider process runs inside a sandbox whose only way out is one Unix socket. An
+//! [`Exit`] is the host side of that socket. It lets model calls and tool calls through and
+//! refuses everything else.
+//!
+//! # What an exit guarantees
+//!
+//! - **Identity comes from the exit.** A tool call reaches the [`ToolsEndpoint`] with the
+//!   [`BotId`] of the exit it arrived on. No header, path, or body can name or change it. Two
+//!   exits share no mutable state: each has its own socket, upstream client, and log.
+//! - **Three routes, decided by [`route()`].** `POST /v1/messages` and
+//!   `POST /v1/messages/count_tokens` go to the model upstream with their query unchanged. `/mcp`
+//!   with no query goes to the tools endpoint. Everything else gets 403 and an empty body. Paths
+//!   compare byte for byte, so a path that only decodes or normalizes to an allowed one is
+//!   refused, as are absolute-form and `CONNECT` targets and upgrade requests.
+//! - **The credential stays on the host.** With a [`Credential`] configured, the exit removes the
+//!   bot's `authorization` and `x-api-key` and sets its own. The credential is read from a
+//!   regular file that allows no access to group or others, opened without following a symlink,
+//!   and its `Debug` shows only the header name. It is never logged or put in a response.
+//! - **Model calls go to one origin.** The exit sends them to the [`Upstream`] origin and nowhere
+//!   else: no redirect is followed (a redirect answer reaches the bot as it came), and no proxy
+//!   from the environment is used. HTTPS is required unless the origin is a loopback address.
+//!   Hop-by-hop headers are dropped both ways, and `host` is set from the origin.
+//! - **Answers stream.** The upstream's answer reaches the bot as it arrives, and a bot that
+//!   hangs up drops the upstream connection.
+//! - **Failures are answers.** A body over [`MAX_REQUEST_BODY`] gets 413 and goes nowhere. An
+//!   upstream that cannot be reached gets 502. Bad HTTP ends that one connection. Nothing the
+//!   bot sends makes the exit panic.
+//! - **The socket is private.** Its directory is mode 700 and the socket 600. At open, a leftover
+//!   socket is removed. A symlink or any other file in its place is left alone, and the exit
+//!   does not open.
+//! - **Every request is logged, and only its shape.** [`Exit::decisions`] holds the route, the
+//!   method, and the path without its query, cut to [`LOGGED_PATH_LEN`] bytes.
+//!
+//! # What it does not guarantee
+//!
+//! - **Tool calls are not judged here.** The exit hands every `/mcp` request to the tools
+//!   endpoint, batches and malformed JSON included. Policy is the broker's job.
+//! - **Model calls are not judged either.** No model allow-list, token budget, rate limit, cap on
+//!   the answer's size, or deadline on a long answer.
+//! - **Without a credential**, the bot's own `authorization` and `x-api-key` go upstream as sent.
+//! - **The upstream's answer is trusted.** Apart from hop-by-hop headers it reaches the bot as it
+//!   came.
+//! - **No idle timeout.** A bot that opens connections and sends nothing holds them. Only its own
+//!   exit is affected.
+//! - **The sandbox is not built here.** That the sandbox sees the socket's directory and nothing
+//!   else is the launcher's job. Mode 600 keeps out other users, not other processes of the same
+//!   user outside the sandbox.
+//! - **Checks run once, at open.** A host process that later swaps the socket's directory or the
+//!   credential file is not detected.
+//! - **The log lives in memory.** It keeps the newest [`DECISIONS_KEPT`] decisions and is gone
+//!   when the exit drops.
+//! - **HTTP/1 only, on both sides.**
 
 pub mod error;
 pub mod exit;
