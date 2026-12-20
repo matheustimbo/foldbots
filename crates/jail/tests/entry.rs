@@ -3,6 +3,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -49,6 +50,8 @@ impl Lab {
             .args(["/bin/sh", "-c", script, "provider"])
             .arg(self.root.join("port"))
             .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .process_group(0)
             .spawn()
             .expect("start the entry");
@@ -298,4 +301,142 @@ fn a_provider_that_cannot_start_fails_with_125() {
         .status()
         .expect("run the entry");
     assert_eq!(status.code(), Some(125));
+}
+
+/// Waits for a file the provider writes last, and returns what it holds.
+fn written(path: &Path) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(path)
+            && text.ends_with("end\n")
+        {
+            return text;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the provider never wrote {path:?}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_descriptor_the_launcher_left_open_does_not_reach_the_provider() {
+    let mut lab = Lab::new();
+    let secret = lab.root.join("host-secret");
+    std::fs::write(&secret, "held by the launcher").expect("a host file");
+    let file = std::fs::File::open(&secret).expect("open it");
+    rustix::io::fcntl_setfd(&file, rustix::io::FdFlags::empty()).expect("not close-on-exec");
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&file);
+    let seen = lab.root.join("seen");
+    lab.start(&format!(
+        r#"echo "$JAIL_EXIT_PORT" > "$1"; {{ cat /proc/self/fd/{fd}; echo end; }} > {} 2>&1"#,
+        seen.display()
+    ));
+    drop(file);
+    let text = written(&seen);
+    assert!(
+        !text.contains("held by the launcher"),
+        "the provider read {text:?}"
+    );
+}
+
+#[test]
+fn the_provider_cannot_read_the_entrys_memory_or_environment() {
+    let mut lab = Lab::new();
+    let seen = lab.root.join("seen");
+    let child = Command::new(env!("CARGO_BIN_EXE_jail-entry"))
+        .arg(lab.socket())
+        .arg("0")
+        .args(["/bin/sh", "-c"])
+        .arg(format!(
+            r#"{{ cat /proc/$PPID/environ; echo; echo end; }} > {} 2>&1"#,
+            seen.display()
+        ))
+        .env_clear()
+        .env("ENTRY_MARK", "the entry's own variable")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("start the entry");
+    lab.entries.push(child);
+    let text = written(&seen);
+    assert!(
+        !text.contains("the entry's own variable"),
+        "the provider read the entry's environment"
+    );
+}
+
+#[test]
+fn a_terminal_on_stdio_stops_the_entry_before_the_provider_runs() {
+    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+    let lab = Lab::new();
+    let marker = lab.root.join("provider-ran");
+    let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("a pseudo-terminal");
+    grantpt(&master).expect("grantpt");
+    unlockpt(&master).expect("unlockpt");
+    let name = ptsname(&master, Vec::new()).expect("its name");
+    let terminal = std::fs::OpenOptions::new()
+        .write(true)
+        .open(std::ffi::OsStr::from_bytes(name.as_bytes()))
+        .expect("open the terminal");
+    let status = Command::new(env!("CARGO_BIN_EXE_jail-entry"))
+        .arg(lab.socket())
+        .arg("0")
+        .args(["/usr/bin/touch"])
+        .arg(&marker)
+        .stdin(Stdio::null())
+        .stdout(terminal)
+        .stderr(Stdio::null())
+        .status()
+        .expect("run the entry");
+    assert_eq!(status.code(), Some(125));
+    assert!(
+        !marker.exists(),
+        "the provider ran with a terminal on its output"
+    );
+}
+
+#[test]
+fn the_entry_adopts_and_reaps_what_the_provider_leaves_behind() {
+    let mut lab = Lab::new();
+    let orphan = lab.root.join("orphan");
+    // The provider's child starts a grandchild and exits at once, so the grandchild is orphaned
+    // while the provider waits on its stdin. The entry adopts it, as the jail's first process
+    // does, and reaps it when it ends.
+    let entry = lab.start(&format!(
+        r#"echo "$JAIL_EXIT_PORT" > "$1"; sh -c 'sh -c "echo \$\$ > {}; sleep 0.5" & exit'; read _; exit 7"#,
+        orphan.display()
+    ));
+    let pid = loop {
+        if let Ok(text) = std::fs::read_to_string(&orphan)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            break pid;
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let entry_pid = lab.entry(entry).id().to_string();
+    thread::sleep(Duration::from_millis(150));
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).expect("still alive");
+    let parent = status
+        .lines()
+        .find_map(|l| l.strip_prefix("PPid:"))
+        .map(str::trim);
+    assert_eq!(
+        parent,
+        Some(entry_pid.as_str()),
+        "the entry did not adopt the orphan"
+    );
+    thread::sleep(Duration::from_millis(800));
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    let state = stat
+        .rsplit(") ")
+        .next()
+        .and_then(|rest| rest.split(' ').next());
+    assert_ne!(state, Some("Z"), "the entry left the orphan a zombie");
+    drop(lab.entry(entry).stdin.take());
+    assert_eq!(lab.exit_code(entry, Duration::from_secs(10)), 7);
 }

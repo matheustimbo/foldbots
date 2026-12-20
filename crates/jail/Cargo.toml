@@ -11,8 +11,19 @@ publish = false
 [lints]
 workspace = true
 
-# No dependencies: the command line is data, and the entry program relays bytes with std's
-# sockets and threads.
+# The command line is data, and the entry program relays bytes with std's sockets and threads.
+# What std cannot do without `unsafe`, which the workspace forbids, comes from two crates:
+# - close_fds: marks every descriptor above 2 close-on-exec, so nothing the launcher left open
+#   reaches the provider. rustix has no safe close_range, and std none at all.
+# - rustix: makes the entry non-dumpable and a child subreaper, reaps orphans as the jail's PID 1,
+#   and tells a terminal on stdio. Already a dependency of the node, gitfilter and adapter crates.
+[dependencies]
+close_fds = "0.3.2"
+rustix = { version = "1.1.6", features = ["process", "termios"] }
+
+[dev-dependencies]
+# The entry's tests open a pseudo-terminal and leave a descriptor open across exec.
+rustix = { version = "1.1.6", features = ["process", "pty", "termios"] }
 
 [[bin]]
 name = "jail-entry"

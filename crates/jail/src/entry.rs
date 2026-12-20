@@ -8,12 +8,16 @@
 use std::ffi::OsString;
 use std::io;
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::ExitStatusExt;
-use std::path::PathBuf;
-use std::process::{Command, ExitStatus};
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
+use std::time::Duration;
+
+use rustix::process::{self, DumpableBehavior, WaitOptions, WaitStatus};
+use rustix::termios::isatty;
 
 /// The most connections relayed at once. Further ones wait in the kernel's backlog, unaccepted.
 pub const MAX_CONNECTIONS: usize = 32;
@@ -55,25 +59,76 @@ impl Entry {
 
     /// Listens, starts the provider, relays until it ends, and returns the status to exit with:
     /// the provider's code, or 128 plus the signal that ended it.
+    ///
+    /// Before anything else it marks every descriptor above 2 close-on-exec, so nothing the
+    /// launcher left open reaches the provider; refuses a terminal on stdio, which the provider
+    /// could write escape sequences to; and makes itself non-dumpable, so the provider can
+    /// neither trace it nor read its memory or `/proc` files whatever the host's ptrace rules.
+    /// It adopts every process the provider orphans and reaps it, as the jail's first process
+    /// must.
     pub fn run(self) -> io::Result<i32> {
+        close_fds::set_fds_cloexec(3, &[]);
+        if let Some(name) = terminal_on_stdio() {
+            return Err(io::Error::other(format!(
+                "the standard {name} is a terminal; give the jail pipes, files or /dev/null"
+            )));
+        }
+        process::set_dumpable_behavior(DumpableBehavior::NotDumpable)?;
+        process::set_child_subreaper(Some(process::getpid()))?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, self.port))?;
         let port = listener.local_addr()?.port();
         let socket = self.socket;
-        thread::spawn(move || accept(&listener, &socket));
-        let status = Command::new(&self.program)
+        thread::Builder::new()
+            .name("accept".into())
+            .spawn(move || accept(&listener, &socket, spawn))?;
+        let provider = Command::new(&self.program)
             .args(&self.args)
             .env(PORT_ENV, port.to_string())
-            .status()?;
-        Ok(exit_code(status))
+            .spawn()?;
+        reap_until(process::Pid::from_child(&provider))
     }
 }
 
-fn exit_code(status: ExitStatus) -> i32 {
-    match (status.code(), status.signal()) {
+/// The first of the standard streams that is a terminal.
+fn terminal_on_stdio() -> Option<&'static str> {
+    let (input, output, error) = (io::stdin(), io::stdout(), io::stderr());
+    [
+        ("input", input.as_fd()),
+        ("output", output.as_fd()),
+        ("error", error.as_fd()),
+    ]
+    .into_iter()
+    .find_map(|(name, fd)| isatty(fd).then_some(name))
+}
+
+/// Reaps every child until `provider` ends, and returns its exit code.
+fn reap_until(provider: process::Pid) -> io::Result<i32> {
+    loop {
+        match process::wait(WaitOptions::empty()) {
+            Ok(Some((pid, status))) if pid == provider => return Ok(exit_code(status)),
+            Ok(_) => {}
+            Err(rustix::io::Errno::INTR) => {}
+            Err(errno) => return Err(errno.into()),
+        }
+    }
+}
+
+fn exit_code(status: WaitStatus) -> i32 {
+    match (status.exit_status(), status.terminating_signal()) {
         (Some(code), _) => code,
         (None, Some(signal)) => 128 + signal,
         (None, None) => ENTRY_FAILED,
     }
+}
+
+/// Work for a new thread. Dropping it unrun drops what it holds, which frees its slot.
+type Job = Box<dyn FnOnce() + Send>;
+
+/// Starts a [`Job`] on a thread of its own. A parameter, so a test can make it fail.
+type Spawn = fn(Job) -> io::Result<()>;
+
+fn spawn(job: Job) -> io::Result<()> {
+    thread::Builder::new().spawn(job).map(drop)
 }
 
 /// Counts the connections being relayed.
@@ -83,8 +138,12 @@ struct Slots {
     freed: Condvar,
 }
 
+/// One connection's place among [`MAX_CONNECTIONS`], given back when dropped, however the
+/// connection ends.
+struct Slot(Arc<Slots>);
+
 impl Slots {
-    fn take(&self) {
+    fn take(self: &Arc<Self>) -> Slot {
         let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
         while *used >= MAX_CONNECTIONS {
             used = self
@@ -93,43 +152,47 @@ impl Slots {
                 .unwrap_or_else(PoisonError::into_inner);
         }
         *used += 1;
-    }
-
-    fn give_back(&self) {
-        *self.used.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
-        self.freed.notify_one();
+        Slot(Arc::clone(self))
     }
 }
 
-/// Accepts a connection only when a slot is free, so the rest wait in the kernel's backlog.
-fn accept(listener: &TcpListener, socket: &std::path::Path) {
+impl Drop for Slot {
+    fn drop(&mut self) {
+        *self.0.used.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        self.0.freed.notify_one();
+    }
+}
+
+/// Accepts a connection only when a slot is free, so the rest wait in the kernel's backlog. A
+/// thread that cannot start drops its connection and its slot, and accepting goes on.
+fn accept(listener: &TcpListener, socket: &Path, spawn: Spawn) {
     let slots = Arc::new(Slots::default());
     loop {
-        slots.take();
-        let bot = match listener.accept() {
-            Ok((bot, _)) => bot,
-            Err(_) => {
-                slots.give_back();
-                thread::sleep(std::time::Duration::from_millis(50));
-                continue;
-            }
+        let slot = slots.take();
+        let Ok((bot, _)) = listener.accept() else {
+            drop(slot);
+            thread::sleep(Duration::from_millis(50));
+            continue;
         };
-        let slots = Arc::clone(&slots);
         let socket = socket.to_owned();
-        thread::spawn(move || {
+        let job: Job = Box::new(move || {
+            let _slot = slot;
             if let Ok(exit) = UnixStream::connect(&socket) {
-                let _ = relay(bot, exit);
+                let _ = relay(bot, exit, spawn);
             }
-            slots.give_back();
         });
+        if spawn(job).is_err() {
+            thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 
 /// Copies bytes both ways until both directions end. A direction that ends cleanly closes its
 /// side for writing; one that fails closes both connections, which ends the other direction.
-fn relay(bot: TcpStream, exit: UnixStream) -> io::Result<()> {
+fn relay(bot: TcpStream, exit: UnixStream, spawn: Spawn) -> io::Result<()> {
     let (mut bot_read, mut exit_write) = (bot.try_clone()?, exit.try_clone()?);
-    let upstream = thread::spawn(move || {
+    let (done, upstream_done) = std::sync::mpsc::channel::<()>();
+    spawn(Box::new(move || {
         let ended = io::copy(&mut bot_read, &mut exit_write);
         let _ = match ended {
             Ok(_) => exit_write.shutdown(Shutdown::Write),
@@ -137,7 +200,8 @@ fn relay(bot: TcpStream, exit: UnixStream) -> io::Result<()> {
                 .shutdown(Shutdown::Both)
                 .and(bot_read.shutdown(Shutdown::Both)),
         };
-    });
+        drop(done);
+    }))?;
     let (mut exit_read, mut bot_write) = (exit, bot);
     let ended = io::copy(&mut exit_read, &mut bot_write);
     let _ = match ended {
@@ -146,13 +210,22 @@ fn relay(bot: TcpStream, exit: UnixStream) -> io::Result<()> {
             .shutdown(Shutdown::Both)
             .and(exit_read.shutdown(Shutdown::Both)),
     };
-    let _ = upstream.join();
+    let _ = upstream_done.recv();
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Entry;
+    use std::io::{self, Read, Write};
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+    use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+    use std::time::Duration;
+
+    use super::{Entry, Job, MAX_CONNECTIONS, Spawn, accept};
+    use crate::test_support::Scratch;
 
     fn parse(args: &[&str]) -> Result<Entry, String> {
         Entry::parse(args.iter().map(Into::into))
@@ -173,5 +246,91 @@ mod tests {
         assert!(parse(&["/run/exit/sock", "8444"]).is_err());
         assert!(parse(&["/run/exit/sock", "65536", "/usr/bin/provider"]).is_err());
         assert!(parse(&["/run/exit/sock", "-1", "/usr/bin/provider"]).is_err());
+    }
+
+    /// An exit that echoes every connection, and an accept loop in front of it on a free port.
+    fn relay_with(scratch: &Scratch, spawn: Spawn) -> u16 {
+        let socket: PathBuf = scratch.path("exit.sock");
+        let exit = UnixListener::bind(&socket).expect("the exit");
+        thread::spawn(move || {
+            for stream in exit.incoming().flatten() {
+                thread::spawn(move || {
+                    let mut writer = stream.try_clone().expect("clone");
+                    let _ = io::copy(&mut &stream, &mut writer);
+                });
+            }
+        });
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+        let port = listener.local_addr().expect("its address").port();
+        thread::Builder::new()
+            .name("test-accept".into())
+            .spawn(move || accept(&listener, &socket, spawn))
+            .expect("the accept loop");
+        port
+    }
+
+    fn echoed(port: u16) -> io::Result<Vec<u8>> {
+        let mut bot = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+        bot.set_read_timeout(Some(Duration::from_secs(5)))?;
+        bot.write_all(b"ping")?;
+        bot.shutdown(std::net::Shutdown::Write)?;
+        let mut back = Vec::new();
+        bot.read_to_end(&mut back)?;
+        Ok(back)
+    }
+
+    /// The entry dropped the connection: it ended, cleanly or by a reset, and did not hang.
+    fn dropped(port: u16) {
+        match echoed(port) {
+            Ok(back) => assert_eq!(back, b""),
+            Err(e) => assert!(
+                matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe
+                ),
+                "hung or failed: {e}"
+            ),
+        }
+    }
+
+    fn real(job: Job) -> io::Result<()> {
+        thread::Builder::new().spawn(job).map(drop)
+    }
+
+    #[test]
+    fn a_connection_whose_thread_cannot_start_is_dropped_and_frees_its_slot() {
+        static FAILURES: AtomicUsize = AtomicUsize::new(MAX_CONNECTIONS + 4);
+        fn failing(job: Job) -> io::Result<()> {
+            if FAILURES.load(Ordering::SeqCst) == 0 {
+                return real(job);
+            }
+            FAILURES.fetch_sub(1, Ordering::SeqCst);
+            Err(io::Error::other("no thread"))
+        }
+        let scratch = Scratch::new();
+        let port = relay_with(&scratch, failing);
+        for _ in 0..MAX_CONNECTIONS + 4 {
+            dropped(port);
+        }
+        assert_eq!(echoed(port).expect("relayed"), b"ping");
+    }
+
+    #[test]
+    fn a_relay_whose_second_thread_cannot_start_frees_its_slot() {
+        static FAILURES: AtomicUsize = AtomicUsize::new(MAX_CONNECTIONS + 4);
+        fn second_fails(job: Job) -> io::Result<()> {
+            let from_accept = thread::current().name() == Some("test-accept");
+            if from_accept || FAILURES.load(Ordering::SeqCst) == 0 {
+                return real(job);
+            }
+            FAILURES.fetch_sub(1, Ordering::SeqCst);
+            Err(io::Error::other("no thread"))
+        }
+        let scratch = Scratch::new();
+        let port = relay_with(&scratch, second_fails);
+        for _ in 0..MAX_CONNECTIONS + 4 {
+            dropped(port);
+        }
+        assert_eq!(echoed(port).expect("relayed"), b"ping");
     }
 }
