@@ -208,6 +208,26 @@ fn git_file(path: &Path) -> io::Result<String> {
     Ok(text)
 }
 
+/// What the case probe says of a root on a filesystem of `kind`.
+#[derive(Debug, PartialEq, Eq)]
+enum Case {
+    /// A name looked up with its letter case swapped is the same file.
+    Ignored(String),
+    /// No name to try, on xfs, which can ignore letter case for the whole filesystem.
+    CannotTell,
+    /// The probe found the names exact, or the casefold flag, checked next, tells.
+    ByFlag,
+}
+
+/// [`Root::ignores_case`]'s answer `probe`, judged for a filesystem of `kind`.
+fn letter_case(kind: &str, probe: Option<(bool, String)>) -> Case {
+    match probe {
+        Some((true, name)) => Case::Ignored(name),
+        None if kind == "xfs" => Case::CannotTell,
+        _ => Case::ByFlag,
+    }
+}
+
 /// The folder must be on a filesystem known to compare names exactly, and not casefolded.
 fn exact_names(root: &Root, what: &'static str, path: &Path) -> Result<(), StartError> {
     let unreadable = |err: rustix::io::Errno| match root.side() {
@@ -218,12 +238,12 @@ fn exact_names(root: &Root, what: &'static str, path: &Path) -> Result<(), Start
         Ok(kind) => kind,
         Err(kind) => return Err(StartError::Filesystem(what, path.to_path_buf(), kind)),
     };
-    match root.ignores_case(path).map_err(unreadable)? {
-        Some((true, name)) => {
+    match letter_case(kind, root.ignores_case(path).map_err(unreadable)?) {
+        Case::Ignored(name) => {
             return Err(StartError::IgnoresCase(what, path.to_path_buf(), name));
         }
-        None if kind == "xfs" => return Err(StartError::CannotTellCase(what, path.to_path_buf())),
-        _ => {}
+        Case::CannotTell => return Err(StartError::CannotTellCase(what, path.to_path_buf())),
+        Case::ByFlag => {}
     }
     if casefolded(&root.open_readable().map_err(unreadable)?) {
         return Err(StartError::Casefold(what, path.to_path_buf()));
@@ -458,6 +478,23 @@ mod tests {
         assert_eq!(place(&common, &own).unwrap(), Place::Holds);
         assert_eq!(place(&common, &common).unwrap(), Place::Same);
         assert_eq!(place(&project, &common).unwrap(), Place::Apart);
+    }
+
+    /// E5: every filesystem the filter knows, with every answer of the case probe.
+    #[test]
+    fn letter_case_is_judged_per_filesystem() {
+        for kind in ["ext4", "xfs", "btrfs", "tmpfs", "f2fs"] {
+            let swapped = Some((true, "A".to_string()));
+            assert_eq!(letter_case(kind, swapped), Case::Ignored("A".into()));
+            let exact = Some((false, "A".to_string()));
+            assert_eq!(letter_case(kind, exact), Case::ByFlag, "{kind}");
+            let untold = if kind == "xfs" {
+                Case::CannotTell
+            } else {
+                Case::ByFlag
+            };
+            assert_eq!(letter_case(kind, None), untold, "{kind}");
+        }
     }
 
     /// A project folder `p` in a fresh lab, canonical.
