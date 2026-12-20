@@ -138,7 +138,7 @@ on_exit() {
 
 # The suite must not pass by running nothing: a run of the whole suite runs every test the binary
 # lists, and the list holds at least this many.
-MIN_TESTS=77
+MIN_TESTS=79
 
 LAB="$(mktemp -d /tmp/foldbots-gitfilter.XXXXXX)"
 OUT="$(mktemp /tmp/foldbots-gitfilter-out.XXXXXX)"
