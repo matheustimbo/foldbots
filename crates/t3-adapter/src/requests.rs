@@ -14,7 +14,7 @@ use crate::model::open_enum;
 use crate::rpc::{DismissRequest, Reply, RespondToRequest};
 
 mod watch;
-pub use watch::{RequestChange, RequestStreamItem, RequestWatch};
+pub use watch::{RequestChange, RequestStreamItem, RequestWatch, RequestWatchError};
 
 open_enum!(
     redacted
@@ -720,6 +720,10 @@ impl<'de> Deserialize<'de> for PendingRequests {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RequestRecord {
     pub(crate) id: RuntimeRequestId,
+    /// The node the request belongs to. T3 Code always sends it. It is optional here so that a
+    /// record without one still joins on its id.
+    #[serde(default)]
+    pub(crate) node_id: Option<String>,
     pub(crate) kind: RequestKind,
     pub(crate) status: RequestStatus,
     pub(crate) response_capability: ResponseCapability,
@@ -732,6 +736,11 @@ pub(crate) struct RequestRecord {
 pub(crate) enum TurnItem {
     #[serde(rename = "approval_request", rename_all = "camelCase")]
     Approval {
+        id: String,
+        #[serde(default)]
+        node_id: Option<String>,
+        #[serde(default)]
+        status: ItemStatus,
         request_id: RuntimeRequestId,
         #[serde(default)]
         prompt: Option<FreeText>,
@@ -748,6 +757,11 @@ pub(crate) enum TurnItem {
     },
     #[serde(rename = "user_input_request", rename_all = "camelCase")]
     Questions {
+        id: String,
+        #[serde(default)]
+        node_id: Option<String>,
+        #[serde(default)]
+        status: ItemStatus,
         request_id: RuntimeRequestId,
         questions: Vec<Question>,
     },
@@ -755,13 +769,43 @@ pub(crate) enum TurnItem {
     Other,
 }
 
-/// The pending requests among `records`, each with what its turn item asks.
+/// Whether a turn item still stands. Only the statuses that end one are told apart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ItemStatus {
+    Completed,
+    Failed,
+    Cancelled,
+    Interrupted,
+    #[default]
+    #[serde(other)]
+    Open,
+}
+
+/// `records` with one record per id: the last one listed, in the place of the first.
+pub(crate) fn one_per_id(records: &[RequestRecord]) -> Vec<RequestRecord> {
+    let mut index = BTreeMap::new();
+    let mut kept: Vec<RequestRecord> = Vec::with_capacity(records.len());
+    for record in records {
+        match index.get(&record.id) {
+            Some(&at) => kept[at] = record.clone(),
+            None => {
+                index.insert(record.id.clone(), kept.len());
+                kept.push(record.clone());
+            }
+        }
+    }
+    kept
+}
+
+/// The pending requests among `records`, one per id, each with what its latest turn item asks,
+/// as T3 Code's own client reads it: the last item listed for the request.
 pub(crate) fn pending(
     thread_id: &ThreadId,
     records: &[RequestRecord],
     items: &[TurnItem],
 ) -> Vec<PendingRequest> {
-    records
+    one_per_id(records)
         .iter()
         .filter(|record| record.status == RequestStatus::Pending)
         .map(|record| PendingRequest {
@@ -772,6 +816,7 @@ pub(crate) fn pending(
             response_capability: record.response_capability.clone(),
             ask: items
                 .iter()
+                .rev()
                 .find_map(|item| item.ask_for(record))
                 .unwrap_or(Ask::Unread),
         })
@@ -789,24 +834,57 @@ impl TurnItem {
         }
     }
 
-    /// What this item asks, if it is the item of `record` and of the type its kind takes: an
-    /// approval for an approval kind this adapter knows, questions for `user_input`.
+    /// The item's own id, if it asks for a request.
+    pub(crate) fn item_id(&self) -> Option<&str> {
+        match self {
+            Self::Approval { id, .. } | Self::Questions { id, .. } => Some(id),
+            Self::Other => None,
+        }
+    }
+
+    /// Whether the item has ended: completed, failed, cancelled, or interrupted.
+    pub(crate) fn ended(&self) -> bool {
+        match self {
+            Self::Approval { status, .. } | Self::Questions { status, .. } => {
+                *status != ItemStatus::Open
+            }
+            Self::Other => true,
+        }
+    }
+
+    /// Whether the item sits on the node of `record`. An item or record that names no node
+    /// joins on the request id alone.
+    fn on_node_of(&self, record: &RequestRecord) -> bool {
+        let node = match self {
+            Self::Approval { node_id, .. } | Self::Questions { node_id, .. } => node_id,
+            Self::Other => return false,
+        };
+        match (node, &record.node_id) {
+            (Some(item), Some(request)) => item == request,
+            _ => true,
+        }
+    }
+
+    /// What this item asks, if it is the item of `record`, on its node, and of the type its kind
+    /// takes: an approval for an approval kind this adapter knows, questions for `user_input`.
     fn ask_for(&self, record: &RequestRecord) -> Option<Ask> {
         use RequestKind::*;
+        if self.request_id() != Some(&record.id) || !self.on_node_of(record) {
+            return None;
+        }
         match self {
             Self::Approval {
-                request_id,
                 prompt,
                 reason,
                 options,
                 full_access_override,
                 app_name,
                 push_hooks,
-            } if request_id == &record.id
-                && matches!(
-                    record.kind,
-                    Command | FileRead | FileChange | Permission | McpElicitation
-                ) =>
+                ..
+            } if matches!(
+                record.kind,
+                Command | FileRead | FileChange | Permission | McpElicitation
+            ) =>
             {
                 Some(Ask::Approval(Approval {
                     prompt: prompt.clone(),
@@ -817,10 +895,7 @@ impl TurnItem {
                     push_hooks: push_hooks.clone(),
                 }))
             }
-            Self::Questions {
-                request_id,
-                questions,
-            } if request_id == &record.id && record.kind == UserInput => {
+            Self::Questions { questions, .. } if record.kind == UserInput => {
                 Some(Ask::Questions(questions.clone()))
             }
             _ => None,
@@ -875,7 +950,7 @@ mod tests {
     pub(super) fn approval_item(request: &str) -> Value {
         json!({
             "type": "approval_request",
-            "id": "turn-item:runtime-request:x",
+            "id": format!("turn-item:approval:{request}"),
             "threadId": THREAD,
             "requestId": request,
             "requestKind": "command",
@@ -889,7 +964,7 @@ mod tests {
     pub(super) fn question_item(request: &str) -> Value {
         json!({
             "type": "user_input_request",
-            "id": "turn-item:provider:codex:native-item:lab-item-1",
+            "id": format!("turn-item:question:{request}"),
             "threadId": THREAD,
             "requestId": request,
             "questions": [{

@@ -20,7 +20,7 @@ use t3_adapter::model::{
 };
 use t3_adapter::requests::{
     Answer, AnswerError, ApprovalDecision, Ask, PendingRequest, QuestionOption, RequestChange,
-    RequestKind, RequestRefusal, RequestStatus, RequestStreamItem, RequestWatch,
+    RequestKind, RequestRefusal, RequestStatus, RequestStreamItem, RequestWatch, RequestWatchError,
     ResponseCapability,
 };
 use t3_adapter::rpc::{
@@ -1180,11 +1180,7 @@ async fn an_approval_and_answers_reach_the_agent() {
             answers_received(&lab, 1).await,
             [json!({ "decision": "decline" })]
         );
-        let left = client
-            .call(GetPendingRequests::new(command.clone()))
-            .await
-            .expect("pending requests");
-        assert!(left.requests.is_empty(), "{:?}", left.requests);
+        assert_nothing_pending(&client, &command).await;
 
         let question = scripted_thread_in(&client, &project).await;
         start_run(&client, &question, "please lab-ask:question").await;
@@ -1203,6 +1199,7 @@ async fn an_approval_and_answers_reach_the_agent() {
             answers_received(&lab, 2).await[1],
             json!({ "answers": { "color": { "answers": ["Blue"] } } })
         );
+        assert_nothing_pending(&client, &question).await;
 
         // A Codex question says nothing of the owner's own words, which T3 Code then takes.
         let own_words = scripted_thread_in(&client, &project).await;
@@ -1226,9 +1223,19 @@ async fn an_approval_and_answers_reach_the_agent() {
             answers_received(&lab, 3).await[2],
             json!({ "answers": { "color": { "answers": ["Green"] } } })
         );
+        assert_nothing_pending(&client, &own_words).await;
         lab.finish().await;
     })
     .await;
+}
+
+/// Checks that `thread` waits on no request.
+async fn assert_nothing_pending(client: &T3Client, thread: &ThreadId) {
+    let left = client
+        .call(GetPendingRequests::new(thread.clone()))
+        .await
+        .expect("pending requests");
+    assert!(left.requests.is_empty(), "{:?}", left.requests);
 }
 
 /// Why the adapter checks a decision against what the request offered: T3 Code does not. It takes
@@ -1282,7 +1289,10 @@ async fn watch_until(
                 .await
                 .expect("stream open")
                 .expect("item decodes");
-            if let Some(change) = watch.apply(&item).into_iter().find(|c| wanted(c)) {
+            let changes = watch
+                .apply(&item)
+                .expect("an item about the watched thread");
+            if let Some(change) = changes.into_iter().find(|c| wanted(c)) {
                 return change;
             }
         }
@@ -1299,7 +1309,7 @@ async fn the_stream_shows_a_request_arrive_and_go_away() {
         let lab = Lab::start_with_scripted_provider(&bin, SCRIPTED_CODEX).await;
         let client = lab.operator().await;
         let answering = lab.operator().await;
-        let (_, thread) = scripted_thread(&lab, &client).await;
+        let (project, thread) = scripted_thread(&lab, &client).await;
         let reader = lab.client(&[Scope::OrchestrationRead]).await;
         let mut stream = reader
             .subscribe(SubscribeRequests {
@@ -1338,8 +1348,33 @@ async fn the_stream_shows_a_request_arrive_and_go_away() {
         let mut late_watch = RequestWatch::new(thread.clone());
         assert_eq!(
             late_watch.apply(&first),
-            [RequestChange::Raised(request.clone())]
+            Ok(vec![RequestChange::Raised(request.clone())])
         );
+        // The same snapshot again raises nothing: the request did not change.
+        assert_eq!(watch.apply(&first), Ok(vec![]));
+        assert_eq!(watch.pending(), std::slice::from_ref(&request));
+
+        // Another thread's stream names its own thread, and the watch refuses it.
+        let other = scripted_thread_in(&client, &project).await;
+        let mut other_stream = late
+            .subscribe(SubscribeRequests {
+                thread_id: other.clone(),
+            })
+            .await
+            .expect("subscribe to another thread");
+        let other_first = within("the other thread's snapshot", other_stream.next())
+            .await
+            .expect("stream open")
+            .expect("item decodes");
+        assert_eq!(
+            watch.apply(&other_first),
+            Err(RequestWatchError::OtherThread {
+                watched: thread.clone(),
+                sent: other.clone(),
+            })
+        );
+        assert_eq!(watch.pending(), std::slice::from_ref(&request));
+        drop(other_stream);
 
         answering
             .call(request.decide(ApprovalDecision::Decline).expect("offered"))

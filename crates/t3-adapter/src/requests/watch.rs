@@ -3,37 +3,56 @@
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-use super::{PendingRequest, RequestRecord, RequestStatus, TurnItem, pending};
+use super::{PendingRequest, RequestRecord, RequestStatus, TurnItem, one_per_id, pending};
 use crate::ids::{RuntimeRequestId, ThreadId};
 
 /// One item of `orchestration.subscribeThread`, read only for the requests it carries. Feed each
 /// one to a [`RequestWatch`].
+///
+/// A snapshot, or an event about a request or a turn item, that does not decode fails to decode
+/// as a whole: the subscription yields the error for it and goes on. An event of any other type
+/// decodes and changes nothing.
 #[derive(Clone, Debug)]
 pub struct RequestStreamItem(Part);
 
 #[derive(Clone, Debug)]
 enum Part {
     Snapshot {
+        thread_id: ThreadId,
         records: Vec<RequestRecord>,
         items: Vec<TurnItem>,
     },
-    Record(RequestRecord),
-    Item(TurnItem),
+    Record {
+        thread_id: ThreadId,
+        record: RequestRecord,
+    },
+    Item {
+        thread_id: ThreadId,
+        item: TurnItem,
+    },
     Other,
 }
 
 impl<'de> Deserialize<'de> for RequestStreamItem {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
+        struct Thread {
+            id: ThreadId,
+        }
+        #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Projection {
+            thread: Thread,
             runtime_requests: Vec<RequestRecord>,
             turn_items: Vec<TurnItem>,
         }
         #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
         struct Event {
             #[serde(rename = "type")]
             kind: String,
+            #[serde(default)]
+            thread_id: Option<ThreadId>,
             #[serde(default)]
             payload: Value,
         }
@@ -49,18 +68,29 @@ impl<'de> Deserialize<'de> for RequestStreamItem {
             #[serde(other)]
             Other,
         }
+        fn thread<E: serde::de::Error>(event: &Event) -> Result<ThreadId, E> {
+            event
+                .thread_id
+                .clone()
+                .ok_or_else(|| E::missing_field("threadId"))
+        }
         let part = match Raw::deserialize(deserializer)? {
             Raw::Snapshot { projection } => Part::Snapshot {
+                thread_id: projection.thread.id,
                 records: projection.runtime_requests,
                 items: projection.turn_items,
             },
             Raw::Event { event } => match event.kind.as_str() {
-                "runtime-request.updated" => serde_json::from_value(event.payload)
-                    .map(Part::Record)
-                    .map_err(serde::de::Error::custom)?,
-                "turn-item.updated" => serde_json::from_value(event.payload)
-                    .map(Part::Item)
-                    .map_err(serde::de::Error::custom)?,
+                "runtime-request.updated" => Part::Record {
+                    thread_id: thread(&event)?,
+                    record: serde_json::from_value(event.payload)
+                        .map_err(serde::de::Error::custom)?,
+                },
+                "turn-item.updated" => Part::Item {
+                    thread_id: thread(&event)?,
+                    item: serde_json::from_value(event.payload)
+                        .map_err(serde::de::Error::custom)?,
+                },
                 _ => Part::Other,
             },
             Raw::Other => Part::Other,
@@ -87,8 +117,19 @@ pub enum RequestChange {
     },
 }
 
+/// A stream item the watch refuses. The watch is left as it was.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RequestWatchError {
+    /// The item is about another thread than the one the watch follows.
+    #[error("the stream item is about thread {sent}, not the watched thread {watched}")]
+    OtherThread { watched: ThreadId, sent: ThreadId },
+}
+
 /// Follows the requests of one thread through its stream, from [`crate::rpc::SubscribeRequests`].
-/// It keeps every request record and every request's turn item it has seen.
+///
+/// It keeps only what it needs to say what waits: the records of pending requests, their turn
+/// items, and turn items still open whose record has not arrived yet. What has ended is dropped,
+/// so a watch can stay open for as long as the thread lives.
 #[derive(Clone, Debug)]
 pub struct RequestWatch {
     thread_id: ThreadId,
@@ -107,37 +148,71 @@ impl RequestWatch {
         }
     }
 
-    /// Takes one stream item and says what changed.
-    pub fn apply(&mut self, item: &RequestStreamItem) -> Vec<RequestChange> {
+    /// Takes one stream item and says what changed. An item about another thread is refused
+    /// and changes nothing.
+    ///
+    /// A snapshot replaces what the watch knows, except that a request the snapshot still lists
+    /// as pending keeps the turn items the watch already has for it: a snapshot after a
+    /// reconnect can leave an older item out.
+    pub fn apply(
+        &mut self,
+        item: &RequestStreamItem,
+    ) -> Result<Vec<RequestChange>, RequestWatchError> {
         match &item.0 {
-            Part::Snapshot { records, items } => {
-                self.records.clone_from(records);
-                self.items = items
-                    .iter()
-                    .filter(|item| item.request_id().is_some())
-                    .cloned()
+            Part::Snapshot {
+                thread_id,
+                records,
+                items,
+            } => {
+                self.check(thread_id)?;
+                let records = one_per_id(records);
+                let still_pending = |known: &TurnItem| {
+                    records.iter().any(|record| {
+                        Some(&record.id) == known.request_id()
+                            && record.status == RequestStatus::Pending
+                    })
+                };
+                let listed = |known: &TurnItem| {
+                    items
+                        .iter()
+                        .any(|item| item.item_id().is_some() && item.item_id() == known.item_id())
+                };
+                let kept = self
+                    .items
+                    .drain(..)
+                    .filter(|known| still_pending(known) && !listed(known));
+                self.items = kept
+                    .chain(
+                        items
+                            .iter()
+                            .filter(|item| item.item_id().is_some())
+                            .cloned(),
+                    )
                     .collect();
+                self.records = records;
             }
-            Part::Record(record) => {
+            Part::Record { thread_id, record } => {
+                self.check(thread_id)?;
                 match self.records.iter_mut().find(|known| known.id == record.id) {
                     Some(known) => *known = record.clone(),
                     None => self.records.push(record.clone()),
                 }
             }
-            Part::Item(item) => {
-                let Some(request) = item.request_id() else {
-                    return Vec::new();
+            Part::Item { thread_id, item } => {
+                self.check(thread_id)?;
+                let Some(id) = item.item_id() else {
+                    return Ok(Vec::new());
                 };
                 match self
                     .items
                     .iter_mut()
-                    .find(|known| known.request_id() == Some(request))
+                    .find(|known| known.item_id() == Some(id))
                 {
                     Some(known) => *known = item.clone(),
                     None => self.items.push(item.clone()),
                 }
             }
-            Part::Other => return Vec::new(),
+            Part::Other => return Ok(Vec::new()),
         }
         let now = pending(&self.thread_id, &self.records, &self.items);
         let ended = self
@@ -159,12 +234,40 @@ impl RequestWatch {
             .map(RequestChange::Raised);
         let changes = ended.chain(raised).collect();
         self.waiting = now;
-        changes
+        self.drop_what_ended();
+        Ok(changes)
     }
 
     /// The requests that wait now.
     pub fn pending(&self) -> &[PendingRequest] {
         &self.waiting
+    }
+
+    fn check(&self, sent: &ThreadId) -> Result<(), RequestWatchError> {
+        if sent == &self.thread_id {
+            return Ok(());
+        }
+        Err(RequestWatchError::OtherThread {
+            watched: self.thread_id.clone(),
+            sent: sent.clone(),
+        })
+    }
+
+    /// Drops the records of requests that no longer wait and the items that belong to them. An
+    /// item whose record has not arrived stays while it is open.
+    fn drop_what_ended(&mut self) {
+        let records = &self.records;
+        self.items.retain(|item| {
+            match records
+                .iter()
+                .find(|record| Some(&record.id) == item.request_id())
+            {
+                Some(record) => record.status == RequestStatus::Pending,
+                None => !item.ended(),
+            }
+        });
+        self.records
+            .retain(|record| record.status == RequestStatus::Pending);
     }
 }
 
@@ -200,6 +303,10 @@ mod tests {
         }))
     }
 
+    fn apply(watch: &mut RequestWatch, item: &RequestStreamItem) -> Vec<RequestChange> {
+        watch.apply(item).expect("an item about the watched thread")
+    }
+
     fn watch() -> RequestWatch {
         RequestWatch::new(ThreadId::new(THREAD))
     }
@@ -214,13 +321,16 @@ mod tests {
     #[test]
     fn a_snapshot_raises_each_request_that_waits() {
         let mut watch = watch();
-        let changes = watch.apply(&snapshot(
-            vec![
-                record(REQUEST, "command", "pending"),
-                record("r-old", "command", "resolved"),
-            ],
-            vec![approval_item(REQUEST), approval_item("r-old")],
-        ));
+        let changes = apply(
+            &mut watch,
+            &snapshot(
+                vec![
+                    record(REQUEST, "command", "pending"),
+                    record("r-old", "command", "resolved"),
+                ],
+                vec![approval_item(REQUEST), approval_item("r-old")],
+            ),
+        );
         let [change] = changes.as_slice() else {
             panic!("one change: {changes:?}");
         };
@@ -234,15 +344,21 @@ mod tests {
     #[test]
     fn a_request_is_raised_when_it_arrives_and_ends_when_answered() {
         let mut watch = watch();
-        assert_eq!(watch.apply(&snapshot(vec![], vec![])), []);
+        assert_eq!(apply(&mut watch, &snapshot(vec![], vec![])), []);
         assert_eq!(
-            watch.apply(&event("turn-item.updated", question_item(REQUEST))),
+            apply(
+                &mut watch,
+                &event("turn-item.updated", question_item(REQUEST))
+            ),
             []
         );
-        let changes = watch.apply(&event(
-            "runtime-request.updated",
-            record(REQUEST, "user_input", "pending"),
-        ));
+        let changes = apply(
+            &mut watch,
+            &event(
+                "runtime-request.updated",
+                record(REQUEST, "user_input", "pending"),
+            ),
+        );
         let [change] = changes.as_slice() else {
             panic!("one change: {changes:?}");
         };
@@ -255,10 +371,13 @@ mod tests {
         );
 
         assert_eq!(
-            watch.apply(&event(
-                "runtime-request.updated",
-                record(REQUEST, "user_input", "resolved"),
-            )),
+            apply(
+                &mut watch,
+                &event(
+                    "runtime-request.updated",
+                    record(REQUEST, "user_input", "resolved"),
+                )
+            ),
             [RequestChange::Ended {
                 id: RuntimeRequestId::new(REQUEST),
                 status: Some(RequestStatus::Resolved),
@@ -267,20 +386,26 @@ mod tests {
         assert_eq!(watch.pending(), []);
         let mut done = question_item(REQUEST);
         done["status"] = json!("completed");
-        assert_eq!(watch.apply(&event("turn-item.updated", done)), []);
+        assert_eq!(apply(&mut watch, &event("turn-item.updated", done)), []);
     }
 
     #[test]
     fn a_request_whose_item_comes_later_is_raised_again_with_what_it_asks() {
         let mut watch = watch();
-        watch.apply(&snapshot(vec![], vec![]));
-        let first = watch.apply(&event(
-            "runtime-request.updated",
-            record(REQUEST, "command", "pending"),
-        ));
+        apply(&mut watch, &snapshot(vec![], vec![]));
+        let first = apply(
+            &mut watch,
+            &event(
+                "runtime-request.updated",
+                record(REQUEST, "command", "pending"),
+            ),
+        );
         assert_eq!(first.len(), 1);
         assert_eq!(raised(&first[0]).ask, Ask::Unread);
-        let second = watch.apply(&event("turn-item.updated", approval_item(REQUEST)));
+        let second = apply(
+            &mut watch,
+            &event("turn-item.updated", approval_item(REQUEST)),
+        );
         assert_eq!(second.len(), 1);
         assert!(matches!(raised(&second[0]).ask, Ask::Approval(_)));
     }
@@ -288,15 +413,21 @@ mod tests {
     #[test]
     fn an_update_that_changes_nothing_raises_nothing() {
         let mut watch = watch();
-        watch.apply(&snapshot(
-            vec![record(REQUEST, "command", "pending")],
-            vec![approval_item(REQUEST)],
-        ));
+        apply(
+            &mut watch,
+            &snapshot(
+                vec![record(REQUEST, "command", "pending")],
+                vec![approval_item(REQUEST)],
+            ),
+        );
         assert_eq!(
-            watch.apply(&event(
-                "runtime-request.updated",
-                record(REQUEST, "command", "pending"),
-            )),
+            apply(
+                &mut watch,
+                &event(
+                    "runtime-request.updated",
+                    record(REQUEST, "command", "pending"),
+                )
+            ),
             []
         );
     }
@@ -304,12 +435,15 @@ mod tests {
     #[test]
     fn a_request_a_new_snapshot_no_longer_lists_ends_without_a_status() {
         let mut watch = watch();
-        watch.apply(&snapshot(
-            vec![record(REQUEST, "command", "pending")],
-            vec![approval_item(REQUEST)],
-        ));
+        apply(
+            &mut watch,
+            &snapshot(
+                vec![record(REQUEST, "command", "pending")],
+                vec![approval_item(REQUEST)],
+            ),
+        );
         assert_eq!(
-            watch.apply(&snapshot(vec![], vec![])),
+            apply(&mut watch, &snapshot(vec![], vec![])),
             [RequestChange::Ended {
                 id: RuntimeRequestId::new(REQUEST),
                 status: None,
@@ -320,10 +454,13 @@ mod tests {
     #[test]
     fn other_stream_items_change_nothing() {
         let mut watch = watch();
-        watch.apply(&snapshot(
-            vec![record(REQUEST, "command", "pending")],
-            vec![approval_item(REQUEST)],
-        ));
+        apply(
+            &mut watch,
+            &snapshot(
+                vec![record(REQUEST, "command", "pending")],
+                vec![approval_item(REQUEST)],
+            ),
+        );
         for other in [
             item(json!({ "kind": "synchronized" })),
             item(json!({ "kind": "textDelta", "itemId": "x", "delta": "hi" })),
@@ -333,9 +470,243 @@ mod tests {
                 json!({ "type": "assistant_message", "id": "i" }),
             ),
         ] {
-            assert_eq!(watch.apply(&other), [], "{other:?}");
+            assert_eq!(apply(&mut watch, &other), [], "{other:?}");
         }
         assert_eq!(watch.pending().len(), 1);
+    }
+
+    fn prompt_of(request: &PendingRequest) -> Option<&str> {
+        match request.ask() {
+            Ask::Approval(approval) => approval.prompt(),
+            other => panic!("expected an approval, got {other:?}"),
+        }
+    }
+
+    fn approval_with(request: &str, id: &str, node: Value, prompt: &str) -> Value {
+        let mut item = approval_item(request);
+        item["id"] = json!(id);
+        item["nodeId"] = node;
+        item["prompt"] = json!(prompt);
+        item
+    }
+
+    #[test]
+    fn another_threads_request_is_refused_and_changes_nothing() {
+        let mut watch = watch();
+        apply(
+            &mut watch,
+            &snapshot(
+                vec![record(REQUEST, "command", "pending")],
+                vec![approval_item(REQUEST)],
+            ),
+        );
+        let before = watch.clone();
+        let elsewhere = |kind: &str, payload: Value| {
+            item(json!({
+                "kind": "event",
+                "sequence": 8,
+                "event": { "id": "e", "threadId": "thread:other", "type": kind, "payload": payload }
+            }))
+        };
+        for other in [
+            elsewhere(
+                "runtime-request.updated",
+                record("r-other", "command", "pending"),
+            ),
+            elsewhere(
+                "runtime-request.updated",
+                record(REQUEST, "command", "resolved"),
+            ),
+            elsewhere(
+                "turn-item.updated",
+                approval_with(REQUEST, "x", Value::Null, "other"),
+            ),
+            item(json!({
+                "kind": "snapshot",
+                "snapshotSequence": 9,
+                "projection": {
+                    "thread": { "id": "thread:other" },
+                    "runtimeRequests": [],
+                    "turnItems": []
+                }
+            })),
+        ] {
+            assert_eq!(
+                watch.apply(&other),
+                Err(RequestWatchError::OtherThread {
+                    watched: ThreadId::new(THREAD),
+                    sent: ThreadId::new("thread:other"),
+                }),
+                "{other:?}"
+            );
+            assert_eq!(watch.pending(), before.pending());
+            assert_eq!(
+                format!("{:?}", watch.records),
+                format!("{:?}", before.records)
+            );
+            assert_eq!(format!("{:?}", watch.items), format!("{:?}", before.items));
+            assert_eq!(
+                prompt_of(&watch.pending()[0]),
+                Some("printf lab\ncwd /tmp/lab")
+            );
+        }
+    }
+
+    #[test]
+    fn a_request_event_without_its_thread_fails_to_decode() {
+        for kind in ["runtime-request.updated", "turn-item.updated"] {
+            let decoded = serde_json::from_value::<RequestStreamItem>(json!({
+                "kind": "event",
+                "sequence": 7,
+                "event": { "id": "e", "type": kind, "payload": record(REQUEST, "command", "pending") }
+            }));
+            assert!(decoded.is_err(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn the_latest_item_of_a_request_on_its_node_is_read() {
+        let node = record(REQUEST, "command", "pending")["nodeId"].clone();
+        let mut watch = watch();
+        let changes = apply(
+            &mut watch,
+            &snapshot(
+                vec![record(REQUEST, "command", "pending")],
+                vec![
+                    approval_with(REQUEST, "i-old", node.clone(), "old"),
+                    approval_with(REQUEST, "i-new", Value::Null, "new"),
+                    approval_with(REQUEST, "i-elsewhere", json!("node:other"), "elsewhere"),
+                ],
+            ),
+        );
+        assert_eq!(changes.len(), 1);
+        assert_eq!(prompt_of(raised(&changes[0])), Some("new"));
+
+        let changes = apply(
+            &mut watch,
+            &event(
+                "turn-item.updated",
+                approval_with(REQUEST, "i-later", json!("node:other"), "elsewhere"),
+            ),
+        );
+        assert_eq!(changes, []);
+        let changes = apply(
+            &mut watch,
+            &event(
+                "turn-item.updated",
+                approval_with(REQUEST, "i-later", node, "later"),
+            ),
+        );
+        assert_eq!(changes.len(), 1);
+        assert_eq!(prompt_of(raised(&changes[0])), Some("later"));
+    }
+
+    #[test]
+    fn a_second_snapshot_keeps_what_a_pending_request_asks() {
+        let mut watch = watch();
+        apply(
+            &mut watch,
+            &snapshot(
+                vec![record(REQUEST, "command", "pending")],
+                vec![approval_item(REQUEST)],
+            ),
+        );
+        let known = watch.pending().to_vec();
+        assert_eq!(
+            apply(
+                &mut watch,
+                &snapshot(vec![record(REQUEST, "command", "pending")], vec![])
+            ),
+            []
+        );
+        assert_eq!(watch.pending(), known);
+    }
+
+    #[test]
+    fn a_record_listed_twice_is_one_request() {
+        let mut watch = watch();
+        let changes = apply(
+            &mut watch,
+            &snapshot(
+                vec![
+                    record(REQUEST, "command", "pending"),
+                    record(REQUEST, "command", "pending"),
+                ],
+                vec![approval_item(REQUEST)],
+            ),
+        );
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert_eq!(watch.pending().len(), 1);
+    }
+
+    #[test]
+    fn what_has_ended_is_not_kept() {
+        let mut watch = watch();
+        apply(
+            &mut watch,
+            &snapshot(
+                vec![
+                    record(REQUEST, "command", "pending"),
+                    record("r-old", "command", "resolved"),
+                ],
+                vec![approval_item(REQUEST), approval_item("r-old")],
+            ),
+        );
+        apply(
+            &mut watch,
+            &event("turn-item.updated", approval_item("r-later")),
+        );
+        assert_eq!(watch.records.len(), 1);
+        assert_eq!(watch.items.len(), 2);
+
+        apply(
+            &mut watch,
+            &event(
+                "runtime-request.updated",
+                record(REQUEST, "command", "resolved"),
+            ),
+        );
+        let mut done = approval_item("r-later");
+        done["status"] = json!("completed");
+        apply(&mut watch, &event("turn-item.updated", done));
+        let mut late = approval_item(REQUEST);
+        late["status"] = json!("completed");
+        apply(&mut watch, &event("turn-item.updated", late));
+        assert_eq!(watch.records.len(), 0, "{watch:?}");
+        assert_eq!(watch.items.len(), 0, "{watch:?}");
+    }
+
+    #[test]
+    fn a_stream_item_that_does_not_decode_leaves_the_watch_as_it_was() {
+        let mut watch = watch();
+        apply(
+            &mut watch,
+            &snapshot(
+                vec![record(REQUEST, "command", "pending")],
+                vec![approval_item(REQUEST)],
+            ),
+        );
+        let mut broken = record("r-broken", "command", "pending");
+        broken["createdAt"] = json!(5);
+        let decoded = serde_json::from_value::<RequestStreamItem>(json!({
+            "kind": "event",
+            "sequence": 8,
+            "event": { "id": "e", "threadId": THREAD, "type": "runtime-request.updated", "payload": broken }
+        }));
+        assert!(
+            decoded.is_err(),
+            "a request event that does not decode is an error, not ignored"
+        );
+        assert_eq!(watch.pending().len(), 1);
+        let changes = apply(
+            &mut watch,
+            &event(
+                "runtime-request.updated",
+                record("r-next", "command", "pending"),
+            ),
+        );
+        assert_eq!(changes.len(), 1);
+        assert_eq!(watch.pending().len(), 2);
     }
 
     #[test]

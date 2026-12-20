@@ -113,6 +113,12 @@ and no `supportsFeedback`.
   `dynamic_tool_call` (`threadRequests.ts`, read in the source). The adapter joins the same way.
   Any other kind, or an item of the wrong type, reads as `Ask::Unread`, which it does not answer.
   (unit tests)
+- T3 Code's client takes the last item listed for a request (`findLast`). The adapter does too,
+  and also requires the item's `nodeId` to match the record's when both carry one: the record's
+  `nodeId` is required in the schema and the item's is nullable. On both binaries the lab's
+  items join this way (the stream and read tests see an `Approval`, not `Ask::Unread`). Several
+  items for one request, or an item on another node, are unit tests only. A record listed twice
+  is read once, as the last one listed (unit tests only: the lab never saw one listed twice).
 - An option's answer is its `value`, or its `label` when it has none, as in T3 Code's client.
 - An `approval_request` item can also carry `fullAccessOverride`, `appName`, and `pushHooks`
   (branch, hook files, hook commands). For a push hook approval the prompt is one generic
@@ -127,6 +133,21 @@ and no `supportsFeedback`.
   `runtime-request.updated` (`resolved`), and `turn-item.updated` (completed), in that order. An
   answer from another client ends the request on every reader's stream.
   (`the_stream_shows_a_request_arrive_and_go_away`)
+- The snapshot names its thread in `projection.thread.id`, and every event in `event.threadId`.
+  The watch reads both and refuses an item about another thread with
+  `RequestWatchError::OtherThread`, changing nothing. A request or turn item event without
+  `threadId` fails to decode. On both binaries, another thread's snapshot is refused this way.
+  (`the_stream_shows_a_request_arrive_and_go_away`)
+- The same snapshot applied again raises nothing (both binaries). A later snapshot that leaves out
+  the item of a request it still lists as pending keeps the item the watch already has, so the
+  request does not turn into `Ask::Unread` (unit tests only: the lab cannot make T3 Code leave
+  an item out).
+- The watch drops the records of requests that ended and their items, and turn items that ended
+  before their record arrived. An item that is still open and whose record never arrives, or
+  arrives already ended before the item ends, stays. (unit tests)
+- A snapshot, or a request or turn item event, that does not decode is an error for that item;
+  the subscription goes on and the watch keeps what it had. An unknown response capability or
+  kind decodes and is kept as unknown. (unit tests)
 
 ### Answering
 
@@ -189,6 +210,11 @@ apart from one it never made.
 - Questions with `multiSelect` or `allowCustomAnswer: false`, and answers with several options.
   Unit tests only.
 - Long threads. The snapshot can leave older turn items out (`hasMoreHistory`,
-  `turnItemsOmitLocalVisible`), and a pending request whose item it leaves out reads as
-  `Ask::Unread` until the item arrives. Whether `getThreadProjection` bounds `turnItems` is not
-  checked, and reading them loads every turn item of the thread.
+  `turnItemsOmitLocalVisible`). A watch keeps an item it already has, but a reader whose first
+  snapshot leaves a pending request's item out reads it as `Ask::Unread` until the item arrives.
+  Whether `getThreadProjection` bounds `turnItems` is not checked, and reading them loads every
+  turn item of the thread.
+- Whether a request id can repeat within a thread, and whether a pending request's item can
+  change what it asks under the same item id. The adapter keeps one record per request id, the
+  last it saw, and one item per item id, the last it saw; a change to either raises the request
+  again with what it now asks.
