@@ -1,3 +1,11 @@
 //! The node service: the host side of each bot's sandbox.
 
+pub mod error;
+pub mod exit;
 pub mod route;
+pub mod upstream;
+
+pub use error::ExitError;
+pub use exit::{BotId, Exit, ExitBody, ExitConfig, SOCKET_NAME, ToolsEndpoint, body};
+pub use route::{Route, route};
+pub use upstream::{Credential, CredentialKind, Upstream};

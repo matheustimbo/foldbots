@@ -1,0 +1,458 @@
+//! Where model calls go, and the credential they carry there.
+
+use std::fmt;
+use std::fs::OpenOptions;
+use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
+
+use http::header::{AUTHORIZATION, CONNECTION, CONTENT_LENGTH, EXPECT, HOST, HeaderName};
+use http::{HeaderMap, HeaderValue, Uri};
+use url::{Host, Url};
+
+use crate::error::ExitError;
+
+const X_API_KEY: HeaderName = HeaderName::from_static("x-api-key");
+
+/// A credential file larger than this is not a credential.
+const MAX_CREDENTIAL_FILE: u64 = 64 * 1024;
+
+/// How the upstream expects the credential.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CredentialKind {
+    /// `x-api-key: <secret>`.
+    ApiKey,
+    /// `authorization: Bearer <secret>`.
+    Bearer,
+}
+
+/// The header the exit sets on every model call. It never enters the sandbox: it is read from a
+/// file on the host, and its `Debug` shows only which header it is.
+#[derive(Clone)]
+pub struct Credential {
+    name: HeaderName,
+    value: HeaderValue,
+}
+
+impl Credential {
+    /// Reads the secret from `path`. The file must be a regular file, not a symlink, and allow no
+    /// access to group or others. Surrounding whitespace, such as a final newline, is dropped.
+    pub fn from_file(path: &Path, kind: CredentialKind) -> Result<Self, ExitError> {
+        let invalid = |reason| ExitError::InvalidCredential {
+            path: path.to_owned(),
+            reason,
+        };
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+            .open(path)
+            .map_err(ExitError::io("open credential file"))?;
+        // The checks read the open file, so the file checked is the file read.
+        let metadata = file
+            .metadata()
+            .map_err(ExitError::io("stat credential file"))?;
+        if !metadata.is_file() {
+            return Err(invalid("not a regular file"));
+        }
+        if metadata.mode() & 0o077 != 0 {
+            return Err(ExitError::CredentialPermissions {
+                path: path.to_owned(),
+                mode: metadata.mode() & 0o7777,
+            });
+        }
+        let mut secret = String::new();
+        file.take(MAX_CREDENTIAL_FILE + 1)
+            .read_to_string(&mut secret)
+            .map_err(|_| invalid("not readable as UTF-8 text"))?;
+        if secret.len() as u64 > MAX_CREDENTIAL_FILE {
+            return Err(invalid("larger than 64 KiB"));
+        }
+        let secret = secret.trim();
+        if secret.is_empty() {
+            return Err(invalid("empty"));
+        }
+        let value = match kind {
+            CredentialKind::ApiKey => HeaderValue::from_str(secret),
+            CredentialKind::Bearer => HeaderValue::from_str(&format!("Bearer {secret}")),
+        };
+        let mut value =
+            value.map_err(|_| invalid("the secret holds a byte a header value cannot"))?;
+        value.set_sensitive(true);
+        let name = match kind {
+            CredentialKind::ApiKey => X_API_KEY,
+            CredentialKind::Bearer => AUTHORIZATION,
+        };
+        Ok(Self { name, value })
+    }
+
+    #[cfg(test)]
+    fn header(&self) -> (&HeaderName, &HeaderValue) {
+        (&self.name, &self.value)
+    }
+}
+
+impl fmt::Debug for Credential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Credential({}: <redacted>)", self.name)
+    }
+}
+
+/// The model upstream: an origin and an optional credential.
+#[derive(Clone, Debug)]
+pub struct Upstream {
+    origin: Url,
+    credential: Option<Credential>,
+}
+
+impl Upstream {
+    /// `origin` is a scheme, a host, and an optional port, with nothing after. It must be HTTPS
+    /// unless the host is a loopback address.
+    pub fn new(origin: &str, credential: Option<Credential>) -> Result<Self, ExitError> {
+        let origin = Url::parse(origin).map_err(|_| ExitError::InvalidUpstream {
+            reason: "not a URL",
+        })?;
+        let invalid = |reason| Err(ExitError::InvalidUpstream { reason });
+        let loopback = match origin.host() {
+            Some(Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(Host::Ipv6(ip)) => ip.is_loopback(),
+            Some(Host::Domain(_)) => false,
+            None => return invalid("no host"),
+        };
+        match origin.scheme() {
+            "https" => {}
+            "http" if loopback => {}
+            "http" => return invalid("plain HTTP is allowed only to a loopback address"),
+            _ => return invalid("the scheme is neither https nor http"),
+        }
+        if !origin.username().is_empty() || origin.password().is_some() {
+            return invalid("the URL holds a user name or password");
+        }
+        if origin.path() != "/" || origin.query().is_some() || origin.fragment().is_some() {
+            return invalid("the URL has a path, a query, or a fragment");
+        }
+        Ok(Self { origin, credential })
+    }
+
+    /// The URL a model call goes to: the origin, then the path and query exactly as the bot sent
+    /// them.
+    pub(crate) fn target(&self, uri: &Uri) -> Url {
+        let mut url = self.origin.clone();
+        url.set_path(uri.path());
+        url.set_query(uri.query());
+        url
+    }
+
+    /// The headers a model call carries upstream, from the headers the bot sent.
+    /// The client sets `host` from the target and `content-length` from the body it sends.
+    pub(crate) fn request_headers(&self, from_bot: &HeaderMap) -> HeaderMap {
+        let mut headers = from_bot.clone();
+        drop_hop_by_hop(&mut headers);
+        for name in [HOST, CONTENT_LENGTH, EXPECT] {
+            headers.remove(name);
+        }
+        if let Some(credential) = &self.credential {
+            headers.remove(AUTHORIZATION);
+            headers.remove(X_API_KEY);
+            headers.insert(credential.name.clone(), credential.value.clone());
+        }
+        headers
+    }
+}
+
+/// Removes the headers that belong to one connection and not to the message: the standard
+/// hop-by-hop set and every header the `connection` header names.
+pub(crate) fn drop_hop_by_hop(headers: &mut HeaderMap) {
+    let named: Vec<HeaderName> = headers
+        .get_all(CONNECTION)
+        .iter()
+        .flat_map(|value| value.as_bytes().split(|byte| *byte == b','))
+        .filter_map(|token| HeaderName::from_bytes(token.trim_ascii()).ok())
+        .collect();
+    for name in named {
+        headers.remove(name);
+    }
+    for name in HOP_BY_HOP {
+        headers.remove(name);
+    }
+}
+
+const HOP_BY_HOP: [&str; 9] = [
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    const SECRET: &str = "sk-test-0123456789abcdef";
+
+    fn secret_file(dir: &Path, mode: u32) -> std::path::PathBuf {
+        let path = dir.join("credential");
+        fs::write(&path, format!("{SECRET}\n")).expect("write credential");
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("chmod credential");
+        path
+    }
+
+    #[test]
+    fn a_private_file_gives_the_header_the_upstream_expects() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = secret_file(dir.path(), 0o600);
+        let key = Credential::from_file(&path, CredentialKind::ApiKey).expect("api key");
+        let (name, value) = key.header();
+        assert_eq!(
+            (name.as_str(), value.as_bytes()),
+            ("x-api-key", SECRET.as_bytes())
+        );
+        let bearer = Credential::from_file(&path, CredentialKind::Bearer).expect("bearer");
+        let (name, value) = bearer.header();
+        assert_eq!(name, AUTHORIZATION);
+        assert_eq!(value.as_bytes(), format!("Bearer {SECRET}").as_bytes());
+    }
+
+    #[test]
+    fn a_file_others_can_read_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for mode in [0o644, 0o640, 0o604, 0o660, 0o606, 0o700 | 0o001] {
+            let path = secret_file(dir.path(), mode);
+            match Credential::from_file(&path, CredentialKind::ApiKey) {
+                Err(ExitError::CredentialPermissions { mode: seen, .. }) => {
+                    assert_eq!(seen & 0o777, mode, "{mode:o}")
+                }
+                other => panic!("mode {mode:o}: {other:?}"),
+            }
+        }
+        let path = secret_file(dir.path(), 0o400);
+        assert!(Credential::from_file(&path, CredentialKind::ApiKey).is_ok());
+    }
+
+    #[test]
+    fn a_symlink_or_a_directory_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = secret_file(dir.path(), 0o600);
+        let link = dir.path().join("link");
+        symlink(&target, &link).expect("symlink");
+        assert!(Credential::from_file(&link, CredentialKind::ApiKey).is_err());
+        let sub = dir.path().join("sub");
+        fs::create_dir(&sub).expect("mkdir");
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o700)).expect("chmod");
+        assert!(matches!(
+            Credential::from_file(&sub, CredentialKind::ApiKey),
+            Err(ExitError::InvalidCredential { .. })
+        ));
+    }
+
+    #[test]
+    fn an_empty_or_oversized_or_multiline_secret_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("credential");
+        let big = "k".repeat(MAX_CREDENTIAL_FILE as usize + 1);
+        for content in ["", "  \n", "one\ntwo", big.as_str()] {
+            fs::write(&path, content).expect("write");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("chmod");
+            assert!(
+                matches!(
+                    Credential::from_file(&path, CredentialKind::ApiKey),
+                    Err(ExitError::InvalidCredential { .. })
+                ),
+                "{:?}",
+                &content[..content.len().min(10)]
+            );
+        }
+    }
+
+    #[test]
+    fn debug_and_errors_never_show_the_secret() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = secret_file(dir.path(), 0o600);
+        let credential = Credential::from_file(&path, CredentialKind::Bearer).expect("bearer");
+        let upstream =
+            Upstream::new("https://api.example.com", Some(credential.clone())).expect("upstream");
+        let shown = format!("{credential:?} {credential:#?} {upstream:?} {upstream:#?}");
+        assert!(!shown.contains(SECRET), "{shown}");
+        assert!(shown.contains("authorization"), "{shown}");
+
+        let loose = secret_file(dir.path(), 0o644);
+        let error = Credential::from_file(&loose, CredentialKind::ApiKey).expect_err("loose");
+        let shown = format!("{error} {error:?}");
+        assert!(!shown.contains(SECRET), "{shown}");
+    }
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (name, value) in pairs {
+            map.append(
+                HeaderName::from_bytes(name.as_bytes()).expect("name"),
+                HeaderValue::from_str(value).expect("value"),
+            );
+        }
+        map
+    }
+
+    fn sorted(map: &HeaderMap) -> Vec<(String, String)> {
+        let mut pairs: Vec<_> = map
+            .iter()
+            .map(|(name, value)| {
+                let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
+                (name.to_string(), value)
+            })
+            .collect();
+        pairs.sort();
+        pairs
+    }
+
+    #[test]
+    fn the_target_is_the_origin_with_the_path_and_query_unchanged() {
+        let upstream = Upstream::new("https://api.example.com:8444", None).expect("upstream");
+        for (sent, expected) in [
+            ("/v1/messages", "https://api.example.com:8444/v1/messages"),
+            (
+                "/v1/messages?beta=true&x=%2F..%2F",
+                "https://api.example.com:8444/v1/messages?beta=true&x=%2F..%2F",
+            ),
+            (
+                "/v1/messages/count_tokens?",
+                "https://api.example.com:8444/v1/messages/count_tokens?",
+            ),
+        ] {
+            let uri: Uri = sent.parse().expect("uri");
+            assert_eq!(upstream.target(&uri).as_str(), expected);
+        }
+    }
+
+    #[test]
+    fn the_credential_replaces_whatever_the_bot_sent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = secret_file(dir.path(), 0o600);
+        let from_bot = headers(&[
+            ("authorization", "Bearer bot-own"),
+            ("x-api-key", "bot-key"),
+            ("X-Api-Key", "bot-key-2"),
+            ("anthropic-version", "2023-06-01"),
+        ]);
+        let key = Credential::from_file(&path, CredentialKind::ApiKey).expect("key");
+        let upstream = Upstream::new("https://api.example.com", Some(key)).expect("upstream");
+        assert_eq!(
+            sorted(&upstream.request_headers(&from_bot)),
+            [
+                ("anthropic-version".into(), "2023-06-01".into()),
+                ("x-api-key".into(), SECRET.into()),
+            ]
+        );
+        let bearer = Credential::from_file(&path, CredentialKind::Bearer).expect("bearer");
+        let upstream = Upstream::new("https://api.example.com", Some(bearer)).expect("upstream");
+        assert_eq!(
+            sorted(&upstream.request_headers(&from_bot)),
+            [
+                ("anthropic-version".into(), "2023-06-01".into()),
+                ("authorization".into(), format!("Bearer {SECRET}")),
+            ]
+        );
+    }
+
+    #[test]
+    fn without_a_credential_the_bot_headers_pass() {
+        let from_bot = headers(&[
+            ("authorization", "Bearer bot-own"),
+            ("x-api-key", "bot-key"),
+        ]);
+        let upstream = Upstream::new("http://127.0.0.1:9", None).expect("upstream");
+        assert_eq!(
+            sorted(&upstream.request_headers(&from_bot)),
+            sorted(&from_bot)
+        );
+    }
+
+    #[test]
+    fn connection_headers_host_and_length_stay_behind() {
+        let from_bot = headers(&[
+            ("host", "api.attacker.example"),
+            ("connection", "keep-alive, x-secret-hop"),
+            ("connection", "anthropic-beta"),
+            ("keep-alive", "timeout=5"),
+            ("proxy-connection", "keep-alive"),
+            ("proxy-authorization", "Basic eA=="),
+            ("proxy-authenticate", "Basic"),
+            ("te", "trailers"),
+            ("trailer", "x-t"),
+            ("transfer-encoding", "chunked"),
+            ("upgrade", "websocket"),
+            ("x-secret-hop", "1"),
+            ("anthropic-beta", "named-by-connection"),
+            ("content-length", "12"),
+            ("expect", "100-continue"),
+            ("content-type", "application/json"),
+            ("anthropic-version", "2023-06-01"),
+            ("accept", "text/event-stream"),
+        ]);
+        let upstream = Upstream::new("http://127.0.0.1:9", None).expect("upstream");
+        assert_eq!(
+            sorted(&upstream.request_headers(&from_bot)),
+            [
+                ("accept".into(), "text/event-stream".into()),
+                ("anthropic-version".into(), "2023-06-01".into()),
+                ("content-type".into(), "application/json".into()),
+            ]
+        );
+
+        let mut from_upstream = headers(&[
+            ("connection", "close, x-hop"),
+            ("x-hop", "1"),
+            ("keep-alive", "timeout=5"),
+            ("transfer-encoding", "chunked"),
+            ("content-type", "text/event-stream"),
+            ("request-id", "req_1"),
+        ]);
+        drop_hop_by_hop(&mut from_upstream);
+        assert_eq!(
+            sorted(&from_upstream),
+            [
+                ("content-type".into(), "text/event-stream".into()),
+                ("request-id".into(), "req_1".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_upstream_is_https_or_loopback_and_only_an_origin() {
+        for good in [
+            "https://api.example.com",
+            "https://api.example.com:8444/",
+            "http://127.0.0.1:9000",
+            "http://127.8.0.1:9000",
+            "http://[::1]:9000",
+        ] {
+            assert!(Upstream::new(good, None).is_ok(), "{good}");
+        }
+        for bad in [
+            "http://api.example.com",
+            "http://localhost:9000",
+            "http://10.0.0.1:9000",
+            "http://0.0.0.0:9000",
+            "ftp://127.0.0.1",
+            "https://user:pass@api.example.com",
+            "https://api.example.com/prefix",
+            "https://api.example.com/?q=1",
+            "https://api.example.com/#f",
+            "unix:/tmp/sock",
+            "not a url",
+        ] {
+            assert!(
+                matches!(
+                    Upstream::new(bad, None),
+                    Err(ExitError::InvalidUpstream { .. })
+                ),
+                "{bad}"
+            );
+        }
+    }
+}
