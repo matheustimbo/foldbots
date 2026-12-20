@@ -391,6 +391,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gitfilter"
+version = "0.0.0"
+dependencies = [
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
