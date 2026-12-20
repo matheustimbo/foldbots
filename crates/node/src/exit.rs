@@ -7,7 +7,6 @@ use std::fmt;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use bytes::Bytes;
 use http::header::{ACCEPT, CONTENT_TYPE, HeaderName};
@@ -34,8 +33,6 @@ pub const SOCKET_NAME: &str = "egress.sock";
 /// 32 MB, and images travel inside it as base64, so a call with several large images fits and
 /// nothing a model would accept is cut. Each request in flight holds its body in memory once.
 pub const MAX_REQUEST_BODY: usize = 32 * 1024 * 1024;
-
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A response body: the upstream's stream, or what the tools endpoint answers.
 pub type ExitBody = UnsyncBoxBody<Bytes, Box<dyn Error + Send + Sync>>;
@@ -139,20 +136,10 @@ impl Exit {
     /// enabled. Outside any runtime it fails with [`ExitError::NoRuntime`] and changes nothing.
     pub fn open<T: ToolsEndpoint>(config: ExitConfig, tools: T) -> Result<Self, ExitError> {
         tokio::runtime::Handle::try_current().map_err(|_| ExitError::NoRuntime)?;
+        // The client first: it can fail on the upstream's configuration, and then no socket is
+        // left behind.
+        let client = config.upstream.client()?;
         let (listener, socket) = socket::bind(&config.dir, SOCKET_NAME)?;
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            // Ignores `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and the system's proxy settings,
-            // so the environment cannot send model calls and the credential through another
-            // host. No test covers it: setting a proxy variable in a test needs `unsafe`, which
-            // the workspace forbids. Checked by reading `ClientBuilder::no_proxy` in reqwest.
-            .no_proxy()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .build()
-            .map_err(|error| ExitError::Io {
-                context: "build upstream client",
-                source: std::io::Error::other(error.without_url()),
-            })?;
         let log = Arc::new(DecisionLog::default());
         let shared = Arc::new(Shared {
             bot: config.bot.clone(),

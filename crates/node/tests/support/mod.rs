@@ -124,25 +124,48 @@ pub struct Seen {
 
 type Reply = dyn Fn(&Seen) -> Response<ExitBody> + Send + Sync;
 
-/// A model upstream on loopback that records every request and answers with `reply`.
+/// A model upstream on loopback that records every request and answers with `reply`. Over TLS,
+/// it also records the protocol each handshake agreed on, and counts the handshakes that failed.
 pub struct FakeUpstream {
     pub origin: String,
     seen: Arc<Mutex<Vec<Seen>>>,
+    tls: Arc<Mutex<TlsLog>>,
     task: JoinHandle<()>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TlsLog {
+    /// The ALPN protocol of each handshake that succeeded.
+    pub alpn: Vec<Option<String>>,
+    pub failed_handshakes: usize,
 }
 
 impl FakeUpstream {
     pub async fn start(
         reply: impl Fn(&Seen) -> Response<ExitBody> + Send + Sync + 'static,
     ) -> Self {
+        Self::serve(None, Arc::new(reply)).await
+    }
+
+    /// Serves over TLS with `config`, which offers `h2` and `http/1.1` but speaks only HTTP/1.
+    pub async fn start_tls(
+        config: rustls::ServerConfig,
+        reply: impl Fn(&Seen) -> Response<ExitBody> + Send + Sync + 'static,
+    ) -> Self {
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        Self::serve(Some(acceptor), Arc::new(reply)).await
+    }
+
+    async fn serve(tls: Option<tokio_rustls::TlsAcceptor>, reply: Arc<Reply>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind upstream");
-        let origin = format!("http://{}", listener.local_addr().expect("addr"));
+        let scheme = if tls.is_some() { "https" } else { "http" };
+        let origin = format!("{scheme}://{}", listener.local_addr().expect("addr"));
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let reply: Arc<Reply> = Arc::new(reply);
+        let log = Arc::new(Mutex::new(TlsLog::default()));
         let task = tokio::spawn({
-            let seen = seen.clone();
+            let (seen, log) = (seen.clone(), log.clone());
             async move {
                 // Aborting the accept loop drops this set, which aborts every connection.
                 let mut connections = JoinSet::new();
@@ -151,32 +174,32 @@ impl FakeUpstream {
                         return;
                     };
                     while connections.try_join_next().is_some() {}
-                    let (seen, reply) = (seen.clone(), reply.clone());
+                    let (seen, log, reply, tls) =
+                        (seen.clone(), log.clone(), reply.clone(), tls.clone());
                     connections.spawn(async move {
-                        let service = service_fn(move |request: Request<Incoming>| {
-                            let (seen, reply) = (seen.clone(), reply.clone());
-                            async move {
-                                let (parts, incoming) = request.into_parts();
-                                let body = incoming.collect().await?.to_bytes();
-                                let request = Seen {
-                                    method: parts.method.to_string(),
-                                    target: parts.uri.to_string(),
-                                    headers: parts.headers,
-                                    body,
-                                };
-                                let response = reply(&request);
-                                lock(&seen).push(request);
-                                Ok::<_, hyper::Error>(response)
-                            }
-                        });
-                        let _ = hyper::server::conn::http1::Builder::new()
-                            .serve_connection(TokioIo::new(stream), service)
-                            .await;
+                        match tls {
+                            None => serve_http(TokioIo::new(stream), seen, reply).await,
+                            Some(acceptor) => match acceptor.accept(stream).await {
+                                Ok(stream) => {
+                                    let alpn = stream.get_ref().1.alpn_protocol();
+                                    let alpn =
+                                        alpn.map(|p| String::from_utf8_lossy(p).into_owned());
+                                    lock(&log).alpn.push(alpn);
+                                    serve_http(TokioIo::new(stream), seen, reply).await
+                                }
+                                Err(_) => lock(&log).failed_handshakes += 1,
+                            },
+                        }
                     });
                 }
             }
         });
-        Self { origin, seen, task }
+        Self {
+            origin,
+            seen,
+            tls: log,
+            task,
+        }
     }
 
     pub async fn ok() -> Self {
@@ -186,11 +209,91 @@ impl FakeUpstream {
     pub fn seen(&self) -> Vec<Seen> {
         lock(&self.seen).clone()
     }
+
+    pub fn tls(&self) -> TlsLog {
+        lock(&self.tls).clone()
+    }
+}
+
+async fn serve_http<I>(io: I, seen: Arc<Mutex<Vec<Seen>>>, reply: Arc<Reply>)
+where
+    I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
+{
+    let service = service_fn(move |request: Request<Incoming>| {
+        let (seen, reply) = (seen.clone(), reply.clone());
+        async move {
+            let (parts, incoming) = request.into_parts();
+            let body = incoming.collect().await?.to_bytes();
+            let request = Seen {
+                method: parts.method.to_string(),
+                target: parts.uri.to_string(),
+                headers: parts.headers,
+                body,
+            };
+            let response = reply(&request);
+            lock(&seen).push(request);
+            Ok::<_, hyper::Error>(response)
+        }
+    });
+    let _ = hyper::server::conn::http1::Builder::new()
+        .serve_connection(io, service)
+        .await;
 }
 
 impl Drop for FakeUpstream {
     fn drop(&mut self) {
         self.task.abort();
+    }
+}
+
+/// A certificate authority made when the test runs. Nothing of it is written to the repository.
+pub struct TestCa {
+    certified: rcgen::CertifiedIssuer<'static, rcgen::KeyPair>,
+}
+
+impl TestCa {
+    pub fn new(name: &str) -> Self {
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca params");
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        params.key_usages = vec![
+            rcgen::KeyUsagePurpose::KeyCertSign,
+            rcgen::KeyUsagePurpose::CrlSign,
+            rcgen::KeyUsagePurpose::DigitalSignature,
+        ];
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, name);
+        let key = rcgen::KeyPair::generate().expect("ca key");
+        Self {
+            certified: rcgen::CertifiedIssuer::self_signed(params, key).expect("ca"),
+        }
+    }
+
+    /// The authority's certificate, as a PEM file the exit can be told to trust.
+    pub fn pem(&self) -> String {
+        self.certified.pem()
+    }
+
+    /// A server config for `127.0.0.1`, its certificate signed by this authority. It offers `h2`
+    /// and `http/1.1`, so a client that offers `h2` gets it.
+    pub fn server(&self) -> rustls::ServerConfig {
+        let mut params =
+            rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()]).expect("leaf params");
+        params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+        let key = rcgen::KeyPair::generate().expect("leaf key");
+        let leaf = params.signed_by(&key, &self.certified).expect("leaf");
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("versions")
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![leaf.der().clone()],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+            )
+            .expect("server config");
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        config
     }
 }
 

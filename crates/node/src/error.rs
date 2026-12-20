@@ -10,6 +10,15 @@ pub enum ExitError {
     #[error("invalid upstream: {reason}")]
     InvalidUpstream { reason: &'static str },
 
+    /// The HTTPS client for the upstream cannot be built, most often because the host has no
+    /// usable root certificate. `reason` holds the whole chain of causes.
+    #[error("cannot build the HTTPS client for the upstream: {reason}")]
+    UpstreamTls { reason: String },
+
+    /// The extra root file cannot be read or holds no certificate.
+    #[error("extra root {path}: {reason}")]
+    InvalidRoot { path: PathBuf, reason: String },
+
     /// The credential file can be read by someone other than its owner. Nothing was read from it.
     #[error("credential file {path} has mode {mode:o}; it must allow no access to group or others")]
     CredentialPermissions { path: PathBuf, mode: u32 },

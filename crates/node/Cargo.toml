@@ -25,5 +25,10 @@ url = "2.5.9"
 
 [dev-dependencies]
 hyper = { version = "1.13.1", features = ["client", "http1", "server"] }
+# A loopback TLS upstream with a certificate authority made at test time. The same rustls and
+# aws-lc-rs the client uses; rcgen adds pem, yasna and time.
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["tls12"] }
 tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "io-util", "time"] }

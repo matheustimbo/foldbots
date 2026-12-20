@@ -48,6 +48,15 @@
 //! - **Every request is logged, and only its shape.** [`Exit::decisions`] holds the route, the
 //!   method, and the path without its query, cut to [`LOGGED_PATH_LEN`] bytes.
 //!
+//! # TLS
+//!
+//! Model calls over HTTPS use rustls with the aws-lc-rs provider, through reqwest's `rustls`
+//! feature. aws-lc-rs builds `aws-lc-sys` from C sources, so building this crate needs a C
+//! toolchain. The client trusts the platform's roots, read through `rustls-platform-verifier`
+//! when the exit opens, plus the extra root of [`Upstream::with_extra_root`] if one is set. An
+//! HTTPS upstream on a host with no usable root fails to open with [`ExitError::UpstreamTls`].
+//! An `http` upstream on loopback reads no certificate store and cannot fail because of one.
+//!
 //! # What it does not guarantee
 //!
 //! - **Tool calls are not judged here.** The exit hands every `/mcp` request it routes to the

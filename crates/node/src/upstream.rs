@@ -4,7 +4,8 @@ use std::fmt;
 use std::fs::OpenOptions;
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use http::header::{AUTHORIZATION, CONNECTION, HeaderName};
 use http::{HeaderMap, HeaderValue, Uri};
@@ -127,6 +128,7 @@ pub enum UpstreamAuth {
 pub struct Upstream {
     origin: Url,
     auth: UpstreamAuth,
+    extra_root: Option<PathBuf>,
 }
 
 impl Upstream {
@@ -155,7 +157,53 @@ impl Upstream {
         if origin.path() != "/" || origin.query().is_some() || origin.fragment().is_some() {
             return invalid("the URL has a path, a query, or a fragment");
         }
-        Ok(Self { origin, auth })
+        Ok(Self {
+            origin,
+            auth,
+            extra_root: None,
+        })
+    }
+
+    /// Also trusts the certificates in the PEM file at `path` as roots, beside the platform's,
+    /// for a gateway with its own authority. The file is read when the exit opens.
+    pub fn with_extra_root(mut self, path: impl Into<PathBuf>) -> Self {
+        self.extra_root = Some(path.into());
+        self
+    }
+
+    /// The HTTP client for this upstream. With an `http` origin, the client trusts no root at
+    /// all and reads no certificate store: it never speaks TLS. With an `https` origin, it trusts
+    /// the platform's roots and the extra root, if one is set.
+    pub(crate) fn client(&self) -> Result<reqwest::Client, ExitError> {
+        let builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            // Ignores `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and the system's proxy settings,
+            // so the environment cannot send model calls and the credential through another
+            // host. No test covers it: setting a proxy variable in a test needs `unsafe`, which
+            // the workspace forbids. Checked by reading `ClientBuilder::no_proxy` in reqwest.
+            .no_proxy()
+            .connect_timeout(CONNECT_TIMEOUT);
+        if self.origin.scheme() != "https" {
+            if self.extra_root.is_some() {
+                return Err(ExitError::InvalidUpstream {
+                    reason: "an extra root is set for a plain HTTP upstream",
+                });
+            }
+            return builder
+                .tls_certs_only([])
+                .build()
+                .map_err(|error| ExitError::Io {
+                    context: "build upstream client",
+                    source: std::io::Error::other(error.without_url()),
+                });
+        }
+        let builder = match &self.extra_root {
+            Some(path) => builder.tls_certs_merge(read_roots(path)?),
+            None => builder,
+        };
+        builder.build().map_err(|error| ExitError::UpstreamTls {
+            reason: causes(&error.without_url()),
+        })
     }
 
     /// The URL a model call goes to: the origin, then the path and query as the bot sent them,
@@ -190,6 +238,46 @@ impl Upstream {
         }
         headers
     }
+}
+
+/// How long a connection to the upstream may take to open.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// An extra root file larger than this is not a certificate bundle.
+const MAX_ROOT_FILE: u64 = 1024 * 1024;
+
+/// The certificates in the PEM file at `path`. A root is public, so only its size and its
+/// content are checked.
+fn read_roots(path: &Path) -> Result<Vec<reqwest::Certificate>, ExitError> {
+    let invalid = |reason: String| ExitError::InvalidRoot {
+        path: path.to_owned(),
+        reason,
+    };
+    let mut pem = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_ROOT_FILE + 1).read_to_end(&mut pem))
+        .map_err(|error| invalid(error.to_string()))?;
+    if pem.len() as u64 > MAX_ROOT_FILE {
+        return Err(invalid("larger than 1 MiB".into()));
+    }
+    let roots =
+        reqwest::Certificate::from_pem_bundle(&pem).map_err(|error| invalid(causes(&error)))?;
+    if roots.is_empty() {
+        return Err(invalid("holds no PEM certificate".into()));
+    }
+    Ok(roots)
+}
+
+/// An error and its sources, outermost first.
+fn causes(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
 }
 
 /// The headers a model call may carry from the bot: these names, and every name that starts with
