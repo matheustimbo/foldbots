@@ -135,7 +135,6 @@ struct Shared<T> {
     client: reqwest::Client,
     /// Request-body bytes this exit may still hold, one permit per byte.
     budget: Arc<Semaphore>,
-    budget_size: usize,
     tools: T,
 }
 
@@ -144,20 +143,19 @@ impl Exit {
     /// enabled. Outside any runtime it fails with [`ExitError::NoRuntime`] and changes nothing.
     pub fn open<T: ToolsEndpoint>(config: ExitConfig, tools: T) -> Result<Self, ExitError> {
         tokio::runtime::Handle::try_current().map_err(|_| ExitError::NoRuntime)?;
-        // The client first: it can fail on the upstream's configuration, and then no socket is
-        // left behind.
+        // The limits and the client first: both can fail on the configuration, and then no
+        // socket is left behind.
         let limits = config.limits;
+        limits.check()?;
         let client = config.upstream.client(limits.upstream_silence)?;
         let (listener, socket) = socket::bind(&config.dir, SOCKET_NAME)?;
         let log = Arc::new(DecisionLog::default());
-        let budget_size = limits.body_budget.min(Semaphore::MAX_PERMITS);
         let shared = Arc::new(Shared {
             bot: config.bot.clone(),
             log: log.clone(),
             upstream: config.upstream,
             client,
-            budget: Arc::new(Semaphore::new(budget_size)),
-            budget_size,
+            budget: Arc::new(Semaphore::new(limits.body_budget)),
             tools,
         });
         Ok(Self {
@@ -198,9 +196,7 @@ async fn serve<T: ToolsEndpoint>(
     shared: Arc<Shared<T>>,
     max_connections: usize,
 ) {
-    let permits = Arc::new(Semaphore::new(
-        max_connections.clamp(1, Semaphore::MAX_PERMITS),
-    ));
+    let permits = Arc::new(Semaphore::new(max_connections));
     let mut http = http1::Builder::new();
     http.timer(TokioTimer::new())
         .header_read_timeout(HEADER_READ_TIMEOUT)
@@ -302,13 +298,10 @@ async fn read_body<T>(
     }
     // A declared length is at most `cap` here, so it fits a usize.
     let declared = hint.exact().and_then(|n| usize::try_from(n).ok());
-    let reserved = declared.unwrap_or(cap.min(shared.budget_size));
-    // More than the whole budget would wait forever.
-    let permits = u32::try_from(reserved)
-        .ok()
-        .filter(|_| reserved <= shared.budget_size);
-    let Some(permits) = permits else {
-        return Err(status(StatusCode::SERVICE_UNAVAILABLE));
+    // At most the cap, which `Limits::check` keeps within the budget.
+    let reserved = declared.unwrap_or(cap);
+    let Ok(permits) = u32::try_from(reserved) else {
+        return Err(status(StatusCode::PAYLOAD_TOO_LARGE));
     };
     let reservation = match timeout(
         BUDGET_WAIT,

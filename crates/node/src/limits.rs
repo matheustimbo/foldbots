@@ -6,6 +6,10 @@
 
 use std::time::Duration;
 
+use tokio::sync::Semaphore;
+
+use crate::error::ExitError;
+
 /// The largest model-call body, 32 MiB. The model API caps a Messages request at 32 MB, and
 /// images travel inside it as base64, so a call with several large images fits and nothing a
 /// model would accept is cut.
@@ -33,6 +37,10 @@ pub const BODY_BUDGET: usize = 2 * MAX_MODEL_BODY;
 /// streaming answer sends events, pings included, far more often than that. There is no deadline
 /// on a whole answer: a stream may run for as long as it keeps talking.
 pub const UPSTREAM_SILENCE: Duration = Duration::from_secs(10 * 60);
+
+/// The longest [`Limits::upstream_silence`] an exit accepts: 24 hours. A deadline this far
+/// ahead cannot overflow the clock it is added to.
+pub const MAX_UPSTREAM_SILENCE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// How long a connection may take to send a request head: 5 minutes. When it fires, hyper closes
 /// the connection without an answer. hyper runs the same timer while a kept-alive connection
@@ -72,12 +80,37 @@ pub struct Limits {
     /// backlog, unaccepted, until one ends. A connection whose bot hung up still counts until
     /// the exit notices.
     pub max_connections: usize,
-    /// Request-body bytes held at once. A body counts from before it is read until every copy of
-    /// its bytes is dropped, the tools endpoint's included. Keep it at least [`MAX_MODEL_BODY`],
-    /// or the largest model calls can never go through.
+    /// Request-body bytes held at once, at least [`MAX_MODEL_BODY`], so the largest model call
+    /// fits. A body counts from before it is read until every copy of its bytes is dropped, the
+    /// tools endpoint's included.
     pub body_budget: usize,
-    /// How long the upstream may send nothing before the call ends.
+    /// How long the upstream may send nothing before the call ends: more than zero and at most
+    /// [`MAX_UPSTREAM_SILENCE`].
     pub upstream_silence: Duration,
+}
+
+impl Limits {
+    /// Refuses a field outside the range the exit works with, naming the field and the range.
+    pub(crate) fn check(&self) -> Result<(), ExitError> {
+        let out_of_range = |field, bound| Err(ExitError::InvalidLimits { field, bound });
+        let most = Semaphore::MAX_PERMITS;
+        if !(1..=most).contains(&self.max_connections) {
+            return out_of_range("max_connections", format!("between 1 and {most}"));
+        }
+        if !(MAX_MODEL_BODY..=most).contains(&self.body_budget) {
+            return out_of_range(
+                "body_budget",
+                format!("between MAX_MODEL_BODY ({MAX_MODEL_BODY}) and {most}"),
+            );
+        }
+        if self.upstream_silence.is_zero() || self.upstream_silence > MAX_UPSTREAM_SILENCE {
+            return out_of_range(
+                "upstream_silence",
+                format!("more than zero and at most {MAX_UPSTREAM_SILENCE:?}"),
+            );
+        }
+        Ok(())
+    }
 }
 
 impl Default for Limits {

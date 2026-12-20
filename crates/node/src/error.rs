@@ -53,6 +53,10 @@ pub enum ExitError {
     #[error("socket path {path} is longer than the {limit} bytes a Unix socket address holds")]
     SocketPathTooLong { path: PathBuf, limit: usize },
 
+    /// A field of [`Limits`](crate::Limits) is out of range. Nothing was created.
+    #[error("limits: {field} must be {bound}")]
+    InvalidLimits { field: &'static str, bound: String },
+
     /// [`Exit::open`](crate::Exit::open) was called outside a Tokio runtime.
     #[error("an exit opens only inside a Tokio runtime")]
     NoRuntime,

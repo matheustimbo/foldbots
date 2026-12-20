@@ -14,8 +14,9 @@ use bytes::Bytes;
 use http::{Response, StatusCode};
 use http_body_util::BodyExt;
 use node::{
-    BODY_READ_TIMEOUT, BUDGET_WAIT, HEADER_READ_TIMEOUT, IDLE_UPSTREAM_CONNECTIONS, Limits,
-    MAX_HEAD, MAX_TOOLS_BODY,
+    BODY_READ_TIMEOUT, BUDGET_WAIT, Exit, ExitConfig, ExitError, HEADER_READ_TIMEOUT,
+    IDLE_UPSTREAM_CONNECTIONS, Limits, MAX_HEAD, MAX_MODEL_BODY, MAX_TOOLS_BODY,
+    MAX_UPSTREAM_SILENCE, UpstreamAuth,
 };
 use support::*;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -125,25 +126,35 @@ async fn a_connection_over_the_cap_waits_unaccepted_until_one_ends() {
     assert_eq!(tools.calls().len(), 2);
 }
 
+/// Fills `count` MiB of `socket`'s budget with tool calls. The recording endpoint keeps every
+/// body, and with it the body's share of the budget, for as long as it lives.
+async fn fill_budget(socket: &std::path::Path, count: usize) {
+    for _ in 0..count {
+        let mut call = sent(socket, &tools_call(MAX_TOOLS_BODY)).await;
+        assert_eq!(
+            status_of(&within("a filling call", answer(&mut call)).await),
+            200
+        );
+    }
+}
+
+/// The smallest budget an exit takes, in whole tool calls.
+const BUDGET_IN_TOOL_CALLS: usize = MAX_MODEL_BODY / MAX_TOOLS_BODY;
+
 #[tokio::test(start_paused = true)]
 async fn a_body_waits_for_its_own_exits_budget_and_gets_503_past_the_deadline() {
     let lab = Lab::new();
     let limits = Limits {
-        body_budget: MAX_TOOLS_BODY,
+        body_budget: MAX_MODEL_BODY,
         ..Limits::default()
     };
-    let barrier = Arc::new(Barrier::new(2));
-    let tools = Tools::gated(barrier.clone());
+    let tools = Tools::default();
     let exit = lab.exit_with("bot-a", NO_UPSTREAM, &tools, limits);
     let other_tools = Tools::default();
     let other = lab.exit_with("bot-b", NO_UPSTREAM, &other_tools, limits);
 
-    // The first call's body takes all of bot-a's budget while the tools endpoint holds it.
-    let mut first = sent(exit.socket(), &tools_call(MAX_TOOLS_BODY)).await;
-    until("the first call reaches the tools endpoint", || {
-        tools.calls().len() == 1
-    })
-    .await;
+    // bot-a's tools endpoint holds bodies that take all of bot-a's budget.
+    fill_budget(exit.socket(), BUDGET_IN_TOOL_CALLS).await;
 
     // bot-b's exit has a budget of its own.
     let start = Instant::now();
@@ -153,17 +164,11 @@ async fn a_body_waits_for_its_own_exits_budget_and_gets_503_past_the_deadline() 
 
     // bot-a's next body waits for budget, then gets 503 and goes nowhere.
     let start = Instant::now();
-    let mut second = sent(exit.socket(), &tools_call(1)).await;
-    let refused = within_for("the budget deadline", 2 * BUDGET_WAIT, answer(&mut second)).await;
+    let mut next = sent(exit.socket(), &tools_call(1)).await;
+    let refused = within_for("the budget deadline", 2 * BUDGET_WAIT, answer(&mut next)).await;
     assert_eq!(status_of(&refused), 503, "{refused}");
     assert!(start.elapsed() >= BUDGET_WAIT, "{:?}", start.elapsed());
-    assert_eq!(tools.calls().len(), 1);
-
-    barrier.wait().await;
-    assert_eq!(
-        status_of(&within("first answer", answer(&mut first)).await),
-        200
-    );
+    assert_eq!(tools.calls().len(), BUDGET_IN_TOOL_CALLS);
 }
 
 #[tokio::test(start_paused = true)]
@@ -228,11 +233,13 @@ async fn a_kept_alive_connection_serves_calls_minutes_apart_and_closes_when_idle
 async fn a_body_that_does_not_finish_in_time_gets_408_and_frees_its_budget() {
     let lab = Lab::new();
     let limits = Limits {
-        body_budget: MAX_TOOLS_BODY,
+        body_budget: MAX_MODEL_BODY,
         ..Limits::default()
     };
     let tools = Tools::default();
     let exit = lab.exit_with("bot-a", NO_UPSTREAM, &tools, limits);
+    // All of the budget but one tool call's worth is held.
+    fill_budget(exit.socket(), BUDGET_IN_TOOL_CALLS - 1).await;
 
     let whole = tools_call(MAX_TOOLS_BODY);
     let head = whole
@@ -252,7 +259,8 @@ async fn a_body_that_does_not_finish_in_time_gets_408_and_frees_its_budget() {
     assert_eq!(status_of(&late), 408, "{late}");
     assert!(start.elapsed() >= BODY_READ_TIMEOUT);
 
-    // The late body's budget is free again: a body that needs all of it goes through at once.
+    // The late body's budget is free again: a body that needs all that is left goes through at
+    // once.
     let start = Instant::now();
     let mut next = sent(exit.socket(), &whole).await;
     assert_eq!(
@@ -260,7 +268,7 @@ async fn a_body_that_does_not_finish_in_time_gets_408_and_frees_its_budget() {
         200
     );
     assert!(start.elapsed() < BUDGET_WAIT, "{:?}", start.elapsed());
-    assert_eq!(tools.calls().len(), 1);
+    assert_eq!(tools.calls().len(), BUDGET_IN_TOOL_CALLS);
 }
 
 #[tokio::test]
@@ -477,4 +485,78 @@ async fn the_exit_keeps_only_a_few_idle_upstream_connections() {
     .await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(open.load(Ordering::SeqCst), IDLE_UPSTREAM_CONNECTIONS);
+}
+
+#[tokio::test]
+async fn limits_out_of_range_are_refused_before_anything_is_created() {
+    let lab = Lab::new();
+    let cases = [
+        (
+            "max_connections",
+            Limits {
+                max_connections: 0,
+                ..Limits::default()
+            },
+        ),
+        (
+            "upstream_silence",
+            Limits {
+                upstream_silence: Duration::ZERO,
+                ..Limits::default()
+            },
+        ),
+        (
+            "upstream_silence",
+            Limits {
+                upstream_silence: MAX_UPSTREAM_SILENCE + Duration::from_nanos(1),
+                ..Limits::default()
+            },
+        ),
+        (
+            "upstream_silence",
+            Limits {
+                upstream_silence: Duration::MAX,
+                ..Limits::default()
+            },
+        ),
+        (
+            "body_budget",
+            Limits {
+                body_budget: MAX_MODEL_BODY - 1,
+                ..Limits::default()
+            },
+        ),
+    ];
+    for (i, (field, limits)) in cases.into_iter().enumerate() {
+        let auth = UpstreamAuth::BotSupplied;
+        let config = ExitConfig {
+            limits,
+            ..lab.config(&format!("bot-{i}"), NO_UPSTREAM, auth)
+        };
+        let dir = config.dir.clone();
+        match Exit::open(config, Tools::default()) {
+            Err(error @ ExitError::InvalidLimits { field: named, .. }) => {
+                assert_eq!(named, field, "{limits:?}");
+                assert!(error.to_string().contains(field), "{error}");
+            }
+            other => panic!("{limits:?}: {other:?}"),
+        }
+        assert!(!dir.exists(), "{limits:?}");
+    }
+
+    // Each bound itself is accepted.
+    let at_the_bounds = Limits {
+        max_connections: 1,
+        body_budget: MAX_MODEL_BODY,
+        upstream_silence: MAX_UPSTREAM_SILENCE,
+    };
+    let tools = Tools::default();
+    let exit = lab.exit_with("bot-bounds", NO_UPSTREAM, &tools, at_the_bounds);
+    let mut bot = sent(exit.socket(), &tools_call(2)).await;
+    assert_eq!(status_of(&within("answer", answer(&mut bot)).await), 200);
+    let tiny_silence = Limits {
+        upstream_silence: Duration::from_nanos(1),
+        ..Limits::default()
+    };
+    drop(lab.exit_with("bot-tiny", NO_UPSTREAM, &tools, tiny_silence));
 }

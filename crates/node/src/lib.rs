@@ -54,7 +54,10 @@
 //!
 //! # Limits
 //!
-//! Each exit has its own [`Limits`], so one bot cannot spend another's share.
+//! Each exit has its own [`Limits`], so one bot cannot spend another's share. [`Exit::open`]
+//! refuses a field out of range with [`ExitError::InvalidLimits`] before anything is created: no
+//! connections, a budget under [`MAX_MODEL_BODY`], or a silence of zero or over
+//! [`MAX_UPSTREAM_SILENCE`].
 //!
 //! - **Connections.** At most [`Limits::max_connections`] are served at once. The rest wait in
 //!   the kernel's backlog, unaccepted, with no task and no buffer in this process. A connection
@@ -146,7 +149,7 @@ pub use exit::{
 pub use limits::{
     ACCEPT_ERROR_PAUSE, BODY_BUDGET, BODY_READ_TIMEOUT, BUDGET_WAIT, HEADER_READ_TIMEOUT,
     IDLE_UPSTREAM_CONNECTIONS, Limits, MAX_CONNECTIONS, MAX_HEAD, MAX_MODEL_BODY, MAX_TOOLS_BODY,
-    UPSTREAM_SILENCE,
+    MAX_UPSTREAM_SILENCE, UPSTREAM_SILENCE,
 };
 pub use log::{DECISIONS_KEPT, Decision, LOGGED_PATH_LEN};
 pub use route::{Route, route};
