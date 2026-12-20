@@ -284,3 +284,25 @@ pub fn in_casefold(lab: &Lab, script: &str) -> std::process::Output {
     );
     out
 }
+
+/// Runs `script` with `sh -e` as root of a new user and mount namespace, where it may bind-mount
+/// folders of the lab: `BIN`, `L` (the lab's root), `P` (the project) and `MNT` are set.
+pub fn unshared(lab: &Lab, script: &str) -> std::process::Output {
+    let out = Command::new("unshare")
+        .args(["-Urm", "sh", "-ec", script])
+        .env_clear()
+        .env("BIN", BIN)
+        .env("L", &lab.root)
+        .env("P", &lab.project)
+        .env("MNT", &lab.mnt)
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !err.lines()
+            .any(|l| l.starts_with("unshare:") || l.starts_with("mount:")),
+        "this test needs unprivileged user namespaces. It said: {err}"
+    );
+    out
+}

@@ -50,6 +50,8 @@ pub enum StartError {
     BotGit(PathBuf, &'static str),
     #[error("cannot open the bot's git directory {0}: {1}")]
     BotGitOpen(PathBuf, io::Error),
+    #[error("cannot tell where the project's .git at {0} leads: {1}")]
+    ProjectGit(PathBuf, io::Error),
     #[error(
         "the {0} {1} is on a filesystem the filter does not know to compare names exactly ({2}). It serves folders on ext4, xfs, btrfs, tmpfs or f2fs"
     )]
@@ -87,16 +89,88 @@ pub fn check(settings: &Settings) -> Result<Backing, StartError> {
     let project_at = canonical(&settings.project)
         .map_err(|err| StartError::Project(settings.project.clone(), err))?;
     exact_names(&project, "project folder", &settings.project)?;
-    let git = open_bot_git(settings, &project_at)?;
+    let owner_git = owner_git_dirs(&project_at)
+        .map_err(|err| StartError::ProjectGit(project_at.join(".git"), err))?;
+    let git = open_bot_git(settings, &project_at, &owner_git)?;
     exact_names(&git, "bot's git directory", &settings.bot_git)?;
     let git_at = canonical(&settings.bot_git)
         .map_err(|err| StartError::BotGitOpen(settings.bot_git.clone(), err))?;
-    check_mountpoint(settings, &project_at, &git_at)?;
+    check_mountpoint(settings, &project_at, &git_at, &owner_git)?;
     Ok(Backing::new(project, git))
 }
 
 fn canonical(path: &Path) -> io::Result<PathBuf> {
     path.canonicalize()
+}
+
+/// Where one folder stands to another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    Same,
+    Inside,
+    Holds,
+    Apart,
+}
+
+/// Where the folder at canonical path `a` stands to the one at `b`, by path and by device and
+/// inode: a bind mount shows one folder under two paths.
+fn place(a: &Path, b: &Path) -> io::Result<Place> {
+    let id = |path: &Path| std::fs::metadata(path).map(|meta| (meta.dev(), meta.ino()));
+    let (of_a, of_b) = (id(a)?, id(b)?);
+    if a == b || of_a == of_b {
+        return Ok(Place::Same);
+    }
+    let below = |inner: &Path, outer: &Path, of_outer| -> io::Result<bool> {
+        if inner.starts_with(outer) {
+            return Ok(true);
+        }
+        for above in inner.ancestors().skip(1) {
+            if id(above)? == of_outer {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    if below(a, b, of_b)? {
+        return Ok(Place::Inside);
+    }
+    if below(b, a, of_a)? {
+        return Ok(Place::Holds);
+    }
+    Ok(Place::Apart)
+}
+
+/// The project's own git directories, canonical: where its `.git` leads (a folder, a symlink to
+/// one, or a file naming one with `gitdir:`), and that folder's `commondir` when it has one. None
+/// when the project has no `.git`.
+fn owner_git_dirs(project: &Path) -> io::Result<Vec<PathBuf>> {
+    let dot = project.join(".git");
+    let meta = match std::fs::metadata(&dot) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    let named = |text: &str| PathBuf::from(text.trim_end_matches(['\n', '\r']));
+    let dir = if meta.is_dir() {
+        canonical(&dot)?
+    } else {
+        let text = std::fs::read_to_string(&dot)?;
+        let Some(path) = text.strip_prefix("gitdir: ") else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "a file that does not start with gitdir:",
+            ));
+        };
+        // Relative to the folder that holds `.git`, as git reads it.
+        canonical(&project.join(named(path)))?
+    };
+    let mut dirs = vec![dir.clone()];
+    match std::fs::read_to_string(dir.join("commondir")) {
+        Ok(text) => dirs.push(canonical(&dir.join(named(&text)))?),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    Ok(dirs)
 }
 
 /// The folder must be on a filesystem known to compare names exactly, and not casefolded.
@@ -122,7 +196,11 @@ fn exact_names(root: &Root, what: &'static str, path: &Path) -> Result<(), Start
     Ok(())
 }
 
-fn open_bot_git(settings: &Settings, project: &Path) -> Result<Root, StartError> {
+fn open_bot_git(
+    settings: &Settings,
+    project: &Path,
+    owner_git: &[PathBuf],
+) -> Result<Root, StartError> {
     let at = &settings.bot_git;
     let refuse = |why| Err(StartError::BotGit(at.clone(), why));
     let meta = match std::fs::symlink_metadata(at) {
@@ -148,11 +226,25 @@ fn open_bot_git(settings: &Settings, project: &Path) -> Result<Root, StartError>
         return refuse("is not owned by this user");
     }
     let canonical = canonical(at).map_err(|err| StartError::BotGitOpen(at.clone(), err))?;
-    if canonical.starts_with(project) {
-        return refuse("is inside the project");
+    let place =
+        |of: &Path| place(&canonical, of).map_err(|err| StartError::BotGitOpen(at.clone(), err));
+    match place(project)? {
+        Place::Same | Place::Inside => return refuse("is inside the project"),
+        Place::Holds => return refuse("holds the project"),
+        Place::Apart => {}
     }
-    if project.starts_with(&canonical) {
-        return refuse("holds the project");
+    let places = owner_git
+        .iter()
+        .map(|dir| place(dir))
+        .collect::<Result<Vec<_>, _>>()?;
+    if places.contains(&Place::Same) {
+        return refuse("is the project's own git directory");
+    }
+    if places.contains(&Place::Inside) {
+        return refuse("is inside the project's own git directory");
+    }
+    if places.contains(&Place::Holds) {
+        return refuse("holds the project's own git directory");
     }
     match rustix::fs::statat(root.fd(), "HEAD", rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
         Err(rustix::io::Errno::NOENT) => {}
@@ -166,7 +258,12 @@ fn open_bot_git(settings: &Settings, project: &Path) -> Result<Root, StartError>
     Ok(root)
 }
 
-fn check_mountpoint(settings: &Settings, project: &Path, git: &Path) -> Result<(), StartError> {
+fn check_mountpoint(
+    settings: &Settings,
+    project: &Path,
+    git: &Path,
+    owner_git: &[PathBuf],
+) -> Result<(), StartError> {
     let at = &settings.mountpoint;
     let refuse = |why| Err(StartError::MountPoint(at.clone(), why));
     let meta = match std::fs::symlink_metadata(at) {
@@ -193,17 +290,25 @@ fn check_mountpoint(settings: &Settings, project: &Path, git: &Path) -> Result<(
     if entries.next().is_some() {
         return refuse("is not empty");
     }
-    if canonical.starts_with(project) {
-        return refuse("is inside the project");
+    let place = |of: &Path| place(&canonical, of).map_err(|err| StartError::Mount(at.clone(), err));
+    match place(project)? {
+        Place::Same | Place::Inside => return refuse("is inside the project"),
+        Place::Holds => return refuse("holds the project"),
+        Place::Apart => {}
     }
-    if project.starts_with(&canonical) {
-        return refuse("holds the project");
+    match place(git)? {
+        Place::Same | Place::Inside => return refuse("is inside the bot's git directory"),
+        Place::Holds => return refuse("holds the bot's git directory"),
+        Place::Apart => {}
     }
-    if canonical.starts_with(git) {
-        return refuse("is inside the bot's git directory");
-    }
-    if git.starts_with(&canonical) {
-        return refuse("holds the bot's git directory");
+    for dir in owner_git {
+        match place(dir)? {
+            Place::Same | Place::Inside => {
+                return refuse("is inside the project's own git directory");
+            }
+            Place::Holds => return refuse("holds the project's own git directory"),
+            Place::Apart => {}
+        }
     }
     Ok(())
 }
@@ -281,6 +386,7 @@ pub fn mount(settings: &Settings, stopping: Arc<AtomicBool>) -> Result<Session<F
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -289,5 +395,32 @@ mod tests {
         assert_eq!(unescape(b"/a\\040b"), OsString::from("/a b"));
         assert_eq!(unescape(b"/a\\\\b"), OsString::from("/a\\\\b"));
         assert_eq!(unescape(b"/x\\04"), OsString::from("/x\\04"));
+    }
+
+    /// D5: where the project's `.git` leads, as git reads it; what git would not read refuses.
+    #[test]
+    fn the_project_s_git_is_followed() {
+        let lab = tempfile::tempdir().unwrap();
+        let root = lab.path().canonicalize().unwrap();
+        let (project, common) = (root.join("p"), root.join("c"));
+        let own = common.join("worktrees/p");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&own).unwrap();
+        assert!(owner_git_dirs(&project).unwrap().is_empty());
+        std::fs::write(own.join("commondir"), "../..\r\n").unwrap();
+        std::fs::write(project.join(".git"), "gitdir: ../c/worktrees/p\n").unwrap();
+        assert_eq!(
+            owner_git_dirs(&project).unwrap(),
+            [own.clone(), common.clone()]
+        );
+        std::fs::write(project.join(".git"), "../c/worktrees/p\n").unwrap();
+        assert!(owner_git_dirs(&project).is_err());
+        std::fs::write(project.join(".git"), "gitdir: ../nowhere\n").unwrap();
+        assert!(owner_git_dirs(&project).is_err());
+
+        assert_eq!(place(&own, &common).unwrap(), Place::Inside);
+        assert_eq!(place(&common, &own).unwrap(), Place::Holds);
+        assert_eq!(place(&common, &common).unwrap(), Place::Same);
+        assert_eq!(place(&project, &common).unwrap(), Place::Apart);
     }
 }

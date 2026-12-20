@@ -18,6 +18,7 @@ mod lifecycle;
 mod mechanics;
 mod policy;
 mod routes;
+mod start;
 
 use routes::nested_owner_repo;
 

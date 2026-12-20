@@ -30,9 +30,9 @@
 //!
 //! Inside the bot's git directory everything else is allowed, `config` and `hooks/` included: it
 //! is the bot's, and the owner's git never reads it. On disk no folder of it is a repository to
-//! git (see below), so no git on the host runs what it names, by any path. Reads are never refused. A request the
-//! filter does not implement fails (see the table below), so nothing reaches a backing folder
-//! without the policy's answer.
+//! git (see below), so no git on the host runs what it names, by any path. Reads are never
+//! refused. A request the filter does not implement fails (see the table below), so nothing
+//! reaches a backing folder without the policy's answer.
 //!
 //! # The bot's git directory on disk
 //!
@@ -138,6 +138,17 @@
 //! | `tmpfile` (`O_TMPFILE`), `copy_file_range`, `ioctl`, `lseek`, `getlk`, `setlk`, `flock`, `poll`, `bmap`, `statx`, `syncfs` | not implemented | fail with `ENOSYS`, or the kernel falls back to the operations above |
 //! | `readdirplus` | not asked for | the daemon does not offer it at init |
 //! | `init`, `destroy`, `interrupt` | no | session bookkeeping in `fuser` |
+//!
+//! # Start checks
+//!
+//! The daemon refuses to start when the bot's git directory or the mount point is, holds or lies
+//! inside the project or the project's own git directory, wherever that is: the folder `.git`
+//! leads to (a folder, a symlink, or a file naming one with `gitdir:`, read relative to the
+//! project as git reads it), and that folder's `commondir`. So a linked worktree's bot cannot be
+//! given the main repository's `.git`. The mount point must also stay apart from the bot's git
+//! directory. Folders are compared by canonical path and by device and inode of each folder above,
+//! so a bind mount showing one folder under another path is no way around. A `.git` that leads
+//! nowhere, or a file that does not start with `gitdir: `, refuses the start too.
 //!
 //! # Caps
 //!
