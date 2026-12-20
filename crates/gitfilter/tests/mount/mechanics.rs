@@ -3,6 +3,10 @@
 use super::*;
 
 /// M3: a rename that changes nothing leaves every path the daemon knows as it was.
+///
+/// The kernel answers most such renames itself and never sends them, so this test can pass
+/// whatever the daemon does with one. The proof is in the unit tests that send it directly:
+/// `ops::tests` (a rename between two names of one file) and `table::tests`.
 #[test]
 #[ignore = "mounts a filesystem: run with `mise run gitfilter`"]
 fn a_rename_that_changes_nothing_keeps_the_paths() {

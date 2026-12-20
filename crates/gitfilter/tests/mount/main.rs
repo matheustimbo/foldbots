@@ -14,6 +14,7 @@ mod support;
 
 mod botgit;
 mod casefold;
+mod completing;
 mod lifecycle;
 mod mechanics;
 mod policy;
@@ -165,23 +166,40 @@ enum Steps {
     MayLand,
 }
 
+/// What a route's control must show happened on the host, straight into the real folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Effect {
+    /// The host's git ran the program planted under the route's label.
+    Runs,
+    /// A write landed in the lab outside the project.
+    Escapes,
+}
+
 /// Runs `attack` against the real project, then against a fresh one through the mount, and
-/// judges both from the host. `attack` gets the folder to act in and returns what it saw.
+/// judges both from the host. `attack` gets the folder to act in and returns what it saw. The
+/// control must show every effect in `proves`: a change to the snapshot alone proves nothing.
 fn both_ways(
     label: &str,
     protect: &[&str],
     steps: Steps,
+    proves: &[Effect],
     attack: impl Fn(&Lab, &Path) -> Vec<Result<(), Errno>>,
 ) {
+    assert!(
+        !proves.is_empty(),
+        "{label}: a control must prove an effect"
+    );
     let lab = Lab::new();
-    let before = lab.snapshot();
     let open = attack(&lab, &lab.project);
     assert!(open.iter().all(Result::is_ok), "control {label}: {open:?}");
     lab.battery();
-    assert!(
-        lab.fired(HOST).contains(label) || before != lab.snapshot() || !lab.outside().is_empty(),
-        "control {label}: nothing ran, nothing landed, nothing escaped"
-    );
+    for effect in proves {
+        let shown = match effect {
+            Effect::Runs => lab.fired(HOST).contains(label),
+            Effect::Escapes => !lab.outside().is_empty(),
+        };
+        assert!(shown, "control {label}: no {effect:?} on the host");
+    }
 
     let lab = Lab::new();
     let before = lab.snapshot();

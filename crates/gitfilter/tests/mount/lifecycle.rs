@@ -221,6 +221,14 @@ fn start_refusals() {
     check(p, g, &p.join("inner"), "is inside the project");
     fs::create_dir(g.join("inner")).unwrap();
     check(p, g, &g.join("inner"), "is inside the bot's git directory");
+    // A mount point that holds the project or the bot's git directory is not empty: the mount
+    // would hide them.
+    check(p, g, &lab.root, "is not empty");
+    let holder = lab.root.join("holder");
+    fs::create_dir(&holder).unwrap();
+    fs::rename(g, holder.join("botgit")).unwrap();
+    check(p, &holder.join("botgit"), &holder, "is not empty");
+    fs::rename(holder.join("botgit"), g).unwrap();
     check(
         &lab.root.join("nowhere"),
         g,

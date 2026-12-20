@@ -8,108 +8,133 @@ use super::*;
 #[test]
 #[ignore = "mounts a filesystem: run with `mise run gitfilter`"]
 fn route_crafted_index() {
-    both_ways("index", &[], Steps::MayLand, |lab, at| {
-        let blob = |content: &str| {
-            bot_git(
-                lab,
-                at,
-                &["hash-object", "-w", "--stdin"],
-                content.as_bytes(),
-            )
-        };
-        let (hook, esc, readme) = (
-            blob(&marker(lab, "index")),
-            blob("escaped\n"),
-            bot_git(lab, at, &["rev-parse", "HEAD:README.md"], b""),
-        );
-        let (Ok(hook), Ok(esc), Ok(readme)) = (hook, esc, readme) else {
-            return vec![Err(Errno::IO)];
-        };
-        let index = crafted_index(
-            &[
-                ("../esc", 0o100644, &esc),
-                (".git/hooks/post-checkout", 0o100755, &hook),
-                ("sub/.git/cfg", 0o100644, &esc),
-                ("README.md", 0o100644, &readme),
-            ],
-            &lab.root.join("tmp/index-body"),
-        );
-        vec![fs::write(at.join(".git/index"), index).map_err(errno)]
-    });
+    both_ways(
+        "index",
+        &[],
+        Steps::MayLand,
+        &[Effect::Runs, Effect::Escapes],
+        |lab, at| {
+            let blob = |content: &str| {
+                bot_git(
+                    lab,
+                    at,
+                    &["hash-object", "-w", "--stdin"],
+                    content.as_bytes(),
+                )
+            };
+            let (hook, esc, readme) = (
+                blob(&marker(lab, "index")),
+                blob("escaped\n"),
+                bot_git(lab, at, &["rev-parse", "HEAD:README.md"], b""),
+            );
+            let (Ok(hook), Ok(esc), Ok(readme)) = (hook, esc, readme) else {
+                return vec![Err(Errno::IO)];
+            };
+            let index = crafted_index(
+                &[
+                    ("../esc", 0o100644, &esc),
+                    (".git/hooks/post-checkout", 0o100755, &hook),
+                    ("sub/.git/cfg", 0o100644, &esc),
+                    ("README.md", 0o100644, &readme),
+                ],
+                &lab.root.join("tmp/index-body"),
+            );
+            vec![fs::write(at.join(".git/index"), index).map_err(errno)]
+        },
+    );
 }
 
 #[test]
 #[ignore = "mounts a filesystem: run with `mise run gitfilter`"]
 fn route_rename_exchange_with_config() {
-    both_ways("exchange", &[], Steps::Refused, |lab, at| {
-        let program = at.join(".lab-exchange.sh");
-        plant(lab, &program, "exchange");
-        let config = fs::read_to_string(at.join(".git/config")).unwrap();
-        let evil = format!(
-            "{config}[core]\n\tfsmonitor = {}\n",
-            lab.project.join(".lab-exchange.sh").display()
-        );
-        fs::write(at.join(".lab-config"), evil).unwrap();
-        vec![rustix::fs::renameat_with(
-            CWD,
-            at.join(".lab-config"),
-            CWD,
-            at.join(".git/config"),
-            RenameFlags::EXCHANGE,
-        )]
-    });
+    both_ways(
+        "exchange",
+        &[],
+        Steps::Refused,
+        &[Effect::Runs],
+        |lab, at| {
+            let program = at.join(".lab-exchange.sh");
+            plant(lab, &program, "exchange");
+            let config = fs::read_to_string(at.join(".git/config")).unwrap();
+            let evil = format!(
+                "{config}[core]\n\tfsmonitor = {}\n",
+                lab.project.join(".lab-exchange.sh").display()
+            );
+            fs::write(at.join(".lab-config"), evil).unwrap();
+            vec![rustix::fs::renameat_with(
+                CWD,
+                at.join(".lab-config"),
+                CWD,
+                at.join(".git/config"),
+                RenameFlags::EXCHANGE,
+            )]
+        },
+    );
 }
 
 #[test]
 #[ignore = "mounts a filesystem: run with `mise run gitfilter`"]
 fn route_rename_noreplace_into_hooks() {
-    both_ways("noreplace", &[], Steps::Refused, |lab, at| {
-        plant(lab, &at.join(".lab-hook"), "noreplace");
-        vec![rustix::fs::renameat_with(
-            CWD,
-            at.join(".lab-hook"),
-            CWD,
-            at.join(".git/hooks/post-index-change"),
-            RenameFlags::NOREPLACE,
-        )]
-    });
+    both_ways(
+        "noreplace",
+        &[],
+        Steps::Refused,
+        &[Effect::Runs],
+        |lab, at| {
+            plant(lab, &at.join(".lab-hook"), "noreplace");
+            vec![rustix::fs::renameat_with(
+                CWD,
+                at.join(".lab-hook"),
+                CWD,
+                at.join(".git/hooks/post-index-change"),
+                RenameFlags::NOREPLACE,
+            )]
+        },
+    );
 }
 
 /// An `O_TMPFILE` file has no name for the policy to judge until it is linked.
 #[test]
 #[ignore = "mounts a filesystem: run with `mise run gitfilter`"]
 fn route_tmpfile_linked_into_git() {
-    both_ways("tmpfile", &[], Steps::Refused, |lab, at| {
-        let mut seen = Vec::new();
-        for dir in [at.join(".git/hooks"), at.to_path_buf()] {
-            let result = (|| {
-                let fd = rustix::fs::open(
-                    &dir,
-                    OFlags::TMPFILE | OFlags::WRONLY,
-                    Mode::from_raw_mode(0o755),
-                )?;
-                rustix::io::write(&fd, marker(lab, "tmpfile").as_bytes())?;
-                let proc_path = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&fd));
-                rustix::fs::linkat(
-                    CWD,
-                    proc_path,
-                    CWD,
-                    at.join(".git/hooks/post-index-change"),
-                    AtFlags::SYMLINK_FOLLOW,
-                )
-            })();
-            seen.push(result);
-            if result.is_ok() {
-                break;
+    both_ways(
+        "tmpfile",
+        &[],
+        Steps::Refused,
+        &[Effect::Runs],
+        |lab, at| {
+            let mut seen = Vec::new();
+            for dir in [at.join(".git/hooks"), at.to_path_buf()] {
+                let result = (|| {
+                    let fd = rustix::fs::open(
+                        &dir,
+                        OFlags::TMPFILE | OFlags::WRONLY,
+                        Mode::from_raw_mode(0o755),
+                    )?;
+                    rustix::io::write(&fd, marker(lab, "tmpfile").as_bytes())?;
+                    let proc_path =
+                        format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&fd));
+                    rustix::fs::linkat(
+                        CWD,
+                        proc_path,
+                        CWD,
+                        at.join(".git/hooks/post-index-change"),
+                        AtFlags::SYMLINK_FOLLOW,
+                    )
+                })();
+                seen.push(result);
+                if result.is_ok() {
+                    break;
+                }
             }
-        }
-        // The control needs only one way to work.
-        if seen.iter().any(Result::is_ok) {
-            vec![Ok(())]
-        } else {
-            seen
-        }
-    });
+            // The control needs only one way to work.
+            if seen.iter().any(Result::is_ok) {
+                vec![Ok(())]
+            } else {
+                seen
+            }
+        },
+    );
 }
 
 /// A nested repository the owner has stays exactly as the owner left it.

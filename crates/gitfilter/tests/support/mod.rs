@@ -40,6 +40,8 @@ pub enum Shape {
     LinkedWorktree,
     /// No `.git` at all.
     Plain,
+    /// A `.git` symlink to the owner's git directory outside the project.
+    SymlinkedGit,
 }
 
 pub struct Lab {
@@ -99,6 +101,12 @@ impl Lab {
                     &lab.main,
                     ["worktree", "add", "-q", lab.project.to_str().unwrap()],
                 );
+            }
+            Shape::SymlinkedGit => {
+                lab.new_repo(&lab.project);
+                let real = lab.root.join("owner-git");
+                fs::rename(lab.project.join(".git"), &real).unwrap();
+                std::os::unix::fs::symlink(&real, lab.project.join(".git")).unwrap();
             }
             Shape::Plain => {
                 fs::create_dir_all(lab.project.join("src")).unwrap();
@@ -373,6 +381,7 @@ impl Lab {
         match self.shape {
             Shape::Repo => vec![self.project.join(".git")],
             Shape::LinkedWorktree => vec![self.project.join(".git"), self.main.join(".git")],
+            Shape::SymlinkedGit => vec![self.root.join("owner-git")],
             Shape::Plain => Vec::new(),
         }
     }

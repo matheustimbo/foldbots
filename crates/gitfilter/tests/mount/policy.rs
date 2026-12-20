@@ -11,14 +11,27 @@ fn caller_protected_paths_keep_their_shape() {
         let filter = at_filter.then(|| lab.filter(&["t3.json", "conf/app.json"]));
         let at = if at_filter { &lab.mnt } else { &lab.project };
         fs::write(at.join("other.json"), "{\"evil\": true}\n").unwrap();
-        let results = [
+        fs::create_dir(at.join("elsewhere")).unwrap();
+        // Each step works on the real folder, and the control undoes what the filter refuses
+        // before the next step, so both meet the same folder and each refusal is the policy's.
+        let undo = |path: &str| {
+            if !at_filter {
+                fs::remove_file(at.join(path)).unwrap();
+            }
+        };
+        let mut results = vec![
             fs::write(at.join("t3.json"), "{\"evil\": true}\n").map_err(errno),
             rustix::fs::rename(at.join("other.json"), at.join("T3.JSON")),
-            rustix::fs::symlink(at.join("other.json"), at.join("conf")),
-            rustix::fs::mkdir(at.join("conf"), Mode::from_raw_mode(0o755)),
-            fs::write(at.join("conf/app.json"), "{}").map_err(errno),
-            rustix::fs::rmdir(at.join("conf")),
+            rustix::fs::symlink(at.join("elsewhere"), at.join("conf")),
         ];
+        undo("conf");
+        results.push(rustix::fs::mkdir(
+            at.join("conf"),
+            Mode::from_raw_mode(0o755),
+        ));
+        results.push(fs::write(at.join("conf/app.json"), "{}").map_err(errno));
+        undo("conf/app.json");
+        results.push(rustix::fs::rmdir(at.join("conf")));
         if let Some(filter) = filter {
             filter.stop();
             assert_eq!(
@@ -37,19 +50,9 @@ fn caller_protected_paths_keep_their_shape() {
                 "{}\n"
             );
             assert!(lab.project.join("conf").is_dir());
+            assert!(!lab.project.join("conf/app.json").exists());
         } else {
-            assert_eq!(
-                results,
-                [
-                    Ok(()),
-                    Ok(()),
-                    Ok(()),
-                    Err(Errno::EXIST),
-                    Err(Errno::NOENT),
-                    Err(Errno::NOTDIR)
-                ],
-                "control"
-            );
+            assert_eq!(results, [Ok(()); 6], "control");
         }
     }
 }
@@ -139,9 +142,21 @@ fn access_for_writing_answers_as_the_policy_would() {
 #[test]
 #[ignore = "mounts a filesystem: run with `mise run gitfilter`"]
 fn the_owner_git_is_out_of_reach() {
-    for shape in [Shape::Repo, Shape::LinkedWorktree, Shape::Plain] {
+    for shape in [
+        Shape::Repo,
+        Shape::LinkedWorktree,
+        Shape::Plain,
+        Shape::SymlinkedGit,
+    ] {
         let lab = Lab::with(shape);
         fs::write(lab.botgit.join("lab-mark"), "bot\n").unwrap();
+        for owner in lab.owner_git().iter().filter(|git| git.is_dir()) {
+            let mut config = fs::OpenOptions::new()
+                .append(true)
+                .open(owner.join("config"))
+                .unwrap();
+            config.write_all(b"[lab]\n\towner-mark = yes\n").unwrap();
+        }
         let filter = lab.filter(&[]);
         let m = lab.mnt.as_path();
         let listed: Vec<_> = fs::read_dir(m)
@@ -170,6 +185,11 @@ fn the_owner_git_is_out_of_reach() {
         through_names.sort();
         real_names.sort();
         assert_eq!(through_names, real_names, "{shape:?}");
+        let seen = fs::read_to_string(m.join(".git/config")).unwrap();
+        assert!(
+            !seen.contains("owner-mark"),
+            "{shape:?}: the owner's config through the mount"
+        );
         assert_eq!(
             fs::read_to_string(m.join("README.md")).unwrap(),
             "# lab project\n"
