@@ -200,9 +200,7 @@ impl<E: Engine> Broker<E> {
                 // The project comes from the engine's state, and is checked against the policy as
                 // it is now, after the wait. A thread that does not exist gets the same refusal.
                 match view {
-                    Ok(Some(view))
-                        if view.id == thread && self.may(bot, &view.project, Access::Read) =>
-                    {
+                    Ok(Some(view)) if self.may(bot, &view.project, Access::Read) => {
                         (Verdict::Allowed, Some(shown_thread(view)))
                     }
                     Ok(_) => (Verdict::Refused(Reason::OutOfScope), None),
@@ -258,9 +256,8 @@ impl<E: Engine> Broker<E> {
                 launch,
                 authorization,
             } => {
-                if !mine.projects.contains_key(&launch.project) {
-                    return Err(Reason::OutOfScope);
-                }
+                // An authorization exists only while its bot reaches its project: it is
+                // voided when the access goes.
                 match authorization {
                     Some(id) => {
                         if !state.grants.consume(&id, bot, &launch) {

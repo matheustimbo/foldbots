@@ -18,6 +18,13 @@ fn own_launch(prompt: &str) -> Launch {
     }
 }
 
+fn in_common() -> Launch {
+    Launch {
+        project: project("p-common"),
+        ..own_launch("in common")
+    }
+}
+
 fn launch_call(launch: &Launch, authorization: &str) -> serde_json::Value {
     json!({
         "projectId": launch.project,
@@ -177,8 +184,21 @@ async fn an_authorization_allows_one_launch_with_exactly_its_values() {
     other_value.prompt = "Delete everything.".into();
     let mut other_title = launch.clone();
     other_title.title = None;
-    let mut other_target = launch.clone();
-    other_target.project = project("p-common");
+    let other_target = Launch {
+        project: project("p-common"),
+        ..launch.clone()
+    };
+    // Blue reaches p-common too, so only the grant's bot stops it there.
+    let common = lab
+        .broker
+        .authorize(&BotId::new("green"), in_common(), Duration::from_secs(60))
+        .expect("authorize");
+    assert_eq!(
+        blue.tool("thread_launch", launch_call(&in_common(), common.as_str()))
+            .await
+            .allowed(),
+        None
+    );
     for (who, args) in [
         (&green, launch_call(&other_value, id)),
         (&green, launch_call(&other_title, id)),
@@ -233,8 +253,7 @@ async fn revoking_access_voids_pending_authorizations_for_that_project_for_good(
     let mut lab = Lab::new(&strict_policy(1, 0));
     let green = Client::new(&lab.exit_socket("green"));
     let in_green = own_launch("in green");
-    let mut in_common = own_launch("in common");
-    in_common.project = project("p-common");
+    let in_common = in_common();
     let green_bot = BotId::new("green");
     let day = Duration::from_secs(86_400);
     let voided = lab
@@ -305,4 +324,56 @@ async fn an_authorization_expires_and_needs_access_to_be_made() {
             .authorize(&BotId::new("green"), elsewhere, Duration::from_secs(60)),
         Err(AuthorizeError::NoAccess)
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_open_only_to_launches_is_not_listed_or_read() {
+    let mut policy = strict_policy(1, 2);
+    policy["bots"]["green"]["projects"]["p-blue"] = json!(["launch"]);
+    let mut lab = Lab::new(&policy);
+    let bot = Client::new(&lab.exit_socket("green"));
+    let all = bot
+        .tool("thread_list", json!({}))
+        .await
+        .allowed()
+        .expect("allowed");
+    assert!(!all.contains("t-blue"), "{all}");
+    for (tool, args) in [
+        ("thread_list", json!({ "projectId": "p-blue" })),
+        ("thread_read", json!({ "threadId": "t-blue" })),
+    ] {
+        assert_eq!(bot.tool(tool, args).await.allowed(), None, "{tool}");
+    }
+    assert!(!lab.engine.listed().contains(&project("p-blue")));
+    let launched = bot
+        .tool(
+            "thread_launch",
+            json!({ "projectId": "p-blue", "prompt": "x" }),
+        )
+        .await;
+    assert!(launched.allowed().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_reload_voids_every_pending_authorization() {
+    let mut lab = Lab::new(&strict_policy(1, 0));
+    let green = Client::new(&lab.exit_socket("green"));
+    let launch = own_launch("after a bad file");
+    let id = lab
+        .broker
+        .authorize(
+            &BotId::new("green"),
+            launch.clone(),
+            Duration::from_secs(60),
+        )
+        .expect("authorize");
+    lab.write_policy("{");
+    assert!(lab.broker.reload().is_err());
+    lab.write_policy(&strict_policy(2, 0).to_string());
+    lab.broker.reload().expect("reload");
+    let answer = green
+        .tool("thread_launch", launch_call(&launch, id.as_str()))
+        .await;
+    assert_eq!(answer.allowed(), None);
+    assert!(lab.engine.launches().is_empty());
 }
