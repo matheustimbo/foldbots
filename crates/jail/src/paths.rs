@@ -5,7 +5,7 @@ use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 
 use crate::error::JailError;
-use crate::spec::SYSTEM;
+use crate::system::SYSTEM;
 
 /// Mount points the jail makes itself. No named path may sit on or above one, or below one
 /// other than `/tmp`.

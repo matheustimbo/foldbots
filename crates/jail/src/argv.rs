@@ -4,7 +4,8 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::Command;
 
-use crate::spec::{Jail, SYSTEM};
+use crate::spec::Jail;
+use crate::system::SystemMount;
 
 #[derive(Default)]
 struct Args(Vec<OsString>);
@@ -50,13 +51,13 @@ impl Jail {
         for (name, value) in &spec.env {
             args.op("--setenv", [OsStr::new(name), value]);
         }
-        for path in SYSTEM {
-            let flag = if *path == "/usr" {
-                "--ro-bind"
-            } else {
-                "--ro-bind-try"
-            };
-            args.op(flag, [path, path]);
+        for mount in &self.system {
+            match mount {
+                SystemMount::Folder(path) => args.op("--ro-bind", [path, path]),
+                SystemMount::Link { path, target } => {
+                    args.op("--symlink", [target.as_os_str(), OsStr::new(path)]);
+                }
+            }
         }
         args.op("--proc", ["/proc"]);
         args.op("--dev", ["/dev"]);
@@ -89,7 +90,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::HOSTNAME;
-    use crate::spec::{Jail, Project, ProjectSource, ReadOnlyAt, SYSTEM, Spec};
+    use crate::spec::{Jail, Project, ProjectSource, ReadOnlyAt, Spec};
+    use crate::system::SYSTEM;
     use crate::test_support::Scratch;
 
     /// One bubblewrap option and its values.
@@ -107,7 +109,7 @@ mod tests {
             | "--unshare-net" | "--unshare-uts" | "--unshare-cgroup" | "--die-with-parent"
             | "--new-session" | "--clearenv" => 0,
             "--hostname" | "--proc" | "--dev" | "--tmpfs" | "--chdir" | "--cap-drop" => 1,
-            "--setenv" | "--bind" | "--ro-bind" | "--ro-bind-try" => 2,
+            "--setenv" | "--bind" | "--ro-bind" | "--symlink" => 2,
             other => panic!("the jail emitted {other}, which no test knows"),
         };
         let mut ops = Vec::new();
@@ -232,21 +234,45 @@ mod tests {
         assert!(has(&ops, "--tmpfs", &[OsStr::new("/tmp")]));
     }
 
+    /// What the host has at each system path: a folder, a symlink and its target, or nothing.
+    fn host_system() -> Vec<(&'static str, Option<PathBuf>)> {
+        SYSTEM
+            .iter()
+            .filter_map(|path| {
+                let meta = std::fs::symlink_metadata(path).ok()?;
+                let link = meta
+                    .file_type()
+                    .is_symlink()
+                    .then(|| std::fs::read_link(path).expect("a symlink's target"));
+                Some((*path, link))
+            })
+            .collect()
+    }
+
     #[test]
-    fn the_system_is_read_only() {
+    fn the_system_folders_are_read_only_and_its_symlinks_into_usr_stay_symlinks() {
         let ops = ops(&fixture());
-        assert!(has(
-            &ops,
-            "--ro-bind",
-            &[OsStr::new("/usr"), OsStr::new("/usr")]
-        ));
-        for path in SYSTEM.iter().filter(|p| **p != "/usr") {
+        let mut links = 0;
+        for (path, link) in host_system() {
             let path = OsStr::new(path);
-            assert!(
-                has(&ops, "--ro-bind-try", &[path, path]),
-                "missing {path:?}"
-            );
+            match link {
+                Some(target) => {
+                    links += 1;
+                    assert!(
+                        has(&ops, "--symlink", &[target.as_os_str(), path]),
+                        "{path:?} should be the symlink {target:?}"
+                    );
+                    assert!(
+                        !ops.iter()
+                            .any(|op| op.flag.contains("bind") && op.values[1] == path),
+                        "{path:?} is bound as a folder"
+                    );
+                }
+                None => assert!(has(&ops, "--ro-bind", &[path, path]), "missing {path:?}"),
+            }
         }
+        // Every Linux host this crate runs on has merged `/usr`: `/bin` and `/lib` are symlinks.
+        assert!(links >= 2, "no system symlink on this host to test");
     }
 
     #[test]
@@ -306,7 +332,11 @@ mod tests {
             .map(|op| PathBuf::from(&op.values[1]))
             .collect();
         bound.sort();
-        let mut expected: Vec<PathBuf> = SYSTEM.iter().map(PathBuf::from).collect();
+        let mut expected: Vec<PathBuf> = host_system()
+            .into_iter()
+            .filter(|(_, link)| link.is_none())
+            .map(|(path, _)| PathBuf::from(path))
+            .collect();
         expected
             .extend(["project", "state", "exit", "tools/helper"].map(|p| fixture.scratch.path(p)));
         expected.sort();
