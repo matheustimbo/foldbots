@@ -1,0 +1,291 @@
+//! The launcher's half on the host: everything it reads and makes before the bot starts, then
+//! the mount namespace, its stop, and the check that nothing is left mounted.
+
+use std::fs::{DirBuilder, File};
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::time::{Duration, Instant};
+
+use jail::{Jail, Project, ProjectSource, ReadOnlyAt, Spec, View};
+use rustix::process::{Pid, Signal, getpgid, kill_process, kill_process_group};
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+
+use crate::botgit::{self, OBJECTS_INSIDE};
+use crate::inner::{self, Plan, eventually, exit_code};
+use crate::mounts::holders;
+use crate::owner::{self, Error, Git, error};
+use crate::protect::{self, Protected};
+use crate::settings::Settings;
+
+/// How long a stop may take before everything left in the namespace is killed.
+const STOP_GRACE: Duration = Duration::from_secs(30);
+
+/// What the launcher found and made before the bot starts.
+pub struct Prepared {
+    pub protected: Vec<Protected>,
+    pub owner: Option<owner::Owner>,
+}
+
+/// Reads the owner's repository and config, writes the report of protected paths, and makes the
+/// bot's git directory and the mount point. Runs nothing the bot has touched.
+pub fn prepare(settings: &Settings) -> Result<Prepared, Error> {
+    let git = Git {
+        program: settings.tools.git.clone(),
+        env: Vec::new(),
+    };
+    let owner = owner::read(&git, &settings.project)?;
+    let protected = protect::find(&git, &settings.project, &settings.protect)?;
+    let private = settings.private();
+    let report = serde_json::json!({ "protected": protected }).to_string();
+    let partial = private.report().with_extension("partial");
+    std::fs::write(&partial, report + "\n")
+        .and_then(|()| std::fs::rename(&partial, private.report()))
+        .map_err(|e| error!("cannot write {}: {e}", private.report().display()))?;
+    botgit::ensure(&private.git(), owner.as_ref())?;
+    let mount = private.mount();
+    if !mount.exists() {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&mount)
+            .map_err(|e| error!("cannot make {}: {e}", mount.display()))?;
+    }
+    Ok(Prepared { protected, owner })
+}
+
+/// Runs the bot's provider with `args` and returns the status to exit with.
+pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
+    let private = settings.private();
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(private.lock())
+        .map_err(|e| error!("cannot open {}: {e}", private.lock().display()))?;
+    lock.try_lock().map_err(|_| {
+        error!(
+            "another launcher runs this bot ({})",
+            private.root().display()
+        )
+    })?;
+    let left = holders(&private.mount());
+    if !left.is_empty() {
+        return Err(error!(
+            "{} is still mounted, in the mount namespace of process {left:?}. Stop it first",
+            private.mount().display()
+        ));
+    }
+    let args =
+        crate::mcp::strip_servers(args, &settings.strip_mcp_servers).map_err(|e| error!("{e}"))?;
+    let prepared = prepare(settings)?;
+    let jail = jail(settings, &prepared, &args)?;
+    let plan = Plan {
+        mount: private.mount(),
+        daemon: daemon_args(settings, &prepared.protected)?,
+        path: std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".into()),
+        bwrap: settings.tools.bwrap.clone(),
+        jail: text(jail.args())?,
+    };
+    let plan_json = serde_json::to_string(&plan).map_err(|e| error!("the plan: {e}"))?;
+    let status = run_namespace(settings, &plan_json)?;
+    confirm_unmounted(settings)?;
+    drop(lock);
+    Ok(status)
+}
+
+fn text(args: Vec<std::ffi::OsString>) -> Result<Vec<String>, Error> {
+    args.into_iter()
+        .map(|a| {
+            a.into_string()
+                .map_err(|a| error!("the argument {a:?} is not UTF-8"))
+        })
+        .collect()
+}
+
+fn daemon_args(settings: &Settings, protected: &[Protected]) -> Result<Vec<String>, Error> {
+    let private = settings.private();
+    let path = |p: &Path| {
+        p.to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| error!("the path {} is not UTF-8", p.display()))
+    };
+    let mut args = vec![
+        path(&settings.tools.gitfilter)?,
+        "--project".into(),
+        path(&settings.project)?,
+        "--bot-git".into(),
+        path(&private.git())?,
+        "--mount".into(),
+        path(&private.mount())?,
+    ];
+    for protect in protect::paths(protected) {
+        args.extend(["--protect".into(), protect]);
+    }
+    Ok(args)
+}
+
+/// The jail over the filter's view, with the owner's objects read-only at [`OBJECTS_INSIDE`].
+fn jail(settings: &Settings, prepared: &Prepared, args: &[String]) -> Result<Jail, Error> {
+    let entry = &settings.tools.entry;
+    let mut read_only: Vec<ReadOnlyAt> = settings
+        .read_only
+        .iter()
+        .cloned()
+        .map(ReadOnlyAt::from)
+        .collect();
+    if !settings.read_only.iter().any(|p| entry.starts_with(p)) {
+        read_only.push(entry.clone().into());
+    }
+    if let Some(owner) = &prepared.owner {
+        read_only.push(ReadOnlyAt {
+            source: owner.objects(),
+            inside: OBJECTS_INSIDE.into(),
+        });
+    }
+    let socket_dir = settings
+        .socket
+        .parent()
+        .ok_or_else(|| error!("the socket has no folder"))?;
+    let mut entry_args = vec![
+        settings.socket.clone().into_os_string(),
+        settings.port.to_string().into(),
+        settings.provider.clone().into_os_string(),
+    ];
+    entry_args.extend(args.iter().map(Into::into));
+    let private = settings.private();
+    let spec = Spec {
+        project: Project {
+            inside: settings.inside().to_path_buf(),
+            source: ProjectSource::View(View {
+                mount: private.mount(),
+                project: settings.project.clone(),
+                git: private.git(),
+            }),
+        },
+        state: settings.state.clone(),
+        socket_dir: socket_dir.to_path_buf(),
+        read_only,
+        env: settings
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), v.into()))
+            .collect(),
+        program: entry.clone(),
+        args: entry_args,
+    };
+    Jail::new(spec, &settings.home).map_err(|e| error!("{e}"))
+}
+
+/// Starts this program's inner half in a new user, mount and PID namespace that holds
+/// `CAP_SYS_ADMIN` only inside it, and waits for it. A stop signal goes to the inner half, which
+/// stops the jail and the filter; past [`STOP_GRACE`] the namespace is killed whole.
+fn run_namespace(settings: &Settings, plan: &str) -> Result<i32, Error> {
+    let me = std::env::current_exe().map_err(|e| error!("this program's own path: {e}"))?;
+    let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
+    let mut outer = Command::new(&settings.tools.bwrap)
+        .args([
+            "--unshare-user",
+            "--unshare-pid",
+            "--die-with-parent",
+            "--cap-add",
+            "CAP_SYS_ADMIN",
+            "--dev-bind",
+            "/",
+            "/",
+            "--proc",
+            "/proc",
+            "--",
+        ])
+        .arg(&me)
+        .arg("inner")
+        .arg(plan)
+        .env_clear()
+        .env("PATH", path)
+        .process_group(0)
+        .spawn()
+        .map_err(|e| error!("cannot start {}: {e}", settings.tools.bwrap.display()))?;
+    let group = Pid::from_raw(outer.id() as i32).ok_or_else(|| error!("no process ID"))?;
+    let signalled = Arc::new(AtomicI32::new(0));
+    forward_signals(Arc::clone(&signalled), group, me)?;
+    let status = outer
+        .wait()
+        .map_err(|e| error!("wait for the namespace: {e}"))?;
+    match signalled.load(Ordering::SeqCst) {
+        0 => Ok(exit_code(status)),
+        signal => Ok(128 + signal),
+    }
+}
+
+fn forward_signals(signalled: Arc<AtomicI32>, group: Pid, me: PathBuf) -> Result<(), Error> {
+    let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP])
+        .map_err(|e| error!("cannot watch signals: {e}"))?;
+    std::thread::Builder::new()
+        .name("signals".into())
+        .spawn(move || {
+            for signal in signals.forever() {
+                let first = signalled.swap(signal, Ordering::SeqCst) == 0;
+                match inner_pid(&me, group) {
+                    Some(inner) => {
+                        let _ = kill_process(inner, Signal::TERM);
+                    }
+                    None => {
+                        let _ = kill_process_group(group, Signal::KILL);
+                    }
+                }
+                if first {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(STOP_GRACE);
+                        let _ = kill_process_group(group, Signal::KILL);
+                    });
+                }
+            }
+        })
+        .map(|_| ())
+        .map_err(|e| error!("cannot start the signal thread: {e}"))
+}
+
+/// The inner half's host process ID: the process of the namespace's group that runs this
+/// program as `inner`. The namespace has its own `/proc`, so the inner half cannot tell it.
+fn inner_pid(me: &Path, group: Pid) -> Option<Pid> {
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse().ok())
+            .and_then(Pid::from_raw)
+        else {
+            continue;
+        };
+        if getpgid(Some(pid)).ok() != Some(group) {
+            continue;
+        }
+        let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        let mut args = cmdline.split(|b| *b == 0);
+        if args.next() == Some(me.as_os_str().as_encoded_bytes()) && args.next() == Some(b"inner") {
+            return Some(pid);
+        }
+    }
+    None
+}
+
+/// The mount namespace ends with its last process. Waits until no process of this machine keeps
+/// a mount at the mount point.
+fn confirm_unmounted(settings: &Settings) -> Result<(), Error> {
+    let mount = settings.private().mount();
+    if eventually(Instant::now() + inner::STOP_DEADLINE, || {
+        holders(&mount).is_empty()
+    }) {
+        Ok(())
+    } else {
+        Err(error!(
+            "{} is still mounted in process {:?}",
+            mount.display(),
+            holders(&mount)
+        ))
+    }
+}

@@ -780,6 +780,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "launch"
+version = "0.0.0"
+dependencies = [
+ "gitfilter",
+ "jail",
+ "rustix",
+ "serde",
+ "serde_json",
+ "signal-hook",
+ "tempfile",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

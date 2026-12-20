@@ -1,0 +1,170 @@
+//! Removes named MCP servers from a provider's `--mcp-config` arguments before it starts, so a
+//! credential the engine put there never enters the jail.
+
+use std::fmt;
+
+use serde_json::Value;
+
+const FLAG: &str = "--mcp-config";
+
+/// Why the arguments cannot be filtered. The launcher refuses to start the provider then.
+#[derive(Debug, PartialEq, Eq)]
+pub enum McpError {
+    /// A `--mcp-config` value is not an inline JSON object, such as a file path. The launcher
+    /// cannot tell what it names, so it does not pass it on.
+    NotInline(usize),
+    /// A `--mcp-config` value is a JSON object whose `mcpServers` is not an object.
+    BadServers(usize),
+}
+
+impl fmt::Display for McpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            McpError::NotInline(at) => write!(
+                f,
+                "the provider's argument {at} is a {FLAG} value that is not an inline JSON object, so the servers to remove cannot be found in it"
+            ),
+            McpError::BadServers(at) => write!(
+                f,
+                "the provider's argument {at} is a {FLAG} value whose mcpServers is not an object"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for McpError {}
+
+/// Returns `args` with every server named in `strip` removed from each `--mcp-config` value.
+///
+/// A value follows `--mcp-config` as the next arguments up to one that starts with `-`, as a
+/// variadic option takes them, or comes in one argument as `--mcp-config=VALUE`. Each must be a
+/// JSON object; its `mcpServers` object loses the named keys and the rest is passed on. With
+/// nothing to strip, the arguments pass unchanged and unread.
+pub fn strip_servers(args: &[String], strip: &[String]) -> Result<Vec<String>, McpError> {
+    if strip.is_empty() {
+        return Ok(args.to_vec());
+    }
+    let mut out = Vec::with_capacity(args.len());
+    let mut in_values = false;
+    for (at, arg) in args.iter().enumerate() {
+        if arg == FLAG {
+            in_values = true;
+            out.push(arg.clone());
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix(&format!("{FLAG}=")) {
+            in_values = false;
+            out.push(format!("{FLAG}={}", strip_one(value, strip, at)?));
+            continue;
+        }
+        if in_values && !arg.starts_with('-') {
+            out.push(strip_one(arg, strip, at)?);
+            continue;
+        }
+        in_values = false;
+        out.push(arg.clone());
+    }
+    Ok(out)
+}
+
+fn strip_one(value: &str, strip: &[String], at: usize) -> Result<String, McpError> {
+    let Ok(Value::Object(mut config)) = serde_json::from_str::<Value>(value) else {
+        return Err(McpError::NotInline(at));
+    };
+    match config.get_mut("mcpServers") {
+        None => {}
+        Some(Value::Object(servers)) => {
+            for name in strip {
+                servers.remove(name);
+            }
+        }
+        Some(_) => return Err(McpError::BadServers(at)),
+    }
+    Ok(Value::Object(config).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{McpError, strip_servers};
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn strip(items: &[&str]) -> Vec<String> {
+        strip_servers(&args(items), &args(&["engine"])).expect("filtered")
+    }
+
+    const BOTH: &str = r#"{"mcpServers":{"engine":{"type":"http","headers":{"Authorization":"Bearer secret-token"}},"own":{"command":"x"}}}"#;
+
+    fn servers(value: &str) -> Vec<String> {
+        let parsed: serde_json::Value = serde_json::from_str(value).expect("JSON");
+        let mut names: Vec<String> = parsed["mcpServers"]
+            .as_object()
+            .expect("servers")
+            .keys()
+            .cloned()
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn the_named_server_is_removed_and_the_others_stay() {
+        let out = strip(&["-p", "--mcp-config", BOTH, "--verbose"]);
+        assert_eq!(out[..2], args(&["-p", "--mcp-config"]));
+        assert_eq!(servers(&out[2]), ["own"]);
+        assert!(!out[2].contains("secret-token"));
+        assert_eq!(out[3], "--verbose");
+    }
+
+    #[test]
+    fn the_equals_form_and_several_values_are_filtered() {
+        let out = strip(&[&format!("--mcp-config={BOTH}")]);
+        let value = out[0].strip_prefix("--mcp-config=").expect("kept the flag");
+        assert_eq!(servers(value), ["own"]);
+        let out = strip(&["--mcp-config", BOTH, BOTH, "--x", BOTH]);
+        assert_eq!(servers(&out[1]), ["own"]);
+        assert_eq!(servers(&out[2]), ["own"]);
+        assert_eq!(out[4], BOTH, "after the next option a value is no config");
+    }
+
+    #[test]
+    fn a_value_that_is_not_inline_json_is_refused() {
+        let error = strip_servers(
+            &args(&["--mcp-config", "/home/u/mcp.json"]),
+            &args(&["engine"]),
+        )
+        .expect_err("a path");
+        assert_eq!(error, McpError::NotInline(1));
+        let error = strip_servers(&args(&["--mcp-config=[1]"]), &args(&["engine"]))
+            .expect_err("not an object");
+        assert_eq!(error, McpError::NotInline(0));
+        let error = strip_servers(
+            &args(&["--mcp-config", r#"{"mcpServers":[]}"#]),
+            &args(&["engine"]),
+        )
+        .expect_err("servers not an object");
+        assert_eq!(error, McpError::BadServers(1));
+    }
+
+    #[test]
+    fn with_nothing_to_strip_the_arguments_pass_unread() {
+        let given = args(&["--mcp-config", "/a/path", "x"]);
+        assert_eq!(strip_servers(&given, &[]).expect("unread"), given);
+    }
+
+    #[test]
+    fn other_arguments_are_untouched() {
+        let given = args(&["--model", "m", "--", BOTH]);
+        assert_eq!(
+            strip(
+                &args(&["--model", "m", "--", BOTH])
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+            ),
+            given
+        );
+    }
+}
