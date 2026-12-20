@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::T3Error;
 use crate::ids::{QuestionId, RuntimeRequestId, ThreadId};
 use crate::model::open_enum;
 use crate::rpc::{DismissRequest, Reply, RespondToRequest};
@@ -258,6 +259,90 @@ impl Question {
             Answer::Text(_) if !self.allow_custom_answer => Err(AnswerError::NoOwnWords(id())),
             _ => Ok(()),
         }
+    }
+}
+
+/// Why T3 Code refused an answer or a dismiss, as far as T3 Code lets the cases be told apart.
+///
+/// T3 Code looks a request up by thread and id together, so an id from another thread reads the
+/// same as an id it never made. A dismiss says even less: a missing request, another thread's,
+/// and one already answered all read the same.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RequestRefusal {
+    /// The thread has no request with this id: it never had one, or the id is another thread's.
+    #[error("the thread has no request with this id")]
+    NotFound,
+    /// The request no longer waits: it was answered, by this client or another, or it ended.
+    #[error("the request no longer waits for an answer")]
+    Ended(RequestStatus),
+    /// The thread does not exist.
+    #[error("the thread does not exist")]
+    ThreadNotFound,
+    /// A dismiss of a question that does not wait: missing, another thread's, or answered.
+    #[error("the question does not wait for an answer")]
+    NotWaiting,
+    /// A dismiss of a question the run waits on. Answer it, or stop the turn.
+    #[error("the question needs an answer")]
+    NeedsAnswer,
+    /// Feedback the request does not take, from a provider that does not support it.
+    #[error("the request does not take feedback")]
+    FeedbackNotTaken,
+}
+
+impl RequestRefusal {
+    /// Reads a refusal of [`RespondToRequest`] or [`DismissRequest`] from the error T3 Code
+    /// answered with. `None` for any other error, including a refusal the adapter does not know.
+    pub fn read(error: &T3Error) -> Option<Self> {
+        let T3Error::Rejected {
+            tag: "orchestration.dispatchCommand",
+            cause,
+        } = error
+        else {
+            return None;
+        };
+        let failure = cause
+            .as_array()?
+            .iter()
+            .find(|part| part["_tag"] == "Fail")?;
+        let error = &failure["error"];
+        if error["_tag"] != "OrchestrationV2DispatchCommandError" {
+            return None;
+        }
+        if error["cause"]["cause"]["name"] == "ProjectionStoreThreadNotFoundError" {
+            return Some(Self::ThreadNotFound);
+        }
+        let detail = error["detail"].as_str()?;
+        match error["commandType"].as_str()? {
+            "runtime-request.respond" => Self::of_respond(detail),
+            "thread.user-input.dismiss" => match detail {
+                "This question has already been answered." => Some(Self::NotWaiting),
+                "This question needs an answer. Answer it or stop the turn." => {
+                    Some(Self::NeedsAnswer)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The request id is in the middle of the text and can hold anything, so the text is read by
+    /// how it starts and how it ends.
+    fn of_respond(detail: &str) -> Option<Self> {
+        if detail == "Feedback requires a live approval that supports it and a decline decision." {
+            return Some(Self::FeedbackNotTaken);
+        }
+        let about_request = detail.strip_prefix("Runtime request ")?;
+        if about_request.ends_with(" was not found.") {
+            return Some(Self::NotFound);
+        }
+        let (_, status) = about_request.strip_suffix('.')?.rsplit_once(" is ")?;
+        let word = !status.is_empty()
+            && status.len() <= 32
+            && status.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+        if !word {
+            return None;
+        }
+        serde_json::from_value(status.into()).ok().map(Self::Ended)
     }
 }
 
@@ -826,5 +911,140 @@ mod tests {
         let mut value = projection(vec![], vec![]);
         value.as_object_mut().map(|o| o.remove("runtimeRequests"));
         assert!(serde_json::from_value::<PendingRequests>(value).is_err());
+    }
+
+    const RESPOND: &str = "runtime-request.respond";
+    const DISMISS: &str = "thread.user-input.dismiss";
+
+    /// A refusal as T3 Code 0.1.17 and 0.1.16 word it, with the reason given in `detail`.
+    fn refused(command_type: &str, detail: &str) -> T3Error {
+        T3Error::Rejected {
+            tag: "orchestration.dispatchCommand",
+            cause: json!([{ "_tag": "Fail", "error": {
+                "_tag": "OrchestrationV2DispatchCommandError",
+                "cause": {
+                    "cause": detail,
+                    "message": "Failed to dispatch orchestration command.",
+                    "name": "OrchestratorDispatchError"
+                },
+                "commandId": "c",
+                "commandType": command_type,
+                "detail": detail,
+                "message": detail
+            }}]),
+        }
+    }
+
+    /// A command for a thread T3 Code has no projection of.
+    fn thread_missing(command_type: &str) -> T3Error {
+        let detail = "No orchestration projection exists for thread t-9.";
+        T3Error::Rejected {
+            tag: "orchestration.dispatchCommand",
+            cause: json!([{ "_tag": "Fail", "error": {
+                "_tag": "OrchestrationV2DispatchCommandError",
+                "cause": {
+                    "cause": { "message": detail, "name": "ProjectionStoreThreadNotFoundError" },
+                    "message": "Failed to load orchestration projection for thread t-9.",
+                    "name": "OrchestratorProjectionError"
+                },
+                "commandId": "c",
+                "commandType": command_type,
+                "detail": detail,
+                "message": detail
+            }}]),
+        }
+    }
+
+    #[test]
+    fn an_unknown_request_is_refused_as_not_found() {
+        let error = refused(RESPOND, "Runtime request r-unknown was not found.");
+        assert_eq!(RequestRefusal::read(&error), Some(RequestRefusal::NotFound));
+    }
+
+    #[test]
+    fn a_request_that_ended_is_refused_with_its_status() {
+        for (status, expected) in [
+            ("resolved", RequestStatus::Resolved),
+            ("expired", RequestStatus::Expired),
+            ("cancelled", RequestStatus::Cancelled),
+        ] {
+            let error = refused(RESPOND, &format!("Runtime request r-1 is {status}."));
+            assert_eq!(
+                RequestRefusal::read(&error),
+                Some(RequestRefusal::Ended(expected))
+            );
+        }
+    }
+
+    #[test]
+    fn a_request_id_that_reads_like_a_refusal_is_read_by_how_the_text_ends() {
+        let error = refused(RESPOND, "Runtime request a is resolved. was not found.");
+        assert_eq!(RequestRefusal::read(&error), Some(RequestRefusal::NotFound));
+    }
+
+    #[test]
+    fn a_missing_thread_is_refused_as_thread_not_found() {
+        for command_type in [RESPOND, DISMISS] {
+            assert_eq!(
+                RequestRefusal::read(&thread_missing(command_type)),
+                Some(RequestRefusal::ThreadNotFound)
+            );
+        }
+    }
+
+    #[test]
+    fn a_dismiss_is_refused_as_not_waiting_or_as_needing_an_answer() {
+        let answered = refused(DISMISS, "This question has already been answered.");
+        let live = refused(
+            DISMISS,
+            "This question needs an answer. Answer it or stop the turn.",
+        );
+        assert_eq!(
+            RequestRefusal::read(&answered),
+            Some(RequestRefusal::NotWaiting)
+        );
+        assert_eq!(
+            RequestRefusal::read(&live),
+            Some(RequestRefusal::NeedsAnswer)
+        );
+    }
+
+    #[test]
+    fn feedback_the_request_does_not_take_is_refused() {
+        let error = refused(
+            RESPOND,
+            "Feedback requires a live approval that supports it and a decline decision.",
+        );
+        assert_eq!(
+            RequestRefusal::read(&error),
+            Some(RequestRefusal::FeedbackNotTaken)
+        );
+    }
+
+    #[test]
+    fn a_refusal_the_adapter_does_not_know_is_not_read() {
+        let unknown = [
+            refused(RESPOND, "The provider for this project is disabled."),
+            refused(RESPOND, "Runtime request r-1 is resolved, maybe."),
+            refused("thread.stop", "Runtime request r-1 was not found."),
+            refused(DISMISS, "Runtime request r-1 was not found."),
+            T3Error::Rejected {
+                tag: "orchestration.getThreadProjection",
+                cause: json!([{ "_tag": "Fail", "error": {
+                    "commandType": RESPOND, "detail": "Runtime request r-1 was not found."
+                }}]),
+            },
+            T3Error::Disconnected,
+        ];
+        for error in unknown {
+            assert_eq!(RequestRefusal::read(&error), None, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_shows_nothing_the_server_sent() {
+        let error = refused(RESPOND, "Runtime request secret-request-id is resolved.");
+        let refusal = RequestRefusal::read(&error).expect("read");
+        assert!(!format!("{refusal} {refusal:?}").contains("secret-request-id"));
     }
 }

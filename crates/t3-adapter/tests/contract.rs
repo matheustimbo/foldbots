@@ -11,14 +11,16 @@ use serde_json::json;
 use support::*;
 use t3_adapter::cli::Scope;
 use t3_adapter::command::Command;
-use t3_adapter::ids::{CommandId, MessageId, ProviderInstanceId, QuestionId, ThreadId};
+use t3_adapter::ids::{
+    CommandId, MessageId, ProviderInstanceId, QuestionId, RuntimeRequestId, ThreadId,
+};
 use t3_adapter::model::{
     Actor, CreationSource, ProviderInstance, ProviderInstanceConfig, Role, Settings, ThreadEvent,
     ThreadStreamItem,
 };
 use t3_adapter::requests::{
     Answer, AnswerError, ApprovalDecision, Ask, PendingRequest, QuestionOption, RequestKind,
-    ResponseCapability,
+    RequestRefusal, RequestStatus, ResponseCapability,
 };
 use t3_adapter::rpc::{
     DispatchCommand, GetPendingRequests, GetSettings, Rpc, SearchThreads, SettingsPatch,
@@ -1132,6 +1134,106 @@ async fn t3_code_passes_on_an_answer_the_request_did_not_offer() {
         assert_eq!(
             answers_received(&lab, 2).await[1],
             json!({ "answers": { "color": { "answers": ["Green"] } } })
+        );
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// What T3 Code refused, read as a [`RequestRefusal`].
+async fn refused<R: Rpc>(client: &T3Client, call: R) -> RequestRefusal
+where
+    R::Response: std::fmt::Debug,
+{
+    let error = client.call(call).await.expect_err("T3 Code refuses it");
+    RequestRefusal::read(&error).unwrap_or_else(|| panic!("an unread refusal: {error:?}"))
+}
+
+/// Each refusal T3 Code can tell apart reads as its own case. An id from another thread reads as
+/// one T3 Code never made, because T3 Code looks a request up by thread and id together.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_refused_answer_says_why_as_far_as_t3_code_tells() {
+    each_binary(|bin| async move {
+        let lab = Lab::start_with_scripted_provider(&bin, SCRIPTED_CODEX).await;
+        let client = lab.operator().await;
+        let answering = lab.operator().await;
+        let (project, command) = scripted_thread(&lab, &client).await;
+        let quiet = scripted_thread_in(&client, &project).await;
+        start_run(&client, &command, "please lab-ask:command").await;
+        let [request] = wait_for_pending(&client, &command)
+            .await
+            .try_into()
+            .expect("one");
+
+        let unknown = PendingRequest {
+            id: RuntimeRequestId::new("lab-no-such-request"),
+            ..request.clone()
+        };
+        let elsewhere = PendingRequest {
+            thread_id: quiet.clone(),
+            ..request.clone()
+        };
+        let no_thread = PendingRequest {
+            thread_id: ThreadId::random(),
+            ..request.clone()
+        };
+        let accept = |request: &PendingRequest| {
+            request
+                .decide(ApprovalDecision::Accept)
+                .expect("accept is offered")
+        };
+        assert_eq!(
+            refused(&client, accept(&unknown)).await,
+            RequestRefusal::NotFound
+        );
+        assert_eq!(
+            refused(&client, accept(&elsewhere)).await,
+            RequestRefusal::NotFound
+        );
+        assert_eq!(
+            refused(&client, accept(&no_thread)).await,
+            RequestRefusal::ThreadNotFound
+        );
+        assert_eq!(
+            refused(&client, no_thread.dismiss()).await,
+            RequestRefusal::ThreadNotFound
+        );
+        let feedback = request
+            .decline_with_feedback("not now")
+            .expect("decline is offered");
+        assert_eq!(
+            refused(&client, feedback).await,
+            RequestRefusal::FeedbackNotTaken
+        );
+
+        answering
+            .call(request.decide(ApprovalDecision::Decline).expect("offered"))
+            .await
+            .expect("decline");
+        assert_eq!(
+            refused(&client, accept(&request)).await,
+            RequestRefusal::Ended(RequestStatus::Resolved)
+        );
+
+        let question = scripted_thread_in(&client, &project).await;
+        start_run(&client, &question, "please lab-ask:question").await;
+        let [asked] = wait_for_pending(&client, &question)
+            .await
+            .try_into()
+            .expect("one");
+        assert_eq!(
+            refused(&client, asked.dismiss()).await,
+            RequestRefusal::NeedsAnswer
+        );
+        let red = BTreeMap::from([(QuestionId::new("color"), Answer::Choice("Red".into()))]);
+        answering
+            .call(asked.answer(red).expect("Red is offered"))
+            .await
+            .expect("answer");
+        assert_eq!(
+            refused(&client, asked.dismiss()).await,
+            RequestRefusal::NotWaiting
         );
         lab.finish().await;
     })
