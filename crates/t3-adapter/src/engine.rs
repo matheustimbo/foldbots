@@ -2,9 +2,12 @@
 //!
 //! - **Listing** runs `t3 thread list --project <id> --json`, the call the proof used. The
 //!   adapter reads `id` and `title` of each entry and ignores the rest.
-//! - **Reading** is `orchestration.getThreadProjection` with the messages. Any error, a thread T3
-//!   Code does not have among them, reaches the broker as [`EngineError`], which it refuses the
-//!   same way as a thread it does not reach.
+//! - **Locating** a thread is `orchestration.getThreadProjection` with no fields: the thread's
+//!   summary, its project among it, and none of its messages. The broker asks this first, so a
+//!   thread it refuses has nothing of its content loaded into this process.
+//! - **Reading** is `orchestration.getThreadProjection` with the messages, asked only for a thread
+//!   the broker allowed. Any error, a thread T3 Code does not have among them, reaches the broker
+//!   as [`EngineError`], which it refuses the same way as a thread it does not reach.
 //! - **Launching** dispatches `thread.create` on the bot's own provider instance, whose binary is
 //!   the bot's confinement launcher, then `message.dispatch` that starts the run. A bot with no
 //!   instance in [`T3Engine::new`]'s table cannot launch. If the call is dropped between the two
@@ -27,7 +30,7 @@ use crate::command::{
 };
 use crate::ids::{CommandId, MessageId, ProjectId, ThreadId};
 use crate::model::{self, Actor, CreationSource, ThreadProjection};
-use crate::rpc::{DispatchCommand, GetThreadProjection};
+use crate::rpc::{DispatchCommand, GetThreadProjection, GetThreadSummary};
 
 /// The title of a launched thread whose bot gave none.
 pub const DEFAULT_TITLE: &str = "Delegated work";
@@ -60,6 +63,17 @@ impl Engine for T3Engine {
             .await
             .map_err(|_| EngineError)?;
         entries(&stdout)
+    }
+
+    async fn locate(
+        &self,
+        thread: &broker::ThreadId,
+    ) -> Result<Option<broker::ProjectId>, EngineError> {
+        let request = GetThreadSummary::new(ThreadId::new(thread.as_str()));
+        let summary = self.client.call(request).await.map_err(|_| EngineError)?;
+        broker::ProjectId::parse(summary.thread.project_id.as_str())
+            .map(Some)
+            .map_err(|_| EngineError)
     }
 
     async fn thread(&self, thread: &broker::ThreadId) -> Result<Option<ThreadView>, EngineError> {

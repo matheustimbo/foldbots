@@ -130,9 +130,18 @@ pub trait Engine: Send + Sync + 'static {
         project: &ProjectId,
     ) -> impl Future<Output = Result<Vec<ThreadEntry>, EngineError>> + Send;
 
-    /// One thread and the project it lives in, from the engine's own state, or `None` when the
-    /// engine has no such thread. The broker checks the project against the policy, so this is
-    /// the state the policy is checked against.
+    /// The project a thread lives in, from the engine's own state, or `None` when the engine has
+    /// no such thread. This is the state the policy is checked against: the broker asks it first
+    /// and refuses a thread outside the bot's reach before any of its content is fetched, so a
+    /// forbidden thread and a missing one cost the engine the same one lookup.
+    fn locate(
+        &self,
+        thread: &ThreadId,
+    ) -> impl Future<Output = Result<Option<ProjectId>, EngineError>> + Send;
+
+    /// One thread with its title and messages, or `None` when the engine has no such thread. The
+    /// broker asks only for a thread [`Engine::locate`] placed where the bot may read, and checks
+    /// the project in the answer again.
     fn thread(
         &self,
         thread: &ThreadId,

@@ -59,6 +59,7 @@ struct World {
     threads: Vec<ThreadView>,
     listed: Vec<ProjectId>,
     looked_up: Vec<ThreadId>,
+    fetched: Vec<ThreadId>,
     launches: Vec<(BotId, Launch)>,
     mode: LaunchMode,
     /// The next listing says it has its answer, then waits to be released before it returns it.
@@ -130,8 +131,14 @@ impl FakeEngine {
         self.world().listed.clone()
     }
 
+    /// The threads whose project the broker asked for.
     pub fn looked_up(&self) -> Vec<ThreadId> {
         self.world().looked_up.clone()
+    }
+
+    /// The threads whose content the broker asked for.
+    pub fn fetched(&self) -> Vec<ThreadId> {
+        self.world().fetched.clone()
     }
 }
 
@@ -184,9 +191,19 @@ impl Engine for FakeEngine {
         Ok(entries)
     }
 
-    async fn thread(&self, thread: &ThreadId) -> Result<Option<ThreadView>, EngineError> {
+    async fn locate(&self, thread: &ThreadId) -> Result<Option<ProjectId>, EngineError> {
         let mut world = self.world();
         world.looked_up.push(thread.clone());
+        Ok(world
+            .threads
+            .iter()
+            .find(|t| t.id == *thread)
+            .map(|t| t.project.clone()))
+    }
+
+    async fn thread(&self, thread: &ThreadId) -> Result<Option<ThreadView>, EngineError> {
+        let mut world = self.world();
+        world.fetched.push(thread.clone());
         Ok(world.threads.iter().find(|t| t.id == *thread).cloned())
     }
 

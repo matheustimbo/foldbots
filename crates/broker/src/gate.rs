@@ -268,19 +268,10 @@ impl<E: Engine> Broker<E> {
                 Ok(value) => (Verdict::Allowed, Some(value)),
                 Err(reason) => (Verdict::Refused(reason), None),
             },
-            Plan::Read(thread) => {
-                let deadline = Instant::now() + self.0.timing.call_deadline;
-                let view = bounded(deadline, self.0.engine.thread(&thread)).await;
-                // The project comes from the engine's state, and is checked against the policy as
-                // it is now, after the wait. A thread that does not exist gets the same refusal.
-                match view {
-                    Ok(Some(view)) if self.may(bot, &view.project, Access::Read) => {
-                        (Verdict::Allowed, Some(shown_thread(view)))
-                    }
-                    Ok(_) => (Verdict::Refused(Reason::OutOfScope), None),
-                    Err(reason) => (Verdict::Refused(reason), None),
-                }
-            }
+            Plan::Read(thread) => match self.read(bot, &thread).await {
+                Ok(value) => (Verdict::Allowed, Some(value)),
+                Err(reason) => (Verdict::Refused(reason), None),
+            },
             Plan::Launch(launch) => {
                 let deadline = Instant::now() + self.0.timing.call_deadline;
                 entry.verdict = Verdict::Unknown(Reason::Dropped);
@@ -378,6 +369,21 @@ impl<E: Engine> Broker<E> {
             }
         }?;
         Ok((plan, permit))
+    }
+
+    /// One thread, if the bot may read it. Its project comes from the engine's state and is
+    /// checked against the policy as it is after each wait. A thread that does not exist gets the
+    /// same refusal as one out of reach, and neither has its content fetched.
+    async fn read(&self, bot: &BotId, thread: &ThreadId) -> Result<Value, Reason> {
+        let deadline = Instant::now() + self.0.timing.call_deadline;
+        let project = bounded(deadline, self.0.engine.locate(thread)).await?;
+        if !project.is_some_and(|project| self.may(bot, &project, Access::Read)) {
+            return Err(Reason::OutOfScope);
+        }
+        match bounded(deadline, self.0.engine.thread(thread)).await? {
+            Some(view) if self.may(bot, &view.project, Access::Read) => Ok(shown_thread(view)),
+            _ => Err(Reason::OutOfScope),
+        }
     }
 
     /// The threads of `projects`, each project checked against the policy again once the engine

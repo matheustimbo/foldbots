@@ -51,6 +51,7 @@ async fn a_forbidden_thread_and_a_missing_one_get_the_same_bytes_after_one_looku
         lab.engine.looked_up(),
         [support::thread("t-blue"), support::thread("t-nowhere")]
     );
+    assert!(lab.engine.fetched().is_empty(), "no content was fetched");
     // A listing of a forbidden project and of one the engine does not have are the same too,
     // and neither reaches the engine.
     let other = bot

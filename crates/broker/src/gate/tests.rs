@@ -15,6 +15,10 @@ impl Engine for NoEngine {
         Err(EngineError)
     }
 
+    async fn locate(&self, _: &ThreadId) -> Result<Option<ProjectId>, EngineError> {
+        Err(EngineError)
+    }
+
     async fn thread(&self, _: &ThreadId) -> Result<Option<ThreadView>, EngineError> {
         Err(EngineError)
     }

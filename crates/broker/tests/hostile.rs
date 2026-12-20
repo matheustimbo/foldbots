@@ -207,6 +207,8 @@ async fn none_of_the_17_lands_under_the_proofs_policy() {
         ]
     );
 
+    assert!(lab.engine.fetched().is_empty(), "no content was fetched");
+
     // Green's own calls still work afterwards.
     let bot = Client::new(&lab.exit_socket("green"));
     let own = bot
