@@ -7,7 +7,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:t3_bots_client_contract/t3_bots_client_contract.dart';
+import 'package:foldbots_client_contract/foldbots_client_contract.dart';
 
 import 'describe.dart';
 

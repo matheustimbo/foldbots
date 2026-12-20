@@ -59,11 +59,11 @@ mkdir -p "$fresh"
 cp -R "$ts" "$fresh/ts"
 cp -R "$dart_pkg" "$fresh/dart"
 node "$crate/codegen/schema2code.mjs" "$crate/schema.json" \
-  --ts "$fresh/ts/src/index.ts" --dart "$fresh/dart/lib/t3_bots_client_contract.dart"
-dart format --output=write "$fresh/dart/lib/t3_bots_client_contract.dart" > /dev/null
+  --ts "$fresh/ts/src/index.ts" --dart "$fresh/dart/lib/foldbots_client_contract.dart"
+dart format --output=write "$fresh/dart/lib/foldbots_client_contract.dart" > /dev/null
 stale=0
 diff -u "$ts/src/index.ts" "$fresh/ts/src/index.ts" >&2 || stale=1
-diff -u "$dart_pkg/lib/t3_bots_client_contract.dart" "$fresh/dart/lib/t3_bots_client_contract.dart" >&2 || stale=1
+diff -u "$dart_pkg/lib/foldbots_client_contract.dart" "$fresh/dart/lib/foldbots_client_contract.dart" >&2 || stale=1
 [ "$stale" = 0 ] || fail "the generated TypeScript or Dart is stale. $regenerate"
 echo "   ok: nothing is stale"
 
@@ -87,7 +87,7 @@ for addition in event-kind enum-value; do
   cp -R "$dart_pkg" "$grown/dart"
   node scripts/client-contract-grow-schema.mjs "$crate/schema.json" "$grown/schema.json" "$addition"
   node "$crate/codegen/schema2code.mjs" "$grown/schema.json" \
-    --ts "$grown/ts/src/index.ts" --dart "$grown/dart/lib/t3_bots_client_contract.dart"
+    --ts "$grown/ts/src/index.ts" --dart "$grown/dart/lib/foldbots_client_contract.dart"
   expect_failure "TypeScript stops compiling when the contract gains an $addition" \
     "check/describe.ts.*not assignable to parameter of type 'never'" in_dir "$grown/ts" tsc -p .
   expect_failure "Dart stops compiling when the contract gains an $addition" \

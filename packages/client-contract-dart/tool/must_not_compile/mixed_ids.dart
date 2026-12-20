@@ -1,6 +1,6 @@
 // Must fail analysis: ids are distinct types. `client-contract-check` expects one
 // argument_type_not_assignable for each line marked with it.
-import 'package:t3_bots_client_contract/t3_bots_client_contract.dart';
+import 'package:foldbots_client_contract/foldbots_client_contract.dart';
 
 void rename(BotId bot) {}
 

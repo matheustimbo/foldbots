@@ -1,4 +1,4 @@
-//! The contract between the t3-bots service and its clients.
+//! The contract between the FoldBots service and its clients.
 //!
 //! A client sends [`CommandEnvelope`]s and renders the stream of [`EventEnvelope`]s it receives.
 //! Every rule lives in the service. The web client (TypeScript) and the mobile client (Dart) use
@@ -68,7 +68,7 @@ pub fn schema() -> serde_json::Value {
     serde_json::json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$comment": "Generated from crates/client-contract by `mise run client-contract-gen`. Do not edit.",
-        "title": "t3-bots client contract",
+        "title": "FoldBots client contract",
         "x-contract-version": CONTRACT_VERSION,
         "x-roots": ["CommandEnvelope", "EventEnvelope"],
         "$defs": defs,

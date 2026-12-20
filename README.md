@@ -1,4 +1,4 @@
-# t3-bots
+# FoldBots
 
 Always-on bots that work through your own [T3 Code](https://github.com/pingdotgg/t3code) servers.
 

@@ -8,7 +8,7 @@ cd "$root"
 
 crate=crates/client-contract
 ts=packages/client-contract-ts/src/index.ts
-dart_out=packages/client-contract-dart/lib/t3_bots_client_contract.dart
+dart_out=packages/client-contract-dart/lib/foldbots_client_contract.dart
 
 cargo run --quiet -p client-contract -- write
 node "$crate/codegen/schema2code.mjs" "$crate/schema.json" --ts "$ts" --dart "$dart_out"
