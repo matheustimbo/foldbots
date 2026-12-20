@@ -21,6 +21,10 @@ pub enum JailError {
     CoversHome { path: PathBuf, what: &'static str },
     /// A path sits on, above or below a folder the jail mounts itself.
     System { path: PathBuf, what: &'static str },
+    /// A folder the jail binds is not a folder.
+    NotADirectory { path: PathBuf, what: &'static str },
+    /// A folder the jail binds read-write is, or sits below, one that host programs trust.
+    Trusted { path: PathBuf, what: &'static str },
     /// One bound path sits on or below another.
     Nested {
         path: PathBuf,
@@ -69,6 +73,14 @@ impl fmt::Display for JailError {
             JailError::System { path, what } => write!(
                 f,
                 "the {what} {} sits on, above or below a folder the jail mounts itself",
+                path.display()
+            ),
+            JailError::NotADirectory { path, what } => {
+                write!(f, "the {what} {} is not a folder", path.display())
+            }
+            JailError::Trusted { path, what } => write!(
+                f,
+                "the {what} {} would be writable, and host programs trust it or a folder above it",
                 path.display()
             ),
             JailError::Nested {

@@ -1,9 +1,12 @@
 //! What a jail holds, and the checks that turn a [`Spec`] into a [`Jail`].
 
-use std::ffi::{OsStr, OsString};
-use std::path::{Component, Path, PathBuf};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 use crate::error::JailError;
+use crate::paths::{
+    Bound, apart, canonical, folder, has_nul, lexically_normal, outside_home_and_system, untrusted,
+};
 
 /// Everything a jail holds. [`Jail::new`] checks it.
 #[derive(Debug, Clone)]
@@ -60,42 +63,34 @@ pub struct Jail {
 /// not have is skipped.
 pub const SYSTEM: &[&str] = &["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64"];
 
-/// Mount points the jail makes itself. No named path may sit on or above one, or below one
-/// other than `/tmp`.
-const SPECIAL: &[&str] = &["/proc", "/dev", "/tmp"];
-
 impl Jail {
     /// Checks `spec` against the host, with `home` as the owner's home folder.
     ///
-    /// Every path the jail binds must be absolute and canonical, and must exist as it is named.
-    /// No bound path may be `/`, `home` or a folder above it, may sit on, above or below a
-    /// system folder, `/proc` or `/dev`, or may sit on or below another bound path.
+    /// Every path the jail binds must be absolute and canonical, byte for byte, and must exist as
+    /// it is named; the project's source, the state and the socket folder must be folders. On the
+    /// host and inside alike, no bound path may be `/`, `home` or a folder above it, may sit on,
+    /// above or below a system folder, `/proc` or `/dev`, or may sit on or below another bound
+    /// path. A host folder bound read-write may not be, or sit below, a folder that host programs
+    /// trust: `/etc`, `/usr`, `/opt`, `/var` (but `/var/tmp`), `/run`, `/srv`, `/root`, `/boot`
+    /// and the system folders.
     pub fn new(spec: Spec, home: &Path) -> Result<Jail, JailError> {
         let home = canonical(home, "home")?;
-        canonical(spec.project.source.path(), "project source")?;
+        folder(spec.project.source.path(), "project source")?;
         lexically_normal(&spec.project.inside, "project")?;
-        canonical(&spec.state, "state")?;
-        canonical(&spec.socket_dir, "socket folder")?;
+        folder(&spec.state, "state")?;
+        folder(&spec.socket_dir, "socket folder")?;
         for path in &spec.read_only {
             canonical(path, "read-only path")?;
         }
-        outside_home_and_system("project source", spec.project.source.path(), &home)?;
-        let bound = bound_paths(&spec);
-        for (what, path) in &bound {
-            outside_home_and_system(what, path, &home)?;
+        let (host, inside) = (host_paths(&spec), inside_paths(&spec));
+        for bound in host.iter().chain(&inside) {
+            outside_home_and_system(bound, &home)?;
         }
-        for (i, (what, path)) in bound.iter().enumerate() {
-            for (other_what, other) in &bound[i + 1..] {
-                if path.starts_with(other) || other.starts_with(path) {
-                    return Err(JailError::Nested {
-                        path: path.to_path_buf(),
-                        what,
-                        other: other.to_path_buf(),
-                        other_what,
-                    });
-                }
-            }
+        for bound in &host {
+            untrusted(bound)?;
         }
+        apart(&host, |_, _| false)?;
+        apart(&inside, |_, _| false)?;
         if !spec.program.is_absolute() {
             return Err(JailError::RelativeProgram(spec.program.clone()));
         }
@@ -119,81 +114,42 @@ impl Jail {
     }
 }
 
-/// Every path bound inside the jail, as the jail sees it.
-fn bound_paths(spec: &Spec) -> Vec<(&'static str, &Path)> {
+/// Every path bound from the host, as the host sees it.
+fn host_paths(spec: &Spec) -> Vec<Bound<'_>> {
     let mut bound = vec![
-        ("project", spec.project.inside.as_path()),
-        ("state", spec.state.as_path()),
-        ("socket folder", spec.socket_dir.as_path()),
+        Bound {
+            what: "project source",
+            path: spec.project.source.path(),
+            writable: true,
+        },
+        Bound {
+            what: "state",
+            path: &spec.state,
+            writable: true,
+        },
+        Bound {
+            what: "socket folder",
+            path: &spec.socket_dir,
+            writable: false,
+        },
     ];
-    bound.extend(
-        spec.read_only
-            .iter()
-            .map(|p| ("read-only path", p.as_path())),
-    );
+    bound.extend(spec.read_only.iter().map(|path| Bound {
+        what: "read-only path",
+        path,
+        writable: false,
+    }));
     bound
 }
 
-fn outside_home_and_system(what: &'static str, path: &Path, home: &Path) -> Result<(), JailError> {
-    if home.starts_with(path) {
-        return Err(JailError::CoversHome {
-            path: path.to_path_buf(),
-            what,
-        });
-    }
-    for special in SYSTEM.iter().chain(SPECIAL) {
-        let special = Path::new(special);
-        let below = path.starts_with(special) && special != Path::new("/tmp");
-        if below || special.starts_with(path) {
-            return Err(JailError::System {
-                path: path.to_path_buf(),
-                what,
-            });
-        }
-    }
-    Ok(())
-}
-
-/// Checks that `path` is absolute, exists, and is its own canonical form: no symlink, `.` or
-/// `..` anywhere in it.
-fn canonical(path: &Path, what: &'static str) -> Result<PathBuf, JailError> {
-    lexically_normal(path, what)?;
-    match std::fs::canonicalize(path) {
-        Ok(found) if found == path => Ok(found),
-        Ok(found) => Err(JailError::NotCanonical {
-            path: path.to_path_buf(),
-            what,
-            canonical: Some(found),
-        }),
-        Err(source) => Err(JailError::Missing {
-            path: path.to_path_buf(),
-            what,
-            source,
-        }),
-    }
-}
-
-fn lexically_normal(path: &Path, what: &'static str) -> Result<(), JailError> {
-    let bytes = path.as_os_str().as_encoded_bytes();
-    let normal = path.is_absolute()
-        && path
-            .components()
-            .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
-        && (bytes == b"/" || !bytes.ends_with(b"/"))
-        && !bytes.windows(2).any(|w| w == b"//");
-    if normal && !has_nul(path.as_os_str()) {
-        Ok(())
-    } else {
-        Err(JailError::NotCanonical {
-            path: path.to_path_buf(),
-            what,
-            canonical: None,
-        })
-    }
-}
-
-fn has_nul(value: &OsStr) -> bool {
-    value.as_encoded_bytes().contains(&0)
+/// Every path bound inside the jail, as the jail sees it.
+fn inside_paths(spec: &Spec) -> Vec<Bound<'_>> {
+    let mut bound = host_paths(spec);
+    bound[0] = Bound {
+        what: "project",
+        path: &spec.project.inside,
+        writable: true,
+    };
+    bound
 }
 
 #[cfg(test)]
@@ -441,5 +397,108 @@ mod tests {
         let error = check(&scratch, |s| s.program = Path::new("/usr/bin/a\0b").into())
             .expect_err("nul program");
         assert!(matches!(error, JailError::Nul(_)), "{error}");
+    }
+
+    #[test]
+    fn dot_segments_and_repeated_or_trailing_slashes_are_refused() {
+        let scratch = Scratch::new();
+        let root = scratch.root().display().to_string();
+        scratch.dir("state");
+        for path in [
+            format!("{root}/./state"),
+            format!("{root}/state/."),
+            format!("{root}//state"),
+            format!("{root}/state/"),
+        ] {
+            let error =
+                check(&scratch, |s| s.state = path.clone().into()).expect_err("not canonical");
+            assert!(
+                matches!(error, JailError::NotCanonical { what: "state", .. }),
+                "{path}: {error}"
+            );
+        }
+        let error = check(&scratch, |s| s.project.inside = "/.".into()).expect_err("/.");
+        assert!(
+            matches!(
+                error,
+                JailError::NotCanonical {
+                    what: "project",
+                    ..
+                }
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_project_source_is_held_to_the_nesting_rule_on_the_host() {
+        let scratch = Scratch::new();
+        let source = scratch.dir("outer/src");
+        type Set = fn(&mut Spec, PathBuf);
+        let cases: [(&str, Set); 4] = [
+            ("outer/src/exit", |s, p| s.socket_dir = p),
+            ("outer/src/state", |s, p| s.state = p),
+            ("outer/src/tools", |s, p| s.read_only = vec![p]),
+            ("outer", |s, p| s.state = p),
+        ];
+        for (path, set) in cases {
+            let path = scratch.dir(path);
+            let error = check(&scratch, |s| {
+                s.project = Project {
+                    inside: "/srv/project".into(),
+                    source: ProjectSource::Folder(source.clone()),
+                };
+                set(s, path.clone());
+            })
+            .expect_err("nested on the host");
+            assert!(
+                matches!(error, JailError::Nested { .. }),
+                "{}: {error}",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn named_folders_must_be_folders() {
+        let scratch = Scratch::new();
+        let file = scratch.file("a-file");
+        type Set = fn(&mut Spec, PathBuf);
+        let cases: [(&str, Set); 3] = [
+            ("project source", |s, p| {
+                s.project.source = ProjectSource::Folder(p)
+            }),
+            ("state", |s, p| s.state = p),
+            ("socket folder", |s, p| s.socket_dir = p),
+        ];
+        for (what, set) in cases {
+            let error = check(&scratch, |s| set(s, file.clone())).expect_err("a file");
+            assert!(
+                matches!(error, JailError::NotADirectory { what: w, .. } if w == what),
+                "{what}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_writable_folder_a_host_program_trusts_is_refused() {
+        let scratch = Scratch::new();
+        for path in ["/etc", "/run", "/var", "/srv", "/opt"] {
+            let path = std::fs::canonicalize(path).expect("exists on the Linux hosts we test");
+            let error = check(&scratch, |s| project_at(s, path.clone())).expect_err("trusted");
+            assert!(
+                matches!(error, JailError::Trusted { .. }),
+                "{}: {error}",
+                path.display()
+            );
+            let error = check(&scratch, |s| s.state = path.clone()).expect_err("trusted");
+            assert!(
+                matches!(error, JailError::Trusted { what: "state", .. }),
+                "{}: {error}",
+                path.display()
+            );
+        }
+        let passwd = std::fs::canonicalize("/etc/passwd").expect("exists");
+        check(&scratch, |s| s.read_only = vec![passwd]).expect("read-only is fine");
     }
 }

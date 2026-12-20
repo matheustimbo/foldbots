@@ -95,6 +95,7 @@
 mod argv;
 mod entry;
 mod error;
+mod paths;
 mod spec;
 #[cfg(test)]
 mod test_support;
