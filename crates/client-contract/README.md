@@ -26,9 +26,9 @@ mise run client-contract-check  # everything below, in all three languages
 `client-contract-check` runs four steps:
 
 1. **Generator tests.** These are `node --test` over `codegen/`. They cover the behavior of the generated code in both languages, strict compilation of the output, and a refusal for each shape the generator does not support.
-2. **Up to date.** The step regenerates everything and fails if any file changed.
+2. **Up to date.** The step generates everything into a temporary directory and fails if a committed file differs. It never writes to the working tree.
 3. **Type-level checks.**
-   - Mixed-up ids do not compile in Rust, TypeScript, or Dart.
+   - Mixed-up ids do not compile in Rust, TypeScript, or Dart. In Dart, each line of `tool/must_not_compile/mixed_ids.dart` marked `// error: <code>` must raise that error.
    - The step adds an event kind and an enum value to a copy of the schema. The exhaustive matches in `check/describe.ts` and `tool/describe.dart` must then stop compiling, and the Rust matches in `label.rs` must refuse a missing arm.
 4. **Round trip and compatibility.** TypeScript and Dart decode and re-encode every fixture of every recorded version. Then `client-contract verify` compares their output with Rust's. It also checks that each language refused every input in `must-reject/`, and prints the counts per language.
 
