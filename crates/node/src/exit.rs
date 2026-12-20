@@ -22,6 +22,7 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use crate::error::ExitError;
 use crate::route::{Route, route};
+use crate::socket;
 use crate::upstream::{Upstream, drop_hop_by_hop};
 
 /// The socket's file name inside the exit's directory.
@@ -106,9 +107,8 @@ struct Shared<T> {
 impl Exit {
     /// Binds the socket and starts serving. Call it inside a Tokio runtime.
     pub fn open<T: ToolsEndpoint>(config: ExitConfig, tools: T) -> Result<Self, ExitError> {
-        std::fs::create_dir_all(&config.dir).map_err(ExitError::io("create socket directory"))?;
         let socket = config.dir.join(SOCKET_NAME);
-        let listener = UnixListener::bind(&socket).map_err(ExitError::io("bind exit socket"))?;
+        let listener = socket::bind(&config.dir, &socket)?;
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()

@@ -3,6 +3,7 @@
 pub mod error;
 pub mod exit;
 pub mod route;
+mod socket;
 pub mod upstream;
 
 pub use error::ExitError;

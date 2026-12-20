@@ -18,6 +18,14 @@ pub enum ExitError {
     #[error("credential file {path}: {reason}")]
     InvalidCredential { path: PathBuf, reason: &'static str },
 
+    /// Something already sits where the socket goes, and it is not a leftover socket.
+    #[error("{path} exists and is a {kind}, not a leftover socket; refusing to remove it")]
+    SocketPathTaken { path: PathBuf, kind: &'static str },
+
+    /// The socket's directory is a symlink or not a directory.
+    #[error("socket directory {path}: {reason}")]
+    InvalidSocketDir { path: PathBuf, reason: &'static str },
+
     /// A file system or network call failed.
     #[error("{context}: {source}")]
     Io {
