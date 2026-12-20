@@ -105,7 +105,14 @@ and no `supportsFeedback`.
   `reason`, optional `options`) or `user_input_request` (`questions`). Only `status: "pending"`
   waits. (`requests_of_each_kind_are_read_while_they_wait`)
 - Codex approvals come with no `options`. T3 Code's own client then offers `cancel`, `decline`,
-  `acceptForSession`, and `accept`, and the adapter offers the same four.
+  `acceptForSession`, and `accept`, and the adapter offers the same four. They are the client's
+  default, not options Codex offered, and the adapter gives them only to the approval kinds it
+  knows (`command`, `file-read`, `file-change`, `permission`, `mcp-elicitation`).
+- T3 Code's client pairs a `user_input` request only with a `user_input_request` item, an
+  approval only with an `approval_request` item, and skips `auth_refresh` and
+  `dynamic_tool_call` (`threadRequests.ts`, read in the source). The adapter joins the same way.
+  Any other kind, or an item of the wrong type, reads as `Ask::Unread`, which it does not answer.
+  (unit tests)
 - An option's answer is its `value`, or its `label` when it has none, as in T3 Code's client.
 
 ### The stream

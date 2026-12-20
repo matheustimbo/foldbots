@@ -197,8 +197,10 @@ pub enum Ask {
     Approval(Approval),
     /// Questions for the owner.
     Questions(Vec<Question>),
-    /// A request whose question this adapter does not read, such as a kind T3 Code added later.
-    /// It can be shown and not answered.
+    /// A request the adapter does not answer: a kind it does not show as an approval or as
+    /// questions (`auth_refresh`, `dynamic_tool_call`, which T3 Code's own client skips, or one
+    /// T3 Code adds later), or one whose turn item has not arrived or is of a type its kind does
+    /// not take. Its id, kind, and time can be shown. Every answer and dismiss of it is refused.
     Unread,
 }
 
@@ -221,7 +223,8 @@ impl Approval {
     }
 
     /// The answers this request accepts. When the provider names none, these are the four that
-    /// T3 Code's own client offers: cancel, decline, accept for the session, and accept.
+    /// T3 Code's own client offers then: cancel, decline, accept for the session, and accept.
+    /// They are the client's default, not options the provider offered.
     pub fn options(&self) -> &[ApprovalOption] {
         &self.options
     }
@@ -692,7 +695,7 @@ pub(crate) fn pending(
             response_capability: record.response_capability.clone(),
             ask: items
                 .iter()
-                .find_map(|item| item.ask_for(&record.id))
+                .find_map(|item| item.ask_for(record))
                 .unwrap_or(Ask::Unread),
         })
         .collect()
@@ -709,29 +712,41 @@ impl TurnItem {
         }
     }
 
-    /// What this item asks, if it is the item of `request`.
-    fn ask_for(&self, request: &RuntimeRequestId) -> Option<Ask> {
+    /// What this item asks, if it is the item of `record` and of the type its kind takes: an
+    /// approval for an approval kind this adapter knows, questions for `user_input`.
+    fn ask_for(&self, record: &RequestRecord) -> Option<Ask> {
+        use RequestKind::*;
         match self {
             Self::Approval {
                 request_id,
                 prompt,
                 reason,
                 options,
-            } if request_id == request => Some(Ask::Approval(Approval {
-                prompt: prompt.clone(),
-                reason: reason.clone(),
-                options: options.clone().unwrap_or_else(default_approval_options),
-            })),
+            } if request_id == &record.id
+                && matches!(
+                    record.kind,
+                    Command | FileRead | FileChange | Permission | McpElicitation
+                ) =>
+            {
+                Some(Ask::Approval(Approval {
+                    prompt: prompt.clone(),
+                    reason: reason.clone(),
+                    options: options.clone().unwrap_or_else(default_approval_options),
+                }))
+            }
             Self::Questions {
                 request_id,
                 questions,
-            } if request_id == request => Some(Ask::Questions(questions.clone())),
+            } if request_id == &record.id && record.kind == UserInput => {
+                Some(Ask::Questions(questions.clone()))
+            }
             _ => None,
         }
     }
 }
 
-/// What T3 Code's own client offers for an approval whose provider names no options.
+/// What T3 Code's own client offers for an approval of a kind it knows whose provider names no
+/// options. The provider offered none of them: they are the client's default.
 fn default_approval_options() -> Vec<ApprovalOption> {
     [
         (ApprovalDecision::Cancel, "Cancel"),
@@ -945,6 +960,49 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].kind, RequestKind::Other("telepathy".into()));
         assert_eq!(found[0].ask, Ask::Unread);
+    }
+
+    /// T3 Code's own client shows an approval only for the approval kinds and questions only for
+    /// `user_input`, and skips `auth_refresh` and `dynamic_tool_call`. An item of the wrong type,
+    /// or a kind the adapter does not know, gives a request that can be shown and not answered,
+    /// so it can never be approved for the session on options T3 Code's client would not offer.
+    #[test]
+    fn a_request_joins_only_an_item_that_fits_its_kind() {
+        for (kind, item) in [
+            ("auth_refresh", approval_item(REQUEST)),
+            ("dynamic_tool_call", approval_item(REQUEST)),
+            ("telepathy", approval_item(REQUEST)),
+            ("user_input", approval_item(REQUEST)),
+            ("command", question_item(REQUEST)),
+            ("permission", question_item(REQUEST)),
+        ] {
+            let request = one(projection(
+                vec![record(REQUEST, kind, "pending")],
+                vec![item],
+            ));
+            assert_eq!(request.ask(), &Ask::Unread, "{kind}");
+            assert_eq!(
+                request.decide(ApprovalDecision::AcceptForSession).err(),
+                Some(AnswerError::WrongAsk),
+                "{kind}"
+            );
+        }
+        for kind in [
+            "command",
+            "file-read",
+            "file-change",
+            "permission",
+            "mcp-elicitation",
+        ] {
+            let request = one(projection(
+                vec![record(REQUEST, kind, "pending")],
+                vec![approval_item(REQUEST)],
+            ));
+            let Ask::Approval(approval) = request.ask() else {
+                panic!("{kind}: {request:?}")
+            };
+            assert_eq!(approval.options(), default_options(), "{kind}");
+        }
     }
 
     #[test]
