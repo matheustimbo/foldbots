@@ -190,12 +190,15 @@ impl Upstream {
             // reqwest's default keeps every idle connection, for 90 seconds.
             .pool_max_idle_per_host(IDLE_UPSTREAM_CONNECTIONS)
             // Set in code, so that a Cargo feature another crate of the workspace turns on for
-            // reqwest cannot change them. HTTP/1 only, even if `http2` is compiled in: no `h2`
-            // in ALPN. No retry of a call on reqwest's own, even of an HTTP/2 refusal. HTTPS
-            // only when the origin is HTTPS. And no decompression of an answer in the host's
-            // memory: these four exist without their features and do nothing then, and with a
-            // feature on they turn it off, so they also stop reqwest from adding
-            // `accept-encoding` to a call.
+            // reqwest cannot change them. rustls as the TLS backend: with `native-tls` also
+            // compiled in, reqwest's default would switch to it (`TlsBackend::default` in
+            // reqwest's `tls.rs`). HTTP/1 only, even if `http2` is compiled in: no `h2` in ALPN.
+            // No retry of a call on reqwest's own, even of an HTTP/2 refusal. HTTPS only when
+            // the origin is HTTPS. And no decompression of an answer in the host's memory:
+            // these four exist without their features and do nothing then, and with a feature
+            // on they turn it off, so they also stop reqwest from adding `accept-encoding` to a
+            // call.
+            .tls_backend_rustls()
             .http1_only()
             .retry(reqwest::retry::never())
             .https_only(self.origin.scheme() == "https")
