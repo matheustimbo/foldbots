@@ -63,8 +63,8 @@
 //! - **A launch is not reconciled.** When the engine fails or times out, the launch is logged as
 //!   [`Verdict::Unknown`]; finding whether the thread exists is the caller's job.
 //! - **Model calls are not judged here.** A model call can name the model API's server-side tools,
-//!   which reach the network on the host's credential. Closing that needs the exit to read model
-//!   bodies; see the evidence of this unit.
+//!   which reach the network on the host's credential. Closing that needs the exit to read each
+//!   model call's body and ask a policy check, which this crate does not offer yet.
 //! - **No `Origin` check.** The MCP spec asks a server to check `Origin` against DNS rebinding.
 //!   The exit does not pass `Origin` on, and its socket is reached by no browser.
 //! - **No session, no resumption.** No `Mcp-Session-Id` is issued, `Last-Event-ID` is ignored,

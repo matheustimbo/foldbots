@@ -1,5 +1,5 @@
 //! The tools a bot sees, one row each: name, description, schema, and the parse from a call's
-//! arguments to a [`Call`]. Another tool family is more rows here and more [`Call`] variants.
+//! arguments to a `Call`. Another tool family is more rows here and more `Call` variants.
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
