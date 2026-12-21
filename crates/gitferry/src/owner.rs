@@ -172,14 +172,14 @@ impl Owner<'_> {
     }
 
     /// A new staging folder inside the owner's object folder, where an import's pack is written
-    /// and checked before it moves in: see [`crate::store`].
-    pub(crate) fn staging(&self) -> Result<Staging, Error> {
-        Staging::new(&self.objects())
+    /// and checked before it moves in with the modes `shared` gives: see [`crate::store`].
+    pub(crate) fn staging(&self, shared: Shared) -> Result<Staging, Error> {
+        Staging::new(&self.objects(), shared)
     }
 
     /// What the owner's `core.sharedRepository` makes of a received pack's modes. Its last value
     /// counts, as git reads it (`exp3/config-valueless-2.56.1.log`).
-    fn shared(&self, deadline: Instant) -> Result<Shared, Error> {
+    pub(crate) fn shared(&self, deadline: Instant) -> Result<Shared, Error> {
         let output = self
             .git()
             .args([
@@ -212,9 +212,10 @@ impl Owner<'_> {
 
     /// Checks the pack at `pack`, inside `staging`, with the owner's `git index-pack --strict`,
     /// every object and link, then moves it into the owner's `objects/pack` with the modes the
-    /// owner's `core.sharedRepository` gives, its index last, so git sees it whole or not at all,
-    /// and tells `charge` its bytes. A pack git refuses is a refusal. Whether it wrote to the
-    /// owner's store: not when a whole pack of the same name was there already.
+    /// staging folder was made with, its index last, so git sees it whole or not at all, and
+    /// tells `charge` its bytes. A pack git refuses is a refusal. Whether it wrote to the
+    /// owner's store: not when a whole pack of the same name was there already, or another
+    /// import was moving it in.
     pub(crate) fn receive(
         &self,
         staging: &mut Staging,
@@ -223,7 +224,6 @@ impl Owner<'_> {
         charge: &Charge,
         deadline: Instant,
     ) -> Result<bool, Error> {
-        let shared = self.shared(deadline)?;
         let bytes = std::fs::metadata(pack).map_or(0, |m| m.len());
         let promoted: Vec<String> = FSCK_ERRORS.iter().map(|id| format!("{id}=error")).collect();
         let output = self
@@ -241,7 +241,7 @@ impl Owner<'_> {
         if !name.bytes().all(|b| b.is_ascii_hexdigit()) || name.is_empty() {
             return Err(Error::Failed("index-pack named no pack".into()));
         }
-        match staging.land(pack, &name, &self.objects().join("pack"), shared)? {
+        match staging.land(pack, &name, &self.objects().join("pack"))? {
             Landed::Moved => {
                 charge.landed(bytes);
                 Ok(true)

@@ -262,8 +262,26 @@ pub fn import(
             "the branch clashes with another of the bot's",
         ));
     }
+    // The owner's repository changes only with the time kept for it, for a caller still
+    // waiting, and while the ref holds what the checks read with no lock on it. Checked before
+    // a pack is built, so a branch that cannot move costs none, and again right before the pack
+    // moves in.
+    let ready = || -> Result<(), Error> {
+        if caller.cancelled() || Instant::now() >= checks_end {
+            return Err(Error::Deadline);
+        }
+        if owner.read_ref(&name, end)? != old {
+            return Err(Error::Moved);
+        }
+        if owner.locked(&name) {
+            return Err(Error::Locked);
+        }
+        Ok(())
+    };
+    ready()?;
     let mut staging = if new_objects > 0 {
-        Some(owner.staging()?)
+        let shared = owner.shared(checks_end)?;
+        Some(owner.staging(shared)?)
     } else {
         None
     };
@@ -272,18 +290,7 @@ pub fn import(
         Some(pack) => quarantine.pack(&import.commit, &base, pack)?,
         None => 0,
     };
-    // From here on the owner's repository changes: only with the time kept for it, only for a
-    // caller still waiting, and only while the ref still holds what the checks read, so a pack
-    // is not written for an update that cannot succeed.
-    if caller.cancelled() || Instant::now() >= checks_end {
-        return Err(Error::Deadline);
-    }
-    if owner.read_ref(&name, end)? != old {
-        return Err(Error::Moved);
-    }
-    if owner.locked(&name) {
-        return Err(Error::Locked);
-    }
+    ready()?;
     let written = match (staging.as_mut(), pack.filter(|_| count > 0)) {
         (Some(staging), Some(pack)) => {
             owner.receive(staging, &pack, settings.limits.memory, charge, end)?

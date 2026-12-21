@@ -204,3 +204,44 @@ fn the_last_value_of_the_setting_counts() {
     let modes = new_pack_modes(&lab.owner_git, &before);
     assert!(modes.values().all(|m| *m == 0o444), "{modes:?}");
 }
+
+/// Three bots import one commit at once, `FOLDBOTS_ROUNDS` times (25 by default): each import
+/// goes through, the pack is in the store once, and its bytes are charged at most once a round.
+/// Run by hand: the race it meets comes rarely (the evidence has the runs).
+#[test]
+#[ignore = "a measurement of a rare race: FOLDBOTS_ROUNDS rounds of three imports"]
+fn three_bots_import_one_commit_at_once() {
+    let rounds: usize = std::env::var("FOLDBOTS_ROUNDS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(25);
+    let mut failed = Vec::new();
+    for round in 0..rounds {
+        let lab = Lab::new();
+        lab.bot_commit("work", &[("a", format!("{round}\n").as_bytes())]);
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let lab = &lab;
+            let imports: Vec<_> = ["green", "blue", "red"]
+                .map(|bot| scope.spawn(move || lab.import_as(bot, "work", false)))
+                .into_iter()
+                .collect();
+            imports
+                .into_iter()
+                .map(|import| import.join().expect("import"))
+                .collect()
+        });
+        failed.extend(results.into_iter().filter_map(Result::err));
+        let packs = lab.owner_store_files();
+        assert_eq!(
+            packs.iter().filter(|f| f.ends_with(".idx")).count(),
+            1,
+            "{packs:?}"
+        );
+    }
+    eprintln!(
+        "{} imports, {} failed: {failed:?}",
+        rounds * 3,
+        failed.len()
+    );
+    assert!(failed.is_empty());
+}

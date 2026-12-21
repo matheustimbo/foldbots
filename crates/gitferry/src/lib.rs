@@ -113,36 +113,41 @@
 //!
 //! # Import
 //!
-//! The new objects are packed in the quarantine (none, and nothing reaches the owner's store, when
-//! the owner holds them all), staged in a folder of the owner's object store and indexed there,
-//! then moved into `objects/pack` by renames that never replace a file, the index last, each file
-//! with the mode git's own receive gives it under the owner's `core.sharedRepository` (a value
-//! git refuses, or one this crate does not read, fails the import before anything is written).
-//! A staging folder on another filesystem than `objects/pack` fails the import the same way. A
-//! move that fails takes back only the files this import moved, none once an index of that name
-//! is in place; a whole pack of the same name already there is left as it is, and nothing is
-//! charged. The next import removes what a dead one left: the staging folder and the `.pack` and
-//! `.rev` it moved with no `.idx` beside them, recognised by its lock and its list (see the
-//! `store` module). `refs/foldbots/<bot>/<branch>` is set by
-//! compare-and-swap on its old value, never through a symbolic ref. The ref is read again just
-//! before the receive, so a pack is not written for an update that can no longer succeed; the
-//! pack's bytes go to the broker's [`broker::Charge`] once it is in the store, whatever follows.
-//! A race lost after the receive (`Moved`) leaves the pack: this crate does not remove a pack
-//! from a live store, where another import or the owner's own git may already rely on its
-//! objects; git's own `gc` and `prune` drop what no ref reaches, and the bytes were charged.
-//! Once something was written, an import that fails, a deadline included, is `Failed`, never
-//! an outcome that says nothing changed. The checks end
-//! [`Limits::owner_time`] before the deadline; an import with less left, or whose caller left,
-//! ends before the owner's repository changes. A git that writes there is asked to end
-//! (`SIGTERM`) at the deadline, so it removes its locks, and killed [`limits::GRACE`] later.
-//! A git that cannot act on the ask in time, as one stuck in a call the kernel does not return
-//! from, is killed holding its lock, and the lock file stays: the import is then `Locked`, and so
-//! is every later import of that branch, before it writes anything, until the owner removes
-//! `refs/foldbots/<bot>/<branch>.lock` under the git directory (`reftable/tables.list.lock` in a
-//! reftable repository) once no git runs there. Git names the same file when it meets the lock
-//! (`Unable to create '…/work.lock': File exists`). This crate never removes a lock file.
-//! Nothing else of the owner's changes: not the work tree, the index, `HEAD`, a branch or the
-//! config.
+//! Every check that needs no pack runs before one is built: the time kept for the owner's side and
+//! a caller still waiting, the namespaced ref where the checks read it, no lock on it, and the
+//! owner's `core.sharedRepository`. A branch that cannot move costs no pack, however often the bot
+//! asks. The new objects are then packed in the quarantine (none, and nothing reaches the owner's
+//! store, when the owner holds them all), staged in a folder of the owner's object store and
+//! indexed there, then moved into `objects/pack` by renames that never replace a file
+//! (`RENAME_NOREPLACE`), the index last, each file with the mode git's own receive gives it under
+//! the owner's `core.sharedRepository` (a value git refuses, or one this crate does not read, fails
+//! the import before anything is written). A staging folder on another filesystem than
+//! `objects/pack`, or on one that does not refuse a rename over a file (some network and FUSE
+//! filesystems), fails the import the same way, before the pack is built. A move that meets another
+//! import's file of the same pack waits a moment for that import's index, and the pack is then
+//! present, charged to neither the second import nor a third. A move that fails takes back only the
+//! files this import moved, none once an index of that name is in place; a whole pack of the same
+//! name already there is left as it is, and nothing is charged. The next import removes what a dead
+//! one left: the staging folder and the `.pack` and `.rev` it moved with no `.idx` beside them,
+//! recognised by its lock and its list (see the `store` module). `refs/foldbots/<bot>/<branch>` is
+//! set by compare-and-swap on its old value, never through a symbolic ref. The ref and its lock are
+//! read again just before the receive, so a pack is not moved in for an update that can no longer
+//! succeed; the pack's bytes go to the broker's [`broker::Charge`] once it is in the store,
+//! whatever follows. A race lost after the receive (`Moved`) leaves the pack: this crate does not
+//! remove a pack from a live store, where another import or the owner's own git may already rely on
+//! its objects; git's own `gc` and `prune` drop what no ref reaches, and the bytes were charged.
+//! Once something was written, an import that fails, a deadline included, is `Failed`, never an
+//! outcome that says nothing changed. The checks end [`Limits::owner_time`] before the deadline; an
+//! import with less left, or whose caller left, ends before the owner's repository changes. A git
+//! that writes there is asked to end (`SIGTERM`) at the deadline, so it removes its locks, and
+//! killed [`limits::GRACE`] later. A git that cannot act on the ask in time, as one stuck in a call
+//! the kernel does not return from, is killed holding its lock, and the lock file stays: the import
+//! is then `Locked`, and so is every later import of that branch, before it writes anything, until
+//! the owner removes `refs/foldbots/<bot>/<branch>.lock` under the git directory
+//! (`reftable/tables.list.lock` in a reftable repository) once no git runs there. Git names the
+//! same file when it meets the lock (`Unable to create '…/work.lock': File exists`). This crate
+//! never removes a lock file. Nothing else of the owner's changes: not the work tree, the index,
+//! `HEAD`, a branch or the config.
 //!
 //! # Publish
 //!
