@@ -53,6 +53,8 @@ pub struct LabEngine {
     pub refuse: Vec<String>,
     /// How long each engine call takes.
     pub delay: Duration,
+    /// Projects whose next thread read panics in the engine, once each.
+    pub panic_once: Arc<Mutex<Vec<String>>>,
 }
 
 impl LabEngine {
@@ -100,6 +102,15 @@ impl Engine for LabEngine {
         let Some(project) = thread.as_str().strip_prefix("t-") else {
             return Ok(None);
         };
+        let panics = {
+            let mut once = self
+                .panic_once
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let found = once.iter().position(|p| p == project);
+            found.map(|i| once.remove(i)).is_some()
+        };
+        assert!(!panics, "the lab engine panics reading {thread}");
         Ok(Some(ThreadView {
             id: thread.clone(),
             project: ProjectId::parse(project).unwrap(),

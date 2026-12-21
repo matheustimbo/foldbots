@@ -324,3 +324,73 @@ async fn a_bot_cannot_name_the_other_in_a_header_path_or_body() {
     );
     drop(node);
 }
+
+/// The engine panics while answering bot a: a's call gets no answer, and b's exit, a's next call
+/// and the node go on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panic_answering_one_bot_takes_neither_the_other_nor_the_node_down() {
+    let lab = Lab::new();
+    let engine = LabEngine::default();
+    engine.panic_once.lock().unwrap().push("p-a".into());
+    let node = start(&lab, engine.clone(), vec![lab.bot("a"), lab.bot("b")]).await;
+    let socket = lab.socket("a");
+    let read_a = json!({"threadId": "t-p-a"});
+    let crashed = tokio::spawn(async move { tool(&socket, "thread_read", read_a).await }).await;
+    assert!(
+        crashed
+            .as_ref()
+            .map_or(true, |a| !text(a).contains("secret of")),
+        "the panicking call was answered: {crashed:?}"
+    );
+    assert!(
+        engine.panic_once.lock().unwrap().is_empty(),
+        "no panic happened"
+    );
+
+    let b = tool(
+        &lab.socket("b"),
+        "thread_read",
+        json!({"threadId": "t-p-b"}),
+    )
+    .await;
+    assert!(text(&b).contains("secret of p-b"), "{b:?}");
+    let a = tool(
+        &lab.socket("a"),
+        "thread_read",
+        json!({"threadId": "t-p-a"}),
+    )
+    .await;
+    assert!(text(&a).contains("secret of p-a"), "{a:?}");
+    assert_eq!(node.serving().len(), 2);
+    drop(node);
+}
+
+/// What a bot's exit refused is the node's to report, counted by method and path, and each bot's
+/// own.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_exits_refusals_are_reported_as_that_bots() {
+    let lab = Lab::new();
+    let node = start(&lab, LabEngine::default(), vec![lab.bot("a"), lab.bot("b")]).await;
+    for _ in 0..2 {
+        let request = http::Request::get("/api/hello?token=x")
+            .header("host", "localhost")
+            .body(http_body_util::Full::new(bytes::Bytes::new()))
+            .unwrap();
+        assert_eq!(send(&lab.socket("a"), request).await.status, 403);
+    }
+    let refusals = node.refusals();
+    let of = |bot: &str| {
+        refusals
+            .iter()
+            .find(|(b, _)| b.as_str() == bot)
+            .unwrap()
+            .1
+            .clone()
+    };
+    assert_eq!(
+        of("a"),
+        vec![("GET".to_owned(), "/api/hello".to_owned(), 2)]
+    );
+    assert!(of("b").is_empty(), "{:?}", of("b"));
+    drop(node);
+}

@@ -53,6 +53,13 @@ use broker::{
     ThreadEntry, ThreadId, ThreadView, Timing,
 };
 
+/// A kind of request an exit refused: its method, its path as the exit logs it, and how many
+/// times.
+pub type Refused = (String, String, usize);
+
+/// How many kinds of refused request [`run`] reports per bot when it stops.
+pub const REFUSALS_SHOWN: usize = 20;
+
 pub use bot::{PROVIDER_PORT, PROVIDER_VARIABLES, exit_config};
 use config::{Config, Refusal};
 
@@ -174,6 +181,31 @@ impl<E: Engine> Node<E> {
         &self.broker
     }
 
+    /// What each bot's exit refused, as `(method, path, times)`, most frequent first. Paths are
+    /// cut and without their query, as the exit logs them.
+    pub fn refusals(&self) -> Vec<(BotId, Vec<Refused>)> {
+        self.running
+            .iter()
+            .map(|r| {
+                let mut counted: Vec<Refused> = Vec::new();
+                for d in r.exit.decisions() {
+                    if d.route != node::Route::Refused {
+                        continue;
+                    }
+                    match counted
+                        .iter_mut()
+                        .find(|(m, p, _)| *m == d.method && *p == d.path)
+                    {
+                        Some(entry) => entry.2 += 1,
+                        None => counted.push((d.method, d.path, 1)),
+                    }
+                }
+                counted.sort_by_key(|r| std::cmp::Reverse(r.2));
+                (r.id.clone(), counted)
+            })
+            .collect()
+    }
+
     /// Reads the policy file again.
     pub fn reload_policy(&self) -> Result<u64, PolicyError> {
         self.broker.reload()
@@ -255,6 +287,15 @@ where
                     Ok(revision) => say(&format!("policy revision {revision} loaded")),
                     Err(e) => say(&format!("policy reload failed, every tool call is refused until one succeeds: {e}")),
                 },
+            }
+        }
+        for (bot, refused) in node.refusals() {
+            for (method, path, times) in refused.iter().take(REFUSALS_SHOWN) {
+                say(&format!(
+                    "bot {bot}: the exit refused {} {} {times} times",
+                    method.escape_debug(),
+                    path.escape_debug()
+                ));
             }
         }
         drop(node);
