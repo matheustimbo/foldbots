@@ -3,3 +3,7 @@
 .audit/
 .dart_tool/
 pubspec.lock
+node_modules/
+apps/web/dist/
+apps/web/dist-mock/
+*.tsbuildinfo
