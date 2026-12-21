@@ -9,10 +9,11 @@ use tokio::time::{Instant, timeout_at};
 
 use super::{Broker, MAX_LISTED, MAX_MESSAGE_TEXT, MAX_MESSAGES, MAX_SHOWN_TITLE};
 use crate::engine::{Engine, EngineError, ProjectId, Slot, ThreadId, ThreadView};
+use crate::git::Git;
 use crate::log::Reason;
 use crate::policy::Access;
 
-impl<E: Engine> Broker<E> {
+impl<E: Engine, G: Git> Broker<E, G> {
     /// One thread, if the bot may read it. Its project comes from the engine's state and is
     /// checked against the policy as it is after each wait. A thread that does not exist gets the
     /// same refusal as one out of reach, and neither has its content fetched.

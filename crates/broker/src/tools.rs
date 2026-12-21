@@ -6,6 +6,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::engine::{Launch, ProjectId, ThreadId};
+use crate::git::{BranchName, MAX_BRANCH_LEN, MAX_REMOTE_LEN, RemoteName};
 use crate::log::Operation;
 
 /// The longest prompt a launch takes, in characters.
@@ -30,6 +31,30 @@ pub(crate) enum Call {
         launch: Launch,
         authorization: Option<String>,
     },
+    Git(GitCall),
+}
+
+/// A git call: the project, what the bot asks, and the owner's authorization if it has one.
+#[derive(Debug)]
+pub(crate) struct GitCall {
+    pub(crate) project: ProjectId,
+    pub(crate) request: GitRequest,
+    pub(crate) authorization: Option<String>,
+}
+
+/// What a bot asks of git, before the broker knows the commit.
+#[derive(Debug)]
+pub(crate) enum GitRequest {
+    Import {
+        branch: BranchName,
+        force: bool,
+    },
+    Publish {
+        branch: BranchName,
+        remote: RemoteName,
+        target: BranchName,
+        force: bool,
+    },
 }
 
 impl Call {
@@ -39,6 +64,14 @@ impl Call {
             Call::ListThreads { .. } => Operation::ListThreads,
             Call::ReadThread { .. } => Operation::ReadThread,
             Call::Launch { .. } => Operation::LaunchThread,
+            Call::Git(GitCall {
+                request: GitRequest::Import { .. },
+                ..
+            }) => Operation::ImportBranch,
+            Call::Git(GitCall {
+                request: GitRequest::Publish { .. },
+                ..
+            }) => Operation::PublishBranch,
         }
     }
 }
@@ -51,7 +84,7 @@ struct Tool {
     parse: fn(Value) -> Option<Call>,
 }
 
-const TOOLS: [Tool; 4] = [
+const TOOLS: [Tool; 6] = [
     Tool {
         name: "project_list",
         operation: Operation::ListProjects,
@@ -96,9 +129,7 @@ const TOOLS: [Tool; 4] = [
                     "projectId": id(),
                     "prompt": text(MAX_PROMPT),
                     "title": text(MAX_TITLE),
-                    "authorization": {
-                        "type": "string", "minLength": 1, "maxLength": MAX_AUTHORIZATION,
-                    },
+                    "authorization": authorization(),
                 }),
                 &["projectId", "prompt"],
             )
@@ -126,7 +157,118 @@ const TOOLS: [Tool; 4] = [
             })
         },
     },
+    Tool {
+        name: "git_import",
+        operation: Operation::ImportBranch,
+        description: "Bring one of this bot's branches, at the commit it names now, to the owner's \
+                      repository, in this bot's own namespace there. The commits are checked \
+                      first. Unless this bot's rule allows it, the answer says it waits for the \
+                      owner, whose authorization then allows exactly that commit once.",
+        schema: || {
+            object(
+                json!({
+                    "projectId": id(),
+                    "branch": text(MAX_BRANCH_LEN),
+                    "force": { "type": "boolean" },
+                    "authorization": authorization(),
+                }),
+                &["projectId", "branch"],
+            )
+        },
+        parse: |args| {
+            let ImportArgs {
+                project_id,
+                branch,
+                force,
+                authorization,
+            } = strict(args)?;
+            granted(&authorization)?;
+            Some(Call::Git(GitCall {
+                project: project_id,
+                request: GitRequest::Import { branch, force },
+                authorization,
+            }))
+        },
+    },
+    Tool {
+        name: "git_publish",
+        operation: Operation::PublishBranch,
+        description: "Push a branch this bot imported to a branch of one of the owner's remotes, \
+                      by the remote's name. Unless this bot's rule allows it, the answer says it \
+                      waits for the owner, whose authorization then allows exactly that commit \
+                      and target once.",
+        schema: || {
+            object(
+                json!({
+                    "projectId": id(),
+                    "branch": text(MAX_BRANCH_LEN),
+                    "remote": text(MAX_REMOTE_LEN),
+                    "target": text(MAX_BRANCH_LEN),
+                    "force": { "type": "boolean" },
+                    "authorization": authorization(),
+                }),
+                &["projectId", "branch", "remote", "target"],
+            )
+        },
+        parse: |args| {
+            let PublishArgs {
+                project_id,
+                branch,
+                remote,
+                target,
+                force,
+                authorization,
+            } = strict(args)?;
+            granted(&authorization)?;
+            Some(Call::Git(GitCall {
+                project: project_id,
+                request: GitRequest::Publish {
+                    branch,
+                    remote,
+                    target,
+                    force,
+                },
+                authorization,
+            }))
+        },
+    },
 ];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ImportArgs {
+    project_id: ProjectId,
+    branch: BranchName,
+    #[serde(default)]
+    force: bool,
+    #[serde(default)]
+    authorization: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct PublishArgs {
+    project_id: ProjectId,
+    branch: BranchName,
+    remote: RemoteName,
+    target: BranchName,
+    #[serde(default)]
+    force: bool,
+    #[serde(default)]
+    authorization: Option<String>,
+}
+
+/// An authorization of the length any tool takes, or none.
+fn granted(authorization: &Option<String>) -> Option<()> {
+    authorization
+        .as_deref()
+        .is_none_or(|a| (1..=MAX_AUTHORIZATION).contains(&a.len()))
+        .then_some(())
+}
+
+fn authorization() -> Value {
+    json!({ "type": "string", "minLength": 1, "maxLength": MAX_AUTHORIZATION })
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -229,12 +371,12 @@ mod tests {
             let mut full = serde_json::Map::new();
             for (key, schema) in properties {
                 // An id where the schema has a pattern, plain text elsewhere.
-                let value = if schema.get("pattern").is_some() {
-                    "p1"
-                } else {
-                    "x"
+                let value = match (schema["type"].as_str(), schema.get("pattern")) {
+                    (Some("boolean"), _) => json!(true),
+                    (_, Some(_)) => json!("p1"),
+                    _ => json!("x"),
                 };
-                full.insert(key.clone(), json!(value));
+                full.insert(key.clone(), value);
             }
             assert!(
                 parse(name, Some(Value::Object(full.clone()))).is_ok(),
@@ -243,6 +385,9 @@ mod tests {
             // A schema that allows an empty string where the parse refuses one, or the other
             // way round, would tell a client a call is valid when it is not.
             for key in properties.keys() {
+                if properties[key]["type"] != "string" {
+                    continue;
+                }
                 let mut empty = full.clone();
                 empty.insert(key.clone(), json!(""));
                 let parsed = parse(name, Some(Value::Object(empty))).is_ok();

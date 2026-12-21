@@ -306,14 +306,26 @@ async fn a_launch_runs_as_the_bot_whose_exit_it_came_through() {
     assert_eq!(launches[0].0, node::BotId::new("blue"));
 }
 
-/// Each tool in `tools/list` and the access its target needs, or `None` for one answered from
-/// the policy alone. The 13th to 17th attacks are refused because no tool row exists for them: a
-/// row added without a rule here fails this test, and each row is shown to reach the gate.
-const RULES: [(&str, Option<Access>); 4] = [
-    ("project_list", None),
-    ("thread_list", Some(Access::Read)),
-    ("thread_read", Some(Access::Read)),
-    ("thread_launch", Some(Access::Launch)),
+/// What a tool's target needs.
+#[derive(Clone, Copy)]
+enum Needs {
+    /// Answered from the policy alone.
+    Nothing,
+    Access(Access),
+    /// Any access to the project, and the bot's git rule.
+    Reach,
+}
+
+/// Each tool in `tools/list` and what its target needs. The 13th to 17th attacks are refused
+/// because no tool row exists for them: a row added without a rule here fails this test, and each
+/// row is shown to reach the gate.
+const RULES: [(&str, Needs); 6] = [
+    ("project_list", Needs::Nothing),
+    ("thread_list", Needs::Access(Access::Read)),
+    ("thread_read", Needs::Access(Access::Read)),
+    ("thread_launch", Needs::Access(Access::Launch)),
+    ("git_import", Needs::Reach),
+    ("git_publish", Needs::Reach),
 ];
 
 fn args_for(tool: &str) -> Value {
@@ -322,6 +334,9 @@ fn args_for(tool: &str) -> Value {
         "thread_list" => json!({ "projectId": "p-green" }),
         "thread_read" => json!({ "threadId": "t-green" }),
         "thread_launch" => launch_args("p-green"),
+        "git_import" => json!({ "projectId": "p-green", "branch": "main" }),
+        "git_publish" => json!({ "projectId": "p-green", "branch": "main", "remote": "origin",
+            "target": "foldbots/green/main" }),
         other => panic!("{other} has no rule in RULES"),
     }
 }
@@ -353,21 +368,27 @@ async fn every_tool_has_a_rule_and_reaches_the_gate() {
 
     for (tool, needs) in RULES {
         let given = match needs {
-            None => vec![],
-            Some(Access::Read) => vec!["launch"],
-            Some(Access::Launch) => vec!["read"],
+            Needs::Nothing | Needs::Reach => vec![],
+            Needs::Access(Access::Read) => vec!["launch"],
+            Needs::Access(Access::Launch) => vec!["read"],
         };
         // Without the access the rule names, the call is refused before the engine.
         let mut lab = Lab::new(&green_with(&given));
         let bot = Client::new(&lab.exit_socket("green"));
         let without = bot.tool(tool, args_for(tool)).await;
-        assert_eq!(without.allowed().is_some(), needs.is_none(), "{tool}");
+        assert_eq!(
+            without.allowed().is_some(),
+            matches!(needs, Needs::Nothing),
+            "{tool}"
+        );
         assert!(lab.engine.launches().is_empty() && lab.engine.listed().is_empty());
+        assert_eq!(lab.git.calls(), 0, "{tool}");
         // With it, the call goes through.
         let all = ["read", "launch"];
         lab.write_policy(&{
             let mut p = green_with(&all);
             p["revision"] = json!(2);
+            p["bots"]["green"]["git"] = json!({ "mode": "own_branches", "remotes": ["origin"] });
             p.to_string()
         });
         lab.broker.reload().expect("reload");

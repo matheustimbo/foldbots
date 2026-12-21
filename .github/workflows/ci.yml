@@ -26,6 +26,14 @@ jobs:
         with:
           cache_key_prefix: mise-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The Unicode tables against their generator, with a Python that embeds their Unicode
+      # version. Required here: without that Python the step fails, where `mise run check` alone
+      # would only say it skipped. The script runs directly: a nested `mise run` rebuilds PATH from
+      # mise.toml and loses this Python.
+      - name: Generated Unicode tables are up to date
+        run: mise exec python@3.14 -- scripts/unicode-tables.sh
+        env:
+          FOLDBOTS_UNICODE_TABLES_REQUIRED: "1"
       - run: mise run check
 
   # Runs on every pull request and push, with no path filter: the adapter's behavior also depends
@@ -93,6 +101,75 @@ jobs:
       - run: mise run jail
         env:
           CARGO_TERM_COLOR: always
+
+  # The git ferry against the oldest git it runs (`gitferry::ferry::OLDEST_GIT`) and a recent
+  # one, each built from a kernel.org tarball pinned by SHA-256, apart from the runner's git.
+  gitferry-git:
+    name: Git ferry on git ${{ matrix.git.version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        git:
+          - version: 2.43.0
+            sha256: 5446603e73d911781d259e565750dcd277a42836c8e392cac91cf137aa9b76ec
+          - version: 2.56.1
+            sha256: f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          cache_key_prefix: mise-rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build git ${{ matrix.git.version }}
+        env:
+          GIT_VERSION: ${{ matrix.git.version }}
+          GIT_SHA256: ${{ matrix.git.sha256 }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential zlib1g-dev
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o git.tar.xz "https://mirrors.edge.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz"
+          echo "${GIT_SHA256}  git.tar.xz" | sha256sum -c -
+          mkdir git-src
+          tar -xJf git.tar.xz -C git-src --strip-components=1
+          make -C git-src -j"$(nproc)" prefix="$RUNNER_TEMP/git" CFLAGS="-O2 -std=gnu17" \
+            NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_PYTHON=1 NO_EXPAT=1 NO_CURL=1 NO_OPENSSL=1 \
+            INSTALL_SYMLINKS=1 all install >/dev/null
+          "$RUNNER_TEMP/git/bin/git" version
+          echo "FOLDBOTS_GITFERRY_GIT=$RUNNER_TEMP/git/bin/git" >> "$GITHUB_ENV"
+      # Two tests mount a folder in a user namespace of their own, which Ubuntu's AppArmor refuses
+      # to unprivileged users by default. This turns off a host-wide protection: only on hosted,
+      # single-use runners, never on a self-hosted one.
+      - name: Allow unprivileged user namespaces
+        if: runner.environment == 'github-hosted'
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      # tmpfs takes casefold only from Linux 6.13. An ext4 image with casefold works on any runner
+      # kernel, and the casefold probe runs there when this variable names it (as in the gitfilter
+      # job). It leaves a loop mount behind: only on hosted, single-use runners.
+      - name: Prepare a casefold folder
+        if: runner.environment == 'github-hosted'
+        run: |
+          truncate -s 64M "$RUNNER_TEMP/casefold.img"
+          mkfs.ext4 -q -O casefold "$RUNNER_TEMP/casefold.img"
+          sudo mkdir -p /mnt/casefold
+          sudo mount -o loop "$RUNNER_TEMP/casefold.img" /mnt/casefold
+          sudo chown "$(id -u):$(id -g)" /mnt/casefold
+          echo "FOLDBOTS_GITFERRY_CASEFOLD=/mnt/casefold" >> "$GITHUB_ENV"
+      # The suite fails, not falls back, when the git it runs is not the matrix's, and the mount
+      # tests fail, not skip, where no namespace can be made (on hosted runners, where the step
+      # above allows them).
+      - run: mise run gitferry
+        env:
+          CARGO_TERM_COLOR: always
+          FOLDBOTS_GITFERRY_GIT_VERSION: ${{ matrix.git.version }}
+          FOLDBOTS_GITFERRY_MOUNTS: ${{ runner.environment == 'github-hosted' && '1' || '' }}
 
   client-contract:
     name: Client contract in TypeScript and Dart

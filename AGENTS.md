@@ -15,6 +15,7 @@ mise run client-contract-gen    # regenerate schema.json, fixtures, and the Type
 mise run client-contract-check  # client contract: generator tests, up to date, type checks, round trip
 mise run gitfilter  # mount tests of crates/gitfilter: every known route through a real FUSE mount
 mise run launch     # crates/launch end to end: a hostile provider in the jail over the filter's mount
+mise run unicode-tables  # the fold and masking tables are what crates/gitferry/src/fold/table.py writes (Python 3.14; part of check)
 ```
 
 Run `mise run check` before every commit. Run `mise run contract` before every push that touches `crates/t3-adapter`. CI runs the contract suite on every pull request and push to `main`, against the pinned stable binary only. The installed `t3` is checked only by your local run. Run `mise run client-contract-check` before every push that touches `crates/client-contract` or `packages/`. Run `mise run gitfilter` before every commit that touches `crates/gitfilter`. It needs `/dev/fuse`, a set-user-ID `fusermount3` 3.15 or newer, and unprivileged user namespaces unless `FOLDBOTS_GITFILTER_CASEFOLD` names a folder on a casefold filesystem, and fails with the fix when one is missing. Run `mise run jail` before every push that touches `crates/jail`; it needs bubblewrap and unprivileged user namespaces, and fails with the reason when the host has neither. Run `mise run launch` before every push that touches `crates/launch`, `crates/jail` or `crates/gitfilter`; it needs everything `mise run gitfilter` and `mise run jail` need.

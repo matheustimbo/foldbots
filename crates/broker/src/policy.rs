@@ -15,6 +15,44 @@
 //! ```
 //!
 //! A project whose access list is empty reads as if it were not named: the bot does not reach it.
+//!
+//! A bot may also have a `git` rule, which says which of its imports and publishes go through
+//! without the owner's grant (see [`GitMode`]):
+//!
+//! ```json
+//! "git": { "mode": "own_branches", "prefix": "foldbots/green/", "remotes": ["origin"] }
+//! ```
+//!
+//! `mode` is `approve` (the default when `git` is absent), `approve_push` or `own_branches`;
+//! `prefix` (default `foldbots/<bot>/`) and `remotes` (default none) are read only with
+//! `own_branches`, and given with another mode make the file invalid. The field came within
+//! format 1: a file without it reads as before, but a broker older than the field refuses a file
+//! that has it, as it refuses any unknown field.
+//!
+//! With `approve_push` and `own_branches`, imports that go through without a grant have a budget,
+//! past which they wait for the owner like any import under `approve`:
+//!
+//! - `max_refs` (default [`DEFAULT_MAX_REFS`]): the most refs the bot may have in its namespace of
+//!   the owner's repository. An import that would add one more waits; one that moves an existing
+//!   ref does not.
+//! - `free_import_bytes_per_day` (default [`DEFAULT_FREE_IMPORT_BYTES_PER_DAY`]): the bytes the
+//!   owner's repository may receive from the bot's free imports in the last 24 hours, counted in
+//!   hourly steps. Bytes count when the port moves them into the owner's store, whatever the
+//!   import does next and whether or not the bot still waits for it. Once spent, the next free
+//!   import waits. The import that crosses the budget still goes through, so the bytes received
+//!   can pass it by one import's bound. The count lives in the broker's memory: a restart of the
+//!   broker starts every bot's 24 hours empty.
+//!
+//! Imports that run at the same time each see the namespace as it was before them, so up to
+//! [`crate::MAX_ENGINE_CALLS_PER_BOT`] refs can be added past `max_refs`.
+//!
+//! A bot's name is 1 to [`crate::git::MAX_BOT_NAME`] ASCII letters, digits, `-` and `_`, the first
+//! a letter or a digit: it names the bot's git namespace. A policy naming any other bot is
+//! invalid, and so is one naming two bots whose names differ only in letter case (`green` and
+//! `Green`), which a filesystem that ignores case reads as one namespace.
+//!
+//! An owner's grant lives as long as its bot reaches its project: a reload that keeps the bot's
+//! reach keeps the grant, also when it changes the bot's git rule.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::OpenOptions;
@@ -29,6 +67,11 @@ use rustix::io::Errno;
 use serde::Deserialize;
 
 use crate::engine::ProjectId;
+
+mod git_rule;
+use git_rule::GitFile;
+pub use git_rule::{DEFAULT_FREE_IMPORT_BYTES_PER_DAY, DEFAULT_MAX_REFS, GitMode};
+pub(crate) use git_rule::{GitRule, Seen};
 
 /// The one file format this broker reads.
 pub const POLICY_FORMAT: u64 = 1;
@@ -58,6 +101,8 @@ struct File {
 struct BotFile {
     launch_budget: u32,
     projects: BTreeMap<ProjectId, BTreeSet<Access>>,
+    #[serde(default)]
+    git: Option<GitFile>,
 }
 
 /// A parsed policy. Only [`Policy::parse`] makes one, so a policy in hand is a valid one.
@@ -74,6 +119,7 @@ pub struct Policy {
 pub(crate) struct BotPolicy {
     pub(crate) launch_budget: u32,
     pub(crate) projects: BTreeMap<ProjectId, BTreeSet<Access>>,
+    pub(crate) git: GitRule,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -103,8 +149,12 @@ impl Policy {
         }
         let mut bots = HashMap::new();
         for (name, bot) in file.bots {
-            if name.is_empty() {
-                return Err(PolicyError::Invalid("a bot with an empty name".into()));
+            if !crate::git::plain_bot_name(&name) {
+                return Err(PolicyError::Invalid(format!(
+                    "bot {name:?}: a bot's name is 1 to {} ASCII letters, digits, '-' and '_', \
+                     the first a letter or a digit",
+                    crate::git::MAX_BOT_NAME
+                )));
             }
             // A project with an empty access list reads as no entry, so emptying a list revokes
             // the project like removing it does.
@@ -113,11 +163,23 @@ impl Policy {
                 .into_iter()
                 .filter(|(_, granted)| !granted.is_empty())
                 .collect();
+            if let Some(other) = bots
+                .keys()
+                .find(|other: &&BotId| other.as_str().eq_ignore_ascii_case(&name))
+            {
+                return Err(PolicyError::Invalid(format!(
+                    "bots {:?} and {name:?}: two bots' names may not differ only in letter \
+                     case, which a filesystem that ignores case reads as one namespace",
+                    other.as_str()
+                )));
+            }
+            let git = GitRule::parse(&name, bot.git)?;
             bots.insert(
                 BotId::new(name),
                 BotPolicy {
                     launch_budget: bot.launch_budget,
                     projects,
+                    git,
                 },
             );
         }
@@ -231,6 +293,9 @@ mod tests {
             r#"{"format":1,"revision":1,"bots":{"g":{"launch_budget":1,"projects":{"../p":["read"]}}}}"#,
             r#"{"format":1,"revision":1,"bots":{"g":{"launch_budget":1,"projects":{"p":["write"]}}}}"#,
             r#"{"format":1,"revision":1,"bots":{"":{"launch_budget":1,"projects":{}}}}"#,
+            r#"{"format":1,"revision":1,"bots":{"g.x":{"launch_budget":1,"projects":{}}}}"#,
+            r#"{"format":1,"revision":1,"bots":{"-g":{"launch_budget":1,"projects":{}}}}"#,
+            r#"{"format":1,"revision":1,"bots":{"g/x":{"launch_budget":1,"projects":{}}}}"#,
             r#"{"format":1,"revision":1,"revision":2,"bots":{}}"#,
             r#"{"format":1,"revision":1,"bots":{"g":{"launch_budget":1,"launch_budget":2,"projects":{}}}}"#,
             r#"{"format":1,"revision":1,"bots":{"g":{"launch_budget":1,"projects":{"-p":["read"]}}}}"#,
@@ -251,6 +316,32 @@ mod tests {
         let p = ProjectId::parse("p").expect("id");
         assert_eq!(green.launch_budget, 1);
         assert!(green.may(&p, Access::Read) && !green.may(&p, Access::Launch));
+    }
+
+    #[test]
+    fn two_bots_whose_names_differ_only_in_case_are_refused() {
+        // On a filesystem that ignores case, `Green` and `green` would share one namespace.
+        let bots = |names: &[&str]| {
+            let entries: Vec<String> = names
+                .iter()
+                .map(|n| format!(r#""{n}":{{"launch_budget":1,"projects":{{}}}}"#))
+                .collect();
+            parse(&format!(
+                r#"{{"format":1,"revision":1,"bots":{{{}}}}}"#,
+                entries.join(",")
+            ))
+        };
+        for names in [&["Green", "green"][..], &["a-B_1", "A-b_1", "x"]] {
+            let refused = bots(names);
+            // Both names, quoted.
+            let quoted = |why: &str| names[..2].iter().all(|n| why.contains(&format!("{n:?}")));
+            assert!(
+                matches!(&refused, Err(PolicyError::Invalid(why)) if why.contains("case") && quoted(why)),
+                "{names:?}: {refused:?}"
+            );
+        }
+        assert!(bots(&["Green", "blue"]).is_ok());
+        assert!(bots(&["green", "green-1"]).is_ok());
     }
 
     /// Reads in a thread, so a read that blocks fails the test instead of hanging it.

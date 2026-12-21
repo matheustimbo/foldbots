@@ -7,12 +7,17 @@ rust = { version = "1.100.1", components = "rustfmt,clippy" }
 tools = { node = "26.13.1", dart = "3.14.0", "npm:typescript" = "7.1.2" } # Dart: the SDK in Flutter 3.50.1
 
 [tasks.check]
-description = "Format check, lint, and unit tests"
+description = "Format check, lint, unit tests, and the generated Unicode tables when a python3 with Unicode 16.0 is there"
 run = [
   "cargo fmt --all --check",
   "cargo clippy --workspace --all-targets -- -D warnings",
   "cargo test --workspace",
+  "scripts/unicode-tables.sh",
 ]
+
+[tasks.unicode-tables]
+description = "The Unicode tables (fold and masking) are what crates/gitferry/src/fold/table.py writes. Needs Python 3.14; passes with a loud skip without it unless FOLDBOTS_UNICODE_TABLES_REQUIRED is set"
+run = "scripts/unicode-tables.sh"
 
 [tasks.jail]
 description = "The jail against a hostile probe, with and without bubblewrap. Needs bwrap and unprivileged user namespaces"
@@ -33,6 +38,10 @@ run = "scripts/gitfilter.sh"
 [tasks.launch]
 description = "The launcher end to end: a hostile provider in the jail over a real .git filter mount, judged from the host"
 run = "scripts/launch.sh"
+
+[tasks.gitferry]
+description = "The git ferry against a hostile bot git directory, its commits, and a local remote. Needs git 2.43 or newer (FOLDBOTS_GITFERRY_GIT names another git by absolute path); also part of check"
+run = "cargo test -p gitferry"
 
 [tasks.client-contract-gen]
 extends = "client-contract-tools"
