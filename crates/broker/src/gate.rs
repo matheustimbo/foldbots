@@ -2,7 +2,6 @@
 //! taken from the exit, never from the call.
 
 use std::collections::HashMap;
-use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
@@ -10,9 +9,9 @@ use std::time::Duration;
 use node::BotId;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::Instant;
 
-use crate::engine::{Engine, EngineError, Launch, ProjectId, Slot, ThreadId};
+use crate::engine::{Engine, Launch, ProjectId, Slot, ThreadId};
 use crate::grant::{AuthorizationId, Grants};
 use crate::log::{Asked, Decision, DecisionLog, Reason, Verdict};
 use crate::policy::{Access, Policy, PolicyError};
@@ -144,7 +143,11 @@ pub enum AuthorizeError {
 /// What a checked call still has to do once the lock is released.
 enum Plan {
     Answer(Value),
-    List(Vec<ProjectId>),
+    /// `all` for an unfiltered listing, which leaves out the projects the engine fails on.
+    List {
+        projects: Vec<ProjectId>,
+        all: bool,
+    },
     Read(ThreadId),
     Launch(Launch),
 }
@@ -302,8 +305,9 @@ impl<E: Engine> Broker<E> {
         }
         let (verdict, value) = match plan {
             Plan::Answer(value) => (Verdict::Allowed, Some(value)),
-            Plan::List(projects) => match self.list(bot, &projects, &slot).await {
-                Ok(value) => (Verdict::Allowed, Some(value)),
+            Plan::List { projects, all } => match self.list(bot, &projects, all, &slot).await {
+                Ok((value, None)) => (Verdict::Allowed, Some(value)),
+                Ok((value, Some(failure))) => (Verdict::Partial(failure), Some(value)),
                 Err(reason) => (Verdict::Refused(reason), None),
             },
             Plan::Read(thread) => match self.read(bot, &thread, &slot).await {
@@ -366,7 +370,10 @@ impl<E: Engine> Broker<E> {
                 project: Some(project),
             } => {
                 if mine.may(&project, Access::Read) {
-                    Ok(Plan::List(vec![project]))
+                    Ok(Plan::List {
+                        projects: vec![project],
+                        all: false,
+                    })
                 } else {
                     Err(Reason::OutOfScope)
                 }
@@ -378,9 +385,10 @@ impl<E: Engine> Broker<E> {
             {
                 Err(Reason::OutOfScope)
             }
-            Call::ListThreads { project: None } => {
-                Ok(Plan::List(mine.readable().cloned().collect()))
-            }
+            Call::ListThreads { project: None } => Ok(Plan::List {
+                projects: mine.readable().cloned().collect(),
+                all: true,
+            }),
             Call::ReadThread { thread } => Ok(Plan::Read(thread)),
             Call::Launch {
                 launch,
@@ -411,77 +419,6 @@ impl<E: Engine> Broker<E> {
         Ok((plan, slot))
     }
 
-    /// One thread, if the bot may read it. Its project comes from the engine's state and is
-    /// checked against the policy as it is after each wait. A thread that does not exist gets the
-    /// same refusal as one out of reach, and neither has its content fetched.
-    async fn read(&self, bot: &BotId, thread: &ThreadId, slot: &Slot) -> Result<Value, Reason> {
-        let deadline = Instant::now() + self.0.timing.call_deadline;
-        let project = bounded(deadline, self.0.engine.locate(thread, slot.clone())).await?;
-        if !project.is_some_and(|project| self.may(bot, &project, Access::Read)) {
-            return Err(Reason::OutOfScope);
-        }
-        match bounded(deadline, self.0.engine.thread(thread, slot.clone())).await? {
-            Some(view) if self.may(bot, &view.project, Access::Read) => Ok(shown_thread(view)),
-            _ => Err(Reason::OutOfScope),
-        }
-    }
-
-    /// The threads of `projects`. The engine is asked for a project only while the bot reads it,
-    /// and what it answered is shown only for the projects the bot still reads once every answer
-    /// is in. A listing left with none of its projects readable is refused, whether it named one
-    /// project or listed them all.
-    async fn list(
-        &self,
-        bot: &BotId,
-        projects: &[ProjectId],
-        slot: &Slot,
-    ) -> Result<Value, Reason> {
-        let deadline = Instant::now() + self.0.timing.call_deadline;
-        let mut answered = Vec::new();
-        let mut room = MAX_LISTED;
-        for project in projects {
-            if room == 0 {
-                break;
-            }
-            if self.lock().reads(bot, project).is_err() {
-                continue;
-            }
-            let mut entries =
-                bounded(deadline, self.0.engine.threads(project, slot.clone())).await?;
-            entries.truncate(room);
-            room -= entries.len();
-            answered.push((project, entries));
-        }
-        let state = self.lock();
-        let mut lost = None;
-        for project in projects {
-            match state.reads(bot, project) {
-                Ok(()) => {
-                    lost = None;
-                    break;
-                }
-                Err(reason) => lost = Some(reason),
-            }
-        }
-        if let Some(reason) = lost {
-            return Err(reason);
-        }
-        let shown: Vec<Value> = answered
-            .into_iter()
-            .filter(|(project, _)| state.reads(bot, project).is_ok())
-            .flat_map(|(project, entries)| {
-                entries.into_iter().map(move |entry| {
-                    json!({
-                        "id": entry.id,
-                        "projectId": project,
-                        "title": cut(&entry.title, MAX_SHOWN_TITLE),
-                    })
-                })
-            })
-            .collect();
-        Ok(json!({ "threads": shown }))
-    }
-
     fn may(&self, bot: &BotId, project: &ProjectId, access: Access) -> bool {
         let state = self.lock();
         state
@@ -510,37 +447,7 @@ impl Drop for Entry<'_> {
     }
 }
 
+mod engine_calls;
+use engine_calls::bounded;
 #[cfg(test)]
 mod tests;
-
-/// An engine call that must end by the call's deadline.
-async fn bounded<T>(
-    deadline: Instant,
-    call: impl Future<Output = Result<T, EngineError>>,
-) -> Result<T, Reason> {
-    match timeout_at(deadline, call).await {
-        Ok(Ok(value)) => Ok(value),
-        Ok(Err(EngineError)) => Err(Reason::EngineFailed),
-        Err(_) => Err(Reason::Deadline),
-    }
-}
-
-fn shown_thread(view: crate::engine::ThreadView) -> Value {
-    let skip = view.messages.len().saturating_sub(MAX_MESSAGES);
-    let messages: Vec<Value> = view
-        .messages
-        .into_iter()
-        .skip(skip)
-        .map(|m| json!({ "role": m.role, "text": cut(&m.text, MAX_MESSAGE_TEXT) }))
-        .collect();
-    json!({
-        "id": view.id,
-        "projectId": view.project,
-        "title": cut(&view.title, MAX_SHOWN_TITLE),
-        "messages": messages,
-    })
-}
-
-fn cut(text: &str, max: usize) -> String {
-    text.chars().take(max).collect()
-}

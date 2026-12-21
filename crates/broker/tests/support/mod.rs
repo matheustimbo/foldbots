@@ -60,6 +60,8 @@ pub enum LaunchMode {
 struct World {
     threads: Vec<ThreadView>,
     listed: Vec<ProjectId>,
+    /// Projects whose listing fails.
+    failing: Vec<ProjectId>,
     looked_up: Vec<ThreadId>,
     fetched: Vec<ThreadId>,
     launches: Vec<(BotId, Launch)>,
@@ -161,6 +163,11 @@ impl FakeEngine {
         hold
     }
 
+    /// Makes every listing of `project` fail, as one the engine does not have does.
+    pub fn fail_listing_of(&self, project: ProjectId) {
+        self.world().failing.push(project);
+    }
+
     /// Adds a thread to the engine's state.
     pub fn add_thread(&self, view: ThreadView) {
         self.world().threads.push(view);
@@ -258,6 +265,9 @@ impl Engine for FakeEngine {
         let (entries, hold) = {
             let mut world = self.world();
             world.listed.push(project.clone());
+            if world.failing.contains(project) {
+                return Err(EngineError);
+            }
             let entries: Vec<ThreadEntry> = world
                 .threads
                 .iter()

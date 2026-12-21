@@ -32,6 +32,12 @@
 //!   with none it may read is refused. A thread outside the bot's reach and a thread that does
 //!   not exist get the same answer, byte for byte, after the same single lookup,
 //!   [`Engine::locate`]; the content of neither is fetched.
+//! - **An unfiltered listing is best effort per project.** It shows the threads of every
+//!   readable project the engine could list, up to [`gate::MAX_LISTED`], and leaves out the
+//!   ones it failed on or had no time left for, so one project the engine does not have cannot
+//!   break every listing. The bot is not told which were left out; the log records the answer
+//!   as [`Verdict::Partial`]. It is refused only when that leaves nothing to show. A listing of
+//!   one named project the engine fails on is refused.
 //! - **Delegated work runs as the bot.** A launch carries the bot's identity to
 //!   [`Engine::launch`] and names no provider, workspace, runtime mode or path: the tool schema
 //!   has no such field, and a call with any field it does not name is refused.

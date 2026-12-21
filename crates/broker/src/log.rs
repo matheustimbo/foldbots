@@ -45,6 +45,9 @@ pub enum Verdict {
     /// A launch was allowed and sent, and the engine did not confirm it. It may have happened.
     /// Its budget or authorization stays spent.
     Unknown(Reason),
+    /// An unfiltered listing was answered without the projects the engine failed on, the reason
+    /// being the first failure's.
+    Partial(Reason),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
