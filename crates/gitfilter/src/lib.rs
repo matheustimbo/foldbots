@@ -22,8 +22,9 @@
 //!   the folder included, or add the entry that makes a folder one (see below);
 //! - move a folder that holds, at any depth, a `.git` entry or a repository;
 //! - move or link anything between the project and the bot's git directory (`EXDEV`);
-//! - change, replace or remove a path the caller protected (the launcher passes `t3.json`) or
-//!   anything below it, or remove, move or replace a folder above one;
+//! - change, replace or remove a path the caller protected (the launcher passes its settings'
+//!   `protect` entries, such as an engine's `t3.json`) or anything below it, or remove, move or
+//!   replace a folder above one;
 //! - create a FIFO or a device node anywhere, a set-user-ID file, or a set-group-ID file that is
 //!   not a folder; every mode it sets loses the owner's umask, read once at start;
 //! - change the mode of either root.
@@ -205,16 +206,22 @@
 //! `git config --show-origin --list --includes` in the project. It cannot find what a shell
 //! string goes on to run. So a project whose owner config runs code from the work tree is
 //! safe only if the owner's own git commands there run with those hooks and drivers off, or if
-//! the launcher refuses the project. That choice belongs to the launcher.
+//! the launcher refuses the project. That choice belongs to the launcher. In the MVP, `launch`
+//! does neither: it reads no git config, protects only its settings' `protect` paths, and names
+//! this as its known gap ("Known gap: the owner's git runs what the bot wrote" in its docs).
 //!
 //! Also open:
 //!
 //! - Git's own checks: the filter relies on host git refusing a tree with a `.git` entry and on
 //!   `.gitmodules` update commands being ignored.
-//! - Hard links the owner made, between the work tree and a `.git`, to a protected file, or into
-//!   a repository-shaped folder: a change is judged only under the names the daemon knows for the
-//!   file, the ones the bot reached it by, so the bot can write such a file through its work-tree
-//!   name.
+//! - Links the owner made. The policy judges a change by the path the bot names and the daemon
+//!   follows no link, but the kernel resolves symbolic links inside the mount: a symbolic link
+//!   at a protected path, at a folder above one or below a protected folder leads the bot's
+//!   write to its target, judged by the target's own path. A file with a second hard link (to a
+//!   protected file, between the work tree and a `.git`, or into a repository-shaped folder) is
+//!   judged only under the names the bot reached it by, so the bot can write it through another
+//!   name. The bot cannot make such a link where it is protected; the launcher refuses a start
+//!   where one is at, above or below a protected path (see what the launcher must do).
 //! - A folder the kernel forgot before a child of it that has another live link: the child's path
 //!   through that folder cannot be told, and changes to the child answer `ESTALE` until it is
 //!   looked up again.
@@ -257,7 +264,8 @@
 //!   namespace, or bind it there and keep the host path where no work-tree symlink that a host
 //!   tool follows can reach. Through the mount the bot's git directory has its `HEAD`.
 //! - Keep the daemon's arguments, which name both backing folders, unreadable from the sandbox:
-//!   run the sandbox in its own PID namespace.
+//!   run the sandbox in its own PID namespace. Any local user reads a command line, so pass them
+//!   on the daemon's standard input instead ([`ARGS_ON_STDIN`]).
 //! - Keep the bot's git directory at start within [`limits::WALK_ENTRIES`] entries and
 //!   [`limits::PATH_DEPTH`] folders, or the start refuses it.
 //! - Once the bot has had access, never run git with the bot's git directory as `GIT_DIR`, inside
@@ -265,6 +273,9 @@
 //!   Measured with git 2.56.1: with `GIT_DIR` set to a folder that holds no `HEAD`, git reads its
 //!   `config` and runs an alias or a pager it names.
 //! - Protect every work-tree path the owner's git config names, found as above (`--protect`).
+//!   `launch` does not in the MVP: its known gap.
+//! - Refuse to start when a protected path, a folder above one or anything below a protected
+//!   folder is a symbolic link, or a protected file that is not a folder has a second hard link.
 //!
 //! # What an import tool must assume
 //!
@@ -295,6 +306,16 @@ mod mount;
 mod ops;
 pub mod policy;
 mod table;
+
+/// The daemon's one argument when it reads the others from its standard input, off its command
+/// line, where any local user reads them: each followed by a NUL, the last one [`ARGS_END`]. It
+/// reads its standard input to the end, then puts `/dev/null` in its place, so nothing it starts
+/// gets it.
+pub const ARGS_ON_STDIN: &str = "--args-on-stdin";
+
+/// The last argument on standard input. A list without it was cut short, and the daemon refuses
+/// to start rather than run with fewer `--protect` paths than its caller named.
+pub const ARGS_END: &str = "--end";
 
 pub use backing::STORED_HEAD;
 pub use fuse::Fuse;

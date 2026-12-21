@@ -5,3 +5,6 @@
 pubspec.lock
 node_modules/
 /packages/foldies/dist-gallery/
+apps/web/dist/
+apps/web/dist-mock/
+*.tsbuildinfo
