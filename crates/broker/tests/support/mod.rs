@@ -22,6 +22,11 @@ use serde_json::{Value, json};
 use tokio::net::UnixStream;
 use tokio::sync::oneshot;
 
+mod git;
+pub mod git_rules;
+#[allow(unused_imports)]
+pub use git::{FakeGit, commit};
+
 pub const LIMIT: Duration = Duration::from_secs(10);
 
 pub async fn within<F: Future>(what: &str, future: F) -> F::Output {
@@ -381,7 +386,8 @@ pub struct Lab {
     pub dir: tempfile::TempDir,
     pub root: PathBuf,
     pub engine: FakeEngine,
-    pub broker: Broker<FakeEngine>,
+    pub git: FakeGit,
+    pub broker: Broker<FakeEngine, FakeGit>,
     exits: Vec<OpenExit>,
 }
 
@@ -394,15 +400,18 @@ impl Lab {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = std::fs::canonicalize(dir.path()).expect("canonical temporary directory");
         let engine = FakeEngine::new();
+        let git = FakeGit::default();
         let lab_policy = root.join("policy.json");
         std::fs::write(&lab_policy, policy.to_string()).expect("write policy");
         let (broker, loaded) =
-            Broker::open(&lab_policy, engine.clone(), timing).expect("the lab's timing is valid");
+            Broker::open_with_git(&lab_policy, engine.clone(), git.clone(), timing)
+                .expect("the lab's timing is valid");
         loaded.expect("the lab's policy loads");
         Self {
             dir,
             root,
             engine,
+            git,
             broker,
             exits: Vec::new(),
         }

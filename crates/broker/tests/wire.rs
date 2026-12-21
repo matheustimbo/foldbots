@@ -64,7 +64,9 @@ async fn a_provider_can_initialize_list_and_call() {
             "project_list",
             "thread_list",
             "thread_read",
-            "thread_launch"
+            "thread_launch",
+            "git_import",
+            "git_publish"
         ]
     );
 
@@ -163,6 +165,7 @@ async fn a_slow_call_streams_keep_alives_then_its_result() {
     let timing = Timing {
         call_deadline: Duration::from_secs(5),
         keep_alive: Duration::from_millis(20),
+        ..broker::Timing::default()
     };
     let mut lab = Lab::with_timing(&strict_policy(1, 2), timing);
     lab.engine
@@ -192,6 +195,7 @@ async fn a_call_past_its_deadline_is_refused_and_a_launch_stays_spent() {
     let timing = Timing {
         call_deadline: Duration::from_millis(50),
         keep_alive: Duration::from_secs(10),
+        ..broker::Timing::default()
     };
     let mut lab = Lab::with_timing(&strict_policy(1, 1), timing);
     lab.engine
@@ -217,6 +221,7 @@ async fn a_bot_that_hangs_up_on_a_stream_drops_its_call_at_the_next_keep_alive()
     let timing = Timing {
         call_deadline: Duration::from_secs(60),
         keep_alive: Duration::from_millis(20),
+        ..broker::Timing::default()
     };
     let mut lab = Lab::with_timing(&strict_policy(1, 2), timing);
     lab.engine
@@ -423,6 +428,7 @@ async fn every_refusal_reads_the_same_in_each_framing() {
         let timing = Timing {
             call_deadline: Duration::from_millis(300),
             keep_alive: Duration::from_secs(10),
+            ..broker::Timing::default()
         };
         let mut lab = Lab::with_timing(&strict_policy(1, 0), timing);
         let client = |lab: &mut Lab, bot| Client {
