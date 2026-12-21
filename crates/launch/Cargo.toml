@@ -26,6 +26,10 @@ gitfilter = { path = "../gitfilter" }
 rustix = { version = "1.1.6", features = ["fs", "process", "thread"] }
 # SIGTERM, SIGINT and SIGHUP caught, so the filter is stopped and its unmount confirmed.
 signal-hook = "0.4.6"
+# Marks every descriptor above 2 that the launcher's caller left open close-on-exec, so none
+# reaches the namespace's bubblewrap, the inner half, the filter or the jail's bubblewrap. The
+# jail's entry uses it for the same; rustix has no safe close_range, and std none at all.
+close_fds = "0.3.2"
 # The settings file, the plan handed to the mount namespace, and `--mcp-config` values.
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

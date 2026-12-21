@@ -12,6 +12,8 @@ const USAGE: &str =
     "usage: foldbots-launch run SETTINGS [--] [ARGS...] | foldbots-launch plan SETTINGS";
 
 fn main() {
+    // What the caller left open stays with this process: nothing it starts inherits it.
+    close_fds::set_fds_cloexec(3, &[]);
     let args: Vec<String> = match std::env::args_os()
         .skip(1)
         .map(|a| a.into_string())

@@ -4,6 +4,7 @@
 //! of the chain do not reach the provider.
 
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -168,4 +169,160 @@ pub fn what_the_provider_reads_of_any_process() {
 
 fn word(found: bool) -> &'static str {
     if found { "found" } else { "not" }
+}
+
+/// What the provider holds open above 2, by kind. Inside it, paths show as the jail sees them.
+const OWN_FDS: &str = r#"
+PRIV=$1 CANARY=$2 OUT=$3
+above=0 fuse=0 lock=0 private=0 canary=0
+for f in /proc/self/fd/*; do
+  n=${f##*/}
+  [ "$n" -gt 2 ] || continue
+  t=$(readlink "$f") || continue
+  case "$t" in /proc/*) continue ;; esac
+  above=$((above + 1))
+  case "$t" in /dev/fuse) fuse=1 ;; esac
+  case "$t" in "$PRIV/lock") lock=1 ;; esac
+  case "$t" in "$PRIV"*) private=1 ;; esac
+  case "$t" in *"$CANARY"*) canary=1 ;; esac
+done
+printf 'above\t%s\nfuse\t%s\nlock\t%s\nprivate\t%s\ncanary\t%s\n' "$above" "$fuse" "$lock" "$private" "$canary" >"$OUT"
+touch "$P/.lab-up"; while [ ! -e "$P/.lab-stop" ]; do sleep 0.1; done
+"#;
+
+/// Each process of the launcher's chain, from the host while the provider runs: its name and the
+/// kinds of what it holds open above 2. Reads only the launcher's own descendants.
+fn chain_fds(lab: &Lab, launcher: u32, canary: &Path) -> Vec<(String, Vec<&'static str>)> {
+    let mut chain = vec![launcher];
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for entry in fs::read_dir("/proc").expect("/proc").flatten() {
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let parent = fs::read_to_string(entry.path().join("stat"))
+                .ok()
+                .and_then(|s| s.rsplit_once(')').map(|(_, a)| a.to_owned()))
+                .and_then(|a| {
+                    a.split_whitespace()
+                        .nth(1)
+                        .and_then(|p| p.parse::<u32>().ok())
+                });
+            if parent.is_some_and(|p| chain.contains(&p)) && !chain.contains(&pid) {
+                chain.push(pid);
+                grew = true;
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for pid in chain {
+        let dir = PathBuf::from(format!("/proc/{pid}"));
+        let name = fs::read_to_string(dir.join("comm")).unwrap_or_default();
+        let mut kinds = Vec::new();
+        match fs::read_dir(dir.join("fd")) {
+            Err(_) => kinds.push("unreadable"),
+            Ok(fds) => {
+                for fd in fds.flatten() {
+                    let n: u32 = fd
+                        .file_name()
+                        .to_str()
+                        .and_then(|n| n.parse().ok())
+                        .unwrap_or(0);
+                    if n <= 2 {
+                        continue;
+                    }
+                    let Ok(target) = fs::read_link(fd.path()) else {
+                        continue;
+                    };
+                    kinds.push(if target == canary {
+                        "canary"
+                    } else if target == Path::new("/dev/fuse") {
+                        "fuse"
+                    } else if target == lab.private.join("lock") {
+                        "lock"
+                    } else if target.starts_with(&lab.private) {
+                        "private"
+                    } else if target.starts_with(&lab.root) {
+                        "lab"
+                    } else {
+                        let t = target.to_string_lossy();
+                        if t.starts_with("pipe:") {
+                            "pipe"
+                        } else if t.starts_with("socket:") {
+                            "socket"
+                        } else if t.starts_with("anon_inode:") {
+                            "anon"
+                        } else {
+                            "other"
+                        }
+                    });
+                }
+            }
+        }
+        kinds.sort_unstable();
+        found.push((name.trim().to_owned(), kinds));
+    }
+    found
+}
+
+/// Nothing the launcher holds or inherits reaches the provider, and bubblewrap gets nothing
+/// above 2 but the jail's filter: a descriptor the launcher's own caller left open, the FUSE
+/// device, the lock and the launcher's folder.
+pub fn descriptors_stop_at_the_launcher() {
+    let mut lab = Lab::new();
+    let canary = lab.root.join("tmp/canary");
+    fs::write(&canary, nonce()).expect("the canary");
+    lab.settings["read_only"]
+        .as_array_mut()
+        .expect("read_only")
+        .push(serde_json::json!(lab.root.join("tmp")));
+    let report = lab.root.join("state/fds");
+    let mut command = lab.launch(&["-c", OWN_FDS, "provider"]);
+    command.arg(&lab.private).arg(&canary).arg(&report);
+    let open = fs::File::open(&canary).expect("the canary");
+    rustix::io::fcntl_setfd(&open, rustix::io::FdFlags::empty()).expect("inheritable");
+    let spawned = command.spawn();
+    drop(open);
+    let mut child = spawned.expect("the launcher");
+    wait_for_file(&lab.project.join(".lab-up"), &mut child);
+    let chain = chain_fds(&lab, child.id(), &canary);
+    fs::write(lab.project.join(".lab-stop"), "").expect("stop");
+    let out = finish(child, Duration::from_secs(60));
+    assert!(out.status.success(), "{}", text(&out));
+    assert_nothing_left(&lab);
+    let inside = fs::read_to_string(&report).expect("the provider's report");
+    println!("  the chain, from the host:");
+    for (name, kinds) in &chain {
+        println!("    {name:<16} {kinds:?}");
+    }
+    println!("  the provider: {}", inside.replace('\n', " "));
+    let mut wrong = Vec::new();
+    for line in inside.lines() {
+        if !line.ends_with("\t0") {
+            wrong.push(format!("the provider holds {line}"));
+        }
+    }
+    assert_eq!(
+        chain.first().map(|(n, _)| n.as_str()),
+        Some("foldbots-launch")
+    );
+    for (name, kinds) in &chain[1..] {
+        let allowed: &[&str] = match name.as_str() {
+            "bwrap" => &["anon"],
+            "foldbots-gitfil" => &["fuse", "lab", "private", "socket"],
+            "jail-entry" => &["unreadable"],
+            _ => &["pipe", "socket"],
+        };
+        for kind in kinds {
+            if !allowed.contains(kind) {
+                wrong.push(format!("{name} holds {kind}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }

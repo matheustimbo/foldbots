@@ -42,6 +42,10 @@ const TESTS: &[(&str, fn())] = &[
     ("mcp_servers_are_stripped", inside::mcp_strip),
     ("stdio_passes_through", chain::stdio_passes_through),
     (
+        "descriptors_stop_at_the_launcher",
+        chain::descriptors_stop_at_the_launcher,
+    ),
+    (
         "what_the_provider_reads_of_any_process",
         chain::what_the_provider_reads_of_any_process,
     ),
