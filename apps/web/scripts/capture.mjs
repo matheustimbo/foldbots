@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // The visual check: serves the mock build, captures every screen and state at 390 x 844 and
-// 1440 x 900, measures the layout against the tokens, and walks it by keyboard.
+// 1440 x 900, measures the layout against the tokens, and walks it by keyboard. Then the text bots
+// choose: an unbroken run, a very long request, an override, at 390 px, at 200% zoom, and with a
+// large default font.
 // Usage: pnpm build:mock && node scripts/capture.mjs <out dir> [chromium path]
 // Writes PNGs and measures.json to <out dir>. Never writes inside the repository.
 import { spawn } from "node:child_process";
@@ -50,6 +52,35 @@ try {
   };
   const box = (p, selector) => p.locator(selector).first().boundingBox();
   const style = (p, selector, property) => p.locator(selector).first().evaluate((el, prop) => getComputedStyle(el)[prop], property);
+  /** Every element holding chosen text that leaves its parent's box, and a page that scrolls sideways. */
+  const overflows = (p) =>
+    p.evaluate(() => {
+      const bad = [];
+      for (const el of document.querySelectorAll(".said, .wraps")) {
+        const r = el.getBoundingClientRect();
+        const box = el.parentElement.getBoundingClientRect();
+        if (r.width > 0 && (r.right > box.right + 1 || r.left < box.left - 1)) {
+          bad.push(`${el.className}: ${Math.round(r.width)} px in ${Math.round(box.width)} px, "${el.textContent.slice(0, 24)}"`);
+        }
+      }
+      // Boxes the app draws must not cover one another: the away notice's text, the pinned avatars.
+      const inside = (child, parent) => {
+        const c = child.getBoundingClientRect();
+        const p = parent.getBoundingClientRect();
+        return c.top >= p.top - 1 && c.bottom <= p.bottom + 1;
+      };
+      for (const text of document.querySelectorAll(".away > span")) {
+        if (!inside(text, text.parentElement)) bad.push(`away notice: "${text.textContent}" leaves its box`);
+      }
+      const avatars = [...document.querySelectorAll(".pinned .avatar")].map((a) => a.getBoundingClientRect());
+      for (let i = 1; i < avatars.length; i++) {
+        if (avatars[i].left < avatars[i - 1].right - 1) bad.push(`pinned avatars ${i - 1} and ${i} overlap`);
+      }
+      const page = document.documentElement.scrollWidth;
+      if (page > window.innerWidth) bad.push(`the page is ${page} px wide in ${window.innerWidth} px`);
+      return bad;
+    });
+  const expectNoOverflow = async (p, label) => checks.push({ label: `${label}: no chosen text leaves its box`, actual: await overflows(p), expected: [] });
 
   // Phone
   const phone = await page(390, 844);
@@ -93,7 +124,7 @@ try {
   await shot(phone, "phone-03-home-ordinary");
 
   await phone.goto(`${base}#/c/channel-bot-bento`);
-  await phone.getByText("Bento pede sua resposta").waitFor();
+  await phone.getByText(/pede sua resposta/).first().waitFor();
   await shot(phone, "phone-04-conversation-request");
   measures.phoneConversationCard = { balloon: await box(phone, ".request-card-balloon"), card: await box(phone, ".request-card") };
   expectEqual("conversation avatar", (await box(phone, ".message-bot .avatar")).width, tokens.avatar.conversation);
@@ -119,6 +150,11 @@ try {
   await phone.getByRole("button", { name: "Ver respostas" }).click();
   await phone.getByRole("dialog").getByRole("button", { name: "Aprovar" }).click();
   await phone.getByText("Você aprovou").waitFor();
+  checks.push({
+    label: "focus after answering from the sheet",
+    actual: await phone.evaluate(() => document.activeElement?.className),
+    expected: "request-card",
+  });
   await phone.getByText(/^Obrigado\. Enviei/).waitFor();
   await phone.waitForTimeout(150);
   await shot(phone, "phone-06-answered-streaming");
@@ -133,7 +169,7 @@ try {
   // Desktop
   const desk = await page(1440, 900);
   await desk.goto(base);
-  await desk.getByText("Bento pede sua resposta").waitFor();
+  await desk.getByText(/pede sua resposta/).first().waitFor();
   await shot(desk, "desktop-01-away-request");
   const list = await box(desk, ".desktop-list");
   const conversation = await box(desk, ".desktop-conversation");
@@ -147,7 +183,7 @@ try {
   checks.push({ label: "open conversation's card outlined in lime", actual: await style(desk, ".request-row-balloon[aria-current]", "outlineColor"), expected: "rgb(180, 240, 106)" });
 
   await desk.getByRole("region", { name: "Posso enviar a correção de HEIC?" }).getByRole("button", { name: "Negar" }).click();
-  await desk.getByText("Você negou").waitFor();
+  await desk.getByRole("log").getByText("Você negou").waitFor();
   await desk.getByRole("log").getByText(/^Tudo bem, não envio\. A correção fica no branch até você decidir\.$/).waitFor();
   await shot(desk, "desktop-02-denied-streamed");
 
@@ -165,13 +201,136 @@ try {
   await still.getByRole("button", { name: "Ver respostas" }).click();
   checks.push({ label: "reduced motion: sheet animation", actual: await style(still, ".sheet-body", "animationName"), expected: "none" });
   await still.context().close();
+
+  // Text bots choose, at 390 x 844.
+  const hostile = await page(390, 844);
+  await hostile.goto(`${base}?scenario=hostile`);
+  await hostile.getByText("Esperam você").waitFor();
+  await shot(hostile, "hostile-01-home");
+  await expectNoOverflow(hostile, "hostile home 390");
+  checks.push({
+    label: "a name with invisible and control characters shows cleaned",
+    actual: await hostile.locator(".pinned .fb-text-pinned-name").first().textContent(),
+    expected: "Be nto",
+  });
+  await hostile.goto(`${base}?scenario=hostile#/c/channel-bot-bento`);
+  await hostile.getByRole("log").waitFor();
+  await hostile.waitForTimeout(200);
+  await shot(hostile, "hostile-02-conversation");
+  await expectNoOverflow(hostile, "hostile conversation 390");
+  const override = hostile.getByRole("log").locator("p.said", { hasText: "odasivA" });
+  checks.push({ label: "an override stays inside its message", actual: await override.evaluate((el) => `${el.dir} ${getComputedStyle(el).unicodeBidi}`), expected: "auto isolate" });
+  const card = await box(hostile, ".request-card-balloon");
+  checks.push({ label: "card with an unbroken run fits the phone", actual: card.x + card.width <= 390, expected: true });
+
+  // Follow the stream only from the end: scrolled up, the owner stays where they are.
+  await hostile.getByRole("button", { name: "Ver respostas" }).click();
+  const hostileSheet = hostile.getByRole("dialog");
+  await hostileSheet.waitFor();
+  await hostile.waitForTimeout(300);
+  await shot(hostile, "hostile-03-sheet-unbroken");
+  const summary = await hostile.locator(".sheet-summary").evaluate((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }));
+  checks.push({ label: "sheet: the unbroken request wraps, no sideways scroll", actual: summary.scrollWidth <= summary.clientWidth, expected: true });
+  await expectNoOverflow(hostile, "hostile sheet 390");
+  await hostileSheet.getByRole("button", { name: "Aprovar" }).click();
+  await hostile.getByRole("log").evaluate((log) => (log.scrollTop = 0));
+  await hostile.getByText(/^Obrigado\. Enviei a correção e abri o PR\. Estou de olho no CI\.$/).waitFor({ state: "attached" });
+  checks.push({ label: "scrolled up, a streamed reply leaves the owner where they are", actual: await hostile.getByRole("log").evaluate((log) => log.scrollTop), expected: 0 });
+  await hostile.getByRole("textbox").fill("Pode seguir.");
+  await hostile.keyboard.press("Enter");
+  await hostile.getByText(/^Certo\. Assim que você responder ao pedido eu sigo com o envio\.$/).waitFor();
+  await hostile.waitForTimeout(100);
+  checks.push({
+    label: "at the end, the log follows the stream",
+    actual: await hostile.getByRole("log").evaluate((log) => log.scrollHeight - log.scrollTop - log.clientHeight <= 32),
+    expected: true,
+  });
+  checks.push({
+    label: "a finished reply is read out once",
+    actual: await hostile.waitForFunction(() => document.querySelector("p[aria-live=polite]")?.textContent.startsWith("Be nto: Certo."), null, { timeout: 4000 }).then(() => true, () => false),
+    expected: true,
+  });
+
+  // The very long request in the sheet: the whole of it scrolls above the answers, which stay in view.
+  await hostile.goto(`${base}?scenario=hostile#/c/channel-bot-coral`);
+  await hostile.getByRole("button", { name: "Ver respostas" }).click();
+  await hostile.getByRole("dialog").waitFor();
+  await hostile.waitForTimeout(300);
+  await shot(hostile, "hostile-04-sheet-long");
+  const long = await hostile.locator(".sheet-summary").evaluate((el) => ({ scrolls: el.scrollHeight > el.clientHeight, style: getComputedStyle(el).overflowY }));
+  checks.push({ label: "sheet: a very long request scrolls in its own region", actual: `${long.scrolls} ${long.style}`, expected: "true auto" });
+  const approveLong = await box(hostile, ".sheet .button-primary");
+  const denyLong = await box(hostile, ".sheet .button-secondary");
+  checks.push({ label: "sheet: the answers stay in view below a very long request", actual: denyLong.y + denyLong.height <= 844 && approveLong.y > 0, expected: true });
+  await hostile.locator(".sheet-summary").focus();
+  await hostile.keyboard.press("End");
+  await hostile.waitForTimeout(100);
+  checks.push({
+    label: "sheet: the keyboard reaches the end of the request",
+    actual: await hostile.locator(".sheet-summary").evaluate((el) => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1),
+    expected: true,
+  });
+  await shot(hostile, "hostile-05-sheet-long-end");
+  await hostile.context().close();
+
+  // A refused command shows as failed, and the owner can drop it.
+  const refused = await page(390, 844);
+  await refused.goto(`${base}?refuse=invalid#/c/channel-bot-coral`);
+  await refused.getByRole("textbox").fill("Uma mensagem que o serviço recusa");
+  await refused.keyboard.press("Enter");
+  await refused.getByText("Não enviada. O serviço não aceitou o conteúdo.").waitFor();
+  await shot(refused, "phone-09-refused-message");
+  checks.push({ label: "a refused message does not leave the connection retrying", actual: await refused.locator(".connection-banner").count(), expected: 0 });
+  await refused.context().close();
+
+  // 200% zoom on a 390 px phone is a 195 px layout viewport at twice the pixels.
+  const zoom = await page(195, 422, { deviceScaleFactor: 2 });
+  for (const [name, url] of [
+    ["zoom-01-home", `${base}?scenario=hostile`],
+    ["zoom-02-conversation", `${base}?scenario=hostile#/c/channel-bot-bento`],
+  ]) {
+    await zoom.goto(url);
+    await zoom.getByRole("heading", { level: 1 }).first().waitFor();
+    await zoom.waitForTimeout(200);
+    await shot(zoom, name);
+    await expectNoOverflow(zoom, name);
+  }
+  await zoom.getByRole("button", { name: "Ver respostas" }).click();
+  await zoom.waitForTimeout(300);
+  await shot(zoom, "zoom-03-sheet");
+  await expectNoOverflow(zoom, "zoom-03-sheet");
+  await zoom.context().close();
+
+  // A reader whose default font is 32 px instead of 16: every text size follows.
+  const large = await page(390, 844);
+  const cdp = await large.context().newCDPSession(large);
+  await cdp.send("Page.setFontSizes", { fontSizes: { standard: 32, fixed: 32 } });
+  await large.goto(base);
+  await large.getByText("Esperam você").waitFor();
+  checks.push({ label: "large default font: a request name follows it (18 -> 36 px)", actual: await style(large, ".request-row .fb-text-request-name", "fontSize"), expected: "36px" });
+  await shot(large, "large-font-01-home");
+  await expectNoOverflow(large, "large-font home");
+  const largeRow = await box(large, ".request-row");
+  checks.push({ label: "large default font: the request row grows with its text", actual: largeRow.height > tokens.size.requestRow, expected: true });
+  await large.goto(`${base}#/c/channel-bot-bento`);
+  await large.getByRole("log").waitFor();
+  await shot(large, "large-font-02-conversation");
+  await expectNoOverflow(large, "large-font conversation");
+  await large.getByRole("button", { name: "Ver respostas" }).click();
+  await large.waitForTimeout(300);
+  await shot(large, "large-font-03-sheet");
+  await expectNoOverflow(large, "large-font sheet");
+  await large.context().close();
 } finally {
   await browser.close();
   process.kill(-server.pid, "SIGTERM");
 }
 
 writeFileSync(join(out, "measures.json"), JSON.stringify({ checks, measures }, null, 2));
+let diffs = 0;
 for (const c of checks) {
-  const ok = c.ok ?? String(c.actual) === String(c.expected);
+  const ok = c.ok ?? JSON.stringify(c.actual) === JSON.stringify(c.expected);
+  if (!ok) diffs++;
   console.log(`${ok ? "ok  " : "DIFF"} ${c.label}: ${JSON.stringify(c.actual)} (expected ${JSON.stringify(c.expected)})`);
 }
+console.log(`${checks.length - diffs}/${checks.length} checks ok`);

@@ -3,11 +3,12 @@
 import { useId, useState } from "react";
 import type { ChannelId } from "@foldbots/client-contract";
 import type { BotProfile } from "../core/gaps.ts";
-import { channelOfBot, lastMessage, unreadTotal, waitingAuthorizations, type ClientState } from "../core/state.ts";
+import { bySeq, channelOfBot, lastMessage, pendingAuthorizations, unreadTotal, type ClientState } from "../core/state.ts";
 import { t } from "../i18n/index.ts";
 import { Avatar } from "./Avatar.tsx";
 import { Icon } from "./Icon.tsx";
 import { RequestRow, UnreadBadge } from "./Request.tsx";
+import { Said, isolate } from "./text.tsx";
 import { shortTime } from "./time.ts";
 
 export function Home({
@@ -31,24 +32,28 @@ export function Home({
   };
 
   const pinned = bots.filter((b) => b.pinned);
+  // What waits for the owner is what the service holds as pending. An answer on its way shows on
+  // its row; the request leaves when the service says so.
   const waiting = bots
-    .map((bot) => ({ bot, waiting: waitingAuthorizations(state, bot.botId) }))
-    .filter((w) => w.waiting.length > 0);
-  const waitingCount = waiting.reduce((n, w) => n + w.waiting.length, 0);
+    .map((bot) => ({ bot, pending: pendingAuthorizations(state, bot.botId) }))
+    .filter((w) => w.pending.length > 0);
+  const waitingCount = waiting.reduce((n, w) => n + w.pending.length, 0);
   const recent = bots
     .filter((b) => !waiting.some((w) => w.bot.botId === b.botId))
     .map((bot) => {
       const channel = channelOfBot(state, bot.botId);
       return { bot, channel, last: channel && lastMessage(state, channel.channelId) };
     })
-    .sort((a, b) => (b.last?.at ?? "").localeCompare(a.last?.at ?? ""));
+    .sort((a, b) => (a.last && b.last ? bySeq(b.last, a.last) : a.last ? -1 : b.last ? 1 : 0));
   const unread = unreadTotal(state);
 
   return (
     <div className="home">
       <header className="home-top">
         <span className="space-mark" aria-hidden="true" />
-        <h1 className="fb-text-space-name">{state.space?.name}</h1>
+        <Said as="h1" className="fb-text-space-name">
+          {state.space?.name}
+        </Said>
       </header>
 
       {state.away && (
@@ -69,7 +74,7 @@ export function Home({
                   <button type="button" className="pinned-bot" onClick={() => open(bot)} aria-label={t.home.open(bot.name)}>
                     <Avatar name={bot.name} color={bot.color} activity={bot.activity} size={wide ? 78 : 102} />
                     <span className="pinned-name">
-                      <span className="fb-text-pinned-name">{bot.name}</span>
+                      <Said className="fb-text-pinned-name">{bot.name}</Said>
                       <UnreadBadge count={channel?.unread ?? 0} />
                     </span>
                   </button>
@@ -89,13 +94,15 @@ export function Home({
             <span className="fb-text-meta accent">{t.home.requestCount(waitingCount)}</span>
           </div>
           <ul className="request-rows">
-            {waiting.map(({ bot, waiting: list }) => {
+            {waiting.map(({ bot, pending }) => {
               const channel = channelOfBot(state, bot.botId);
+              const first = pending[0];
               return (
                 <RequestRow
                   key={bot.botId}
                   bot={bot}
-                  waiting={list}
+                  pending={pending}
+                  answer={first && state.answers.get(first.pending.authorizationId)}
                   unread={channel?.unread ?? 0}
                   selected={wide && channel?.channelId === openChannel}
                   onOpen={() => open(bot)}
@@ -126,7 +133,7 @@ export function Home({
                   <Avatar name={bot.name} color={bot.color} activity={bot.activity} size={48} />
                   <span className="recent-row-text">
                     <span className="recent-row-top">
-                      <span className="fb-text-row-name">{bot.name}</span>
+                      <Said className="fb-text-row-name">{bot.name}</Said>
                       <UnreadBadge count={channel?.unread ?? 0} />
                       {last && (
                         <time className="fb-text-meta muted push" dateTime={last.at}>
@@ -134,9 +141,7 @@ export function Home({
                         </time>
                       )}
                     </span>
-                    <span className={`fb-text-preview ellipsis ${(channel?.unread ?? 0) > 0 ? "" : "muted"}`}>
-                      {last?.message.text}
-                    </span>
+                    <Said className={`fb-text-preview ellipsis ${(channel?.unread ?? 0) > 0 ? "" : "muted"}`}>{last?.message.text}</Said>
                   </span>
                 </button>
               </li>
@@ -145,7 +150,7 @@ export function Home({
         </section>
       )}
 
-      {bots.length === 0 && query !== "" && <p className="fb-text-support support empty">{t.home.noMatch(query)}</p>}
+      {bots.length === 0 && query !== "" && <p className="fb-text-support support empty">{t.home.noMatch(isolate(query))}</p>}
 
       <div className="search">
         <label htmlFor={searchId} className="visually-hidden">

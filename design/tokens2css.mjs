@@ -7,6 +7,8 @@ import { pathToFileURL } from "node:url";
 
 const kebab = (name) => name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 const px = (n) => `${n}px`;
+/** Text sizes follow the reader's default font size: 16 px is 1rem. */
+const rem = (n) => `${n / 16}rem`;
 const visible = (entries) => entries.filter(([k]) => !k.startsWith("$"));
 
 /** The request balloon behind a bot's words: `mix` of the bot's color over `background`, per channel. */
@@ -48,11 +50,11 @@ export function tokensToCss(tokens) {
   for (const [name, style] of visible(Object.entries(tokens.text))) {
     if (style.size < tokens.font.minimumSize) throw new Error(`text.${name}: size ${style.size} is below the minimum ${tokens.font.minimumSize}`);
     const tracking = style.family === "sans" && style.size >= tokens.font.titleTrackingFrom ? tokens.font.titleTracking : 0;
-    const lineHeight = style.lineStep === undefined ? `var(--fb-line-height)` : px(style.lineStep);
+    const lineHeight = style.lineStep === undefined ? `var(--fb-line-height)` : rem(style.lineStep);
     classes.push(
       `.fb-text-${kebab(name)} {\n` +
         `  font-family: var(--fb-font-${style.family});\n` +
-        `  font-size: ${px(style.size)};\n` +
+        `  font-size: ${rem(style.size)};\n` +
         `  font-weight: ${style.weight};\n` +
         `  line-height: ${lineHeight};\n` +
         `  letter-spacing: ${tracking === 0 ? "0" : px(tracking)};\n` +

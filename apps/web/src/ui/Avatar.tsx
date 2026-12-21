@@ -3,6 +3,7 @@
 // box is the same, so no layout moves.
 import type { CSSProperties } from "react";
 import type { BotActivity, BotColor } from "../core/gaps.ts";
+import { initialOf } from "./text.tsx";
 
 export interface AvatarProps {
   readonly name: string;
@@ -31,7 +32,7 @@ export function Avatar({ name, color, activity, size }: AvatarProps) {
   } as CSSProperties;
   return (
     <span className="avatar" style={style} data-activity={activity} aria-hidden="true">
-      <span className="avatar-initial">{name.slice(0, 1)}</span>
+      <span className="avatar-initial">{initialOf(name)}</span>
     </span>
   );
 }

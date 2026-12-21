@@ -1,5 +1,5 @@
 import type { CommandEnvelope, EventEnvelope } from "@foldbots/client-contract";
-import type { Snapshot } from "./gaps.ts";
+import type { CommandRefusal, Snapshot } from "./gaps.ts";
 
 /**
  * How the client reaches the service. The real transport (not built yet) decodes the wire with
@@ -17,14 +17,18 @@ export interface TransportHandlers {
   closed(): void;
 }
 
+/** The service's answer to one command. Gap: the contract has no command result. */
+export type SendResult = { readonly accepted: true } | { readonly accepted: false; readonly refusal: CommandRefusal };
+
 export interface Connection {
   /** Gap: the contract has no state read (see `gaps.ts`). */
   readState(): Promise<Snapshot>;
   /**
-   * Sends one command. Resolves when the service has accepted it, rejects when the connection
-   * fails first. Sending the same `commandId` again has the effect of sending it once.
+   * Sends one command and resolves with the service's answer: accepted, or refused with a reason.
+   * Rejects only when the connection fails before the answer arrives. Sending the same
+   * `commandId` again has the effect of sending it once, and gets the same answer.
    */
-  send(envelope: CommandEnvelope): Promise<void>;
+  send(envelope: CommandEnvelope): Promise<SendResult>;
   close(): void;
 }
 

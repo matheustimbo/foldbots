@@ -56,7 +56,8 @@ test("every text color the web app uses meets WCAG AA (4.5:1) on every surface i
 test("no text style is below the minimum size, and titles from 20 take the tracking", () => {
   const css = tokensToCss(tokens);
   assert.match(css, /\.fb-text-section \{[^}]*letter-spacing: -0\.65px;/);
-  assert.match(css, /\.fb-text-body \{[^}]*line-height: 23px;/);
+  assert.match(css, /\.fb-text-body \{[^}]*font-size: 1rem;[^}]*line-height: 1\.4375rem;/);
+  assert.doesNotMatch(css, /font-size: [\d.]+px/, "text sizes follow the reader's font size");
   assert.match(css, /\.fb-text-preview \{[^}]*letter-spacing: 0;/);
   assert.throws(() => tokensToCss({ ...tokens, text: { tiny: { family: "sans", size: 12, weight: 400 } } }), /below the minimum/);
 });

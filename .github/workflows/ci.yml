@@ -190,11 +190,14 @@ jobs:
     name: Web app checks
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # The web checks need no Rust: leave the [tools] toolchain out. The task installs the Node and
+    # pnpm pinned in its template.
+    env:
+      MISE_DISABLE_TOOLS: rust
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Installs Rust from [tools]. The task installs the Node and pnpm pinned in its template.
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           cache_key_prefix: mise-web

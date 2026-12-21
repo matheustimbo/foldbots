@@ -120,7 +120,7 @@
 
 .fb-text-space-name {
   font-family: var(--fb-font-sans);
-  font-size: 31px;
+  font-size: 1.9375rem;
   font-weight: 700;
   line-height: var(--fb-line-height);
   letter-spacing: -0.65px;
@@ -128,7 +128,7 @@
 
 .fb-text-bot-title {
   font-family: var(--fb-font-sans);
-  font-size: 25px;
+  font-size: 1.5625rem;
   font-weight: 700;
   line-height: var(--fb-line-height);
   letter-spacing: -0.65px;
@@ -136,7 +136,7 @@
 
 .fb-text-section {
   font-family: var(--fb-font-sans);
-  font-size: 21px;
+  font-size: 1.3125rem;
   font-weight: 600;
   line-height: var(--fb-line-height);
   letter-spacing: -0.65px;
@@ -144,7 +144,7 @@
 
 .fb-text-sheet-title {
   font-family: var(--fb-font-sans);
-  font-size: 23px;
+  font-size: 1.4375rem;
   font-weight: 600;
   line-height: var(--fb-line-height);
   letter-spacing: -0.65px;
@@ -152,7 +152,7 @@
 
 .fb-text-request-title {
   font-family: var(--fb-font-sans);
-  font-size: 20px;
+  font-size: 1.25rem;
   font-weight: 600;
   line-height: var(--fb-line-height);
   letter-spacing: -0.65px;
@@ -160,7 +160,7 @@
 
 .fb-text-header-name {
   font-family: var(--fb-font-sans);
-  font-size: 20px;
+  font-size: 1.25rem;
   font-weight: 600;
   line-height: var(--fb-line-height);
   letter-spacing: -0.65px;
@@ -168,7 +168,7 @@
 
 .fb-text-request-name {
   font-family: var(--fb-font-sans);
-  font-size: 18px;
+  font-size: 1.125rem;
   font-weight: 600;
   line-height: var(--fb-line-height);
   letter-spacing: 0;
@@ -176,7 +176,7 @@
 
 .fb-text-row-name {
   font-family: var(--fb-font-sans);
-  font-size: 17px;
+  font-size: 1.0625rem;
   font-weight: 600;
   line-height: var(--fb-line-height);
   letter-spacing: 0;
@@ -184,7 +184,7 @@
 
 .fb-text-pinned-name {
   font-family: var(--fb-font-sans);
-  font-size: 16px;
+  font-size: 1rem;
   font-weight: 600;
   line-height: var(--fb-line-height);
   letter-spacing: 0;
@@ -192,7 +192,7 @@
 
 .fb-text-message-name {
   font-family: var(--fb-font-sans);
-  font-size: 16px;
+  font-size: 1rem;
   font-weight: 600;
   line-height: var(--fb-line-height);
   letter-spacing: 0;
@@ -200,15 +200,15 @@
 
 .fb-text-body {
   font-family: var(--fb-font-sans);
-  font-size: 16px;
+  font-size: 1rem;
   font-weight: 400;
-  line-height: 23px;
+  line-height: 1.4375rem;
   letter-spacing: 0;
 }
 
 .fb-text-link {
   font-family: var(--fb-font-sans);
-  font-size: 16px;
+  font-size: 1rem;
   font-weight: 600;
   line-height: var(--fb-line-height);
   letter-spacing: 0;
@@ -216,7 +216,7 @@
 
 .fb-text-button {
   font-family: var(--fb-font-sans);
-  font-size: 16px;
+  font-size: 1rem;
   font-weight: 600;
   line-height: var(--fb-line-height);
   letter-spacing: 0;
@@ -224,7 +224,7 @@
 
 .fb-text-request-preview {
   font-family: var(--fb-font-sans);
-  font-size: 15px;
+  font-size: 0.9375rem;
   font-weight: 500;
   line-height: var(--fb-line-height);
   letter-spacing: 0;
@@ -232,7 +232,7 @@
 
 .fb-text-preview {
   font-family: var(--fb-font-sans);
-  font-size: 15px;
+  font-size: 0.9375rem;
   font-weight: 400;
   line-height: var(--fb-line-height);
   letter-spacing: 0;
@@ -240,7 +240,7 @@
 
 .fb-text-status {
   font-family: var(--fb-font-sans);
-  font-size: 15px;
+  font-size: 0.9375rem;
   font-weight: 500;
   line-height: var(--fb-line-height);
   letter-spacing: 0;
@@ -248,7 +248,7 @@
 
 .fb-text-request-kind {
   font-family: var(--fb-font-sans);
-  font-size: 14px;
+  font-size: 0.875rem;
   font-weight: 600;
   line-height: var(--fb-line-height);
   letter-spacing: 0;
@@ -256,7 +256,7 @@
 
 .fb-text-support {
   font-family: var(--fb-font-sans);
-  font-size: 14px;
+  font-size: 0.875rem;
   font-weight: 400;
   line-height: var(--fb-line-height);
   letter-spacing: 0;
@@ -264,7 +264,7 @@
 
 .fb-text-away-label {
   font-family: var(--fb-font-sans);
-  font-size: 14px;
+  font-size: 0.875rem;
   font-weight: 600;
   line-height: var(--fb-line-height);
   letter-spacing: 0;
@@ -272,7 +272,7 @@
 
 .fb-text-small {
   font-family: var(--fb-font-sans);
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 400;
   line-height: var(--fb-line-height);
   letter-spacing: 0;
@@ -280,7 +280,7 @@
 
 .fb-text-command {
   font-family: var(--fb-font-mono);
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 400;
   line-height: var(--fb-line-height);
   letter-spacing: 0;
@@ -288,7 +288,7 @@
 
 .fb-text-meta {
   font-family: var(--fb-font-mono);
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 500;
   line-height: var(--fb-line-height);
   letter-spacing: 0;

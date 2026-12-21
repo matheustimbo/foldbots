@@ -1,8 +1,12 @@
-import type { BotActivity } from "../core/gaps.ts";
+import type { BotActivity, CommandRefusal } from "../core/gaps.ts";
 
 const plural = (n: number, one: string, other: string) => (n === 1 ? one : other);
 
-/** Every string the web app shows. Another language is another object of this type. */
+/**
+ * Every string the web app shows. Another language is another object of this type. A name passed
+ * into a visible sentence arrives isolated (`isolate` in ui/text.tsx); one passed into a label
+ * read aloud arrives as is.
+ */
 export const ptBR = {
   locale: "pt-BR",
   app: {
@@ -48,6 +52,12 @@ export const ptBR = {
     send: "Enviar mensagem",
     sending: "Enviando…",
     empty: "Nenhuma mensagem ainda.",
+    notSent: (reason: string) => `Não enviada. ${reason}`,
+    dismiss: "Descartar",
+    otherPerson: "Outra pessoa",
+    unknownBot: "Bot desconhecido",
+    unknownAuthor: "Autor desconhecido",
+    said: (author: string, text: string) => `${author}: ${text}`,
   },
   request: {
     asks: (name: string) => `${name} pede sua resposta`,
@@ -58,9 +68,19 @@ export const ptBR = {
     close: "Fechar",
     sending: "Enviando sua resposta…",
     answered: (approved: boolean) => (approved ? "Você aprovou" : "Você negou"),
+    notAnswered: (reason: string) => `Sua resposta não foi aceita. ${reason}`,
+    retry: "Tentar de novo",
   },
+  refusal: {
+    alreadyResolved: "O pedido já foi resolvido.",
+    notFound: "O serviço não encontrou o destino.",
+    invalid: "O serviço não aceitou o conteúdo.",
+    notAllowed: "Você não tem permissão para isso.",
+    busy: "O serviço está ocupado agora.",
+  } satisfies Record<CommandRefusal, string>,
   bot: {
     details: (name: string) => `Sobre ${name}`,
+    unnamed: "Bot sem nome",
     waitingSince: (time: string) => `Espera você desde ${time}`,
   },
 };

@@ -18,6 +18,8 @@ body {
   color: var(--fb-color-text);
   font-family: var(--fb-font-sans);
   line-height: var(--fb-line-height);
+  /* At 200% zoom a word of the app's own can be wider than its box: break it rather than overflow. */
+  overflow-wrap: break-word;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -64,6 +66,20 @@ button {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+
+/* Text a bot or the service chose: its own direction, isolated from the app's text around it, and
+   it wraps anywhere rather than overflow its box. */
+.said {
+  unicode-bidi: isolate;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+/* The app's sentence around an isolated name. */
+.wraps {
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .ellipsis {
@@ -188,15 +204,21 @@ button {
   overflow: auto;
 }
 
+/* The home scrolls; its parts keep the height of their text. */
+.home > * {
+  flex-shrink: 0;
+}
+
 .home-top {
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 64px;
+  min-height: 64px;
   padding-top: 8px;
 }
 
 .space-mark {
+  flex: none;
   width: 26px;
   height: 26px;
   border-radius: 6px;
@@ -205,11 +227,12 @@ button {
 
 .away {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  height: 46px;
+  gap: 4px 10px;
+  min-height: 46px;
   margin-top: 8px;
-  padding: 0 var(--fb-size-list-margin);
+  padding: 8px var(--fb-size-list-margin);
   border: var(--fb-size-border) solid var(--fb-color-divider);
   border-radius: var(--fb-radius-button);
   background: var(--fb-color-surface);
@@ -221,7 +244,7 @@ button {
 
 .pinned {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   margin-top: 16px;
 }
 
@@ -235,10 +258,21 @@ button {
   border-radius: var(--fb-radius-button);
 }
 
+/* On a screen narrower than three avatars (200% zoom), each shrinks to its column. */
+.pinned .avatar {
+  width: min(var(--avatar-size), 100%);
+  height: auto;
+  aspect-ratio: 1;
+}
+
 .pinned-name {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
   gap: 6px;
+  max-width: 100%;
+  text-align: center;
 }
 
 .home-section {
@@ -265,9 +299,12 @@ button {
   gap: var(--fb-size-request-row-gap);
 }
 
+/* The balloon grows with its text; at the default font size it is the approved row. */
 .request-row {
   position: relative;
-  height: var(--fb-size-request-row);
+  display: flex;
+  min-height: var(--fb-size-request-row);
+  padding-left: var(--fb-size-request-balloon-start);
 }
 
 .request-row-avatar {
@@ -277,13 +314,14 @@ button {
 }
 
 .request-row-balloon {
-  position: absolute;
-  inset: 0 0 0 var(--fb-size-request-balloon-start);
+  position: relative;
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   justify-content: center;
   gap: 4px;
-  padding: 0 var(--fb-size-request-text-inset);
+  padding: 10px var(--fb-size-request-text-inset);
   border-radius: var(--fb-radius-request-balloon);
   background: var(--bot-balloon);
 }
@@ -327,7 +365,7 @@ button {
   align-items: center;
   gap: 12px;
   width: 100%;
-  height: var(--fb-size-row-pitch);
+  min-height: var(--fb-size-row-pitch);
   border-radius: var(--fb-radius-button);
 }
 
@@ -355,7 +393,7 @@ button {
   display: flex;
   align-items: center;
   gap: 12px;
-  height: var(--fb-size-search-height);
+  min-height: var(--fb-size-search-height);
   margin-top: auto;
   padding: 0 var(--fb-size-list-margin);
   border: var(--fb-size-border) solid var(--fb-color-divider);
@@ -371,7 +409,7 @@ button {
 .search input {
   flex: 1;
   min-width: 0;
-  height: 100%;
+  align-self: stretch;
   border: 0;
   background: none;
   color: var(--fb-color-text);
@@ -406,22 +444,25 @@ button {
   align-items: center;
   gap: 12px;
   flex: none;
-  height: 76px;
-  padding: 0 var(--fb-size-list-margin);
+  min-height: 76px;
+  padding: 8px var(--fb-size-list-margin);
   border-bottom: var(--fb-size-border) solid var(--fb-color-divider);
 }
 
 .desktop .conversation-header {
-  height: 84px;
-  padding: 0 24px;
+  min-height: 84px;
+  padding: 8px 24px;
 }
 
 .conversation-title {
   display: flex;
+  flex: 1;
   flex-direction: column;
+  min-width: 0;
 }
 
 .icon-button {
+  flex: none;
   display: grid;
   place-items: center;
   width: 40px;
@@ -465,6 +506,10 @@ button {
   margin-top: 24px;
 }
 
+.message-content {
+  min-width: 0;
+}
+
 .message-head {
   display: flex;
   align-items: baseline;
@@ -485,6 +530,33 @@ button {
   opacity: 0.7;
 }
 
+.message-failed {
+  border: var(--fb-size-border) solid var(--fb-color-danger);
+}
+
+.message-failed-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin-top: 6px;
+}
+
+.message-failed-actions .link {
+  color: var(--fb-color-text);
+  text-decoration: underline;
+}
+
+.avatar-unknown {
+  --avatar-size: var(--fb-avatar-conversation);
+  background: var(--fb-color-field);
+  color: var(--fb-color-text-muted);
+}
+
+.avatar-unknown::after {
+  content: none;
+}
+
 .request-card {
   margin-top: 32px;
 }
@@ -493,7 +565,7 @@ button {
   display: flex;
   align-items: center;
   gap: 12px;
-  height: calc(var(--fb-size-request-conversation-balloon-top) - 12px);
+  min-height: calc(var(--fb-size-request-conversation-balloon-top) - 12px);
 }
 
 .request-card-balloon {
@@ -506,8 +578,10 @@ button {
 
 .request-card-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   margin-top: 20px;
 }
 
@@ -520,6 +594,7 @@ button {
 
 .request-actions-inline {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--fb-size-button-gap);
   margin-top: 20px;
 }
@@ -529,21 +604,28 @@ button {
 }
 
 .answer-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
   margin-top: 16px;
   color: var(--bot);
+}
+
+.answer-status .button {
+  padding: 0 24px;
 }
 
 .button {
   display: grid;
   place-items: center;
-  height: var(--fb-size-secondary-button);
+  min-height: var(--fb-size-secondary-button);
+  padding: 4px 16px;
   border-radius: var(--fb-radius-button);
-  font-size: 16px;
-  font-weight: 600;
 }
 
 .button-tall {
-  height: var(--fb-size-primary-button);
+  min-height: var(--fb-size-primary-button);
 }
 
 .button-primary {
@@ -562,7 +644,7 @@ button {
   align-items: center;
   gap: 8px;
   flex: none;
-  height: var(--fb-size-search-height);
+  min-height: var(--fb-size-search-height);
   margin: 8px var(--fb-size-list-margin) var(--fb-size-list-margin);
   padding: 0 6px 0 20px;
   border: var(--fb-size-border) solid var(--fb-color-divider);
@@ -577,12 +659,13 @@ button {
 .composer input {
   flex: 1;
   min-width: 0;
-  height: 100%;
+  align-self: stretch;
   border: 0;
   background: none;
 }
 
 .send {
+  flex: none;
   display: grid;
   place-items: center;
   width: 40px;
@@ -602,7 +685,7 @@ button {
 .sheet {
   width: 100%;
   max-width: var(--fb-size-phone-width);
-  max-height: 100%;
+  max-height: 100dvh;
   margin: auto auto 0;
   padding: 0;
   border: 0;
@@ -614,10 +697,13 @@ button {
   background: var(--fb-color-scrim);
 }
 
+/* Header, request, answers. A request too long for the screen scrolls in its own region, so the
+   whole of it can be read and the answers stay in view below it. */
 .sheet-body {
   display: flex;
   flex-direction: column;
   gap: 20px;
+  max-height: 100dvh;
   padding: 12px var(--fb-size-sheet-margin) 32px;
   border-radius: var(--fb-radius-sheet) var(--fb-radius-sheet) 0 0;
   background: var(--fb-color-surface);
@@ -638,10 +724,24 @@ button {
   background: var(--fb-color-border-strong);
 }
 
+.sheet-handle,
+.sheet-header,
+.sheet-actions {
+  flex: none;
+}
+
 .sheet-header {
   display: flex;
   align-items: center;
   gap: 12px;
+}
+
+.sheet-summary {
+  flex: 0 1 auto;
+  min-height: 3lh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--fb-radius-button);
 }
 
 .sheet-actions {
@@ -656,6 +756,7 @@ button {
   display: flex;
   flex-direction: column;
   align-items: center;
+  min-width: 0;
   gap: 8px;
   padding: 40px 20px;
   border-left: var(--fb-size-border) solid var(--fb-color-divider);

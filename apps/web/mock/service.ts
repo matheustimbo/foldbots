@@ -16,10 +16,12 @@ import {
   type EventEnvelope,
   type MessageAdded,
 } from "@foldbots/client-contract";
-import type { BotProfile, Snapshot, TimedAuthorization, TimedMessage } from "../src/core/gaps.ts";
-import type { Connection, Transport, TransportHandlers } from "../src/core/transport.ts";
+import type { BotProfile, CommandRefusal, Snapshot, TimedAuthorization, TimedMessage } from "../src/core/gaps.ts";
+import type { Connection, SendResult, Transport, TransportHandlers } from "../src/core/transport.ts";
 
 export interface MockSeed {
+  /** Every seeded message and authorization has a `seq` below this. */
+  readonly seq: bigint;
   readonly space: Snapshot["space"];
   readonly bots: readonly BotProfile[];
   readonly channels: Snapshot["channels"];
@@ -58,19 +60,22 @@ export class MockService {
   readonly #streamStepMs: number;
   readonly #seed: MockSeed;
   readonly #open = new Set<TransportHandlers>();
-  /** How many times each command id reached the service, and how many times it was applied. */
+  /** How many times each command id reached the service, and the answer it got the first time. */
   readonly #received = new Map<CommandId, number>();
-  readonly #applied = new Map<CommandId, number>();
-  #seq = 100n;
+  readonly #results = new Map<CommandId, SendResult>();
+  #seq: bigint;
   #nextId = 1;
   #messages: TimedMessage[];
   #authorizations: TimedAuthorization[];
   #bots: BotProfile[];
   #loseNextAck = false;
   #refuseConnections = false;
+  #refuseNext: CommandRefusal | null = null;
+  #reads = 0;
 
   constructor(seed: MockSeed, options: MockOptions = {}) {
     this.#seed = seed;
+    this.#seq = seed.seq;
     this.#schedule = options.schedule ?? ((run, ms) => void setTimeout(run, ms));
     this.#now = options.now ?? (() => new Date());
     this.#streamStepMs = options.streamStepMs ?? 70;
@@ -97,6 +102,11 @@ export class MockService {
     this.#loseNextAck = true;
   }
 
+  /** The next new command is refused with `refusal`, as a busy or strict service would. */
+  refuseNext(refusal: CommandRefusal): void {
+    this.#refuseNext = refusal;
+  }
+
   /** Sends a raw envelope to every open connection, as is: tests use it for repeats and late events. */
   deliver(envelope: EventEnvelope): void {
     const decoded = wire.event(envelope);
@@ -105,15 +115,27 @@ export class MockService {
 
   /** Records an event in the service's state and sends it with the next `seq`. */
   emit(event: Event): EventEnvelope {
-    this.#seq += 1n + BigInt(this.#nextId % 2); // seq may skip numbers
-    const envelope: EventEnvelope = { seq: this.#seq, at: Timestamp(this.#now().toISOString()), event };
-    this.#record(envelope);
+    const envelope = this.lose(event);
     this.deliver(envelope);
     return envelope;
   }
 
+  /** Records an event in the service's state with the next `seq`, and loses it on the way. */
+  lose(event: Event): EventEnvelope {
+    this.#seq += 1n + BigInt(this.#nextId % 2); // seq may skip numbers
+    const envelope: EventEnvelope = { seq: this.#seq, at: Timestamp(this.#now().toISOString()), event };
+    this.#record(envelope);
+    return envelope;
+  }
+
+  /** How many state reads the service answered. */
+  get reads(): number {
+    return this.#reads;
+  }
+
+  /** 1 when the service applied the command, 0 when it never did or refused it. */
   appliedCount(commandId: CommandId): number {
-    return this.#applied.get(commandId) ?? 0;
+    return this.#results.get(commandId)?.accepted === true ? 1 : 0;
   }
 
   receivedCount(commandId: CommandId): number {
@@ -133,18 +155,20 @@ export class MockService {
       readState: async () => {
         await Promise.resolve();
         if (!isOpen()) throw new Error("mock: connection closed");
+        this.#reads++;
         return this.#snapshot();
       },
       send: async (envelope) => {
         await Promise.resolve();
         if (!isOpen()) throw new Error("mock: connection closed");
-        this.#receive(wire.command(envelope));
+        const result = this.#receive(wire.command(envelope));
         if (this.#loseNextAck) {
           this.#loseNextAck = false;
           this.#open.delete(handlers);
           handlers.closed();
           throw new Error("mock: connection lost before the answer");
         }
+        return result;
       },
       close: () => {
         this.#open.delete(handlers);
@@ -155,6 +179,7 @@ export class MockService {
   #snapshot(): Snapshot {
     return {
       seq: this.#seq,
+      owner: OWNER,
       space: this.#seed.space,
       bots: this.#bots,
       channels: this.#seed.channels,
@@ -164,10 +189,10 @@ export class MockService {
     };
   }
 
-  #record({ at, event }: EventEnvelope): void {
+  #record({ seq, at, event }: EventEnvelope): void {
     switch (event.type) {
       case "messageAdded":
-        this.#messages = [...this.#messages, { at, message: event }];
+        this.#messages = [...this.#messages, { seq, at, message: event }];
         return;
       case "messageDelta":
         this.#messages = this.#messages.map((m) =>
@@ -175,7 +200,7 @@ export class MockService {
         );
         return;
       case "authorizationPending":
-        this.#authorizations = [...this.#authorizations, { at, pending: event }];
+        this.#authorizations = [...this.#authorizations, { seq, at, pending: event }];
         return;
       case "taskStateChanged":
       case "$unknown":
@@ -183,21 +208,34 @@ export class MockService {
     }
   }
 
-  #receive({ commandId, command }: CommandEnvelope): void {
+  #receive({ commandId, command }: CommandEnvelope): SendResult {
     this.#received.set(commandId, (this.#received.get(commandId) ?? 0) + 1);
-    if (this.#applied.has(commandId)) return; // the same command again: already applied once
-    this.#applied.set(commandId, 1);
+    const known = this.#results.get(commandId);
+    if (known !== undefined) return known; // the same command again: the same answer
+    const result = this.#apply(command);
+    this.#results.set(commandId, result);
+    return result;
+  }
+
+  #apply(command: CommandEnvelope["command"]): SendResult {
+    const refused = (refusal: CommandRefusal): SendResult => ({ accepted: false, refusal });
+    if (this.#refuseNext !== null) {
+      const refusal = this.#refuseNext;
+      this.#refuseNext = null;
+      return refused(refusal);
+    }
     switch (command.type) {
       case "postMessage": {
-        this.emit(this.#message(command.channelId, { kind: "person", personId: OWNER }, command.text));
         const channel = this.#seed.channels.find((c) => c.channelId === command.channelId);
-        const reply = channel && this.#seed.replies?.[channel.botId]?.message;
-        if (channel && reply) this.#stream(command.channelId, channel.botId, reply);
-        return;
+        if (!channel) return refused("notFound");
+        this.emit(this.#message(command.channelId, { kind: "person", personId: OWNER }, command.text));
+        const reply = this.#seed.replies?.[channel.botId]?.message;
+        if (reply) this.#stream(command.channelId, channel.botId, reply);
+        return { accepted: true };
       }
       case "answerAuthorization": {
         const found = this.#authorizations.find((a) => a.pending.authorizationId === command.authorizationId);
-        if (!found) return;
+        if (!found) return refused("alreadyResolved");
         this.#authorizations = this.#authorizations.filter((a) => a !== found);
         const botId = found.pending.botId;
         const approved = command.decision === "approve";
@@ -206,13 +244,14 @@ export class MockService {
         const replies = this.#seed.replies?.[botId];
         const reply = approved ? replies?.approved : replies?.denied;
         if (channel && reply) this.#stream(channel.channelId, botId, reply);
-        return;
+        return { accepted: true };
       }
       case "renameBot":
+        if (!this.#bots.some((b) => b.botId === command.botId)) return refused("notFound");
         this.#bots = this.#bots.map((b) => (b.botId === command.botId ? { ...b, name: command.name } : b));
-        return;
+        return { accepted: true };
       case "$unknown":
-        return;
+        return refused("invalid");
     }
   }
 

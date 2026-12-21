@@ -1,13 +1,14 @@
 // The shell: phone shows home or one conversation; desktop shows the list, the conversation, and
 // the bot's panel side by side. The open conversation lives in the URL hash (#/c/<channel id>).
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { ChannelId } from "@foldbots/client-contract";
-import { botById, waitingAuthorizations, type ClientState } from "../core/state.ts";
+import { botById, pendingAuthorizations, type ClientState } from "../core/state.ts";
 import { t } from "../i18n/index.ts";
 import { BotPanel } from "./BotPanel.tsx";
 import { useClientState } from "./client-context.ts";
 import { Conversation } from "./Conversation.tsx";
 import { Home } from "./Home.tsx";
+import { forDisplay } from "./text.tsx";
 
 /** Matches the desktop layout: list 358, conversation 760, panel 322 (tokens: size.desktop*). */
 const WIDE = "(min-width: 1100px)";
@@ -41,13 +42,14 @@ const go = (channelId: ChannelId | null) => {
 
 /** On a desktop with no conversation chosen: the first bot that waits for the owner, else the latest. */
 function defaultChannel(state: ClientState): ChannelId | null {
-  const waiting = waitingAuthorizations(state)[0];
+  const waiting = pendingAuthorizations(state)[0];
   const channel = waiting ? state.channels.find((c) => c.botId === waiting.pending.botId) : state.channels[0];
   return channel?.channelId ?? null;
 }
 
 export function App() {
-  const state = useClientState();
+  const raw = useClientState();
+  const state = useMemo(() => forDisplay(raw, t.bot.unnamed), [raw]);
   const wide = useMedia(WIDE);
   const route = useRoute();
 
@@ -78,7 +80,7 @@ export function App() {
           </main>
         ) : (
           <main className="phone-screen">
-            <Conversation state={state} channelId={known} wide={false} onBack={() => go(null)} />
+            <Conversation key={known} state={state} channelId={known} wide={false} onBack={() => go(null)} />
           </main>
         )}
       </div>
@@ -95,7 +97,7 @@ export function App() {
         <Home state={state} wide openChannel={open} onOpen={go} />
       </div>
       <main className="desktop-conversation">
-        {open !== null && <Conversation state={state} channelId={open} wide onBack={() => go(null)} />}
+        {open !== null && <Conversation key={open} state={state} channelId={open} wide onBack={() => go(null)} />}
       </main>
       {bot && <BotPanel state={state} bot={bot} />}
     </div>
