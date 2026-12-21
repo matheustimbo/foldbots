@@ -202,6 +202,24 @@ async fn a_call_dropped_during_its_stop_does_not_stop_the_command_again() {
     );
 }
 
+/// A leader that leaves a helper behind, with its output closed, and exits: the helper goes
+/// with the call, since nothing else would ever stop it.
+#[tokio::test]
+async fn a_helper_left_behind_by_its_leader_goes_with_the_call() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let cli = stand_in(
+        dir.path(),
+        "/usr/bin/sleep 300 </dev/null >/dev/null 2>&1 &\necho $! > \"$PID_FILE\"\necho out\n",
+    );
+    let result = cli.stdout("listing", &["x"], Slot::untracked()).await;
+    assert_eq!(result.ok().as_deref(), Some(&b"out\n"[..]));
+    let helper = written(dir.path(), "PID_FILE").await;
+    assert!(
+        !outlived(&helper).await,
+        "the helper {helper} outlived its leader's call"
+    );
+}
+
 /// A leader that exits while a descendant in a session of its own holds its output open stays
 /// unreaped until its group has been stopped. Until it is reaped, its id, which is the group's
 /// id, cannot pass to another process, so the group stop cannot signal someone else.

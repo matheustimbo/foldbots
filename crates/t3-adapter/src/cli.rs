@@ -189,8 +189,9 @@ pub async fn issue_session(cli: &T3Cli, scopes: &[Scope], ttl: Duration) -> Resu
 }
 
 /// Runs a command to its end and returns its output, or `None` once `timeout` has passed. Then
-/// its whole process group is stopped, as it is when the caller drops this future. `slot` is held
-/// until the group's leader is reaped.
+/// its whole process group is stopped, as it is when the caller drops this future. A command
+/// that ends on its own has what is left of its group killed before its leader is reaped. `slot`
+/// is held until the group's leader is reaped.
 async fn run(
     mut command: tokio::process::Command,
     timeout: Duration,
@@ -211,6 +212,7 @@ async fn run(
     .await;
     match finished {
         Ok(Ok(((), stdout, stderr))) => {
+            // A helper the leader left behind would outlive the call: nothing else stops it.
             let status = group.reap().await?;
             Ok(Some(Output {
                 status,
@@ -250,9 +252,9 @@ async fn read_bounded(
 }
 
 /// The process group of one command, from its spawn to its leader's reaping. The leader is reaped
-/// only after the group's last signal. Until then the kernel keeps the leader's id, which is the
-/// group's id, from passing to another process, so a signal to the group cannot reach anyone
-/// else.
+/// only after the group's last signal, which kills what is left of the group. Until then the
+/// kernel keeps the leader's id, which is the group's id, from passing to another process, so a
+/// signal to the group cannot reach anyone else.
 ///
 /// A group is stopped at most once: the stop owns the leader, runs on a task of its own, and the
 /// caller waits on that task. Dropped before the reaping, as when the caller drops the command's
@@ -311,8 +313,11 @@ impl Group {
         }
     }
 
+    /// Kills what is left of the group, then reaps the leader, which has exited.
     async fn reap(&mut self) -> std::io::Result<ExitStatus> {
-        self.leader().child.wait().await
+        let leader = self.leader();
+        leader.signal(Signal::KILL);
+        leader.child.wait().await
     }
 
     /// Stops the group and waits for the stop, which goes on if this future is dropped.
