@@ -4,10 +4,14 @@
 //! of the chain do not reach the provider.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use crate::lab::{Lab, assert_nothing_left, finish, nonce, text, wait_for_file};
+use command_fds::{CommandFdExt, FdMapping};
+
+use crate::lab::{Lab, assert_nothing_left, finish, launcher, nonce, text, wait_for_file};
 use crate::procs::{Role, chain, seen};
 
 /// The provider reads the launcher's standard input and writes to its standard output and
@@ -294,6 +298,14 @@ pub fn descriptors_stop_at_the_launcher() {
         }
     }
     assert_eq!(chain.first().map(|(r, _, _)| *r), Some(Role::Launcher));
+    // The control: the launcher itself inherited the canary, so its absence below is the chain's
+    // doing and not a canary that never got through.
+    assert!(
+        chain
+            .first()
+            .is_some_and(|(_, _, kinds)| kinds.contains(&"canary")),
+        "control: the launcher does not hold the canary: {chain:?}"
+    );
     for (role, stdin, kinds) in &chain[1..] {
         let allowed: &[&str] = match role {
             Role::NamespaceBwrap | Role::JailBwrap => &["anon"],
@@ -319,4 +331,65 @@ pub fn descriptors_stop_at_the_launcher() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// The inner half started on the host, in the namespaces the plan names as the launcher's,
+/// stops before it starts anything: `Plan::read` is all that stands between a plan on
+/// descriptor 3 and the filter. The control names other namespaces, and the same inner half
+/// starts the stand-in filter, which ends without a ready line.
+pub fn an_inner_half_in_the_launchers_namespaces_starts_nothing() {
+    let lab = tempfile::tempdir().expect("a lab");
+    let started = lab.path().join("started");
+    let stand_in = lab.path().join("stand-in");
+    fs::write(&stand_in, format!("#!/bin/sh\n: >>{}\n", started.display())).expect("the stand-in");
+    fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).expect("its mode");
+    let here = launch::inner::namespaces().expect("this process's namespaces");
+    let run = |launcher_namespaces: Vec<String>| {
+        let plan = launch::inner::Plan {
+            mount: lab.path().join("mnt"),
+            daemon: vec![stand_in.display().to_string()],
+            path: "/usr/bin:/bin".into(),
+            fusermount: "/usr/bin/fusermount3".into(),
+            label: None,
+            bwrap: stand_in.clone(),
+            jail: Vec::new(),
+            launcher_namespaces,
+        };
+        let file = lab.path().join("plan");
+        fs::write(&file, serde_json::to_vec(&plan).expect("JSON")).expect("the plan");
+        let mut command = Command::new(launcher());
+        command
+            .arg("inner")
+            .env_clear()
+            .current_dir(lab.path())
+            .stdin(Stdio::null())
+            .fd_mappings(vec![FdMapping {
+                parent_fd: fs::File::open(&file).expect("the plan").into(),
+                child_fd: 3,
+            }])
+            .expect("descriptor 3");
+        command.output().expect("the inner half")
+    };
+
+    let out = run(here.iter().map(|n| format!("{n}-elsewhere")).collect());
+    assert_eq!(out.status.code(), Some(125), "{}", text(&out));
+    assert!(
+        started.exists(),
+        "control: the stand-in filter did not start"
+    );
+    fs::remove_file(&started).expect("reset");
+
+    for kind in 0..here.len() {
+        let mut launcher: Vec<String> = here.iter().map(|n| format!("{n}-elsewhere")).collect();
+        launcher[kind].clone_from(&here[kind]);
+        let out = run(launcher);
+        println!("  shared namespace {kind}: {}", out.status);
+        assert_eq!(out.status.code(), Some(125), "{}", text(&out));
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("bubblewrap did not make its own"),
+            "{}",
+            text(&out)
+        );
+        assert!(!started.exists(), "namespace {kind}: the filter started");
+    }
 }

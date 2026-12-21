@@ -58,6 +58,10 @@ const TESTS: &[(&str, fn())] = &[
         chain::descriptors_stop_at_the_launcher,
     ),
     (
+        "an_inner_half_in_the_launchers_namespaces_starts_nothing",
+        chain::an_inner_half_in_the_launchers_namespaces_starts_nothing,
+    ),
+    (
         "what_the_provider_reads_of_any_process",
         chain::what_the_provider_reads_of_any_process,
     ),
@@ -83,6 +87,10 @@ const TESTS: &[(&str, fn())] = &[
     ("lifecycle_provider_killed", lifecycle::provider_killed),
     ("lifecycle_filter_killed", lifecycle::filter_killed),
     (
+        "a_socket_left_in_the_bot_git_stops_the_next_start",
+        lifecycle::a_socket_left_in_the_bot_git_stops_the_next_start,
+    ),
+    (
         "inner_half_threads_hold_no_capability",
         lifecycle::inner_half_threads_hold_no_capability,
     ),
@@ -97,6 +105,7 @@ const TESTS: &[(&str, fn())] = &[
     ),
     ("lifecycle_leftover_mount", lifecycle::leftover_mount),
     ("lifecycle_racing_starts", lifecycle::racing_starts),
+    ("lifecycle_held_start", lifecycle::held_start),
     (
         "private_bound_from_the_project",
         lifecycle::private_bound_from_the_project,

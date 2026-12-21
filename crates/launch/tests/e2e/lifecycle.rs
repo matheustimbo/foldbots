@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use launch::mounts::holders;
+use rustix::fs::{Mode, OFlags};
 use rustix::process::Signal;
 
 use crate::escape::{host_filter, stop_host_filter};
@@ -46,7 +47,8 @@ pub fn provider_killed() {
     signal(provider[0], Signal::KILL);
     let out = finish(child, Duration::from_secs(60));
     println!("  launcher: {}", out.status);
-    assert!(!out.status.success(), "{}", text(&out));
+    // The shell's own convention, which the launcher keeps: 128 plus the signal's number.
+    assert_eq!(out.status.code(), Some(128 + 9), "{}", text(&out));
     assert_nothing_left(&lab);
 }
 
@@ -147,6 +149,69 @@ pub fn leftover_mount() {
     let out = lab.run_script("touch \"$P/.lab-ran\"", &[]);
     assert!(out.status.success(), "{}", text(&out));
     assert!(lab.project.join(".lab-ran").exists());
+    assert_nothing_left(&lab);
+}
+
+/// Two starts for the same bot, the first held at a sync point after it took the lock and before
+/// it mounts anything: the owner's git it runs reads an include that is a FIFO, and waits there
+/// until the test writes to it (`exp/fifo-include.out`). The second start, made in that window,
+/// finds nothing mounted, so only the lock can stop it.
+pub fn held_start() {
+    let lab = Lab::new();
+    let hold = lab.root.join("tmp/hold");
+    let made = Command::new("/usr/bin/mkfifo")
+        .env_clear()
+        .arg(&hold)
+        .status()
+        .expect("mkfifo");
+    assert!(made.success(), "mkfifo: {made}");
+    let include = hold.to_str().expect("a UTF-8 path");
+    lab.git_ok(&lab.project, &["config", "include.path", include]);
+    let mut first = lab
+        .launch(&["-c", "exit 0"])
+        .spawn()
+        .expect("the first launcher");
+    let mut writer = None;
+    let held = eventually(Duration::from_secs(60), || {
+        let flags = OFlags::WRONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        // Opens only once a reader has the FIFO open: the first start's git.
+        writer = rustix::fs::open(&hold, flags, Mode::empty()).ok();
+        writer.is_some() || first.try_wait().is_ok_and(|s| s.is_some())
+    });
+    let mounted = holders(&lab.mount()).expect("the host's mounts");
+    let mut second = lab
+        .launch(&["-c", "exit 0"])
+        .spawn()
+        .expect("the second launcher");
+    let stopped = eventually(Duration::from_secs(20), || {
+        second.try_wait().is_ok_and(|s| s.is_some())
+    });
+    // The release: a plain file in the FIFO's place for git's later reads of the include, then
+    // the end of the FIFO for the read that waits.
+    let plain = lab.root.join("tmp/hold.plain");
+    fs::write(&plain, "").expect("a plain include");
+    fs::rename(&plain, &hold).expect("in the FIFO's place");
+    drop(writer.take());
+    let second = finish(second, Duration::from_secs(60));
+    let first = finish(first, Duration::from_secs(60));
+    println!("  first: {}; second: {}", first.status, second.status);
+    assert!(held, "the first start never read the owner's include");
+    assert!(
+        mounted.is_empty(),
+        "held, the first start had mounted: {mounted:?}"
+    );
+    assert!(stopped, "the second start went on: {}", text(&second));
+    assert_eq!(second.status.code(), Some(125), "{}", text(&second));
+    assert!(
+        String::from_utf8_lossy(&second.stderr).contains("another launcher runs this bot"),
+        "{}",
+        text(&second)
+    );
+    assert!(first.status.success(), "{}", text(&first));
+    assert_nothing_left(&lab);
+    // With the first ended, the same start runs: the lock alone stopped it.
+    let again = lab.run_script("exit 0", &[]);
+    assert!(again.status.success(), "{}", text(&again));
     assert_nothing_left(&lab);
 }
 
@@ -457,4 +522,49 @@ pub fn filter_killed() {
         text(&out)
     );
     assert_nothing_left(&lab);
+}
+
+/// A socket the bot leaves at the top of its git directory, or a link there to one (here, deep
+/// in the bot's state), stops the next start: the jail refuses to bind a folder that holds a
+/// socket at its top level (`jail::paths::no_socket`). The caller clears it by removing it from
+/// `<private>/git` while no launcher runs, and the start after works.
+pub fn a_socket_left_in_the_bot_git_stops_the_next_start() {
+    for (name, script) in [
+        (
+            "sock",
+            r#"cd "$P/.git" && exec /usr/bin/python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("sock")'"#,
+        ),
+        (
+            "link",
+            r#"mkdir -p "$HOME/deep" && cd "$HOME/deep" && /usr/bin/python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("sock")' && ln -s "$HOME/deep/sock" "$P/.git/link""#,
+        ),
+    ] {
+        let lab = Lab::new();
+        let out = lab.run_script(script, &[]);
+        assert!(
+            out.status.success(),
+            "{name}: the bot's run: {}",
+            text(&out)
+        );
+        let left = lab.bot_git().join(name);
+        assert!(
+            fs::symlink_metadata(&left).is_ok(),
+            "{name}: the bot left it"
+        );
+        let out = lab.run_script("exit 0", &[]);
+        println!(
+            "  {name}: next start: {} {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+        assert_eq!(out.status.code(), Some(125), "{name}: {}", text(&out));
+        fs::remove_file(&left).expect("the caller clears it");
+        let out = lab.run_script("exit 0", &[]);
+        assert!(
+            out.status.success(),
+            "{name}: after clearing: {}",
+            text(&out)
+        );
+        assert_nothing_left(&lab);
+    }
 }
