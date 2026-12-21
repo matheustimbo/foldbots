@@ -426,7 +426,14 @@ pub(crate) mod tests {
             home: "/lab/home".into(),
             path: "/usr/bin:/bin".into(),
         };
-        git.run(lab.path(), &["config", "--list"]).unwrap();
+        // Another test's fork can hold the script open for writing until it execs.
+        let busy = |e: &super::Error| e.0.contains("Text file busy");
+        let mut tries = 0;
+        while let Err(e) = git.run(lab.path(), &["config", "--list"]) {
+            tries += 1;
+            assert!(busy(&e) && tries < 100, "{e}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         let env = std::fs::read_to_string(&out).unwrap();
         // Only counts leave the test: the caller's environment is not the lab's to print.
         let expected = ["GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT", "HOME", "PATH"];
