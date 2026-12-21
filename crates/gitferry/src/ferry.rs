@@ -243,9 +243,13 @@ pub fn import(
             "a root commit, and the owner's repository has branches",
         ));
     }
+    let touched_protected = quarantine.protected_changes(&import.commit, &branches, protected)?;
     let old = owner.read_ref(&name, checks_end)?;
     if old.as_ref() == Some(&import.commit) {
-        return Ok(Imported::default());
+        return Ok(Imported {
+            touched_protected,
+            bytes: 0,
+        });
     }
     if let Some(old) = &old
         && !import.force
@@ -258,7 +262,6 @@ pub fn import(
             "the branch clashes with another of the bot's",
         ));
     }
-    let touched_protected = quarantine.protected_changes(&import.commit, &branches, protected)?;
     let staging = if new_objects > 0 {
         Some(owner.staging()?)
     } else {

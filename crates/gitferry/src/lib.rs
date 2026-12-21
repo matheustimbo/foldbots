@@ -54,8 +54,10 @@
 //!   packed.
 //! - Measured with git 2.43.0, 2.44.0 and 2.56.1, `fsck --strict` refuses a tree entry named
 //!   `.git` in every form git itself treats as `.git`: any letter case, trailing spaces or dots,
-//!   HFS+ ignorable code points (`.g\u{200c}it`), NTFS short names (`git~1`) and streams
-//!   (`.git::$INDEX_ALLOCATION`), and `\` as a separator (`x\.git`). It refuses a `.gitmodules`
+//!   the HFS+ ignorable code points git lists (`.g\u{200c}it`; not every invisible one: U+200B
+//!   is not among them), NTFS short names (`git~1`) and streams (`.git::$INDEX_ALLOCATION`), and
+//!   `\` as a separator (`x\.git`). That is fsck's refusal of `.git`; the report below reads the
+//!   names it always reports in more forms than fsck does. It refuses a `.gitmodules`
 //!   that is a symlink or whose URL or path reads as an option, whose `update` runs a command, or
 //!   whose name climbs, also when the blob is the owner's. Four checks git-fsck(1) lists at the
 //!   level `info` are raised to errors (`quarantine`'s `FSCK_ERRORS`): `.gitattributes`,
@@ -76,11 +78,18 @@
 //!
 //! Not a refusal: the changed paths of every commit the branch brings that none of the owner's
 //! branches (`refs/heads/`) has, read from `git log --raw` as git streams it, merges against each
-//! parent, with no replace ref. A path is reported when it is, or is below, a path the caller
-//! names as protected, when its last part is `.gitattributes`, `.gitmodules` or `.lfsconfig` at
-//! any depth (in the forms `fsck` folds), or when it is a new or changed symlink or a gitlink. Each
-//! path is cut to a bound and the list ends with `…` past [`broker::git::MAX_REPORTED_PATHS`]. The
-//! broker shows each path with control and invisible characters masked.
+//! parent, with no replace ref. Each path is matched whole as it streams, part by part, never
+//! from a cut copy. Its parts are read as the owner's platform may read them, more widely than git
+//! itself (`fold`): `\` separates parts as `/` does, and each part is taken with every non-ASCII
+//! code point dropped, everything from its first `:` on dropped, in ASCII lower case, and without
+//! trailing dots and spaces. A path is reported when such a part is `.gitattributes`,
+//! `.gitmodules` or `.lfsconfig`, or could be an NTFS short name of one (`gitatt~1`, `gi7d29~1`,
+//! `lfscon~1`, `~1234567`), at any depth; when its parts begin with the parts of a path the caller
+//! names as protected, read the same way; or when it is a new or changed symlink or a gitlink.
+//! What is shown of a path is bounded (its first and last 1024 bytes here, then
+//! [`broker::git::reported_paths`]: its start and its last part), and the list ends with `…` past
+//! [`broker::git::MAX_REPORTED_PATHS`]. The broker shows each path with control and invisible
+//! characters masked. A re-import of the commit the ref already holds reports the same way.
 //!
 //! # Import
 //!
@@ -168,6 +177,7 @@
 pub mod botdir;
 mod error;
 pub mod ferry;
+mod fold;
 pub mod limits;
 mod owner;
 mod port;

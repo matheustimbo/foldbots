@@ -153,7 +153,10 @@ macro_rules! always_reported {
             let kind = if $mode == "160000" { "commit" } else { "blob" };
             commit_with_entry(&lab, path, $mode, kind, &id);
             let imported = lab.import("work", false).expect("import");
-            assert_eq!(imported.touched_protected, [path.join("/")]);
+            assert_eq!(
+                imported.touched_protected,
+                broker::git::reported_paths([path.join("/")])
+            );
         }
     )*};
 }
@@ -166,6 +169,56 @@ always_reported! {
     lfsconfig_trailing_dot: [".lfsconfig."], "100644", b"[lfs]\n",
     a_new_symlink: ["docs", "link"], "120000", b"../README",
     a_gitlink: ["vendor", "lib"], "160000", b"",
+    gitattributes_hfs_ignorable: ["src", ".git\u{200c}attributes"], "100644", b"* filter=x\n",
+    gitattributes_byte_order_mark: ["\u{feff}.gitattributes"], "100644", b"* filter=x\n",
+    gitattributes_ntfs_stream: [".gitattributes::$DATA"], "100644", b"* filter=x\n",
+    gitattributes_after_a_backslash: ["x\\.gitattributes"], "100644", b"* filter=x\n",
+    gitattributes_short_name: ["src", "GITATT~1"], "100644", b"* filter=x\n",
+    gitattributes_hashed_short_name: ["gi7d29~1"], "100644", b"* filter=x\n",
+    gitmodules_short_name: ["gitmod~1"], "100644", b"[submodule \"x\"]\n\tpath = x\n\turl = ./x\n",
+    lfsconfig_hfs_ignorable: [".lfs\u{200c}config"], "100644", b"[lfs]\n",
+    lfsconfig_short_name: ["lfscon~1"], "100644", b"[lfs]\n",
+}
+
+#[test]
+fn a_name_cut_across_what_is_kept_to_show_a_path_is_reported() {
+    let lab = Lab::new();
+    // 500 + 1 + 509 + 1 + 14 = 1025 bytes: the name starts before byte 1024 and ends after it.
+    let first = "d".repeat(500);
+    let second = "d".repeat(509);
+    let path = [first.as_str(), second.as_str(), ".gitattributes"];
+    let blob = lab.blob(b"* filter=x\n");
+    commit_with_entry(&lab, &path, "100644", "blob", &blob);
+    let imported = lab.import("work", false).expect("import");
+    assert_eq!(
+        imported.touched_protected,
+        broker::git::reported_paths([path.join("/")])
+    );
+}
+
+#[test]
+fn a_protected_path_spelled_as_the_owners_platform_reads_it_is_reported() {
+    let lab = Lab::new();
+    for name in [".HUS\u{200c}KY", ".husky::$DATA", ".husky. "] {
+        let blob = lab.blob(b"evil\n");
+        commit_with_entry(&lab, &[name, "pre-commit"], "100644", "blob", &blob);
+        let imported = lab.import("work", true).expect("import");
+        assert_eq!(
+            imported.touched_protected,
+            broker::git::reported_paths([format!("{name}/pre-commit")]),
+            "{name:?}"
+        );
+    }
+}
+
+#[test]
+fn a_reimport_of_the_same_commit_still_reports_what_the_owners_branches_lack() {
+    let lab = Lab::new();
+    lab.bot_commit("work", &[(".husky/pre-commit", b"evil\n")]);
+    let first = lab.import("work", false).expect("import");
+    assert_eq!(first.touched_protected, [".husky/pre-commit"]);
+    let again = lab.import("work", false).expect("import again");
+    assert_eq!(again.touched_protected, [".husky/pre-commit"]);
 }
 
 #[test]
