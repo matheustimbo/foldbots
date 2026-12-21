@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 /// The crates held to the rule. A crate that does not exist on this branch is skipped.
-const NEUTRAL: [&str; 4] = ["broker", "jail", "gitfilter", "gitferry"];
+const NEUTRAL: [&str; 5] = ["broker", "jail", "gitfilter", "gitferry", "service"];
 
 /// Files of another branch's crate that named the engine when the rule came. They are that
 /// branch's to change; each must still name it, so the list only shrinks.

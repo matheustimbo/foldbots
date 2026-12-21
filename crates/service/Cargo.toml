@@ -1,0 +1,38 @@
+[package]
+name = "service"
+version = "0.0.0"
+description = "The node service: every bot's exit, the broker, and the launcher settings the engine runs each provider with"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Every dependency here is already in the workspace's lock file.
+[dependencies]
+# The tools endpoint and the engine port.
+broker = { path = "../broker" }
+# The launcher's settings, read and checked as the launcher reads them.
+launch = { path = "../launch" }
+# The exit.
+node = { path = "../node" }
+# File owners and modes, the descriptor limit.
+rustix = { version = "1.1.6", features = ["fs", "process"] }
+# The configuration file.
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+# The exits run on it; `signal` stops them on SIGTERM and SIGINT and reloads the policy on SIGHUP.
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+# A bot's side of an exit, in the tests.
+bytes = "1.12.2"
+http = "1.6.0"
+http-body-util = "0.1.5"
+hyper = { version = "1.13.1", features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1.22", features = ["tokio"] }
+tokio = { version = "1.54.2", features = ["net", "io-util"] }

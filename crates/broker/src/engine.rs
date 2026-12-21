@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use node::BotId;
@@ -198,6 +199,31 @@ pub trait Engine: Send + Sync + 'static {
         launch: &Launch,
         slot: Slot,
     ) -> impl Future<Output = Result<ThreadId, EngineError>> + Send;
+}
+
+/// How the engine starts a bot's provider: the program it runs in place of the provider's own,
+/// with the arguments it would have given the provider. That program confines the provider.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderStart {
+    /// An absolute path the node made, which no bot can write.
+    pub program: PathBuf,
+}
+
+/// What a node needs from an engine to run its bots confined: where to start each bot's provider,
+/// and which of the engine's own tool servers to keep from it.
+pub trait Provision: Send + Sync + 'static {
+    /// The names of the tool servers the engine hands each provider it starts, as they appear in
+    /// the provider's MCP configuration. Each comes with a token whose reach is unknown, so it is
+    /// treated as everything: the node strips every one before a confined provider starts.
+    fn tool_servers(&self) -> Vec<String>;
+
+    /// Starts `bot`'s threads with `start` from now on, in place of the provider's own program.
+    /// A failure leaves the engine as it was, or with no way to start the bot's provider at all.
+    fn register(
+        &self,
+        bot: &BotId,
+        start: &ProviderStart,
+    ) -> impl Future<Output = Result<(), EngineError>> + Send;
 }
 
 #[cfg(test)]
