@@ -138,8 +138,8 @@ impl Staging {
         let device = |path: &Path| std::fs::metadata(path).map(|m| m.dev()).map_err(failed);
         if device(dir.path())? != device(&pack)? {
             return Err(Error::Failed(format!(
-                "{} is on another filesystem than {}, so a pack could not move in whole; \
-                 nothing was written",
+                "{} is on another filesystem than {}, so a pack could not move in whole; the \
+                 staging folder made to find out was removed, and nothing reached objects/pack",
                 objects.display(),
                 pack.display()
             )));
@@ -147,8 +147,9 @@ impl Staging {
         refuses_replacing(dir.path()).map_err(|said| {
             Error::Failed(format!(
                 "the filesystem of {} does not refuse a rename over a file (RENAME_NOREPLACE: \
-                 {said}), so a pack could not move in without replacing another's; nothing \
-                 was written",
+                 {said}), so a pack could not move in without replacing another's; the staging \
+                 folder made to find out, and the two files it renamed, were removed, and nothing \
+                 reached objects/pack",
                 objects.display()
             ))
         })?;

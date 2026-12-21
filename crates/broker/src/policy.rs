@@ -48,7 +48,8 @@
 //!
 //! A bot's name is 1 to [`crate::git::MAX_BOT_NAME`] ASCII letters, digits, `-` and `_`, the first
 //! a letter or a digit: it names the bot's git namespace. A policy naming any other bot is
-//! invalid.
+//! invalid, and so is one naming two bots whose names differ only in letter case (`green` and
+//! `Green`), which a filesystem that ignores case reads as one namespace.
 //!
 //! An owner's grant lives as long as its bot reaches its project: a reload that keeps the bot's
 //! reach keeps the grant, also when it changes the bot's git rule.
@@ -167,8 +168,9 @@ impl Policy {
                 .find(|other: &&BotId| other.as_str().eq_ignore_ascii_case(&name))
             {
                 return Err(PolicyError::Invalid(format!(
-                    "bots {other} and {name:?}: two bots' names may not differ only in letter \
-                     case, which a filesystem that ignores case reads as one namespace"
+                    "bots {:?} and {name:?}: two bots' names may not differ only in letter \
+                     case, which a filesystem that ignores case reads as one namespace",
+                    other.as_str()
                 )));
             }
             let git = GitRule::parse(&name, bot.git)?;
@@ -331,8 +333,10 @@ mod tests {
         };
         for names in [&["Green", "green"][..], &["a-B_1", "A-b_1", "x"]] {
             let refused = bots(names);
+            // Both names, quoted.
+            let quoted = |why: &str| names[..2].iter().all(|n| why.contains(&format!("{n:?}")));
             assert!(
-                matches!(&refused, Err(PolicyError::Invalid(why)) if why.contains("case")),
+                matches!(&refused, Err(PolicyError::Invalid(why)) if why.contains("case") && quoted(why)),
                 "{names:?}: {refused:?}"
             );
         }

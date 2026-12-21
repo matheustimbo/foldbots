@@ -129,7 +129,9 @@
 //! the owner's `core.sharedRepository` (a value git refuses, or one this crate does not read, fails
 //! the import before anything is written). A staging folder on another filesystem than
 //! `objects/pack`, or on one that does not refuse a rename over a file (some network and FUSE
-//! filesystems), fails the import the same way, before the pack is built. A move that meets another
+//! filesystems), fails the import before the pack is built: the staging folder it made in
+//! `objects` to find out, with its lock, its list and two empty probe files, is removed, and
+//! nothing reaches `objects/pack`. A move that meets another
 //! import's file of the same pack waits a moment for that import's index, and the pack is then
 //! present, charged to neither the second import nor a third. A move that fails takes back only the
 //! files this import moved, none once an index of that name is in place; a whole pack of the same
