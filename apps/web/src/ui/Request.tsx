@@ -36,7 +36,7 @@ export function RequestRow({
   return (
     <li className="request-row" style={botStyle(bot.color)}>
       <span className="request-row-avatar">
-        <Avatar name={bot.name} color={bot.color} activity={bot.activity} size={48} />
+        <Avatar botId={bot.botId} name={bot.name} color={bot.color} activity={bot.activity} size={48} />
       </span>
       <button type="button" className="request-row-balloon" aria-current={selected ? "page" : undefined} onClick={onOpen}>
         <span className="balloon-tip balloon-tip-left" aria-hidden="true" />
@@ -103,7 +103,7 @@ export function RequestCard({
   return (
     <section ref={ref} tabIndex={-1} className="request-card" style={botStyle(bot.color)} aria-labelledby={titleId}>
       <header className="request-card-header">
-        <Avatar name={bot.name} color={bot.color} activity={bot.activity} size={36} />
+        <Avatar botId={bot.botId} name={bot.name} color={bot.color} activity={bot.activity} size={36} />
         <span className="fb-text-message-name wraps">{t.request.asks(isolate(bot.name))}</span>
       </header>
       <div className="request-card-balloon">
@@ -207,7 +207,7 @@ export function RequestSheet({
       <div className="sheet-body">
         <span className="sheet-handle" aria-hidden="true" />
         <header className="sheet-header">
-          <Avatar name={bot.name} color={bot.color} activity={bot.activity} size={48} />
+          <Avatar botId={bot.botId} name={bot.name} color={bot.color} activity={bot.activity} size={48} />
           <span className="fb-text-request-name wraps">{t.request.asks(isolate(bot.name))}</span>
           <button type="button" className="icon-button push" onClick={onClose} aria-label={t.request.close}>
             <Icon name="close" />

@@ -1,72 +1,368 @@
 {
   "cases": {
-    "cmd_decision_as_tagged_object": {
+    "cmd_approve_for_session_token_with_space": {
       "envelope": "command",
-      "why": "An enum value is a string. Rust's derive took the externally tagged form."
+      "why": "An approval token is written in the base64url alphabet, without space."
+    },
+    "cmd_approve_for_session_without_token": {
+      "envelope": "command",
+      "why": "An answer that approves for the session carries the approval token too."
+    },
+    "cmd_approve_once_token_129_characters": {
+      "envelope": "command",
+      "why": "An approval token holds at most 128 characters."
+    },
+    "cmd_approve_once_token_21_characters": {
+      "envelope": "command",
+      "why": "An approval token holds at least 22 characters."
+    },
+    "cmd_approve_once_token_empty": {
+      "envelope": "command",
+      "why": "An approval token holds at least 22 characters."
+    },
+    "cmd_approve_once_token_non_ascii": {
+      "envelope": "command",
+      "why": "An approval token is ASCII: the base64url alphabet."
+    },
+    "cmd_approve_once_token_null": {
+      "envelope": "command",
+      "why": "An approval token is a string, never null."
+    },
+    "cmd_approve_once_token_number": {
+      "envelope": "command",
+      "why": "An approval token is a string."
+    },
+    "cmd_approve_once_token_outside_alphabet": {
+      "envelope": "command",
+      "why": "An approval token is written in the base64url alphabet: A-Z, a-z, 0-9, - and _."
+    },
+    "cmd_approve_once_without_token": {
+      "envelope": "command",
+      "why": "An answer that approves carries the approval token of the requestRead that showed the request."
+    },
+    "cmd_attachments_9": {
+      "envelope": "command",
+      "why": "A message holds at most 8 attachments."
+    },
+    "cmd_bot_name_41_characters": {
+      "envelope": "command",
+      "why": "A bot name holds at most 40 code points. 41 astral characters are 82 UTF-16 units and 164 UTF-8 bytes, so a decoder that counts either also refuses; the golden set holds 40 of them, which such a decoder would refuse."
+    },
+    "cmd_byte_order_mark": {
+      "envelope": "command",
+      "why": "A frame starts with JSON, never with a byte order mark. Dart's UTF-8 decoder dropped it."
+    },
+    "cmd_command_id_twice": {
+      "envelope": "command",
+      "why": "A key appears once in an object. TypeScript and Dart kept the last command id, which made the answer depend on the parser."
     },
     "cmd_decision_as_number": {
       "envelope": "command",
       "why": "An enum value is a string."
     },
-    "evt_suspend_reason_as_tagged_object": {
-      "envelope": "event",
+    "cmd_decision_as_tagged_object": {
+      "envelope": "command",
       "why": "An enum value is a string. Rust's derive took the externally tagged form."
     },
-    "evt_seq_21_digits_with_leading_zeros": {
-      "envelope": "event",
-      "why": "A Uint64 has one spelling. Rust took any run of digits."
+    "cmd_decision_lone_surrogate": {
+      "envelope": "command",
+      "why": "An unknown enum value is still Unicode text."
     },
-    "evt_seq_with_leading_zero": {
-      "envelope": "event",
-      "why": "A Uint64 has one spelling, without leading zeros."
+    "cmd_denial_note_4001_characters": {
+      "envelope": "command",
+      "why": "The owner's note holds at most 4000 code points."
     },
-    "evt_seq_above_u64_max": {
-      "envelope": "event",
-      "why": "A Uint64 is at most 18446744073709551615."
+    "cmd_envelope_as_array": {
+      "envelope": "command",
+      "why": "An envelope is an object."
     },
-    "evt_seq_as_number": {
-      "envelope": "event",
-      "why": "A Uint64 travels as a string."
+    "cmd_hello_version_as_string": {
+      "envelope": "command",
+      "why": "The first thing a client says is its contract version, a number."
     },
-    "evt_seq_with_sign": {
-      "envelope": "event",
-      "why": "A Uint64 has no sign."
+    "cmd_hello_version_exponent": {
+      "envelope": "command",
+      "why": "A version is an integer, written without an exponent."
+    },
+    "cmd_hello_version_one_point_zero": {
+      "envelope": "command",
+      "why": "A version is an integer, written without a fraction."
+    },
+    "cmd_id_as_number": {
+      "envelope": "command",
+      "why": "An id is a string."
+    },
+    "cmd_id_lone_surrogate": {
+      "envelope": "command",
+      "why": "An id is Unicode text like any other string."
+    },
+    "cmd_ignored_field_33_levels": {
+      "envelope": "command",
+      "why": "A frame nests at most 32 levels of objects and arrays, counting the envelope. Rust refused 127 levels and the others had no limit."
+    },
+    "cmd_ignored_field_infinite_number": {
+      "envelope": "command",
+      "why": "Every number is finite. Rust refused 1e400, TypeScript and Dart read it as infinity."
+    },
+    "cmd_ignored_field_lone_surrogate": {
+      "envelope": "command",
+      "why": "A field the reader ignores is still read as JSON text, and its strings are Unicode: Rust refused it, TypeScript and Dart did not."
+    },
+    "cmd_invalid_utf8": {
+      "envelope": "command",
+      "why": "A frame is UTF-8 text. TypeScript read the byte as U+FFFD."
+    },
+    "cmd_lone_surrogate_in_ignored_key": {
+      "envelope": "command",
+      "why": "A key no one reads is Unicode text too."
+    },
+    "cmd_mark_read_without_message": {
+      "envelope": "command",
+      "why": "A read marker names the message it moves to."
+    },
+    "cmd_reply_without_answer": {
+      "envelope": "command",
+      "why": "A reply is a union tagged by answer; without its tag it is malformed, not unknown."
+    },
+    "cmd_reply_without_token": {
+      "envelope": "command",
+      "why": "A reply to the questions approves, so it carries the approval token too."
     },
     "cmd_size_with_space": {
       "envelope": "command",
       "why": "A Uint64 has no spaces."
     },
-    "evt_reaction_count_above_u32": {
-      "envelope": "event",
-      "why": "A u32 is at most 4294967295."
+    "cmd_tag_as_number": {
+      "envelope": "command",
+      "why": "A tag is a string."
     },
-    "evt_reaction_count_negative": {
-      "envelope": "event",
-      "why": "A u32 is not negative."
+    "cmd_tag_lone_surrogate": {
+      "envelope": "command",
+      "why": "A union tag is Unicode text, known or not."
     },
-    "evt_reaction_count_fraction": {
-      "envelope": "event",
-      "why": "An integer has no fraction."
+    "cmd_text_high_surrogate_at_end": {
+      "envelope": "command",
+      "why": "Text is Unicode. A high surrogate at the end of a string has no pair."
     },
-    "evt_reactions_as_array": {
+    "cmd_text_lone_high_surrogate": {
+      "envelope": "command",
+      "why": "Text is Unicode. A high surrogate with no low one after it is not a character: Rust refused it, TypeScript and Dart kept it."
+    },
+    "cmd_text_lone_low_surrogate": {
+      "envelope": "command",
+      "why": "Text is Unicode. A low surrogate alone is not a character."
+    },
+    "cmd_text_surrogates_reversed": {
+      "envelope": "command",
+      "why": "Text is Unicode. A low surrogate before a high one makes no pair."
+    },
+    "cmd_text_twice": {
+      "envelope": "command",
+      "why": "A key appears once in an object: a parser that kept the first text and one that kept the last would post different messages."
+    },
+    "cmd_unknown_member_33_levels": {
+      "envelope": "command",
+      "why": "A frame nests at most 32 levels, inside an unknown member too."
+    },
+    "cmd_unknown_member_above_safe_integer": {
+      "envelope": "command",
+      "why": "An unknown member holds only integers that TypeScript keeps exactly: at most 2^53 - 1 either way."
+    },
+    "cmd_unknown_member_exponent": {
+      "envelope": "command",
+      "why": "A number has no exponent, in a command no one knows too."
+    },
+    "cmd_unknown_member_fraction": {
+      "envelope": "command",
+      "why": "An unknown member holds only whole numbers, so every language writes it back the same."
+    },
+    "cmd_unknown_member_lone_surrogate_key": {
+      "envelope": "command",
+      "why": "An unknown member keeps only Unicode text, in its keys too."
+    },
+    "cmd_unknown_member_lone_surrogate_value": {
+      "envelope": "command",
+      "why": "An unknown member keeps only Unicode text."
+    },
+    "cmd_unknown_member_negative_infinite": {
+      "envelope": "command",
+      "why": "A number has no exponent, and -1e400 is no finite integer."
+    },
+    "evt_activity_as_number": {
       "envelope": "event",
-      "why": "A map is an object."
+      "why": "An enum value is a string, in a new enum too."
+    },
+    "evt_appended_offset_above_u32": {
+      "envelope": "event",
+      "why": "An offset is a u32."
+    },
+    "evt_at_arabic_indic_digits": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. Digits are ASCII."
+    },
+    "evt_at_comma_fraction": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. A fraction follows a dot, not a comma."
+    },
+    "evt_at_date_only": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. A date alone is no instant."
+    },
+    "evt_at_day_32": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. A day runs from 01 to 31."
+    },
+    "evt_at_empty": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. An empty string is no timestamp."
+    },
+    "evt_at_empty_fraction": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. A fraction holds at least 1 digit."
+    },
+    "evt_at_five_digit_year": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. A year has four digits."
+    },
+    "evt_at_fraction_10_digits": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. A fraction holds at most 9 digits."
+    },
+    "evt_at_hour_24": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. An hour runs from 00 to 23."
+    },
+    "evt_at_leap_second": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. A second runs from 00 to 59: a leap second is refused."
+    },
+    "evt_at_lower_case_t": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. The T is upper case."
+    },
+    "evt_at_lower_case_z": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. The Z is upper case."
+    },
+    "evt_at_month_13": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. A month runs from 01 to 12."
+    },
+    "evt_at_negative_offset": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. An offset is refused."
+    },
+    "evt_at_offset": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. An offset, even +00:00, is refused."
+    },
+    "evt_at_one_letter": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. One letter is no timestamp."
+    },
+    "evt_at_space_separator": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. Date and time are joined by T, not a space."
+    },
+    "evt_at_trailing_newline": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. Nothing follows the Z, a line feed neither."
+    },
+    "evt_at_without_seconds": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. Seconds are written."
+    },
+    "evt_at_without_zone": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. A timestamp without Z has no zone."
+    },
+    "evt_author_as_string": {
+      "envelope": "event",
+      "why": "A union member is an object."
+    },
+    "evt_away_dismissed_without_since": {
+      "envelope": "event",
+      "why": "A dismissal names the notice it dismisses by its since."
+    },
+    "evt_bot_name_41_characters": {
+      "envelope": "event",
+      "why": "A bot name holds at most 40 code points, in a new event too."
+    },
+    "evt_bot_request_without_channel": {
+      "envelope": "event",
+      "why": "A known kind with a missing field fails, here a new one: a request names its channel."
+    },
+    "evt_empty_key_twice": {
+      "envelope": "event",
+      "why": "A key appears once in an object, the empty key too."
     },
     "evt_event_without_tag": {
       "envelope": "event",
       "why": "A union member carries its tag."
     },
-    "cmd_tag_as_number": {
-      "envelope": "command",
-      "why": "A tag is a string."
+    "evt_extra_low_surrogate_after_pair": {
+      "envelope": "event",
+      "why": "A pair takes one low surrogate; a second one is lone."
+    },
+    "evt_finished_without_length": {
+      "envelope": "event",
+      "why": "A finish carries the length of the whole text."
+    },
+    "evt_high_surrogate_at_end_of_string": {
+      "envelope": "event",
+      "why": "An escaped high surrogate is followed at once by an escaped low surrogate, not by the end of the string."
+    },
+    "evt_high_surrogate_then_escaped_letter": {
+      "envelope": "event",
+      "why": "An escaped high surrogate is followed at once by an escaped low surrogate."
+    },
+    "evt_high_surrogate_then_letter": {
+      "envelope": "event",
+      "why": "An escaped high surrogate is followed at once by an escaped low surrogate, not by a letter."
+    },
+    "evt_ignored_field_33_levels_of_objects": {
+      "envelope": "event",
+      "why": "A frame nests at most 32 levels of objects too."
+    },
+    "evt_ignored_field_fraction": {
+      "envelope": "event",
+      "why": "A number has no fraction, in a field no one reads too."
+    },
+    "evt_key_twice_by_escape": {
+      "envelope": "event",
+      "why": "A key appears once in an object, compared after its escapes are read."
+    },
+    "evt_key_twice_by_escaped_slash": {
+      "envelope": "event",
+      "why": "A key appears once in an object: \\/ is /."
     },
     "evt_known_kind_missing_field": {
       "envelope": "event",
       "why": "A known kind with a missing field is malformed, not unknown."
     },
-    "evt_suspended_without_reason": {
+    "evt_lone_high_in_value_overwritten_by_text": {
       "envelope": "event",
-      "why": "A known nested member with a missing field is malformed."
+      "why": "A lone surrogate is refused in a value a later key would overwrite."
+    },
+    "evt_lone_high_surrogate_upper_case_hex": {
+      "envelope": "event",
+      "why": "A lone surrogate is refused however its hex digits are written."
+    },
+    "evt_lone_low_surrogate_key": {
+      "envelope": "event",
+      "why": "A key is Unicode text: a lone low surrogate written as an escape is refused."
+    },
+    "evt_lone_surrogate_in_overwritten_value": {
+      "envelope": "event",
+      "why": "A key appears once in an object, and a lone surrogate is refused in a value a later key would overwrite too. Rust refused it, TypeScript and Dart kept the last value and accepted it."
+    },
+    "evt_message_id_65_characters": {
+      "envelope": "event",
+      "why": "An id holds at most 64 code points."
+    },
+    "evt_message_without_state": {
+      "envelope": "event",
+      "why": "A message carries its state."
     },
     "evt_nullable_field_absent": {
       "envelope": "event",
@@ -76,17 +372,257 @@
       "envelope": "event",
       "why": "An optional field, when present, has its type."
     },
-    "evt_author_as_string": {
+    "evt_reaction_count_above_u32": {
       "envelope": "event",
-      "why": "A union member is an object."
+      "why": "A u32 is at most 4294967295."
     },
-    "cmd_id_as_number": {
-      "envelope": "command",
-      "why": "An id is a string."
+    "evt_reaction_count_fraction": {
+      "envelope": "event",
+      "why": "An integer has no fraction."
     },
-    "cmd_envelope_as_array": {
-      "envelope": "command",
-      "why": "An envelope is an object."
+    "evt_reaction_count_negative": {
+      "envelope": "event",
+      "why": "A u32 is not negative."
+    },
+    "evt_reaction_key_33_characters": {
+      "envelope": "event",
+      "why": "A reaction's emoji holds at most 32 code points."
+    },
+    "evt_reaction_key_lone_surrogate": {
+      "envelope": "event",
+      "why": "A map key is Unicode text."
+    },
+    "evt_reactions_65_emoji": {
+      "envelope": "event",
+      "why": "A message holds at most 64 different reactions."
+    },
+    "evt_reactions_as_array": {
+      "envelope": "event",
+      "why": "A map is an object."
+    },
+    "evt_resolution_answer_as_tagged_object": {
+      "envelope": "event",
+      "why": "An enum value is a string. Rust's derive took the externally tagged form."
+    },
+    "evt_reversed_surrogates_in_key": {
+      "envelope": "event",
+      "why": "A low surrogate before a high one makes no pair, in a key too."
+    },
+    "evt_seq_21_digits_with_leading_zeros": {
+      "envelope": "event",
+      "why": "A Uint64 has one spelling. Rust took any run of digits."
+    },
+    "evt_seq_above_u64_max": {
+      "envelope": "event",
+      "why": "A Uint64 is at most 18446744073709551615."
+    },
+    "evt_seq_as_number": {
+      "envelope": "event",
+      "why": "A Uint64 travels as a string."
+    },
+    "evt_seq_twice": {
+      "envelope": "event",
+      "why": "A key appears once in an object: two positions for one event."
+    },
+    "evt_seq_with_leading_zero": {
+      "envelope": "event",
+      "why": "A Uint64 has one spelling, without leading zeros."
+    },
+    "evt_seq_with_sign": {
+      "envelope": "event",
+      "why": "A Uint64 has no sign."
+    },
+    "evt_suspend_reason_as_tagged_object": {
+      "envelope": "event",
+      "why": "An enum value is a string. Rust's derive took the externally tagged form."
+    },
+    "evt_suspended_without_reason": {
+      "envelope": "event",
+      "why": "A known nested member with a missing field is malformed."
+    },
+    "evt_two_high_surrogates": {
+      "envelope": "event",
+      "why": "Two high surrogates make no pair."
+    },
+    "evt_type_twice": {
+      "envelope": "event",
+      "why": "A key appears once in an object: two kinds for one event."
+    },
+    "evt_unknown_activity_65_characters": {
+      "envelope": "event",
+      "why": "A value this build does not know is kept, up to 64 code points."
+    },
+    "evt_unknown_author_5_levels": {
+      "envelope": "event",
+      "why": "An unknown author nests at most 4 levels, itself included."
+    },
+    "evt_unknown_author_weight_129": {
+      "envelope": "event",
+      "why": "An unknown author weighs at most 128: one per value plus every code point of its keys and strings."
+    },
+    "evt_unknown_member_17_digits": {
+      "envelope": "event",
+      "why": "A number of 17 digits lies outside -(2^53 - 1) to 2^53 - 1."
+    },
+    "evt_unknown_member_above_safe_integer": {
+      "envelope": "event",
+      "why": "A number lies within -(2^53 - 1) to 2^53 - 1, in a member no one reads too."
+    },
+    "evt_unknown_member_below_safe_integer": {
+      "envelope": "event",
+      "why": "A number lies within -(2^53 - 1) to 2^53 - 1, below zero too."
+    },
+    "evt_unknown_member_exponent_that_rounds": {
+      "envelope": "event",
+      "why": "A number has no exponent. Rust refused it, TypeScript and Dart rounded it to 2^53 - 1 and accepted it."
+    },
+    "evt_unknown_member_key_twice_same_value": {
+      "envelope": "event",
+      "why": "A key appears once in an object, even with the same value twice."
+    },
+    "evt_unknown_member_long_fraction": {
+      "envelope": "event",
+      "why": "A number is an integer, written without a fraction, in a member no one reads too. Rust refused it, TypeScript and Dart rounded it to 2^53 - 1 and accepted it."
+    },
+    "evt_unknown_member_minus_zero": {
+      "envelope": "event",
+      "why": "Zero is written 0, in a member no one reads too."
+    },
+    "evt_unknown_member_minus_zero_fraction": {
+      "envelope": "event",
+      "why": "Zero is written 0."
+    },
+    "evt_unknown_member_nested_fraction": {
+      "envelope": "event",
+      "why": "A number has no fraction, nested in a member no one reads too."
+    },
+    "evt_unknown_member_nested_key_twice": {
+      "envelope": "event",
+      "why": "A key appears once in every object, nested ones included."
+    },
+    "evt_unknown_member_whole_exponent": {
+      "envelope": "event",
+      "why": "A number has no exponent, in a member no one reads too."
+    },
+    "evt_unread_exponent": {
+      "envelope": "event",
+      "why": "A number has no exponent."
+    },
+    "evt_unread_exponent_upper_case": {
+      "envelope": "event",
+      "why": "A number has no exponent, in either case."
+    },
+    "evt_unread_exponent_with_plus": {
+      "envelope": "event",
+      "why": "A number has no exponent, with a sign either."
+    },
+    "evt_unread_fraction_and_exponent": {
+      "envelope": "event",
+      "why": "A number has no fraction and no exponent, even when they make a whole number."
+    },
+    "evt_unread_fraction_that_rounds": {
+      "envelope": "event",
+      "why": "A count is an integer, written without a fraction. Rust's parser read 101, TypeScript and Dart refused: the scan refuses the spelling before any parser rounds it."
+    },
+    "evt_unread_minus_zero": {
+      "envelope": "event",
+      "why": "Zero is written 0. Dart reads -0 as a double, the others as an integer."
+    },
+    "evt_unread_negative_exponent": {
+      "envelope": "event",
+      "why": "A number has no exponent, even one that leaves a whole number."
+    },
+    "evt_unread_one_point_zero": {
+      "envelope": "event",
+      "why": "A whole number written with a fraction is refused: one spelling per integer."
+    },
+    "evt_unread_zero_point_zero": {
+      "envelope": "event",
+      "why": "Zero is written 0, without a fraction."
+    },
+    "rpl_approvals_4": {
+      "envelope": "reply",
+      "why": "A request offers at most 3 approvals."
+    },
+    "rpl_away_without_dismissed": {
+      "envelope": "reply",
+      "why": "The state says whether the away notice was dismissed."
+    },
+    "rpl_changed_files_81": {
+      "envelope": "reply",
+      "why": "A request names at most 80 paths: more do not fit a frame with 5% to spare at 4,096 code points a path. The service denies a request that names more."
+    },
+    "rpl_command_line_32769_characters": {
+      "envelope": "reply",
+      "why": "A command line holds at most 32,768 code points. The service denies a longer one, and never cuts it."
+    },
+    "rpl_destination_9_parts": {
+      "envelope": "reply",
+      "why": "A destination holds at most 8 parts."
+    },
+    "rpl_directory_4097_characters": {
+      "envelope": "reply",
+      "why": "A path holds at most 4,096 code points, a folder the bot claims too."
+    },
+    "rpl_file_path_4097_characters": {
+      "envelope": "reply",
+      "why": "A path holds at most 4,096 code points. The service denies a request for a longer one, and never cuts it."
+    },
+    "rpl_ignored_field_33_levels": {
+      "envelope": "reply",
+      "why": "A frame nests at most 32 levels, the envelope included, in a reply too."
+    },
+    "rpl_ignored_field_fraction": {
+      "envelope": "reply",
+      "why": "A number has no fraction, in a reply's field no one reads too."
+    },
+    "rpl_page_17_messages": {
+      "envelope": "reply",
+      "why": "A page of history holds at most 16 messages."
+    },
+    "rpl_reason_1001_characters": {
+      "envelope": "reply",
+      "why": "A bot's reason holds at most 1000 code points. The service denies a longer one, and never cuts it."
+    },
+    "rpl_refusal_as_tagged_object": {
+      "envelope": "reply",
+      "why": "A refusal is a string."
+    },
+    "rpl_reply_with_seq": {
+      "envelope": "reply",
+      "why": "A reply is not part of the history: it has no seq."
+    },
+    "rpl_request_read_token_21_characters": {
+      "envelope": "reply",
+      "why": "An approval token holds at least 22 characters, in requestRead too."
+    },
+    "rpl_request_read_token_outside_alphabet": {
+      "envelope": "reply",
+      "why": "An approval token is written in the base64url alphabet, without padding."
+    },
+    "rpl_request_read_without_token": {
+      "envelope": "reply",
+      "why": "A requestRead carries the approval token an approval of what it shows must return."
+    },
+    "rpl_state_read_without_owner": {
+      "envelope": "reply",
+      "why": "A known kind with a missing field fails, here a new one: a state read names the owner, so a client knows its own messages."
+    },
+    "rpl_type_twice": {
+      "envelope": "reply",
+      "why": "A key appears once in an object: two kinds for one reply."
+    },
+    "rpl_welcome_without_client_id": {
+      "envelope": "reply",
+      "why": "The service gives each client its id at the start."
+    },
+    "svc_frame_with_seq_and_command_id": {
+      "envelope": "event",
+      "why": "A frame from the service has a seq, as an event, or a commandId, as a reply, never both."
+    },
+    "svc_frame_without_seq_or_command_id": {
+      "envelope": "reply",
+      "why": "A frame from the service has a seq or a commandId: without either, a client cannot tell what it is."
     }
   }
 }

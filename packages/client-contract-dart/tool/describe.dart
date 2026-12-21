@@ -11,6 +11,13 @@ String describeCommand(CommandEnvelope envelope) => switch (envelope.command) {
   AnswerAuthorization(:final decision) =>
     'answerAuthorization ${_decision(decision)}',
   RenameBot() => 'renameBot',
+  ReadMessages() => 'readMessages',
+  MarkRead() => 'markRead',
+  AnswerBotRequest(:final reply) => 'answerBotRequest ${_reply(reply)}',
+  Hello() => 'hello',
+  CommandReadState() => 'readState',
+  ReadRequest() => 'readRequest',
+  DismissAway() => 'dismissAway',
   CommandUnknown(:final raw) => _unknown(raw, 'type'),
 };
 
@@ -19,7 +26,214 @@ String describeEvent(EventEnvelope envelope) => switch (envelope.event) {
   MessageDelta() => 'messageDelta',
   TaskStateChanged(:final state) => 'taskStateChanged ${_taskState(state)}',
   AuthorizationPending() => 'authorizationPending',
+  MessageCreated(:final message) => 'messageCreated ${_message(message)}',
+  MessageAppended() => 'messageAppended',
+  MessageFinished() => 'messageFinished',
+  MessageFailed() => 'messageFailed',
+  ChannelPreviewChanged(:final preview) =>
+    'channelPreviewChanged ${_author(preview.author)}',
+  UnreadChanged() => 'unreadChanged',
+  BotChanged(:final bot) => 'botChanged ${_bot(bot)}',
+  BotActivityChanged(:final activity) =>
+    'botActivityChanged ${_activity(activity)}',
+  BotRequestOpened() => 'botRequestOpened',
+  BotRequestResolved(:final resolution) =>
+    'botRequestResolved ${_resolution(resolution)}',
+  AwayDismissed() => 'awayDismissed',
   EventUnknown(:final raw) => _unknown(raw, 'type'),
+};
+
+String describeReply(ReplyEnvelope envelope) => switch (envelope.reply) {
+  Welcome() => 'welcome',
+  StateRead(:final bots, :final channels, :final requests, :final away) => [
+    'stateRead',
+    ...bots.map(_bot),
+    ...channels.map(_channel),
+    ...requests.map((_) => 'request'),
+    _away(away),
+  ].join(' '),
+  MessagesRead(:final messages) => [
+    'messagesRead',
+    ...messages.map(_message),
+  ].join(' '),
+  RequestRead(:final approvalToken, :final request) => 'requestRead ${approvalToken.value} ${_request(request)}',
+  CommandAccepted() => 'commandAccepted',
+  CommandRejected(:final reason) => 'commandRejected ${_rejection(reason)}',
+  ReplyUnknown(:final raw) => _unknown(raw, 'type'),
+};
+
+String _bot(Bot bot) => 'bot ${_look(bot.look)} ${_activity(bot.activity)}';
+
+String _look(Look look) => [
+  switch (look.shape) {
+    ShapeKnown.sprout => 'sprout',
+    ShapeKnown.cat => 'cat',
+    ShapeKnown.wave => 'wave',
+    ShapeKnown.flame => 'flame',
+    ShapeKnown.clover => 'clover',
+    ShapeKnown.bolt => 'bolt',
+    ShapeKnown.curl => 'curl',
+    ShapeUnknown(:final raw) => '?$raw',
+  },
+  switch (look.color) {
+    BotColorKnown.iris => 'iris',
+    BotColorKnown.peach => 'peach',
+    BotColorKnown.mint => 'mint',
+    BotColorKnown.sky => 'sky',
+    BotColorKnown.leaf => 'leaf',
+    BotColorKnown.sun => 'sun',
+    BotColorKnown.pitanga => 'pitanga',
+    BotColorKnown.sand => 'sand',
+    BotColorKnown.grape => 'grape',
+    BotColorKnown.ice => 'ice',
+    BotColorUnknown(:final raw) => '?$raw',
+  },
+  switch (look.eyes) {
+    EyesKnown.sparkle => 'sparkle',
+    EyesKnown.moon => 'moon',
+    EyesKnown.star => 'star',
+    EyesKnown.seed => 'seed',
+    EyesUnknown(:final raw) => '?$raw',
+  },
+  switch (look.mouth) {
+    MouthKnown.smile => 'smile',
+    MouthKnown.double => 'double',
+    MouthKnown.dot => 'dot',
+    MouthKnown.none => 'none',
+    MouthUnknown(:final raw) => '?$raw',
+  },
+  switch (look.cheek) {
+    CheekKnown.dashes => 'dashes',
+    CheekKnown.freckles => 'freckles',
+    CheekKnown.spot => 'spot',
+    CheekKnown.heart => 'heart',
+    CheekKnown.plain => 'plain',
+    CheekUnknown(:final raw) => '?$raw',
+  },
+  switch (look.temperament) {
+    TemperamentKnown.calm => 'calm',
+    TemperamentKnown.shy => 'shy',
+    TemperamentKnown.lively => 'lively',
+    TemperamentKnown.curious => 'curious',
+    TemperamentUnknown(:final raw) => '?$raw',
+  },
+].join(' ');
+
+String _activity(BotActivity activity) => switch (activity) {
+  BotActivityKnown.idle => 'idle',
+  BotActivityKnown.thinking => 'thinking',
+  BotActivityKnown.working => 'working',
+  BotActivityKnown.writing => 'writing',
+  BotActivityKnown.awaitingApproval => 'awaitingApproval',
+  BotActivityKnown.asking => 'asking',
+  BotActivityKnown.done => 'done',
+  BotActivityKnown.paused => 'paused',
+  BotActivityKnown.error => 'error',
+  BotActivityKnown.rateLimited => 'rateLimited',
+  BotActivityUnknown(:final raw) => '?$raw',
+};
+
+String _channel(Channel channel) => switch (channel.lastMessage) {
+  null => 'channel -',
+  final last => 'channel ${_author(last.author)}',
+};
+
+String _message(Message message) =>
+    'message ${_author(message.author)} ${switch (message.state) {
+      MessageStateKnown.writing => 'writing',
+      MessageStateKnown.complete => 'complete',
+      MessageStateKnown.failed => 'failed',
+      MessageStateUnknown(:final raw) => '?$raw',
+    }}';
+
+String _request(BotRequest request) => [
+  'request',
+  switch (request.detail) {
+    RunCommand() => 'runCommand',
+    ReadFiles() => 'readFiles',
+    ChangeFiles() => 'changeFiles',
+    AppPermission() => 'appPermission',
+    AppAccess() => 'appAccess',
+    Questions() => 'questions',
+    RequestDetailUnknown(:final raw) => _unknown(raw, 'kind'),
+  },
+  ...request.approvals.map(_approval),
+  ...request.refusals.map(_refusal),
+].join(' ');
+
+String _approval(Approval approval) => switch (approval) {
+  ApprovalKnown.approveOnce => 'approveOnce',
+  ApprovalKnown.approveForSession => 'approveForSession',
+  ApprovalKnown.reply => 'reply',
+  ApprovalUnknown(:final raw) => '?$raw',
+};
+
+String _refusal(Refusal refusal) => switch (refusal) {
+  RefusalKnown.deny => 'deny',
+  RefusalKnown.denyWithNote => 'denyWithNote',
+  RefusalKnown.cancelTask => 'cancelTask',
+  RefusalKnown.dismiss => 'dismiss',
+  RefusalUnknown(:final raw) => '?$raw',
+};
+
+String _answer(RequestAnswer answer) => switch (answer) {
+  RequestAnswerKnown.approveOnce => 'approveOnce',
+  RequestAnswerKnown.approveForSession => 'approveForSession',
+  RequestAnswerKnown.deny => 'deny',
+  RequestAnswerKnown.denyWithNote => 'denyWithNote',
+  RequestAnswerKnown.cancelTask => 'cancelTask',
+  RequestAnswerKnown.reply => 'reply',
+  RequestAnswerKnown.dismiss => 'dismiss',
+  RequestAnswerUnknown(:final raw) => '?$raw',
+};
+
+String _reply(RequestReply reply) => switch (reply) {
+  OnceApproval(:final approvalToken) => 'approveOnce ${approvalToken.value}',
+  SessionApproval(:final approvalToken) => 'approveForSession ${approvalToken.value}',
+  RequestReplyDeny() => 'deny',
+  DenialNote() => 'denyWithNote',
+  RequestReplyCancelTask() => 'cancelTask',
+  Replies(:final approvalToken) => 'reply ${approvalToken.value}',
+  RequestReplyDismiss() => 'dismiss',
+  RequestReplyUnknown(:final raw) => _unknown(raw, 'answer'),
+};
+
+String _resolution(Resolution resolution) => switch (resolution) {
+  ClientAnswer(:final answer) => 'client ${_answer(answer)}',
+  EngineAnswer(:final answer) => 'engine ${_answer(answer)}',
+  ResolutionExpired() => 'expired',
+  ResolutionWithdrawn() => 'withdrawn',
+  ResolutionTaskCancelled() => 'taskCancelled',
+  ResolutionUnknown(:final raw) => _unknown(raw, 'by'),
+};
+
+String _away(AwayNotice? away) => switch (away) {
+  null => 'away -',
+  AwayNotice(:final counts) => [
+    'away',
+    for (final count in counts)
+      switch (count.kind) {
+        AwayKindKnown.messages => 'messages',
+        AwayKindKnown.requests => 'requests',
+        AwayKindKnown.tasksFinished => 'tasksFinished',
+        AwayKindKnown.failures => 'failures',
+        AwayKindUnknown(:final raw) => '?$raw',
+      },
+  ].join(' '),
+};
+
+String _rejection(CommandRejection reason) => switch (reason) {
+  CommandRejectionKnown.unknownCommand => 'unknownCommand',
+  CommandRejectionKnown.unsupportedVersion => 'unsupportedVersion',
+  CommandRejectionKnown.helloFirst => 'helloFirst',
+  CommandRejectionKnown.notFound => 'notFound',
+  CommandRejectionKnown.notOffered => 'notOffered',
+  CommandRejectionKnown.requestEnded => 'requestEnded',
+  CommandRejectionKnown.notShown => 'notShown',
+  CommandRejectionKnown.idReused => 'idReused',
+  CommandRejectionKnown.invalid => 'invalid',
+  CommandRejectionKnown.busy => 'busy',
+  CommandRejectionUnknown(:final raw) => '?$raw',
 };
 
 String _author(Author author) => switch (author) {

@@ -33,10 +33,14 @@ function noMockInProduction(): Plugin {
 // at build time, and the build fails if any of it ships.
 export default defineConfig({
   plugins: [react(), noMockInProduction()],
+  // packages/foldies keeps its own React for its tests: the app's one React must serve both.
+  resolve: { dedupe: ["react", "react-dom"] },
   test: {
     environment: "jsdom",
     include: ["src/**/*.test.{ts,tsx}"],
     restoreMocks: true,
     setupFiles: ["src/test-setup.ts"],
+    // The stylesheet's text, for the test that no face of the app animates on its own.
+    css: { include: [/\/theme\/app\.css/] },
   },
 });

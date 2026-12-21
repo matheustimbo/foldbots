@@ -1,0 +1,744 @@
+{
+  "contractVersion": 2,
+  "fixtures": {
+    "cmd_post_message": {
+      "envelope": "command",
+      "label": "postMessage",
+      "cases": [
+        "contentByReference",
+        "u64Max",
+        "u64AboveSafeInteger"
+      ]
+    },
+    "cmd_post_message_text_only": {
+      "envelope": "command",
+      "label": "postMessage",
+      "cases": []
+    },
+    "cmd_answer_authorization_approve": {
+      "envelope": "command",
+      "label": "answerAuthorization approve",
+      "cases": [
+        "enum"
+      ]
+    },
+    "cmd_answer_authorization_deny": {
+      "envelope": "command",
+      "label": "answerAuthorization deny",
+      "cases": [
+        "enum"
+      ]
+    },
+    "cmd_rename_bot": {
+      "envelope": "command",
+      "label": "renameBot",
+      "cases": []
+    },
+    "cmd_unknown_kind": {
+      "envelope": "command",
+      "label": "?x-unknown-command",
+      "cases": [
+        "unknownCommandKind"
+      ]
+    },
+    "cmd_unknown_decision": {
+      "envelope": "command",
+      "label": "answerAuthorization ?x-unknown-decision",
+      "cases": [
+        "unknownEnumValue"
+      ]
+    },
+    "evt_message_by_person": {
+      "envelope": "event",
+      "label": "messageAdded person",
+      "cases": [
+        "absent",
+        "null",
+        "map",
+        "u64Max",
+        "u64AboveSafeInteger",
+        "contentByReference",
+        "nestedUnion"
+      ]
+    },
+    "evt_integer_bounds": {
+      "envelope": "event",
+      "label": "messageAdded bot",
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "evt_message_by_bot": {
+      "envelope": "event",
+      "label": "messageAdded bot",
+      "cases": [
+        "nestedUnion"
+      ]
+    },
+    "evt_message_delta": {
+      "envelope": "event",
+      "label": "messageDelta",
+      "cases": [
+        "u64AboveSafeInteger"
+      ]
+    },
+    "evt_task_waiting": {
+      "envelope": "event",
+      "label": "taskStateChanged waiting",
+      "cases": [
+        "nestedUnion"
+      ]
+    },
+    "evt_task_running": {
+      "envelope": "event",
+      "label": "taskStateChanged running",
+      "cases": [
+        "nestedUnion"
+      ]
+    },
+    "evt_task_suspended_awaiting_authorization": {
+      "envelope": "event",
+      "label": "taskStateChanged suspended awaitingAuthorization",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "evt_task_suspended_rate_limited": {
+      "envelope": "event",
+      "label": "taskStateChanged suspended rateLimited",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "evt_task_suspended_server_offline": {
+      "envelope": "event",
+      "label": "taskStateChanged suspended serverOffline",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "evt_task_finished": {
+      "envelope": "event",
+      "label": "taskStateChanged finished",
+      "cases": [
+        "nestedUnion"
+      ]
+    },
+    "evt_authorization_pending": {
+      "envelope": "event",
+      "label": "authorizationPending",
+      "cases": []
+    },
+    "evt_unknown_kind": {
+      "envelope": "event",
+      "label": "?x-unknown-event",
+      "cases": [
+        "unknownEventKind"
+      ]
+    },
+    "evt_unknown_task_state": {
+      "envelope": "event",
+      "label": "taskStateChanged ?x-unknown-state",
+      "cases": [
+        "unknownUnionMember"
+      ]
+    },
+    "evt_unknown_author": {
+      "envelope": "event",
+      "label": "messageAdded ?x-unknown-author",
+      "cases": [
+        "unknownUnionMember"
+      ]
+    },
+    "evt_unknown_suspend_reason": {
+      "envelope": "event",
+      "label": "taskStateChanged suspended ?x-unknown-reason",
+      "cases": [
+        "unknownEnumValue"
+      ]
+    },
+    "evt_unknown_fields": {
+      "envelope": "event",
+      "label": "messageDelta",
+      "cases": [
+        "unknownField"
+      ]
+    },
+    "cmd_hello": {
+      "envelope": "command",
+      "label": "hello",
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "cmd_hello_bounds": {
+      "envelope": "command",
+      "label": "hello",
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "cmd_hello_newest": {
+      "envelope": "command",
+      "label": "hello",
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "rpl_welcome": {
+      "envelope": "reply",
+      "label": "welcome",
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "rpl_welcome_bounds": {
+      "envelope": "reply",
+      "label": "welcome",
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "cmd_read_state": {
+      "envelope": "command",
+      "label": "readState",
+      "cases": []
+    },
+    "rpl_state_read": {
+      "envelope": "reply",
+      "label": "stateRead bot sprout iris sparkle smile dashes calm idle bot cat peach sparkle double freckles calm working bot wave mint moon dot spot shy asking bot flame sky star smile heart lively error bot clover leaf seed none plain curious paused bot bolt sun moon smile freckles lively awaitingApproval bot curl pitanga sparkle dot dashes shy done bot sprout sand star double heart curious thinking bot cat grape seed smile spot calm writing bot clover ice moon none plain lively rateLimited channel bot channel person channel - request request request request request request away messages requests tasksFinished failures",
+      "cases": [
+        "null",
+        "integerBounds",
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "rpl_state_read_new_space": {
+      "envelope": "reply",
+      "label": "stateRead away -",
+      "cases": [
+        "null"
+      ]
+    },
+    "rpl_state_read_away_dismissed": {
+      "envelope": "reply",
+      "label": "stateRead away",
+      "cases": []
+    },
+    "cmd_read_messages_newest": {
+      "envelope": "command",
+      "label": "readMessages",
+      "cases": [
+        "absent"
+      ]
+    },
+    "cmd_read_messages_older": {
+      "envelope": "command",
+      "label": "readMessages",
+      "cases": []
+    },
+    "rpl_messages_read": {
+      "envelope": "reply",
+      "label": "messagesRead message person complete message bot failed message bot writing",
+      "cases": [
+        "absent",
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "rpl_messages_read_first_page": {
+      "envelope": "reply",
+      "label": "messagesRead",
+      "cases": []
+    },
+    "cmd_read_request": {
+      "envelope": "command",
+      "label": "readRequest",
+      "cases": []
+    },
+    "rpl_request_read_run_command": {
+      "envelope": "reply",
+      "label": "requestRead Qm90UmVxdWVzdFRva2VuMDAx request runCommand approveOnce approveForSession deny denyWithNote cancelTask",
+      "cases": [
+        "lengthBounds",
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "rpl_request_read_command_at_its_bounds": {
+      "envelope": "reply",
+      "label": "requestRead Qm90UmVxdWVzdFRva2VuMDAx request runCommand approveOnce approveForSession deny denyWithNote cancelTask",
+      "cases": [
+        "lengthBounds"
+      ]
+    },
+    "rpl_request_read_paths_at_their_bounds": {
+      "envelope": "reply",
+      "label": "requestRead Qm90UmVxdWVzdFRva2VuMDAx request changeFiles approveOnce approveForSession deny denyWithNote cancelTask",
+      "cases": [
+        "lengthBounds"
+      ]
+    },
+    "rpl_request_read_files": {
+      "envelope": "reply",
+      "label": "requestRead Qm90UmVxdWVzdFRva2VuMDAx request readFiles approveOnce deny",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "rpl_request_read_change_files": {
+      "envelope": "reply",
+      "label": "requestRead Qm90UmVxdWVzdFRva2VuMDAx request changeFiles approveOnce approveForSession deny denyWithNote cancelTask",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "rpl_request_read_change_bounds": {
+      "envelope": "reply",
+      "label": "requestRead Qm90UmVxdWVzdFRva2VuMDAx request changeFiles approveOnce approveForSession deny denyWithNote cancelTask",
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "rpl_request_read_permission": {
+      "envelope": "reply",
+      "label": "requestRead Qm90UmVxdWVzdFRva2VuMDAx request appPermission approveOnce approveForSession deny denyWithNote cancelTask",
+      "cases": [
+        "nestedUnion",
+        "null"
+      ]
+    },
+    "rpl_request_read_access": {
+      "envelope": "reply",
+      "label": "requestRead Qm90UmVxdWVzdFRva2VuMDAx request appAccess approveOnce approveForSession cancelTask",
+      "cases": [
+        "nestedUnion",
+        "null"
+      ]
+    },
+    "rpl_request_read_questions": {
+      "envelope": "reply",
+      "label": "requestRead Qm90UmVxdWVzdFRva2VuMDAx request questions reply dismiss",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "rpl_unknown_request_kind": {
+      "envelope": "reply",
+      "label": "requestRead Qm90UmVxdWVzdFRva2VuMDAx request ?x-unknown-request-kind approveOnce ?x-unknown-approval deny ?x-unknown-refusal",
+      "cases": [
+        "unknownUnionMember",
+        "unknownEnumValue"
+      ]
+    },
+    "rpl_command_accepted": {
+      "envelope": "reply",
+      "label": "commandAccepted",
+      "cases": []
+    },
+    "rpl_command_accepted_already_applied": {
+      "envelope": "reply",
+      "label": "commandAccepted",
+      "cases": []
+    },
+    "rpl_unknown_rejection": {
+      "envelope": "reply",
+      "label": "commandRejected ?x-unknown-rejection",
+      "cases": [
+        "unknownEnumValue"
+      ]
+    },
+    "rpl_unknown_kind": {
+      "envelope": "reply",
+      "label": "?x-unknown-reply",
+      "cases": [
+        "unknownReplyKind"
+      ]
+    },
+    "evt_message_created_by_bot": {
+      "envelope": "event",
+      "label": "messageCreated message bot writing",
+      "cases": [
+        "enum"
+      ]
+    },
+    "evt_message_created_by_owner": {
+      "envelope": "event",
+      "label": "messageCreated message person complete",
+      "cases": [
+        "enum"
+      ]
+    },
+    "evt_unknown_message_state": {
+      "envelope": "event",
+      "label": "messageCreated message bot ?x-unknown-message-state",
+      "cases": [
+        "unknownEnumValue"
+      ]
+    },
+    "evt_message_appended": {
+      "envelope": "event",
+      "label": "messageAppended",
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "evt_message_appended_bounds": {
+      "envelope": "event",
+      "label": "messageAppended",
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "evt_message_finished": {
+      "envelope": "event",
+      "label": "messageFinished",
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "evt_message_finished_bounds": {
+      "envelope": "event",
+      "label": "messageFinished",
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "evt_message_failed": {
+      "envelope": "event",
+      "label": "messageFailed",
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "evt_message_failed_bounds": {
+      "envelope": "event",
+      "label": "messageFailed",
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "evt_channel_preview_changed": {
+      "envelope": "event",
+      "label": "channelPreviewChanged bot",
+      "cases": [
+        "nestedUnion"
+      ]
+    },
+    "evt_unread_changed": {
+      "envelope": "event",
+      "label": "unreadChanged",
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "evt_unread_changed_nothing_read": {
+      "envelope": "event",
+      "label": "unreadChanged",
+      "cases": [
+        "null",
+        "integerBounds"
+      ]
+    },
+    "evt_bot_changed": {
+      "envelope": "event",
+      "label": "botChanged bot sprout iris sparkle smile dashes calm idle",
+      "cases": [
+        "lengthBounds",
+        "enum"
+      ]
+    },
+    "evt_unknown_bot_look": {
+      "envelope": "event",
+      "label": "botChanged bot ?x-unknown-shape ?x-unknown-color ?x-unknown-eyes ?x-unknown-mouth ?x-unknown-cheek ?x-unknown-temperament idle",
+      "cases": [
+        "unknownEnumValue"
+      ]
+    },
+    "evt_bot_activity_changed": {
+      "envelope": "event",
+      "label": "botActivityChanged rateLimited",
+      "cases": [
+        "enum"
+      ]
+    },
+    "evt_unknown_bot_activity": {
+      "envelope": "event",
+      "label": "botActivityChanged ?x-unknown-activity",
+      "cases": [
+        "unknownEnumValue"
+      ]
+    },
+    "evt_bot_request_opened": {
+      "envelope": "event",
+      "label": "botRequestOpened",
+      "cases": [
+        "lengthBounds"
+      ]
+    },
+    "evt_unknown_resolution": {
+      "envelope": "event",
+      "label": "botRequestResolved ?x-unknown-resolver",
+      "cases": [
+        "unknownUnionMember"
+      ]
+    },
+    "evt_unknown_answer": {
+      "envelope": "event",
+      "label": "botRequestResolved engine ?x-unknown-answer",
+      "cases": [
+        "unknownEnumValue"
+      ]
+    },
+    "evt_away_dismissed": {
+      "envelope": "event",
+      "label": "awayDismissed",
+      "cases": []
+    },
+    "cmd_dismiss_away": {
+      "envelope": "command",
+      "label": "dismissAway",
+      "cases": []
+    },
+    "cmd_mark_read": {
+      "envelope": "command",
+      "label": "markRead",
+      "cases": []
+    },
+    "cmd_unknown_reply": {
+      "envelope": "command",
+      "label": "answerBotRequest ?x-unknown-reply",
+      "cases": [
+        "unknownUnionMember"
+      ]
+    },
+    "cmd_unknown_fields": {
+      "envelope": "command",
+      "label": "answerBotRequest approveOnce Qm90UmVxdWVzdFRva2VuMDAx",
+      "cases": [
+        "unknownField"
+      ]
+    },
+    "cmd_answer_bot_request_approve_once": {
+      "envelope": "command",
+      "label": "answerBotRequest approveOnce Qm90UmVxdWVzdFRva2VuMDAx",
+      "cases": [
+        "nestedUnion"
+      ]
+    },
+    "cmd_answer_bot_request_approve_for_session": {
+      "envelope": "command",
+      "label": "answerBotRequest approveForSession Qm90UmVxdWVzdFRva2VuMDAx",
+      "cases": [
+        "nestedUnion"
+      ]
+    },
+    "cmd_answer_bot_request_approve_once_longest_token": {
+      "envelope": "command",
+      "label": "answerBotRequest approveOnce TkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTk",
+      "cases": [
+        "nestedUnion"
+      ]
+    },
+    "cmd_answer_bot_request_deny": {
+      "envelope": "command",
+      "label": "answerBotRequest deny",
+      "cases": [
+        "nestedUnion"
+      ]
+    },
+    "cmd_answer_bot_request_deny_with_note": {
+      "envelope": "command",
+      "label": "answerBotRequest denyWithNote",
+      "cases": [
+        "nestedUnion"
+      ]
+    },
+    "cmd_answer_bot_request_cancel_task": {
+      "envelope": "command",
+      "label": "answerBotRequest cancelTask",
+      "cases": [
+        "nestedUnion"
+      ]
+    },
+    "cmd_answer_bot_request_reply": {
+      "envelope": "command",
+      "label": "answerBotRequest reply Qm90UmVxdWVzdFRva2VuMDAx",
+      "cases": [
+        "nestedUnion"
+      ]
+    },
+    "cmd_answer_bot_request_dismiss": {
+      "envelope": "command",
+      "label": "answerBotRequest dismiss",
+      "cases": [
+        "nestedUnion"
+      ]
+    },
+    "evt_bot_request_resolved_client_approve_once": {
+      "envelope": "event",
+      "label": "botRequestResolved client approveOnce",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "evt_bot_request_resolved_client_approve_for_session": {
+      "envelope": "event",
+      "label": "botRequestResolved client approveForSession",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "evt_bot_request_resolved_client_reply": {
+      "envelope": "event",
+      "label": "botRequestResolved client reply",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "evt_bot_request_resolved_client_deny": {
+      "envelope": "event",
+      "label": "botRequestResolved client deny",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "evt_bot_request_resolved_client_deny_with_note": {
+      "envelope": "event",
+      "label": "botRequestResolved client denyWithNote",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "evt_bot_request_resolved_client_cancel_task": {
+      "envelope": "event",
+      "label": "botRequestResolved client cancelTask",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "evt_bot_request_resolved_client_dismiss": {
+      "envelope": "event",
+      "label": "botRequestResolved client dismiss",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "evt_bot_request_resolved_engine": {
+      "envelope": "event",
+      "label": "botRequestResolved engine approveForSession",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "evt_bot_request_resolved_expired": {
+      "envelope": "event",
+      "label": "botRequestResolved expired",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "evt_bot_request_resolved_withdrawn": {
+      "envelope": "event",
+      "label": "botRequestResolved withdrawn",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "evt_bot_request_resolved_task_cancelled": {
+      "envelope": "event",
+      "label": "botRequestResolved taskCancelled",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "rpl_command_rejected_unknown_command": {
+      "envelope": "reply",
+      "label": "commandRejected unknownCommand",
+      "cases": [
+        "enum"
+      ]
+    },
+    "rpl_command_rejected_unsupported_version": {
+      "envelope": "reply",
+      "label": "commandRejected unsupportedVersion",
+      "cases": [
+        "enum"
+      ]
+    },
+    "rpl_command_rejected_hello_first": {
+      "envelope": "reply",
+      "label": "commandRejected helloFirst",
+      "cases": [
+        "enum"
+      ]
+    },
+    "rpl_command_rejected_not_found": {
+      "envelope": "reply",
+      "label": "commandRejected notFound",
+      "cases": [
+        "enum"
+      ]
+    },
+    "rpl_command_rejected_not_offered": {
+      "envelope": "reply",
+      "label": "commandRejected notOffered",
+      "cases": [
+        "enum"
+      ]
+    },
+    "rpl_command_rejected_request_ended": {
+      "envelope": "reply",
+      "label": "commandRejected requestEnded",
+      "cases": [
+        "enum"
+      ]
+    },
+    "rpl_command_rejected_not_shown": {
+      "envelope": "reply",
+      "label": "commandRejected notShown",
+      "cases": [
+        "enum"
+      ]
+    },
+    "rpl_command_rejected_id_reused": {
+      "envelope": "reply",
+      "label": "commandRejected idReused",
+      "cases": [
+        "enum"
+      ]
+    },
+    "rpl_command_rejected_invalid": {
+      "envelope": "reply",
+      "label": "commandRejected invalid",
+      "cases": [
+        "enum"
+      ]
+    },
+    "rpl_command_rejected_busy": {
+      "envelope": "reply",
+      "label": "commandRejected busy",
+      "cases": [
+        "enum"
+      ]
+    }
+  }
+}

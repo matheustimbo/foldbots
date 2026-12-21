@@ -1,0 +1,14 @@
+{
+  "seq": "119",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "botRequestOpened",
+    "request": {
+      "requestId": "req_run",
+      "botId": "bot_bento",
+      "openedAt": "2026-12-21T07:44:00Z",
+      "title": "May I run this command?",
+      "summary": "May I push the HEIC fix?"
+    }
+  }
+}

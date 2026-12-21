@@ -1,13 +1,16 @@
 //! The contract between the FoldBots service and its clients.
 //!
-//! A client sends [`CommandEnvelope`]s and renders the stream of [`EventEnvelope`]s it receives.
+//! A client sends [`CommandEnvelope`]s, and reads [`ServiceFrame`]s: the space's history as
+//! [`EventEnvelope`]s, and one [`ReplyEnvelope`] for each command it sent.
 //! Every rule lives in the service. The web client (TypeScript) and the mobile client (Dart) use
 //! types generated from this crate, by way of the committed `schema.json`. The desktop client
 //! uses this crate directly. The crate's `README.md` says how to change the contract.
 //!
 //! # The wire
 //!
-//! JSON text. Field names are camelCase. A union carries its kind in a tag field (`type`,
+//! UTF-8 JSON text, at most [`FRAME_BYTES_MAX`](bounds::FRAME_BYTES_MAX) bytes a frame. A frame is
+//! read from its text with `from_text`, which scans the whole text before any part is decoded
+//! (see `frame.rs`). Field names are camelCase. A union carries its kind in a tag field (`type`,
 //! `kind`, or `state`). A [`Uint64`] travels as a decimal string. An optional field is absent
 //! when it has no value: a writer never sends it as `null`, and a reader takes `null` as
 //! absent. A nullable field is always present and travels as `null` when it has no value.
@@ -31,57 +34,106 @@
 //!
 //! | Name | Meaning |
 //! |---|---|
-//! | Space | The privacy boundary. Every T3 Code project belongs to one space. Nothing crosses spaces without the person's choice. |
+//! | Engine | What runs a bot's sessions and keeps the original conversations. The service talks to it through one adapter. A client never sees it, nor any of its names. |
+//! | Space | The privacy boundary. Every project in the engine belongs to one space. Nothing crosses spaces without the person's choice. |
 //! | Bot | An identity with a name, a persona, and a policy. |
-//! | Presence | A bot in one space, on one machine. Each presence has its own provider instance, confinement, state folder, and socket. It is the unit of isolation. |
+//! | Presence | A bot in one space, on one machine. Each presence has its own model access, confinement, state folder, and socket. It is the unit of isolation. |
 //! | Channel | An endless conversation between a person and one or more bots. |
-//! | Segment | A T3 Code thread that holds one stretch of a channel. A channel moves to a new segment when the model's context fills up. |
-//! | Source | Where a message or an attachment lives in T3 Code. The bot sees a short reference, and the service resolves it. |
+//! | Segment | An engine conversation that holds one stretch of a channel. A channel moves to a new segment when the model's context fills up. A client never sees the move: a channel reads as one history. |
+//! | Source | Where a message or an attachment lives in the engine. The bot sees a short reference, and the service resolves it. |
 //! | Note | A preference or a correction a bot saved. The service stamps its date and source and puts it in front of every new session. |
 //! | Task | Autonomous work in steps that must finish even if the machine running it dies. An ordinary reply in a channel is not a task. |
 //! | EffectDestination | An outside system a task changes. Each one is classed by how it recognizes a repeated effect. |
 //! | Authorization | A one-time permission from a person, bound to a bot, a conversation, an operation, and a value, with an expiry. |
+//! | Request | Something a bot asks its owner and waits on: a permission or questions. It names the answers it takes. The first answer wins, from any client or from the engine's own app. |
 //! | Routine | A schedule or a trigger that creates work for the bot responsible for it. |
 //! | Device | A phone or a browser registered to receive push notifications. |
 
+mod bot;
+mod bounded;
+pub mod bounds;
 mod command;
 mod event;
+mod frame;
+mod message;
 mod open;
+mod reply;
+mod request;
 mod scalar;
 
+pub use bot::*;
+pub use bounded::{List, OverBound, Text, TextMap};
 pub use command::*;
 pub use event::*;
+pub use frame::FrameError;
+pub use message::*;
+pub use reply::*;
+pub use request::*;
 pub use scalar::*;
 
 /// The version of this contract. It grows by one whenever the recorded fixtures change, and
 /// every older version's fixtures must still decode. See the crate's `README.md`.
-pub const CONTRACT_VERSION: u32 = 1;
+pub const CONTRACT_VERSION: u32 = 2;
 
 /// The JSON Schema of the contract, as committed in `schema.json`. TypeScript and Dart are
 /// generated from it.
 pub fn schema() -> serde_json::Value {
     let mut generator = schemars::generate::SchemaSettings::draft2020_12().into_generator();
     generator.subschema_for::<CommandEnvelope>();
-    generator.subschema_for::<EventEnvelope>();
+    generator.subschema_for::<ServiceFrame>();
     let mut defs = generator.take_definitions(true);
-    defs.values_mut().for_each(exclude_known_tags);
+    for (name, def) in defs.iter_mut() {
+        open_member(name, def);
+    }
     serde_json::json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$comment": "Generated from crates/client-contract by `mise run client-contract-gen`. Do not edit.",
         "title": "FoldBots client contract",
         "x-contract-version": CONTRACT_VERSION,
-        "x-roots": ["CommandEnvelope", "EventEnvelope"],
+        "x-roots": ["CommandEnvelope", "ServiceFrame", "EventEnvelope", "ReplyEnvelope"],
+        "x-frame": {
+            "maxBytes": bounds::FRAME_BYTES_MAX,
+            "maxDepth": bounds::FRAME_DEPTH_MAX,
+        },
         "$defs": defs,
     })
+}
+
+/// The bound of each union's unknown member, by the union's name. Each union's `Deserialize`
+/// checks the same one.
+fn unknown_bound(union: &str) -> bounds::UnknownBound {
+    use bounds::*;
+    match union {
+        "Command" => UNKNOWN_COMMAND,
+        "Event" => UNKNOWN_EVENT,
+        "Reply" => UNKNOWN_REPLY,
+        "Author" => UNKNOWN_AUTHOR,
+        "TaskState" => UNKNOWN_TASK_STATE,
+        "Resolution" => UNKNOWN_RESOLUTION,
+        "RequestDetail" => UNKNOWN_REQUEST_DETAIL,
+        "RequestReply" => UNKNOWN_REQUEST_REPLY,
+        other => panic!("the union {other} has no bound for its unknown member in lib.rs"),
+    }
+}
+
+/// Writes what each union's `Deserialize` does with an unknown member into its schema: the tag
+/// is one no known member has, and the member fits the union's bound.
+fn open_member(name: &str, def: &mut serde_json::Value) {
+    if let Some(open) = exclude_known_tags(def) {
+        let bound = unknown_bound(name);
+        open["x-maxDepth"] = bound.depth.into();
+        open["x-maxWeight"] = bound.weight.into();
+    }
 }
 
 /// schemars writes the `Unknown` member of a union as any object, so a schema validator would
 /// take a malformed known member, or one without a tag, as unknown. This narrows it to an object
 /// whose tag is a string that no known member has, which is what each union's `Deserialize` does.
-fn exclude_known_tags(def: &mut serde_json::Value) {
+/// Returns the unknown member, or `None` when `def` is not a union.
+fn exclude_known_tags(def: &mut serde_json::Value) -> Option<&mut serde_json::Value> {
     use serde_json::{Value, json};
     let Some(Value::Array(members)) = def.get_mut("anyOf") else {
-        return;
+        return None;
     };
     let tags: Vec<(String, Value)> = members
         .iter()
@@ -89,14 +141,12 @@ fn exclude_known_tags(def: &mut serde_json::Value) {
         .flat_map(|props| props.iter())
         .filter_map(|(prop, p)| Some((prop.clone(), p.get("const")?.clone())))
         .collect();
-    let Some((tag, _)) = tags.first() else {
-        return;
-    };
+    let (tag, _) = tags.first()?;
     let known: Vec<Value> = tags.iter().map(|(_, value)| value.clone()).collect();
-    for member in members.iter_mut() {
-        if member.get("additionalProperties") == Some(&Value::Bool(true)) {
-            member["required"] = json!([tag]);
-            member["properties"] = json!({ tag: { "type": "string", "not": { "enum": known } } });
-        }
-    }
+    let open = members
+        .iter_mut()
+        .find(|member| member.get("additionalProperties") == Some(&Value::Bool(true)))?;
+    open["required"] = json!([tag]);
+    open["properties"] = json!({ tag: { "type": "string", "not": { "enum": known } } });
+    Some(open)
 }

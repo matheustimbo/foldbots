@@ -1,5 +1,5 @@
 import { CommandId, MessageId, decodeEventEnvelope, type EventEnvelope } from "@foldbots/client-contract";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BENTO, CORAL, PENDING, channelOf, scenario } from "../../mock/scenario.ts";
@@ -8,7 +8,8 @@ import { FoldClient } from "../core/client.ts";
 import { t } from "../i18n/index.ts";
 import { App } from "./App.tsx";
 import { ClientContext } from "./client-context.ts";
-import { STREAM_QUIET_MS } from "./Conversation.tsx";
+import { STREAM_QUIET_MS, TYPING_QUIET_MS } from "./Conversation.tsx";
+import { BotReactionsContext, botReactions } from "./reactions.ts";
 import { displayName, isolate } from "./text.tsx";
 
 afterEach(() => {
@@ -18,7 +19,7 @@ afterEach(() => {
 
 function setWidth(wide: boolean) {
   vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: wide,
+    matches: query.includes("min-width") && wide,
     media: query,
     addEventListener: () => {},
     removeEventListener: () => {},
@@ -32,13 +33,18 @@ async function mount(name: "away" | "ordinary", { wide = false, hash = "" } = {}
   let n = 0;
   const client = new FoldClient(service.transport, { newCommandId: () => CommandId(`command-${++n}`) });
   client.start();
+  const reactions = botReactions();
+  const played = vi.spyOn(reactions, "play");
+  const held = vi.spyOn(reactions, "hold");
   render(
     <ClientContext value={client}>
-      <App />
+      <BotReactionsContext value={reactions}>
+        <App />
+      </BotReactionsContext>
     </ClientContext>,
   );
   await screen.findAllByRole("heading", { level: 1 });
-  return { service, client };
+  return { service, client, played, held };
 }
 
 describe("home counters", () => {
@@ -65,11 +71,13 @@ describe("home counters", () => {
     expect(names()).toEqual([expect.stringContaining("Pipa"), expect.stringContaining("Coral")]);
     act(() =>
       service.deliver(
-        decodeEventEnvelope({
-          seq: String(service.seq + 2n),
-          at: "2026-01-01T00:00:00Z",
-          event: { type: "messageAdded", messageId: "m-coral-late-clock", channelId: channelOf(CORAL), author: { kind: "bot", botId: CORAL }, text: "Mais recente", attachments: [], editedAt: null, reactions: {} },
-        }),
+        decodeEventEnvelope(
+          JSON.stringify({
+            seq: String(service.seq + 2n),
+            at: "2026-01-01T00:00:00Z",
+            event: { type: "messageAdded", messageId: "m-coral-late-clock", channelId: channelOf(CORAL), author: { kind: "bot", botId: CORAL }, text: "Mais recente", attachments: [], editedAt: null, reactions: {} },
+          }),
+        ),
       ),
     );
     await vi.waitFor(() => expect(names()).toEqual([expect.stringContaining("Coral"), expect.stringContaining("Pipa")]));
@@ -165,11 +173,13 @@ describe("request card", () => {
 
 describe("conversation", () => {
   const message = (seq: bigint, when: string, id: string, author: unknown, text: string): EventEnvelope =>
-    decodeEventEnvelope({
-      seq: String(seq),
-      at: when,
-      event: { type: "messageAdded", messageId: id, channelId: channelOf(BENTO), author, text, attachments: [], editedAt: null, reactions: {} },
-    });
+    decodeEventEnvelope(
+      JSON.stringify({
+        seq: String(seq),
+        at: when,
+        event: { type: "messageAdded", messageId: id, channelId: channelOf(BENTO), author, text, attachments: [], editedAt: null, reactions: {} },
+      }),
+    );
 
   it("places a message by seq, after the request, though its time is earlier", async () => {
     const { service } = await mount("away", { hash: `#/c/${channelOf(BENTO)}` });
@@ -225,6 +235,131 @@ describe("conversation", () => {
     expect(screen.queryByRole("button", { name: "Tentar de novo" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Descartar" }));
     expect(screen.queryByText("Texto recusado")).toBeNull();
+  });
+});
+
+describe("bot faces", () => {
+  const faceIn = (element: HTMLElement) => element.querySelector("svg[data-state]");
+
+  it("draws each bot in the state of its activity, hidden beside its name", async () => {
+    await mount("away");
+    expect(faceIn(screen.getByRole("button", { name: "Abrir conversa com Bento" }))?.getAttribute("data-state")).toBe("awaitingApproval");
+    expect(faceIn(screen.getByRole("button", { name: "Abrir conversa com Coral" }))?.getAttribute("data-state")).toBe("working");
+    expect(faceIn(screen.getByRole("button", { name: "Abrir conversa com Pipa" }))?.getAttribute("data-state")).toBe("error");
+    for (const face of document.querySelectorAll(".home svg[data-state]")) expect(face.getAttribute("aria-hidden")).toBe("true");
+    expect(screen.queryAllByRole("img")).toEqual([]);
+  });
+
+  it("shows each bot's face only in its own row, with no strip of the bots at work", async () => {
+    await mount("away");
+    const faces = [...document.querySelectorAll(".home svg[data-state]")];
+    expect(faces.length).toBeGreaterThan(0);
+    for (const face of faces) expect(face.closest("li"), "a face outside its bot's row").not.toBeNull();
+    expect(screen.queryByRole("group")).toBeNull();
+  });
+
+  it("follows what the owner types to the bot", async () => {
+    const user = userEvent.setup();
+    const { played, held } = await mount("away", { hash: `#/c/${channelOf(BENTO)}` });
+    const field = screen.getByRole("textbox", { name: "Mensagem para Bento" });
+    await user.type(field, "ENVIA AGORA");
+    expect(held).toHaveBeenLastCalledWith(BENTO, "typing", true);
+    expect(played.mock.calls.filter(([, reaction]) => reaction === "allCaps")).toEqual([[BENTO, "allCaps"]]);
+    await user.clear(field);
+    expect(played).toHaveBeenLastCalledWith(BENTO, "erasedAll");
+    expect(held).toHaveBeenLastCalledWith(BENTO, "typing", false);
+    await user.click(field);
+    await user.paste("x".repeat(181));
+    expect(played).toHaveBeenLastCalledWith(BENTO, "pastedLong");
+    await user.clear(field);
+    expect(held).toHaveBeenLastCalledWith(BENTO, "typing", false);
+  });
+
+  it("takes the owner's message when the service accepts it, and thanks when it thanks", async () => {
+    const user = userEvent.setup();
+    const { service, played } = await mount("away", { hash: `#/c/${channelOf(BENTO)}` });
+    const field = screen.getByRole("textbox", { name: "Mensagem para Bento" });
+    await user.type(field, "Valeu!{Enter}");
+    await vi.waitFor(() => expect(service.appliedCount(CommandId("command-1"))).toBe(1));
+    await vi.waitFor(() => expect(played).toHaveBeenLastCalledWith(BENTO, "thanked"));
+    await user.type(field, "Pode seguir{Enter}");
+    await vi.waitFor(() => expect(played).toHaveBeenLastCalledWith(BENTO, "received"));
+    expect(played.mock.calls.filter(([, reaction]) => reaction === "received" || reaction === "thanked")).toHaveLength(2);
+  });
+
+  it("does not take a message the service refused", async () => {
+    const user = userEvent.setup();
+    const { service, played } = await mount("away", { hash: `#/c/${channelOf(BENTO)}` });
+    service.refuseNext("notAllowed");
+    await user.type(screen.getByRole("textbox", { name: "Mensagem para Bento" }), "oi{Enter}");
+    await screen.findByText(/^Não enviada\./);
+    expect(played.mock.calls.filter(([, reaction]) => reaction === "received" || reaction === "thanked")).toEqual([]);
+  });
+
+  it("takes a message queued while offline only when the service accepts it", async () => {
+    const user = userEvent.setup();
+    const { service, played } = await mount("away", { hash: `#/c/${channelOf(BENTO)}` });
+    act(() => {
+      service.refuseConnections(true);
+      service.dropConnections();
+    });
+    await user.type(screen.getByRole("textbox", { name: "Mensagem para Bento" }), "oi{Enter}");
+    await screen.findByText(t.conversation.sending);
+    const taken = () => played.mock.calls.filter(([, reaction]) => reaction === "received" || reaction === "thanked");
+    expect(taken()).toEqual([]);
+    service.refuseConnections(false);
+    await vi.waitFor(() => expect(taken()).toEqual([[BENTO, "received"]]), { timeout: 5000 });
+    expect(service.appliedCount(CommandId("command-1"))).toBe(1);
+  });
+
+  it("drops the owner's typing after three seconds without a keystroke, and when the field loses focus", async () => {
+    const { held } = await mount("away", { hash: `#/c/${channelOf(BENTO)}` });
+    // A hand-moved clock. Keystrokes go in as change events, which wait for no timer.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const field = screen.getByRole("textbox", { name: "Mensagem para Bento" });
+      const key = (value: string) => fireEvent.change(field, { target: { value } });
+      const wait = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
+      key("r");
+      expect(held).toHaveBeenLastCalledWith(BENTO, "typing", true);
+      wait(TYPING_QUIET_MS - 1);
+      key("ra");
+      wait(TYPING_QUIET_MS - 1);
+      expect(held).toHaveBeenLastCalledWith(BENTO, "typing", true);
+      wait(1);
+      expect(held).toHaveBeenLastCalledWith(BENTO, "typing", false);
+      // The draft stays. Another keystroke is typing again, and leaving the field ends it.
+      key("ras");
+      expect(held).toHaveBeenLastCalledWith(BENTO, "typing", true);
+      fireEvent.blur(field);
+      expect(held).toHaveBeenLastCalledWith(BENTO, "typing", false);
+      expect((field as HTMLInputElement).value).toBe("ras");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops the owner's typing when the conversation closes", async () => {
+    const user = userEvent.setup();
+    const { held } = await mount("away", { hash: `#/c/${channelOf(BENTO)}` });
+    await user.type(screen.getByRole("textbox", { name: "Mensagem para Bento" }), "rascunho");
+    act(() => {
+      window.location.hash = "/";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    await screen.findByRole("region", { name: "Recentes" });
+    expect(held).toHaveBeenLastCalledWith(BENTO, "typing", false);
+  });
+
+  it("reacts to a message from the bot and to an answer the service accepted", async () => {
+    const { service, client, played } = await mount("away");
+    act(() => void service.emit({ type: "messageAdded", messageId: MessageId("m-coral-news"), channelId: channelOf(CORAL), author: { kind: "bot", botId: CORAL }, text: "Pronto.", attachments: [], editedAt: null, reactions: {} }));
+    await vi.waitFor(() => expect(played).toHaveBeenCalledWith(CORAL, "hasNews"));
+    act(() => {
+      client.answer(PENDING, "approve");
+    });
+    await vi.waitFor(() => expect(played).toHaveBeenCalledWith(BENTO, "approved"));
+    expect(played.mock.calls.filter(([, reaction]) => reaction === "approved")).toHaveLength(1);
   });
 });
 

@@ -1,0 +1,432 @@
+{
+  "commandId": "cmd_read_request-0f3a9c2e7b5d",
+  "at": "2026-12-19T10:00:00Z",
+  "reply": {
+    "type": "requestRead",
+    "request": {
+      "requestId": "req_change_many",
+      "botId": "bot_musgo",
+      "channelId": "ch_bento",
+      "openedAt": "2026-12-21T07:44:00Z",
+      "machine": "torre",
+      "title": "May I change these files?",
+      "summary": "May I push the HEIC fix?",
+      "reason": null,
+      "detail": {
+        "kind": "changeFiles",
+        "files": [
+          {
+            "path": "src/1.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/2.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/3.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/4.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/5.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/6.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/7.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/8.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/9.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/10.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/11.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/12.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/13.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/14.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/15.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/16.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/17.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/18.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/19.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/20.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/21.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/22.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/23.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/24.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/25.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/26.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/27.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/28.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/29.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/30.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/31.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/32.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/33.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/34.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/35.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/36.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/37.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/38.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/39.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/40.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/41.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/42.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/43.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/44.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/45.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/46.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/47.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/48.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/49.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/50.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/51.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/52.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/53.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/54.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/55.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/56.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/57.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/58.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/59.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/60.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/61.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/62.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/63.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/64.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/65.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/66.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/67.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/68.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/69.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/70.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/71.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/72.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/73.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/74.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/75.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/76.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/77.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/78.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "src/79.rs",
+            "added": 1,
+            "removed": 0
+          },
+          {
+            "path": "/ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+            "added": 0,
+            "removed": 1
+          }
+        ]
+      },
+      "approvals": [
+        "approveOnce",
+        "approveForSession"
+      ],
+      "refusals": [
+        "deny",
+        "denyWithNote",
+        "cancelTask"
+      ]
+    },
+    "approvalToken": "Qm90UmVxdWVzdFRva2VuMDAx"
+  }
+}

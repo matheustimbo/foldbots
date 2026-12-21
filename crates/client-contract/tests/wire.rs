@@ -181,7 +181,7 @@ fn an_unknown_enum_value_keeps_what_arrived() {
     assert_eq!(
         changed.state,
         TaskState::Suspended(Suspension {
-            reason: SuspendReason::Unknown("x-unknown-reason".into())
+            reason: SuspendReason::Unknown(Text::new("x-unknown-reason").expect("short"))
         })
     );
     assert_eq!(encode(&event)["state"]["reason"], json!("x-unknown-reason"));
@@ -196,7 +196,7 @@ fn an_unknown_enum_value_keeps_what_arrived() {
     };
     assert_eq!(
         answer.decision,
-        Decision::Unknown("x-unknown-decision".into())
+        Decision::Unknown(Text::new("x-unknown-decision").expect("short"))
     );
 }
 
@@ -211,7 +211,7 @@ fn unknown_fields_of_a_known_kind_are_ignored() {
         env.event,
         Event::MessageDelta(MessageDelta {
             message_id: MessageId("m_2".into()),
-            delta: "!".into()
+            delta: Text::new("!").expect("short")
         })
     );
 }
@@ -284,7 +284,9 @@ fn an_enum_value_is_only_a_string() {
     assert_eq!(decode::<Decision>(json!("approve")), Ok(Decision::Approve));
     assert_eq!(
         decode::<SuspendReason>(json!("x-unknown")),
-        Ok(SuspendReason::Unknown("x-unknown".into()))
+        Ok(SuspendReason::Unknown(
+            Text::new("x-unknown").expect("short")
+        ))
     );
 }
 
@@ -322,5 +324,219 @@ fn the_schema_reads_only_an_unknown_tag_as_unknown() {
             "{name}"
         );
     }
-    assert_eq!(unions, 4, "Command, Event, Author, TaskState");
+    assert_eq!(
+        unions, 8,
+        "Command, Event, Reply, Author, TaskState, RequestDetail, RequestReply, Resolution"
+    );
+}
+
+/// A frame read from its text, as a service reads it: the scan, then the types.
+fn command_from_text(text: &str) -> Result<CommandEnvelope, String> {
+    CommandEnvelope::from_text(text).map_err(|e| e.to_string())
+}
+
+fn nested_arrays(n: usize) -> String {
+    format!("{}{}", "[".repeat(n), "]".repeat(n))
+}
+
+#[test]
+fn a_frame_nests_at_most_its_depth_the_envelope_included() {
+    use client_contract::bounds::FRAME_DEPTH_MAX;
+    // The envelope is level 1 and the command level 2, so n arrays reach level 2 + n.
+    let frame = |n| {
+        format!(
+            r#"{{"commandId":"c","command":{{"type":"postMessage","channelId":"ch","text":"x","attachments":[],"x-unknown-field":{}}}}}"#,
+            nested_arrays(n)
+        )
+    };
+    command_from_text(&frame(FRAME_DEPTH_MAX - 2)).expect("at the bound");
+    let err = command_from_text(&frame(FRAME_DEPTH_MAX - 1)).expect_err("past the bound");
+    assert!(err.contains("levels"), "{err}");
+}
+
+#[test]
+fn a_number_is_an_integer_with_one_spelling() {
+    let event = |count: &str| {
+        format!(
+            r#"{{"seq":"1","at":"2026-12-19T10:00:00Z","event":{{"type":"messageAdded","messageId":"m","channelId":"c","author":{{"kind":"bot","botId":"b"}},"text":"x","attachments":[],"editedAt":null,"reactions":{{"e":{{"count":{count},"byMe":false}}}}}}}}"#
+        )
+    };
+    let env = EventEnvelope::from_text(&event("3")).expect("3");
+    assert_eq!(encode(&env)["event"]["reactions"]["e"]["count"], json!(3));
+    for refused in [
+        "3.0",
+        "3e0",
+        "0.3e1",
+        "-0",
+        "100.99999999999999",
+        "3.5",
+        "-1",
+        "4294967296",
+        "1e400",
+    ] {
+        EventEnvelope::from_text(&event(refused)).expect_err(refused);
+    }
+}
+
+#[test]
+fn a_key_appears_once_in_an_object() {
+    for text in [
+        r#"{"commandId":"a","commandId":"b","command":{"type":"x-unknown-command"}}"#,
+        r#"{"commandId":"a","command":{"type":"x-unknown-command","v":"\ud800","v":1}}"#,
+        r#"{"commandId":"a","command":{"type":"x-unknown-command","v":1,"\u0076":1}}"#,
+    ] {
+        let err = command_from_text(text).expect_err(text);
+        assert!(err.contains("twice") || err.contains("surrogate"), "{err}");
+    }
+}
+
+#[test]
+fn an_unknown_member_is_kept_within_its_bound() {
+    use client_contract::bounds::UNKNOWN_AUTHOR;
+    let event = |author: Value| {
+        json!({ "seq": "1", "at": "2026-12-19T10:00:00Z", "event": {
+            "type": "messageAdded", "messageId": "m", "channelId": "c", "author": author,
+            "text": "x", "attachments": [], "editedAt": null, "reactions": {}
+        } })
+    };
+    // 1 for the member, 4 + 1 + 16 for its tag, 1 + 1 for "v", and the rest for v's text.
+    let with_text = |n: usize| event(json!({ "kind": "x-unknown-author", "v": "a".repeat(n) }));
+    let room = UNKNOWN_AUTHOR.weight - 24;
+    decode::<EventEnvelope>(with_text(room)).expect("at the bound");
+    let err = decode::<EventEnvelope>(with_text(room + 1)).expect_err("past it");
+    assert!(err.contains("weighs at most"), "{err}");
+
+    let deep = |n: usize| {
+        let mut v = json!([]);
+        for _ in 1..n {
+            v = json!([v]);
+        }
+        event(json!({ "kind": "x-unknown-author", "v": v }))
+    };
+    // The member is level 1, so v's arrays start at level 2.
+    decode::<EventEnvelope>(deep(UNKNOWN_AUTHOR.depth - 1)).expect("at the bound");
+    let err = decode::<EventEnvelope>(deep(UNKNOWN_AUTHOR.depth)).expect_err("past it");
+    assert!(err.contains("levels"), "{err}");
+
+    for number in [
+        json!(1.5),
+        json!(9_007_199_254_740_992_u64),
+        json!(-9_007_199_254_740_992_i64),
+    ] {
+        let err =
+            decode::<EventEnvelope>(event(json!({ "kind": "x-unknown-author", "v": number })))
+                .expect_err("not a safe whole number");
+        assert!(err.contains("whole numbers"), "{err}");
+    }
+    let env = EventEnvelope::from_text(
+        r#"{"seq":"1","at":"2026-12-19T10:00:00Z","event":{"type":"x-unknown-event","v":-9007199254740991,"w":2}}"#,
+    )
+    .expect("whole numbers");
+    assert_eq!(
+        encode(&env)["event"],
+        json!({ "type": "x-unknown-event", "v": -9_007_199_254_740_991_i64, "w": 2 })
+    );
+    for refused in ["-0", "2.0", "2e0"] {
+        let text = format!(
+            r#"{{"seq":"1","at":"2026-12-19T10:00:00Z","event":{{"type":"x-unknown-event","v":{refused}}}}}"#
+        );
+        EventEnvelope::from_text(&text).expect_err(refused);
+    }
+}
+
+/// An answer that approves carries the token of a read: 22 to 128 characters of base64url. A
+/// refusal carries none.
+#[test]
+fn an_approval_carries_the_token_of_a_read() {
+    let answer = |reply: &str| {
+        command_from_text(&format!(
+            r#"{{"commandId":"cmd_token-0f3a9c2e7b5d0f3a9c","command":{{"type":"answerBotRequest","requestId":"req_1","reply":{reply}}}}}"#
+        ))
+    };
+    let token = "Qm90UmVxdWVzdFRva2VuMDAx";
+    for kind in ["approveOnce", "approveForSession"] {
+        let taken = answer(&format!(
+            r#"{{"answer":"{kind}","approvalToken":"{token}"}}"#
+        ));
+        assert!(taken.is_ok(), "{kind}: {taken:?}");
+        assert!(
+            answer(&format!(r#"{{"answer":"{kind}"}}"#)).is_err(),
+            "{kind} without a token"
+        );
+    }
+    let replies = r#""replies":[{"chosen":["Bug"]}]"#;
+    assert!(
+        answer(&format!(
+            r#"{{"answer":"reply",{replies},"approvalToken":"{token}"}}"#
+        ))
+        .is_ok()
+    );
+    assert!(answer(&format!(r#"{{"answer":"reply",{replies}}}"#)).is_err());
+    assert!(
+        answer(r#"{"answer":"deny"}"#).is_ok(),
+        "a refusal needs no token"
+    );
+    let shortest = &token[..22];
+    let longest = "A-_z".repeat(32);
+    for good in [shortest, longest.as_str()] {
+        let taken = answer(&format!(
+            r#"{{"answer":"approveOnce","approvalToken":"{good}"}}"#
+        ));
+        assert!(taken.is_ok(), "{good}: {taken:?}");
+    }
+    let too_long = "A".repeat(129);
+    for bad in [
+        &token[..21],
+        too_long.as_str(),
+        "Qm90UmVxdWVzdFRva2VuMDAx=",
+        "Qm90UmVxdWVzdFRva2VuMDA+",
+        "Qm90UmVxdWVzdFRva2VuMDAé",
+    ] {
+        let refused = answer(&format!(
+            r#"{{"answer":"approveOnce","approvalToken":"{bad}"}}"#
+        ));
+        assert!(refused.is_err(), "{bad} was taken");
+    }
+}
+
+/// A timestamp is RFC 3339 in UTC with one shape: `YYYY-MM-DDTHH:MM:SS`, an optional fraction of
+/// 1 to 9 digits, then `Z`.
+#[test]
+fn a_timestamp_has_one_shape() {
+    let at = |at: &str| decode::<Timestamp>(json!(at));
+    for good in [
+        "2026-12-19T10:00:00Z",
+        "0000-01-01T00:00:00Z",
+        "9999-12-31T23:59:59Z",
+        "2026-12-19T10:00:00.5Z",
+        "2026-12-19T10:00:00.123456789Z",
+        "2026-02-30T10:00:00Z",
+    ] {
+        assert!(at(good).is_ok(), "{good} was refused");
+    }
+    for bad in [
+        "",
+        "t",
+        "2026-12-19T10:00:00+00:00",
+        "2026-12-19t10:00:00Z",
+        "2026-12-19T10:00:00z",
+        "2026-12-19 10:00:00Z",
+        "2026-12-19T10:00Z",
+        "2026-12-19T10:00:00",
+        "2026-00-19T10:00:00Z",
+        "2026-13-19T10:00:00Z",
+        "2026-12-00T10:00:00Z",
+        "2026-12-32T10:00:00Z",
+        "2026-12-19T24:00:00Z",
+        "2026-12-19T10:60:00Z",
+        "2026-12-31T23:59:60Z",
+        "2026-12-19T10:00:00.Z",
+        "2026-12-19T10:00:00.0000000001Z",
+        "2026-12-19T10:00:00,5Z",
+        "2026-12-19T10:00:00Z\n",
+        "+2026-12-19T10:00:00Z",
+        "٢٠٢٦-12-19T10:00:00Z",
+    ] {
+        assert!(at(bad).is_err(), "{bad:?} was taken");
+    }
 }

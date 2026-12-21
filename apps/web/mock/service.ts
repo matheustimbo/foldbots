@@ -49,8 +49,8 @@ export interface MockOptions {
 export const OWNER = PersonId("person-owner");
 
 const wire = {
-  event: (e: EventEnvelope): EventEnvelope => decodeEventEnvelope(JSON.parse(JSON.stringify(encodeEventEnvelope(e)))),
-  command: (c: CommandEnvelope): CommandEnvelope => decodeCommandEnvelope(JSON.parse(JSON.stringify(encodeCommandEnvelope(c)))),
+  event: (e: EventEnvelope): EventEnvelope => decodeEventEnvelope(JSON.stringify(encodeEventEnvelope(e))),
+  command: (c: CommandEnvelope): CommandEnvelope => decodeCommandEnvelope(JSON.stringify(encodeCommandEnvelope(c))),
 };
 
 export class MockService {
@@ -251,6 +251,10 @@ export class MockService {
         this.#bots = this.#bots.map((b) => (b.botId === command.botId ? { ...b, name: command.name } : b));
         return { accepted: true };
       case "$unknown":
+        return refused("invalid");
+      // SEAM: contract v2 added kinds this app does not speak yet. The next unit handles each by name
+      // and removes this branch, so the switch is exhaustive again.
+      default:
         return refused("invalid");
     }
   }

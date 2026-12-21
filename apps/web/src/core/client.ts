@@ -260,6 +260,10 @@ function withAccepted(state: ClientState, { commandId, command }: CommandEnvelop
     case "renameBot":
     case "$unknown":
       return state;
+    // SEAM: contract v2 added kinds this app does not speak yet. The next unit handles each by name
+    // and removes this branch, so the switch is exhaustive again.
+    default:
+      return state;
   }
 }
 
@@ -284,6 +288,10 @@ function withRefused(state: ClientState, { commandId, command }: CommandEnvelope
     }
     case "renameBot":
     case "$unknown":
+      return state;
+    // SEAM: contract v2 added kinds this app does not speak yet. The next unit handles each by name
+    // and removes this branch, so the switch is exhaustive again.
+    default:
       return state;
   }
 }

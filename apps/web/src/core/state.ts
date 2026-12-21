@@ -137,6 +137,10 @@ export function applyEvent(state: ClientState, envelope: EventEnvelope): ClientS
     case "$unknown":
       // A newer service: keep the position, show nothing.
       return next;
+    // SEAM: contract v2 added kinds this app does not speak yet. The next unit handles each by name
+    // and removes this branch, so the switch is exhaustive again.
+    default:
+      return next;
   }
 }
 
