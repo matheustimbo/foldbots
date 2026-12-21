@@ -1,5 +1,6 @@
 //! A bot's settings, read from a JSON file the caller writes, and the launcher's own folder.
 
+use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -66,13 +67,26 @@ pub struct Settings {
     pub tools: Tools,
 }
 
+/// The largest settings file the launcher reads, in bytes: far above any bot's settings, and
+/// a bound on what a file named by mistake, such as a device, makes it read.
+pub const SETTINGS_BYTES: u64 = 1 << 20;
+
 /// The variable that carries [`Settings::label`].
 pub const LABEL_ENV: &str = "FOLDBOTS_LAUNCH_LABEL";
 
 impl Settings {
     pub fn load(path: &Path) -> Result<Settings, Error> {
-        let text = std::fs::read(path)
-            .map_err(|e| error!("cannot read the settings {}: {e}", path.display()))?;
+        let cannot = |e| error!("cannot read the settings {}: {e}", path.display());
+        let mut text = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|file| file.take(SETTINGS_BYTES + 1).read_to_end(&mut text))
+            .map_err(cannot)?;
+        if text.len() as u64 > SETTINGS_BYTES {
+            return Err(error!(
+                "the settings {} are larger than {SETTINGS_BYTES} bytes",
+                path.display()
+            ));
+        }
         let settings: Settings = serde_json::from_slice(&text)
             .map_err(|e| error!("the settings {} are not valid: {e}", path.display()))?;
         settings.check()?;
@@ -364,8 +378,9 @@ mod tests {
         assert!(error.0.contains("at or below one of"), "{error}");
     }
 
-    /// Settings that held a field of the removed git config list, `refuse_warn` or
-    /// `inert_programs`, are refused by name, never read as if the field meant nothing.
+    /// Settings that held a field of the removed git config list, `refuse_warn`,
+    /// `refuse_reported` or `inert_programs`, are refused by name, never read as if the field
+    /// meant nothing.
     #[test]
     fn a_field_of_the_removed_config_list_is_refused_by_name() {
         let (_lab, root) = lab();
@@ -374,6 +389,7 @@ mod tests {
         for (field, value) in [
             ("refuse_warn", serde_json::json!(true)),
             ("refuse_warn", serde_json::json!(false)),
+            ("refuse_reported", serde_json::json!(true)),
             ("inert_programs", serde_json::json!(["less"])),
         ] {
             let mut json: serde_json::Value =
@@ -407,18 +423,41 @@ mod tests {
         }
     }
 
+    /// An unknown field is refused by name, in settings that hold every required field, and so
+    /// is a relative path.
     #[test]
     fn unknown_fields_and_relative_paths_are_refused() {
         let (_lab, root) = lab();
-        let file = root.join("s.json");
-        std::fs::write(&file, r#"{"project": "p", "surprise": 1}"#).unwrap();
-        assert!(Settings::load(&file).is_err());
         let good = write(&root, &root.join("private"), &root.join("state"));
+        Settings::load(&good).expect("the control");
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&good).unwrap()).unwrap();
+        json["surprise"] = serde_json::json!(1);
+        let file = root.join("s.json");
+        std::fs::write(&file, json.to_string()).unwrap();
+        let error = Settings::load(&file).unwrap_err();
+        assert!(error.0.contains("unknown field `surprise`"), "{error}");
         let text = std::fs::read_to_string(&good)
             .unwrap()
             .replace("/usr/bin/true", "true");
         std::fs::write(&good, text).unwrap();
         let error = Settings::load(&good).unwrap_err();
         assert!(error.0.contains("not an absolute path"), "{error}");
+    }
+
+    /// A settings file past [`super::SETTINGS_BYTES`] is refused before it is parsed; one at
+    /// the cap is parsed.
+    #[test]
+    fn a_settings_file_past_the_cap_is_refused() {
+        let (_lab, root) = lab();
+        let file = write(&root, &root.join("private"), &root.join("state"));
+        let text = std::fs::read_to_string(&file).unwrap();
+        let cap = usize::try_from(super::SETTINGS_BYTES).unwrap();
+        let padded = |len: usize| format!("{text}{}", " ".repeat(len - text.len()));
+        std::fs::write(&file, padded(cap)).unwrap();
+        Settings::load(&file).expect("at the cap");
+        std::fs::write(&file, padded(cap + 1)).unwrap();
+        let error = Settings::load(&file).unwrap_err();
+        assert!(error.0.contains("larger than"), "{error}");
     }
 }
