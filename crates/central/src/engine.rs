@@ -1,0 +1,318 @@
+//! The engine port: what the service asks of the system that runs the bots, and what that system
+//! reports back, in this project's own words. An engine lives in a crate of its own, and this
+//! crate knows none of its types.
+//!
+//! Everything a report carries is untrusted. Text arrives as [`RawText`], bytes of any length
+//! that may not even be Unicode; [`Reports::report`](crate::Reports::report) checks it against
+//! the contract's bounds before any of it reaches the store or a client.
+
+use client_contract::{
+    Approval, BotActivity, BotId, ChannelId, MessageId, QuestionReply, Refusal, RequestAnswer,
+};
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::future::Future;
+
+/// What the service asks of an engine.
+pub trait Engine: Send + Sync + 'static {
+    /// Hands one delivery to a bot's conversation. `Ok` means the engine has it for good: the
+    /// service forgets it and hands over the bot's next one.
+    ///
+    /// Each bot gets its deliveries one at a time, in the order the owner made them. The service
+    /// hands a delivery over again after an error, after its own deadline, and after a restart
+    /// that came before it recorded the `Ok`: an engine recognizes a repeat by
+    /// [`Delivery::id`], which is never used for another delivery, and has the effect once.
+    fn deliver(&self, delivery: Delivery) -> impl Future<Output = Result<(), EngineError>> + Send;
+}
+
+/// The engine could not take a delivery now. The service tries again later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the engine could not take the delivery")]
+pub struct EngineError;
+
+/// Something the owner did that a bot must learn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Delivery {
+    /// Grows from one delivery to the next, and never names two.
+    pub id: u64,
+    pub bot: BotId,
+    pub body: Body,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Body {
+    /// The owner posted a message in a channel the bot is in.
+    Message {
+        channel: ChannelId,
+        message: MessageId,
+        text: String,
+    },
+    /// The owner answered a request the bot opened under this key.
+    Answer { request: Key, answer: Answer },
+}
+
+/// What the owner answered, one of the answers the request offered.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Answer {
+    ApproveOnce,
+    ApproveForSession,
+    /// One reply per question, in the order asked. Each fits its question.
+    Reply(Vec<QuestionReply>),
+    Deny,
+    DenyWithNote(String),
+    CancelTask,
+    Dismiss,
+}
+
+/// A name the engine gives one of a bot's messages or requests, so it can speak of it again and
+/// repeat a report safely. One to 64 bytes of ASCII letters, digits, `-`, `_`, `.` and `:`. A bot
+/// never uses the key of one message for another, nor of one request for another.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Key(String);
+
+impl Key {
+    pub fn parse(text: &str) -> Result<Self, InvalidKey> {
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.:".contains(&b);
+        let fits = (1..=64).contains(&text.len()) && text.bytes().all(plain);
+        fits.then(|| Self(text.to_owned())).ok_or(InvalidKey)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for Key {
+    type Error = InvalidKey;
+    fn try_from(text: String) -> Result<Self, InvalidKey> {
+        Self::parse(&text)
+    }
+}
+
+impl From<Key> for String {
+    fn from(key: Key) -> String {
+        key.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("not a key")]
+pub struct InvalidKey;
+
+/// Text as the engine gave it: bytes of any length, which may not be Unicode.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct RawText(Vec<u8>);
+
+impl RawText {
+    /// The text, or `None` when the bytes are not Unicode.
+    pub fn text(&self) -> Option<&str> {
+        std::str::from_utf8(&self.0).ok()
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl From<&str> for RawText {
+    fn from(text: &str) -> Self {
+        Self(text.as_bytes().to_vec())
+    }
+}
+
+impl From<String> for RawText {
+    fn from(text: String) -> Self {
+        Self(text.into_bytes())
+    }
+}
+
+impl From<Vec<u8>> for RawText {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+}
+
+/// Shows the length only: what a bot writes stays out of logs.
+impl fmt::Debug for RawText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "RawText({} bytes)", self.0.len())
+    }
+}
+
+/// What an engine reports about one bot.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Report {
+    /// A piece of a message the bot is writing. The first piece of a key starts the message.
+    Wrote {
+        channel: ChannelId,
+        message: Key,
+        /// Where the piece starts in the whole text, in Unicode code points. A piece the service
+        /// holds already is taken and changes nothing.
+        offset: u64,
+        text: RawText,
+    },
+    /// The bot finished the message.
+    Finished { message: Key },
+    /// The bot stopped before it finished the message.
+    Failed { message: Key },
+    /// The bot asks its owner something and waits.
+    Asked(Box<Asked>),
+    /// A request ended without an answer from a client.
+    RequestEnded { request: Key, how: Ended },
+    /// The bot is doing something else now.
+    Activity(BotActivity),
+}
+
+/// A request as the engine reports it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Asked {
+    pub request: Key,
+    pub channel: ChannelId,
+    /// The bot's one line.
+    pub summary: RawText,
+    pub reason: Option<RawText>,
+    pub ask: Ask,
+    /// The answers the engine takes that let the bot go on: `reply` for questions and nothing
+    /// else, `approveOnce` or `approveForSession` for anything else.
+    pub approvals: Vec<Approval>,
+    /// The answers the engine takes that stop or skip it. At least one, so every client has an
+    /// answer it can give.
+    pub refusals: Vec<Refusal>,
+}
+
+/// What a bot asks. What the service calls a fact in the contract (a command line, a path) must
+/// be exactly what the engine will run or touch when the owner approves.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ask {
+    RunCommand {
+        command: RawText,
+        directory: Option<RawText>,
+        destination: Vec<RawText>,
+    },
+    ReadFiles {
+        paths: Vec<RawText>,
+    },
+    ChangeFiles {
+        files: Vec<AskedChange>,
+    },
+    AppPermission {
+        app: Option<RawText>,
+        action: RawText,
+    },
+    AppAccess {
+        app: Option<RawText>,
+        action: RawText,
+    },
+    Questions(Vec<AskedQuestion>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AskedChange {
+    pub path: RawText,
+    pub added: u32,
+    pub removed: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AskedQuestion {
+    pub header: RawText,
+    pub prompt: RawText,
+    /// Each option's label and what more there is to say about it.
+    pub options: Vec<(RawText, RawText)>,
+    pub multiple: bool,
+    pub own_words: bool,
+    pub required: bool,
+}
+
+/// How a request ended without an answer from a client.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ended {
+    /// The owner answered in the engine's own app.
+    Answered(RequestAnswer),
+    /// Nobody answered in time.
+    Expired,
+    /// The bot no longer needs an answer.
+    Withdrawn,
+    /// The work the bot asked for was cancelled.
+    TaskCancelled,
+}
+
+/// Why the service did not take a report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Refused {
+    /// It names a bot, a channel of that bot, a message, or a request the service does not hold.
+    #[error("names something the service does not hold")]
+    Unknown,
+    /// The message or the request it names has ended. Nothing more is taken for it.
+    #[error("the message or the request has ended")]
+    Ended,
+    /// The piece starts past the end of the text the service holds, `have` code points long. The
+    /// engine sends what is missing first.
+    #[error("the piece starts past the {have} code points held")]
+    Gap { have: u64 },
+    /// The text is not Unicode, or the message is longer than the service takes. The message
+    /// ends as failed: a hole in it could not be shown.
+    #[error("the text cannot be taken, and the message failed")]
+    Unshowable,
+    /// The bot has too many messages being written.
+    #[error("too many messages being written")]
+    TooMany,
+    /// The service denies the request, and the owner never sees it. The engine tells the bot it
+    /// was denied.
+    #[error("denied: {0}")]
+    Denied(Denial),
+    /// An activity or an answer the service does not know.
+    #[error("a value the service does not know")]
+    Invalid,
+    /// The service could not record it, or is stopping. The same report can be sent again.
+    #[error("not taken now")]
+    Unavailable,
+}
+
+/// Why the service denied a request before the owner saw it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Denial {
+    /// Something in it is past the contract's bound. What an owner approves is never cut.
+    #[error("past a bound")]
+    PastABound,
+    /// Something in it is not Unicode text, or a command line or a path holds U+0000.
+    #[error("not text")]
+    NotText,
+    /// It asks nothing: an empty command line, path, list of paths, or list of questions.
+    #[error("asks nothing")]
+    AsksNothing,
+    /// A question's options repeat a label.
+    #[error("a label twice")]
+    LabelTwice,
+    /// The answers it takes do not fit what it asks, repeat, or leave the owner no refusal.
+    #[error("answers that do not fit")]
+    Answers,
+    /// The bot, or the space, has as many requests open as it may.
+    #[error("too many open requests")]
+    TooManyOpen,
+    /// The bot used the key for another request.
+    #[error("a key used before")]
+    KeyReused,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_is_a_short_plain_word() {
+        for good in ["a", "msg-1", "A_b.9:z", &"x".repeat(64)] {
+            assert!(Key::parse(good).is_ok(), "{good:?}");
+        }
+        for bad in ["", "a b", "a/b", "é", "a\n", &"x".repeat(65)] {
+            assert_eq!(Key::parse(bad), Err(InvalidKey), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn what_a_bot_writes_stays_out_of_debug_output() {
+        let shown = format!("{:?}", RawText::from("a secret"));
+        assert_eq!(shown, "RawText(8 bytes)");
+    }
+}

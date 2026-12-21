@@ -1,0 +1,284 @@
+//! A client over a real socket. It reads every frame with the contract's own decoder, and holds
+//! what the contract's rules say a client holds.
+
+use super::held::Held;
+use super::soon;
+use central::{KEY_PREFIX, PROTOCOL};
+use client_contract::*;
+use futures_util::{SinkExt, StreamExt};
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::{Error, Message as Ws};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+
+pub struct Client {
+    socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    pub held: Held,
+    /// Every frame of this connection, in order.
+    pub frames: Vec<ServiceFrame>,
+    last_seq: u64,
+    floor: u64,
+}
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// A command id no other call gives, with the length the service asks for.
+pub fn new_id() -> CommandId {
+    CommandId(format!(
+        "test-command-{:016}",
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+pub fn envelope(command: Command) -> CommandEnvelope {
+    CommandEnvelope {
+        command_id: new_id(),
+        command,
+    }
+}
+
+/// The subprotocols of the client called `name`: the key is the same for the same name.
+pub fn protocols(name: &str) -> String {
+    format!("{PROTOCOL}, {KEY_PREFIX}{name:-<32}")
+}
+
+pub async fn open(
+    addr: SocketAddr,
+    protocols: Option<&str>,
+    origin: Option<&str>,
+) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, Error> {
+    let mut request = format!("ws://{addr}/").into_client_request()?;
+    let headers = request.headers_mut();
+    if let Some(protocols) = protocols {
+        headers.insert(
+            "sec-websocket-protocol",
+            protocols.parse().expect("a header"),
+        );
+    }
+    if let Some(origin) = origin {
+        headers.insert("origin", origin.parse().expect("a header"));
+    }
+    soon(connect_async(request)).await.map(|(socket, _)| socket)
+}
+
+/// The end of a connection: the close frame's code and reason, or none when it just broke.
+pub type Closed = Option<(u16, String)>;
+
+impl Client {
+    pub async fn connect(addr: SocketAddr, name: &str) -> Self {
+        Self::resume(addr, name, Held::default()).await
+    }
+
+    /// A new connection of a client that still holds what it held.
+    pub async fn resume(addr: SocketAddr, name: &str, held: Held) -> Self {
+        let socket = open(addr, Some(&protocols(name)), None)
+            .await
+            .expect("it connects");
+        Self {
+            held,
+            ..Self::over(socket)
+        }
+    }
+
+    pub fn over(socket: WebSocketStream<MaybeTlsStream<TcpStream>>) -> Self {
+        Self {
+            socket,
+            held: Held::default(),
+            frames: vec![],
+            last_seq: 0,
+            floor: 0,
+        }
+    }
+
+    /// Sends a text frame, or says that the connection broke.
+    pub async fn try_send(&mut self, text: String) -> Result<(), Error> {
+        soon(self.socket.send(Ws::text(text))).await
+    }
+
+    pub async fn send_raw(&mut self, frame: Ws) {
+        soon(self.socket.send(frame)).await.expect("sent");
+    }
+
+    pub async fn send(&mut self, envelope: &CommandEnvelope) {
+        self.held.sent(envelope);
+        let text = serde_json::to_string(envelope).expect("json");
+        self.send_raw(Ws::text(text)).await;
+    }
+
+    /// The next frame, or how the connection ended.
+    pub async fn next(&mut self) -> Result<ServiceFrame, Closed> {
+        loop {
+            match soon(self.socket.next()).await {
+                Some(Ok(Ws::Text(text))) => {
+                    let frame = ServiceFrame::from_text(&text)
+                        .unwrap_or_else(|e| panic!("a frame no client reads: {e}: {text}"));
+                    self.check_order(&frame);
+                    self.held.take(&frame);
+                    self.frames.push(frame.clone());
+                    return Ok(frame);
+                }
+                Some(Ok(Ws::Close(frame))) => {
+                    return Err(frame.map(|f| (f.code.into(), f.reason.to_string())));
+                }
+                Some(Ok(Ws::Ping(_) | Ws::Pong(_))) => {}
+                Some(Ok(other)) => panic!("not a text frame: {other:?}"),
+                Some(Err(_)) | None => return Err(None),
+            }
+        }
+    }
+
+    /// The contract's rule on `seq` and `position`, on every connection of every test.
+    fn check_order(&mut self, frame: &ServiceFrame) {
+        match frame {
+            ServiceFrame::Event(e) => {
+                assert!(e.seq.0 > self.last_seq, "seq {} does not grow", e.seq.0);
+                assert!(
+                    e.seq.0 > self.floor,
+                    "seq {} at or below a position",
+                    e.seq.0
+                );
+                self.last_seq = e.seq.0;
+            }
+            ServiceFrame::Reply(r) => {
+                let position = match &r.reply {
+                    Reply::StateRead(s) => s.position.0,
+                    Reply::MessagesRead(p) => p.position.0,
+                    _ => return,
+                };
+                assert!(
+                    position >= self.last_seq,
+                    "position below an event before it"
+                );
+                self.floor = self.floor.max(position);
+            }
+        }
+    }
+
+    /// Reads until the reply to `id`. The events before it are applied on the way.
+    pub async fn reply_to(&mut self, id: &CommandId) -> Reply {
+        loop {
+            match self.next().await {
+                Ok(ServiceFrame::Reply(r)) if r.command_id == *id => return r.reply,
+                Ok(_) => {}
+                Err(closed) => panic!("closed before the reply: {closed:?}"),
+            }
+        }
+    }
+
+    pub async fn ask_with(&mut self, envelope: &CommandEnvelope) -> Reply {
+        self.send(envelope).await;
+        self.reply_to(&envelope.command_id).await
+    }
+
+    pub async fn ask(&mut self, command: Command) -> Reply {
+        self.ask_with(&envelope(command)).await
+    }
+
+    /// Reads until an event `pick` takes.
+    pub async fn event<T>(&mut self, pick: impl Fn(&Event) -> Option<T>) -> T {
+        loop {
+            match self.next().await {
+                Ok(ServiceFrame::Event(e)) => {
+                    if let Some(found) = pick(&e.event) {
+                        return found;
+                    }
+                }
+                Ok(_) => {}
+                Err(closed) => panic!("closed before the event: {closed:?}"),
+            }
+        }
+    }
+
+    /// Reads until the connection ends.
+    pub async fn closed(&mut self) -> Closed {
+        loop {
+            if let Err(closed) = self.next().await {
+                return closed;
+            }
+        }
+    }
+
+    pub async fn hello(&mut self) -> ClientId {
+        let hello = Command::Hello(Hello {
+            contract_version: CONTRACT_VERSION,
+        });
+        match self.ask(hello).await {
+            Reply::Welcome(w) => w.client_id,
+            other => panic!("not welcomed: {other:?}"),
+        }
+    }
+
+    pub async fn state(&mut self) -> StateRead {
+        match self.ask(Command::ReadState).await {
+            Reply::StateRead(s) => s,
+            other => panic!("not a state: {other:?}"),
+        }
+    }
+
+    pub async fn page(&mut self, channel: &str, before: Option<&MessageId>) -> MessagesRead {
+        let read = Command::ReadMessages(ReadMessages {
+            channel_id: super::ch(channel),
+            before: before.cloned(),
+        });
+        match self.ask(read).await {
+            Reply::MessagesRead(p) => p,
+            other => panic!("not a page: {other:?}"),
+        }
+    }
+
+    /// The first open request, read whole, with its token.
+    pub async fn read_request(&mut self, id: &BotRequestId) -> RequestRead {
+        let read = Command::ReadRequest(ReadRequest {
+            request_id: id.clone(),
+        });
+        match self.ask(read).await {
+            Reply::RequestRead(r) => r,
+            other => panic!("not a request: {other:?}"),
+        }
+    }
+
+    pub async fn drop_connection(self) -> Held {
+        self.held
+    }
+}
+
+pub fn post(channel: &str, body: &str) -> Command {
+    Command::PostMessage(PostMessage {
+        channel_id: super::ch(channel),
+        text: super::text(body),
+        attachments: super::list(vec![]),
+    })
+}
+
+pub fn mark(channel: &str, message: &MessageId) -> Command {
+    Command::MarkRead(MarkRead {
+        channel_id: super::ch(channel),
+        up_to: message.clone(),
+    })
+}
+
+pub fn answer(request: &BotRequestId, reply: RequestReply) -> Command {
+    Command::AnswerBotRequest(AnswerBotRequest {
+        request_id: request.clone(),
+        reply,
+    })
+}
+
+pub fn approve(token: &ApprovalToken) -> RequestReply {
+    RequestReply::ApproveOnce(OnceApproval {
+        approval_token: token.clone(),
+    })
+}
+
+pub const ACCEPTED: Reply = Reply::CommandAccepted(CommandAccepted {
+    already_applied: false,
+});
+pub const ALREADY: Reply = Reply::CommandAccepted(CommandAccepted {
+    already_applied: true,
+});
+
+pub fn rejected(reason: CommandRejection) -> Reply {
+    Reply::CommandRejected(CommandRejected { reason })
+}
