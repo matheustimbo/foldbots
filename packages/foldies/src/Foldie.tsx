@@ -1,4 +1,6 @@
 import {
+  createContext,
+  useContext,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -15,7 +17,7 @@ import { lookToJson, type FoldieLook } from './look.ts';
 import { motion } from './motion/table.ts';
 import type { FoldieState, Modifier, Reaction } from './motion/types.ts';
 import { createPainter, FoldieSkeleton, type Painter } from './paint.tsx';
-import { boxOf, now, pointer, register, systemReducedMotion, wake, type Animated, type Point } from './scheduler.ts';
+import { defaultScheduler, systemReducedMotion, type Animated, type Point, type Scheduler } from './scheduler.ts';
 import { stateOrFallback } from './state.ts';
 import { ptBR, type FoldieStrings } from './strings.pt-BR.ts';
 
@@ -56,6 +58,12 @@ export interface FoldieProps {
   readonly ref?: Ref<FoldieHandle>;
 }
 
+/** The loop that moves the avatars below it. Defaults to the page's own; tests and captures pass theirs. */
+export const FoldieSchedulerContext = createContext<Scheduler | null>(null);
+
+/** Pointer attention follows a pointer up to this far from the avatar's centre. */
+const attentionRange = 700;
+
 let instances = 0;
 function seeded(seed: number): () => number {
   let a = seed | 0;
@@ -91,6 +99,8 @@ export function Foldie(props: FoldieProps): ReactElement {
   const strings = props.strings ?? ptBR;
   const attention = props.attention ?? (size > 64 ? 'pointer' : 'hover');
   const gestures = props.gestures ?? (size > 64 ? 'full' : 'tap');
+  const scheduler = useContext(FoldieSchedulerContext) ?? defaultScheduler();
+  const { now, pointer } = scheduler;
   const systemReduced = useSyncExternalStore(systemReducedMotion.subscribe, systemReducedMotion.get, () => false);
   const reduced = props.reducedMotion ?? systemReduced;
 
@@ -113,11 +123,16 @@ export function Foldie(props: FoldieProps): ReactElement {
 
   const animated = useMemo<Animated>(
     () => ({
-      measure(time) {
-        const el = svgRef.current;
+      pointerReach() {
+        const l = live.current;
+        if (l.reduced) return 0;
+        if (l.attention === 'pointer') return attentionRange;
+        return l.attention === 'hover' && (l.hovered || l.selfHover) ? Infinity : 0;
+      },
+      measure(time, boxOf) {
         const l = live.current;
         targetRef.current = null;
-        if (!el || l.reduced) return;
+        if (l.reduced) return;
         const look = lookAtRef.current;
         let point: Point | null = null;
         if (look && look.until > time) point = look.point();
@@ -126,16 +141,16 @@ export function Foldie(props: FoldieProps): ReactElement {
         } else if (l.attention === 'pointer') {
           const p = pointer.finger ?? (pointer.mouse && time - pointer.mouseAt < 4000 ? pointer.mouse : null);
           if (p) {
-            const box = boxOf(el);
+            const box = boxOf();
             const d = Math.hypot(p.x - box.x, p.y - box.y);
             const near = d < box.size * 0.9;
             if (near && !l.near) engine.react('arrive', time, false);
             l.near = near;
-            if (d < 700) point = p;
+            if (d < attentionRange) point = p;
           } else l.near = false;
         }
         if (point) {
-          const box = boxOf(el);
+          const box = boxOf();
           targetRef.current = { dx: point.x - box.x, dy: point.y - box.y };
         }
       },
@@ -146,26 +161,32 @@ export function Foldie(props: FoldieProps): ReactElement {
         return engine.resting(input);
       },
     }),
-    [engine],
+    [engine, pointer],
   );
+  const wake = (): void => scheduler.wake(animated);
 
   useLayoutEffect(() => {
     const el = svgRef.current;
     if (!el) return;
-    painterRef.current = createPainter(el, look);
-    painterRef.current(engine.tick(now(), 0.016, { reduced: live.current.reduced, target: null }));
-    wake(animated);
-  }, [engine, animated, lookKey]);
+    try {
+      painterRef.current = createPainter(el, look);
+      painterRef.current(engine.tick(now(), 0.016, { reduced: live.current.reduced, target: null }));
+    } catch (error) {
+      painterRef.current = null;
+      scheduler.report(error);
+    }
+    scheduler.wake(animated);
+  }, [scheduler, engine, animated, lookKey]);
 
   useEffect(() => {
     const el = svgRef.current;
     if (!el) return;
-    return register(animated, el);
-  }, [animated, lookKey]);
+    return scheduler.register(animated, el);
+  }, [scheduler, animated, lookKey]);
 
   useEffect(() => {
     engine.setState(state, now(), reduced);
-    wake(animated);
+    wake();
   }, [engine, animated, state, reduced]);
 
   useEffect(() => {
@@ -182,14 +203,14 @@ export function Foldie(props: FoldieProps): ReactElement {
     for (const m of prevHeld.current) if (!next.includes(m)) engine.hold(m, false, t, reduced);
     for (const m of next) engine.hold(m, true, t, reduced);
     prevHeld.current = next;
-    wake(animated);
+    wake();
   }, [engine, animated, heldKey, state, reduced]);
 
   useEffect(() => {
     const was = live.current.hovered;
     live.current.hovered = props.hovered ?? false;
     if (props.hovered && !was && !reduced) engine.react('arrive', now(), false);
-    wake(animated);
+    wake();
   }, [engine, animated, props.hovered, reduced]);
 
   useImperativeHandle(
@@ -197,28 +218,35 @@ export function Foldie(props: FoldieProps): ReactElement {
     () => ({
       react(reaction, options) {
         const fired = engine.react(reaction, now(), live.current.reduced, options ?? {});
-        wake(animated);
+        wake();
         return fired;
       },
       lookAt(point, ms) {
         lookAtRef.current = { until: now() + ms, point };
-        wake(animated);
+        wake();
       },
       scroll(amount, direction) {
         engine.setScroll(amount, direction);
-        wake(animated);
+        wake();
       },
     }),
     [engine, animated],
   );
 
   const press = useRef<Press | null>(null);
+  useEffect(
+    () => () => {
+      clearTimeout(press.current?.timer);
+      press.current = null;
+    },
+    [],
+  );
   const onPointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
     if (gestures === 'none' || press.current || e.button !== 0) return;
     if (gestures === 'tap') {
       engine.react('arrive', now(), reduced);
       engine.tap(now(), reduced);
-      wake(animated);
+      wake();
       return;
     }
     e.currentTarget.setPointerCapture?.(e.pointerId);
@@ -227,7 +255,7 @@ export function Foldie(props: FoldieProps): ReactElement {
       if (press.current === p && !p.moved) {
         p.long = true;
         engine.hold('petting', true, now(), live.current.reduced);
-        wake(animated);
+        wake();
       }
     }, motion.guided.longPressMs);
     press.current = p;
@@ -247,7 +275,7 @@ export function Foldie(props: FoldieProps): ReactElement {
         p.stroked = true;
         engine.react('stroke', now(), live.current.reduced);
       }
-      wake(animated);
+      wake();
       return;
     }
     if (!p.moved && Math.hypot(dx, dy) > motion.guided.dragThresholdPx) {
@@ -256,7 +284,7 @@ export function Foldie(props: FoldieProps): ReactElement {
     }
     if (p.moved) {
       engine.setDrag({ dx: elastic(dx, size), dy: elastic(dy, size) });
-      wake(animated);
+      wake();
     }
   };
   const endPress = (e: ReactPointerEvent<SVGSVGElement>) => {
@@ -275,7 +303,7 @@ export function Foldie(props: FoldieProps): ReactElement {
       engine.hold('dragged', false, t, r);
       engine.react('released', t, r);
     } else if (e.type === 'pointerup') engine.tap(t, r);
-    wake(animated);
+    wake();
   };
 
   const label = strings.label(name, strings.states[state].name);
@@ -300,11 +328,11 @@ export function Foldie(props: FoldieProps): ReactElement {
       onPointerEnter={() => {
         live.current.selfHover = true;
         if (attention === 'hover' && props.hovered === undefined && !reduced) engine.react('arrive', now(), false);
-        wake(animated);
+        wake();
       }}
       onPointerLeave={() => {
         live.current.selfHover = false;
-        wake(animated);
+        wake();
       }}
       onContextMenu={e => {
         if (gestures === 'full') e.preventDefault();

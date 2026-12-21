@@ -23,7 +23,7 @@ import {
   type StackBot,
   type Temperament,
 } from '../src/index.ts';
-import { clock, systemReducedMotion } from '../src/scheduler.ts';
+import { defaultScheduler, systemReducedMotion } from '../src/scheduler.ts';
 import { galleryPtBR as copy } from '../src/strings.pt-BR.ts';
 
 interface Bot {
@@ -353,6 +353,7 @@ function Family({ reduced }: { reduced: boolean }): ReactElement {
   );
 }
 
+const manySize = Number(params.get('size') ?? 48);
 const manyStates: readonly FoldieState[] = ['idle', 'working', 'idle', 'writing', 'awaitingApproval', 'idle', 'thinking', 'done', 'idle', 'paused', 'working', 'idle', 'asking', 'idle', 'error', 'rateLimited', 'idle', 'working', 'writing', 'idle'];
 
 function Many({ reduced }: { reduced: boolean }): ReactElement {
@@ -384,7 +385,7 @@ function Many({ reduced }: { reduced: boolean }): ReactElement {
                   look={{ ...b.look, temperament, paint: lookParts.paint[(i * 3) % 10]! }}
                   state={manyStates[i % manyStates.length]!}
                   name={`${b.name} ${i + 1}`}
-                  size={48}
+                  size={manySize}
                   reducedMotion={reduced}
                 />
                 <span>{`${b.name} ${i + 1}`}</span>
@@ -426,6 +427,7 @@ function Gallery(): ReactElement {
   );
 }
 
+const { clock } = defaultScheduler();
 (window as unknown as { __foldies: unknown }).__foldies = { clock };
 if (params.has('frozen')) clock.freeze();
 if (only) document.getElementById('root')!.style.maxWidth = 'none';
