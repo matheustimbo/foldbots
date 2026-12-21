@@ -5,7 +5,6 @@ import type { ChannelId } from "@foldbots/client-contract";
 import type { BotProfile } from "../core/gaps.ts";
 import { bySeq, channelOfBot, lastMessage, pendingAuthorizations, unreadTotal, type ClientState } from "../core/state.ts";
 import { t } from "../i18n/index.ts";
-import { ActivityStrip } from "./ActivityStrip.tsx";
 import { Avatar } from "./Avatar.tsx";
 import { Icon } from "./Icon.tsx";
 import { RequestRow, UnreadBadge } from "./Request.tsx";
@@ -152,8 +151,6 @@ export function Home({
       )}
 
       {bots.length === 0 && query !== "" && <p className="fb-text-support support empty">{t.home.noMatch(isolate(query))}</p>}
-
-      <ActivityStrip state={state} />
 
       <div className="search">
         <label htmlFor={searchId} className="visually-hidden">

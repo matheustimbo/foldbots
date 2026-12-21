@@ -246,24 +246,12 @@ describe("bot faces", () => {
     expect(screen.queryAllByRole("img")).toEqual([]);
   });
 
-  it("puts the bots at work in one strip above the search, who waits for the owner first, named as one group", async () => {
+  it("shows each bot's face only in its own row, with no strip of the bots at work", async () => {
     await mount("away");
-    const strip = screen.getByRole("group", { name: "Bots em atividade: Bento, Espera sua aprovação; Coral, Trabalhando" });
-    expect([...strip.querySelectorAll("svg")].map((face) => face.getAttribute("data-state"))).toEqual(["awaitingApproval", "working"]);
-    expect(strip.closest(".activity-strip")?.textContent).toBe(t.home.activity.waits(isolate("Bento")));
-    expect(strip.closest(".activity-strip")?.nextElementSibling?.classList.contains("search")).toBe(true);
-  });
-
-  it("shows no strip when no bot is at work", async () => {
-    await mount("ordinary");
+    const faces = [...document.querySelectorAll(".home svg[data-state]")];
+    expect(faces.length).toBeGreaterThan(0);
+    for (const face of faces) expect(face.closest("li"), "a face outside its bot's row").not.toBeNull();
     expect(screen.queryByRole("group")).toBeNull();
-    expect(document.querySelector(".activity-strip")).toBeNull();
-  });
-
-  it("names who works when nobody waits", () => {
-    expect(t.home.activity.work(["Nilo"])).toBe("Nilo trabalha…");
-    expect(t.home.activity.work(["Nilo", "Lola"])).toBe("Nilo e Lola trabalham…");
-    expect(t.home.activity.work(["Nilo", "Lola", "Trevo", "Pipa"])).toBe("4 trabalham…");
   });
 
   it("follows what the owner types to the bot", async () => {

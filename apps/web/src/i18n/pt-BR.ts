@@ -29,11 +29,6 @@ export const ptBR = {
     searchLabel: "Buscar bot",
     noMatch: (query: string) => `Nenhum bot com “${query}”.`,
     open: (name: string) => `Abrir conversa com ${name}`,
-    activity: {
-      waits: (name: string) => `${name} espera você`,
-      work: (names: readonly string[]) =>
-        names.length > 2 ? `${names.length} trabalham…` : names.length === 2 ? `${names.join(" e ")} trabalham…` : `${names.join("")} trabalha…`,
-    },
   },
   away: {
     since: (time: string) => `Desde ${time}`,

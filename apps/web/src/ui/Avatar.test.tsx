@@ -93,7 +93,7 @@ describe("a bot's face", () => {
     expect(painted()).toBe(before);
     // The face is the package's element itself, and the app's stylesheet animates no face.
     expect(svg.parentElement?.tagName).toBe("DIV");
-    const faceRules = [...css.matchAll(/([^{}]*(?:avatar|activity-strip)[^{}]*)\{([^}]*)\}/g)];
+    const faceRules = [...css.matchAll(/([^{}]*avatar[^{}]*)\{([^}]*)\}/g)];
     expect(faceRules.length).toBeGreaterThan(0);
     for (const [, selector, body] of faceRules) expect(body, selector).not.toMatch(/animation|transition/);
   });

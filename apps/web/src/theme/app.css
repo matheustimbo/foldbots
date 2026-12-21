@@ -366,34 +366,6 @@ button {
   gap: 10px;
 }
 
-/* K38: a 32 px line right above the field, on the surface behind it, outlining the faces. */
-.activity-strip {
-  --strip-surface: var(--fb-color-background);
-  position: sticky;
-  bottom: calc(var(--fb-size-list-margin) + var(--fb-size-search-height));
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  height: 32px;
-  margin-top: auto;
-  background: var(--strip-surface);
-  color: var(--fb-color-text-support);
-  font: 500 13px/17px var(--fb-font-sans);
-}
-
-.desktop-list .activity-strip {
-  --strip-surface: var(--fb-color-sidebar);
-}
-
-.activity-phrase {
-  min-width: 0;
-}
-
-.activity-strip + .search {
-  margin-top: 0;
-}
-
 .search {
   position: sticky;
   bottom: var(--fb-size-list-margin);
