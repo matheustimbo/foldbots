@@ -1,16 +1,20 @@
-//! One config value at a time: it is protected, outside the project, or unresolved.
+//! One config value at a time: whether the owner is told about it (`inert`), and the paths it
+//! names, protected as a best effort whatever the verdict.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
+use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use gitfilter::policy::ProjectPath;
 
 use super::hooks;
+use super::inert::{self, Reason, Verdict};
 use super::keys::{self, Kind};
 use super::shell::{self, Context, Named, Role};
 use super::walk::{End, walk};
-use super::{Entry, Protected, Unresolved, Why};
+use super::{Entry, Judged, Protected, Why};
 use crate::owner::{Error, error};
 
 /// What the owner's config makes the launcher protect, as it is read.
@@ -20,8 +24,12 @@ pub struct Deriver<'a> {
     /// The same root with every link resolved.
     real: PathBuf,
     home: &'a Path,
+    /// The owner's own inert programs.
+    inert: &'a [String],
     pub protected: BTreeSet<Protected>,
-    pub unresolved: BTreeSet<Unresolved>,
+    pub judged: Vec<Judged>,
+    /// Something the current value names could not be protected.
+    failed: bool,
     /// Included files met since the last [`Deriver::take_includes`].
     includes: Vec<PathBuf>,
     /// Hook and sourced files already read.
@@ -29,7 +37,7 @@ pub struct Deriver<'a> {
 }
 
 impl<'a> Deriver<'a> {
-    pub fn new(root: &'a Path, home: &'a Path) -> Result<Deriver<'a>, Error> {
+    pub fn new(root: &'a Path, home: &'a Path, inert: &'a [String]) -> Result<Deriver<'a>, Error> {
         let real = root
             .canonicalize()
             .map_err(|e| error!("cannot resolve {}: {e}", root.display()))?;
@@ -37,8 +45,10 @@ impl<'a> Deriver<'a> {
             root,
             real,
             home,
+            inert,
             protected: BTreeSet::new(),
-            unresolved: BTreeSet::new(),
+            judged: Vec::new(),
+            failed: false,
             includes: Vec::new(),
             read: BTreeSet::new(),
         })
@@ -57,8 +67,67 @@ impl<'a> Deriver<'a> {
         std::mem::take(&mut self.includes)
     }
 
+    /// One entry: its verdict, then the paths it names. A value whose paths could not all be
+    /// protected is reported even when its form is quiet.
     pub fn entry(&mut self, entry: &Entry) -> Result<(), Error> {
-        self.value(entry, &entry.key, entry.value.as_deref(), 0)
+        let (Some(found), Some(value)) = (keys::kind(&entry.key), entry.value.as_deref()) else {
+            return Ok(());
+        };
+        self.failed = false;
+        let verdict = self.verdict(entry, found.kind, value);
+        self.value(entry, &entry.key, Some(value), 0)?;
+        let reason = match verdict {
+            Some(reason) => Some(reason),
+            None => self.failed.then_some(Reason::Unreadable),
+        };
+        self.judged.push(Judged {
+            key: entry.key.clone(),
+            origin: entry.origin.clone(),
+            digest: digest(value),
+            reason,
+        });
+        Ok(())
+    }
+
+    /// Why the owner is told about `value`, or `None` when it is quiet (`inert`).
+    fn verdict(&self, entry: &Entry, kind: Kind, value: &str) -> Option<Reason> {
+        let verdict = match kind {
+            Kind::Path | Kind::Hooks | Kind::Include if !inert::path(value) => {
+                Verdict::Reported(Reason::Unreadable)
+            }
+            Kind::Path | Kind::Hooks | Kind::Include => match pathname(value, self.home) {
+                Ok(Some(path)) if kind == Kind::Include => {
+                    Verdict::Outside(including_folder(self.root, &entry.origin).join(path))
+                }
+                Ok(Some(path)) => Verdict::Outside(self.root.join(path)),
+                Ok(None) => Verdict::Quiet,
+                Err(_) => Verdict::Reported(Reason::Unreadable),
+            },
+            Kind::Program => inert::program(value, self.inert),
+            Kind::SmtpServer if value.starts_with('/') => inert::program(value, self.inert),
+            Kind::Command => inert::command(value, self.inert),
+            Kind::CommandOrBool if !is_bool(value) => inert::command(value, self.inert),
+            Kind::BangCommand => match value.strip_prefix('!') {
+                Some(line) => inert::command(line, self.inert),
+                None => Verdict::Quiet,
+            },
+            Kind::Alias => inert::alias(value, self.inert),
+            Kind::Credential => inert::credential(value, self.inert),
+            Kind::Url => inert::url(value),
+            Kind::UrlBase => match keys::parts(&entry.key).and_then(|p| p.subsection) {
+                Some(base) => inert::url(base),
+                None => Verdict::Reported(Reason::Unreadable),
+            },
+            Kind::SmtpServer | Kind::Tool | Kind::CommandOrBool => Verdict::Quiet,
+        };
+        match verdict {
+            Verdict::Quiet => None,
+            Verdict::Reported(reason) => Some(reason),
+            Verdict::Outside(path) => match walk(&self.real, &path).end {
+                End::Outside => None,
+                End::Inside(_) | End::Root => Some(Reason::ProjectFile),
+            },
+        }
     }
 
     /// One value of `key`, reported as `entry`'s: the entry itself, or a `git -c key=value` in a
@@ -91,7 +160,7 @@ impl<'a> Deriver<'a> {
                         self.path(entry, &path, found.kind == Kind::Hooks)?;
                     }
                     Ok(None) => {}
-                    Err(reason) => self.unresolve(entry, reason.into()),
+                    Err(_) => self.failed = true,
                 }
             }
             Kind::Program => self.path(entry, &self.root.join(value), false)?,
@@ -109,23 +178,16 @@ impl<'a> Deriver<'a> {
                     self.command(entry, line, &[], true, depth)?;
                 }
             }
+            Kind::Alias => match value.strip_prefix('!') {
+                Some(line) => self.command(entry, line, &[], true, depth)?,
+                // Git splits it with its own quoting and reads its `-c` settings as a command
+                // line's: read as `git VALUE`, its nested settings are found.
+                None => self.command(entry, &format!("git {value}"), &[], false, depth)?,
+            },
             Kind::Credential => match value.strip_prefix('!') {
                 Some(line) => self.command(entry, line, &[], true, depth)?,
                 None => self.command(entry, value, &[], value.starts_with('/'), depth)?,
             },
-            Kind::Url if is_ext(value) => {
-                self.unresolve(entry, "an ext:: URL runs a command of its own".into());
-            }
-            Kind::UrlBase
-                if keys::parts(key)
-                    .and_then(|p| p.subsection)
-                    .is_some_and(is_ext) =>
-            {
-                self.unresolve(
-                    entry,
-                    "a URL rewritten to ext:: runs a command of its own".into(),
-                );
-            }
             Kind::Url | Kind::UrlBase => {}
         }
         Ok(())
@@ -173,17 +235,13 @@ impl<'a> Deriver<'a> {
             depth,
         };
         let found = shell::named(line, &cx);
-        if let Some(reason) = found.unresolved {
-            self.unresolve(entry, reason);
-        }
         for named in found.named {
-            if let Err(reason) = self.named(entry, &named) {
-                self.unresolve(entry, reason);
+            if self.named(entry, &named).is_err() {
+                self.failed = true;
             }
         }
         for nested in found.nested {
             if depth >= shell::MAX_DEPTH {
-                self.unresolve(entry, "a git -c nested too deep".into());
                 break;
             }
             self.value(entry, &nested.key, nested.value.as_deref(), depth + 1)?;
@@ -192,7 +250,7 @@ impl<'a> Deriver<'a> {
     }
 
     /// A path a shell line names: its links and its end are protected. Returns the file a `.`
-    /// reads, or why the line is unresolved.
+    /// reads, or `Err` when it names the project folder itself or cannot be protected.
     fn named(&mut self, entry: &Entry, named: &Named) -> Result<Option<PathBuf>, String> {
         let walked = walk(&self.real, &named.path);
         for link in &walked.links {
@@ -212,19 +270,12 @@ impl<'a> Deriver<'a> {
     fn hook_folder(&mut self, entry: &Entry, rel: &Path) -> Result<(), Error> {
         let mut folders = vec![self.real.join(rel)];
         let husky = rel.file_name() == Some(OsStr::new("_"));
-        match rel
+        if let Some(parent) = rel
             .parent()
             .filter(|parent| husky && !parent.as_os_str().is_empty())
         {
-            Some(parent) => {
-                self.protect(entry, parent)?;
-                folders.push(self.real.join(parent));
-            }
-            None if husky => self.unresolve(
-                entry,
-                "a husky folder whose parent is the project root".into(),
-            ),
-            None => {}
+            self.protect(entry, parent)?;
+            folders.push(self.real.join(parent));
         }
         for folder in folders {
             for file in hooks::files(&folder) {
@@ -237,27 +288,21 @@ impl<'a> Deriver<'a> {
     /// One hook file, or once, a file a hook sources: walked like any path, so a hook that is
     /// a link protects where it leads, then read for what it runs.
     fn hook_file(&mut self, entry: &Entry, folder: &Path, file: &Path, hook: bool) {
-        let name = file
-            .strip_prefix(&self.real)
-            .unwrap_or(file)
-            .display()
-            .to_string();
         let walked = walk(&self.real, file);
         let ends = match &walked.end {
             End::Inside(rel) => Some(rel.as_path()),
             _ => None,
         };
         for rel in walked.links.iter().map(PathBuf::as_path).chain(ends) {
-            if let Err(e) = self.protect(entry, rel) {
-                self.unresolve(entry, format!("{name}: {e}"));
+            if self.protect(entry, rel).is_err() {
+                self.failed = true;
             }
         }
         if !self.read.insert(walked.resolved.clone()) {
             return;
         }
-        let text = match hooks::shell_text(&walked.resolved) {
-            Ok(text) => text,
-            Err(reason) => return self.unresolve(entry, format!("{name}: {reason}")),
+        let Ok(text) = hooks::shell_text(&walked.resolved) else {
+            return;
         };
         let cx = Context {
             root: self.root,
@@ -268,35 +313,31 @@ impl<'a> Deriver<'a> {
             depth: 0,
         };
         let found = shell::named(&text, &cx);
-        if let Some(reason) = found.unresolved {
-            self.unresolve(entry, format!("{name}: {reason}"));
-        }
         for nested in found.nested {
-            if let Err(e) = self.value(entry, &nested.key, nested.value.as_deref(), 1) {
-                self.unresolve(entry, format!("{name}: {e}"));
+            if self
+                .value(entry, &nested.key, nested.value.as_deref(), 1)
+                .is_err()
+            {
+                self.failed = true;
             }
         }
         for named in found.named {
             match self.named(entry, &named) {
                 Ok(Some(sourced)) if hook => self.hook_file(entry, folder, &sourced, false),
-                Ok(Some(_)) => self.unresolve(
-                    entry,
-                    format!("{name}: a file it sources, which is not read in turn"),
-                ),
-                Ok(None) => {}
-                Err(reason) => self.unresolve(entry, format!("{name}: {reason}")),
+                Ok(_) => {}
+                Err(_) => self.failed = true,
             }
         }
     }
 
     /// Protects `rel`. The filter takes UTF-8 paths, so a path with a name that is not UTF-8 is
-    /// protected at the folder above that name, and the value is unresolved; a name right at
+    /// protected at the folder above that name, and the value is reported; a name right at
     /// the project root leaves nothing to protect.
     fn protect(&mut self, entry: &Entry, rel: &Path) -> Result<(), Error> {
         let mut kept = PathBuf::new();
         for part in rel.components() {
             if part.as_os_str().to_str().is_none() {
-                self.unresolve(entry, "a path with a name that is not UTF-8".into());
+                self.failed = true;
                 break;
             }
             kept.push(part);
@@ -312,14 +353,6 @@ impl<'a> Deriver<'a> {
             },
         });
         Ok(())
-    }
-
-    fn unresolve(&mut self, entry: &Entry, reason: String) {
-        self.unresolved.insert(Unresolved {
-            key: entry.key.clone(),
-            origin: entry.origin.clone(),
-            reason,
-        });
     }
 }
 
@@ -367,8 +400,9 @@ pub fn is_bool(value: &str) -> bool {
     ["true", "false", "yes", "no", "on", "off", "1", "0", ""].contains(&value.as_str())
 }
 
-fn is_ext(url: &str) -> bool {
-    url.trim_start()
-        .get(..5)
-        .is_some_and(|start| start.eq_ignore_ascii_case("ext::"))
+/// A value's bytes as a digest, in memory only: the same random key for every read of this
+/// process, so a run's two reads compare and no one can aim a value at a known digest.
+fn digest(value: &str) -> u64 {
+    static KEY: OnceLock<RandomState> = OnceLock::new();
+    KEY.get_or_init(RandomState::new).hash_one(value)
 }

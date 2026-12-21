@@ -9,7 +9,9 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{Entry, Protected, Report, Unresolved, Why, find, is_bool, parse, pathname, paths};
+use super::{
+    Entry, Judged, Protected, Reason, Report, Reported, Why, find, is_bool, parse, pathname, paths,
+};
 use crate::owner::tests::lab_git;
 
 fn entry(origin: &str, key: &str, value: &str) -> Entry {
@@ -78,7 +80,7 @@ impl Owner {
     }
 
     pub fn find(&self) -> Report {
-        find(&lab_git(&self.home), &self.project, &[]).unwrap()
+        find(&lab_git(&self.home), &self.project, &[], &[]).unwrap()
     }
 }
 
@@ -86,8 +88,8 @@ fn protected_paths(report: &Report) -> Vec<String> {
     paths(&report.protected)
 }
 
-fn unresolved_keys(report: &Report) -> Vec<&str> {
-    let mut keys: Vec<&str> = report.unresolved.iter().map(|u| u.key.as_str()).collect();
+fn reported_keys(report: &Report) -> Vec<&str> {
+    let mut keys: Vec<&str> = report.reported.iter().map(|u| u.key.as_str()).collect();
     keys.dedup();
     keys
 }
@@ -140,27 +142,32 @@ fn a_boolean_runs_nothing_and_anything_else_is_a_command() {
     assert_eq!(protected_paths(&owner.find()), ["pg"]);
 }
 
-/// A1: each value is protected, outside, or unresolved by key and origin, never by value.
+/// A1: each value is quiet or reported, by key and origin, never by value.
 #[test]
-fn each_value_is_protected_outside_or_unresolved() {
+fn each_value_is_quiet_or_reported_by_key_and_origin() {
     let owner = Owner::new();
     owner.config(
         "[core]\n\tpager = ./pager --x\n\teditor = /usr/bin/vi\n[alias]\n\tx = !./run $SECRET_LAB\n",
     );
     let report = owner.find();
     assert_eq!(protected_paths(&report), ["pager", "run"]);
+    let reported = |key: &str, reason| Reported {
+        key: key.into(),
+        origin: "file:.git/config".into(),
+        reason,
+    };
     assert_eq!(
-        report.unresolved,
-        [Unresolved {
-            key: "alias.x".into(),
-            origin: "file:.git/config".into(),
-            reason: "a variable whose value is not known".into(),
-        }]
+        report.reported,
+        [
+            reported("alias.x", Reason::ShellLine),
+            reported("core.pager", Reason::ProjectFile),
+        ]
     );
     let json = report.json(None).unwrap();
     assert!(!json.contains("SECRET_LAB"), "{json}");
     assert!(!json.contains("\"value\""), "{json}");
-    assert!(json.contains("\"format\":3"), "{json}");
+    assert!(json.contains("\"format\":4"), "{json}");
+    assert!(json.contains("\"reason\":\"runs a shell line\""), "{json}");
 }
 
 /// A2: git reads a `!` only as a value's first character (an alias with a space before its
@@ -174,23 +181,27 @@ fn a_bang_counts_only_at_the_start_and_only_where_git_reads_it() {
     ));
     // The pager has no `!` to strip: the shell runs `!./pager-word` as one path, whose first
     // part is the folder `!.`.
-    assert_eq!(protected_paths(&owner.find()), ["!.", "banged"]);
+    assert_eq!(protected_paths(&owner.find()), ["!.", "banged", "not-run"]);
 }
 
-/// A shell line must run from the project root, where git runs it: a `cd` elsewhere, or a word
-/// that names the root itself, leaves the value unresolved, and nothing after such a `cd` is
-/// read, since its relative paths are not the project's.
+/// A word that names the project root itself cannot be protected: the value is reported, and
+/// every other word of the line is still protected.
 #[test]
-fn a_cd_elsewhere_or_a_word_naming_the_root_is_unresolved() {
+fn a_word_naming_the_root_protects_the_rest() {
     let owner = Owner::new();
     owner.config(concat!(
         "[alias]\n\tin = !cd sub && ./x\n\ttop = !cd \"$PWD\" && ./y\n",
         "\tfmt = !prettier --write .\n",
     ));
     let report = owner.find();
-    assert_eq!(unresolved_keys(&report), ["alias.fmt", "alias.in"]);
-    // `x` at the root is protected too: what follows an unread command is still read.
-    assert_eq!(protected_paths(&report), ["prettier", "x", "y"]);
+    assert_eq!(
+        reported_keys(&report),
+        ["alias.fmt", "alias.in", "alias.top"]
+    );
+    assert_eq!(
+        protected_paths(&report),
+        ["cd", "prettier", "sub", "x", "y"]
+    );
 }
 
 /// A4: a bare or relative word is a path at the root whether or not it exists, and a word that
@@ -208,9 +219,12 @@ fn words_name_files_and_folders_that_exist_or_not() {
     let report = owner.find();
     assert_eq!(
         protected_paths(&report),
-        ["bin", "myeditor", "mypager", "tool", "tools"]
+        ["%f", "bin", "myeditor", "mypager", "tool", "tools"]
     );
-    assert!(report.unresolved.is_empty(), "{:?}", report.unresolved);
+    assert_eq!(
+        reported_keys(&report),
+        ["alias.p", "core.editor", "core.pager", "filter.x.clean"]
+    );
 }
 
 /// A5: symlinks are followed part by part, every link met is protected, `..` leaves a link's
@@ -265,6 +279,7 @@ fn the_surveyed_keys_name_what_they_run() {
     assert_eq!(
         protected_paths(&report),
         [
+            "%f",
             "abs-helper",
             "authors",
             "compress",
@@ -279,11 +294,24 @@ fn the_surveyed_keys_name_what_they_run() {
             "smtp"
         ]
     );
+    // Not reported: the SMTP host and the tool names, which run nothing of their own.
     assert_eq!(
-        unresolved_keys(&report),
+        reported_keys(&report),
         [
+            "browser.ff.path",
+            "credential.helper",
+            "credential.https://e.invalid.helper",
+            "credential.https://f.invalid.helper",
+            "gpg.program",
+            "lfs.customtransfer.t.path",
+            "lfs.extension.e.clean",
+            "man.k.cmd",
             "remote.origin.url",
+            "sendemail.sendmailcmd",
+            "sendemail.work.smtpserver",
             "submodule.s.url",
+            "svn.authorsprog",
+            "tar.lab.command",
             "url.ext::x.insteadof"
         ]
     );
@@ -304,13 +332,21 @@ fn included_and_global_config_is_read() {
         ),
     )
     .unwrap();
-    let report = find(&lab_git(&owner.home), &owner.project, &["t3.json".into()]).unwrap();
+    let report = find(
+        &lab_git(&owner.home),
+        &owner.project,
+        &["t3.json".into()],
+        &[],
+    )
+    .unwrap();
     assert_eq!(
         protected_paths(&report),
         [
+            "%f",
             ".gitconfig.local",
             ".ignore",
             "conf/extra",
+            "log",
             "scripts",
             "t3.json",
             "tools"
@@ -327,7 +363,8 @@ fn included_and_global_config_is_read() {
     );
 }
 
-/// A9: the report after a run names what the config names now and did not before.
+/// A9: the report after a run names the paths the config names now and did not before, and
+/// each value reported now that was not: new, quiet before, or with other bytes.
 #[test]
 fn a_recheck_reports_what_changed() {
     let config = |path: &str| Protected {
@@ -337,36 +374,50 @@ fn a_recheck_reports_what_changed() {
             origin: "file:.git/config".into(),
         },
     };
-    let before = Report {
-        protected: vec![config("a")],
-        unresolved: Vec::new(),
-    };
-    let unresolved = |key: &str| Unresolved {
+    let judged = |key: &str, digest, reported: bool| Judged {
         key: key.into(),
         origin: "file:.git/config".into(),
-        reason: "a glob".into(),
+        digest,
+        reason: reported.then_some(Reason::ShellLine),
     };
-    let before = Report {
-        unresolved: vec![unresolved("alias.old")],
-        ..before
+    let report = |protected, judged: Vec<Judged>| Report {
+        protected,
+        reported: super::reported(judged.iter()),
+        judged,
     };
-    let after = Report {
-        protected: vec![config("a"), config("b")],
-        unresolved: vec![unresolved("alias.new"), unresolved("alias.old")],
-    };
+    let before = report(
+        vec![config("a")],
+        vec![
+            judged("alias.old", 1, true),
+            judged("core.pager", 2, false),
+            judged("alias.same", 3, true),
+        ],
+    );
+    let after = report(
+        vec![config("a"), config("b")],
+        vec![
+            judged("alias.old", 1, true),
+            judged("core.pager", 2, true),
+            judged("alias.same", 4, true),
+            judged("alias.new", 5, true),
+            judged("alias.quiet", 6, false),
+        ],
+    );
     let json: serde_json::Value =
         serde_json::from_str(&before.json(Some(&Ok(after))).unwrap()).unwrap();
     assert_eq!(
         json["changed"],
         serde_json::json!([{"path": "b", "reason": "config", "key": "core.pager", "origin": "file:.git/config"}])
     );
+    let item = |key: &str| serde_json::json!({"key": key, "origin": "file:.git/config", "reason": "runs a shell line"});
     assert_eq!(
-        json["changed_unresolved"],
-        serde_json::json!([{"key": "alias.new", "origin": "file:.git/config", "reason": "a glob"}]),
-        "a value that became unresolved during the run"
+        json["changed_reported"],
+        serde_json::json!([item("alias.new"), item("alias.same"), item("core.pager")]),
+        "new, other bytes, and quiet before"
     );
-    assert_eq!(json["format"], 3);
+    assert_eq!(json["format"], 4);
     assert_eq!(json["protected"].as_array().map(Vec::len), Some(1));
+    assert!(!json.to_string().contains("digest"), "{json}");
     let failed: serde_json::Value = serde_json::from_str(
         &before
             .json(Some(&Err(crate::owner::Error("lab".into()))))
@@ -377,11 +428,30 @@ fn a_recheck_reports_what_changed() {
     assert!(!before.json(None).unwrap().contains("changed"));
 }
 
+/// The same key, origin and reason with other bytes is a change: the digest is of the value.
+#[test]
+fn a_value_whose_bytes_change_is_reported_as_changed() {
+    let owner = Owner::new();
+    owner.git(&["config", "alias.x", "!./run $A"]);
+    let before = owner.find();
+    owner.git(&["config", "alias.x", "!./run $B"]);
+    let json: serde_json::Value =
+        serde_json::from_str(&before.json(Some(&Ok(owner.find()))).unwrap()).unwrap();
+    assert_eq!(json["changed"], serde_json::json!([]));
+    assert_eq!(
+        json["changed_reported"],
+        serde_json::json!([{"key": "alias.x", "origin": "file:.git/config", "reason": "runs a shell line"}])
+    );
+    let same: serde_json::Value =
+        serde_json::from_str(&before.json(Some(&Ok(before.clone()))).unwrap()).unwrap();
+    assert_eq!(same["changed_reported"], serde_json::json!([]));
+}
+
 #[test]
 fn a_config_that_names_the_project_folder_is_refused() {
     let owner = Owner::new();
     owner.config("[core]\n\thooksPath = .\n");
-    let error = find(&lab_git(&owner.home), &owner.project, &[]).unwrap_err();
+    let error = find(&lab_git(&owner.home), &owner.project, &[], &[]).unwrap_err();
     assert!(
         error.0.contains("names the project folder itself"),
         "{error}"
@@ -393,7 +463,10 @@ fn an_engine_path_that_is_not_plain_is_refused() {
     let owner = Owner::new();
     let git = lab_git(&owner.home);
     for bad in ["/abs", "../up", "a//b"] {
-        assert!(find(&git, &owner.project, &[bad.into()]).is_err(), "{bad}");
+        assert!(
+            find(&git, &owner.project, &[bad.into()], &[]).is_err(),
+            "{bad}"
+        );
     }
 }
 
@@ -405,6 +478,6 @@ fn a_config_git_cannot_read_stops_the_start() {
     let owner = Owner::new();
     std::fs::write(owner.home.join(".gitconfig"), "[core\n").unwrap();
     owner.config("[core]\n\thooksPath = .husky\n");
-    let error = find(&lab_git(&owner.home), &owner.project, &[]).unwrap_err();
+    let error = find(&lab_git(&owner.home), &owner.project, &[], &[]).unwrap_err();
     assert!(error.0.contains("bad config line"), "{error}");
 }

@@ -63,15 +63,14 @@ fn a_husky_folder_protects_its_parent_and_what_its_hooks_run() {
     for expected in [".husky", ".husky/_", "node_modules"] {
         assert!(paths.iter().any(|p| p == expected), "{expected}: {paths:?}");
     }
-    assert!(
-        report
-            .unresolved
-            .iter()
-            .all(|u| u.key == "core.hookspath" && u.reason.starts_with(".husky/_/h: ")),
-        "{:?}",
-        report.unresolved
+    assert_eq!(
+        report.reported,
+        [super::Reported {
+            key: "core.hookspath".into(),
+            origin: "file:.git/config".into(),
+            reason: super::Reason::ProjectFile,
+        }]
     );
-    assert!(!report.unresolved.is_empty(), "h computes the hook it runs");
 }
 
 #[test]
@@ -90,19 +89,12 @@ fn a_hook_folder_not_named_underscore_protects_itself_alone() {
             "hooks/post-merge",
             "hooks/pre-commit",
             "hooks/pre-push",
-            "scripts"
+            "scripts",
+            "y"
         ]
     );
-    let reasons: Vec<&str> = report
-        .unresolved
-        .iter()
-        .map(|u| u.reason.as_str())
-        .collect();
     assert_eq!(
-        reasons,
-        [
-            "hooks/post-merge: a file run by a program that is not a shell",
-            "hooks/pre-push: a file run by a program that is not a shell"
-        ]
+        report.reported.iter().map(|r| r.reason).collect::<Vec<_>>(),
+        [super::Reason::ProjectFile]
     );
 }

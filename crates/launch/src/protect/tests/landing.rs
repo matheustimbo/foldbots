@@ -1,10 +1,9 @@
-//! Six of the review's cases end to end in a lab: the owner's git, from a cleared environment,
-//! runs a canary at a path in the project, and the report either protects that path (or a
-//! folder above it) or lists the value as unresolved. On the earlier code each report did
-//! neither: the canary ran from a file the bot could write, with no warning.
+//! The third review's cases end to end in a lab: the owner's git, from a cleared environment,
+//! runs a canary at a path in the project, and the report lists the value. On the earlier code
+//! (`65a0034`) each value was resolved with nothing unresolved: the canary ran from a file the
+//! bot could write, with no warning.
 
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::Path;
 use std::process::Command;
 
 use super::{Owner, Report};
@@ -36,13 +35,9 @@ fn owner_runs(owner: &Owner, args: &[&str]) -> bool {
     owner.base.join("ran").exists()
 }
 
-/// The report keeps the bot from `rel`, or warns.
-fn covered(report: &Report, key: &str, rel: &str) -> bool {
-    let protected = report.protected.iter().any(|p| {
-        Path::new(rel).starts_with(&p.path)
-            && matches!(&p.why, super::Why::Config { key: k, .. } if k == key)
-    });
-    protected || report.unresolved.iter().any(|u| u.key == key)
+/// The report tells the owner about `key`.
+fn reported(report: &Report, key: &str) -> bool {
+    report.reported.iter().any(|r| r.key == key)
 }
 
 /// Sets `key` to `value`, puts the canary at `canary_at`, and has the owner run `args`.
@@ -56,53 +51,43 @@ fn lands(key: &str, value: &str, canary_at: &str, args: &[&str]) {
         "{value}: the owner's git ran no canary at {canary_at}"
     );
     assert!(
-        covered(&report, key, canary_at),
-        "{value}: {canary_at} is writable and nothing is unresolved: {report:?}"
+        reported(&report, key),
+        "{value}: the canary ran and the value is not reported: {report:?}"
     );
 }
 
 #[test]
-fn an_editor_run_through_sh_c() {
-    lands(
-        "core.editor",
-        r#"/bin/sh -c "./tool --x""#,
-        "tool",
-        &["commit", "--allow-empty"],
-    );
-}
-
-#[test]
-fn a_search_path_set_by_env() {
+fn a_shell_line_in_a_quoted_argument_of_an_unlisted_wrapper() {
     lands(
         "alias.x",
-        "!env PATH=./bin:/usr/bin evil",
-        "bin/evil",
-        &["x"],
-    );
-}
-
-#[test]
-fn a_search_path_exported_in_quotes() {
-    lands(
-        "alias.x",
-        "!export 'PATH=./bin:/usr/bin'; evil",
-        "bin/evil",
-        &["x"],
-    );
-}
-
-#[test]
-fn an_ansi_c_quoted_program() {
-    lands("alias.x", r"!$'\x2e/tool'", "tool", &["x"]);
-}
-
-#[test]
-fn a_monitor_set_by_a_nested_git_c() {
-    lands(
-        "alias.x",
-        "!/usr/bin/git -c 'core.fsmonitor=./evil arg' status",
+        "!flock ./lock sh -c './evil arg'",
         "evil",
         &["x"],
+    );
+}
+
+#[test]
+fn a_function_that_shadows_git() {
+    lands("alias.x", "!git() { ./evil; }; git status", "evil", &["x"]);
+}
+
+#[test]
+fn an_env_with_an_odd_assignment() {
+    lands("alias.x", "!env 0=1 sh -c './evil arg'", "evil", &["x"]);
+}
+
+#[test]
+fn a_wrapper_outside_any_table() {
+    lands("alias.x", "!setsid -w ./evil", "evil", &["x"]);
+}
+
+#[test]
+fn an_editor_that_is_an_interpreter_running_a_project_file() {
+    lands(
+        "core.editor",
+        "sh ./run.sh",
+        "run.sh",
+        &["commit", "--allow-empty"],
     );
 }
 
@@ -122,8 +107,5 @@ fn a_hook_file_that_is_a_link() {
         &owner,
         &["commit", "-q", "--allow-empty", "-m", "lab"]
     ));
-    assert!(
-        covered(&report, "core.hookspath", "scripts/pre-commit.sh"),
-        "{report:?}"
-    );
+    assert!(reported(&report, "core.hookspath"), "{report:?}");
 }

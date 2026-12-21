@@ -56,10 +56,15 @@ pub struct Settings {
     /// the host who can read their environment reads it: put no secret in it.
     #[serde(default)]
     pub label: Option<String>,
-    /// Refuse to run while any value of the owner's git config is unresolved: what it names is
-    /// not known before it runs (`protect`). Off by default; `plan` reports them either way.
+    /// Refuse to run while any value of the owner's git config is reported: one the launcher
+    /// cannot prove runs nothing from the project (`protect`). Off by default; `plan` and
+    /// `protected.json` report them either way.
     #[serde(default)]
-    pub refuse_unresolved: bool,
+    pub refuse_reported: bool,
+    /// Programs the owner adds to the launcher's inert list, by name: a config value that runs
+    /// one of them alone, with no option word, is not reported. A name holds no `/`.
+    #[serde(default)]
+    pub inert_programs: Vec<String>,
     pub tools: Tools,
 }
 
@@ -125,6 +130,15 @@ impl Settings {
             if !path.is_absolute() {
                 return Err(error!("{} is not an absolute path", path.display()));
             }
+        }
+        if let Some(name) = self
+            .inert_programs
+            .iter()
+            .find(|n| !crate::protect::is_program_name(n))
+        {
+            return Err(error!(
+                "inert_programs names {name:?}, which is no plain program name"
+            ));
         }
         let meta = std::fs::symlink_metadata(&self.private)
             .map_err(|e| error!("the launcher's folder {}: {e}", self.private.display()))?;

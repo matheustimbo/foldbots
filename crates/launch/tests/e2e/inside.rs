@@ -186,21 +186,16 @@ pub fn husky() {
         serde_json::json!({"path": "t3.json", "reason": "engine"}),
     ]);
     let expected = serde_json::Value::Array(expected);
-    assert_eq!(listed["format"], 3);
+    assert_eq!(listed["format"], 4);
     assert_eq!(listed["protected"], expected);
-    // `h` computes the hook it runs, and `npx` runs code the launcher does not read.
-    let reasons: Vec<&str> = listed["unresolved"]
-        .as_array()
-        .expect("a list")
-        .iter()
-        .map(|item| {
-            assert_eq!(item["key"], "core.hookspath", "{item}");
-            item["reason"].as_str().expect("a reason")
-        })
-        .collect();
-    assert_eq!(reasons.len(), 2, "{reasons:?}");
-    assert!(reasons[0].starts_with(".husky/_/h: "), "{reasons:?}");
-    assert!(reasons[1].starts_with(".husky/pre-commit: "), "{reasons:?}");
+    // A hooks folder and an included file in the project are reported, whatever they run.
+    assert_eq!(
+        listed["reported"],
+        serde_json::json!([
+            {"key": "core.hookspath", "origin": "file:.git/config", "reason": "runs a project file"},
+            {"key": "include.path", "origin": "file:.git/config", "reason": "runs a project file"}
+        ])
+    );
 
     let before = husky_state(&lab);
     let out = lab.run_script(TAMPER_SCRIPT, &TAMPER);

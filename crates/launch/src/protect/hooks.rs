@@ -1,11 +1,10 @@
 //! The hook files of the owner's hooks folder, read for the files they source or run.
 //!
 //! Git runs a hook by its githooks(5) name from `core.hooksPath`, and runs a hook file with no
-//! `#!` line through `sh` (measured: such a hook ran, `exp/a-facts.out`). Only hook files that
-//! `shell` reads as they run are read: no `#!` line, or one naming `sh`, `bash` or `dash`,
-//! directly or through `env`. A hook run by any other program, `zsh` and `ksh` among them, is
-//! unresolved. A hook file is walked like any path first, so one that is a link protects
-//! where it leads.
+//! `#!` line through `sh` (measured: such a hook ran, `exp/a-facts.out`). Every hook file's text
+//! is read by `shell` for the paths it may name, whatever program its `#!` line names: a best
+//! effort, since a hooks folder in the project is reported anyway. A hook file is walked like
+//! any path first, so one that is a link protects where it leads.
 //!
 //! Husky 9 sets `core.hooksPath` to `.husky/_` and writes there one stub per hook, which
 //! sources `.husky/_/h`; `h` runs the owner's hook from the parent folder, `.husky/<hook>`, with
@@ -52,8 +51,6 @@ pub const NAMES: [&str; 28] = [
 /// The most of one hook file that is read.
 const MAX_LEN: u64 = 1 << 20;
 
-const SHELLS: [&str; 3] = ["sh", "bash", "dash"];
-
 /// The hook files in `folder`: every hook name there, whatever it is.
 pub fn files(folder: &Path) -> Vec<PathBuf> {
     NAMES
@@ -63,9 +60,8 @@ pub fn files(folder: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// A file's text, when a shell runs it; otherwise why it is not read. Only a regular file is
-/// read, opened without waiting (a FIFO never blocks the launcher), and no more of it than
-/// [`MAX_LEN`].
+/// A file's text, or why it is not read. Only a regular file is read, opened without waiting
+/// (a FIFO never blocks the launcher), and no more of it than [`MAX_LEN`].
 pub fn shell_text(path: &Path) -> Result<String, &'static str> {
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
     let fd =
@@ -82,18 +78,5 @@ pub fn shell_text(path: &Path) -> Result<String, &'static str> {
     if bytes.len() as u64 > MAX_LEN {
         return Err("a file larger than the launcher reads");
     }
-    let text = String::from_utf8(bytes).map_err(|_| "a file that is not text")?;
-    let Some(line) = text.lines().next().and_then(|l| l.strip_prefix("#!")) else {
-        return Ok(text);
-    };
-    let mut words = line.split_whitespace();
-    let program = words.next().and_then(|p| p.rsplit('/').next());
-    let program = match program {
-        Some("env") => words.find(|w| !w.starts_with('-')),
-        other => other,
-    };
-    match program {
-        Some(name) if SHELLS.contains(&name) => Ok(text),
-        _ => Err("a file run by a program that is not a shell"),
-    }
+    String::from_utf8(bytes).map_err(|_| "a file that is not text")
 }

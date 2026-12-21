@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 
-use super::{Owner, protected_paths, unresolved_keys};
+use super::{Owner, protected_paths, reported_keys};
 
 fn bytes(name: &[u8]) -> &OsStr {
     OsStr::from_bytes(name)
@@ -34,11 +34,11 @@ fn a_hook_file_that_is_a_link_protects_its_target() {
             "scripts/pre-commit.sh"
         ]
     );
-    assert!(report.unresolved.is_empty(), "{:?}", report.unresolved);
+    assert_eq!(reported_keys(&report), ["core.hookspath"]);
 }
 
 /// A link whose name is not UTF-8 is never dropped: the folder that holds it is protected, and
-/// the value is unresolved, since the filter takes UTF-8 paths only.
+/// the value is reported, since the filter takes UTF-8 paths only.
 #[test]
 fn a_link_named_in_bytes_that_are_not_utf8_protects_its_folder() {
     let owner = Owner::new();
@@ -53,25 +53,25 @@ fn a_link_named_in_bytes_that_are_not_utf8_protects_its_folder() {
     owner.git(&["config", "core.hooksPath", "hooks"]);
     let report = owner.find();
     assert_eq!(protected_paths(&report), ["hooks", "real-hooks", "sub"]);
-    assert_eq!(unresolved_keys(&report), ["core.hookspath"]);
+    assert_eq!(reported_keys(&report), ["core.hookspath"]);
 }
 
 /// A link whose target is not UTF-8 never ends outside: here the target sits at the project
-/// root, which cannot be protected, so the value is unresolved and the link protected.
+/// root, which cannot be protected, so the value is reported and the link protected.
 #[test]
-fn a_link_target_that_is_not_utf8_is_unresolved() {
+fn a_link_target_that_is_not_utf8_is_reported() {
     let owner = Owner::new();
     symlink(bytes(b"\xffdir/run"), owner.project.join("tool")).unwrap();
     owner.config("[filter \"x\"]\n\tclean = ./tool %f\n");
     let report = owner.find();
-    assert_eq!(protected_paths(&report), ["tool"]);
-    assert_eq!(unresolved_keys(&report), ["filter.x.clean"]);
+    assert_eq!(protected_paths(&report), ["%f", "tool"]);
+    assert_eq!(reported_keys(&report), ["filter.x.clean"]);
 }
 
-/// A hook longer than the launcher reads is unresolved, not read in part; one line shorter, it
-/// is read.
+/// A hook longer than the launcher reads is not read in part; one line shorter, it is read. The
+/// folder is reported either way.
 #[test]
-fn a_hook_past_the_reading_limit_is_unresolved() {
+fn a_hook_past_the_reading_limit_is_not_read() {
     let owner = Owner::new();
     let padding = format!("#{}\n", "x".repeat(1 << 20));
     owner.file("hooks/pre-commit", &format!("{padding}./x\n"));
@@ -82,20 +82,12 @@ fn a_hook_past_the_reading_limit_is_unresolved() {
         protected_paths(&report),
         ["hooks", "hooks/pre-commit", "hooks/pre-push", "y"]
     );
-    let reasons: Vec<&str> = report
-        .unresolved
-        .iter()
-        .map(|u| u.reason.as_str())
-        .collect();
-    assert_eq!(
-        reasons,
-        ["hooks/pre-commit: a file larger than the launcher reads"]
-    );
+    assert_eq!(reported_keys(&report), ["core.hookspath"]);
 }
 
-/// A hook that is a FIFO is unresolved, and reading it does not wait for a writer.
+/// A hook that is a FIFO is not read, and reading it does not wait for a writer.
 #[test]
-fn a_hook_that_is_no_regular_file_is_unresolved_without_blocking() {
+fn a_hook_that_is_no_regular_file_is_skipped_without_blocking() {
     let owner = Owner::new();
     std::fs::create_dir_all(owner.project.join("hooks")).unwrap();
     let fifo = owner.project.join("hooks/pre-commit");
@@ -122,5 +114,5 @@ fn a_hook_that_is_no_regular_file_is_unresolved_without_blocking() {
     }
     let (_owner, report) = finder.join().unwrap();
     assert_eq!(protected_paths(&report), ["hooks", "hooks/pre-commit"]);
-    assert_eq!(unresolved_keys(&report), ["core.hookspath"]);
+    assert_eq!(reported_keys(&report), ["core.hookspath"]);
 }

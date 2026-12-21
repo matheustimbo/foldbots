@@ -18,9 +18,11 @@
 //! - Remote helpers named by a URL's `<transport>::` or by `remote.<name>.vcs`: git runs
 //!   `git-remote-<transport>` from its search path, never from the work tree. `ext::` runs a
 //!   command of the URL's own, so an `ext::` URL of a remote or a submodule, or one a URL is
-//!   rewritten to, is unresolved. Git runs it only where `protocol.ext.allow` (or
+//!   rewritten to, is reported. Git runs it only where `protocol.ext.allow` (or
 //!   `protocol.allow`) lets it, `never` by default (git-config(1), `protocol.allow`); the
-//!   launcher does not read that policy and lists the URL either way.
+//!   launcher does not read that policy and reports the URL either way. A URL that is a local
+//!   path is reported unless it is absolute and outside the project: a push runs that
+//!   repository's hooks (measured, `round6/exp/alias-facts.out`).
 //!
 //! Settings of tools that are not installed on the machine the survey ran on are not covered
 //! beyond the rows below: `git-lfs` was not installed, and its rows follow git-lfs-config(5) as
@@ -44,6 +46,9 @@ pub enum Kind {
     /// A command line only when it starts with `!`, right at its start (a space before the `!`
     /// makes it no command, measured).
     BangCommand,
+    /// An alias: a shell line after a `!` right at its start, and otherwise a git command line,
+    /// which can carry `-c` settings and options that run programs.
+    Alias,
     /// `credential.helper`, gitcredentials(7) "Custom helpers": a `!` starts a shell line, an
     /// absolute path is run with its arguments by the shell, and any other name becomes
     /// `git credential-<name>`, from git's own programs.
@@ -104,8 +109,8 @@ const KEYS: &[Key] = &[
     Key("core", Sub::No, "alternaterefscommand", Kind::Command, &[]), // git-config(1)
     Key("sequence", Sub::No, "editor", Kind::Command, &[]), // git-config(1)
     Key("pager", Sub::No, "*", Kind::CommandOrBool, &[]), // git-config(1)
-    Key("alias", Sub::No, "*", Kind::BangCommand, &[]),  // git-config(1)
-    Key("alias", Sub::Any, "command", Kind::BangCommand, &[]), // git-config(1)
+    Key("alias", Sub::No, "*", Kind::Alias, &[]),        // git-config(1)
+    Key("alias", Sub::Any, "command", Kind::Alias, &[]), // git-config(1)
     Key("credential", Sub::Either, "helper", Kind::Credential, &[]), // gitcredentials(7)
     Key("diff", Sub::No, "external", Kind::Command, &[]), // git-config(1)
     Key("diff", Sub::Any, "command", Kind::Command, &[]), // gitattributes(5)
@@ -250,8 +255,8 @@ mod tests {
         assert_eq!(of("includeif.path"), None, "includeIf needs a condition");
         assert_eq!(of("filter.lfs.clean"), Some(Kind::Command));
         assert_eq!(of("filter.clean"), None);
-        assert_eq!(of("alias.lint"), Some(Kind::BangCommand));
-        assert_eq!(of("alias.lint.command"), Some(Kind::BangCommand));
+        assert_eq!(of("alias.lint"), Some(Kind::Alias));
+        assert_eq!(of("alias.lint.command"), Some(Kind::Alias));
         assert_eq!(of("credential.helper"), Some(Kind::Credential));
         assert_eq!(
             of("credential.https://x.example.helper"),

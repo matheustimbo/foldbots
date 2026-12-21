@@ -400,7 +400,7 @@ pub(crate) mod tests {
             canary(&lab.path().join(hook), &mark);
         }
         read(&git, &project).unwrap().unwrap();
-        crate::protect::find(&git, &project, &[]).unwrap();
+        crate::protect::find(&git, &project, &[], &[]).unwrap();
         assert!(
             !mark.exists(),
             "the launcher's git ran a program of the owner's"

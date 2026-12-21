@@ -1,9 +1,10 @@
-//! A shell command line read as commands and words, far enough to find the files it names.
+//! A shell command line read as commands and words, to find the files it may name. This is a
+//! finder for the protected list, a best effort: it decides nothing about whether the owner is
+//! told (`inert` does), and where it is unsure it protects more.
 //!
-//! Git hands a command value with any shell character to `sh -c` (git 2.56.1; measured in
-//! `exp/git-facts.out`), and `/bin/sh` on the machine this was measured on is bash 5.3 in its
-//! POSIX mode (`round5/exp/shell-facts.out`). A line resolves only when every part of it is a
-//! form listed here; anything else leaves it unresolved, by construction. The forms:
+//! Git hands a command value with a space or any shell character to `sh -c` (git 2.56.1;
+//! measured in `exp/git-facts.out`). `/bin/sh` on the machine this was written on is bash 5.3 in
+//! its POSIX mode (`round5/exp/shell-facts.out`); dash was not tested. The lexer reads:
 //!
 //! - Words: plain characters; single quotes; double quotes holding plain text and the
 //!   expansions below; a backslash before any character; a backslash before a newline, which
@@ -11,19 +12,18 @@
 //! - Operators: `;`, `&&`, `||`, `|`, a newline, `(` and `)` for a subshell and in `name()`
 //!   for a function; the redirections `<`, `>` and `>>` to a file, with or without a
 //!   descriptor's number before them, and `<&` and `>&` to a descriptor's number or `-`.
-//! - The reserved words `if then elif else fi while until do done ! { }` before a command.
-//! - Expansions whose value is known before the line runs: `$PWD`, `${PWD}`, `$(pwd)`,
-//!   `$(git rev-parse --show-toplevel)` and `$GIT_WORK_TREE` are the project root, where git
-//!   runs these commands (measured); `$GIT_PREFIX` is empty there; `$HOME` and `~` are the
-//!   owner's home, `~user` that user's home as `/etc/passwd` names it; in a hook file,
-//!   `$(dirname "$0")` is the hook's folder; a key's own variables, such as difftool's
-//!   `$LOCAL`, are data; `$PATH` only inside an assignment.
+//! - Expansions with a known value where git runs a command: `$PWD`, `${PWD}`, `$(pwd)`,
+//!   `$(git rev-parse --show-toplevel)` and `$GIT_WORK_TREE` stand for the project root,
+//!   `$GIT_PREFIX` for nothing, `$HOME` and `~` for the owner's home, `~user` for that user's home
+//!   as `/etc/passwd` names it; in a hook file, `$(dirname "$0")` for the hook's folder. A key's
+//!   own variables, such as difftool's `$LOCAL`, and `$PATH` stand for nothing. A word holding
+//!   any other variable or substitution is skipped. A function, an alias or an assignment in the
+//!   line can change what these stand for: the reader does not follow that.
 //! - Commands, read in `classify`.
 //!
-//! Unresolved, among others: `$'...'`, `$"..."`, any other `$`, a backquote, a brace anywhere
-//! but as a whole word, a glob character (`*`, `?`, `[` but as the whole word `[`), a
-//! here-document or here-string, process substitution, `&`, `;;`, `|&`, `&>`, `<>`, `>|`,
-//! arithmetic, arrays.
+//! Any other form (`$'...'`, `$"..."`, a backquote, a glob, a brace inside a word, a
+//! here-document, process substitution, arithmetic, `&`, `;;`, `|&`, `&>`, `<>`, `>|`) ends the
+//! reading of the line there; what came before is still found.
 
 use std::path::{Path, PathBuf};
 
@@ -69,38 +69,24 @@ pub struct Nested {
     pub value: Option<String>,
 }
 
-/// The paths a line names, the git settings it passes, and why it is unresolved, if it is.
-/// What comes before an unresolved part is still found.
+/// The paths a line may name, and the git settings it passes. A part the reader does not model
+/// ends the reading of the line there; what came before is still found.
 #[derive(Debug, Default)]
 pub struct Found {
     pub named: Vec<Named>,
     pub nested: Vec<Nested>,
-    pub unresolved: Option<String>,
 }
 
-impl Found {
-    fn unresolved(&mut self, reason: impl Into<String>) {
-        if self.unresolved.is_none() {
-            self.unresolved = Some(reason.into());
-        }
-    }
-}
+/// The lexer stopped at a form it does not model.
+struct Stop;
 
 /// The paths `line` names.
 pub fn named(line: &str, cx: &Context) -> Found {
     let mut found = Found::default();
     if cx.depth > MAX_DEPTH {
-        found.unresolved("a line nested too deep");
         return found;
     }
-    let tokens = match lex(line, cx) {
-        Ok(tokens) => tokens,
-        Err((tokens, reason)) => {
-            found.unresolved(reason);
-            tokens
-        }
-    };
-    classify(&tokens, cx, &mut found);
+    classify(&lex(line, cx), cx, &mut found);
     found
 }
 
@@ -116,8 +102,8 @@ struct Word {
     path_var: bool,
     /// Holds a data variable at a [`MARK`].
     data: bool,
-    /// Holds an expansion whose value is not known, and why.
-    unknown: Option<String>,
+    /// Holds an expansion whose value is not known.
+    unknown: bool,
     /// The byte offset just past an unquoted `=` that follows a name: `NAME=value`.
     assignment: Option<usize>,
     /// Holds an unquoted `[`, which only the whole word `[` may.
@@ -129,7 +115,7 @@ struct Word {
 impl Word {
     /// Its text is all it stands for.
     fn plain(&self) -> bool {
-        self.unknown.is_none() && !self.path_var && !self.data && !self.brace
+        !self.unknown && !self.path_var && !self.data && !self.brace
     }
 }
 
@@ -144,9 +130,8 @@ enum Token {
     ToDescriptor,
 }
 
-type Lexed = Result<Vec<Token>, (Vec<Token>, String)>;
-
-fn lex(line: &str, cx: &Context) -> Lexed {
+/// The tokens of `line`, up to the first form the reader does not model.
+fn lex(line: &str, cx: &Context) -> Vec<Token> {
     let chars: Vec<char> = line.chars().collect();
     let mut lexer = Lexer {
         chars: &chars,
@@ -155,10 +140,8 @@ fn lex(line: &str, cx: &Context) -> Lexed {
         tokens: Vec::new(),
         word: None,
     };
-    match lexer.run() {
-        Ok(()) => Ok(lexer.tokens),
-        Err(reason) => Err((lexer.tokens, reason)),
-    }
+    let _ = lexer.run();
+    lexer.tokens
 }
 
 struct Lexer<'a> {
@@ -170,7 +153,7 @@ struct Lexer<'a> {
 }
 
 impl Lexer<'_> {
-    fn run(&mut self) -> Result<(), String> {
+    fn run(&mut self) -> Result<(), Stop> {
         while let Some(&c) = self.chars.get(self.at) {
             match c {
                 ' ' | '\t' => {
@@ -197,15 +180,15 @@ impl Lexer<'_> {
                             word.quoted = true;
                             word.text.push(next);
                         }
-                        None => return Err("a backslash ends the line".into()),
+                        None => return Err(Stop),
                     }
                     self.at += 2;
                 }
                 '$' => self.dollar(false)?,
-                '`' => return Err("a command substitution in backquotes".into()),
+                '`' => return Err(Stop),
                 '(' => self.open()?,
                 '|' | '&' | ';' | ')' | '<' | '>' => self.operator()?,
-                '*' | '?' => return Err("a glob".into()),
+                '*' | '?' => return Err(Stop),
                 '~' if self.tilde_here() => self.tilde()?,
                 _ => {
                     self.at += 1;
@@ -229,34 +212,34 @@ impl Lexer<'_> {
         self.word.get_or_insert_with(Word::default)
     }
 
-    fn end_word(&mut self) -> Result<(), String> {
+    fn end_word(&mut self) -> Result<(), Stop> {
         let Some(word) = self.word.take() else {
             return Ok(());
         };
         if word.bracket && word.text != "[" {
-            return Err("a glob".into());
+            return Err(Stop);
         }
         if word.brace && !matches!(word.text.as_str(), "{" | "}") {
-            return Err("a brace expansion, or a brace inside a word".into());
+            return Err(Stop);
         }
         self.tokens.push(Token::Word(word));
         Ok(())
     }
 
     /// `(`: a subshell, or right after a name, `name()`, a function.
-    fn open(&mut self) -> Result<(), String> {
+    fn open(&mut self) -> Result<(), Stop> {
         let next = self.chars.get(self.at + 1).copied();
         match self.word.take() {
             Some(word) => {
                 let function = !word.quoted && is_name(&word.text) && next == Some(')');
                 if !function {
-                    return Err("a parenthesis right after a word".into());
+                    return Err(Stop);
                 }
                 self.tokens.push(Token::Word(word));
                 self.tokens.extend([Token::Control, Token::Control]);
                 self.at += 2;
             }
-            None if next == Some('(') => return Err("an arithmetic command".into()),
+            None if next == Some('(') => return Err(Stop),
             None => {
                 self.tokens.push(Token::Control);
                 self.at += 1;
@@ -265,19 +248,19 @@ impl Lexer<'_> {
         Ok(())
     }
 
-    fn operator(&mut self) -> Result<(), String> {
+    fn operator(&mut self) -> Result<(), Stop> {
         let first = self.chars.get(self.at).copied().unwrap_or_default();
         let next = self.chars.get(self.at + 1).copied();
         let (token, len) = match (first, next) {
             ('&', Some('&')) | ('|', Some('|')) => (Token::Control, 2),
-            ('|', Some('&')) => return Err("|&".into()),
+            ('|', Some('&')) => return Err(Stop),
             ('|', _) | (';' | ')', _) if !matches!((first, next), (';', Some(';' | '&'))) => {
                 (Token::Control, 1)
             }
             ('<' | '>', Some('&')) => (Token::ToDescriptor, 2),
             ('>', Some('>')) => (Token::ToFile, 2),
             ('<' | '>', next) if !matches!(next, Some('<' | '>' | '|' | '(')) => (Token::ToFile, 1),
-            _ => return Err(format!("the operator at {}", self.at)),
+            _ => return Err(Stop),
         };
         let descriptor = self.word.as_ref().is_some_and(|w| {
             !w.quoted && !w.text.is_empty() && w.text.chars().all(|c| c.is_ascii_digit())
@@ -292,11 +275,9 @@ impl Lexer<'_> {
         Ok(())
     }
 
-    fn single_quoted(&mut self) -> Result<(), String> {
+    fn single_quoted(&mut self) -> Result<(), Stop> {
         let start = self.at + 1;
-        let close = self
-            .find('\'', start)
-            .map_err(|_| "a single quote is not closed")?;
+        let close = self.find('\'', start).map_err(|_| Stop)?;
         let text = self.text(start, close);
         let word = self.word();
         word.quoted = true;
@@ -305,12 +286,12 @@ impl Lexer<'_> {
         Ok(())
     }
 
-    fn double_quoted(&mut self) -> Result<(), String> {
+    fn double_quoted(&mut self) -> Result<(), Stop> {
         self.word().quoted = true;
         self.at += 1;
         loop {
             match self.chars.get(self.at).copied() {
-                None => return Err("a double quote is not closed".into()),
+                None => return Err(Stop),
                 Some('"') => {
                     self.at += 1;
                     return Ok(());
@@ -324,12 +305,12 @@ impl Lexer<'_> {
                             word.text.push('\\');
                             word.text.push(next);
                         }
-                        None => return Err("a double quote is not closed".into()),
+                        None => return Err(Stop),
                     }
                     self.at += 2;
                 }
                 Some('$') => self.dollar(true)?,
-                Some('`') => return Err("a command substitution in backquotes".into()),
+                Some('`') => return Err(Stop),
                 Some(c) => {
                     self.word().text.push(c);
                     self.at += 1;
@@ -340,7 +321,7 @@ impl Lexer<'_> {
 
     /// `$` at `self.at`: a variable, `${name}` or `$(command)`. Any other `$` is a form the
     /// reader does not model.
-    fn dollar(&mut self, quoted: bool) -> Result<(), String> {
+    fn dollar(&mut self, quoted: bool) -> Result<(), Stop> {
         let next = self.chars.get(self.at + 1).copied();
         let (value, len) = match next {
             Some('{') => {
@@ -349,18 +330,18 @@ impl Lexer<'_> {
                 let value = if is_name(&name) {
                     self.variable(&name)
                 } else {
-                    Value::Unknown("a parameter expansion with an operator".into())
+                    Value::Unknown
                 };
                 (value, close + 1 - self.at)
             }
             Some('(') => {
                 if self.chars.get(self.at + 2) == Some(&'(') {
-                    return Err("an arithmetic expansion".into());
+                    return Err(Stop);
                 }
                 let close = self.closing(self.at + 2)?;
                 let inner = self.text(self.at + 2, close);
                 let value = if inner.contains(['(', '`']) {
-                    Value::Unknown("a nested command substitution".into())
+                    Value::Unknown
                 } else {
                     self.substitution(&inner)
                 };
@@ -371,11 +352,8 @@ impl Lexer<'_> {
                 let name = self.text(self.at + 1, self.at + 1 + len);
                 (self.variable(&name), len + 1)
             }
-            Some(c) if c.is_ascii_digit() || "@*#?-$!".contains(c) => (
-                Value::Unknown("a special parameter such as $1 or $@".into()),
-                2,
-            ),
-            _ => return Err("a $ the reader does not model, such as $'...'".into()),
+            Some(c) if c.is_ascii_digit() || "@*#?-$!".contains(c) => (Value::Unknown, 2),
+            _ => return Err(Stop),
         };
         self.at += len;
         let word = self.word();
@@ -390,16 +368,14 @@ impl Lexer<'_> {
                 word.data = true;
                 word.text.push(MARK);
             }
-            Value::Unknown(reason) => {
-                word.unknown.get_or_insert(reason);
-            }
+            Value::Unknown => word.unknown = true,
         }
         Ok(())
     }
 
     /// The `)` that closes a `$(` whose text starts at `from`: parentheses are counted outside
     /// single quotes.
-    fn closing(&self, from: usize) -> Result<usize, String> {
+    fn closing(&self, from: usize) -> Result<usize, Stop> {
         let mut depth = 1;
         let mut quoted = false;
         for (at, &c) in self.chars.iter().enumerate().skip(from) {
@@ -415,18 +391,18 @@ impl Lexer<'_> {
                 _ => {}
             }
         }
-        Err("a command substitution is not closed".into())
+        Err(Stop)
     }
 
     /// Where `close` next is, from `from` on.
-    fn find(&self, close: char, from: usize) -> Result<usize, String> {
+    fn find(&self, close: char, from: usize) -> Result<usize, Stop> {
         self.chars
             .iter()
             .enumerate()
             .skip(from)
             .find(|(_, c)| **c == close)
             .map(|(at, _)| at)
-            .ok_or_else(|| format!("a {close} is missing"))
+            .ok_or(Stop)
     }
 
     /// The text from `from` up to `to`, not included.
@@ -455,7 +431,7 @@ impl Lexer<'_> {
             "HOME" => Value::Text(self.cx.home.display().to_string()),
             "PATH" => Value::Path,
             _ if self.cx.data.contains(&name) => Value::Data,
-            _ => Value::Unknown("a variable whose value is not known".into()),
+            _ => Value::Unknown,
         }
     }
 
@@ -469,7 +445,7 @@ impl Lexer<'_> {
                 ["dirname", "\"$0\""] | ["dirname", "--", "\"$0\""] | ["dirname", "$0"],
                 Some(dir),
             ) => Value::Text(dir.display().to_string()),
-            _ => Value::Unknown("a command substitution".into()),
+            _ => Value::Unknown,
         }
     }
 
@@ -486,14 +462,14 @@ impl Lexer<'_> {
         }
     }
 
-    fn tilde(&mut self) -> Result<(), String> {
+    fn tilde(&mut self) -> Result<(), Stop> {
         let ends = |c: char| matches!(c, '/' | ':') || " \t\n|&;()<>'\"\\$`".contains(c);
         let len = self.count(self.at + 1, |c| !ends(c));
         let user = self.text(self.at + 1, self.at + 1 + len);
         let home = if user.is_empty() {
             self.cx.home.to_path_buf()
         } else {
-            user_home(&user).ok_or("a ~user this system does not name")?
+            user_home(&user).ok_or(Stop)?
         };
         self.at += len + 1;
         self.word().text.push_str(&home.display().to_string());
@@ -505,7 +481,7 @@ enum Value {
     Text(String),
     Path,
     Data,
-    Unknown(String),
+    Unknown,
 }
 
 fn is_name(text: &str) -> bool {
@@ -517,7 +493,7 @@ fn is_name(text: &str) -> bool {
 }
 
 /// A user's home as `/etc/passwd` names it. Git and the shell ask the system's user database,
-/// which may name more users than the file does; such a user is unresolved here.
+/// which may name more users than the file does; such a user ends the reading of the line.
 pub fn user_home(user: &str) -> Option<PathBuf> {
     let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
     passwd.lines().find_map(|line| {
@@ -534,6 +510,3 @@ use classify::classify;
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod unmodeled;

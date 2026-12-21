@@ -1,8 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::path::{Path, PathBuf};
+use std::collections::BTreeSet;
+use std::path::Path;
 
-use super::{Context, Found, Named, Role, named};
+use super::{Context, Found, Role, named};
 
 const ROOT: &str = "/w/p";
 const HOME: &str = "/h";
@@ -22,60 +23,61 @@ fn found(line: &str) -> Found {
     named(line, &cx(&[], None))
 }
 
-/// The paths a line names, which must leave nothing unresolved.
-fn paths(line: &str) -> Vec<String> {
-    let found = found(line);
-    assert_eq!(found.unresolved, None, "{line}");
+fn set(found: &Found, role: Role) -> BTreeSet<String> {
     found
         .named
         .iter()
-        .map(|n| {
-            assert_eq!(n.role, Role::Plain, "{line}");
-            n.path.display().to_string()
-        })
+        .filter(|n| n.role == role)
+        .map(|n| n.path.display().to_string())
         .collect()
 }
 
-fn at(rel: &str) -> String {
-    format!("{ROOT}/{rel}")
+/// The paths a line may name, whatever their role.
+fn paths(line: &str) -> BTreeSet<String> {
+    found(line)
+        .named
+        .iter()
+        .map(|n| n.path.display().to_string())
+        .collect()
+}
+
+fn at(rels: &[&str]) -> BTreeSet<String> {
+    rels.iter()
+        .map(|rel| match rel.starts_with('/') {
+            true => (*rel).to_owned(),
+            false => format!("{ROOT}/{rel}"),
+        })
+        .collect()
 }
 
 #[test]
 fn words_split_as_the_shell_splits_them() {
     assert_eq!(
         paths(r#"'./a b' "./c d" ./e\ f"#),
-        [at("./a b"), at("./c d"), at("./e f")]
+        at(&[
+            "./a b", "./c d", "./e f", "./a", "b", "./c", "d", "./e", "f"
+        ]),
+        "a quoted or escaped word with a blank is also read as a line"
     );
-    assert_eq!(paths(r#""./a\"b" "./a\x""#), [at("./a\"b"), at("./a\\x")]);
-    assert_eq!(paths("./a\\\nb"), [at("./ab")], "a line continuation");
-    assert_eq!(paths("./x'y'\"z\""), [at("./xyz")], "quotes inside a word");
-    assert_eq!(
-        paths("''"),
-        Vec::<String>::new(),
-        "an empty word names nothing"
-    );
+    assert_eq!(paths(r#""./a\"b" "./a\x""#), at(&["./a\"b", "./a\\x"]));
+    assert_eq!(paths("./a\\\nb"), at(&["./ab"]), "a line continuation");
+    assert_eq!(paths("./x'y'\"z\""), at(&["./xyz"]), "quotes inside a word");
+    assert!(paths("''").is_empty(), "an empty word names nothing");
 }
 
 #[test]
 fn operators_end_words_and_redirections_name_files() {
     assert_eq!(
         paths("./a;./b|./c&&./d||./e\n./f"),
-        [
-            at("./a"),
-            at("./b"),
-            at("./c"),
-            at("./d"),
-            at("./e"),
-            at("./f")
-        ]
+        at(&["./a", "./b", "./c", "./d", "./e", "./f"])
     );
     assert_eq!(
         paths("./run 2>&1 >out.log <in 2>err"),
-        [at("out.log"), at("in"), at("err"), at("./run")],
-        "a descriptor's number is no file; redirections are read as they come"
+        at(&["out.log", "in", "err", "./run", "1"]),
+        "a descriptor's number is protected too, as a word"
     );
-    assert_eq!(paths("./a # ./b"), [at("./a")], "a comment");
-    assert_eq!(paths("./a#b"), [at("./a#b")], "# inside a word");
+    assert_eq!(paths("./a # ./b"), at(&["./a"]), "a comment");
+    assert_eq!(paths("./a#b"), at(&["./a#b"]), "# inside a word");
 }
 
 #[test]
@@ -84,15 +86,7 @@ fn the_project_root_spelled_by_the_shell_maps_to_the_root() {
         paths(
             r#"$PWD/x ${PWD}/y "$(pwd)/z" "$(git rev-parse --show-toplevel)/w" $GIT_WORK_TREE/v ./${GIT_PREFIX}u ./"$GIT_PREFIX"t"#
         ),
-        [
-            "/w/p/x".to_owned(),
-            "/w/p/y".into(),
-            "/w/p/z".into(),
-            "/w/p/w".into(),
-            "/w/p/v".into(),
-            at("./u"),
-            at("./t"),
-        ]
+        at(&["x", "y", "z", "w", "v", "./u", "./t"])
     );
 }
 
@@ -100,144 +94,121 @@ fn the_project_root_spelled_by_the_shell_maps_to_the_root() {
 fn a_tilde_expands_as_the_shell_expands_it() {
     assert_eq!(
         paths("~/t ~ a/~/b $HOME/h ${HOME}"),
-        [
-            "/h/t".to_owned(),
-            "/h".into(),
-            at("a/~/b"),
-            "/h/h".into(),
-            "/h".into()
-        ]
+        at(&["/h/t", "/h", "a/~/b", "/h/h"])
     );
-    assert_eq!(
-        paths("~root/t"),
-        ["/root/t"],
-        "a user's home, as the system names it"
-    );
-    let unknown = found("~nosuch-lab-user/t");
-    assert!(unknown.unresolved.is_some(), "{unknown:?}");
+    assert_eq!(paths("~root/t"), at(&["/root/t"]));
 }
 
+/// A form the lexer does not model ends the reading there; what came before is still found,
+/// and a word whose value is unknown is skipped.
 #[test]
-fn any_other_expansion_leaves_the_line_unresolved() {
-    for line in [
-        "$OTHER/x",
-        "${X:-y}",
-        "`cmd`",
-        "\"`cmd`\"",
-        "$(other)",
-        "$((1+1))",
-        "./a $1",
-        "./a \"$@\"",
-        "./a $0",
-        "echo $PATH",
-        "./*.sh",
-        "./a?",
-        "./[ab]",
-        "cat <<EOF",
-        "bash -ec x",
-        "eval ./x",
-        "git -C sub log",
-        "'a",
-        "\"a",
-        "cd",
-        "./a \\",
+fn the_reading_stops_at_a_form_it_does_not_model() {
+    for (line, before) in [
+        ("./a `cmd` ./b", vec!["./a"]),
+        ("./a $'\\x2e/tool' ./b", vec!["./a"]),
+        ("./a ./*.sh ./b", vec!["./a"]),
+        ("./a ./to{ol,} ./b", vec!["./a"]),
+        ("./a $((1)) ./b", vec!["./a"]),
+        ("./a <<EOF\n./b", vec!["./a"]),
+        ("./a ~nosuch-lab-user/x ./b", vec!["./a"]),
     ] {
-        let found = found(line);
-        assert!(found.unresolved.is_some(), "{line}: {found:?}");
+        assert_eq!(paths(line), at(&before), "{line}");
     }
-}
-
-#[test]
-fn what_comes_before_an_unresolved_word_is_still_found() {
-    let found = found("./a $X ./b");
-    assert!(found.unresolved.is_some());
-    let named: Vec<String> = found
-        .named
-        .iter()
-        .map(|n| n.path.display().to_string())
-        .collect();
-    assert_eq!(named, [at("./a"), at("./b")]);
+    assert_eq!(paths("./a $X ./b"), at(&["./a", "./b"]));
+    assert_eq!(paths("./a \"$@\" ./b"), at(&["./a", "./b"]));
 }
 
 #[test]
 fn a_difftool_variable_is_data() {
     let data = ["LOCAL", "REMOTE"];
     let found = named("meld \"$LOCAL\" $REMOTE", &cx(&data, None));
-    assert_eq!(found.unresolved, None);
-    assert_eq!(
-        found.named,
-        [Named {
-            path: PathBuf::from(at("meld")),
-            role: Role::Plain
-        }]
-    );
-    assert!(
-        named("meld $LOCAL/x", &cx(&data, None))
-            .unresolved
-            .is_some()
-    );
-    assert!(
-        found_line_unresolved("meld $LOCAL"),
-        "data only where the key says so"
-    );
-}
-
-fn found_line_unresolved(line: &str) -> bool {
-    found(line).unresolved.is_some()
+    assert_eq!(set(&found, Role::Plain), at(&["meld"]));
 }
 
 #[test]
-fn an_assignment_names_each_folder_of_its_list() {
-    assert_eq!(paths("PATH=./bin:$PATH tool"), [at("./bin"), at("tool")]);
+fn an_assignment_names_its_value_and_each_part() {
+    assert_eq!(paths("PATH=./bin:$PATH tool"), at(&["./bin", "tool"]));
     assert_eq!(
         paths("export PATH=\"node_modules/.bin:$PATH\""),
-        [at("node_modules/.bin")]
+        at(&["export", "node_modules/.bin"])
     );
     assert_eq!(
         paths("A=~/x:~/y ./run"),
-        ["/h/x".to_owned(), "/h/y".into(), at("./run")]
+        at(&["A=/h/x:/h/y", "/h/x:/h/y", "/h/x", "/h/y", "./run"])
     );
-    assert!(found_line_unresolved("PATH=$OTHER:./bin tool"));
+    assert_eq!(
+        paths("env 'PATH=./bin:/usr/bin' evil"),
+        at(&[
+            "env",
+            "PATH=./bin:/usr/bin",
+            "./bin:/usr/bin",
+            "./bin",
+            "/usr/bin",
+            "evil"
+        ])
+    );
+    assert!(paths("PATH+=:./bin evil").contains(&at(&["./bin"]).pop_first().unwrap()));
 }
 
 #[test]
-fn options_placeholders_urls_reserved_words_and_builtins_name_nothing() {
+fn options_placeholders_and_urls_are_protected_too() {
     assert_eq!(
-        paths(
-            "./lint --fix -x --config=tools/c.json --url=https://e.example/x %f https://e.example/y key=v/w"
-        ),
-        [at("./lint"), at("tools/c.json"), at("key=v/w"), at("v/w")]
+        paths("./lint --fix -x --config=tools/c.json %f https://e.example/y key=v/w"),
+        at(&[
+            "./lint",
+            "tools/c.json",
+            "%f",
+            "https://e.example/y",
+            "key=v/w",
+            "v/w"
+        ])
     );
     assert_eq!(
-        paths("if [ -f ./x ]; then ./y; else echo no; fi; while true; do ./z; done"),
-        [at("./y"), at("./z")]
+        paths("make -fbuild/Makefile; awk -f./evil.awk; node -r./x"),
+        at(&[
+            "make",
+            "GNUmakefile",
+            "makefile",
+            "Makefile",
+            "build/Makefile",
+            "awk",
+            "./evil.awk",
+            "node",
+            "./x"
+        ])
     );
     assert_eq!(
-        paths("f() { ./a; }; f"),
-        [at("f"), at("./a"), at("f")],
-        "a function's name is protected like any bare word"
+        paths("if [ -f ./x ]; then ./y; fi"),
+        at(&["[", "./x", "]", "./y"])
     );
 }
 
+/// The reviewers' lines that carry another line in a quoted word.
 #[test]
-fn what_a_builtin_prints_is_no_file_but_where_it_writes_is() {
-    assert_eq!(
-        paths("echo \"a/b c\" >./log; printf '%s' x/y 2>./err; exit 1"),
-        [at("./log"), at("./err")]
-    );
+fn a_line_inside_a_quoted_word_is_read() {
+    for (line, inner) in [
+        ("flock x sh -c './evil arg'", "./evil"),
+        ("git rebase -x './evil arg'", "./evil"),
+        ("env 0=1 sh -c './evil arg'", "./evil"),
+        ("setsid sh -c './evil arg'", "./evil"),
+        ("exec sh -c 'cd sub && ./evil x'", "sub"),
+    ] {
+        assert!(
+            paths(line).contains(&at(&[inner]).pop_first().unwrap()),
+            "{line}"
+        );
+    }
 }
 
 #[test]
-fn a_nested_substitution_leaves_its_word_unresolved_and_the_rest_read() {
-    let found =
-        found("s=$(dirname \"$(dirname \"$0\")\")/x\nexport PATH=\"node_modules/.bin:$PATH\"");
-    assert!(found.unresolved.is_some());
-    let named: Vec<String> = found
-        .named
+fn a_git_c_anywhere_in_a_git_line_is_a_setting() {
+    let found = found("git -C sub -c core.fsmonitor=./fsm status -c x");
+    let nested: Vec<(&str, Option<&str>)> = found
+        .nested
         .iter()
-        .map(|n| n.path.display().to_string())
+        .map(|n| (n.key.as_str(), n.value.as_deref()))
         .collect();
-    assert_eq!(named, [at("node_modules/.bin")]);
+    assert_eq!(nested, [("core.fsmonitor", Some("./fsm")), ("x", None)]);
 }
 
 #[test]
@@ -245,49 +216,22 @@ fn a_credential_helpers_name_is_no_file() {
     let mut cx = cx(&[], None);
     cx.program_is_named = false;
     let found = named("store --file=./creds", &cx);
-    assert_eq!(found.unresolved, None);
-    assert_eq!(
-        found.named,
-        [Named {
-            path: PathBuf::from(at("./creds")),
-            role: Role::Plain
-        }]
-    );
+    assert_eq!(set(&found, Role::Plain), at(&["./creds"]));
 }
 
 #[test]
-fn a_cd_to_the_root_and_a_sourced_file_are_read() {
+fn a_sourced_file_is_marked_and_a_hooks_folder_is_known() {
     let found = found("cd \"$PWD\" && . ./env.sh && source lib.sh && ./run");
-    assert_eq!(found.unresolved, None);
-    assert_eq!(
-        found.named,
-        [
-            Named {
-                path: PathBuf::from(at("./env.sh")),
-                role: Role::Sourced
-            },
-            Named {
-                path: PathBuf::from(at("lib.sh")),
-                role: Role::Sourced
-            },
-            Named {
-                path: PathBuf::from(at("./run")),
-                role: Role::Plain
-            },
-        ]
-    );
+    assert_eq!(set(&found, Role::Sourced), at(&["./env.sh", "lib.sh"]));
     let dir = Path::new("/w/p/.husky/_");
     let stub = named(". \"$(dirname \"$0\")/h\"", &cx(&[], Some(dir)));
-    assert_eq!(stub.unresolved, None);
-    assert_eq!(
-        stub.named,
-        [Named {
-            path: PathBuf::from("/w/p/.husky/_/h"),
-            role: Role::Sourced
-        }]
-    );
+    assert_eq!(set(&stub, Role::Sourced), at(&[".husky/_/h"]));
     assert!(
-        found_line_unresolved(". \"$(dirname \"$0\")/h\""),
+        set(&found_in_no_hook(), Role::Sourced).is_empty(),
         "$0 only in a hook file"
     );
+}
+
+fn found_in_no_hook() -> Found {
+    found(". \"$(dirname \"$0\")/h\"")
 }

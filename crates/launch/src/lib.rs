@@ -336,6 +336,11 @@ pub mod tools;
 pub fn plan(settings: &settings::Settings) -> Result<String, owner::Error> {
     let git = settings.git();
     owner::read(&git, &settings.project)?;
-    let report = protect::find(&git, &settings.project, &settings.protect)?;
+    let report = protect::find(
+        &git,
+        &settings.project,
+        &settings.protect,
+        &settings.inert_programs,
+    )?;
     report.json(None)
 }

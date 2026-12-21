@@ -38,7 +38,12 @@ pub fn prepare(settings: &Settings) -> Result<Prepared, Error> {
     if let Some(owner) = &owner {
         crate::settings::apart_on_disk(private.root(), &owner.common_dir)?;
     }
-    let report = protect::find(&git, &settings.project, &settings.protect)?;
+    let report = protect::find(
+        &git,
+        &settings.project,
+        &settings.protect,
+        &settings.inert_programs,
+    )?;
     write_report(settings, &report.json(None)?)?;
     botgit::ensure(&private.git(), owner.as_ref())?;
     let mount = private.mount();
@@ -85,10 +90,10 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
     let args =
         crate::mcp::strip_servers(args, &settings.strip_mcp_servers).map_err(|e| error!("{e}"))?;
     let prepared = prepare(settings)?;
-    if settings.refuse_unresolved && !prepared.report.unresolved.is_empty() {
+    if settings.refuse_reported && !prepared.report.reported.is_empty() {
         return Err(error!(
-            "the owner's git config holds {} values the launcher cannot follow, listed in {}, and refuse_unresolved is set",
-            prepared.report.unresolved.len(),
+            "the owner's git config holds {} values the launcher cannot prove inert, listed in {}, and refuse_reported is set",
+            prepared.report.reported.len(),
             private.report().display()
         ));
     }
@@ -124,10 +129,15 @@ fn text(args: Vec<std::ffi::OsString>) -> Result<Vec<String>, Error> {
 }
 
 /// Reads the owner's config again once the bot has ended, and records in `protected.json` the
-/// paths it names now that the run's list did not, and the values unresolved now that were not:
-/// they changed while the bot could write them. Nothing is refused for it.
+/// paths it names now that the run's list did not, and the values reported now that were not, or
+/// whose bytes changed: they changed while the bot could write them. Nothing is refused for it.
 fn recheck(settings: &Settings, before: &Report) -> Result<(), Error> {
-    let after = protect::find(&settings.git(), &settings.project, &settings.protect);
+    let after = protect::find(
+        &settings.git(),
+        &settings.project,
+        &settings.protect,
+        &settings.inert_programs,
+    );
     if let Err(e) = &after {
         eprintln!("foldbots-launch: the owner's config could not be read again after the run: {e}");
     }

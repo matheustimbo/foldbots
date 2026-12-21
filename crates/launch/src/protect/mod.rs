@@ -1,37 +1,37 @@
-//! The work-tree files the owner's git config makes git run or read as code, found before the
-//! bot starts, so the filter makes them read-only to the bot.
+//! The owner's git config, read before the bot starts: which values the owner is told about,
+//! and the work-tree files to make read-only to the bot.
 //!
-//! This is best effort. The launcher runs `git config -z --show-origin --list --includes` in
-//! the owner's project and reads each setting `keys` names, and each value ends one of three
-//! ways:
-//! - protected: every path it names inside the project, with every symlink met on the way;
-//! - outside: it names nothing inside the project;
-//! - unresolved: what it names is not known before it runs (a variable, a glob, a nested
-//!   shell). The report lists it by key and origin, never by value, which may hold a secret.
+//! The launcher runs `git config -z --show-origin --list --includes` in the owner's project and
+//! reads each setting `keys` names. Each value ends one of two ways (`inert`):
+//! - quiet: the launcher proves it runs nothing from the project. Only a short list of strict
+//!   forms counts as proof: an inert program from a short list, alone or with the option words
+//!   it takes, or a path that ends outside the project;
+//! - reported: everything else. The report lists it by key and origin, never by value, which
+//!   may hold a secret, with a reason from a closed set: `runs a project file`, `runs a shell
+//!   line`, `program not on the inert list`, `could not be read`.
 //!
-//! A command line resolves only when every part of it is a form `shell` and `shell::classify` list,
-//! and is unresolved otherwise: the reader refuses what it does not model. In a line that resolves,
-//! each word that is not an option, a placeholder or a URL is a path relative to the project root,
-//! where git runs it, whether or not the path exists. So a bare word protects a file of that name
-//! at the root, and a word naming a folder protects the folder: `PATH=./bin:$PATH tool` protects
-//! `bin` and a root file `tool`. This over-protects: an alias `!prettier --check src` keeps the bot from
-//! writing `src` and a root file `prettier`, and the report names each. A path that does not exist
-//! yet is protected at its first missing part, which the bot then cannot make.
+//! On top, as a best effort for every value, the paths it may name are protected (`shell` finds
+//! them): each word that is not an option is a path from the project root, where git runs it,
+//! whether or not it exists, so a bare word protects a file of that name at the root and a word
+//! naming a folder protects the folder: `PATH=./bin:$PATH tool` protects `bin` and a root file
+//! `tool`. This over-protects: an alias `!prettier --check src` keeps the bot from writing `src`.
+//! A path that does not exist yet is protected at its first missing part, which the bot then
+//! cannot make. A reported value may run project files that are not protected: what a program
+//! goes on to run (a hook that runs `npm run lint` runs what `package.json` says) is not followed.
 //!
-//! The hooks folder's hook files are walked like any path and read for what they source or run
-//! (`hooks`). What a command goes on to run is not followed further: a hook that runs `npm run
-//! lint` runs what `package.json` says, and `package.json` stays writable; `npm` itself, like
-//! every build tool and interpreter that takes code, leaves the value unresolved.
+//! A hooks folder inside the project is reported, whatever it holds; its folder, its hook files,
+//! walked like any path, and what they source or run are protected (`hooks`).
 //!
-//! The filter takes UTF-8 paths. A path whose name is not UTF-8 is protected at the folder
-//! above that name, and the value is unresolved.
+//! The filter takes UTF-8 paths. A path whose name is not UTF-8 is protected at the folder above
+//! that name, and the value is reported.
 //!
-//! The list is a snapshot taken before the bot starts. The bot can write files the snapshot
-//! did not name, and a later read of the config may name more; the launcher reads it again
-//! when the run ends and reports what is new as changed while the bot could write it.
+//! The list is a snapshot taken before the bot starts. The launcher reads the config again when
+//! the run ends and reports as changed each path it names now and did not, and each value it
+//! reports now and did not report with the same bytes.
 
 mod derive;
 mod hooks;
+mod inert;
 mod keys;
 mod shell;
 mod walk;
@@ -44,11 +44,13 @@ use serde::Serialize;
 
 use crate::owner::{Error, Git, error};
 pub use derive::{is_bool, pathname};
+pub use inert::{Reason, is_program_name};
 pub use keys::Kind;
 
 /// The version of `protected.json`'s shape. 2: unresolved values, no values, `changed`. 3:
-/// `changed_unresolved`.
-pub const FORMAT: u32 = 3;
+/// `changed_unresolved`. 4: `reported` and `changed_reported` in their place: every value the
+/// launcher cannot prove inert, with a reason from a closed set.
+pub const FORMAT: u32 = 4;
 
 /// One protected path, relative to the project root, and why.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -67,12 +69,22 @@ pub enum Why {
     Config { key: String, origin: String },
 }
 
-/// A value whose paths are not known before it runs, by key and origin only.
+/// A value the owner should be told about, by key and origin only: never the value, which may
+/// hold a secret.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub struct Unresolved {
+pub struct Reported {
     pub key: String,
     pub origin: String,
-    pub reason: String,
+    pub reason: Reason,
+}
+
+/// One value read, in memory only: its bytes as a digest, and why it is reported, if it is.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Judged {
+    key: String,
+    origin: String,
+    digest: u64,
+    reason: Option<Reason>,
 }
 
 /// One line of `git config -z --show-origin --list`.
@@ -84,19 +96,26 @@ pub struct Entry {
     pub value: Option<String>,
 }
 
-/// What the owner's config makes the launcher protect.
+/// What the owner's config makes the launcher protect, and what it reports.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Report {
     pub protected: Vec<Protected>,
-    pub unresolved: Vec<Unresolved>,
+    pub reported: Vec<Reported>,
+    judged: Vec<Judged>,
 }
 
 impl Report {
-    /// `protected.json`: this report, and after a run, the paths and the unresolved values
-    /// found since.
+    /// `protected.json`: this report, and after a run, the paths and the reported values found
+    /// since. A value counts as changed when its key and origin are new, when it was quiet
+    /// before, or when its bytes changed.
     pub fn json(&self, after: Option<&Result<Report, Error>>) -> Result<String, Error> {
         let before: BTreeSet<&str> = self.protected.iter().map(|p| p.path.as_str()).collect();
-        let (changed, changed_unresolved) = match after {
+        let was_reported = |j: &Judged| {
+            self.judged.iter().any(|b| {
+                b.reason.is_some() && (&b.key, &b.origin, b.digest) == (&j.key, &j.origin, j.digest)
+            })
+        };
+        let (changed, changed_reported) = match after {
             Some(Ok(after)) => (
                 Some(
                     after
@@ -105,22 +124,16 @@ impl Report {
                         .filter(|p| !before.contains(p.path.as_str()))
                         .collect(),
                 ),
-                Some(
-                    after
-                        .unresolved
-                        .iter()
-                        .filter(|u| !self.unresolved.contains(u))
-                        .collect(),
-                ),
+                Some(reported(after.judged.iter().filter(|j| !was_reported(j)))),
             ),
             _ => (None, None),
         };
         let json = Json {
             format: FORMAT,
             protected: &self.protected,
-            unresolved: &self.unresolved,
+            reported: &self.reported,
             changed,
-            changed_unresolved,
+            changed_reported,
             changed_unknown: match after {
                 Some(Err(e)) => Some(&e.0),
                 _ => None,
@@ -130,18 +143,31 @@ impl Report {
     }
 }
 
+/// The reported values among `judged`, once each by key, origin and reason.
+fn reported<'a>(judged: impl Iterator<Item = &'a Judged>) -> Vec<Reported> {
+    let set: BTreeSet<Reported> = judged
+        .filter_map(|j| {
+            j.reason.map(|reason| Reported {
+                key: j.key.clone(),
+                origin: j.origin.clone(),
+                reason,
+            })
+        })
+        .collect();
+    set.into_iter().collect()
+}
+
 #[derive(Serialize)]
 struct Json<'a> {
     format: u32,
     protected: &'a [Protected],
-    unresolved: &'a [Unresolved],
+    reported: &'a [Reported],
     /// Paths the config names after the run and did not before it.
     #[serde(skip_serializing_if = "Option::is_none")]
     changed: Option<Vec<&'a Protected>>,
-    /// Values unresolved after the run that were not before it: new, or changed so the
-    /// launcher no longer follows them.
+    /// Values reported after the run that were not before it: new, quiet before, or changed.
     #[serde(skip_serializing_if = "Option::is_none")]
-    changed_unresolved: Option<Vec<&'a Unresolved>>,
+    changed_reported: Option<Vec<Reported>>,
     /// Why the config could not be read after the run.
     #[serde(skip_serializing_if = "Option::is_none")]
     changed_unknown: Option<&'a String>,
@@ -150,9 +176,15 @@ struct Json<'a> {
 /// How deep included files are read: git's own limit, 10 (measured, `exp/git-facts.out`).
 const INCLUDE_DEPTH: usize = 10;
 
-/// Everything to protect in `project`: the engine's files, then what the owner's config names.
-pub fn find(git: &Git, project: &Path, engine: &[String]) -> Result<Report, Error> {
-    let mut deriver = derive::Deriver::new(project, &git.home)?;
+/// Everything to protect in `project`: the engine's files, then what the owner's config names;
+/// and every value of it the launcher reports. `inert`: the owner's own inert programs.
+pub fn find(
+    git: &Git,
+    project: &Path,
+    engine: &[String],
+    inert: &[String],
+) -> Result<Report, Error> {
+    let mut deriver = derive::Deriver::new(project, &git.home, inert)?;
     for path in engine {
         deriver.engine(path)?;
     }
@@ -170,7 +202,8 @@ pub fn find(git: &Git, project: &Path, engine: &[String]) -> Result<Report, Erro
     }
     Ok(Report {
         protected: deriver.protected.into_iter().collect(),
-        unresolved: deriver.unresolved.into_iter().collect(),
+        reported: reported(deriver.judged.iter()),
+        judged: deriver.judged,
     })
 }
 

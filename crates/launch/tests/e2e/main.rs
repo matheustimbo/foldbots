@@ -45,8 +45,8 @@ const TESTS: &[(&str, fn())] = &[
     ("history_inside_a_plain_folder", inside::history_plain),
     ("husky_hooks_path_is_protected_and_listed", inside::husky),
     (
-        "unresolved_values_stop_the_start_only_when_asked",
-        protect::unresolved_values_stop_the_start_only_when_asked,
+        "reported_values_stop_the_start_only_when_asked",
+        protect::reported_values_stop_the_start_only_when_asked,
     ),
     (
         "a_config_changed_during_the_run_is_reported",
