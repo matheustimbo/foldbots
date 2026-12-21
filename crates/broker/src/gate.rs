@@ -143,11 +143,7 @@ pub enum AuthorizeError {
 /// What a checked call still has to do once the lock is released.
 enum Plan {
     Answer(Value),
-    /// `all` for an unfiltered listing, which leaves out the projects the engine fails on.
-    List {
-        projects: Vec<ProjectId>,
-        all: bool,
-    },
+    List(Vec<ProjectId>),
     Read(ThreadId),
     Launch(Launch),
 }
@@ -305,7 +301,7 @@ impl<E: Engine> Broker<E> {
         }
         let (verdict, value) = match plan {
             Plan::Answer(value) => (Verdict::Allowed, Some(value)),
-            Plan::List { projects, all } => match self.list(bot, &projects, all, &slot).await {
+            Plan::List(projects) => match self.list(bot, &projects, &slot).await {
                 Ok((value, None)) => (Verdict::Allowed, Some(value)),
                 Ok((value, Some(failure))) => (Verdict::Partial(failure), Some(value)),
                 Err(reason) => (Verdict::Refused(reason), None),
@@ -370,10 +366,7 @@ impl<E: Engine> Broker<E> {
                 project: Some(project),
             } => {
                 if mine.may(&project, Access::Read) {
-                    Ok(Plan::List {
-                        projects: vec![project],
-                        all: false,
-                    })
+                    Ok(Plan::List(vec![project]))
                 } else {
                     Err(Reason::OutOfScope)
                 }
@@ -385,10 +378,9 @@ impl<E: Engine> Broker<E> {
             {
                 Err(Reason::OutOfScope)
             }
-            Call::ListThreads { project: None } => Ok(Plan::List {
-                projects: mine.readable().cloned().collect(),
-                all: true,
-            }),
+            Call::ListThreads { project: None } => {
+                Ok(Plan::List(mine.readable().cloned().collect()))
+            }
             Call::ReadThread { thread } => Ok(Plan::Read(thread)),
             Call::Launch {
                 launch,

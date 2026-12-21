@@ -60,7 +60,12 @@ enum Serves {
     Serially,
     /// Reads every request and answers none, interrupts included.
     Never,
+    /// Every request at once, a locate at once and a read's fetch after `SLOW_FETCH`.
+    SlowFetches,
 }
+
+/// What a read's fetch takes under [`Serves::SlowFetches`].
+const SLOW_FETCH: Duration = Duration::from_millis(500);
 
 /// T3 Code's answer to a thread projection: thread `t-<project>` lives in `p-<project>`.
 fn projection(payload: &Value) -> Value {
@@ -80,12 +85,13 @@ async fn server(serves: Serves) -> (T3Client, Seen) {
         let seen = shared.clone();
         async move {
             let (mut sink, mut source) = ws.split();
-            let (queue, mut work) = mpsc::unbounded_channel::<Value>();
+            // Each request with the work it still takes, answered in the order it comes.
+            let (queue, mut work) = mpsc::unbounded_channel::<(Duration, Value)>();
             let worker = {
                 let seen = seen.clone();
                 tokio::spawn(async move {
-                    while let Some(frame) = work.recv().await {
-                        tokio::time::sleep(WORK).await;
+                    while let Some((takes, frame)) = work.recv().await {
+                        tokio::time::sleep(takes).await;
                         let id = frame["id"].as_str().unwrap_or_default();
                         let value = match frame["tag"].as_str() {
                             Some("orchestration.dispatchCommand") => json!({ "sequence": 1 }),
@@ -114,8 +120,21 @@ async fn server(serves: Serves) -> (T3Client, Seen) {
                 seen.received.fetch_add(1, Ordering::SeqCst);
                 let now = seen.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
                 seen.most.fetch_max(now, Ordering::SeqCst);
-                if serves == Serves::Serially {
-                    let _ = queue.send(frame);
+                match serves {
+                    Serves::Serially => {
+                        let _ = queue.send((WORK, frame));
+                    }
+                    Serves::SlowFetches => {
+                        let fetch = frame["payload"]["fields"] == json!(["messages"]);
+                        let queue = queue.clone();
+                        tokio::spawn(async move {
+                            if fetch {
+                                tokio::time::sleep(SLOW_FETCH).await;
+                            }
+                            let _ = queue.send((Duration::ZERO, frame));
+                        });
+                    }
+                    Serves::Never => {}
                 }
             }
             worker.abort();
@@ -263,6 +282,24 @@ async fn hang_ups_never_put_more_than_the_bound_of_one_bot_in_flight() {
         refused(&broker, "green", Reason::Busy) > 0,
         "the bound never held a call back"
     );
+}
+
+/// Against a server that answers a locate at once and works on a fetch for a while, a bot that
+/// hangs up at each fetch still has no more than its bound of fetches in flight.
+#[tokio::test(flavor = "multi_thread")]
+async fn hang_ups_at_a_reads_fetch_never_put_more_than_the_bound_in_flight() {
+    let (client, seen) = server(Serves::SlowFetches).await;
+    let (broker, _dir) = broker_over(engine(client));
+    let green = BotId::new("green");
+    for _ in 0..30 {
+        hang_up_after(&broker, &green, &seen, read("t-green"), 2).await;
+    }
+    assert!(
+        seen.most() <= MAX_ENGINE_CALLS_PER_BOT,
+        "{} requests of one bot in flight at the server",
+        seen.most()
+    );
+    until("the server is idle", || seen.in_flight() == 0).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

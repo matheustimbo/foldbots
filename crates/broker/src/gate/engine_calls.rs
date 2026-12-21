@@ -37,15 +37,13 @@ impl<E: Engine> Broker<E> {
     /// and what it answered is shown only for the projects the bot still reads once every answer
     /// is in. A listing left with none of its projects readable is refused.
     ///
-    /// A named listing (`all` false) the engine fails on is refused. An unfiltered one leaves out
-    /// each project the engine fails on, and the projects a passed deadline left unasked, and
-    /// returns with its answer the first failure's reason; it is refused only when that leaves
-    /// nothing to show.
+    /// A project the engine fails on is left out, and so are the projects a passed deadline left
+    /// unasked; the answer comes with the first failure's reason. The listing is refused only
+    /// when that leaves nothing to show, as it does for a listing of one named project.
     pub(super) async fn list(
         &self,
         bot: &BotId,
         projects: &[ProjectId],
-        all: bool,
         slot: &Slot,
     ) -> Result<(Value, Option<Reason>), Reason> {
         let deadline = Instant::now() + self.0.timing.call_deadline;
@@ -65,14 +63,13 @@ impl<E: Engine> Broker<E> {
                     room -= entries.len();
                     answered.push((project, entries));
                 }
-                Err(reason) if all => {
+                Err(reason) => {
                     failed.get_or_insert(reason);
                     // No time is left for the others.
                     if reason == Reason::Deadline {
                         break;
                     }
                 }
-                Err(reason) => return Err(reason),
             }
         }
         let state = self.lock();

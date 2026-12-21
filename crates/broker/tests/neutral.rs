@@ -31,7 +31,8 @@ const NAMED_BEFORE_THE_RULE: [&str; 9] = [
 ///   `T3Code`, `t3.json` and `t30` match, and `t3x` does not.
 fn names_the_engine(line: &str) -> bool {
     let bytes = line.as_bytes();
-    let starts = |i: usize| i == 0 || bytes[i - 1] == b'_' || !bytes[i - 1].is_ascii_alphanumeric();
+    // `_` is not alphanumeric, so a part after `_` starts here too.
+    let starts = |i: usize| i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
     (0..bytes.len().saturating_sub(1)).any(|i| {
         bytes[i].eq_ignore_ascii_case(&b't')
             && bytes[i + 1] == b'3'

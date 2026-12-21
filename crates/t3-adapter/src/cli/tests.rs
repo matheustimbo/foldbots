@@ -102,6 +102,28 @@ async fn a_timed_out_cli_is_stopped_with_its_whole_process_group() {
     );
 }
 
+/// A timed-out command is gone when the call returns, not left to a stop that starts after the
+/// call ended. The stand-in ignores SIGTERM, so it dies only at the SIGKILL after the grace.
+#[tokio::test]
+async fn a_timed_out_command_is_gone_when_the_call_returns() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let cli = stand_in(
+        dir.path(),
+        "trap '' TERM\necho $$ > \"$PID_FILE\"\nexec /usr/bin/sleep 300\n",
+    )
+    .with_timeout(Duration::from_millis(300));
+    let result = cli.stdout("listing", &["x"], Slot::untracked()).await;
+    let pid = written(dir.path(), "PID_FILE").await;
+    let dead_at_return = !alive(&pid);
+    let survived = outlived(&pid).await;
+    assert!(
+        matches!(result, Err(T3Error::Cli { ref detail, .. }) if detail == "timed out"),
+        "{result:?}"
+    );
+    assert!(dead_at_return, "the call returned with {pid} still alive");
+    assert!(!survived, "the command {pid} outlived its timeout");
+}
+
 /// A caller that drops the call, as an outer timeout does, stops the group like a timeout
 /// does: SIGTERM first, so the wrapper can tidy up, and nothing of the group left after.
 #[tokio::test]
