@@ -290,3 +290,85 @@ async fn a_launch_creates_the_thread_and_its_first_message() {
     })
     .await;
 }
+
+/// Registering a bot writes its own provider instance, whose binary is the program the node
+/// made, and keeps every instance the owner already had.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn registering_a_bot_writes_its_instance_and_keeps_the_owners() {
+    use broker::{ProviderStart, Provision};
+    use t3_adapter::ids::ProviderInstanceId;
+    use t3_adapter::model::{ProviderInstance, ProviderInstanceConfig};
+    use t3_adapter::rpc::{GetSettings, SettingsPatch, UpdateSettings};
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let admin = lab
+            .client(&[
+                Scope::OrchestrationRead,
+                Scope::SettingsWrite,
+                Scope::ProvidersManage,
+            ])
+            .await;
+        let owners = ProviderInstanceId::new("claudeAgent_owner");
+        let owner_instance = ProviderInstance {
+            driver: "claudeAgent".into(),
+            enabled: true,
+            config: ProviderInstanceConfig::default(),
+        };
+        let patch = SettingsPatch {
+            provider_instances: Some(BTreeMap::from([(owners.clone(), owner_instance.clone())])),
+        };
+        admin
+            .call(UpdateSettings { patch })
+            .await
+            .expect("the owner's instance");
+
+        let client = lab
+            .client(&[
+                Scope::OrchestrationRead,
+                Scope::OrchestrationOperate,
+                Scope::SettingsWrite,
+                Scope::ProvidersManage,
+            ])
+            .await;
+        let engine = engine(&lab, client);
+        let program = lab.dir().join("run/green/provider");
+        engine
+            .register(
+                &BotId::new("green"),
+                &ProviderStart {
+                    program: program.clone(),
+                },
+            )
+            .await
+            .expect("register");
+
+        let read = admin
+            .call(GetSettings {})
+            .await
+            .expect("server.getSettings");
+        let ours = read
+            .provider_instances
+            .get(&t3_adapter::engine::instance_for(&BotId::new("green")))
+            .expect("the bot's instance");
+        assert_sent!(ours.driver.as_str(), "claudeAgent", "the bot's driver");
+        assert_sent!(ours.enabled, true, "the bot's instance is on");
+        assert_sent!(
+            ours.config.binary_path.as_ref(),
+            Some(&program),
+            "the bot's binary"
+        );
+        assert_sent!(
+            read.provider_instances.get(&owners),
+            Some(&owner_instance),
+            "the owner's instance is kept"
+        );
+        assert_sent!(
+            engine.tool_servers(),
+            vec![t3_adapter::engine::TOOL_SERVER.to_owned()],
+            "the tool server"
+        );
+        lab.finish().await;
+    })
+    .await;
+}

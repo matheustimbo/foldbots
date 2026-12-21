@@ -25,6 +25,16 @@
 //!   instance in [`T3Engine::new`]'s table cannot launch. If the call is dropped between the two
 //!   commands, the thread exists with no message.
 //!
+//! - **Registering** a bot ([`broker::Provision`]) writes the provider instance
+//!   [`instance_for`] names into T3 Code's settings: the `claudeAgent` driver, on, with the
+//!   node's program as its binary. It reads the settings first and writes them back whole with
+//!   that one instance set, so the owner's other instances stay; an owner who edits the settings
+//!   between the read and the write loses that edit. The session needs `settings:write` and
+//!   `providers:manage` besides `orchestration:read` and `orchestration:operate`.
+//! - **The tool server** T3 Code hands a `claudeAgent` provider is [`TOOL_SERVER`], in its
+//!   `--mcp-config` argument, with a bearer token in its headers: the name is read from the
+//!   0.1.17 binary, which builds `mcpServers: {"t3-code": {...}}`.
+//!
 //! The shapes read here are pinned against the stable T3 Code by the contract suite
 //! (`engine_contract` in `tests/contract.rs`).
 //!
@@ -38,7 +48,10 @@
 
 use std::collections::HashMap;
 
-use broker::{BotId, Engine, EngineError, Launch, Message, Role, Slot, ThreadEntry, ThreadView};
+use broker::{
+    BotId, Engine, EngineError, Launch, Message, ProviderStart, Provision, Role, Slot, ThreadEntry,
+    ThreadView,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -49,12 +62,28 @@ use crate::command::{
     Command, DispatchMode, InteractionMode, MessageDispatch, ModelSelection, RuntimeMode,
     ThreadCreate,
 };
-use crate::ids::{CommandId, MessageId, ProjectId, ThreadId};
-use crate::model::{self, Actor, CreationSource, ThreadProjection};
-use crate::rpc::{DispatchCommand, GetThreadProjection, GetThreadSummary};
+use crate::ids::{CommandId, MessageId, ProjectId, ProviderInstanceId, ThreadId};
+use crate::model::{
+    self, Actor, CreationSource, ProviderInstance, ProviderInstanceConfig, ThreadProjection,
+};
+use crate::rpc::{
+    DispatchCommand, GetSettings, GetThreadProjection, GetThreadSummary, SettingsPatch,
+    UpdateSettings,
+};
 
 /// The title of a launched thread whose bot gave none.
 pub const DEFAULT_TITLE: &str = "Delegated work";
+
+/// The tool server T3 Code hands each `claudeAgent` provider, by its name in `mcpServers`.
+pub const TOOL_SERVER: &str = "t3-code";
+
+/// The driver of every bot's provider instance: the only provider kind a confined bot runs.
+pub const BOT_DRIVER: &str = "claudeAgent";
+
+/// The provider instance that runs `bot`'s threads: `claudeAgent_foldbots_<bot>`.
+pub fn instance_for(bot: &BotId) -> ProviderInstanceId {
+    ProviderInstanceId::new(format!("{BOT_DRIVER}_foldbots_{bot}"))
+}
 
 pub struct T3Engine {
     client: T3Client,
@@ -137,6 +166,40 @@ impl Engine for T3Engine {
                 .map_err(|_| EngineError)?;
         }
         broker::ThreadId::parse(thread.as_str()).map_err(|_| EngineError)
+    }
+}
+
+impl Provision for T3Engine {
+    fn tool_servers(&self) -> Vec<String> {
+        vec![TOOL_SERVER.to_owned()]
+    }
+
+    async fn register(&self, bot: &BotId, start: &ProviderStart) -> Result<(), EngineError> {
+        let mut instances = self
+            .client
+            .call(GetSettings {})
+            .await
+            .map_err(|_| EngineError)?
+            .provider_instances;
+        instances.insert(
+            instance_for(bot),
+            ProviderInstance {
+                driver: BOT_DRIVER.into(),
+                enabled: true,
+                config: ProviderInstanceConfig {
+                    binary_path: Some(start.program.clone()),
+                    home_path: None,
+                },
+            },
+        );
+        let patch = SettingsPatch {
+            provider_instances: Some(instances),
+        };
+        self.client
+            .call(UpdateSettings { patch })
+            .await
+            .map(|_| ())
+            .map_err(|_| EngineError)
     }
 }
 

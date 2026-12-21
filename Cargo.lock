@@ -1660,6 +1660,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "service",
  "tempfile",
  "thiserror",
  "tokio",

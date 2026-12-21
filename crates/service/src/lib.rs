@@ -181,14 +181,15 @@ impl<E: Engine> Node<E> {
 }
 
 /// Runs the node from the configuration at `path` until SIGTERM or SIGINT, and reloads the policy
-/// on SIGHUP. `engine` builds the engine from the configuration's `engine` section. Every line it
-/// prints goes to standard error and starts with `foldbots-node:`. Returns the process's exit
-/// status: 0 after a stop by signal, 2 for a configuration or start it refuses, 1 when no bot
-/// runs.
-pub fn run<E, F>(path: &std::path::Path, engine: F) -> std::process::ExitCode
+/// on SIGHUP. `engine` builds the engine, in the runtime, from the configuration's `engine`
+/// section and the ids of the bots that passed its checks. Every line it prints goes to standard
+/// error and starts with `foldbots-node:`. Returns the process's exit status: 0 after a stop by
+/// signal, 2 for a configuration or start it refuses, 1 when no bot runs.
+pub fn run<E, F, Fut>(path: &std::path::Path, engine: F) -> std::process::ExitCode
 where
     E: Engine + Provision,
-    F: FnOnce(&serde_json::Value) -> Result<E, String>,
+    F: FnOnce(serde_json::Value, Vec<BotId>) -> Fut,
+    Fut: Future<Output = Result<E, String>>,
 {
     use std::process::ExitCode;
     let say = |line: &str| eprintln!("foldbots-node: {line}");
@@ -196,13 +197,6 @@ where
         Ok(config) => config,
         Err(e) => {
             say(&e.to_string());
-            return ExitCode::from(2);
-        }
-    };
-    let engine = match engine(&config.engine) {
-        Ok(engine) => engine,
-        Err(e) => {
-            say(&format!("the engine: {e}"));
             return ExitCode::from(2);
         }
     };
@@ -225,6 +219,14 @@ where
         ) else {
             say("cannot handle signals");
             return ExitCode::from(2);
+        };
+        let ids = config.bots.iter().map(|b| b.id.clone()).collect();
+        let engine = match engine(config.engine.clone(), ids).await {
+            Ok(engine) => engine,
+            Err(e) => {
+                say(&format!("the engine: {e}"));
+                return ExitCode::from(2);
+            }
         };
         let node = match Node::start(config, engine).await {
             Ok(node) => node,
