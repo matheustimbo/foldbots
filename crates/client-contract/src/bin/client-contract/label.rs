@@ -14,10 +14,10 @@
 )]
 
 use client_contract::{
-    Author, AwayKind, AwayNotice, Bot, BotActivity, BotColor, BotRequest, Channel, Cheek, Command,
-    CommandEnvelope, CommandRejection, Decision, Event, EventEnvelope, Eyes, Look, Message,
-    MessageState, Mouth, RequestAnswer, RequestDetail, RequestReply, Resolution, Shape,
-    SuspendReason, TaskState, Temperament,
+    Approval, Author, AwayKind, AwayNotice, Bot, BotActivity, BotColor, BotRequest, Channel, Cheek,
+    Command, CommandEnvelope, CommandRejection, Decision, Event, EventEnvelope, Eyes, Look,
+    Message, MessageState, Mouth, Refusal, Reply, ReplyEnvelope, RequestAnswer, RequestDetail,
+    RequestReply, Resolution, Shape, SuspendReason, TaskState, Temperament,
 };
 use serde_json::{Map, Value};
 
@@ -30,7 +30,13 @@ pub fn command(envelope: &CommandEnvelope) -> String {
         Command::RenameBot(_) => "renameBot".into(),
         Command::ReadMessages(_) => "readMessages".into(),
         Command::MarkRead(_) => "markRead".into(),
-        Command::AnswerBotRequest(answer) => format!("answerBotRequest {}", reply(&answer.reply)),
+        Command::AnswerBotRequest(answer) => {
+            format!("answerBotRequest {}", request_reply(&answer.reply))
+        }
+        Command::Hello(_) => "hello".into(),
+        Command::ReadState => "readState".into(),
+        Command::ReadRequest(_) => "readRequest".into(),
+        Command::DismissAway(_) => "dismissAway".into(),
         Command::Unknown(raw) => unknown(raw, "type"),
     }
 }
@@ -44,35 +50,49 @@ pub fn event(envelope: &EventEnvelope) -> String {
         }
         #[cfg(not(misuse = "missing_arm"))]
         Event::AuthorizationPending(_) => "authorizationPending".into(),
-        Event::StateRead(state) => {
-            let mut words = vec!["stateRead".to_string()];
-            words.extend(state.bots.iter().map(bot));
-            words.extend(state.channels.iter().map(channel));
-            words.extend(state.requests.iter().map(request));
-            words.push(away(state.away.as_ref()));
-            words.join(" ")
-        }
-        Event::MessagesRead(read) => {
-            let mut words = vec!["messagesRead".to_string()];
-            words.extend(read.messages.iter().map(message));
-            words.join(" ")
-        }
         Event::MessageCreated(created) => format!("messageCreated {}", message(&created.message)),
+        Event::MessageAppended(_) => "messageAppended".into(),
         Event::MessageFinished(_) => "messageFinished".into(),
         Event::MessageFailed(_) => "messageFailed".into(),
+        Event::ChannelPreviewChanged(changed) => {
+            format!("channelPreviewChanged {}", author(&changed.preview.author))
+        }
         Event::UnreadChanged(_) => "unreadChanged".into(),
         Event::BotChanged(changed) => format!("botChanged {}", bot(&changed.bot)),
         Event::BotActivityChanged(changed) => {
             format!("botActivityChanged {}", activity(&changed.activity))
         }
-        Event::BotRequestOpened(opened) => format!("botRequestOpened {}", request(&opened.request)),
+        Event::BotRequestOpened(_) => "botRequestOpened".into(),
         Event::BotRequestResolved(resolved) => {
             format!("botRequestResolved {}", resolution(&resolved.resolution))
         }
-        Event::CommandRejected(rejected) => {
+        Event::AwayDismissed(_) => "awayDismissed".into(),
+        Event::Unknown(raw) => unknown(raw, "type"),
+    }
+}
+
+pub fn reply(envelope: &ReplyEnvelope) -> String {
+    match &envelope.reply {
+        Reply::Welcome(_) => "welcome".into(),
+        Reply::StateRead(state) => {
+            let mut words = vec!["stateRead".to_string()];
+            words.extend(state.bots.iter().map(bot));
+            words.extend(state.channels.iter().map(channel));
+            words.extend(state.requests.iter().map(|_| "request".to_string()));
+            words.push(away(state.away.as_ref()));
+            words.join(" ")
+        }
+        Reply::MessagesRead(read) => {
+            let mut words = vec!["messagesRead".to_string()];
+            words.extend(read.messages.iter().map(message));
+            words.join(" ")
+        }
+        Reply::RequestRead(read) => format!("requestRead {}", request(&read.request)),
+        Reply::CommandAccepted(_) => "commandAccepted".into(),
+        Reply::CommandRejected(rejected) => {
             format!("commandRejected {}", rejection(&rejected.reason))
         }
-        Event::Unknown(raw) => unknown(raw, "type"),
+        Reply::Unknown(raw) => unknown(raw, "type"),
     }
 }
 
@@ -198,8 +218,28 @@ fn request(request: &BotRequest) -> String {
         RequestDetail::Unknown(raw) => unknown(raw, "kind"),
     };
     let mut words = vec!["request".to_string(), detail];
-    words.extend(request.answers.iter().map(answer));
+    words.extend(request.approvals.iter().map(approval));
+    words.extend(request.refusals.iter().map(refusal));
     words.join(" ")
+}
+
+fn approval(approval: &Approval) -> String {
+    match approval {
+        Approval::ApproveOnce => "approveOnce".into(),
+        Approval::ApproveForSession => "approveForSession".into(),
+        Approval::Reply => "reply".into(),
+        Approval::Unknown(value) => format!("?{}", value.as_str()),
+    }
+}
+
+fn refusal(refusal: &Refusal) -> String {
+    match refusal {
+        Refusal::Deny => "deny".into(),
+        Refusal::DenyWithNote => "denyWithNote".into(),
+        Refusal::CancelTask => "cancelTask".into(),
+        Refusal::Dismiss => "dismiss".into(),
+        Refusal::Unknown(value) => format!("?{}", value.as_str()),
+    }
 }
 
 fn answer(answer: &RequestAnswer) -> String {
@@ -215,7 +255,7 @@ fn answer(answer: &RequestAnswer) -> String {
     }
 }
 
-fn reply(reply: &RequestReply) -> String {
+fn request_reply(reply: &RequestReply) -> String {
     match reply {
         RequestReply::ApproveOnce => "approveOnce".into(),
         RequestReply::ApproveForSession => "approveForSession".into(),
@@ -234,6 +274,7 @@ fn resolution(resolution: &Resolution) -> String {
         Resolution::Engine(by) => format!("engine {}", answer(&by.answer)),
         Resolution::Expired => "expired".into(),
         Resolution::Withdrawn => "withdrawn".into(),
+        Resolution::TaskCancelled => "taskCancelled".into(),
         Resolution::Unknown(raw) => unknown(raw, "by"),
     }
 }
@@ -256,8 +297,13 @@ fn away(away: Option<&AwayNotice>) -> String {
 fn rejection(reason: &CommandRejection) -> String {
     match reason {
         CommandRejection::UnknownCommand => "unknownCommand".into(),
+        CommandRejection::UnsupportedVersion => "unsupportedVersion".into(),
+        CommandRejection::HelloFirst => "helloFirst".into(),
         CommandRejection::NotFound => "notFound".into(),
         CommandRejection::NotOffered => "notOffered".into(),
+        CommandRejection::RequestEnded => "requestEnded".into(),
+        CommandRejection::NotShown => "notShown".into(),
+        CommandRejection::IdReused => "idReused".into(),
         CommandRejection::Invalid => "invalid".into(),
         CommandRejection::Busy => "busy".into(),
         CommandRejection::Unknown(value) => format!("?{}", value.as_str()),

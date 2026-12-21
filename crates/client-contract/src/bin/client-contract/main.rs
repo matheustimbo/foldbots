@@ -19,8 +19,12 @@ mod fixtures;
 mod label;
 mod sequences;
 
-use client_contract::{CONTRACT_VERSION, CommandEnvelope, EventEnvelope};
-use fixtures::{Case, Envelope};
+use client_contract::{
+    CONTRACT_VERSION, CommandEnvelope, EventEnvelope, ReplyEnvelope, ServiceFrame,
+};
+use fixtures::Case;
+#[cfg(test)]
+use fixtures::Envelope;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::fs;
@@ -97,19 +101,17 @@ pub fn recording() -> Recording {
     let mut manifest = Map::new();
     let mut files = Recording::new();
     for fixture in fixtures::all() {
-        let label = match fixture.envelope {
-            Envelope::Command => label::command(
-                &decode::<CommandEnvelope>(&fixture.json).unwrap_or_else(|e| panic!("{e}")),
-            ),
-            Envelope::Event => label::event(
-                &decode::<EventEnvelope>(&fixture.json).unwrap_or_else(|e| panic!("{e}")),
-            ),
-        };
-        manifest.insert(fixture.name.into(), json!({
-            "envelope": match fixture.envelope { Envelope::Command => "command", Envelope::Event => "event" },
-            "label": label,
-            "cases": fixture.cases.iter().map(|c| c.name()).collect::<Vec<_>>(),
-        }));
+        let label = Decoded::read(fixture.envelope.name(), &fixture.json)
+            .unwrap_or_else(|e| panic!("{}: {e}", fixture.name))
+            .label();
+        manifest.insert(
+            fixture.name.into(),
+            json!({
+                "envelope": fixture.envelope.name(),
+                "label": label,
+                "cases": fixture.cases.iter().map(|c| c.name()).collect::<Vec<_>>(),
+            }),
+        );
         files.insert(format!("{}.json", fixture.name), pretty(&fixture.json));
     }
     files.insert(
@@ -181,18 +183,24 @@ fn decode<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, String> {
     serde_json::from_value(value.clone()).map_err(|e| e.to_string())
 }
 
-/// A fixture as the current contract reads it.
+/// A fixture as the current contract reads it. An event or a reply is read as a client reads
+/// any frame from the service, as a [`ServiceFrame`], and must be the envelope recorded.
 #[derive(PartialEq, Debug)]
 enum Decoded {
     Command(CommandEnvelope),
     Event(Box<EventEnvelope>),
+    Reply(Box<ReplyEnvelope>),
 }
 
 impl Decoded {
     fn read(envelope: &str, value: &Value) -> Result<Self, String> {
         match envelope {
             "command" => decode(value).map(Decoded::Command),
-            "event" => decode(value).map(|e| Decoded::Event(Box::new(e))),
+            "event" | "reply" => match (envelope, decode::<ServiceFrame>(value)?) {
+                ("event", ServiceFrame::Event(e)) => Ok(Decoded::Event(Box::new(e))),
+                ("reply", ServiceFrame::Reply(r)) => Ok(Decoded::Reply(Box::new(r))),
+                _ => Err(format!("recorded as {envelope}, read as the other frame")),
+            },
             other => Err(format!("unknown envelope {other}")),
         }
     }
@@ -200,12 +208,14 @@ impl Decoded {
         match self {
             Decoded::Command(c) => label::command(c),
             Decoded::Event(e) => label::event(e),
+            Decoded::Reply(r) => label::reply(r),
         }
     }
     fn encode(&self) -> Result<Value, String> {
         match self {
             Decoded::Command(c) => serde_json::to_value(c),
             Decoded::Event(e) => serde_json::to_value(e),
+            Decoded::Reply(r) => serde_json::to_value(r),
         }
         .map_err(|e| format!("the current contract cannot encode it: {e}"))
     }
@@ -414,7 +424,7 @@ pub fn verify_must_reject(
     for (name, case) in cases {
         let at = format!("must-reject/{name}");
         let envelope = case["envelope"].as_str().unwrap_or_default();
-        if !matches!(envelope, "command" | "event") {
+        if !matches!(envelope, "command" | "event" | "reply") {
             return Err(format!("{at}: unknown envelope {envelope:?}"));
         }
         let path = dir.join(format!("{name}.json"));
@@ -481,7 +491,7 @@ mod tests {
             for step in steps {
                 let envelope = match step["step"].as_str() {
                     Some("send") => "command",
-                    Some("receive") => "event",
+                    Some("receive") => step["envelope"].get("seq").map_or("reply", |_| "event"),
                     Some("connect" | "disconnect") => continue,
                     other => panic!("{}: unknown step {other:?}", sequence.name),
                 };
@@ -598,6 +608,7 @@ mod tests {
             let root = match fixture.envelope {
                 Envelope::Command => "CommandEnvelope",
                 Envelope::Event => "EventEnvelope",
+                Envelope::Reply => "ReplyEnvelope",
             };
             schema.walk(root, &fixture.json, &mut seen);
         }
@@ -628,11 +639,8 @@ mod tests {
 
         let mut unknown = Vec::new();
         for fixture in fixtures::all() {
-            let envelope = match fixture.envelope {
-                Envelope::Command => "command",
-                Envelope::Event => "event",
-            };
-            let decoded = Decoded::read(envelope, &fixture.json).unwrap_or_else(|e| panic!("{e}"));
+            let decoded = Decoded::read(fixture.envelope.name(), &fixture.json)
+                .unwrap_or_else(|e| panic!("{e}"));
             let label = decoded.label();
             unknown.extend(
                 label

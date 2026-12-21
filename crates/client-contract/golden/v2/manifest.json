@@ -167,26 +167,82 @@
         "unknownField"
       ]
     },
-    "evt_state_read": {
-      "envelope": "event",
-      "label": "stateRead bot sprout iris sparkle smile dashes calm idle bot cat peach sparkle double freckles calm working bot wave mint moon dot spot shy asking bot flame sky star smile heart lively error bot clover leaf seed none plain curious paused bot bolt sun moon smile freckles lively awaitingApproval bot curl pitanga sparkle dot dashes shy done bot sprout sand star double heart curious thinking bot cat grape seed smile spot calm writing bot clover ice moon none plain lively rateLimited channel bot channel person channel - request runCommand approveOnce approveForSession deny denyWithNote cancelTask request readFiles approveOnce deny request changeFiles approveOnce approveForSession deny denyWithNote cancelTask request appPermission approveOnce deny request appAccess approveOnce cancelTask request questions reply dismiss away messages requests tasksFinished failures",
+    "cmd_hello": {
+      "envelope": "command",
+      "label": "hello",
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "cmd_hello_bounds": {
+      "envelope": "command",
+      "label": "hello",
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "cmd_hello_newest": {
+      "envelope": "command",
+      "label": "hello",
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "rpl_welcome": {
+      "envelope": "reply",
+      "label": "welcome",
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "rpl_welcome_bounds": {
+      "envelope": "reply",
+      "label": "welcome",
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "cmd_read_state": {
+      "envelope": "command",
+      "label": "readState",
+      "cases": []
+    },
+    "rpl_state_read": {
+      "envelope": "reply",
+      "label": "stateRead bot sprout iris sparkle smile dashes calm idle bot cat peach sparkle double freckles calm working bot wave mint moon dot spot shy asking bot flame sky star smile heart lively error bot clover leaf seed none plain curious paused bot bolt sun moon smile freckles lively awaitingApproval bot curl pitanga sparkle dot dashes shy done bot sprout sand star double heart curious thinking bot cat grape seed smile spot calm writing bot clover ice moon none plain lively rateLimited channel bot channel person channel - request request request request request request away messages requests tasksFinished failures",
       "cases": [
         "null",
-        "map",
         "integerBounds",
         "nestedUnion",
         "enum"
       ]
     },
-    "evt_state_read_new_space": {
-      "envelope": "event",
+    "rpl_state_read_new_space": {
+      "envelope": "reply",
       "label": "stateRead away -",
       "cases": [
         "null"
       ]
     },
-    "evt_messages_read": {
-      "envelope": "event",
+    "rpl_state_read_away_dismissed": {
+      "envelope": "reply",
+      "label": "stateRead away",
+      "cases": []
+    },
+    "cmd_read_messages_newest": {
+      "envelope": "command",
+      "label": "readMessages",
+      "cases": [
+        "absent"
+      ]
+    },
+    "cmd_read_messages_older": {
+      "envelope": "command",
+      "label": "readMessages",
+      "cases": []
+    },
+    "rpl_messages_read": {
+      "envelope": "reply",
       "label": "messagesRead message person complete message bot failed message bot writing",
       "cases": [
         "absent",
@@ -194,10 +250,103 @@
         "enum"
       ]
     },
-    "evt_messages_read_first_page": {
-      "envelope": "event",
+    "rpl_messages_read_first_page": {
+      "envelope": "reply",
       "label": "messagesRead",
       "cases": []
+    },
+    "cmd_read_request": {
+      "envelope": "command",
+      "label": "readRequest",
+      "cases": []
+    },
+    "rpl_request_read_run_command": {
+      "envelope": "reply",
+      "label": "requestRead request runCommand approveOnce approveForSession deny denyWithNote cancelTask",
+      "cases": [
+        "lengthBounds",
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "rpl_request_read_files": {
+      "envelope": "reply",
+      "label": "requestRead request readFiles approveOnce deny",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "rpl_request_read_change_files": {
+      "envelope": "reply",
+      "label": "requestRead request changeFiles approveOnce approveForSession deny denyWithNote cancelTask",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "rpl_request_read_change_bounds": {
+      "envelope": "reply",
+      "label": "requestRead request changeFiles approveOnce approveForSession deny denyWithNote cancelTask",
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "rpl_request_read_permission": {
+      "envelope": "reply",
+      "label": "requestRead request appPermission approveOnce approveForSession deny denyWithNote cancelTask",
+      "cases": [
+        "nestedUnion",
+        "null"
+      ]
+    },
+    "rpl_request_read_access": {
+      "envelope": "reply",
+      "label": "requestRead request appAccess approveOnce approveForSession cancelTask",
+      "cases": [
+        "nestedUnion",
+        "null"
+      ]
+    },
+    "rpl_request_read_questions": {
+      "envelope": "reply",
+      "label": "requestRead request questions reply dismiss",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "rpl_unknown_request_kind": {
+      "envelope": "reply",
+      "label": "requestRead request ?x-unknown-request-kind approveOnce ?x-unknown-approval deny ?x-unknown-refusal",
+      "cases": [
+        "unknownUnionMember",
+        "unknownEnumValue"
+      ]
+    },
+    "rpl_command_accepted": {
+      "envelope": "reply",
+      "label": "commandAccepted",
+      "cases": []
+    },
+    "rpl_command_accepted_already_applied": {
+      "envelope": "reply",
+      "label": "commandAccepted",
+      "cases": []
+    },
+    "rpl_unknown_rejection": {
+      "envelope": "reply",
+      "label": "commandRejected ?x-unknown-rejection",
+      "cases": [
+        "unknownEnumValue"
+      ]
+    },
+    "rpl_unknown_kind": {
+      "envelope": "reply",
+      "label": "?x-unknown-reply",
+      "cases": [
+        "unknownReplyKind"
+      ]
     },
     "evt_message_created_by_bot": {
       "envelope": "event",
@@ -220,15 +369,54 @@
         "unknownEnumValue"
       ]
     },
+    "evt_message_appended": {
+      "envelope": "event",
+      "label": "messageAppended",
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "evt_message_appended_bounds": {
+      "envelope": "event",
+      "label": "messageAppended",
+      "cases": [
+        "integerBounds"
+      ]
+    },
     "evt_message_finished": {
       "envelope": "event",
       "label": "messageFinished",
-      "cases": []
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "evt_message_finished_bounds": {
+      "envelope": "event",
+      "label": "messageFinished",
+      "cases": [
+        "integerBounds"
+      ]
     },
     "evt_message_failed": {
       "envelope": "event",
       "label": "messageFailed",
-      "cases": []
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "evt_message_failed_bounds": {
+      "envelope": "event",
+      "label": "messageFailed",
+      "cases": [
+        "integerBounds"
+      ]
+    },
+    "evt_channel_preview_changed": {
+      "envelope": "event",
+      "label": "channelPreviewChanged bot",
+      "cases": [
+        "nestedUnion"
+      ]
     },
     "evt_unread_changed": {
       "envelope": "event",
@@ -276,26 +464,9 @@
     },
     "evt_bot_request_opened": {
       "envelope": "event",
-      "label": "botRequestOpened request runCommand approveOnce approveForSession deny denyWithNote cancelTask",
+      "label": "botRequestOpened",
       "cases": [
-        "lengthBounds",
-        "nestedUnion",
-        "enum"
-      ]
-    },
-    "evt_bot_request_opened_change_bounds": {
-      "envelope": "event",
-      "label": "botRequestOpened request changeFiles approveOnce approveForSession deny denyWithNote cancelTask",
-      "cases": [
-        "integerBounds"
-      ]
-    },
-    "evt_unknown_request_kind": {
-      "envelope": "event",
-      "label": "botRequestOpened request ?x-unknown-request-kind approveOnce ?x-unknown-answer",
-      "cases": [
-        "unknownUnionMember",
-        "unknownEnumValue"
+        "lengthBounds"
       ]
     },
     "evt_unknown_resolution": {
@@ -305,23 +476,21 @@
         "unknownUnionMember"
       ]
     },
-    "evt_unknown_rejection": {
+    "evt_unknown_answer": {
       "envelope": "event",
-      "label": "commandRejected ?x-unknown-rejection",
+      "label": "botRequestResolved engine ?x-unknown-answer",
       "cases": [
         "unknownEnumValue"
       ]
     },
-    "cmd_read_messages_newest": {
-      "envelope": "command",
-      "label": "readMessages",
-      "cases": [
-        "absent"
-      ]
+    "evt_away_dismissed": {
+      "envelope": "event",
+      "label": "awayDismissed",
+      "cases": []
     },
-    "cmd_read_messages_older": {
+    "cmd_dismiss_away": {
       "envelope": "command",
-      "label": "readMessages",
+      "label": "dismissAway",
       "cases": []
     },
     "cmd_mark_read": {
@@ -392,9 +561,57 @@
         "nestedUnion"
       ]
     },
-    "evt_bot_request_resolved_client": {
+    "evt_bot_request_resolved_client_approve_once": {
+      "envelope": "event",
+      "label": "botRequestResolved client approveOnce",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "evt_bot_request_resolved_client_approve_for_session": {
+      "envelope": "event",
+      "label": "botRequestResolved client approveForSession",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "evt_bot_request_resolved_client_reply": {
+      "envelope": "event",
+      "label": "botRequestResolved client reply",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "evt_bot_request_resolved_client_deny": {
+      "envelope": "event",
+      "label": "botRequestResolved client deny",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "evt_bot_request_resolved_client_deny_with_note": {
       "envelope": "event",
       "label": "botRequestResolved client denyWithNote",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "evt_bot_request_resolved_client_cancel_task": {
+      "envelope": "event",
+      "label": "botRequestResolved client cancelTask",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "evt_bot_request_resolved_client_dismiss": {
+      "envelope": "event",
+      "label": "botRequestResolved client dismiss",
       "cases": [
         "nestedUnion",
         "enum"
@@ -424,36 +641,79 @@
         "enum"
       ]
     },
-    "evt_command_rejected_unknown_command": {
+    "evt_bot_request_resolved_task_cancelled": {
       "envelope": "event",
+      "label": "botRequestResolved taskCancelled",
+      "cases": [
+        "nestedUnion",
+        "enum"
+      ]
+    },
+    "rpl_command_rejected_unknown_command": {
+      "envelope": "reply",
       "label": "commandRejected unknownCommand",
       "cases": [
         "enum"
       ]
     },
-    "evt_command_rejected_not_found": {
-      "envelope": "event",
+    "rpl_command_rejected_unsupported_version": {
+      "envelope": "reply",
+      "label": "commandRejected unsupportedVersion",
+      "cases": [
+        "enum"
+      ]
+    },
+    "rpl_command_rejected_hello_first": {
+      "envelope": "reply",
+      "label": "commandRejected helloFirst",
+      "cases": [
+        "enum"
+      ]
+    },
+    "rpl_command_rejected_not_found": {
+      "envelope": "reply",
       "label": "commandRejected notFound",
       "cases": [
         "enum"
       ]
     },
-    "evt_command_rejected_not_offered": {
-      "envelope": "event",
+    "rpl_command_rejected_not_offered": {
+      "envelope": "reply",
       "label": "commandRejected notOffered",
       "cases": [
         "enum"
       ]
     },
-    "evt_command_rejected_invalid": {
-      "envelope": "event",
+    "rpl_command_rejected_request_ended": {
+      "envelope": "reply",
+      "label": "commandRejected requestEnded",
+      "cases": [
+        "enum"
+      ]
+    },
+    "rpl_command_rejected_not_shown": {
+      "envelope": "reply",
+      "label": "commandRejected notShown",
+      "cases": [
+        "enum"
+      ]
+    },
+    "rpl_command_rejected_id_reused": {
+      "envelope": "reply",
+      "label": "commandRejected idReused",
+      "cases": [
+        "enum"
+      ]
+    },
+    "rpl_command_rejected_invalid": {
+      "envelope": "reply",
       "label": "commandRejected invalid",
       "cases": [
         "enum"
       ]
     },
-    "evt_command_rejected_busy": {
-      "envelope": "event",
+    "rpl_command_rejected_busy": {
+      "envelope": "reply",
       "label": "commandRejected busy",
       "cases": [
         "enum"

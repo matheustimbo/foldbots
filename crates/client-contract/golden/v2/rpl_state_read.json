@@ -1,0 +1,284 @@
+{
+  "commandId": "cmd_read_state-0f3a9c2e7b5d",
+  "at": "2026-12-19T10:00:00Z",
+  "reply": {
+    "type": "stateRead",
+    "position": "100",
+    "space": {
+      "name": "Lume"
+    },
+    "owner": "p_owner",
+    "bots": [
+      {
+        "botId": "bot_iris",
+        "name": "Íris",
+        "role": "Keeps the release green",
+        "look": {
+          "shape": "sprout",
+          "color": "iris",
+          "eyes": "sparkle",
+          "mouth": "smile",
+          "cheek": "dashes",
+          "temperament": "calm"
+        },
+        "pinned": true,
+        "activity": "idle"
+      },
+      {
+        "botId": "bot_bento",
+        "name": "Bento",
+        "role": "Keeps the release green",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        },
+        "pinned": true,
+        "activity": "working"
+      },
+      {
+        "botId": "bot_coral",
+        "name": "Coral",
+        "role": "Keeps the release green",
+        "look": {
+          "shape": "wave",
+          "color": "mint",
+          "eyes": "moon",
+          "mouth": "dot",
+          "cheek": "spot",
+          "temperament": "shy"
+        },
+        "pinned": true,
+        "activity": "asking"
+      },
+      {
+        "botId": "bot_pipa",
+        "name": "Pipa",
+        "role": "Keeps the release green",
+        "look": {
+          "shape": "flame",
+          "color": "sky",
+          "eyes": "star",
+          "mouth": "smile",
+          "cheek": "heart",
+          "temperament": "lively"
+        },
+        "pinned": false,
+        "activity": "error"
+      },
+      {
+        "botId": "bot_musgo",
+        "name": "Musgo",
+        "role": "Keeps the release green",
+        "look": {
+          "shape": "clover",
+          "color": "leaf",
+          "eyes": "seed",
+          "mouth": "none",
+          "cheek": "plain",
+          "temperament": "curious"
+        },
+        "pinned": false,
+        "activity": "paused"
+      },
+      {
+        "botId": "bot_vega",
+        "name": "Vega",
+        "role": "Keeps the release green",
+        "look": {
+          "shape": "bolt",
+          "color": "sun",
+          "eyes": "moon",
+          "mouth": "smile",
+          "cheek": "freckles",
+          "temperament": "lively"
+        },
+        "pinned": false,
+        "activity": "awaitingApproval"
+      },
+      {
+        "botId": "bot_tome",
+        "name": "Tomé",
+        "role": "Keeps the release green",
+        "look": {
+          "shape": "curl",
+          "color": "pitanga",
+          "eyes": "sparkle",
+          "mouth": "dot",
+          "cheek": "dashes",
+          "temperament": "shy"
+        },
+        "pinned": false,
+        "activity": "done"
+      },
+      {
+        "botId": "bot_lola",
+        "name": "Lola",
+        "role": "Keeps the release green",
+        "look": {
+          "shape": "sprout",
+          "color": "sand",
+          "eyes": "star",
+          "mouth": "double",
+          "cheek": "heart",
+          "temperament": "curious"
+        },
+        "pinned": false,
+        "activity": "thinking"
+      },
+      {
+        "botId": "bot_nilo",
+        "name": "Nilo",
+        "role": "Keeps the release green",
+        "look": {
+          "shape": "cat",
+          "color": "grape",
+          "eyes": "seed",
+          "mouth": "smile",
+          "cheek": "spot",
+          "temperament": "calm"
+        },
+        "pinned": false,
+        "activity": "writing"
+      },
+      {
+        "botId": "bot_trevo",
+        "name": "Trevo",
+        "role": "Keeps the release green",
+        "look": {
+          "shape": "clover",
+          "color": "ice",
+          "eyes": "moon",
+          "mouth": "none",
+          "cheek": "plain",
+          "temperament": "lively"
+        },
+        "pinned": false,
+        "activity": "rateLimited"
+      }
+    ],
+    "channels": [
+      {
+        "channelId": "ch_bento",
+        "name": null,
+        "botIds": [
+          "bot_bento"
+        ],
+        "unread": 0,
+        "readUpTo": "m_1",
+        "lastMessage": {
+          "messageId": "m_1",
+          "author": {
+            "kind": "bot",
+            "botId": "bot_bento"
+          },
+          "sentAt": "2026-12-21T07:44:00Z",
+          "text": "The HEIC test failed on Linux with a 64-bit ARM processor."
+        }
+      },
+      {
+        "channelId": "ch_pipa",
+        "name": null,
+        "botIds": [
+          "bot_pipa"
+        ],
+        "unread": 4294967295,
+        "readUpTo": "m_2",
+        "lastMessage": {
+          "messageId": "m_2",
+          "author": {
+            "kind": "person",
+            "personId": "p_owner"
+          },
+          "sentAt": "2026-12-21T07:44:00Z",
+          "text": "The HEIC test failed on Linux with a 64-bit ARM processor."
+        }
+      },
+      {
+        "channelId": "ch_deps",
+        "name": "deps",
+        "botIds": [
+          "bot_musgo"
+        ],
+        "unread": 1,
+        "readUpTo": null,
+        "lastMessage": null
+      }
+    ],
+    "requests": [
+      {
+        "requestId": "req_run",
+        "botId": "bot_bento",
+        "channelId": "ch_bento",
+        "openedAt": "2026-12-21T07:44:00Z",
+        "title": "May I run this command?",
+        "summary": "May I push the HEIC fix?"
+      },
+      {
+        "requestId": "req_read",
+        "botId": "bot_musgo",
+        "channelId": "ch_bento",
+        "openedAt": "2026-12-21T07:44:00Z",
+        "title": "May I read these files?",
+        "summary": "May I push the HEIC fix?"
+      },
+      {
+        "requestId": "req_change",
+        "botId": "bot_musgo",
+        "channelId": "ch_bento",
+        "openedAt": "2026-12-21T07:44:00Z",
+        "title": "May I change these files?",
+        "summary": "May I push the HEIC fix?"
+      },
+      {
+        "requestId": "req_permission",
+        "botId": "bot_vega",
+        "channelId": "ch_bento",
+        "openedAt": "2026-12-21T07:44:00Z",
+        "title": "May an app act for you?",
+        "summary": "May I push the HEIC fix?"
+      },
+      {
+        "requestId": "req_access",
+        "botId": "bot_vega",
+        "channelId": "ch_bento",
+        "openedAt": "2026-12-21T07:44:00Z",
+        "title": "May I reach a connected app?",
+        "summary": "May I push the HEIC fix?"
+      },
+      {
+        "requestId": "req_question",
+        "botId": "bot_coral",
+        "channelId": "ch_bento",
+        "openedAt": "2026-12-21T07:44:00Z",
+        "title": "Questions for you",
+        "summary": "May I push the HEIC fix?"
+      }
+    ],
+    "away": {
+      "since": "2026-12-20T23:10:00Z",
+      "counts": [
+        {
+          "kind": "messages",
+          "count": 5
+        },
+        {
+          "kind": "requests",
+          "count": 0
+        },
+        {
+          "kind": "tasksFinished",
+          "count": 4294967295
+        },
+        {
+          "kind": "failures",
+          "count": 1
+        }
+      ],
+      "dismissed": false
+    }
+  }
+}

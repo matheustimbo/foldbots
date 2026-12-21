@@ -5,7 +5,7 @@
 const contractVersion = 2;
 
 /// The most bytes one frame takes, as UTF-8 JSON text. Refuse a longer frame before parsing it.
-const frameMaxBytes = 1048576;
+const frameMaxBytes = 2097152;
 
 /// The most levels of objects and arrays one frame nests, the envelope included.
 const frameMaxDepth = 32;
@@ -184,9 +184,14 @@ String _tag(Map<String, Object?> o, String key, String at) =>
 
 /// One command from a client.
 ///
-/// The client picks the command id. Sending the same envelope again, after a lost connection or
-/// a timeout, has the effect of sending it once: the service recognizes the id and does not
-/// apply the command a second time.
+/// - A connection starts with `hello`. The service answers every other command sent before it
+///   with `commandRejected` and `helloFirst`.
+/// - Every command gets exactly one reply on the connection that sent it, a
+///   [`ReplyEnvelope`](crate::ReplyEnvelope) with the same `commandId`: the reply its kind names,
+///   `commandAccepted`, or `commandRejected`.
+/// - The client picks the command id (see [`CommandId`]). Sending the same envelope again, after
+///   a lost connection or a timeout, has the effect of sending it once: the service recognizes
+///   the id and answers `commandAccepted` with `alreadyApplied`, or the read again.
 final class CommandEnvelope {
   const CommandEnvelope({required this.commandId, required this.command});
   final CommandId commandId;
@@ -196,7 +201,7 @@ final class CommandEnvelope {
     final o = _obj(j, at);
     return CommandEnvelope(
       commandId: CommandId(
-        _text(_need(o, 'commandId', at), '$at.commandId', 128),
+        _text(_need(o, 'commandId', at), '$at.commandId', 64),
       ),
       command: Command.fromJson(_need(o, 'command', at), '$at.command'),
     );
@@ -207,6 +212,14 @@ final class CommandEnvelope {
   };
 }
 
+/// Chosen by the client for each command. A resend carries the same id.
+///
+/// The client draws it from a cryptographically secure random source, with at least 122 bits
+/// of randomness, and writes it in at least 22 characters: a version 4 UUID, or 16 random
+/// bytes in base64url. The service refuses a shorter one as `invalid`. It remembers the ids
+/// each client sent for at least 24 hours, apart for each client and never across clients,
+/// and answers a resend within that time without applying the command again. A command id
+/// says nothing about who answered a request: [`ClientId`] does.
 extension type const CommandId(String value) {}
 
 sealed class Command {
@@ -220,6 +233,10 @@ sealed class Command {
       'readMessages' => ReadMessages.fromJson(o, at),
       'markRead' => MarkRead.fromJson(o, at),
       'answerBotRequest' => AnswerBotRequest.fromJson(o, at),
+      'hello' => Hello.fromJson(o, at),
+      'readState' => CommandReadState.fromJson(o, at),
+      'readRequest' => ReadRequest.fromJson(o, at),
+      'dismissAway' => DismissAway.fromJson(o, at),
       _ => CommandUnknown(_unknown(o, at, 16, 40000)),
     };
   }
@@ -253,14 +270,14 @@ final class PostMessage extends Command {
     }
     return PostMessage(
       channelId: ChannelId(
-        _text(_need(o, 'channelId', at), '$at.channelId', 128),
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
       ),
-      text: _text(_need(o, 'text', at), '$at.text', 65536),
+      text: _text(_need(o, 'text', at), '$at.text', 16384),
       attachments: [
         for (final (i0, x0) in _list(
           _need(o, 'attachments', at),
           '$at.attachments',
-          20,
+          8,
         ).indexed)
           AttachmentRef.fromJson(x0, '$at.attachments[$i0]'),
       ],
@@ -293,7 +310,7 @@ final class AnswerAuthorization extends Command {
     }
     return AnswerAuthorization(
       authorizationId: AuthorizationId(
-        _text(_need(o, 'authorizationId', at), '$at.authorizationId', 128),
+        _text(_need(o, 'authorizationId', at), '$at.authorizationId', 64),
       ),
       decision: Decision.fromJson(_need(o, 'decision', at), '$at.decision'),
     );
@@ -317,7 +334,7 @@ final class RenameBot extends Command {
       _fail('$at.type', 'expected renameBot');
     }
     return RenameBot(
-      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 128)),
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
       name: _text(_need(o, 'name', at), '$at.name', 40),
     );
   }
@@ -329,8 +346,7 @@ final class RenameBot extends Command {
   };
 }
 
-/// Read a page of a channel's history. The service answers on this connection only, with a
-/// `messagesRead` that carries this command's id.
+/// Read a page of a channel's history. The service answers with `messagesRead`.
 ///
 /// A page holds at most [`PAGE_MAX`](crate::bounds::PAGE_MAX) messages, oldest first, and ends at the newest message the
 /// service holds when it reads. Without `before`, it is the newest page. With `before`, it
@@ -349,11 +365,11 @@ final class ReadMessages extends Command {
     }
     return ReadMessages(
       channelId: ChannelId(
-        _text(_need(o, 'channelId', at), '$at.channelId', 128),
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
       ),
       before: switch (o['before']) {
         null => null,
-        final v => MessageId(_text(v, '$at.before', 128)),
+        final v => MessageId(_text(v, '$at.before', 64)),
       },
     );
   }
@@ -378,9 +394,9 @@ final class MarkRead extends Command {
     }
     return MarkRead(
       channelId: ChannelId(
-        _text(_need(o, 'channelId', at), '$at.channelId', 128),
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
       ),
-      upTo: MessageId(_text(_need(o, 'upTo', at), '$at.upTo', 128)),
+      upTo: MessageId(_text(_need(o, 'upTo', at), '$at.upTo', 64)),
     );
   }
   @override
@@ -393,9 +409,11 @@ final class MarkRead extends Command {
 
 /// Answer a request a bot waits on, with one of the answers the request offers.
 ///
-/// The first answer wins, from whichever client or app it comes. The service sends
-/// `botRequestResolved` to every client, and `commandRejected` to a client whose answer came
-/// too late or was not offered.
+/// The first answer wins, from whichever client or app it comes. The service answers the client
+/// that won with `commandAccepted`, and sends `botRequestResolved` to every client, which names
+/// the winner by its [`ClientId`](crate::ClientId). A later answer gets `commandRejected` with
+/// `requestEnded`, an answer the request does not offer gets `notOffered`, and an approval of a
+/// detail this client's version does not know gets `notShown`.
 final class AnswerBotRequest extends Command {
   const AnswerBotRequest({required this.requestId, required this.reply});
   final BotRequestId requestId;
@@ -407,7 +425,7 @@ final class AnswerBotRequest extends Command {
     }
     return AnswerBotRequest(
       requestId: BotRequestId(
-        _text(_need(o, 'requestId', at), '$at.requestId', 128),
+        _text(_need(o, 'requestId', at), '$at.requestId', 64),
       ),
       reply: RequestReply.fromJson(_need(o, 'reply', at), '$at.reply'),
     );
@@ -420,6 +438,97 @@ final class AnswerBotRequest extends Command {
   };
 }
 
+/// The first command on a connection. The service answers with `welcome`, or with
+/// `commandRejected` and `unsupportedVersion` and closes the connection.
+final class Hello extends Command {
+  const Hello({required this.contractVersion});
+
+  /// The contract version the client was built from: its `CONTRACT_VERSION`.
+  final int contractVersion;
+  factory Hello.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'hello') {
+      _fail('$at.type', 'expected hello');
+    }
+    return Hello(
+      contractVersion: _int(
+        _need(o, 'contractVersion', at),
+        '$at.contractVersion',
+        0,
+        4294967295,
+      ),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'hello',
+    'contractVersion': contractVersion,
+  };
+}
+
+/// Read the state of the space. The service answers with `stateRead`. A client sends it
+/// after `welcome`, and again whenever it finds it lost an event.
+final class CommandReadState extends Command {
+  const CommandReadState();
+  factory CommandReadState.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'readState') {
+      _fail('$at.type', 'expected readState');
+    }
+    return CommandReadState();
+  }
+  @override
+  Map<String, Object?> toJson() => {'type': 'readState'};
+}
+
+/// Read one open request whole, with what it asks and the answers it takes. The service answers
+/// with `requestRead`, or `commandRejected` and `requestEnded` once it no longer waits.
+final class ReadRequest extends Command {
+  const ReadRequest({required this.requestId});
+  final BotRequestId requestId;
+  factory ReadRequest.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'readRequest') {
+      _fail('$at.type', 'expected readRequest');
+    }
+    return ReadRequest(
+      requestId: BotRequestId(
+        _text(_need(o, 'requestId', at), '$at.requestId', 64),
+      ),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'readRequest',
+    'requestId': requestId.value,
+  };
+}
+
+/// The owner saw the notice of what happened while they were away. The service marks it
+/// dismissed and sends `awayDismissed` to every client. A notice whose `since` differs is
+/// already gone: the service answers `commandAccepted` with `alreadyApplied`.
+final class DismissAway extends Command {
+  const DismissAway({required this.since});
+
+  /// The `since` of the notice the owner saw.
+  final Timestamp since;
+  factory DismissAway.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'dismissAway') {
+      _fail('$at.type', 'expected dismissAway');
+    }
+    return DismissAway(
+      since: Timestamp(_text(_need(o, 'since', at), '$at.since', 40)),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'dismissAway',
+    'since': since.value,
+  };
+}
+
+/// A [Channel](crate#glossary).
 extension type const ChannelId(String value) {}
 
 /// Content stored apart from the message that refers to it.
@@ -440,7 +549,7 @@ final class AttachmentRef {
     final o = _obj(j, at);
     return AttachmentRef(
       attachmentId: AttachmentId(
-        _text(_need(o, 'attachmentId', at), '$at.attachmentId', 128),
+        _text(_need(o, 'attachmentId', at), '$at.attachmentId', 64),
       ),
       mediaType: _text(_need(o, 'mediaType', at), '$at.mediaType', 255),
       sizeBytes: _u64(_need(o, 'sizeBytes', at), '$at.sizeBytes'),
@@ -455,8 +564,10 @@ final class AttachmentRef {
   };
 }
 
+/// Stored content that a message refers to instead of carrying it.
 extension type const AttachmentId(String value) {}
 
+/// An [Authorization](crate#glossary).
 extension type const AuthorizationId(String value) {}
 
 sealed class Decision {
@@ -489,14 +600,17 @@ final class DecisionUnknown implements Decision {
   String toJson() => raw;
 }
 
+/// A [Bot](crate#glossary).
 extension type const BotId(String value) {}
 
+/// A message in a channel.
 extension type const MessageId(String value) {}
 
+/// A [Request](crate#glossary).
 extension type const BotRequestId(String value) {}
 
-/// What the owner answers to a request, tagged by `answer` with one of [`RequestAnswer`]'s
-/// names.
+/// What the owner answers to a request, tagged by `answer` with the name of one of the
+/// request's approvals or refusals.
 sealed class RequestReply {
   const RequestReply();
   factory RequestReply.fromJson(Object? j, [String at = r'$']) {
@@ -504,10 +618,10 @@ sealed class RequestReply {
     return switch (_tag(o, 'answer', at)) {
       'approveOnce' => RequestReplyApproveOnce.fromJson(o, at),
       'approveForSession' => RequestReplyApproveForSession.fromJson(o, at),
+      'reply' => Replies.fromJson(o, at),
       'deny' => RequestReplyDeny.fromJson(o, at),
       'denyWithNote' => DenialNote.fromJson(o, at),
       'cancelTask' => RequestReplyCancelTask.fromJson(o, at),
-      'reply' => Replies.fromJson(o, at),
       'dismiss' => RequestReplyDismiss.fromJson(o, at),
       _ => RequestReplyUnknown(_unknown(o, at, 8, 4096)),
     };
@@ -552,6 +666,33 @@ final class RequestReplyApproveForSession extends RequestReply {
   Map<String, Object?> toJson() => {'answer': 'approveForSession'};
 }
 
+/// One reply per question, in the order of the request's questions.
+final class Replies extends RequestReply {
+  const Replies({required this.replies});
+  final List<QuestionReply> replies;
+  factory Replies.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'answer', at) != 'reply') {
+      _fail('$at.answer', 'expected reply');
+    }
+    return Replies(
+      replies: [
+        for (final (i0, x0) in _list(
+          _need(o, 'replies', at),
+          '$at.replies',
+          8,
+        ).indexed)
+          QuestionReply.fromJson(x0, '$at.replies[$i0]'),
+      ],
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'answer': 'reply',
+    'replies': [for (final x0 in replies) x0.toJson()],
+  };
+}
+
 final class RequestReplyDeny extends RequestReply {
   const RequestReplyDeny();
   factory RequestReplyDeny.fromJson(Object? j, [String at = r'$']) {
@@ -592,33 +733,6 @@ final class RequestReplyCancelTask extends RequestReply {
   Map<String, Object?> toJson() => {'answer': 'cancelTask'};
 }
 
-/// One reply per question, in the order of the request's questions.
-final class Replies extends RequestReply {
-  const Replies({required this.replies});
-  final List<QuestionReply> replies;
-  factory Replies.fromJson(Object? j, [String at = r'$']) {
-    final o = _obj(j, at);
-    if (_tag(o, 'answer', at) != 'reply') {
-      _fail('$at.answer', 'expected reply');
-    }
-    return Replies(
-      replies: [
-        for (final (i0, x0) in _list(
-          _need(o, 'replies', at),
-          '$at.replies',
-          8,
-        ).indexed)
-          QuestionReply.fromJson(x0, '$at.replies[$i0]'),
-      ],
-    );
-  }
-  @override
-  Map<String, Object?> toJson() => {
-    'answer': 'reply',
-    'replies': [for (final x0 in replies) x0.toJson()],
-  };
-}
-
 final class RequestReplyDismiss extends RequestReply {
   const RequestReplyDismiss();
   factory RequestReplyDismiss.fromJson(Object? j, [String at = r'$']) {
@@ -647,7 +761,7 @@ final class QuestionReply {
         for (final (i0, x0) in _list(
           _need(o, 'chosen', at),
           '$at.chosen',
-          32,
+          16,
         ).indexed)
           _text(x0, '$at.chosen[$i0]', 200),
       ],
@@ -663,19 +777,50 @@ final class QuestionReply {
   };
 }
 
-/// One event in the stream the service sends to a client.
+/// An instant in RFC 3339 form, in UTC, as the service writes it.
+extension type const Timestamp(String value) {}
+
+/// One frame from the service: an event of the space's history, which has a `seq`, or the reply
+/// to a command, which has a `commandId`. A frame with both or neither is refused.
+sealed class ServiceFrame {
+  const ServiceFrame();
+  factory ServiceFrame.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    final keys = [
+      for (final k in const ['seq', 'commandId'])
+        if (o.containsKey(k)) k,
+    ];
+    return switch (keys) {
+      ['seq'] => EventEnvelope.fromJson(o, at),
+      ['commandId'] => ReplyEnvelope.fromJson(o, at),
+      _ => _fail(at, 'expected exactly one of seq, commandId'),
+    };
+  }
+  Map<String, Object?> toJson();
+}
+
+/// One event of the space's history, as the service sends it to every connection.
 ///
-/// - Each connection gets its own stream, and the stream starts with a `stateRead`. Its `seq` is
-///   the position of the state it carries. The client replaces everything it holds with that
-///   state, drops the history pages it held, and takes that `seq` as the last one applied.
-/// - `seq` is a position in the space's history, the same on every connection. It grows
-///   strictly within one stream and can skip numbers. A client that sees another event with a
-///   `seq` at or below the last one it applied ignores it. So a state read and then the stream
-///   after it leave no hole and apply nothing twice.
+/// - `seq` is the event's position in the space's history, the same on every connection. It
+///   grows strictly on one connection and can skip numbers: an event this connection is not
+///   sent still takes a number. A skip alone never means an event was lost.
+/// - A [`ReplyEnvelope`](crate::ReplyEnvelope) that reads the state or a page carries a
+///   `position`. On one connection, every event sent before that reply has a `seq` at or below
+///   its `position`, and every event after it a `seq` above. The client takes `position` as the
+///   last `seq` it applied, and ignores an event at or below the last one it applied. So a read,
+///   and then the events after it, leave no hole and apply nothing twice.
 /// - `at` is when the service recorded the event. Order events by `seq`, never by `at`.
-/// - After a lost connection the client connects again, which reads the state again, and asks
-///   again for the history pages it shows.
-final class EventEnvelope {
+/// - The one way a client learns it lost an event: an event that cannot apply to what it holds.
+///   That is a `messageAppended` whose `offset` is past the end of the text it holds, a
+///   `messageFinished` or `messageFailed` whose `length` differs from it, or an event that names
+///   a bot, channel, or request the client should hold and does not. For a message in a page the
+///   client holds, it reads that channel's newest page again. For anything else, it sends
+///   `readState`. A client that does not hold a message ignores events about it.
+/// - After a lost connection the client connects again, says `hello`, reads the state again,
+///   and reads again the history pages it shows. A new connection may start with events the
+///   old one delivered: the client keeps the last `seq` it applied across connections, and the
+///   same rule ignores them.
+final class EventEnvelope extends ServiceFrame {
   const EventEnvelope({
     required this.seq,
     required this.at,
@@ -693,14 +838,13 @@ final class EventEnvelope {
       event: Event.fromJson(_need(o, 'event', at), '$at.event'),
     );
   }
+  @override
   Map<String, Object?> toJson() => {
     'seq': seq.toString(),
     'at': at.value,
     'event': event.toJson(),
   };
 }
-
-extension type const Timestamp(String value) {}
 
 sealed class Event {
   const Event();
@@ -711,17 +855,17 @@ sealed class Event {
       'messageDelta' => MessageDelta.fromJson(o, at),
       'taskStateChanged' => TaskStateChanged.fromJson(o, at),
       'authorizationPending' => AuthorizationPending.fromJson(o, at),
-      'stateRead' => StateRead.fromJson(o, at),
-      'messagesRead' => MessagesRead.fromJson(o, at),
       'messageCreated' => MessageCreated.fromJson(o, at),
+      'messageAppended' => MessageAppended.fromJson(o, at),
       'messageFinished' => MessageFinished.fromJson(o, at),
       'messageFailed' => MessageFailed.fromJson(o, at),
+      'channelPreviewChanged' => ChannelPreviewChanged.fromJson(o, at),
       'unreadChanged' => UnreadChanged.fromJson(o, at),
       'botChanged' => BotChanged.fromJson(o, at),
       'botActivityChanged' => BotActivityChanged.fromJson(o, at),
       'botRequestOpened' => BotRequestOpened.fromJson(o, at),
       'botRequestResolved' => BotRequestResolved.fromJson(o, at),
-      'commandRejected' => CommandRejected.fromJson(o, at),
+      'awayDismissed' => AwayDismissed.fromJson(o, at),
       _ => EventUnknown(_unknown(o, at, 16, 40000)),
     };
   }
@@ -729,6 +873,7 @@ sealed class Event {
 }
 
 /// A kind this build does not know, sent by a newer service. Keeps every field that arrived.
+/// The client ignores it.
 final class EventUnknown extends Event {
   const EventUnknown(this.raw);
   final Map<String, Object?> raw;
@@ -739,7 +884,8 @@ final class EventUnknown extends Event {
 /// A message was added to a channel.
 ///
 /// Version 1. From version 2 the service sends [`MessageCreated`], which carries the message's
-/// own time, its state, and the command that posted it.
+/// own time, its state, and the command that posted it. Nothing from version 2 on edits a message
+/// or reacts to one: `editedAt` and [`Reaction`] stay only so version 1 frames decode.
 final class MessageAdded extends Event {
   const MessageAdded({
     required this.messageId,
@@ -772,24 +918,24 @@ final class MessageAdded extends Event {
     }
     return MessageAdded(
       messageId: MessageId(
-        _text(_need(o, 'messageId', at), '$at.messageId', 128),
+        _text(_need(o, 'messageId', at), '$at.messageId', 64),
       ),
       channelId: ChannelId(
-        _text(_need(o, 'channelId', at), '$at.channelId', 128),
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
       ),
       author: Author.fromJson(_need(o, 'author', at), '$at.author'),
-      text: _text(_need(o, 'text', at), '$at.text', 65536),
+      text: _text(_need(o, 'text', at), '$at.text', 16384),
       attachments: [
         for (final (i0, x0) in _list(
           _need(o, 'attachments', at),
           '$at.attachments',
-          20,
+          8,
         ).indexed)
           AttachmentRef.fromJson(x0, '$at.attachments[$i0]'),
       ],
       replyTo: switch (o['replyTo']) {
         null => null,
-        final v => MessageId(_text(v, '$at.replyTo', 128)),
+        final v => MessageId(_text(v, '$at.replyTo', 64)),
       },
       editedAt: switch (_need(o, 'editedAt', at)) {
         null => null,
@@ -826,8 +972,10 @@ final class MessageAdded extends Event {
   };
 }
 
-/// More text for a message that a bot is still writing. Append `delta` to what came before. A
-/// client that does not hold the message ignores it: the next history page holds the text.
+/// More text for a message that a bot is still writing. Append `delta` to what came before.
+///
+/// Version 1. From version 2 the service sends [`MessageAppended`], which says where the text
+/// goes.
 final class MessageDelta extends Event {
   const MessageDelta({required this.messageId, required this.delta});
   final MessageId messageId;
@@ -839,9 +987,9 @@ final class MessageDelta extends Event {
     }
     return MessageDelta(
       messageId: MessageId(
-        _text(_need(o, 'messageId', at), '$at.messageId', 128),
+        _text(_need(o, 'messageId', at), '$at.messageId', 64),
       ),
-      delta: _text(_need(o, 'delta', at), '$at.delta', 65536),
+      delta: _text(_need(o, 'delta', at), '$at.delta', 16384),
     );
   }
   @override
@@ -868,8 +1016,8 @@ final class TaskStateChanged extends Event {
       _fail('$at.type', 'expected taskStateChanged');
     }
     return TaskStateChanged(
-      taskId: TaskId(_text(_need(o, 'taskId', at), '$at.taskId', 128)),
-      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 128)),
+      taskId: TaskId(_text(_need(o, 'taskId', at), '$at.taskId', 64)),
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
       state: TaskState.fromJson(_need(o, 'state', at), '$at.state'),
     );
   }
@@ -905,11 +1053,11 @@ final class AuthorizationPending extends Event {
     }
     return AuthorizationPending(
       authorizationId: AuthorizationId(
-        _text(_need(o, 'authorizationId', at), '$at.authorizationId', 128),
+        _text(_need(o, 'authorizationId', at), '$at.authorizationId', 64),
       ),
-      taskId: TaskId(_text(_need(o, 'taskId', at), '$at.taskId', 128)),
-      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 128)),
-      summary: _text(_need(o, 'summary', at), '$at.summary', 1000),
+      taskId: TaskId(_text(_need(o, 'taskId', at), '$at.taskId', 64)),
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
+      summary: _text(_need(o, 'summary', at), '$at.summary', 200),
     );
   }
   @override
@@ -922,139 +1070,9 @@ final class AuthorizationPending extends Event {
   };
 }
 
-/// The state of the space as the owner sees it, at this event's `seq`. The first event on every
-/// connection. It holds no message history: a client reads that in pages with `readMessages`.
-final class StateRead extends Event {
-  const StateRead({
-    required this.space,
-    required this.owner,
-    required this.bots,
-    required this.channels,
-    required this.requests,
-    required this.away,
-  });
-  final SpaceProfile space;
-
-  /// The person signed in on this connection. A message whose author is this person is the
-  /// owner's own.
-  final PersonId owner;
-  final List<Bot> bots;
-  final List<Channel> channels;
-
-  /// Every request still open, oldest first.
-  final List<BotRequest> requests;
-
-  /// Always present. What happened while the owner was away. Null when there is nothing to
-  /// tell.
-  final AwayNotice? away;
-  factory StateRead.fromJson(Object? j, [String at = r'$']) {
-    final o = _obj(j, at);
-    if (_tag(o, 'type', at) != 'stateRead') {
-      _fail('$at.type', 'expected stateRead');
-    }
-    return StateRead(
-      space: SpaceProfile.fromJson(_need(o, 'space', at), '$at.space'),
-      owner: PersonId(_text(_need(o, 'owner', at), '$at.owner', 128)),
-      bots: [
-        for (final (i0, x0) in _list(
-          _need(o, 'bots', at),
-          '$at.bots',
-          100,
-        ).indexed)
-          Bot.fromJson(x0, '$at.bots[$i0]'),
-      ],
-      channels: [
-        for (final (i0, x0) in _list(
-          _need(o, 'channels', at),
-          '$at.channels',
-          500,
-        ).indexed)
-          Channel.fromJson(x0, '$at.channels[$i0]'),
-      ],
-      requests: [
-        for (final (i0, x0) in _list(
-          _need(o, 'requests', at),
-          '$at.requests',
-          100,
-        ).indexed)
-          BotRequest.fromJson(x0, '$at.requests[$i0]'),
-      ],
-      away: switch (_need(o, 'away', at)) {
-        null => null,
-        final v => AwayNotice.fromJson(v, '$at.away'),
-      },
-    );
-  }
-  @override
-  Map<String, Object?> toJson() => {
-    'type': 'stateRead',
-    'space': space.toJson(),
-    'owner': owner.value,
-    'bots': [for (final x0 in bots) x0.toJson()],
-    'channels': [for (final x0 in channels) x0.toJson()],
-    'requests': [for (final x0 in requests) x0.toJson()],
-    'away': switch (away) {
-      null => null,
-      final v => v.toJson(),
-    },
-  };
-}
-
-/// A page of a channel's history, in answer to `readMessages`. Sent only to the connection
-/// that asked. It holds the messages as they are at this event's `seq`: it replaces what the
-/// client held of them, and events after it apply on top.
-final class MessagesRead extends Event {
-  const MessagesRead({
-    required this.commandId,
-    required this.channelId,
-    required this.messages,
-    required this.hasOlder,
-  });
-
-  /// The `readMessages` this answers.
-  final CommandId commandId;
-  final ChannelId channelId;
-
-  /// Oldest first.
-  final List<Message> messages;
-
-  /// Older messages exist before the first one here.
-  final bool hasOlder;
-  factory MessagesRead.fromJson(Object? j, [String at = r'$']) {
-    final o = _obj(j, at);
-    if (_tag(o, 'type', at) != 'messagesRead') {
-      _fail('$at.type', 'expected messagesRead');
-    }
-    return MessagesRead(
-      commandId: CommandId(
-        _text(_need(o, 'commandId', at), '$at.commandId', 128),
-      ),
-      channelId: ChannelId(
-        _text(_need(o, 'channelId', at), '$at.channelId', 128),
-      ),
-      messages: [
-        for (final (i0, x0) in _list(
-          _need(o, 'messages', at),
-          '$at.messages',
-          50,
-        ).indexed)
-          Message.fromJson(x0, '$at.messages[$i0]'),
-      ],
-      hasOlder: _bool(_need(o, 'hasOlder', at), '$at.hasOlder'),
-    );
-  }
-  @override
-  Map<String, Object?> toJson() => {
-    'type': 'messagesRead',
-    'commandId': commandId.value,
-    'channelId': channelId.value,
-    'messages': [for (final x0 in messages) x0.toJson()],
-    'hasOlder': hasOlder,
-  };
-}
-
 /// A message appeared in a channel. When its state is `writing`, a bot started it: its text
-/// grows with `messageDelta`, and `messageFinished` or `messageFailed` ends it.
+/// grows with `messageAppended`, and `messageFinished` or `messageFailed` ends it. A client that
+/// holds the channel's newest page adds it there.
 final class MessageCreated extends Event {
   const MessageCreated({required this.message});
   final Message message;
@@ -1074,11 +1092,67 @@ final class MessageCreated extends Event {
   };
 }
 
-/// A bot finished writing a message. Its text is what the client holds.
-final class MessageFinished extends Event {
-  const MessageFinished({required this.messageId, required this.channelId});
+/// More text for a message a bot is writing.
+///
+/// `offset` is where `text` starts in the message, counted in Unicode code points. A client that
+/// holds the message, while it is `writing`:
+///
+/// - appends `text` when `offset` is the length of the text it holds;
+/// - ignores the event when `offset` plus the length of `text` is at most that length: it
+///   holds the piece already;
+/// - otherwise lost a piece, and reads the channel's newest page again.
+///
+/// A client that holds the message in another state, or does not hold it, ignores the event.
+final class MessageAppended extends Event {
+  const MessageAppended({
+    required this.messageId,
+    required this.channelId,
+    required this.offset,
+    required this.text,
+  });
   final MessageId messageId;
   final ChannelId channelId;
+  final int offset;
+  final String text;
+  factory MessageAppended.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'messageAppended') {
+      _fail('$at.type', 'expected messageAppended');
+    }
+    return MessageAppended(
+      messageId: MessageId(
+        _text(_need(o, 'messageId', at), '$at.messageId', 64),
+      ),
+      channelId: ChannelId(
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
+      ),
+      offset: _int(_need(o, 'offset', at), '$at.offset', 0, 4294967295),
+      text: _text(_need(o, 'text', at), '$at.text', 16384),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'messageAppended',
+    'messageId': messageId.value,
+    'channelId': channelId.value,
+    'offset': offset,
+    'text': text,
+  };
+}
+
+/// A bot finished writing a message. `length` is the length of its whole text, in Unicode code
+/// points. A client that holds the message while it is `writing` marks it `complete` when its
+/// text has that length, and otherwise lost a piece and reads the channel's newest page again.
+/// It ignores the event in every other case: a second finish, or a finish after a failure.
+final class MessageFinished extends Event {
+  const MessageFinished({
+    required this.messageId,
+    required this.channelId,
+    required this.length,
+  });
+  final MessageId messageId;
+  final ChannelId channelId;
+  final int length;
   factory MessageFinished.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     if (_tag(o, 'type', at) != 'messageFinished') {
@@ -1086,11 +1160,12 @@ final class MessageFinished extends Event {
     }
     return MessageFinished(
       messageId: MessageId(
-        _text(_need(o, 'messageId', at), '$at.messageId', 128),
+        _text(_need(o, 'messageId', at), '$at.messageId', 64),
       ),
       channelId: ChannelId(
-        _text(_need(o, 'channelId', at), '$at.channelId', 128),
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
       ),
+      length: _int(_need(o, 'length', at), '$at.length', 0, 4294967295),
     );
   }
   @override
@@ -1098,14 +1173,22 @@ final class MessageFinished extends Event {
     'type': 'messageFinished',
     'messageId': messageId.value,
     'channelId': channelId.value,
+    'length': length,
   };
 }
 
-/// A bot stopped writing a message before it finished. Its text stays as it was.
+/// A bot stopped writing a message before it finished. Its text stays as it was, `length` code
+/// points long. A client applies it as it applies [`MessageFinished`], and marks the message
+/// `failed`.
 final class MessageFailed extends Event {
-  const MessageFailed({required this.messageId, required this.channelId});
+  const MessageFailed({
+    required this.messageId,
+    required this.channelId,
+    required this.length,
+  });
   final MessageId messageId;
   final ChannelId channelId;
+  final int length;
   factory MessageFailed.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     if (_tag(o, 'type', at) != 'messageFailed') {
@@ -1113,11 +1196,12 @@ final class MessageFailed extends Event {
     }
     return MessageFailed(
       messageId: MessageId(
-        _text(_need(o, 'messageId', at), '$at.messageId', 128),
+        _text(_need(o, 'messageId', at), '$at.messageId', 64),
       ),
       channelId: ChannelId(
-        _text(_need(o, 'channelId', at), '$at.channelId', 128),
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
       ),
+      length: _int(_need(o, 'length', at), '$at.length', 0, 4294967295),
     );
   }
   @override
@@ -1125,6 +1209,35 @@ final class MessageFailed extends Event {
     'type': 'messageFailed',
     'messageId': messageId.value,
     'channelId': channelId.value,
+    'length': length,
+  };
+}
+
+/// A channel's newest message that is not being written changed: a message was posted whole, or
+/// a bot finished or stopped writing one. The home screen replaces the channel's `lastMessage`
+/// with `preview`, without holding a page of the channel. A message being written never
+/// shows on the home screen.
+final class ChannelPreviewChanged extends Event {
+  const ChannelPreviewChanged({required this.channelId, required this.preview});
+  final ChannelId channelId;
+  final MessagePreview preview;
+  factory ChannelPreviewChanged.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'channelPreviewChanged') {
+      _fail('$at.type', 'expected channelPreviewChanged');
+    }
+    return ChannelPreviewChanged(
+      channelId: ChannelId(
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
+      ),
+      preview: MessagePreview.fromJson(_need(o, 'preview', at), '$at.preview'),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'channelPreviewChanged',
+    'channelId': channelId.value,
+    'preview': preview.toJson(),
   };
 }
 
@@ -1147,12 +1260,12 @@ final class UnreadChanged extends Event {
     }
     return UnreadChanged(
       channelId: ChannelId(
-        _text(_need(o, 'channelId', at), '$at.channelId', 128),
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
       ),
       unread: _int(_need(o, 'unread', at), '$at.unread', 0, 4294967295),
       readUpTo: switch (_need(o, 'readUpTo', at)) {
         null => null,
-        final v => MessageId(_text(v, '$at.readUpTo', 128)),
+        final v => MessageId(_text(v, '$at.readUpTo', 64)),
       },
     );
   }
@@ -1194,7 +1307,7 @@ final class BotActivityChanged extends Event {
       _fail('$at.type', 'expected botActivityChanged');
     }
     return BotActivityChanged(
-      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 128)),
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
       activity: BotActivity.fromJson(_need(o, 'activity', at), '$at.activity'),
     );
   }
@@ -1206,17 +1319,18 @@ final class BotActivityChanged extends Event {
   };
 }
 
-/// A bot asks its owner something and waits.
+/// A bot asks its owner something and waits. A client reads what the request asks, and the
+/// answers it takes, with `readRequest`.
 final class BotRequestOpened extends Event {
   const BotRequestOpened({required this.request});
-  final BotRequest request;
+  final RequestSummary request;
   factory BotRequestOpened.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     if (_tag(o, 'type', at) != 'botRequestOpened') {
       _fail('$at.type', 'expected botRequestOpened');
     }
     return BotRequestOpened(
-      request: BotRequest.fromJson(_need(o, 'request', at), '$at.request'),
+      request: RequestSummary.fromJson(_need(o, 'request', at), '$at.request'),
     );
   }
   @override
@@ -1226,7 +1340,7 @@ final class BotRequestOpened extends Event {
   };
 }
 
-/// A request no longer waits. Every client removes it.
+/// A request no longer waits. Every client removes it, whatever the resolution.
 final class BotRequestResolved extends Event {
   const BotRequestResolved({
     required this.requestId,
@@ -1243,10 +1357,10 @@ final class BotRequestResolved extends Event {
     }
     return BotRequestResolved(
       requestId: BotRequestId(
-        _text(_need(o, 'requestId', at), '$at.requestId', 128),
+        _text(_need(o, 'requestId', at), '$at.requestId', 64),
       ),
       channelId: ChannelId(
-        _text(_need(o, 'channelId', at), '$at.channelId', 128),
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
       ),
       resolution: Resolution.fromJson(
         _need(o, 'resolution', at),
@@ -1263,28 +1377,24 @@ final class BotRequestResolved extends Event {
   };
 }
 
-/// The service did not apply a command. Sent only to the connection that sent it.
-final class CommandRejected extends Event {
-  const CommandRejected({required this.commandId, required this.reason});
-  final CommandId commandId;
-  final CommandRejection reason;
-  factory CommandRejected.fromJson(Object? j, [String at = r'$']) {
+/// The owner saw the notice of what happened while they were away. Every client stops showing
+/// the notice whose `since` this is.
+final class AwayDismissed extends Event {
+  const AwayDismissed({required this.since});
+  final Timestamp since;
+  factory AwayDismissed.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
-    if (_tag(o, 'type', at) != 'commandRejected') {
-      _fail('$at.type', 'expected commandRejected');
+    if (_tag(o, 'type', at) != 'awayDismissed') {
+      _fail('$at.type', 'expected awayDismissed');
     }
-    return CommandRejected(
-      commandId: CommandId(
-        _text(_need(o, 'commandId', at), '$at.commandId', 128),
-      ),
-      reason: CommandRejection.fromJson(_need(o, 'reason', at), '$at.reason'),
+    return AwayDismissed(
+      since: Timestamp(_text(_need(o, 'since', at), '$at.since', 40)),
     );
   }
   @override
   Map<String, Object?> toJson() => {
-    'type': 'commandRejected',
-    'commandId': commandId.value,
-    'reason': reason.toJson(),
+    'type': 'awayDismissed',
+    'since': since.value,
   };
 }
 
@@ -1296,7 +1406,7 @@ sealed class Author {
     return switch (_tag(o, 'kind', at)) {
       'person' => PersonAuthor.fromJson(o, at),
       'bot' => BotAuthor.fromJson(o, at),
-      _ => AuthorUnknown(_unknown(o, at, 4, 256)),
+      _ => AuthorUnknown(_unknown(o, at, 4, 128)),
     };
   }
   Map<String, Object?> toJson();
@@ -1319,7 +1429,7 @@ final class PersonAuthor extends Author {
       _fail('$at.kind', 'expected person');
     }
     return PersonAuthor(
-      personId: PersonId(_text(_need(o, 'personId', at), '$at.personId', 128)),
+      personId: PersonId(_text(_need(o, 'personId', at), '$at.personId', 64)),
     );
   }
   @override
@@ -1338,13 +1448,14 @@ final class BotAuthor extends Author {
       _fail('$at.kind', 'expected bot');
     }
     return BotAuthor(
-      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 128)),
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
     );
   }
   @override
   Map<String, Object?> toJson() => {'kind': 'bot', 'botId': botId.value};
 }
 
+/// A person who uses the service.
 extension type const PersonId(String value) {}
 
 final class Reaction {
@@ -1361,6 +1472,7 @@ final class Reaction {
   Map<String, Object?> toJson() => {'count': count, 'byMe': byMe};
 }
 
+/// A [Task](crate#glossary).
 extension type const TaskId(String value) {}
 
 sealed class TaskState {
@@ -1479,15 +1591,151 @@ final class SuspendReasonUnknown implements SuspendReason {
   String toJson() => raw;
 }
 
-/// The [Space](crate#glossary) as its owner sees it.
-final class SpaceProfile {
-  const SpaceProfile({required this.name});
-  final String name;
-  factory SpaceProfile.fromJson(Object? j, [String at = r'$']) {
+/// A message in a channel.
+///
+/// Its text is plain text. A client shows it as it is and never reads markup in it. This
+/// version has no edits, deletions, or reactions.
+final class Message {
+  const Message({
+    required this.messageId,
+    required this.channelId,
+    required this.author,
+    required this.sentAt,
+    required this.text,
+    required this.attachments,
+    this.replyTo,
+    this.commandId,
+    required this.state,
+  });
+  final MessageId messageId;
+  final ChannelId channelId;
+  final Author author;
+
+  /// When the service took the message in. A message being written has the time it started.
+  final Timestamp sentAt;
+
+  /// The whole text so far. While the message is `writing`, more arrives in `messageAppended`.
+  final String text;
+  final List<AttachmentRef> attachments;
+
+  /// Absent when the message answers nothing in particular.
+  final MessageId? replyTo;
+
+  /// The `postMessage` command that made this message. Present only on a message the owner
+  /// posted from a client, so the client that sent it can replace its own echo.
+  final CommandId? commandId;
+  final MessageState state;
+  factory Message.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
-    return SpaceProfile(name: _text(_need(o, 'name', at), '$at.name', 60));
+    return Message(
+      messageId: MessageId(
+        _text(_need(o, 'messageId', at), '$at.messageId', 64),
+      ),
+      channelId: ChannelId(
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
+      ),
+      author: Author.fromJson(_need(o, 'author', at), '$at.author'),
+      sentAt: Timestamp(_text(_need(o, 'sentAt', at), '$at.sentAt', 40)),
+      text: _text(_need(o, 'text', at), '$at.text', 16384),
+      attachments: [
+        for (final (i0, x0) in _list(
+          _need(o, 'attachments', at),
+          '$at.attachments',
+          8,
+        ).indexed)
+          AttachmentRef.fromJson(x0, '$at.attachments[$i0]'),
+      ],
+      replyTo: switch (o['replyTo']) {
+        null => null,
+        final v => MessageId(_text(v, '$at.replyTo', 64)),
+      },
+      commandId: switch (o['commandId']) {
+        null => null,
+        final v => CommandId(_text(v, '$at.commandId', 64)),
+      },
+      state: MessageState.fromJson(_need(o, 'state', at), '$at.state'),
+    );
   }
-  Map<String, Object?> toJson() => {'name': name};
+  Map<String, Object?> toJson() => {
+    'messageId': messageId.value,
+    'channelId': channelId.value,
+    'author': author.toJson(),
+    'sentAt': sentAt.value,
+    'text': text,
+    'attachments': [for (final x0 in attachments) x0.toJson()],
+    if (replyTo case final v?) 'replyTo': v.value,
+    if (commandId case final v?) 'commandId': v.value,
+    'state': state.toJson(),
+  };
+}
+
+/// Whether a message is whole.
+sealed class MessageState {
+  static MessageState fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in MessageStateKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return MessageStateUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum MessageStateKnown implements MessageState {
+  complete('complete'),
+
+  /// A bot is still writing it.
+  writing('writing'),
+
+  /// The bot stopped before it finished. The text is what it wrote until then.
+  failed('failed');
+
+  const MessageStateKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class MessageStateUnknown implements MessageState {
+  const MessageStateUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// A channel's newest message that is not being written, cut to its first characters.
+final class MessagePreview {
+  const MessagePreview({
+    required this.messageId,
+    required this.author,
+    required this.sentAt,
+    required this.text,
+  });
+  final MessageId messageId;
+  final Author author;
+  final Timestamp sentAt;
+
+  /// The first characters of the message's text.
+  final String text;
+  factory MessagePreview.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return MessagePreview(
+      messageId: MessageId(
+        _text(_need(o, 'messageId', at), '$at.messageId', 64),
+      ),
+      author: Author.fromJson(_need(o, 'author', at), '$at.author'),
+      sentAt: Timestamp(_text(_need(o, 'sentAt', at), '$at.sentAt', 40)),
+      text: _text(_need(o, 'text', at), '$at.text', 200),
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'messageId': messageId.value,
+    'author': author.toJson(),
+    'sentAt': sentAt.value,
+    'text': text,
+  };
 }
 
 /// A [Bot](crate#glossary) as its owner sees it.
@@ -1513,7 +1761,7 @@ final class Bot {
   factory Bot.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     return Bot(
-      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 128)),
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
       name: _text(_need(o, 'name', at), '$at.name', 40),
       role: _text(_need(o, 'role', at), '$at.role', 120),
       look: Look.fromJson(_need(o, 'look', at), '$at.look'),
@@ -1783,7 +2031,8 @@ final class TemperamentUnknown implements Temperament {
   String toJson() => raw;
 }
 
-/// What a bot is doing now. The avatar shows it.
+/// What a bot is doing now. The avatar shows it. A value this build does not know is shown
+/// as an activity it cannot name, never as `idle`.
 sealed class BotActivity {
   static BotActivity fromJson(Object? j, [String at = r'$']) {
     final s = _text(j, at, 64);
@@ -1842,6 +2091,536 @@ final class BotActivityUnknown implements BotActivity {
   String toJson() => raw;
 }
 
+/// A [Request](crate#glossary) that waits for its owner, as the home list shows it. The client
+/// reads the whole request, with what it asks and the answers it takes, with `readRequest`.
+final class RequestSummary {
+  const RequestSummary({
+    required this.requestId,
+    required this.botId,
+    required this.channelId,
+    required this.openedAt,
+    required this.title,
+    required this.summary,
+  });
+  final BotRequestId requestId;
+  final BotId botId;
+
+  /// The channel where the bot asks. The request appears there and in the home list.
+  final ChannelId channelId;
+  final Timestamp openedAt;
+
+  /// The heading, written by the service from the request's kind, never by the bot: "May I
+  /// run this command?"
+  final String title;
+
+  /// The bot's one line, shown as the bot's: "May I push the HEIC fix?"
+  final ClaimedSummary summary;
+  factory RequestSummary.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return RequestSummary(
+      requestId: BotRequestId(
+        _text(_need(o, 'requestId', at), '$at.requestId', 64),
+      ),
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
+      channelId: ChannelId(
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
+      ),
+      openedAt: Timestamp(_text(_need(o, 'openedAt', at), '$at.openedAt', 40)),
+      title: _text(_need(o, 'title', at), '$at.title', 120),
+      summary: ClaimedSummary(
+        _text(_need(o, 'summary', at), '$at.summary', 200),
+      ),
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'requestId': requestId.value,
+    'botId': botId.value,
+    'channelId': channelId.value,
+    'openedAt': openedAt.value,
+    'title': title,
+    'summary': summary.value,
+  };
+}
+
+/// The bot's one line about what it asks, in its own words: what the bot claims, not what the
+/// app or the service says.
+extension type const ClaimedSummary(String value) {}
+
+/// Who or what ended a request, tagged by `by`. However it ended, every client removes the
+/// request from every screen, for a way it does not know too.
+sealed class Resolution {
+  const Resolution();
+  factory Resolution.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return switch (_tag(o, 'by', at)) {
+      'client' => ClientAnswer.fromJson(o, at),
+      'engine' => EngineAnswer.fromJson(o, at),
+      'expired' => ResolutionExpired.fromJson(o, at),
+      'withdrawn' => ResolutionWithdrawn.fromJson(o, at),
+      'taskCancelled' => ResolutionTaskCancelled.fromJson(o, at),
+      _ => ResolutionUnknown(_unknown(o, at, 4, 256)),
+    };
+  }
+  Map<String, Object?> toJson();
+}
+
+/// A way this build does not know. Keeps every field that arrived. The request is removed.
+final class ResolutionUnknown extends Resolution {
+  const ResolutionUnknown(this.raw);
+  final Map<String, Object?> raw;
+  @override
+  Map<String, Object?> toJson() => raw;
+}
+
+/// The owner answered from a client. A client whose own id is `clientId` answered it;
+/// every other client learns that another one did.
+final class ClientAnswer extends Resolution {
+  const ClientAnswer({required this.clientId, required this.answer});
+  final ClientId clientId;
+  final RequestAnswer answer;
+  factory ClientAnswer.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'by', at) != 'client') {
+      _fail('$at.by', 'expected client');
+    }
+    return ClientAnswer(
+      clientId: ClientId(_text(_need(o, 'clientId', at), '$at.clientId', 64)),
+      answer: RequestAnswer.fromJson(_need(o, 'answer', at), '$at.answer'),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'by': 'client',
+    'clientId': clientId.value,
+    'answer': answer.toJson(),
+  };
+}
+
+/// The owner answered in the engine's own app.
+final class EngineAnswer extends Resolution {
+  const EngineAnswer({required this.answer});
+  final RequestAnswer answer;
+  factory EngineAnswer.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'by', at) != 'engine') {
+      _fail('$at.by', 'expected engine');
+    }
+    return EngineAnswer(
+      answer: RequestAnswer.fromJson(_need(o, 'answer', at), '$at.answer'),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {'by': 'engine', 'answer': answer.toJson()};
+}
+
+/// Nobody answered in time.
+final class ResolutionExpired extends Resolution {
+  const ResolutionExpired();
+  factory ResolutionExpired.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'by', at) != 'expired') {
+      _fail('$at.by', 'expected expired');
+    }
+    return ResolutionExpired();
+  }
+  @override
+  Map<String, Object?> toJson() => {'by': 'expired'};
+}
+
+/// The bot no longer needs an answer: its work moved on.
+final class ResolutionWithdrawn extends Resolution {
+  const ResolutionWithdrawn();
+  factory ResolutionWithdrawn.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'by', at) != 'withdrawn') {
+      _fail('$at.by', 'expected withdrawn');
+    }
+    return ResolutionWithdrawn();
+  }
+  @override
+  Map<String, Object?> toJson() => {'by': 'withdrawn'};
+}
+
+/// The work the bot asked for was cancelled, by the owner or by the service, before anyone
+/// answered.
+final class ResolutionTaskCancelled extends Resolution {
+  const ResolutionTaskCancelled();
+  factory ResolutionTaskCancelled.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'by', at) != 'taskCancelled') {
+      _fail('$at.by', 'expected taskCancelled');
+    }
+    return ResolutionTaskCancelled();
+  }
+  @override
+  Map<String, Object?> toJson() => {'by': 'taskCancelled'};
+}
+
+/// One client of the service: a browser or an app, signed in as the owner. The service gives
+/// each client its own, keeps it across that client's connections, and tells it in `welcome`.
+/// A resolution names the client that answered by this id.
+extension type const ClientId(String value) {}
+
+/// An answer a request took, by name: one of [`Approval`] or [`Refusal`].
+sealed class RequestAnswer {
+  static RequestAnswer fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in RequestAnswerKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return RequestAnswerUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum RequestAnswerKnown implements RequestAnswer {
+  approveOnce('approveOnce'),
+  approveForSession('approveForSession'),
+  reply('reply'),
+  deny('deny'),
+  denyWithNote('denyWithNote'),
+  cancelTask('cancelTask'),
+  dismiss('dismiss');
+
+  const RequestAnswerKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class RequestAnswerUnknown implements RequestAnswer {
+  const RequestAnswerUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// The one reply to a command, sent only to the connection that sent it. It has no `seq`: it is
+/// not part of the space's history. See [`EventEnvelope`](crate::EventEnvelope) for how a reply
+/// that reads the state or a page sits among the events.
+final class ReplyEnvelope extends ServiceFrame {
+  const ReplyEnvelope({
+    required this.commandId,
+    required this.at,
+    required this.reply,
+  });
+
+  /// The command this answers.
+  final CommandId commandId;
+  final Timestamp at;
+  final Reply reply;
+  factory ReplyEnvelope.fromJson(Object? j, [String at = r'$']) {
+    _frame(j, at);
+    final o = _obj(j, at);
+    return ReplyEnvelope(
+      commandId: CommandId(
+        _text(_need(o, 'commandId', at), '$at.commandId', 64),
+      ),
+      at: Timestamp(_text(_need(o, 'at', at), '$at.at', 40)),
+      reply: Reply.fromJson(_need(o, 'reply', at), '$at.reply'),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'commandId': commandId.value,
+    'at': at.value,
+    'reply': reply.toJson(),
+  };
+}
+
+sealed class Reply {
+  const Reply();
+  factory Reply.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return switch (_tag(o, 'type', at)) {
+      'welcome' => Welcome.fromJson(o, at),
+      'stateRead' => StateRead.fromJson(o, at),
+      'messagesRead' => MessagesRead.fromJson(o, at),
+      'requestRead' => RequestRead.fromJson(o, at),
+      'commandAccepted' => CommandAccepted.fromJson(o, at),
+      'commandRejected' => CommandRejected.fromJson(o, at),
+      _ => ReplyUnknown(_unknown(o, at, 16, 40000)),
+    };
+  }
+  Map<String, Object?> toJson();
+}
+
+/// A kind this build does not know, sent by a newer service. Keeps every field that arrived.
+/// The command it answers is answered, and was not rejected.
+final class ReplyUnknown extends Reply {
+  const ReplyUnknown(this.raw);
+  final Map<String, Object?> raw;
+  @override
+  Map<String, Object?> toJson() => raw;
+}
+
+/// The answer to `hello`.
+final class Welcome extends Reply {
+  const Welcome({
+    required this.contractVersion,
+    required this.oldestContractVersion,
+    required this.clientId,
+  });
+
+  /// The newest contract version the service speaks. A client older than it gets every new
+  /// kind and value as unknown, and the service answers its commands as that client's version
+  /// defines them.
+  final int contractVersion;
+
+  /// The oldest contract version the service still serves. A client older than it gets
+  /// `commandRejected` with `unsupportedVersion` instead of `welcome`.
+  final int oldestContractVersion;
+
+  /// This client's id, assigned by the service and the same on every connection the client
+  /// makes. `botRequestResolved` names the client that answered by it.
+  final ClientId clientId;
+  factory Welcome.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'welcome') {
+      _fail('$at.type', 'expected welcome');
+    }
+    return Welcome(
+      contractVersion: _int(
+        _need(o, 'contractVersion', at),
+        '$at.contractVersion',
+        0,
+        4294967295,
+      ),
+      oldestContractVersion: _int(
+        _need(o, 'oldestContractVersion', at),
+        '$at.oldestContractVersion',
+        0,
+        4294967295,
+      ),
+      clientId: ClientId(_text(_need(o, 'clientId', at), '$at.clientId', 64)),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'welcome',
+    'contractVersion': contractVersion,
+    'oldestContractVersion': oldestContractVersion,
+    'clientId': clientId.value,
+  };
+}
+
+/// The state of the space as the owner sees it, in answer to `readState`. It holds no message
+/// history: a client reads that in pages with `readMessages`. The client replaces everything it
+/// holds with it, drops the pages it held, and takes `position` as the last `seq` it applied.
+final class StateRead extends Reply {
+  const StateRead({
+    required this.position,
+    required this.space,
+    required this.owner,
+    required this.bots,
+    required this.channels,
+    required this.requests,
+    required this.away,
+  });
+
+  /// The `seq` of the newest event this state holds.
+  final BigInt position;
+  final SpaceProfile space;
+
+  /// The person signed in on this connection. A message whose author is this person is the
+  /// owner's own.
+  final PersonId owner;
+  final List<Bot> bots;
+  final List<Channel> channels;
+
+  /// Every request still open, oldest first.
+  final List<RequestSummary> requests;
+
+  /// Always present. What happened while the owner was away. Null when there is nothing to
+  /// tell.
+  final AwayNotice? away;
+  factory StateRead.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'stateRead') {
+      _fail('$at.type', 'expected stateRead');
+    }
+    return StateRead(
+      position: _u64(_need(o, 'position', at), '$at.position'),
+      space: SpaceProfile.fromJson(_need(o, 'space', at), '$at.space'),
+      owner: PersonId(_text(_need(o, 'owner', at), '$at.owner', 64)),
+      bots: [
+        for (final (i0, x0) in _list(
+          _need(o, 'bots', at),
+          '$at.bots',
+          50,
+        ).indexed)
+          Bot.fromJson(x0, '$at.bots[$i0]'),
+      ],
+      channels: [
+        for (final (i0, x0) in _list(
+          _need(o, 'channels', at),
+          '$at.channels',
+          100,
+        ).indexed)
+          Channel.fromJson(x0, '$at.channels[$i0]'),
+      ],
+      requests: [
+        for (final (i0, x0) in _list(
+          _need(o, 'requests', at),
+          '$at.requests',
+          50,
+        ).indexed)
+          RequestSummary.fromJson(x0, '$at.requests[$i0]'),
+      ],
+      away: switch (_need(o, 'away', at)) {
+        null => null,
+        final v => AwayNotice.fromJson(v, '$at.away'),
+      },
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'stateRead',
+    'position': position.toString(),
+    'space': space.toJson(),
+    'owner': owner.value,
+    'bots': [for (final x0 in bots) x0.toJson()],
+    'channels': [for (final x0 in channels) x0.toJson()],
+    'requests': [for (final x0 in requests) x0.toJson()],
+    'away': switch (away) {
+      null => null,
+      final v => v.toJson(),
+    },
+  };
+}
+
+/// A page of a channel's history, in answer to `readMessages`. It holds the messages as they are
+/// at `position`: it replaces what the client held of them, and the events after it apply on
+/// top.
+final class MessagesRead extends Reply {
+  const MessagesRead({
+    required this.position,
+    required this.channelId,
+    required this.messages,
+    required this.hasOlder,
+  });
+
+  /// The `seq` of the newest event this page holds.
+  final BigInt position;
+  final ChannelId channelId;
+
+  /// Oldest first.
+  final List<Message> messages;
+
+  /// Older messages exist before the first one here.
+  final bool hasOlder;
+  factory MessagesRead.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'messagesRead') {
+      _fail('$at.type', 'expected messagesRead');
+    }
+    return MessagesRead(
+      position: _u64(_need(o, 'position', at), '$at.position'),
+      channelId: ChannelId(
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
+      ),
+      messages: [
+        for (final (i0, x0) in _list(
+          _need(o, 'messages', at),
+          '$at.messages',
+          16,
+        ).indexed)
+          Message.fromJson(x0, '$at.messages[$i0]'),
+      ],
+      hasOlder: _bool(_need(o, 'hasOlder', at), '$at.hasOlder'),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'messagesRead',
+    'position': position.toString(),
+    'channelId': channelId.value,
+    'messages': [for (final x0 in messages) x0.toJson()],
+    'hasOlder': hasOlder,
+  };
+}
+
+/// An open request, whole, in answer to `readRequest`. A request never changes, so it needs no
+/// position: the client holds it until `botRequestResolved`.
+final class RequestRead extends Reply {
+  const RequestRead({required this.request});
+  final BotRequest request;
+  factory RequestRead.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'requestRead') {
+      _fail('$at.type', 'expected requestRead');
+    }
+    return RequestRead(
+      request: BotRequest.fromJson(_need(o, 'request', at), '$at.request'),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'requestRead',
+    'request': request.toJson(),
+  };
+}
+
+/// The service applied the command, or had applied it already.
+final class CommandAccepted extends Reply {
+  const CommandAccepted({required this.alreadyApplied});
+
+  /// The service had applied a command with this id before: this is a repeat, and nothing
+  /// happened again.
+  final bool alreadyApplied;
+  factory CommandAccepted.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'commandAccepted') {
+      _fail('$at.type', 'expected commandAccepted');
+    }
+    return CommandAccepted(
+      alreadyApplied: _bool(
+        _need(o, 'alreadyApplied', at),
+        '$at.alreadyApplied',
+      ),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'commandAccepted',
+    'alreadyApplied': alreadyApplied,
+  };
+}
+
+/// The service did not apply the command, and never will under this id, except when the reason
+/// is `busy`.
+final class CommandRejected extends Reply {
+  const CommandRejected({required this.reason});
+  final CommandRejection reason;
+  factory CommandRejected.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'commandRejected') {
+      _fail('$at.type', 'expected commandRejected');
+    }
+    return CommandRejected(
+      reason: CommandRejection.fromJson(_need(o, 'reason', at), '$at.reason'),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'commandRejected',
+    'reason': reason.toJson(),
+  };
+}
+
+/// The [Space](crate#glossary) as its owner sees it.
+final class SpaceProfile {
+  const SpaceProfile({required this.name});
+  final String name;
+  factory SpaceProfile.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return SpaceProfile(name: _text(_need(o, 'name', at), '$at.name', 60));
+  }
+  Map<String, Object?> toJson() => {'name': name};
+}
+
 /// A [Channel](crate#glossary) as the home screen lists it.
 final class Channel {
   const Channel({
@@ -1865,13 +2644,14 @@ final class Channel {
   /// Always present. The last message the owner read. Null when they read none.
   final MessageId? readUpTo;
 
-  /// Always present. Null in a channel with no message yet.
+  /// Always present. The newest message that is not being written, as `channelPreviewChanged`
+  /// last set it. Null in a channel with no such message yet.
   final MessagePreview? lastMessage;
   factory Channel.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     return Channel(
       channelId: ChannelId(
-        _text(_need(o, 'channelId', at), '$at.channelId', 128),
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
       ),
       name: switch (_need(o, 'name', at)) {
         null => null,
@@ -1881,14 +2661,14 @@ final class Channel {
         for (final (i0, x0) in _list(
           _need(o, 'botIds', at),
           '$at.botIds',
-          32,
+          8,
         ).indexed)
-          BotId(_text(x0, '$at.botIds[$i0]', 128)),
+          BotId(_text(x0, '$at.botIds[$i0]', 64)),
       ],
       unread: _int(_need(o, 'unread', at), '$at.unread', 0, 4294967295),
       readUpTo: switch (_need(o, 'readUpTo', at)) {
         null => null,
-        final v => MessageId(_text(v, '$at.readUpTo', 128)),
+        final v => MessageId(_text(v, '$at.readUpTo', 64)),
       },
       lastMessage: switch (_need(o, 'lastMessage', at)) {
         null => null,
@@ -1915,509 +2695,23 @@ final class Channel {
   };
 }
 
-/// The newest message of a channel, cut to its first characters.
-final class MessagePreview {
-  const MessagePreview({
-    required this.messageId,
-    required this.author,
-    required this.sentAt,
-    required this.text,
-  });
-  final MessageId messageId;
-  final Author author;
-  final Timestamp sentAt;
-
-  /// The first characters of the message's text.
-  final String text;
-  factory MessagePreview.fromJson(Object? j, [String at = r'$']) {
-    final o = _obj(j, at);
-    return MessagePreview(
-      messageId: MessageId(
-        _text(_need(o, 'messageId', at), '$at.messageId', 128),
-      ),
-      author: Author.fromJson(_need(o, 'author', at), '$at.author'),
-      sentAt: Timestamp(_text(_need(o, 'sentAt', at), '$at.sentAt', 40)),
-      text: _text(_need(o, 'text', at), '$at.text', 200),
-    );
-  }
-  Map<String, Object?> toJson() => {
-    'messageId': messageId.value,
-    'author': author.toJson(),
-    'sentAt': sentAt.value,
-    'text': text,
-  };
-}
-
-/// A [Request](crate#glossary) that waits for its owner.
-///
-/// Every text in it is plain text, written in the bot's voice. A client shows it as it is.
-final class BotRequest {
-  const BotRequest({
-    required this.requestId,
-    required this.botId,
-    required this.channelId,
-    required this.openedAt,
-    required this.machine,
-    required this.title,
-    required this.summary,
-    required this.reason,
-    required this.detail,
-    required this.answers,
-  });
-  final BotRequestId requestId;
-  final BotId botId;
-
-  /// The channel where the bot asks. The request appears there and in the home list.
-  final ChannelId channelId;
-  final Timestamp openedAt;
-
-  /// The name of the machine the bot works on.
-  final String machine;
-
-  /// The heading: "May I run this command?"
-  final String title;
-
-  /// One line for the home list: "May I push the HEIC fix?"
-  final String summary;
-
-  /// Always present. Why the bot asks. Null when it gave no reason.
-  final String? reason;
-
-  /// What the bot asks, by kind.
-  final RequestDetail detail;
-
-  /// The answers this request takes, in the order a client shows them. A client offers only
-  /// these, and the service refuses every other one.
-  final List<RequestAnswer> answers;
-  factory BotRequest.fromJson(Object? j, [String at = r'$']) {
-    final o = _obj(j, at);
-    return BotRequest(
-      requestId: BotRequestId(
-        _text(_need(o, 'requestId', at), '$at.requestId', 128),
-      ),
-      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 128)),
-      channelId: ChannelId(
-        _text(_need(o, 'channelId', at), '$at.channelId', 128),
-      ),
-      openedAt: Timestamp(_text(_need(o, 'openedAt', at), '$at.openedAt', 40)),
-      machine: _text(_need(o, 'machine', at), '$at.machine', 80),
-      title: _text(_need(o, 'title', at), '$at.title', 120),
-      summary: _text(_need(o, 'summary', at), '$at.summary', 1000),
-      reason: switch (_need(o, 'reason', at)) {
-        null => null,
-        final v => _text(v, '$at.reason', 1000),
-      },
-      detail: RequestDetail.fromJson(_need(o, 'detail', at), '$at.detail'),
-      answers: [
-        for (final (i0, x0) in _list(
-          _need(o, 'answers', at),
-          '$at.answers',
-          8,
-        ).indexed)
-          RequestAnswer.fromJson(x0, '$at.answers[$i0]'),
-      ],
-    );
-  }
-  Map<String, Object?> toJson() => {
-    'requestId': requestId.value,
-    'botId': botId.value,
-    'channelId': channelId.value,
-    'openedAt': openedAt.value,
-    'machine': machine,
-    'title': title,
-    'summary': summary,
-    'reason': switch (reason) {
-      null => null,
-      final v => v,
-    },
-    'detail': detail.toJson(),
-    'answers': [for (final x0 in answers) x0.toJson()],
-  };
-}
-
-/// What a request asks, tagged by `kind`. Each detail is plain data that a client shows as text.
-sealed class RequestDetail {
-  const RequestDetail();
-  factory RequestDetail.fromJson(Object? j, [String at = r'$']) {
-    final o = _obj(j, at);
-    return switch (_tag(o, 'kind', at)) {
-      'runCommand' => RunCommand.fromJson(o, at),
-      'readFiles' => ReadFiles.fromJson(o, at),
-      'changeFiles' => ChangeFiles.fromJson(o, at),
-      'appPermission' => AppPermission.fromJson(o, at),
-      'appAccess' => AppAccess.fromJson(o, at),
-      'questions' => Questions.fromJson(o, at),
-      _ => RequestDetailUnknown(_unknown(o, at, 8, 4096)),
-    };
-  }
-  Map<String, Object?> toJson();
-}
-
-/// A kind this build does not know. Keeps every field that arrived. A client shows the
-/// request's title, summary, and reason, and offers its answers.
-final class RequestDetailUnknown extends RequestDetail {
-  const RequestDetailUnknown(this.raw);
-  final Map<String, Object?> raw;
-  @override
-  Map<String, Object?> toJson() => raw;
-}
-
-/// Run a command line.
-final class RunCommand extends RequestDetail {
-  const RunCommand({
-    required this.command,
-    required this.directory,
-    required this.destination,
-  });
-
-  /// The command line, as it would run.
-  final String command;
-
-  /// Always present. The folder it would run in. Null when the bot did not say.
-  final String? directory;
-
-  /// Where its effect lands, from the nearest part to the farthest: a machine, a repository,
-  /// a remote. Empty when it lands nowhere in particular.
-  final List<String> destination;
-  factory RunCommand.fromJson(Object? j, [String at = r'$']) {
-    final o = _obj(j, at);
-    if (_tag(o, 'kind', at) != 'runCommand') {
-      _fail('$at.kind', 'expected runCommand');
-    }
-    return RunCommand(
-      command: _text(_need(o, 'command', at), '$at.command', 8192),
-      directory: switch (_need(o, 'directory', at)) {
-        null => null,
-        final v => _text(v, '$at.directory', 1024),
-      },
-      destination: [
-        for (final (i0, x0) in _list(
-          _need(o, 'destination', at),
-          '$at.destination',
-          8,
-        ).indexed)
-          _text(x0, '$at.destination[$i0]', 80),
-      ],
-    );
-  }
-  @override
-  Map<String, Object?> toJson() => {
-    'kind': 'runCommand',
-    'command': command,
-    'directory': switch (directory) {
-      null => null,
-      final v => v,
-    },
-    'destination': [for (final x0 in destination) x0],
-  };
-}
-
-/// Read files.
-final class ReadFiles extends RequestDetail {
-  const ReadFiles({required this.paths});
-  final List<String> paths;
-  factory ReadFiles.fromJson(Object? j, [String at = r'$']) {
-    final o = _obj(j, at);
-    if (_tag(o, 'kind', at) != 'readFiles') {
-      _fail('$at.kind', 'expected readFiles');
-    }
-    return ReadFiles(
-      paths: [
-        for (final (i0, x0) in _list(
-          _need(o, 'paths', at),
-          '$at.paths',
-          100,
-        ).indexed)
-          _text(x0, '$at.paths[$i0]', 1024),
-      ],
-    );
-  }
-  @override
-  Map<String, Object?> toJson() => {
-    'kind': 'readFiles',
-    'paths': [for (final x0 in paths) x0],
-  };
-}
-
-/// Change files.
-final class ChangeFiles extends RequestDetail {
-  const ChangeFiles({required this.files});
-  final List<FileChange> files;
-  factory ChangeFiles.fromJson(Object? j, [String at = r'$']) {
-    final o = _obj(j, at);
-    if (_tag(o, 'kind', at) != 'changeFiles') {
-      _fail('$at.kind', 'expected changeFiles');
-    }
-    return ChangeFiles(
-      files: [
-        for (final (i0, x0) in _list(
-          _need(o, 'files', at),
-          '$at.files',
-          100,
-        ).indexed)
-          FileChange.fromJson(x0, '$at.files[$i0]'),
-      ],
-    );
-  }
-  @override
-  Map<String, Object?> toJson() => {
-    'kind': 'changeFiles',
-    'files': [for (final x0 in files) x0.toJson()],
-  };
-}
-
-/// Let an app or a tool the bot uses do something on the owner's behalf.
-final class AppPermission extends RequestDetail {
-  const AppPermission({required this.app, required this.action});
-
-  /// Always present. The app's name. Null when the bot did not say.
-  final String? app;
-
-  /// What it would do: "Read the state of the services".
-  final String action;
-  factory AppPermission.fromJson(Object? j, [String at = r'$']) {
-    final o = _obj(j, at);
-    if (_tag(o, 'kind', at) != 'appPermission') {
-      _fail('$at.kind', 'expected appPermission');
-    }
-    return AppPermission(
-      app: switch (_need(o, 'app', at)) {
-        null => null,
-        final v => _text(v, '$at.app', 80),
-      },
-      action: _text(_need(o, 'action', at), '$at.action', 1000),
-    );
-  }
-  @override
-  Map<String, Object?> toJson() => {
-    'kind': 'appPermission',
-    'app': switch (app) {
-      null => null,
-      final v => v,
-    },
-    'action': action,
-  };
-}
-
-/// Let the bot reach an app the owner connected, or something the app holds.
-final class AppAccess extends RequestDetail {
-  const AppAccess({required this.app, required this.action});
-
-  /// Always present. The app's name. Null when the bot did not say.
-  final String? app;
-
-  /// What it would reach: "Read the availability alerts".
-  final String action;
-  factory AppAccess.fromJson(Object? j, [String at = r'$']) {
-    final o = _obj(j, at);
-    if (_tag(o, 'kind', at) != 'appAccess') {
-      _fail('$at.kind', 'expected appAccess');
-    }
-    return AppAccess(
-      app: switch (_need(o, 'app', at)) {
-        null => null,
-        final v => _text(v, '$at.app', 80),
-      },
-      action: _text(_need(o, 'action', at), '$at.action', 1000),
-    );
-  }
-  @override
-  Map<String, Object?> toJson() => {
-    'kind': 'appAccess',
-    'app': switch (app) {
-      null => null,
-      final v => v,
-    },
-    'action': action,
-  };
-}
-
-/// Questions for the owner.
-final class Questions extends RequestDetail {
-  const Questions({required this.questions});
-  final List<Question> questions;
-  factory Questions.fromJson(Object? j, [String at = r'$']) {
-    final o = _obj(j, at);
-    if (_tag(o, 'kind', at) != 'questions') {
-      _fail('$at.kind', 'expected questions');
-    }
-    return Questions(
-      questions: [
-        for (final (i0, x0) in _list(
-          _need(o, 'questions', at),
-          '$at.questions',
-          8,
-        ).indexed)
-          Question.fromJson(x0, '$at.questions[$i0]'),
-      ],
-    );
-  }
-  @override
-  Map<String, Object?> toJson() => {
-    'kind': 'questions',
-    'questions': [for (final x0 in questions) x0.toJson()],
-  };
-}
-
-/// One file a bot asks to change, and the size of the change.
-final class FileChange {
-  const FileChange({
-    required this.path,
-    required this.added,
-    required this.removed,
-  });
-  final String path;
-
-  /// Lines added.
-  final int added;
-
-  /// Lines removed.
-  final int removed;
-  factory FileChange.fromJson(Object? j, [String at = r'$']) {
-    final o = _obj(j, at);
-    return FileChange(
-      path: _text(_need(o, 'path', at), '$at.path', 1024),
-      added: _int(_need(o, 'added', at), '$at.added', 0, 4294967295),
-      removed: _int(_need(o, 'removed', at), '$at.removed', 0, 4294967295),
-    );
-  }
-  Map<String, Object?> toJson() => {
-    'path': path,
-    'added': added,
-    'removed': removed,
-  };
-}
-
-final class Question {
-  const Question({
-    required this.header,
-    required this.prompt,
-    required this.options,
-    required this.multiple,
-    required this.ownWords,
-    required this.required_,
-  });
-
-  /// A short heading.
-  final String header;
-
-  /// The question: "Which labels do I use?"
-  final String prompt;
-
-  /// The options to choose from. Empty when only the owner's own words answer it.
-  final List<QuestionOption> options;
-
-  /// More than one option can be chosen.
-  final bool multiple;
-
-  /// An answer in the owner's own words is taken.
-  final bool ownWords;
-
-  /// The question must be answered. A reply that leaves it empty is refused.
-  final bool required_;
-  factory Question.fromJson(Object? j, [String at = r'$']) {
-    final o = _obj(j, at);
-    return Question(
-      header: _text(_need(o, 'header', at), '$at.header', 80),
-      prompt: _text(_need(o, 'prompt', at), '$at.prompt', 1000),
-      options: [
-        for (final (i0, x0) in _list(
-          _need(o, 'options', at),
-          '$at.options',
-          32,
-        ).indexed)
-          QuestionOption.fromJson(x0, '$at.options[$i0]'),
-      ],
-      multiple: _bool(_need(o, 'multiple', at), '$at.multiple'),
-      ownWords: _bool(_need(o, 'ownWords', at), '$at.ownWords'),
-      required_: _bool(_need(o, 'required', at), '$at.required'),
-    );
-  }
-  Map<String, Object?> toJson() => {
-    'header': header,
-    'prompt': prompt,
-    'options': [for (final x0 in options) x0.toJson()],
-    'multiple': multiple,
-    'ownWords': ownWords,
-    'required': required_,
-  };
-}
-
-final class QuestionOption {
-  const QuestionOption({required this.label, required this.description});
-
-  /// What the option says, and what a reply names to choose it. Unique within its question.
-  final String label;
-
-  /// More about the option. Empty when there is nothing more.
-  final String description;
-  factory QuestionOption.fromJson(Object? j, [String at = r'$']) {
-    final o = _obj(j, at);
-    return QuestionOption(
-      label: _text(_need(o, 'label', at), '$at.label', 200),
-      description: _text(_need(o, 'description', at), '$at.description', 1000),
-    );
-  }
-  Map<String, Object?> toJson() => {'label': label, 'description': description};
-}
-
-/// An answer a request takes, by name.
-sealed class RequestAnswer {
-  static RequestAnswer fromJson(Object? j, [String at = r'$']) {
-    final s = _text(j, at, 64);
-    for (final v in RequestAnswerKnown.values) {
-      if (v.wire == s) return v;
-    }
-    return RequestAnswerUnknown(s);
-  }
-
-  String toJson();
-}
-
-enum RequestAnswerKnown implements RequestAnswer {
-  deny('deny'),
-
-  /// Allow this once.
-  approveOnce('approveOnce'),
-
-  /// Allow this and the same again until the bot's session ends.
-  approveForSession('approveForSession'),
-
-  /// Refuse, with a note the bot reads.
-  denyWithNote('denyWithNote'),
-
-  /// Refuse, and stop the work the bot was doing.
-  cancelTask('cancelTask'),
-
-  /// Reply to the questions.
-  reply('reply'),
-
-  /// Let the questions go unanswered. The bot goes on without them.
-  dismiss('dismiss');
-
-  const RequestAnswerKnown(this.wire);
-  final String wire;
-  @override
-  String toJson() => wire;
-}
-
-/// A value this build does not know, sent by a newer one. Keeps the value.
-final class RequestAnswerUnknown implements RequestAnswer {
-  const RequestAnswerUnknown(this.raw);
-  final String raw;
-  @override
-  String toJson() => raw;
-}
-
 /// What happened while the owner was away, counted by kind.
 final class AwayNotice {
-  const AwayNotice({required this.since, required this.counts});
+  const AwayNotice({
+    required this.since,
+    required this.counts,
+    required this.dismissed,
+  });
 
-  /// When the owner was last here.
+  /// When the owner was last here. It names the notice.
   final Timestamp since;
 
   /// One count per kind, each kind at most once. A kind with nothing to count is left out.
   final List<AwayCount> counts;
+
+  /// The owner saw it, from some client, with `dismissAway`. A client shows a notice only
+  /// while it is not dismissed.
+  final bool dismissed;
   factory AwayNotice.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     return AwayNotice(
@@ -2430,11 +2724,13 @@ final class AwayNotice {
         ).indexed)
           AwayCount.fromJson(x0, '$at.counts[$i0]'),
       ],
+      dismissed: _bool(_need(o, 'dismissed', at), '$at.dismissed'),
     );
   }
   Map<String, Object?> toJson() => {
     'since': since.value,
     'counts': [for (final x0 in counts) x0.toJson()],
+    'dismissed': dismissed,
   };
 }
 
@@ -2492,244 +2788,551 @@ final class AwayKindUnknown implements AwayKind {
   String toJson() => raw;
 }
 
-/// A message in a channel.
+/// A [Request](crate#glossary) that waits for its owner, whole.
 ///
-/// Its text is plain text. A client shows it as it is and never reads markup in it.
-final class Message {
-  const Message({
-    required this.messageId,
+/// A request never changes once it is open, and its id is never used again, so an answer always
+/// answers the request the owner saw. A bot whose request does not fit the contract's bounds, or
+/// holds a path that is not Unicode text, has it denied by the service: the service never cuts
+/// what an owner approves. It also denies a question whose options repeat a label.
+///
+/// The service writes `title` and every fact: a [`CommandLine`] and a [`FilePath`]. The bot
+/// writes every claim: the types named `Claimed`, which a client shows as the bot's words. A
+/// client shows each fact and claim whole, never cut, with every control character (U+0000 to
+/// U+001F, U+007F to U+009F), line or paragraph separator (U+2028, U+2029), and bidirectional
+/// formatting character (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) shown
+/// escaped, as `\u{202E}`, so none can hide or reorder what the owner approves.
+final class BotRequest {
+  const BotRequest({
+    required this.requestId,
+    required this.botId,
     required this.channelId,
-    required this.author,
-    required this.sentAt,
-    required this.text,
-    required this.attachments,
-    this.replyTo,
-    required this.editedAt,
-    required this.reactions,
-    this.commandId,
-    required this.state,
+    required this.openedAt,
+    required this.machine,
+    required this.title,
+    required this.summary,
+    required this.reason,
+    required this.detail,
+    required this.approvals,
+    required this.refusals,
   });
-  final MessageId messageId;
+  final BotRequestId requestId;
+  final BotId botId;
   final ChannelId channelId;
-  final Author author;
+  final Timestamp openedAt;
 
-  /// When the service took the message in. A message being written has the time it started.
-  final Timestamp sentAt;
+  /// The name of the machine the bot works on, as the service knows it.
+  final String machine;
 
-  /// The whole text so far. While the message is `writing`, more arrives in `messageDelta`.
-  final String text;
-  final List<AttachmentRef> attachments;
+  /// The heading, written by the service from the kind of `detail`, never by the bot.
+  final String title;
 
-  /// Absent when the message answers nothing in particular.
-  final MessageId? replyTo;
+  /// The bot's one line, shown as the bot's.
+  final ClaimedSummary summary;
 
-  /// Always present. Null until the message is edited.
-  final Timestamp? editedAt;
+  /// Always present. Why the bot says it asks, shown as the bot's. Null when it gave no reason.
+  final ClaimedReason? reason;
 
-  /// From an emoji to the reactions made with it.
-  final Map<String, Reaction> reactions;
+  /// What the bot asks, by kind.
+  final RequestDetail detail;
 
-  /// The `postMessage` command that made this message. Present only on a message the owner
-  /// posted from a client, so the client that sent it can replace its own echo.
-  final CommandId? commandId;
-  final MessageState state;
-  factory Message.fromJson(Object? j, [String at = r'$']) {
+  /// The answers that let the bot go on, in the order a client shows them. A client offers
+  /// them only when it knows the kind of `detail` and shows all of it. The service refuses an
+  /// approval from a client whose contract version does not know that kind (`notShown`).
+  final List<Approval> approvals;
+
+  /// The answers that stop or skip what the bot asks, in the order a client shows them, after
+  /// the approvals. A client offers every one it knows, whatever the kind of `detail`.
+  final List<Refusal> refusals;
+  factory BotRequest.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
-    return Message(
-      messageId: MessageId(
-        _text(_need(o, 'messageId', at), '$at.messageId', 128),
+    return BotRequest(
+      requestId: BotRequestId(
+        _text(_need(o, 'requestId', at), '$at.requestId', 64),
       ),
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
       channelId: ChannelId(
-        _text(_need(o, 'channelId', at), '$at.channelId', 128),
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
       ),
-      author: Author.fromJson(_need(o, 'author', at), '$at.author'),
-      sentAt: Timestamp(_text(_need(o, 'sentAt', at), '$at.sentAt', 40)),
-      text: _text(_need(o, 'text', at), '$at.text', 65536),
-      attachments: [
+      openedAt: Timestamp(_text(_need(o, 'openedAt', at), '$at.openedAt', 40)),
+      machine: _text(_need(o, 'machine', at), '$at.machine', 80),
+      title: _text(_need(o, 'title', at), '$at.title', 120),
+      summary: ClaimedSummary(
+        _text(_need(o, 'summary', at), '$at.summary', 200),
+      ),
+      reason: switch (_need(o, 'reason', at)) {
+        null => null,
+        final v => ClaimedReason(_text(v, '$at.reason', 1000)),
+      },
+      detail: RequestDetail.fromJson(_need(o, 'detail', at), '$at.detail'),
+      approvals: [
         for (final (i0, x0) in _list(
-          _need(o, 'attachments', at),
-          '$at.attachments',
-          20,
+          _need(o, 'approvals', at),
+          '$at.approvals',
+          3,
         ).indexed)
-          AttachmentRef.fromJson(x0, '$at.attachments[$i0]'),
+          Approval.fromJson(x0, '$at.approvals[$i0]'),
       ],
-      replyTo: switch (o['replyTo']) {
-        null => null,
-        final v => MessageId(_text(v, '$at.replyTo', 128)),
-      },
-      editedAt: switch (_need(o, 'editedAt', at)) {
-        null => null,
-        final v => Timestamp(_text(v, '$at.editedAt', 40)),
-      },
-      reactions: {
-        for (final MapEntry(key: k0, value: x0) in _map(
-          _need(o, 'reactions', at),
-          '$at.reactions',
-          64,
-          32,
-        ).entries)
-          k0: Reaction.fromJson(x0, '$at.reactions.$k0'),
-      },
-      commandId: switch (o['commandId']) {
-        null => null,
-        final v => CommandId(_text(v, '$at.commandId', 128)),
-      },
-      state: MessageState.fromJson(_need(o, 'state', at), '$at.state'),
+      refusals: [
+        for (final (i0, x0) in _list(
+          _need(o, 'refusals', at),
+          '$at.refusals',
+          4,
+        ).indexed)
+          Refusal.fromJson(x0, '$at.refusals[$i0]'),
+      ],
     );
   }
   Map<String, Object?> toJson() => {
-    'messageId': messageId.value,
+    'requestId': requestId.value,
+    'botId': botId.value,
     'channelId': channelId.value,
-    'author': author.toJson(),
-    'sentAt': sentAt.value,
-    'text': text,
-    'attachments': [for (final x0 in attachments) x0.toJson()],
-    if (replyTo case final v?) 'replyTo': v.value,
-    'editedAt': switch (editedAt) {
+    'openedAt': openedAt.value,
+    'machine': machine,
+    'title': title,
+    'summary': summary.value,
+    'reason': switch (reason) {
       null => null,
       final v => v.value,
     },
-    'reactions': {
-      for (final MapEntry(key: k0, value: x0) in reactions.entries)
-        k0: x0.toJson(),
-    },
-    if (commandId case final v?) 'commandId': v.value,
-    'state': state.toJson(),
+    'detail': detail.toJson(),
+    'approvals': [for (final x0 in approvals) x0.toJson()],
+    'refusals': [for (final x0 in refusals) x0.toJson()],
   };
 }
 
-/// Whether a message is whole.
-sealed class MessageState {
-  static MessageState fromJson(Object? j, [String at = r'$']) {
+/// Why the bot says it asks, in its own words.
+extension type const ClaimedReason(String value) {}
+
+/// What a request asks, tagged by `kind`. Each detail is plain data that a client shows as text.
+sealed class RequestDetail {
+  const RequestDetail();
+  factory RequestDetail.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return switch (_tag(o, 'kind', at)) {
+      'runCommand' => RunCommand.fromJson(o, at),
+      'readFiles' => ReadFiles.fromJson(o, at),
+      'changeFiles' => ChangeFiles.fromJson(o, at),
+      'appPermission' => AppPermission.fromJson(o, at),
+      'appAccess' => AppAccess.fromJson(o, at),
+      'questions' => Questions.fromJson(o, at),
+      _ => RequestDetailUnknown(_unknown(o, at, 8, 4096)),
+    };
+  }
+  Map<String, Object?> toJson();
+}
+
+/// A kind this build does not know. Keeps every field that arrived, and shows none of them.
+/// A client shows the request's title, summary, and reason, and offers only its refusals:
+/// never an approval of what it cannot show.
+final class RequestDetailUnknown extends RequestDetail {
+  const RequestDetailUnknown(this.raw);
+  final Map<String, Object?> raw;
+  @override
+  Map<String, Object?> toJson() => raw;
+}
+
+/// Run a command line.
+final class RunCommand extends RequestDetail {
+  const RunCommand({
+    required this.command,
+    required this.directory,
+    required this.destination,
+  });
+
+  /// The command line the service will run: a fact.
+  final CommandLine command;
+
+  /// Always present. The folder the bot says it runs in: a claim. Null when the bot did not say.
+  final ClaimedPath? directory;
+
+  /// Where the bot says its effect lands, from the nearest part to the farthest: a machine, a
+  /// repository, a remote. A claim. Empty when the bot named nothing.
+  final List<ClaimedName> destination;
+  factory RunCommand.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'kind', at) != 'runCommand') {
+      _fail('$at.kind', 'expected runCommand');
+    }
+    return RunCommand(
+      command: CommandLine(_text(_need(o, 'command', at), '$at.command', 8192)),
+      directory: switch (_need(o, 'directory', at)) {
+        null => null,
+        final v => ClaimedPath(_text(v, '$at.directory', 1024)),
+      },
+      destination: [
+        for (final (i0, x0) in _list(
+          _need(o, 'destination', at),
+          '$at.destination',
+          8,
+        ).indexed)
+          ClaimedName(_text(x0, '$at.destination[$i0]', 80)),
+      ],
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'kind': 'runCommand',
+    'command': command.value,
+    'directory': switch (directory) {
+      null => null,
+      final v => v.value,
+    },
+    'destination': [for (final x0 in destination) x0.value],
+  };
+}
+
+/// Read files.
+final class ReadFiles extends RequestDetail {
+  const ReadFiles({required this.paths});
+
+  /// The paths the service will read: facts.
+  final List<FilePath> paths;
+  factory ReadFiles.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'kind', at) != 'readFiles') {
+      _fail('$at.kind', 'expected readFiles');
+    }
+    return ReadFiles(
+      paths: [
+        for (final (i0, x0) in _list(
+          _need(o, 'paths', at),
+          '$at.paths',
+          100,
+        ).indexed)
+          FilePath(_text(x0, '$at.paths[$i0]', 1024)),
+      ],
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'kind': 'readFiles',
+    'paths': [for (final x0 in paths) x0.value],
+  };
+}
+
+/// Change files.
+final class ChangeFiles extends RequestDetail {
+  const ChangeFiles({required this.files});
+  final List<FileChange> files;
+  factory ChangeFiles.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'kind', at) != 'changeFiles') {
+      _fail('$at.kind', 'expected changeFiles');
+    }
+    return ChangeFiles(
+      files: [
+        for (final (i0, x0) in _list(
+          _need(o, 'files', at),
+          '$at.files',
+          100,
+        ).indexed)
+          FileChange.fromJson(x0, '$at.files[$i0]'),
+      ],
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'kind': 'changeFiles',
+    'files': [for (final x0 in files) x0.toJson()],
+  };
+}
+
+/// Let an app or a tool the bot uses do something on the owner's behalf.
+final class AppPermission extends RequestDetail {
+  const AppPermission({required this.app, required this.action});
+
+  /// Always present. The app the bot names: a claim. Null when the bot did not say.
+  final ClaimedName? app;
+
+  /// What the bot says it would do: "Read the state of the services". A claim.
+  final ClaimedAction action;
+  factory AppPermission.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'kind', at) != 'appPermission') {
+      _fail('$at.kind', 'expected appPermission');
+    }
+    return AppPermission(
+      app: switch (_need(o, 'app', at)) {
+        null => null,
+        final v => ClaimedName(_text(v, '$at.app', 80)),
+      },
+      action: ClaimedAction(_text(_need(o, 'action', at), '$at.action', 200)),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'kind': 'appPermission',
+    'app': switch (app) {
+      null => null,
+      final v => v.value,
+    },
+    'action': action.value,
+  };
+}
+
+/// Let the bot reach an app the owner connected, or something the app holds.
+final class AppAccess extends RequestDetail {
+  const AppAccess({required this.app, required this.action});
+
+  /// Always present. The app the bot names: a claim. Null when the bot did not say.
+  final ClaimedName? app;
+
+  /// What the bot says it would reach: "Read the availability alerts". A claim.
+  final ClaimedAction action;
+  factory AppAccess.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'kind', at) != 'appAccess') {
+      _fail('$at.kind', 'expected appAccess');
+    }
+    return AppAccess(
+      app: switch (_need(o, 'app', at)) {
+        null => null,
+        final v => ClaimedName(_text(v, '$at.app', 80)),
+      },
+      action: ClaimedAction(_text(_need(o, 'action', at), '$at.action', 200)),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'kind': 'appAccess',
+    'app': switch (app) {
+      null => null,
+      final v => v.value,
+    },
+    'action': action.value,
+  };
+}
+
+/// Questions for the owner, in the bot's words.
+final class Questions extends RequestDetail {
+  const Questions({required this.questions});
+  final List<Question> questions;
+  factory Questions.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'kind', at) != 'questions') {
+      _fail('$at.kind', 'expected questions');
+    }
+    return Questions(
+      questions: [
+        for (final (i0, x0) in _list(
+          _need(o, 'questions', at),
+          '$at.questions',
+          8,
+        ).indexed)
+          Question.fromJson(x0, '$at.questions[$i0]'),
+      ],
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'kind': 'questions',
+    'questions': [for (final x0 in questions) x0.toJson()],
+  };
+}
+
+/// A command line exactly as the service will run it, if the owner approves: a fact from the
+/// service. It holds every Unicode character but U+0000, a line feed included.
+extension type const CommandLine(String value) {}
+
+/// A folder the bot says a command runs in. The service does not check it.
+extension type const ClaimedPath(String value) {}
+
+/// A name the bot gives: an app, a part of a destination. The service does not check it.
+extension type const ClaimedName(String value) {}
+
+/// A path the service will read or change, if the owner approves: a fact from the service. It
+/// holds every Unicode character but U+0000. The service denies a request for a path that is not
+/// Unicode text, which it could not show.
+extension type const FilePath(String value) {}
+
+/// One file the service will change, and the size of the change, as the service counts it.
+final class FileChange {
+  const FileChange({
+    required this.path,
+    required this.added,
+    required this.removed,
+  });
+
+  /// A fact.
+  final FilePath path;
+
+  /// Lines added.
+  final int added;
+
+  /// Lines removed.
+  final int removed;
+  factory FileChange.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return FileChange(
+      path: FilePath(_text(_need(o, 'path', at), '$at.path', 1024)),
+      added: _int(_need(o, 'added', at), '$at.added', 0, 4294967295),
+      removed: _int(_need(o, 'removed', at), '$at.removed', 0, 4294967295),
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'path': path.value,
+    'added': added,
+    'removed': removed,
+  };
+}
+
+/// What the bot says an app would do or reach, in its own words.
+extension type const ClaimedAction(String value) {}
+
+final class Question {
+  const Question({
+    required this.header,
+    required this.prompt,
+    required this.options,
+    required this.multiple,
+    required this.ownWords,
+    required this.required_,
+  });
+
+  /// A short heading.
+  final String header;
+
+  /// The question: "Which labels do I use?"
+  final String prompt;
+
+  /// The options to choose from. Empty when only the owner's own words answer it.
+  final List<QuestionOption> options;
+
+  /// More than one option can be chosen.
+  final bool multiple;
+
+  /// An answer in the owner's own words is taken.
+  final bool ownWords;
+
+  /// The question must be answered. A reply that leaves it empty is refused.
+  final bool required_;
+  factory Question.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return Question(
+      header: _text(_need(o, 'header', at), '$at.header', 80),
+      prompt: _text(_need(o, 'prompt', at), '$at.prompt', 1000),
+      options: [
+        for (final (i0, x0) in _list(
+          _need(o, 'options', at),
+          '$at.options',
+          16,
+        ).indexed)
+          QuestionOption.fromJson(x0, '$at.options[$i0]'),
+      ],
+      multiple: _bool(_need(o, 'multiple', at), '$at.multiple'),
+      ownWords: _bool(_need(o, 'ownWords', at), '$at.ownWords'),
+      required_: _bool(_need(o, 'required', at), '$at.required'),
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'header': header,
+    'prompt': prompt,
+    'options': [for (final x0 in options) x0.toJson()],
+    'multiple': multiple,
+    'ownWords': ownWords,
+    'required': required_,
+  };
+}
+
+final class QuestionOption {
+  const QuestionOption({required this.label, required this.description});
+
+  /// What the option says, and what a reply names to choose it. Unique within its question:
+  /// the service denies a request whose question repeats a label.
+  final String label;
+
+  /// More about the option. Empty when there is nothing more.
+  final String description;
+  factory QuestionOption.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return QuestionOption(
+      label: _text(_need(o, 'label', at), '$at.label', 200),
+      description: _text(_need(o, 'description', at), '$at.description', 500),
+    );
+  }
+  Map<String, Object?> toJson() => {'label': label, 'description': description};
+}
+
+/// An answer that lets the bot go on with what it asked. A client offers one only after it
+/// showed the whole request. A value this build does not know is never offered.
+sealed class Approval {
+  static Approval fromJson(Object? j, [String at = r'$']) {
     final s = _text(j, at, 64);
-    for (final v in MessageStateKnown.values) {
+    for (final v in ApprovalKnown.values) {
       if (v.wire == s) return v;
     }
-    return MessageStateUnknown(s);
+    return ApprovalUnknown(s);
   }
 
   String toJson();
 }
 
-enum MessageStateKnown implements MessageState {
-  complete('complete'),
+enum ApprovalKnown implements Approval {
+  /// Allow this once.
+  approveOnce('approveOnce'),
 
-  /// A bot is still writing it.
-  writing('writing'),
+  /// Allow this and the same again until the bot's session ends.
+  approveForSession('approveForSession'),
 
-  /// The bot stopped before it finished. The text is what it wrote until then.
-  failed('failed');
+  /// Reply to the questions.
+  reply('reply');
 
-  const MessageStateKnown(this.wire);
+  const ApprovalKnown(this.wire);
   final String wire;
   @override
   String toJson() => wire;
 }
 
 /// A value this build does not know, sent by a newer one. Keeps the value.
-final class MessageStateUnknown implements MessageState {
-  const MessageStateUnknown(this.raw);
+final class ApprovalUnknown implements Approval {
+  const ApprovalUnknown(this.raw);
   final String raw;
   @override
   String toJson() => raw;
 }
 
-/// Who or what ended a request, tagged by `by`.
-sealed class Resolution {
-  const Resolution();
-  factory Resolution.fromJson(Object? j, [String at = r'$']) {
-    final o = _obj(j, at);
-    return switch (_tag(o, 'by', at)) {
-      'client' => ClientAnswer.fromJson(o, at),
-      'engine' => EngineAnswer.fromJson(o, at),
-      'expired' => ResolutionExpired.fromJson(o, at),
-      'withdrawn' => ResolutionWithdrawn.fromJson(o, at),
-      _ => ResolutionUnknown(_unknown(o, at, 4, 256)),
-    };
-  }
-  Map<String, Object?> toJson();
-}
-
-/// A way this build does not know. Keeps every field that arrived.
-final class ResolutionUnknown extends Resolution {
-  const ResolutionUnknown(this.raw);
-  final Map<String, Object?> raw;
-  @override
-  Map<String, Object?> toJson() => raw;
-}
-
-/// The owner answered from a client. The client that sent `commandId` is the one that
-/// answered; every other client learns that someone else did.
-final class ClientAnswer extends Resolution {
-  const ClientAnswer({required this.commandId, required this.answer});
-  final CommandId commandId;
-  final RequestAnswer answer;
-  factory ClientAnswer.fromJson(Object? j, [String at = r'$']) {
-    final o = _obj(j, at);
-    if (_tag(o, 'by', at) != 'client') {
-      _fail('$at.by', 'expected client');
+/// An answer that stops or skips what the bot asked. Safe to offer whatever the request
+/// asks. A value this build does not know is never offered.
+sealed class Refusal {
+  static Refusal fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in RefusalKnown.values) {
+      if (v.wire == s) return v;
     }
-    return ClientAnswer(
-      commandId: CommandId(
-        _text(_need(o, 'commandId', at), '$at.commandId', 128),
-      ),
-      answer: RequestAnswer.fromJson(_need(o, 'answer', at), '$at.answer'),
-    );
+    return RefusalUnknown(s);
   }
-  @override
-  Map<String, Object?> toJson() => {
-    'by': 'client',
-    'commandId': commandId.value,
-    'answer': answer.toJson(),
-  };
+
+  String toJson();
 }
 
-/// The owner answered in the engine's own app.
-final class EngineAnswer extends Resolution {
-  const EngineAnswer({required this.answer});
-  final RequestAnswer answer;
-  factory EngineAnswer.fromJson(Object? j, [String at = r'$']) {
-    final o = _obj(j, at);
-    if (_tag(o, 'by', at) != 'engine') {
-      _fail('$at.by', 'expected engine');
-    }
-    return EngineAnswer(
-      answer: RequestAnswer.fromJson(_need(o, 'answer', at), '$at.answer'),
-    );
-  }
+enum RefusalKnown implements Refusal {
+  deny('deny'),
+
+  /// Refuse, with a note the bot reads.
+  denyWithNote('denyWithNote'),
+
+  /// Refuse, and stop the work the bot was doing.
+  cancelTask('cancelTask'),
+
+  /// Let the questions go unanswered. The bot goes on without them.
+  dismiss('dismiss');
+
+  const RefusalKnown(this.wire);
+  final String wire;
   @override
-  Map<String, Object?> toJson() => {'by': 'engine', 'answer': answer.toJson()};
+  String toJson() => wire;
 }
 
-/// Nobody answered in time.
-final class ResolutionExpired extends Resolution {
-  const ResolutionExpired();
-  factory ResolutionExpired.fromJson(Object? j, [String at = r'$']) {
-    final o = _obj(j, at);
-    if (_tag(o, 'by', at) != 'expired') {
-      _fail('$at.by', 'expected expired');
-    }
-    return ResolutionExpired();
-  }
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class RefusalUnknown implements Refusal {
+  const RefusalUnknown(this.raw);
+  final String raw;
   @override
-  Map<String, Object?> toJson() => {'by': 'expired'};
+  String toJson() => raw;
 }
 
-/// The bot no longer needs an answer: its work stopped or moved on.
-final class ResolutionWithdrawn extends Resolution {
-  const ResolutionWithdrawn();
-  factory ResolutionWithdrawn.fromJson(Object? j, [String at = r'$']) {
-    final o = _obj(j, at);
-    if (_tag(o, 'by', at) != 'withdrawn') {
-      _fail('$at.by', 'expected withdrawn');
-    }
-    return ResolutionWithdrawn();
-  }
-  @override
-  Map<String, Object?> toJson() => {'by': 'withdrawn'};
-}
-
-/// Why the service did not apply a command.
+/// Why the service did not apply a command. A client treats a reason it does not know as a
+/// refusal it must not retry.
 sealed class CommandRejection {
   static CommandRejection fromJson(Object? j, [String at = r'$']) {
     final s = _text(j, at, 64);
@@ -2743,20 +3346,37 @@ sealed class CommandRejection {
 }
 
 enum CommandRejectionKnown implements CommandRejection {
-  /// The service does not know the command's kind, or a kind inside it.
+  /// The service does not know the command's kind, or a kind or value inside it.
   unknownCommand('unknownCommand'),
+
+  /// The client's contract version is older than the oldest the service serves. The
+  /// service closes the connection.
+  unsupportedVersion('unsupportedVersion'),
+
+  /// The connection has not said `hello` yet.
+  helloFirst('helloFirst'),
 
   /// It names something that does not exist, or that this client cannot see.
   notFound('notFound'),
 
-  /// An answer the request does not offer, or a request that no longer waits.
+  /// An answer the request does not offer.
   notOffered('notOffered'),
 
-  /// Anything else the command breaks: a reply that misses a required question, for one.
+  /// The request no longer waits: another client, the engine's app, or time ended it.
+  requestEnded('requestEnded'),
+
+  /// An approval from a client whose contract version cannot show the request's detail.
+  notShown('notShown'),
+
+  /// This client used the id before, for another command.
+  idReused('idReused'),
+
+  /// Anything else the command breaks: a command id that is too short, or a reply that
+  /// misses a required question.
   invalid('invalid'),
 
-  /// The service cannot take it now. The only reason to send the same command again later,
-  /// with the same `commandId`.
+  /// The service cannot take it now, and recorded nothing. Send the same envelope again
+  /// later, with the same `commandId`. The only reason to retry.
   busy('busy');
 
   const CommandRejectionKnown(this.wire);

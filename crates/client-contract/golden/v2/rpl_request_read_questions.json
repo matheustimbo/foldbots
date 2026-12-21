@@ -1,0 +1,57 @@
+{
+  "commandId": "cmd_read_request-0f3a9c2e7b5d",
+  "at": "2026-12-19T10:00:00Z",
+  "reply": {
+    "type": "requestRead",
+    "request": {
+      "requestId": "req_question",
+      "botId": "bot_coral",
+      "channelId": "ch_bento",
+      "openedAt": "2026-12-21T07:44:00Z",
+      "machine": "torre",
+      "title": "Questions for you",
+      "summary": "May I push the HEIC fix?",
+      "reason": null,
+      "detail": {
+        "kind": "questions",
+        "questions": [
+          {
+            "header": "Labels",
+            "prompt": "Which labels do I use for the 3 issues?",
+            "options": [
+              {
+                "label": "Bug",
+                "description": ""
+              },
+              {
+                "label": "Enhancement",
+                "description": ""
+              },
+              {
+                "label": "Needs info",
+                "description": "Ask the reporter first"
+              }
+            ],
+            "multiple": true,
+            "ownWords": true,
+            "required": true
+          },
+          {
+            "header": "Owner",
+            "prompt": "Who reviews them?",
+            "options": [],
+            "multiple": false,
+            "ownWords": true,
+            "required": false
+          }
+        ]
+      },
+      "approvals": [
+        "reply"
+      ],
+      "refusals": [
+        "dismiss"
+      ]
+    }
+  }
+}

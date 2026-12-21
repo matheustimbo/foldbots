@@ -60,6 +60,17 @@ void main() {
     'unknownTooHeavyError': errorAt('unknownTooHeavy'),
     'unknownTooDeepError': errorAt('unknownTooDeep'),
     'unknownFractionError': errorAt('unknownFraction'),
+    'frames': [
+      for (final name in ['frameTick', 'frameAnswer'])
+        switch (Frame.fromJson(cases[name])) {
+          Ping(:final tick) => 'ping $tick',
+          Pong(:final answer) => 'pong ${answer.value}',
+        },
+    ],
+    'frameErrors': [
+      for (final name in ['frameBoth', 'frameNeither'])
+        _errorAt(() => Frame.fromJson(cases[name])),
+    ],
   }));
 }
 

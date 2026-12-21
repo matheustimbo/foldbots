@@ -1,5 +1,5 @@
 {
-  "seq": "114",
+  "seq": "119",
   "at": "2026-12-19T10:00:00Z",
   "event": {
     "type": "botRequestOpened",
@@ -7,32 +7,8 @@
       "requestId": "req_run",
       "botId": "bot_bento",
       "openedAt": "2026-12-21T07:44:00Z",
-      "machine": "torre",
       "title": "May I run this command?",
-      "summary": "May I push the HEIC fix?",
-      "reason": "Bento needs to push the HEIC fix to open the 2.4 pull request.",
-      "detail": {
-        "kind": "runCommand",
-        "command": "git push origin fix/heic-tile-stack",
-        "directory": "lume/lume",
-        "destination": [
-          "torre",
-          "lume/lume",
-          "origin",
-          "a",
-          "b",
-          "c",
-          "d",
-          "e"
-        ]
-      },
-      "answers": [
-        "approveOnce",
-        "approveForSession",
-        "deny",
-        "denyWithNote",
-        "cancelTask"
-      ]
+      "summary": "May I push the HEIC fix?"
     }
   }
 }

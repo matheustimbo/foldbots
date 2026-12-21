@@ -3,57 +3,65 @@
 //! A bound is what a decoder in any language refuses to go past. Narrowing one refuses input an
 //! older writer may send, so a bound only grows once a version is published.
 
-/// Every id.
-pub const ID_MAX: usize = 128;
+/// Every id. A [`CommandId`](crate::CommandId) also has a least length, which the service
+/// checks: see there.
+pub const ID_MAX: usize = 64;
 /// A [`Timestamp`](crate::Timestamp). RFC 3339 with nanoseconds and an offset takes 35.
 pub const TIMESTAMP_MAX: usize = 40;
 
-/// The text of a message, and one piece of a message being written.
-pub const MESSAGE_TEXT_MAX: usize = 65_536;
+/// The text of a message, and one piece of a message being written. The service splits a longer
+/// text into several messages.
+pub const MESSAGE_TEXT_MAX: usize = 16_384;
 /// Attachments on one message.
-pub const ATTACHMENTS_MAX: usize = 20;
+pub const ATTACHMENTS_MAX: usize = 8;
 /// A media type. RFC 6838 allows 127 characters on each side of the `/`.
 pub const MEDIA_TYPE_MAX: usize = 255;
 /// Lowercase hex of a SHA-256.
 pub const SHA256_HEX_MAX: usize = 64;
-/// Different emoji reacting to one message.
+/// Different emoji reacting to one message (version 1 only).
 pub const REACTIONS_MAX: usize = 64;
-/// One emoji, or its short name. A family emoji with skin tones takes 11 code points.
+/// One emoji, or its short name such as `+1` (version 1 only). A kiss with two skin tones, among
+/// the longest sequences Unicode recommends, takes 10 code points; 32 leaves room for the names.
 pub const EMOJI_MAX: usize = 32;
 
 /// A bot's name.
 pub const BOT_NAME_MAX: usize = 40;
-/// A sentence for a person to judge: a summary, a title.
-pub const SUMMARY_MAX: usize = 1_000;
+/// One line for a person to judge: a request's summary, an authorization's (version 1), what an
+/// app would do.
+pub const SUMMARY_MAX: usize = 200;
+/// Why a bot asks, and what a question asks.
+pub const REASON_MAX: usize = 1_000;
 
-/// A value of an open enum that this build does not know.
+/// A value of an open enum that this build does not know. A new enum value is never longer.
 pub const UNKNOWN_VALUE_MAX: usize = 64;
 
 /// The space's name.
 pub const SPACE_NAME_MAX: usize = 60;
 /// What a bot is for, in its owner's words.
 pub const BOT_ROLE_MAX: usize = 120;
-/// A channel's name, and a machine's.
+/// A channel's name, a machine's, an app's, and each part of a destination.
 pub const NAME_MAX: usize = 80;
 /// Bots in one space.
-pub const BOTS_MAX: usize = 100;
+pub const BOTS_MAX: usize = 50;
 /// Channels in one space.
-pub const CHANNELS_MAX: usize = 500;
+pub const CHANNELS_MAX: usize = 100;
 /// Bots in one channel.
-pub const CHANNEL_BOTS_MAX: usize = 32;
+pub const CHANNEL_BOTS_MAX: usize = 8;
 /// Requests open at once in one space. The service refuses a bot more than this.
-pub const OPEN_REQUESTS_MAX: usize = 100;
+pub const OPEN_REQUESTS_MAX: usize = 50;
 /// Messages in one page of a channel's history.
-pub const PAGE_MAX: usize = 50;
+pub const PAGE_MAX: usize = 16;
 /// The start of a message, as the home screen shows it.
 pub const PREVIEW_MAX: usize = 200;
 /// What the owner wrote: a note with a refusal, an answer in their own words.
 pub const NOTE_MAX: usize = 4_000;
 
-/// A request's heading, in the bot's voice.
+/// A request's heading, written by the service.
 pub const REQUEST_TITLE_MAX: usize = 120;
-/// Answers one request offers.
-pub const ANSWERS_MAX: usize = 8;
+/// Approvals one request offers: approve once, for the session, or reply.
+pub const APPROVALS_MAX: usize = 3;
+/// Refusals one request offers: deny, deny with a note, cancel the task, or dismiss.
+pub const REFUSALS_MAX: usize = 4;
 /// A command line a bot asks to run.
 pub const COMMAND_LINE_MAX: usize = 8_192;
 /// A path.
@@ -67,9 +75,11 @@ pub const QUESTIONS_MAX: usize = 8;
 /// A question's short heading.
 pub const QUESTION_HEADER_MAX: usize = 80;
 /// Options of one question, and options chosen in one reply.
-pub const OPTIONS_MAX: usize = 32;
+pub const OPTIONS_MAX: usize = 16;
 /// An option's label.
 pub const OPTION_LABEL_MAX: usize = 200;
+/// More about an option.
+pub const OPTION_DESCRIPTION_MAX: usize = 500;
 
 /// Kinds counted in one notice after time away.
 pub const AWAY_COUNTS_MAX: usize = 16;
@@ -77,7 +87,7 @@ pub const AWAY_COUNTS_MAX: usize = 16;
 /// The most bytes one frame takes on the wire, as UTF-8 JSON text. A reader refuses a longer
 /// frame before it parses it. Every value within the other bounds fits, as `client-contract
 /// sizes` shows and a test checks.
-pub const FRAME_BYTES_MAX: usize = 1_048_576;
+pub const FRAME_BYTES_MAX: usize = 2_097_152;
 /// The most levels of objects and arrays one frame nests, the envelope included.
 pub const FRAME_DEPTH_MAX: usize = 32;
 /// The largest whole number TypeScript holds exactly, 2^53 - 1. An unknown member holds only
@@ -94,7 +104,7 @@ pub struct UnknownBound {
     pub weight: usize,
 }
 
-/// A command or an event of a kind the reader does not know.
+/// A command, an event, or a reply of a kind the reader does not know.
 pub const UNKNOWN_COMMAND: UnknownBound = UnknownBound {
     depth: 16,
     weight: 40_000,
@@ -103,10 +113,14 @@ pub const UNKNOWN_EVENT: UnknownBound = UnknownBound {
     depth: 16,
     weight: 40_000,
 };
+pub const UNKNOWN_REPLY: UnknownBound = UnknownBound {
+    depth: 16,
+    weight: 40_000,
+};
 /// A kind of author, of task state, or of resolution the reader does not know.
 pub const UNKNOWN_AUTHOR: UnknownBound = UnknownBound {
     depth: 4,
-    weight: 256,
+    weight: 128,
 };
 pub const UNKNOWN_TASK_STATE: UnknownBound = UnknownBound {
     depth: 4,

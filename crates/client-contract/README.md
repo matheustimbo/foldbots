@@ -35,13 +35,14 @@ mise run client-contract-check  # everything below, in all three languages
 
 ## The wire
 
-- The wire format is JSON with camelCase field names. A frame is UTF-8 text, without a byte order mark, of at most `FRAME_BYTES_MAX` bytes (1 MiB). A reader refuses a longer one before it parses it, and refuses a byte that is not UTF-8 instead of replacing it. A Dart reader that decodes bytes with `utf8.decode` checks for the mark first, because that decoder drops it.
-- Every root decoder (`CommandEnvelope`, `EventEnvelope`) checks the whole frame before it reads any part, in all three languages (`src/frame.rs`):
+- The wire format is JSON with camelCase field names. A frame is UTF-8 text, without a byte order mark, of at most `FRAME_BYTES_MAX` bytes (2 MiB). A reader refuses a longer one before it parses it, and refuses a byte that is not UTF-8 instead of replacing it. A Dart reader that decodes bytes with `utf8.decode` checks for the mark first, because that decoder drops it.
+- A client sends `CommandEnvelope`s and reads `ServiceFrame`s: an `EventEnvelope`, which has a `seq`, or a `ReplyEnvelope`, which has a `commandId`. A frame with both keys or neither is refused.
+- Every root decoder (`CommandEnvelope`, `EventEnvelope`, `ReplyEnvelope`, and `ServiceFrame` through them) checks the whole frame before it reads any part, in all three languages (`src/frame.rs`):
   - It nests at most `FRAME_DEPTH_MAX` (32) levels of objects and arrays, the envelope included.
   - Every string and every key is Unicode text. A lone surrogate (`"\ud800"`) is refused, in a field no one reads too.
   - Every number is finite, and a number is read by its value: `1`, `1.0`, `1e0` are the same whole number, and `-0` is `0`. Writers send `1` and `0`.
   - A key that appears twice keeps its last value.
-- A union carries its kind in a tag field: `type` for commands and events, `kind` for an author and for what a request asks, `state` for a task state, `answer` for a reply to a request, and `by` for how a request ended.
+- A union carries its kind in a tag field: `type` for commands, events, and replies, `kind` for an author and for what a request asks, `state` for a task state, `answer` for a reply to a request, and `by` for how a request ended.
 - A `Uint64` travels as a decimal string, because JSON numbers lose precision above 2^53.
 - Every string, list, and map has a bound, listed in `src/bounds.rs`. A decoder in every language refuses a value past it. A string's bound counts Unicode code points, as JSON Schema's `maxLength` does, so 40 emoji fit a bound of 40 although they take 80 UTF-16 units. A map bounds its entries and the length of each key.
 - An absent field and a `null` field are different things:
@@ -50,17 +51,19 @@ mise run client-contract-check  # everything below, in all three languages
 
 ### The stream
 
-The rules are on `EventEnvelope` in `src/event.rs`. In short:
+The rules are on `EventEnvelope` in `src/event.rs`, on `CommandEnvelope` in `src/command.rs`, and on the events and replies they name. In short:
 
-- Every connection starts with a `stateRead`: the space, the person signed in, its bots, its channels with their unread counts, the open requests, and the notice after time away. Its `seq` is the position the state reflects. The client replaces what it holds and applies only later events.
-- `stateRead` holds no message history. A client reads it in pages of at most 50 with `readMessages`, newest page first, then older ones with `before`. The service answers with `messagesRead` on that connection only, and the page supersedes what the client held of those messages.
-- After a lost connection the client connects again, which reads the state again, and reads the pages it shows again. An event that arrives with a `seq` at or below the position is ignored, and a delta for a message the client does not hold is dropped, since the next page carries its text.
-- A message a bot writes arrives as `messageCreated` in state `writing`, grows with `messageDelta`, and ends with `messageFinished` or `messageFailed`. A message the owner posted carries the `commandId` of its `postMessage`.
-- The service counts unread messages. A client moves the read marker with `markRead` and shows the count `unreadChanged` carries.
-- A request names the answers it takes. A client sends one by name with `answerBotRequest`. `botRequestResolved` tells every client how it ended, and a client knows the answer was its own by the `commandId`.
-- `commandRejected` tells the connection that sent a command that the service did not apply it, and why. Only `busy` invites sending the same command again.
+- A connection starts with `hello`, which carries the client's contract version. The service answers `welcome`, with the newest and the oldest version it serves and the client's own `clientId`. A client older than the oldest gets `commandRejected` with `unsupportedVersion`, and the connection closes. A command before `hello` gets `helloFirst`.
+- Every command gets exactly one reply, on the connection that sent it, with its `commandId`: the read it asked for, `commandAccepted` (applied now, or `alreadyApplied` for a resend), or `commandRejected` with a reason from a closed set. Only `busy` invites sending the same envelope again, and the service records nothing for it. A command id is random, at least 22 characters, and remembered per client for at least 24 hours.
+- Events are the space's history, the same on every connection, numbered by `seq`. Replies are not: they have no `seq`. A reply that reads the state (`stateRead`) or a page (`messagesRead`) carries a `position`: every event sent before it on that connection is at or below it, every event after it above.
+- `readState` replaces what the client holds and sets the last `seq` applied to its `position`. An event at or below the last `seq` applied is ignored, which covers a new connection that repeats what the old one delivered. A `seq` can skip numbers, and a skip alone never means a loss.
+- The one loss signal is an event that cannot apply: a piece of text past the end of what the client holds, a finish whose length differs, or a bot, channel, or request the client should hold and does not. The client then reads the channel's newest page again, or the state.
+- A message a bot writes arrives as `messageCreated` in state `writing`, grows with `messageAppended`, whose `offset` says where its text goes, and ends with `messageFinished` or `messageFailed`, which carry the whole length. A repeated piece, a second finish, and a finish after a failure are ignored.
+- The home screen shows each channel's newest message that is not being written. `channelPreviewChanged` replaces it, without the client holding any page.
+- A request is read whole with `readRequest`, and never changes. Its approvals and its refusals are apart: a client offers an approval only when it knows the request's kind and shows all of it. `botRequestResolved` names the client that answered by its `clientId`, and every client removes the request however it ended.
+- `dismissAway` dismisses the notice after time away for every client: `awayDismissed`, and the state says `dismissed`.
 
-`sequences/` holds a recorded run of this, which TypeScript and Dart replay: connect, read the state, follow, lose the connection while a bot's message is being written, connect again, read the state and the page again, and follow to the end.
+`sequences/` holds recorded runs of this, which Rust, TypeScript, and Dart replay. `reconnect_mid_stream` has an expected state written by hand: a piece of a message before and after its page, a lost connection, a repeated event, a late answer, a busy retry, and a second state read after a lost event. `lost_piece` takes its expected state from the Rust replay.
 
 ### Forward compatibility
 

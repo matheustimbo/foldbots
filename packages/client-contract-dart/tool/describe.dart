@@ -14,6 +14,10 @@ String describeCommand(CommandEnvelope envelope) => switch (envelope.command) {
   ReadMessages() => 'readMessages',
   MarkRead() => 'markRead',
   AnswerBotRequest(:final reply) => 'answerBotRequest ${_reply(reply)}',
+  Hello() => 'hello',
+  CommandReadState() => 'readState',
+  ReadRequest() => 'readRequest',
+  DismissAway() => 'dismissAway',
   CommandUnknown(:final raw) => _unknown(raw, 'type'),
 };
 
@@ -22,29 +26,40 @@ String describeEvent(EventEnvelope envelope) => switch (envelope.event) {
   MessageDelta() => 'messageDelta',
   TaskStateChanged(:final state) => 'taskStateChanged ${_taskState(state)}',
   AuthorizationPending() => 'authorizationPending',
+  MessageCreated(:final message) => 'messageCreated ${_message(message)}',
+  MessageAppended() => 'messageAppended',
+  MessageFinished() => 'messageFinished',
+  MessageFailed() => 'messageFailed',
+  ChannelPreviewChanged(:final preview) =>
+    'channelPreviewChanged ${_author(preview.author)}',
+  UnreadChanged() => 'unreadChanged',
+  BotChanged(:final bot) => 'botChanged ${_bot(bot)}',
+  BotActivityChanged(:final activity) =>
+    'botActivityChanged ${_activity(activity)}',
+  BotRequestOpened() => 'botRequestOpened',
+  BotRequestResolved(:final resolution) =>
+    'botRequestResolved ${_resolution(resolution)}',
+  AwayDismissed() => 'awayDismissed',
+  EventUnknown(:final raw) => _unknown(raw, 'type'),
+};
+
+String describeReply(ReplyEnvelope envelope) => switch (envelope.reply) {
+  Welcome() => 'welcome',
   StateRead(:final bots, :final channels, :final requests, :final away) => [
     'stateRead',
     ...bots.map(_bot),
     ...channels.map(_channel),
-    ...requests.map(_request),
+    ...requests.map((_) => 'request'),
     _away(away),
   ].join(' '),
   MessagesRead(:final messages) => [
     'messagesRead',
     ...messages.map(_message),
   ].join(' '),
-  MessageCreated(:final message) => 'messageCreated ${_message(message)}',
-  MessageFinished() => 'messageFinished',
-  MessageFailed() => 'messageFailed',
-  UnreadChanged() => 'unreadChanged',
-  BotChanged(:final bot) => 'botChanged ${_bot(bot)}',
-  BotActivityChanged(:final activity) =>
-    'botActivityChanged ${_activity(activity)}',
-  BotRequestOpened(:final request) => 'botRequestOpened ${_request(request)}',
-  BotRequestResolved(:final resolution) =>
-    'botRequestResolved ${_resolution(resolution)}',
+  RequestRead(:final request) => 'requestRead ${_request(request)}',
+  CommandAccepted() => 'commandAccepted',
   CommandRejected(:final reason) => 'commandRejected ${_rejection(reason)}',
-  EventUnknown(:final raw) => _unknown(raw, 'type'),
+  ReplyUnknown(:final raw) => _unknown(raw, 'type'),
 };
 
 String _bot(Bot bot) => 'bot ${_look(bot.look)} ${_activity(bot.activity)}';
@@ -142,8 +157,24 @@ String _request(BotRequest request) => [
     Questions() => 'questions',
     RequestDetailUnknown(:final raw) => _unknown(raw, 'kind'),
   },
-  ...request.answers.map(_answer),
+  ...request.approvals.map(_approval),
+  ...request.refusals.map(_refusal),
 ].join(' ');
+
+String _approval(Approval approval) => switch (approval) {
+  ApprovalKnown.approveOnce => 'approveOnce',
+  ApprovalKnown.approveForSession => 'approveForSession',
+  ApprovalKnown.reply => 'reply',
+  ApprovalUnknown(:final raw) => '?$raw',
+};
+
+String _refusal(Refusal refusal) => switch (refusal) {
+  RefusalKnown.deny => 'deny',
+  RefusalKnown.denyWithNote => 'denyWithNote',
+  RefusalKnown.cancelTask => 'cancelTask',
+  RefusalKnown.dismiss => 'dismiss',
+  RefusalUnknown(:final raw) => '?$raw',
+};
 
 String _answer(RequestAnswer answer) => switch (answer) {
   RequestAnswerKnown.approveOnce => 'approveOnce',
@@ -172,6 +203,7 @@ String _resolution(Resolution resolution) => switch (resolution) {
   EngineAnswer(:final answer) => 'engine ${_answer(answer)}',
   ResolutionExpired() => 'expired',
   ResolutionWithdrawn() => 'withdrawn',
+  ResolutionTaskCancelled() => 'taskCancelled',
   ResolutionUnknown(:final raw) => _unknown(raw, 'by'),
 };
 
@@ -192,8 +224,13 @@ String _away(AwayNotice? away) => switch (away) {
 
 String _rejection(CommandRejection reason) => switch (reason) {
   CommandRejectionKnown.unknownCommand => 'unknownCommand',
+  CommandRejectionKnown.unsupportedVersion => 'unsupportedVersion',
+  CommandRejectionKnown.helloFirst => 'helloFirst',
   CommandRejectionKnown.notFound => 'notFound',
   CommandRejectionKnown.notOffered => 'notOffered',
+  CommandRejectionKnown.requestEnded => 'requestEnded',
+  CommandRejectionKnown.notShown => 'notShown',
+  CommandRejectionKnown.idReused => 'idReused',
   CommandRejectionKnown.invalid => 'invalid',
   CommandRejectionKnown.busy => 'busy',
   CommandRejectionUnknown(:final raw) => '?$raw',

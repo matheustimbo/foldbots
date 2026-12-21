@@ -1,5 +1,5 @@
 {
-  "commandId": "cmd_cmd_answer_authorization_deny",
+  "commandId": "cmd_answer_authorization_deny-0f3a9c2e7b5d",
   "command": {
     "type": "answerAuthorization",
     "authorizationId": "auth_1",

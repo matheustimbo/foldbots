@@ -1,35 +1,42 @@
-//! What the service tells its clients.
+//! The history the service sends every client: what happened in the space, in order.
 
-use crate::bot::{Bot, BotActivity, SpaceProfile};
+use crate::bot::{Bot, BotActivity};
 use crate::bounded::{List, Text, TextMap};
 use crate::bounds::{
-    ATTACHMENTS_MAX, AWAY_COUNTS_MAX, BOTS_MAX, CHANNELS_MAX, EMOJI_MAX, MESSAGE_TEXT_MAX,
-    OPEN_REQUESTS_MAX, PAGE_MAX, REACTIONS_MAX, SUMMARY_MAX,
+    ATTACHMENTS_MAX, AWAY_COUNTS_MAX, EMOJI_MAX, MESSAGE_TEXT_MAX, REACTIONS_MAX, SUMMARY_MAX,
 };
 use crate::command::AttachmentRef;
-use crate::message::{Channel, Message};
+use crate::message::{Message, MessagePreview};
 use crate::open::{Member, open_enum};
-use crate::request::{BotRequest, Resolution};
+use crate::request::{RequestSummary, Resolution};
 use crate::scalar::{
-    AuthorizationId, BotId, BotRequestId, ChannelId, CommandId, MessageId, PersonId, TaskId,
-    Timestamp, Uint64,
+    AuthorizationId, BotId, BotRequestId, ChannelId, MessageId, PersonId, TaskId, Timestamp, Uint64,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
-/// One event in the stream the service sends to a client.
+/// One event of the space's history, as the service sends it to every connection.
 ///
-/// - Each connection gets its own stream, and the stream starts with a `stateRead`. Its `seq` is
-///   the position of the state it carries. The client replaces everything it holds with that
-///   state, drops the history pages it held, and takes that `seq` as the last one applied.
-/// - `seq` is a position in the space's history, the same on every connection. It grows
-///   strictly within one stream and can skip numbers. A client that sees another event with a
-///   `seq` at or below the last one it applied ignores it. So a state read and then the stream
-///   after it leave no hole and apply nothing twice.
+/// - `seq` is the event's position in the space's history, the same on every connection. It
+///   grows strictly on one connection and can skip numbers: an event this connection is not
+///   sent still takes a number. A skip alone never means an event was lost.
+/// - A [`ReplyEnvelope`](crate::ReplyEnvelope) that reads the state or a page carries a
+///   `position`. On one connection, every event sent before that reply has a `seq` at or below
+///   its `position`, and every event after it a `seq` above. The client takes `position` as the
+///   last `seq` it applied, and ignores an event at or below the last one it applied. So a read,
+///   and then the events after it, leave no hole and apply nothing twice.
 /// - `at` is when the service recorded the event. Order events by `seq`, never by `at`.
-/// - After a lost connection the client connects again, which reads the state again, and asks
-///   again for the history pages it shows.
+/// - The one way a client learns it lost an event: an event that cannot apply to what it holds.
+///   That is a `messageAppended` whose `offset` is past the end of the text it holds, a
+///   `messageFinished` or `messageFailed` whose `length` differs from it, or an event that names
+///   a bot, channel, or request the client should hold and does not. For a message in a page the
+///   client holds, it reads that channel's newest page again. For anything else, it sends
+///   `readState`. A client that does not hold a message ignores events about it.
+/// - After a lost connection the client connects again, says `hello`, reads the state again,
+///   and reads again the history pages it shows. A new connection may start with events the
+///   old one delivered: the client keeps the last `seq` it applied across connections, and the
+///   same rule ignores them.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EventEnvelope {
@@ -45,18 +52,19 @@ pub enum Event {
     MessageDelta(MessageDelta),
     TaskStateChanged(TaskStateChanged),
     AuthorizationPending(AuthorizationPending),
-    StateRead(StateRead),
-    MessagesRead(MessagesRead),
     MessageCreated(MessageCreated),
+    MessageAppended(MessageAppended),
     MessageFinished(MessageFinished),
     MessageFailed(MessageFailed),
+    ChannelPreviewChanged(ChannelPreviewChanged),
     UnreadChanged(UnreadChanged),
     BotChanged(BotChanged),
     BotActivityChanged(BotActivityChanged),
     BotRequestOpened(BotRequestOpened),
     BotRequestResolved(BotRequestResolved),
-    CommandRejected(CommandRejected),
+    AwayDismissed(AwayDismissed),
     /// A kind this build does not know, sent by a newer service. Keeps every field that arrived.
+    /// The client ignores it.
     #[serde(untagged)]
     Unknown(Map<String, Value>),
 }
@@ -64,7 +72,8 @@ pub enum Event {
 /// A message was added to a channel.
 ///
 /// Version 1. From version 2 the service sends [`MessageCreated`], which carries the message's
-/// own time, its state, and the command that posted it.
+/// own time, its state, and the command that posted it. Nothing from version 2 on edits a message
+/// or reacts to one: `editedAt` and [`Reaction`] stay only so version 1 frames decode.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageAdded {
@@ -114,8 +123,10 @@ pub struct Reaction {
     pub by_me: bool,
 }
 
-/// More text for a message that a bot is still writing. Append `delta` to what came before. A
-/// client that does not hold the message ignores it: the next history page holds the text.
+/// More text for a message that a bot is still writing. Append `delta` to what came before.
+///
+/// Version 1. From version 2 the service sends [`MessageAppended`], which says where the text
+/// goes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageDelta {
@@ -173,34 +184,17 @@ pub struct AuthorizationPending {
     pub summary: Text<SUMMARY_MAX>,
 }
 
-/// The state of the space as the owner sees it, at this event's `seq`. The first event on every
-/// connection. It holds no message history: a client reads that in pages with `readMessages`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct StateRead {
-    pub space: SpaceProfile,
-    /// The person signed in on this connection. A message whose author is this person is the
-    /// owner's own.
-    pub owner: PersonId,
-    pub bots: List<Bot, BOTS_MAX>,
-    pub channels: List<Channel, CHANNELS_MAX>,
-    /// Every request still open, oldest first.
-    pub requests: List<BotRequest, OPEN_REQUESTS_MAX>,
-    /// Always present. What happened while the owner was away. Null when there is nothing to
-    /// tell.
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[schemars(required, schema_with = "crate::scalar::nullable::<AwayNotice>")]
-    pub away: Option<AwayNotice>,
-}
-
 /// What happened while the owner was away, counted by kind.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AwayNotice {
-    /// When the owner was last here.
+    /// When the owner was last here. It names the notice.
     pub since: Timestamp,
     /// One count per kind, each kind at most once. A kind with nothing to count is left out.
     pub counts: List<AwayCount, AWAY_COUNTS_MAX>,
+    /// The owner saw it, from some client, with `dismissAway`. A client shows a notice only
+    /// while it is not dismissed.
+    pub dismissed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -224,43 +218,67 @@ open_enum!(
     }
 );
 
-/// A page of a channel's history, in answer to `readMessages`. Sent only to the connection
-/// that asked. It holds the messages as they are at this event's `seq`: it replaces what the
-/// client held of them, and events after it apply on top.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct MessagesRead {
-    /// The `readMessages` this answers.
-    pub command_id: CommandId,
-    pub channel_id: ChannelId,
-    /// Oldest first.
-    pub messages: List<Message, PAGE_MAX>,
-    /// Older messages exist before the first one here.
-    pub has_older: bool,
-}
-
 /// A message appeared in a channel. When its state is `writing`, a bot started it: its text
-/// grows with `messageDelta`, and `messageFinished` or `messageFailed` ends it.
+/// grows with `messageAppended`, and `messageFinished` or `messageFailed` ends it. A client that
+/// holds the channel's newest page adds it there.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageCreated {
     pub message: Message,
 }
 
-/// A bot finished writing a message. Its text is what the client holds.
+/// More text for a message a bot is writing.
+///
+/// `offset` is where `text` starts in the message, counted in Unicode code points. A client that
+/// holds the message, while it is `writing`:
+///
+/// - appends `text` when `offset` is the length of the text it holds;
+/// - ignores the event when `offset` plus the length of `text` is at most that length: it
+///   holds the piece already;
+/// - otherwise lost a piece, and reads the channel's newest page again.
+///
+/// A client that holds the message in another state, or does not hold it, ignores the event.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageAppended {
+    pub message_id: MessageId,
+    pub channel_id: ChannelId,
+    pub offset: u32,
+    pub text: Text<MESSAGE_TEXT_MAX>,
+}
+
+/// A bot finished writing a message. `length` is the length of its whole text, in Unicode code
+/// points. A client that holds the message while it is `writing` marks it `complete` when its
+/// text has that length, and otherwise lost a piece and reads the channel's newest page again.
+/// It ignores the event in every other case: a second finish, or a finish after a failure.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageFinished {
     pub message_id: MessageId,
     pub channel_id: ChannelId,
+    pub length: u32,
 }
 
-/// A bot stopped writing a message before it finished. Its text stays as it was.
+/// A bot stopped writing a message before it finished. Its text stays as it was, `length` code
+/// points long. A client applies it as it applies [`MessageFinished`], and marks the message
+/// `failed`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageFailed {
     pub message_id: MessageId,
     pub channel_id: ChannelId,
+    pub length: u32,
+}
+
+/// A channel's newest message that is not being written changed: a message was posted whole, or
+/// a bot finished or stopped writing one. The home screen replaces the channel's `lastMessage`
+/// with `preview`, without holding a page of the channel. A message being written never
+/// shows on the home screen.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelPreviewChanged {
+    pub channel_id: ChannelId,
+    pub preview: MessagePreview,
 }
 
 /// A channel's unread count or read marker moved.
@@ -290,14 +308,15 @@ pub struct BotActivityChanged {
     pub activity: BotActivity,
 }
 
-/// A bot asks its owner something and waits.
+/// A bot asks its owner something and waits. A client reads what the request asks, and the
+/// answers it takes, with `readRequest`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BotRequestOpened {
-    pub request: BotRequest,
+    pub request: RequestSummary,
 }
 
-/// A request no longer waits. Every client removes it.
+/// A request no longer waits. Every client removes it, whatever the resolution.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BotRequestResolved {
@@ -306,30 +325,13 @@ pub struct BotRequestResolved {
     pub resolution: Resolution,
 }
 
-/// The service did not apply a command. Sent only to the connection that sent it.
+/// The owner saw the notice of what happened while they were away. Every client stops showing
+/// the notice whose `since` this is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct CommandRejected {
-    pub command_id: CommandId,
-    pub reason: CommandRejection,
+pub struct AwayDismissed {
+    pub since: Timestamp,
 }
-
-open_enum!(
-    /// Why the service did not apply a command.
-    CommandRejection {
-        /// The service does not know the command's kind, or a kind inside it.
-        UnknownCommand = "unknownCommand",
-        /// It names something that does not exist, or that this client cannot see.
-        NotFound = "notFound",
-        /// An answer the request does not offer, or a request that no longer waits.
-        NotOffered = "notOffered",
-        /// Anything else the command breaks: a reply that misses a required question, for one.
-        Invalid = "invalid",
-        /// The service cannot take it now. The only reason to send the same command again later,
-        /// with the same `commandId`.
-        Busy = "busy",
-    }
-);
 
 impl<'de> Deserialize<'de> for EventEnvelope {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -353,17 +355,17 @@ impl<'de> Deserialize<'de> for Event {
             "messageDelta" => Self::MessageDelta(member.known()?),
             "taskStateChanged" => Self::TaskStateChanged(member.known()?),
             "authorizationPending" => Self::AuthorizationPending(member.known()?),
-            "stateRead" => Self::StateRead(member.known()?),
-            "messagesRead" => Self::MessagesRead(member.known()?),
             "messageCreated" => Self::MessageCreated(member.known()?),
+            "messageAppended" => Self::MessageAppended(member.known()?),
             "messageFinished" => Self::MessageFinished(member.known()?),
             "messageFailed" => Self::MessageFailed(member.known()?),
+            "channelPreviewChanged" => Self::ChannelPreviewChanged(member.known()?),
             "unreadChanged" => Self::UnreadChanged(member.known()?),
             "botChanged" => Self::BotChanged(member.known()?),
             "botActivityChanged" => Self::BotActivityChanged(member.known()?),
             "botRequestOpened" => Self::BotRequestOpened(member.known()?),
             "botRequestResolved" => Self::BotRequestResolved(member.known()?),
-            "commandRejected" => Self::CommandRejected(member.known()?),
+            "awayDismissed" => Self::AwayDismissed(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_EVENT)?),
         })
     }

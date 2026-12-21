@@ -17,10 +17,17 @@ const here = path.dirname(new URL(import.meta.url).pathname);
 // Every shape the generator supports, in one small schema.
 const sample = {
   "x-contract-version": 7,
-  "x-roots": ["Root"],
+  "x-roots": ["Root", "Frame", "Ping", "Pong"],
   "x-frame": { maxBytes: 4096, maxDepth: 6 },
   $defs: {
     Id: { type: "string", maxLength: 8 },
+    Frame: {
+      description: "A ping or a pong, told apart by its key.",
+      oneOf: [{ $ref: "#/$defs/Ping" }, { $ref: "#/$defs/Pong" }],
+      "x-keys": ["tick", "answer"],
+    },
+    Ping: { type: "object", properties: { tick: { $ref: "#/$defs/Big" } }, required: ["tick"] },
+    Pong: { type: "object", properties: { answer: { $ref: "#/$defs/Id" } }, required: ["answer"] },
     Big: { type: "string", pattern: "^(0|[1-9][0-9]{0,19})$" },
     Color: {
       anyOf: [
@@ -312,6 +319,17 @@ describe("generated TypeScript", () => {
     assert.ok(Object.is(C.decodeRoot(zero).shapes[0].radius, 0), "-0 is read as 0");
   });
 
+  test("a choice reads the member its one key names, and refuses both keys or neither", () => {
+    assert.deepEqual(C.decodeFrame({ tick: "18446744073709551615" }), { tick: 18446744073709551615n });
+    assert.deepEqual(C.decodeFrame({ answer: "a" }), { answer: "a" });
+    assert.deepEqual(C.encodeFrame(C.decodeFrame({ tick: "1" })), { tick: "1" });
+    assert.deepEqual(C.encodeFrame(C.decodeFrame({ answer: "a" })), { answer: "a" });
+    for (const value of [{ tick: "1", answer: "a" }, {}, []]) {
+      assert.throws(() => C.decodeFrame(value), (e) => e instanceof C.ContractDecodeError && e.at === "$");
+    }
+    // The member is a whole frame, checked as one.
+    assert.throws(() => C.decodeFrame({ answer: "a", x: "\ud800" }), (e) => e instanceof C.ContractDecodeError && e.at === "$.x");
+  });
   test("a frame nests at most its depth, the root included", () => {
     // The root is level 1, and each array in "ignored" one more: five of them make 6.
     assert.ok(C.decodeRoot(withField("ignored", [[[[[]]]]])));
@@ -370,6 +388,10 @@ describe("generated Dart", () => {
         unknownTooHeavy: withField("shapes", [{ shape: "blob", v: "x".repeat(64 - 12) }]),
         unknownTooDeep: withField("shapes", [{ shape: "blob", v: [[[]]] }]),
         unknownFraction: withField("shapes", [{ shape: "blob", v: 1.5 }]),
+        frameTick: { tick: "7" },
+        frameAnswer: { answer: "a" },
+        frameBoth: { tick: "7", answer: "a" },
+        frameNeither: {},
       });
       const out = JSON.parse(execFileSync("dart", ["run", "bin/main.dart"], { cwd: dir, input, encoding: "utf8" }));
       assert.deepEqual(out.roundTrip, JSON.parse(JSON.stringify(full)));
@@ -395,6 +417,8 @@ describe("generated Dart", () => {
       assert.equal(out.unknownTooHeavyError, "$.shapes[0].v");
       assert.equal(out.unknownTooDeepError, "$.shapes[0].v[0][0]");
       assert.equal(out.unknownFractionError, "$.shapes[0].v");
+      assert.deepEqual(out.frames, ["ping 7", "pong a"]);
+      assert.deepEqual(out.frameErrors, ["$", "$"]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -511,8 +535,19 @@ describe("shapes the generator refuses, naming the schema path", () => {
   test("a string pattern other than u64", () => refuses(withDef("Id", { type: "string", pattern: "^a$" }), /^#\/\$defs\/Id\/pattern: string pattern/));
   test("a keyword it does not understand", () =>
     refuses(withDef("Id", { type: "string", minLength: 1 }), /^#\/\$defs\/Id\/minLength: keyword "minLength" is not supported here/));
-  test("oneOf, which this generator does not read", () =>
-    refuses(withDef("Shape", { oneOf: sample.$defs.Shape.anyOf }), /^#\/\$defs\/Shape: definition .* is not supported/));
+  test("a oneOf without a key per member", () =>
+    refuses(withDef("Shape", { oneOf: sample.$defs.Shape.anyOf }), /^#\/\$defs\/Shape\/x-keys: a choice needs one camelCase key per member/));
+  test("a choice that is not a root", () =>
+    refuses({ ...sample, "x-roots": ["Root", "Ping", "Pong"] }, /^#\/\$defs\/Frame: a choice is a whole frame: list it in x-roots/));
+  test("a choice member that is not a root", () =>
+    refuses({ ...sample, "x-roots": ["Root", "Frame", "Ping"] }, /^#\/\$defs\/Frame\/oneOf\/1: Pong is a whole frame: list it in x-roots/));
+  test("a choice member that does not require its key", () =>
+    refuses(withDef("Pong", { type: "object", properties: { answer: { anyOf: [{ $ref: "#/$defs/Id" }, { type: "null" }] } }, required: ["answer"] }), /^#\/\$defs\/Frame\/oneOf\/1: Pong needs the required field answer/));
+  test("a choice member that has another member's key", () =>
+    refuses(
+      withDef("Pong", { type: "object", properties: { answer: { $ref: "#/$defs/Id" }, tick: { $ref: "#/$defs/Big" } }, required: ["answer", "tick"] }),
+      /^#\/\$defs\/Frame\/oneOf\/1: Pong has the field tick, which tells Ping apart/,
+    ));
   test("a $ref to nothing", () => refuses(withField("x", { $ref: "#/$defs/Nope" }), new RegExp(`^${point}/x/\\$ref: no type Nope`)));
   test("a field name that is not camelCase", () => refuses(withField("x_y", { type: "string", maxLength: 1 }), new RegExp(`^${point}/x_y: a field name must be camelCase`)));
   test("a union member struct used as a field too", () =>

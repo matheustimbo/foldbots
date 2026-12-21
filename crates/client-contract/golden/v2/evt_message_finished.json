@@ -1,9 +1,10 @@
 {
-  "seq": "106",
+  "seq": "108",
   "at": "2026-12-19T10:00:00Z",
   "event": {
     "type": "messageFinished",
     "messageId": "m_3",
-    "channelId": "ch_bento"
+    "channelId": "ch_bento",
+    "length": 0
   }
 }

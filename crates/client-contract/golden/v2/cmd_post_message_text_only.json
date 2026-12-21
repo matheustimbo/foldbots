@@ -1,5 +1,5 @@
 {
-  "commandId": "cmd_cmd_post_message_text_only",
+  "commandId": "cmd_post_message_text_only-0f3a9c2e7b5d",
   "command": {
     "type": "postMessage",
     "channelId": "ch_1",

@@ -1,0 +1,49 @@
+{
+  "commandId": "cmd_read_messages_newest-0f3a9c2e7b5d",
+  "at": "2026-12-19T10:00:00Z",
+  "reply": {
+    "type": "messagesRead",
+    "position": "101",
+    "channelId": "ch_bento",
+    "messages": [
+      {
+        "messageId": "m_0",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "commandId": "cmd_post_1-0f3a9c2e7b5d",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_1",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "bot",
+          "botId": "bot_bento"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "The test failed on Linux",
+        "attachments": [],
+        "state": "failed"
+      },
+      {
+        "messageId": "m_2",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "bot",
+          "botId": "bot_bento"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Running",
+        "attachments": [],
+        "state": "writing"
+      }
+    ],
+    "hasOlder": true
+  }
+}

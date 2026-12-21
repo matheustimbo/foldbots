@@ -2,42 +2,75 @@
 
 use crate::bounded::{List, Text};
 use crate::bounds::{
-    ANSWERS_MAX, COMMAND_LINE_MAX, DESTINATION_PARTS_MAX, NAME_MAX, NOTE_MAX, OPTION_LABEL_MAX,
-    OPTIONS_MAX, PATH_MAX, PATHS_MAX, QUESTION_HEADER_MAX, QUESTIONS_MAX, REQUEST_TITLE_MAX,
-    SUMMARY_MAX,
+    APPROVALS_MAX, DESTINATION_PARTS_MAX, NAME_MAX, NOTE_MAX, OPTION_DESCRIPTION_MAX,
+    OPTION_LABEL_MAX, OPTIONS_MAX, PATHS_MAX, QUESTION_HEADER_MAX, QUESTIONS_MAX, REASON_MAX,
+    REFUSALS_MAX, REQUEST_TITLE_MAX,
 };
 use crate::open::{Member, open_enum};
-use crate::scalar::{BotId, BotRequestId, ChannelId, CommandId, Timestamp};
+use crate::scalar::{
+    BotId, BotRequestId, ChannelId, ClaimedAction, ClaimedName, ClaimedPath, ClaimedReason,
+    ClaimedSummary, ClientId, CommandLine, FilePath, Timestamp,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
-/// A [Request](crate#glossary) that waits for its owner.
-///
-/// Every text in it is plain text, written in the bot's voice. A client shows it as it is.
+/// A [Request](crate#glossary) that waits for its owner, as the home list shows it. The client
+/// reads the whole request, with what it asks and the answers it takes, with `readRequest`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct BotRequest {
+pub struct RequestSummary {
     pub request_id: BotRequestId,
     pub bot_id: BotId,
     /// The channel where the bot asks. The request appears there and in the home list.
     pub channel_id: ChannelId,
     pub opened_at: Timestamp,
-    /// The name of the machine the bot works on.
-    pub machine: Text<NAME_MAX>,
-    /// The heading: "May I run this command?"
+    /// The heading, written by the service from the request's kind, never by the bot: "May I
+    /// run this command?"
     pub title: Text<REQUEST_TITLE_MAX>,
-    /// One line for the home list: "May I push the HEIC fix?"
-    pub summary: Text<SUMMARY_MAX>,
-    /// Always present. Why the bot asks. Null when it gave no reason.
+    /// The bot's one line, shown as the bot's: "May I push the HEIC fix?"
+    pub summary: ClaimedSummary,
+}
+
+/// A [Request](crate#glossary) that waits for its owner, whole.
+///
+/// A request never changes once it is open, and its id is never used again, so an answer always
+/// answers the request the owner saw. A bot whose request does not fit the contract's bounds, or
+/// holds a path that is not Unicode text, has it denied by the service: the service never cuts
+/// what an owner approves. It also denies a question whose options repeat a label.
+///
+/// The service writes `title` and every fact: a [`CommandLine`] and a [`FilePath`]. The bot
+/// writes every claim: the types named `Claimed`, which a client shows as the bot's words. A
+/// client shows each fact and claim whole, never cut, with every control character (U+0000 to
+/// U+001F, U+007F to U+009F), line or paragraph separator (U+2028, U+2029), and bidirectional
+/// formatting character (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) shown
+/// escaped, as `\u{202E}`, so none can hide or reorder what the owner approves.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BotRequest {
+    pub request_id: BotRequestId,
+    pub bot_id: BotId,
+    pub channel_id: ChannelId,
+    pub opened_at: Timestamp,
+    /// The name of the machine the bot works on, as the service knows it.
+    pub machine: Text<NAME_MAX>,
+    /// The heading, written by the service from the kind of `detail`, never by the bot.
+    pub title: Text<REQUEST_TITLE_MAX>,
+    /// The bot's one line, shown as the bot's.
+    pub summary: ClaimedSummary,
+    /// Always present. Why the bot says it asks, shown as the bot's. Null when it gave no reason.
     #[serde(deserialize_with = "Option::deserialize")]
-    #[schemars(required, schema_with = "crate::scalar::nullable::<Text<SUMMARY_MAX>>")]
-    pub reason: Option<Text<SUMMARY_MAX>>,
+    #[schemars(required, schema_with = "crate::scalar::nullable::<ClaimedReason>")]
+    pub reason: Option<ClaimedReason>,
     /// What the bot asks, by kind.
     pub detail: RequestDetail,
-    /// The answers this request takes, in the order a client shows them. A client offers only
-    /// these, and the service refuses every other one.
-    pub answers: List<RequestAnswer, ANSWERS_MAX>,
+    /// The answers that let the bot go on, in the order a client shows them. A client offers
+    /// them only when it knows the kind of `detail` and shows all of it. The service refuses an
+    /// approval from a client whose contract version does not know that kind (`notShown`).
+    pub approvals: List<Approval, APPROVALS_MAX>,
+    /// The answers that stop or skip what the bot asks, in the order a client shows them, after
+    /// the approvals. A client offers every one it knows, whatever the kind of `detail`.
+    pub refusals: List<Refusal, REFUSALS_MAX>,
 }
 
 /// What a request asks, tagged by `kind`. Each detail is plain data that a client shows as text.
@@ -50,8 +83,9 @@ pub enum RequestDetail {
     AppPermission(AppPermission),
     AppAccess(AppAccess),
     Questions(Questions),
-    /// A kind this build does not know. Keeps every field that arrived. A client shows the
-    /// request's title, summary, and reason, and offers its answers.
+    /// A kind this build does not know. Keeps every field that arrived, and shows none of them.
+    /// A client shows the request's title, summary, and reason, and offers only its refusals:
+    /// never an approval of what it cannot show.
     #[serde(untagged)]
     Unknown(Map<String, Value>),
 }
@@ -60,22 +94,23 @@ pub enum RequestDetail {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RunCommand {
-    /// The command line, as it would run.
-    pub command: Text<COMMAND_LINE_MAX>,
-    /// Always present. The folder it would run in. Null when the bot did not say.
+    /// The command line the service will run: a fact.
+    pub command: CommandLine,
+    /// Always present. The folder the bot says it runs in: a claim. Null when the bot did not say.
     #[serde(deserialize_with = "Option::deserialize")]
-    #[schemars(required, schema_with = "crate::scalar::nullable::<Text<PATH_MAX>>")]
-    pub directory: Option<Text<PATH_MAX>>,
-    /// Where its effect lands, from the nearest part to the farthest: a machine, a repository,
-    /// a remote. Empty when it lands nowhere in particular.
-    pub destination: List<Text<NAME_MAX>, DESTINATION_PARTS_MAX>,
+    #[schemars(required, schema_with = "crate::scalar::nullable::<ClaimedPath>")]
+    pub directory: Option<ClaimedPath>,
+    /// Where the bot says its effect lands, from the nearest part to the farthest: a machine, a
+    /// repository, a remote. A claim. Empty when the bot named nothing.
+    pub destination: List<ClaimedName, DESTINATION_PARTS_MAX>,
 }
 
 /// Read files.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadFiles {
-    pub paths: List<Text<PATH_MAX>, PATHS_MAX>,
+    /// The paths the service will read: facts.
+    pub paths: List<FilePath, PATHS_MAX>,
 }
 
 /// Change files.
@@ -85,11 +120,12 @@ pub struct ChangeFiles {
     pub files: List<FileChange, PATHS_MAX>,
 }
 
-/// One file a bot asks to change, and the size of the change.
+/// One file the service will change, and the size of the change, as the service counts it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FileChange {
-    pub path: Text<PATH_MAX>,
+    /// A fact.
+    pub path: FilePath,
     /// Lines added.
     pub added: u32,
     /// Lines removed.
@@ -100,27 +136,27 @@ pub struct FileChange {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AppPermission {
-    /// Always present. The app's name. Null when the bot did not say.
+    /// Always present. The app the bot names: a claim. Null when the bot did not say.
     #[serde(deserialize_with = "Option::deserialize")]
-    #[schemars(required, schema_with = "crate::scalar::nullable::<Text<NAME_MAX>>")]
-    pub app: Option<Text<NAME_MAX>>,
-    /// What it would do: "Read the state of the services".
-    pub action: Text<SUMMARY_MAX>,
+    #[schemars(required, schema_with = "crate::scalar::nullable::<ClaimedName>")]
+    pub app: Option<ClaimedName>,
+    /// What the bot says it would do: "Read the state of the services". A claim.
+    pub action: ClaimedAction,
 }
 
 /// Let the bot reach an app the owner connected, or something the app holds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AppAccess {
-    /// Always present. The app's name. Null when the bot did not say.
+    /// Always present. The app the bot names: a claim. Null when the bot did not say.
     #[serde(deserialize_with = "Option::deserialize")]
-    #[schemars(required, schema_with = "crate::scalar::nullable::<Text<NAME_MAX>>")]
-    pub app: Option<Text<NAME_MAX>>,
-    /// What it would reach: "Read the availability alerts".
-    pub action: Text<SUMMARY_MAX>,
+    #[schemars(required, schema_with = "crate::scalar::nullable::<ClaimedName>")]
+    pub app: Option<ClaimedName>,
+    /// What the bot says it would reach: "Read the availability alerts". A claim.
+    pub action: ClaimedAction,
 }
 
-/// Questions for the owner.
+/// Questions for the owner, in the bot's words.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Questions {
@@ -133,7 +169,7 @@ pub struct Question {
     /// A short heading.
     pub header: Text<QUESTION_HEADER_MAX>,
     /// The question: "Which labels do I use?"
-    pub prompt: Text<SUMMARY_MAX>,
+    pub prompt: Text<REASON_MAX>,
     /// The options to choose from. Empty when only the owner's own words answer it.
     pub options: List<QuestionOption, OPTIONS_MAX>,
     /// More than one option can be chosen.
@@ -147,42 +183,64 @@ pub struct Question {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct QuestionOption {
-    /// What the option says, and what a reply names to choose it. Unique within its question.
+    /// What the option says, and what a reply names to choose it. Unique within its question:
+    /// the service denies a request whose question repeats a label.
     pub label: Text<OPTION_LABEL_MAX>,
     /// More about the option. Empty when there is nothing more.
-    pub description: Text<SUMMARY_MAX>,
+    pub description: Text<OPTION_DESCRIPTION_MAX>,
 }
 
 open_enum!(
-    /// An answer a request takes, by name.
-    RequestAnswer {
+    /// An answer that lets the bot go on with what it asked. A client offers one only after it
+    /// showed the whole request. A value this build does not know is never offered.
+    Approval {
         /// Allow this once.
         ApproveOnce = "approveOnce",
         /// Allow this and the same again until the bot's session ends.
         ApproveForSession = "approveForSession",
+        /// Reply to the questions.
+        Reply = "reply",
+    }
+);
+
+open_enum!(
+    /// An answer that stops or skips what the bot asked. Safe to offer whatever the request
+    /// asks. A value this build does not know is never offered.
+    Refusal {
         Deny = "deny",
         /// Refuse, with a note the bot reads.
         DenyWithNote = "denyWithNote",
         /// Refuse, and stop the work the bot was doing.
         CancelTask = "cancelTask",
-        /// Reply to the questions.
-        Reply = "reply",
         /// Let the questions go unanswered. The bot goes on without them.
         Dismiss = "dismiss",
     }
 );
 
-/// What the owner answers to a request, tagged by `answer` with one of [`RequestAnswer`]'s
-/// names.
+open_enum!(
+    /// An answer a request took, by name: one of [`Approval`] or [`Refusal`].
+    RequestAnswer {
+        ApproveOnce = "approveOnce",
+        ApproveForSession = "approveForSession",
+        Reply = "reply",
+        Deny = "deny",
+        DenyWithNote = "denyWithNote",
+        CancelTask = "cancelTask",
+        Dismiss = "dismiss",
+    }
+);
+
+/// What the owner answers to a request, tagged by `answer` with the name of one of the
+/// request's approvals or refusals.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(tag = "answer", rename_all = "camelCase")]
 pub enum RequestReply {
     ApproveOnce,
     ApproveForSession,
+    Reply(Replies),
     Deny,
     DenyWithNote(DenialNote),
     CancelTask,
-    Reply(Replies),
     Dismiss,
     /// An answer this build does not know, sent by a newer client. The service refuses it.
     #[serde(untagged)]
@@ -212,20 +270,24 @@ pub struct QuestionReply {
     pub own_words: Option<Text<NOTE_MAX>>,
 }
 
-/// Who or what ended a request, tagged by `by`.
+/// Who or what ended a request, tagged by `by`. However it ended, every client removes the
+/// request from every screen, for a way it does not know too.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(tag = "by", rename_all = "camelCase")]
 pub enum Resolution {
-    /// The owner answered from a client. The client that sent `commandId` is the one that
-    /// answered; every other client learns that someone else did.
+    /// The owner answered from a client. A client whose own id is `clientId` answered it;
+    /// every other client learns that another one did.
     Client(ClientAnswer),
     /// The owner answered in the engine's own app.
     Engine(EngineAnswer),
     /// Nobody answered in time.
     Expired,
-    /// The bot no longer needs an answer: its work stopped or moved on.
+    /// The bot no longer needs an answer: its work moved on.
     Withdrawn,
-    /// A way this build does not know. Keeps every field that arrived.
+    /// The work the bot asked for was cancelled, by the owner or by the service, before anyone
+    /// answered.
+    TaskCancelled,
+    /// A way this build does not know. Keeps every field that arrived. The request is removed.
     #[serde(untagged)]
     Unknown(Map<String, Value>),
 }
@@ -233,7 +295,7 @@ pub enum Resolution {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientAnswer {
-    pub command_id: CommandId,
+    pub client_id: ClientId,
     pub answer: RequestAnswer,
 }
 
@@ -264,10 +326,10 @@ impl<'de> Deserialize<'de> for RequestReply {
         Ok(match member.kind.as_str() {
             "approveOnce" => Self::ApproveOnce,
             "approveForSession" => Self::ApproveForSession,
+            "reply" => Self::Reply(member.known()?),
             "deny" => Self::Deny,
             "denyWithNote" => Self::DenyWithNote(member.known()?),
             "cancelTask" => Self::CancelTask,
-            "reply" => Self::Reply(member.known()?),
             "dismiss" => Self::Dismiss,
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_REQUEST_REPLY)?),
         })
@@ -282,6 +344,7 @@ impl<'de> Deserialize<'de> for Resolution {
             "engine" => Self::Engine(member.known()?),
             "expired" => Self::Expired,
             "withdrawn" => Self::Withdrawn,
+            "taskCancelled" => Self::TaskCancelled,
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_RESOLUTION)?),
         })
     }

@@ -1,0 +1,11 @@
+{
+  "seq": "106",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "messageAppended",
+    "messageId": "m_3",
+    "channelId": "ch_bento",
+    "offset": 4294967296,
+    "text": "Run"
+  }
+}

@@ -1,12 +1,9 @@
 //! Channels and their messages.
 
-use crate::bounded::{List, Text, TextMap};
-use crate::bounds::{
-    ATTACHMENTS_MAX, CHANNEL_BOTS_MAX, EMOJI_MAX, MESSAGE_TEXT_MAX, NAME_MAX, PREVIEW_MAX,
-    REACTIONS_MAX,
-};
+use crate::bounded::{List, Text};
+use crate::bounds::{ATTACHMENTS_MAX, CHANNEL_BOTS_MAX, MESSAGE_TEXT_MAX, NAME_MAX, PREVIEW_MAX};
 use crate::command::AttachmentRef;
-use crate::event::{Author, Reaction};
+use crate::event::Author;
 use crate::open::open_enum;
 use crate::scalar::{BotId, ChannelId, CommandId, MessageId, Timestamp};
 use schemars::JsonSchema;
@@ -29,13 +26,14 @@ pub struct Channel {
     #[serde(deserialize_with = "Option::deserialize")]
     #[schemars(required, schema_with = "crate::scalar::nullable::<MessageId>")]
     pub read_up_to: Option<MessageId>,
-    /// Always present. Null in a channel with no message yet.
+    /// Always present. The newest message that is not being written, as `channelPreviewChanged`
+    /// last set it. Null in a channel with no such message yet.
     #[serde(deserialize_with = "Option::deserialize")]
     #[schemars(required, schema_with = "crate::scalar::nullable::<MessagePreview>")]
     pub last_message: Option<MessagePreview>,
 }
 
-/// The newest message of a channel, cut to its first characters.
+/// A channel's newest message that is not being written, cut to its first characters.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MessagePreview {
@@ -48,7 +46,8 @@ pub struct MessagePreview {
 
 /// A message in a channel.
 ///
-/// Its text is plain text. A client shows it as it is and never reads markup in it.
+/// Its text is plain text. A client shows it as it is and never reads markup in it. This
+/// version has no edits, deletions, or reactions.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
@@ -57,18 +56,12 @@ pub struct Message {
     pub author: Author,
     /// When the service took the message in. A message being written has the time it started.
     pub sent_at: Timestamp,
-    /// The whole text so far. While the message is `writing`, more arrives in `messageDelta`.
+    /// The whole text so far. While the message is `writing`, more arrives in `messageAppended`.
     pub text: Text<MESSAGE_TEXT_MAX>,
     pub attachments: List<AttachmentRef, ATTACHMENTS_MAX>,
     /// Absent when the message answers nothing in particular.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<MessageId>,
-    /// Always present. Null until the message is edited.
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[schemars(required, schema_with = "crate::scalar::nullable::<Timestamp>")]
-    pub edited_at: Option<Timestamp>,
-    /// From an emoji to the reactions made with it.
-    pub reactions: TextMap<Reaction, REACTIONS_MAX, EMOJI_MAX>,
     /// The `postMessage` command that made this message. Present only on a message the owner
     /// posted from a client, so the client that sent it can replace its own echo.
     #[serde(default, skip_serializing_if = "Option::is_none")]

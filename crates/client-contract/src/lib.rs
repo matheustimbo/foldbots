@@ -1,6 +1,7 @@
 //! The contract between the FoldBots service and its clients.
 //!
-//! A client sends [`CommandEnvelope`]s and renders the stream of [`EventEnvelope`]s it receives.
+//! A client sends [`CommandEnvelope`]s, and reads [`ServiceFrame`]s: the space's history as
+//! [`EventEnvelope`]s, and one [`ReplyEnvelope`] for each command it sent.
 //! Every rule lives in the service. The web client (TypeScript) and the mobile client (Dart) use
 //! types generated from this crate, by way of the committed `schema.json`. The desktop client
 //! uses this crate directly. The crate's `README.md` says how to change the contract.
@@ -55,6 +56,7 @@ mod event;
 mod frame;
 mod message;
 mod open;
+mod reply;
 mod request;
 mod scalar;
 
@@ -63,6 +65,7 @@ pub use bounded::{List, OverBound, Text, TextMap};
 pub use command::*;
 pub use event::*;
 pub use message::*;
+pub use reply::*;
 pub use request::*;
 pub use scalar::*;
 
@@ -75,7 +78,7 @@ pub const CONTRACT_VERSION: u32 = 2;
 pub fn schema() -> serde_json::Value {
     let mut generator = schemars::generate::SchemaSettings::draft2020_12().into_generator();
     generator.subschema_for::<CommandEnvelope>();
-    generator.subschema_for::<EventEnvelope>();
+    generator.subschema_for::<ServiceFrame>();
     let mut defs = generator.take_definitions(true);
     for (name, def) in defs.iter_mut() {
         open_member(name, def);
@@ -85,7 +88,7 @@ pub fn schema() -> serde_json::Value {
         "$comment": "Generated from crates/client-contract by `mise run client-contract-gen`. Do not edit.",
         "title": "FoldBots client contract",
         "x-contract-version": CONTRACT_VERSION,
-        "x-roots": ["CommandEnvelope", "EventEnvelope"],
+        "x-roots": ["CommandEnvelope", "ServiceFrame", "EventEnvelope", "ReplyEnvelope"],
         "x-frame": {
             "maxBytes": bounds::FRAME_BYTES_MAX,
             "maxDepth": bounds::FRAME_DEPTH_MAX,
@@ -101,6 +104,7 @@ fn unknown_bound(union: &str) -> bounds::UnknownBound {
     match union {
         "Command" => UNKNOWN_COMMAND,
         "Event" => UNKNOWN_EVENT,
+        "Reply" => UNKNOWN_REPLY,
         "Author" => UNKNOWN_AUTHOR,
         "TaskState" => UNKNOWN_TASK_STATE,
         "Resolution" => UNKNOWN_RESOLUTION,

@@ -7,7 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as contract from "../src/index.ts";
-import { describeCommand, describeEvent } from "./describe.ts";
+import { describeCommand, describeEvent, describeReply } from "./describe.ts";
 
 const [golden, mustReject, out] = process.argv.slice(2);
 if (!golden || !mustReject || !out) {
@@ -15,9 +15,21 @@ if (!golden || !mustReject || !out) {
   process.exit(2);
 }
 
+// An event or a reply is read as a client reads any frame from the service, and must be the
+// envelope recorded.
+const frameOf = (key, describe) => ({
+  decode: (j) => {
+    const frame = contract.decodeServiceFrame(j);
+    if (!(key in frame)) throw new contract.ContractDecodeError("$", `expected a frame with ${key}`);
+    return frame;
+  },
+  encode: contract.encodeServiceFrame,
+  describe,
+});
 const envelopes = {
   command: { decode: contract.decodeCommandEnvelope, encode: contract.encodeCommandEnvelope, describe: describeCommand },
-  event: { decode: contract.decodeEventEnvelope, encode: contract.encodeEventEnvelope, describe: describeEvent },
+  event: frameOf("seq", describeEvent),
+  reply: frameOf("commandId", describeReply),
 };
 
 for (const version of fs.readdirSync(golden).filter((d) => /^v\d+$/.test(d))) {

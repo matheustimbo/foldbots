@@ -7,7 +7,8 @@ use crate::bounds::{
 use crate::open::{Member, open_enum};
 use crate::request::RequestReply;
 use crate::scalar::{
-    AttachmentId, AuthorizationId, BotId, BotRequestId, ChannelId, CommandId, MessageId, Uint64,
+    AttachmentId, AuthorizationId, BotId, BotRequestId, ChannelId, CommandId, MessageId, Timestamp,
+    Uint64,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -15,9 +16,14 @@ use serde_json::{Map, Value};
 
 /// One command from a client.
 ///
-/// The client picks the command id. Sending the same envelope again, after a lost connection or
-/// a timeout, has the effect of sending it once: the service recognizes the id and does not
-/// apply the command a second time.
+/// - A connection starts with `hello`. The service answers every other command sent before it
+///   with `commandRejected` and `helloFirst`.
+/// - Every command gets exactly one reply on the connection that sent it, a
+///   [`ReplyEnvelope`](crate::ReplyEnvelope) with the same `commandId`: the reply its kind names,
+///   `commandAccepted`, or `commandRejected`.
+/// - The client picks the command id (see [`CommandId`]). Sending the same envelope again, after
+///   a lost connection or a timeout, has the effect of sending it once: the service recognizes
+///   the id and answers `commandAccepted` with `alreadyApplied`, or the read again.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandEnvelope {
@@ -34,6 +40,12 @@ pub enum Command {
     ReadMessages(ReadMessages),
     MarkRead(MarkRead),
     AnswerBotRequest(AnswerBotRequest),
+    Hello(Hello),
+    /// Read the state of the space. The service answers with `stateRead`. A client sends it
+    /// after `welcome`, and again whenever it finds it lost an event.
+    ReadState,
+    ReadRequest(ReadRequest),
+    DismissAway(DismissAway),
     /// A kind this build does not know, sent by a newer client. Keeps every field that arrived.
     #[serde(untagged)]
     Unknown(Map<String, Value>),
@@ -86,8 +98,7 @@ pub struct RenameBot {
     pub name: Text<BOT_NAME_MAX>,
 }
 
-/// Read a page of a channel's history. The service answers on this connection only, with a
-/// `messagesRead` that carries this command's id.
+/// Read a page of a channel's history. The service answers with `messagesRead`.
 ///
 /// A page holds at most [`PAGE_MAX`](crate::bounds::PAGE_MAX) messages, oldest first, and ends at the newest message the
 /// service holds when it reads. Without `before`, it is the newest page. With `before`, it
@@ -113,14 +124,43 @@ pub struct MarkRead {
 
 /// Answer a request a bot waits on, with one of the answers the request offers.
 ///
-/// The first answer wins, from whichever client or app it comes. The service sends
-/// `botRequestResolved` to every client, and `commandRejected` to a client whose answer came
-/// too late or was not offered.
+/// The first answer wins, from whichever client or app it comes. The service answers the client
+/// that won with `commandAccepted`, and sends `botRequestResolved` to every client, which names
+/// the winner by its [`ClientId`](crate::ClientId). A later answer gets `commandRejected` with
+/// `requestEnded`, an answer the request does not offer gets `notOffered`, and an approval of a
+/// detail this client's version does not know gets `notShown`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AnswerBotRequest {
     pub request_id: BotRequestId,
     pub reply: RequestReply,
+}
+
+/// The first command on a connection. The service answers with `welcome`, or with
+/// `commandRejected` and `unsupportedVersion` and closes the connection.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Hello {
+    /// The contract version the client was built from: its `CONTRACT_VERSION`.
+    pub contract_version: u32,
+}
+
+/// Read one open request whole, with what it asks and the answers it takes. The service answers
+/// with `requestRead`, or `commandRejected` and `requestEnded` once it no longer waits.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadRequest {
+    pub request_id: BotRequestId,
+}
+
+/// The owner saw the notice of what happened while they were away. The service marks it
+/// dismissed and sends `awayDismissed` to every client. A notice whose `since` differs is
+/// already gone: the service answers `commandAccepted` with `alreadyApplied`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DismissAway {
+    /// The `since` of the notice the owner saw.
+    pub since: Timestamp,
 }
 
 impl<'de> Deserialize<'de> for CommandEnvelope {
@@ -152,6 +192,10 @@ impl<'de> Deserialize<'de> for Command {
             "readMessages" => Self::ReadMessages(member.known()?),
             "markRead" => Self::MarkRead(member.known()?),
             "answerBotRequest" => Self::AnswerBotRequest(member.known()?),
+            "hello" => Self::Hello(member.known()?),
+            "readState" => Self::ReadState,
+            "readRequest" => Self::ReadRequest(member.known()?),
+            "dismissAway" => Self::DismissAway(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_COMMAND)?),
         })
     }

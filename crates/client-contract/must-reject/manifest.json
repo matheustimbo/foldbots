@@ -1,160 +1,88 @@
 {
   "cases": {
-    "cmd_decision_as_tagged_object": {
+    "cmd_attachments_9": {
       "envelope": "command",
-      "why": "An enum value is a string. Rust's derive took the externally tagged form."
-    },
-    "cmd_decision_as_number": {
-      "envelope": "command",
-      "why": "An enum value is a string."
-    },
-    "evt_suspend_reason_as_tagged_object": {
-      "envelope": "event",
-      "why": "An enum value is a string. Rust's derive took the externally tagged form."
-    },
-    "evt_seq_21_digits_with_leading_zeros": {
-      "envelope": "event",
-      "why": "A Uint64 has one spelling. Rust took any run of digits."
-    },
-    "evt_seq_with_leading_zero": {
-      "envelope": "event",
-      "why": "A Uint64 has one spelling, without leading zeros."
-    },
-    "evt_seq_above_u64_max": {
-      "envelope": "event",
-      "why": "A Uint64 is at most 18446744073709551615."
-    },
-    "evt_seq_as_number": {
-      "envelope": "event",
-      "why": "A Uint64 travels as a string."
-    },
-    "evt_seq_with_sign": {
-      "envelope": "event",
-      "why": "A Uint64 has no sign."
-    },
-    "cmd_size_with_space": {
-      "envelope": "command",
-      "why": "A Uint64 has no spaces."
-    },
-    "evt_reaction_count_above_u32": {
-      "envelope": "event",
-      "why": "A u32 is at most 4294967295."
-    },
-    "evt_reaction_count_negative": {
-      "envelope": "event",
-      "why": "A u32 is not negative."
-    },
-    "evt_reaction_count_fraction": {
-      "envelope": "event",
-      "why": "An integer has no fraction."
-    },
-    "evt_reactions_as_array": {
-      "envelope": "event",
-      "why": "A map is an object."
-    },
-    "evt_event_without_tag": {
-      "envelope": "event",
-      "why": "A union member carries its tag."
-    },
-    "cmd_tag_as_number": {
-      "envelope": "command",
-      "why": "A tag is a string."
-    },
-    "evt_known_kind_missing_field": {
-      "envelope": "event",
-      "why": "A known kind with a missing field is malformed, not unknown."
-    },
-    "evt_suspended_without_reason": {
-      "envelope": "event",
-      "why": "A known nested member with a missing field is malformed."
-    },
-    "evt_nullable_field_absent": {
-      "envelope": "event",
-      "why": "A nullable field is always present."
-    },
-    "evt_optional_field_wrong_type": {
-      "envelope": "event",
-      "why": "An optional field, when present, has its type."
-    },
-    "evt_author_as_string": {
-      "envelope": "event",
-      "why": "A union member is an object."
-    },
-    "cmd_id_as_number": {
-      "envelope": "command",
-      "why": "An id is a string."
-    },
-    "cmd_envelope_as_array": {
-      "envelope": "command",
-      "why": "An envelope is an object."
+      "why": "A message holds at most 8 attachments."
     },
     "cmd_bot_name_41_characters": {
       "envelope": "command",
       "why": "A bot name holds at most 40 code points. 41 astral characters are 82 UTF-16 units and 164 UTF-8 bytes, so a decoder that counts either also refuses; the golden set holds 40 of them, which such a decoder would refuse."
     },
-    "cmd_attachments_21": {
+    "cmd_byte_order_mark": {
       "envelope": "command",
-      "why": "A message holds at most 20 attachments."
+      "why": "A frame starts with JSON, never with a byte order mark. Dart's UTF-8 decoder dropped it."
     },
-    "evt_message_id_129_characters": {
-      "envelope": "event",
-      "why": "An id holds at most 128 code points."
-    },
-    "evt_reactions_65_emoji": {
-      "envelope": "event",
-      "why": "A message holds at most 64 different reactions."
-    },
-    "evt_reaction_key_33_characters": {
-      "envelope": "event",
-      "why": "A reaction's emoji holds at most 32 code points."
-    },
-    "evt_bot_request_without_channel": {
-      "envelope": "event",
-      "why": "A known kind with a missing field fails, here a new one: a request names its channel."
-    },
-    "evt_message_without_state": {
-      "envelope": "event",
-      "why": "A message carries its state."
-    },
-    "cmd_mark_read_without_message": {
+    "cmd_decision_as_number": {
       "envelope": "command",
-      "why": "A read marker names the message it moves to."
+      "why": "An enum value is a string."
     },
-    "evt_bot_name_41_characters": {
-      "envelope": "event",
-      "why": "A bot name holds at most 40 code points, in a new event too."
+    "cmd_decision_as_tagged_object": {
+      "envelope": "command",
+      "why": "An enum value is a string. Rust's derive took the externally tagged form."
+    },
+    "cmd_decision_lone_surrogate": {
+      "envelope": "command",
+      "why": "An unknown enum value is still Unicode text."
     },
     "cmd_denial_note_4001_characters": {
       "envelope": "command",
       "why": "The owner's note holds at most 4000 code points."
     },
-    "evt_destination_9_parts": {
-      "envelope": "event",
-      "why": "A destination holds at most 8 parts."
+    "cmd_envelope_as_array": {
+      "envelope": "command",
+      "why": "An envelope is an object."
     },
-    "evt_page_51_messages": {
-      "envelope": "event",
-      "why": "A page of history holds at most 50 messages."
+    "cmd_hello_version_as_string": {
+      "envelope": "command",
+      "why": "The first thing a client says is its contract version, a number."
     },
-    "evt_activity_as_number": {
-      "envelope": "event",
-      "why": "An enum value is a string, in a new enum too."
+    "cmd_id_as_number": {
+      "envelope": "command",
+      "why": "An id is a string."
     },
-    "evt_unknown_activity_65_characters": {
-      "envelope": "event",
-      "why": "A value this build does not know is kept, up to 64 code points."
+    "cmd_id_lone_surrogate": {
+      "envelope": "command",
+      "why": "An id is Unicode text like any other string."
+    },
+    "cmd_ignored_field_33_levels": {
+      "envelope": "command",
+      "why": "A frame nests at most 32 levels of objects and arrays, counting the envelope. Rust refused 127 levels and the others had no limit."
+    },
+    "cmd_ignored_field_infinite_number": {
+      "envelope": "command",
+      "why": "Every number is finite. Rust refused 1e400, TypeScript and Dart read it as infinity."
+    },
+    "cmd_ignored_field_lone_surrogate": {
+      "envelope": "command",
+      "why": "A field the reader ignores is still read as JSON text, and its strings are Unicode: Rust refused it, TypeScript and Dart did not."
+    },
+    "cmd_invalid_utf8": {
+      "envelope": "command",
+      "why": "A frame is UTF-8 text. TypeScript read the byte as U+FFFD."
+    },
+    "cmd_mark_read_without_message": {
+      "envelope": "command",
+      "why": "A read marker names the message it moves to."
     },
     "cmd_reply_without_answer": {
       "envelope": "command",
       "why": "A reply is a union tagged by answer; without its tag it is malformed, not unknown."
     },
-    "evt_resolution_answer_as_tagged_object": {
-      "envelope": "event",
-      "why": "An enum value is a string. Rust's derive took the externally tagged form."
+    "cmd_size_with_space": {
+      "envelope": "command",
+      "why": "A Uint64 has no spaces."
     },
-    "evt_state_read_without_owner": {
-      "envelope": "event",
-      "why": "A known kind with a missing field fails, here a new one: a state read names the owner, so a client knows its own messages."
+    "cmd_tag_as_number": {
+      "envelope": "command",
+      "why": "A tag is a string."
+    },
+    "cmd_tag_lone_surrogate": {
+      "envelope": "command",
+      "why": "A union tag is Unicode text, known or not."
+    },
+    "cmd_text_high_surrogate_at_end": {
+      "envelope": "command",
+      "why": "Text is Unicode. A high surrogate at the end of a string has no pair."
     },
     "cmd_text_lone_high_surrogate": {
       "envelope": "command",
@@ -168,25 +96,17 @@
       "envelope": "command",
       "why": "Text is Unicode. A low surrogate before a high one makes no pair."
     },
-    "cmd_text_high_surrogate_at_end": {
+    "cmd_unknown_member_33_levels": {
       "envelope": "command",
-      "why": "Text is Unicode. A high surrogate at the end of a string has no pair."
+      "why": "A frame nests at most 32 levels, inside an unknown member too."
     },
-    "cmd_id_lone_surrogate": {
+    "cmd_unknown_member_above_safe_integer": {
       "envelope": "command",
-      "why": "An id is Unicode text like any other string."
+      "why": "An unknown member holds only integers that TypeScript keeps exactly: at most 2^53 - 1 either way."
     },
-    "cmd_decision_lone_surrogate": {
+    "cmd_unknown_member_fraction": {
       "envelope": "command",
-      "why": "An unknown enum value is still Unicode text."
-    },
-    "cmd_tag_lone_surrogate": {
-      "envelope": "command",
-      "why": "A union tag is Unicode text, known or not."
-    },
-    "evt_reaction_key_lone_surrogate": {
-      "envelope": "event",
-      "why": "A map key is Unicode text."
+      "why": "An unknown member holds only whole numbers, so every language writes it back the same."
     },
     "cmd_unknown_member_lone_surrogate_key": {
       "envelope": "command",
@@ -196,45 +116,177 @@
       "envelope": "command",
       "why": "An unknown member keeps only Unicode text."
     },
-    "cmd_ignored_field_lone_surrogate": {
-      "envelope": "command",
-      "why": "A field the reader ignores is still read as JSON text, and its strings are Unicode: Rust refused it, TypeScript and Dart did not."
+    "evt_activity_as_number": {
+      "envelope": "event",
+      "why": "An enum value is a string, in a new enum too."
     },
-    "cmd_ignored_field_infinite_number": {
-      "envelope": "command",
-      "why": "Every number is finite. Rust refused 1e400, TypeScript and Dart read it as infinity."
+    "evt_appended_offset_above_u32": {
+      "envelope": "event",
+      "why": "An offset is a u32."
     },
-    "cmd_ignored_field_33_levels": {
-      "envelope": "command",
-      "why": "A frame nests at most 32 levels of objects and arrays, counting the envelope. Rust refused 127 levels and the others had no limit."
+    "evt_author_as_string": {
+      "envelope": "event",
+      "why": "A union member is an object."
     },
-    "cmd_unknown_member_33_levels": {
-      "envelope": "command",
-      "why": "A frame nests at most 32 levels, inside an unknown member too."
+    "evt_away_dismissed_without_since": {
+      "envelope": "event",
+      "why": "A dismissal names the notice it dismisses by its since."
     },
-    "cmd_unknown_member_fraction": {
-      "envelope": "command",
-      "why": "An unknown member holds only whole numbers, so every language writes it back the same."
+    "evt_bot_name_41_characters": {
+      "envelope": "event",
+      "why": "A bot name holds at most 40 code points, in a new event too."
     },
-    "cmd_unknown_member_above_safe_integer": {
-      "envelope": "command",
-      "why": "An unknown member holds only integers that TypeScript keeps exactly: at most 2^53 - 1 either way."
+    "evt_bot_request_without_channel": {
+      "envelope": "event",
+      "why": "A known kind with a missing field fails, here a new one: a request names its channel."
+    },
+    "evt_event_without_tag": {
+      "envelope": "event",
+      "why": "A union member carries its tag."
+    },
+    "evt_finished_without_length": {
+      "envelope": "event",
+      "why": "A finish carries the length of the whole text."
+    },
+    "evt_known_kind_missing_field": {
+      "envelope": "event",
+      "why": "A known kind with a missing field is malformed, not unknown."
+    },
+    "evt_message_id_65_characters": {
+      "envelope": "event",
+      "why": "An id holds at most 64 code points."
+    },
+    "evt_message_without_state": {
+      "envelope": "event",
+      "why": "A message carries its state."
+    },
+    "evt_nullable_field_absent": {
+      "envelope": "event",
+      "why": "A nullable field is always present."
+    },
+    "evt_optional_field_wrong_type": {
+      "envelope": "event",
+      "why": "An optional field, when present, has its type."
+    },
+    "evt_reaction_count_above_u32": {
+      "envelope": "event",
+      "why": "A u32 is at most 4294967295."
+    },
+    "evt_reaction_count_fraction": {
+      "envelope": "event",
+      "why": "An integer has no fraction."
+    },
+    "evt_reaction_count_negative": {
+      "envelope": "event",
+      "why": "A u32 is not negative."
+    },
+    "evt_reaction_key_33_characters": {
+      "envelope": "event",
+      "why": "A reaction's emoji holds at most 32 code points."
+    },
+    "evt_reaction_key_lone_surrogate": {
+      "envelope": "event",
+      "why": "A map key is Unicode text."
+    },
+    "evt_reactions_65_emoji": {
+      "envelope": "event",
+      "why": "A message holds at most 64 different reactions."
+    },
+    "evt_reactions_as_array": {
+      "envelope": "event",
+      "why": "A map is an object."
+    },
+    "evt_resolution_answer_as_tagged_object": {
+      "envelope": "event",
+      "why": "An enum value is a string. Rust's derive took the externally tagged form."
+    },
+    "evt_seq_21_digits_with_leading_zeros": {
+      "envelope": "event",
+      "why": "A Uint64 has one spelling. Rust took any run of digits."
+    },
+    "evt_seq_above_u64_max": {
+      "envelope": "event",
+      "why": "A Uint64 is at most 18446744073709551615."
+    },
+    "evt_seq_as_number": {
+      "envelope": "event",
+      "why": "A Uint64 travels as a string."
+    },
+    "evt_seq_with_leading_zero": {
+      "envelope": "event",
+      "why": "A Uint64 has one spelling, without leading zeros."
+    },
+    "evt_seq_with_sign": {
+      "envelope": "event",
+      "why": "A Uint64 has no sign."
+    },
+    "evt_suspend_reason_as_tagged_object": {
+      "envelope": "event",
+      "why": "An enum value is a string. Rust's derive took the externally tagged form."
+    },
+    "evt_suspended_without_reason": {
+      "envelope": "event",
+      "why": "A known nested member with a missing field is malformed."
+    },
+    "evt_unknown_activity_65_characters": {
+      "envelope": "event",
+      "why": "A value this build does not know is kept, up to 64 code points."
     },
     "evt_unknown_author_5_levels": {
       "envelope": "event",
       "why": "An unknown author nests at most 4 levels, itself included."
     },
-    "evt_unknown_author_weight_257": {
+    "evt_unknown_author_weight_129": {
       "envelope": "event",
-      "why": "An unknown author weighs at most 256: one per value plus every code point of its keys and strings."
+      "why": "An unknown author weighs at most 128: one per value plus every code point of its keys and strings."
     },
-    "cmd_invalid_utf8": {
-      "envelope": "command",
-      "why": "A frame is UTF-8 text. TypeScript read the byte as U+FFFD."
+    "rpl_approvals_4": {
+      "envelope": "reply",
+      "why": "A request offers at most 3 approvals."
     },
-    "cmd_byte_order_mark": {
-      "envelope": "command",
-      "why": "A frame starts with JSON, never with a byte order mark. Dart's UTF-8 decoder dropped it."
+    "rpl_away_without_dismissed": {
+      "envelope": "reply",
+      "why": "The state says whether the away notice was dismissed."
+    },
+    "rpl_command_line_8193_characters": {
+      "envelope": "reply",
+      "why": "A command line holds at most 8192 code points. The service denies a longer one, and never cuts it."
+    },
+    "rpl_destination_9_parts": {
+      "envelope": "reply",
+      "why": "A destination holds at most 8 parts."
+    },
+    "rpl_page_17_messages": {
+      "envelope": "reply",
+      "why": "A page of history holds at most 16 messages."
+    },
+    "rpl_reason_1001_characters": {
+      "envelope": "reply",
+      "why": "A bot's reason holds at most 1000 code points. The service denies a longer one, and never cuts it."
+    },
+    "rpl_refusal_as_tagged_object": {
+      "envelope": "reply",
+      "why": "A refusal is a string."
+    },
+    "rpl_reply_with_seq": {
+      "envelope": "reply",
+      "why": "A reply is not part of the history: it has no seq."
+    },
+    "rpl_state_read_without_owner": {
+      "envelope": "reply",
+      "why": "A known kind with a missing field fails, here a new one: a state read names the owner, so a client knows its own messages."
+    },
+    "rpl_welcome_without_client_id": {
+      "envelope": "reply",
+      "why": "The service gives each client its id at the start."
+    },
+    "svc_frame_with_seq_and_command_id": {
+      "envelope": "event",
+      "why": "A frame from the service has a seq, as an event, or a commandId, as a reply, never both."
+    },
+    "svc_frame_without_seq_or_command_id": {
+      "envelope": "reply",
+      "why": "A frame from the service has a seq or a commandId: without either, a client cannot tell what it is."
     }
   }
 }

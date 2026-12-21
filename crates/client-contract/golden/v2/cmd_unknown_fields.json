@@ -1,5 +1,5 @@
 {
-  "commandId": "cmd_cmd_unknown_fields",
+  "commandId": "cmd_unknown_fields-0f3a9c2e7b5d",
   "command": {
     "type": "answerBotRequest",
     "requestId": "req_run",

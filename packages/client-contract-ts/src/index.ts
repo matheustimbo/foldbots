@@ -4,7 +4,7 @@
 /** The version of the contract this code was generated from. */
 export const CONTRACT_VERSION = 2;
 /** The most bytes one frame takes, as UTF-8 JSON text. Refuse a longer frame before parsing it. */
-export const FRAME_BYTES_MAX = 1048576;
+export const FRAME_BYTES_MAX = 2097152;
 /** The most levels of objects and arrays one frame nests, the envelope included. */
 export const FRAME_DEPTH_MAX = 32;
 
@@ -109,9 +109,14 @@ const tagOf = (o: Readonly<Record<string, unknown>>, key: string, at: string): s
 /**
  * One command from a client.
  *
- * The client picks the command id. Sending the same envelope again, after a lost connection or
- * a timeout, has the effect of sending it once: the service recognizes the id and does not
- * apply the command a second time.
+ * - A connection starts with `hello`. The service answers every other command sent before it
+ *   with `commandRejected` and `helloFirst`.
+ * - Every command gets exactly one reply on the connection that sent it, a
+ *   [`ReplyEnvelope`](crate::ReplyEnvelope) with the same `commandId`: the reply its kind names,
+ *   `commandAccepted`, or `commandRejected`.
+ * - The client picks the command id (see [`CommandId`]). Sending the same envelope again, after
+ *   a lost connection or a timeout, has the effect of sending it once: the service recognizes
+ *   the id and answers `commandAccepted` with `alreadyApplied`, or the read again.
  */
 export interface CommandEnvelope {
   readonly commandId: CommandId;
@@ -121,7 +126,7 @@ export function decodeCommandEnvelope(j: unknown, at = "$"): CommandEnvelope {
   frame(j, at);
   const o = obj(j, at);
   return {
-    commandId: (text(need(o, "commandId", at), `${at}.commandId`, 128) as CommandId),
+    commandId: (text(need(o, "commandId", at), `${at}.commandId`, 64) as CommandId),
     command: decodeCommand(need(o, "command", at), `${at}.command`),
   };
 }
@@ -132,10 +137,20 @@ export function encodeCommandEnvelope(v: CommandEnvelope): Record<string, unknow
   };
 }
 
+/**
+ * Chosen by the client for each command. A resend carries the same id.
+ *
+ * The client draws it from a cryptographically secure random source, with at least 122 bits
+ * of randomness, and writes it in at least 22 characters: a version 4 UUID, or 16 random
+ * bytes in base64url. The service refuses a shorter one as `invalid`. It remembers the ids
+ * each client sent for at least 24 hours, apart for each client and never across clients,
+ * and answers a resend within that time without applying the command again. A command id
+ * says nothing about who answered a request: [`ClientId`] does.
+ */
 export type CommandId = string & { readonly __brand: "CommandId" };
 export const CommandId = (value: string): CommandId => value as CommandId;
 
-export type Command = PostMessage | AnswerAuthorization | RenameBot | ReadMessages | MarkRead | AnswerBotRequest | CommandUnknown;
+export type Command = PostMessage | AnswerAuthorization | RenameBot | ReadMessages | MarkRead | AnswerBotRequest | Hello | CommandReadState | ReadRequest | DismissAway | CommandUnknown;
 /** A kind this build does not know, sent by a newer client. Keeps every field that arrived. */
 export interface CommandUnknown {
   readonly type: "$unknown";
@@ -156,6 +171,14 @@ export function decodeCommand(j: unknown, at = "$"): Command {
       return decodeMarkRead(o, at);
     case "answerBotRequest":
       return decodeAnswerBotRequest(o, at);
+    case "hello":
+      return decodeHello(o, at);
+    case "readState":
+      return decodeCommandReadState(o, at);
+    case "readRequest":
+      return decodeReadRequest(o, at);
+    case "dismissAway":
+      return decodeDismissAway(o, at);
     default:
       return { type: "$unknown", raw: unknownMember(o, at, 16, 40000) };
   }
@@ -174,6 +197,14 @@ export function encodeCommand(v: Command): Record<string, unknown> {
       return encodeMarkRead(v);
     case "answerBotRequest":
       return encodeAnswerBotRequest(v);
+    case "hello":
+      return encodeHello(v);
+    case "readState":
+      return encodeCommandReadState(v);
+    case "readRequest":
+      return encodeReadRequest(v);
+    case "dismissAway":
+      return encodeDismissAway(v);
     case "$unknown":
       return v.raw;
   }
@@ -191,9 +222,9 @@ export function decodePostMessage(j: unknown, at = "$"): PostMessage {
   if (tagOf(o, "type", at) !== "postMessage") fail(`${at}.type`, "expected postMessage");
   return {
     type: "postMessage",
-    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 128) as ChannelId),
-    text: text(need(o, "text", at), `${at}.text`, 65536),
-    attachments: arr(need(o, "attachments", at), `${at}.attachments`, 20).map((x0, i0) => decodeAttachmentRef(x0, `${at}.attachments[${i0}]`)),
+    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
+    text: text(need(o, "text", at), `${at}.text`, 16384),
+    attachments: arr(need(o, "attachments", at), `${at}.attachments`, 8).map((x0, i0) => decodeAttachmentRef(x0, `${at}.attachments[${i0}]`)),
   };
 }
 export function encodePostMessage(v: PostMessage): Record<string, unknown> {
@@ -220,7 +251,7 @@ export function decodeAnswerAuthorization(j: unknown, at = "$"): AnswerAuthoriza
   if (tagOf(o, "type", at) !== "answerAuthorization") fail(`${at}.type`, "expected answerAuthorization");
   return {
     type: "answerAuthorization",
-    authorizationId: (text(need(o, "authorizationId", at), `${at}.authorizationId`, 128) as AuthorizationId),
+    authorizationId: (text(need(o, "authorizationId", at), `${at}.authorizationId`, 64) as AuthorizationId),
     decision: decodeDecision(need(o, "decision", at), `${at}.decision`),
   };
 }
@@ -242,7 +273,7 @@ export function decodeRenameBot(j: unknown, at = "$"): RenameBot {
   if (tagOf(o, "type", at) !== "renameBot") fail(`${at}.type`, "expected renameBot");
   return {
     type: "renameBot",
-    botId: (text(need(o, "botId", at), `${at}.botId`, 128) as BotId),
+    botId: (text(need(o, "botId", at), `${at}.botId`, 64) as BotId),
     name: text(need(o, "name", at), `${at}.name`, 40),
   };
 }
@@ -254,8 +285,7 @@ export function encodeRenameBot(v: RenameBot): Record<string, unknown> {
   };
 }
 /**
- * Read a page of a channel's history. The service answers on this connection only, with a
- * `messagesRead` that carries this command's id.
+ * Read a page of a channel's history. The service answers with `messagesRead`.
  *
  * A page holds at most [`PAGE_MAX`](crate::bounds::PAGE_MAX) messages, oldest first, and ends at the newest message the
  * service holds when it reads. Without `before`, it is the newest page. With `before`, it
@@ -274,8 +304,8 @@ export function decodeReadMessages(j: unknown, at = "$"): ReadMessages {
   const $before = own(o, "before");
   return {
     type: "readMessages",
-    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 128) as ChannelId),
-    ...($before === undefined || $before === null ? {} : { before: (text($before, `${at}.before`, 128) as MessageId) }),
+    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
+    ...($before === undefined || $before === null ? {} : { before: (text($before, `${at}.before`, 64) as MessageId) }),
   };
 }
 export function encodeReadMessages(v: ReadMessages): Record<string, unknown> {
@@ -299,8 +329,8 @@ export function decodeMarkRead(j: unknown, at = "$"): MarkRead {
   if (tagOf(o, "type", at) !== "markRead") fail(`${at}.type`, "expected markRead");
   return {
     type: "markRead",
-    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 128) as ChannelId),
-    upTo: (text(need(o, "upTo", at), `${at}.upTo`, 128) as MessageId),
+    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
+    upTo: (text(need(o, "upTo", at), `${at}.upTo`, 64) as MessageId),
   };
 }
 export function encodeMarkRead(v: MarkRead): Record<string, unknown> {
@@ -313,9 +343,11 @@ export function encodeMarkRead(v: MarkRead): Record<string, unknown> {
 /**
  * Answer a request a bot waits on, with one of the answers the request offers.
  *
- * The first answer wins, from whichever client or app it comes. The service sends
- * `botRequestResolved` to every client, and `commandRejected` to a client whose answer came
- * too late or was not offered.
+ * The first answer wins, from whichever client or app it comes. The service answers the client
+ * that won with `commandAccepted`, and sends `botRequestResolved` to every client, which names
+ * the winner by its [`ClientId`](crate::ClientId). A later answer gets `commandRejected` with
+ * `requestEnded`, an answer the request does not offer gets `notOffered`, and an approval of a
+ * detail this client's version does not know gets `notShown`.
  */
 export interface AnswerBotRequest {
   readonly type: "answerBotRequest";
@@ -327,7 +359,7 @@ export function decodeAnswerBotRequest(j: unknown, at = "$"): AnswerBotRequest {
   if (tagOf(o, "type", at) !== "answerBotRequest") fail(`${at}.type`, "expected answerBotRequest");
   return {
     type: "answerBotRequest",
-    requestId: (text(need(o, "requestId", at), `${at}.requestId`, 128) as BotRequestId),
+    requestId: (text(need(o, "requestId", at), `${at}.requestId`, 64) as BotRequestId),
     reply: decodeRequestReply(need(o, "reply", at), `${at}.reply`),
   };
 }
@@ -338,7 +370,96 @@ export function encodeAnswerBotRequest(v: AnswerBotRequest): Record<string, unkn
     reply: encodeRequestReply(v.reply),
   };
 }
+/**
+ * The first command on a connection. The service answers with `welcome`, or with
+ * `commandRejected` and `unsupportedVersion` and closes the connection.
+ */
+export interface Hello {
+  readonly type: "hello";
+  /** The contract version the client was built from: its `CONTRACT_VERSION`. */
+  readonly contractVersion: number;
+}
+export function decodeHello(j: unknown, at = "$"): Hello {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "hello") fail(`${at}.type`, "expected hello");
+  return {
+    type: "hello",
+    contractVersion: int(need(o, "contractVersion", at), `${at}.contractVersion`, 0, 4294967295),
+  };
+}
+export function encodeHello(v: Hello): Record<string, unknown> {
+  return {
+    type: "hello",
+    contractVersion: v.contractVersion,
+  };
+}
+/**
+ * Read the state of the space. The service answers with `stateRead`. A client sends it
+ * after `welcome`, and again whenever it finds it lost an event.
+ */
+export interface CommandReadState {
+  readonly type: "readState";
+}
+export function decodeCommandReadState(j: unknown, at = "$"): CommandReadState {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "readState") fail(`${at}.type`, "expected readState");
+  return {
+    type: "readState",
+  };
+}
+export function encodeCommandReadState(_v: CommandReadState): Record<string, unknown> {
+  return {
+    type: "readState",
+  };
+}
+/**
+ * Read one open request whole, with what it asks and the answers it takes. The service answers
+ * with `requestRead`, or `commandRejected` and `requestEnded` once it no longer waits.
+ */
+export interface ReadRequest {
+  readonly type: "readRequest";
+  readonly requestId: BotRequestId;
+}
+export function decodeReadRequest(j: unknown, at = "$"): ReadRequest {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "readRequest") fail(`${at}.type`, "expected readRequest");
+  return {
+    type: "readRequest",
+    requestId: (text(need(o, "requestId", at), `${at}.requestId`, 64) as BotRequestId),
+  };
+}
+export function encodeReadRequest(v: ReadRequest): Record<string, unknown> {
+  return {
+    type: "readRequest",
+    requestId: v.requestId,
+  };
+}
+/**
+ * The owner saw the notice of what happened while they were away. The service marks it
+ * dismissed and sends `awayDismissed` to every client. A notice whose `since` differs is
+ * already gone: the service answers `commandAccepted` with `alreadyApplied`.
+ */
+export interface DismissAway {
+  readonly type: "dismissAway";
+  /** The `since` of the notice the owner saw. */
+  readonly since: Timestamp;
+}
+export function decodeDismissAway(j: unknown, at = "$"): DismissAway {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "dismissAway") fail(`${at}.type`, "expected dismissAway");
+  return {
+    type: "dismissAway",
+    since: (text(need(o, "since", at), `${at}.since`, 40) as Timestamp),
+  };
+}
+export function encodeDismissAway(v: DismissAway): Record<string, unknown> {
+  return {
+    type: "dismissAway",
+    since: v.since,
+  };
+}
 
+/** A [Channel](crate#glossary). */
 export type ChannelId = string & { readonly __brand: "ChannelId" };
 export const ChannelId = (value: string): ChannelId => value as ChannelId;
 
@@ -353,7 +474,7 @@ export interface AttachmentRef {
 export function decodeAttachmentRef(j: unknown, at = "$"): AttachmentRef {
   const o = obj(j, at);
   return {
-    attachmentId: (text(need(o, "attachmentId", at), `${at}.attachmentId`, 128) as AttachmentId),
+    attachmentId: (text(need(o, "attachmentId", at), `${at}.attachmentId`, 64) as AttachmentId),
     mediaType: text(need(o, "mediaType", at), `${at}.mediaType`, 255),
     sizeBytes: u64(need(o, "sizeBytes", at), `${at}.sizeBytes`),
     sha256: text(need(o, "sha256", at), `${at}.sha256`, 64),
@@ -368,10 +489,12 @@ export function encodeAttachmentRef(v: AttachmentRef): Record<string, unknown> {
   };
 }
 
+/** Stored content that a message refers to instead of carrying it. */
 export type AttachmentId = string & { readonly __brand: "AttachmentId" };
 export const AttachmentId = (value: string): AttachmentId => value as AttachmentId;
 
 
+/** An [Authorization](crate#glossary). */
 export type AuthorizationId = string & { readonly __brand: "AuthorizationId" };
 export const AuthorizationId = (value: string): AuthorizationId => value as AuthorizationId;
 
@@ -394,20 +517,23 @@ export function encodeDecision(v: Decision): string {
   return typeof v === "string" ? v : v.raw;
 }
 
+/** A [Bot](crate#glossary). */
 export type BotId = string & { readonly __brand: "BotId" };
 export const BotId = (value: string): BotId => value as BotId;
 
+/** A message in a channel. */
 export type MessageId = string & { readonly __brand: "MessageId" };
 export const MessageId = (value: string): MessageId => value as MessageId;
 
+/** A [Request](crate#glossary). */
 export type BotRequestId = string & { readonly __brand: "BotRequestId" };
 export const BotRequestId = (value: string): BotRequestId => value as BotRequestId;
 
 /**
- * What the owner answers to a request, tagged by `answer` with one of [`RequestAnswer`]'s
- * names.
+ * What the owner answers to a request, tagged by `answer` with the name of one of the
+ * request's approvals or refusals.
  */
-export type RequestReply = RequestReplyApproveOnce | RequestReplyApproveForSession | RequestReplyDeny | DenialNote | RequestReplyCancelTask | Replies | RequestReplyDismiss | RequestReplyUnknown;
+export type RequestReply = RequestReplyApproveOnce | RequestReplyApproveForSession | Replies | RequestReplyDeny | DenialNote | RequestReplyCancelTask | RequestReplyDismiss | RequestReplyUnknown;
 /** An answer this build does not know, sent by a newer client. The service refuses it. */
 export interface RequestReplyUnknown {
   readonly answer: "$unknown";
@@ -420,14 +546,14 @@ export function decodeRequestReply(j: unknown, at = "$"): RequestReply {
       return decodeRequestReplyApproveOnce(o, at);
     case "approveForSession":
       return decodeRequestReplyApproveForSession(o, at);
+    case "reply":
+      return decodeReplies(o, at);
     case "deny":
       return decodeRequestReplyDeny(o, at);
     case "denyWithNote":
       return decodeDenialNote(o, at);
     case "cancelTask":
       return decodeRequestReplyCancelTask(o, at);
-    case "reply":
-      return decodeReplies(o, at);
     case "dismiss":
       return decodeRequestReplyDismiss(o, at);
     default:
@@ -440,14 +566,14 @@ export function encodeRequestReply(v: RequestReply): Record<string, unknown> {
       return encodeRequestReplyApproveOnce(v);
     case "approveForSession":
       return encodeRequestReplyApproveForSession(v);
+    case "reply":
+      return encodeReplies(v);
     case "deny":
       return encodeRequestReplyDeny(v);
     case "denyWithNote":
       return encodeDenialNote(v);
     case "cancelTask":
       return encodeRequestReplyCancelTask(v);
-    case "reply":
-      return encodeReplies(v);
     case "dismiss":
       return encodeRequestReplyDismiss(v);
     case "$unknown":
@@ -482,6 +608,25 @@ export function decodeRequestReplyApproveForSession(j: unknown, at = "$"): Reque
 export function encodeRequestReplyApproveForSession(_v: RequestReplyApproveForSession): Record<string, unknown> {
   return {
     answer: "approveForSession",
+  };
+}
+/** One reply per question, in the order of the request's questions. */
+export interface Replies {
+  readonly answer: "reply";
+  readonly replies: readonly QuestionReply[];
+}
+export function decodeReplies(j: unknown, at = "$"): Replies {
+  const o = obj(j, at);
+  if (tagOf(o, "answer", at) !== "reply") fail(`${at}.answer`, "expected reply");
+  return {
+    answer: "reply",
+    replies: arr(need(o, "replies", at), `${at}.replies`, 8).map((x0, i0) => decodeQuestionReply(x0, `${at}.replies[${i0}]`)),
+  };
+}
+export function encodeReplies(v: Replies): Record<string, unknown> {
+  return {
+    answer: "reply",
+    replies: v.replies.map((x0) => encodeQuestionReply(x0)),
   };
 }
 export interface RequestReplyDeny {
@@ -532,25 +677,6 @@ export function encodeRequestReplyCancelTask(_v: RequestReplyCancelTask): Record
     answer: "cancelTask",
   };
 }
-/** One reply per question, in the order of the request's questions. */
-export interface Replies {
-  readonly answer: "reply";
-  readonly replies: readonly QuestionReply[];
-}
-export function decodeReplies(j: unknown, at = "$"): Replies {
-  const o = obj(j, at);
-  if (tagOf(o, "answer", at) !== "reply") fail(`${at}.answer`, "expected reply");
-  return {
-    answer: "reply",
-    replies: arr(need(o, "replies", at), `${at}.replies`, 8).map((x0, i0) => decodeQuestionReply(x0, `${at}.replies[${i0}]`)),
-  };
-}
-export function encodeReplies(v: Replies): Record<string, unknown> {
-  return {
-    answer: "reply",
-    replies: v.replies.map((x0) => encodeQuestionReply(x0)),
-  };
-}
 export interface RequestReplyDismiss {
   readonly answer: "dismiss";
 }
@@ -577,7 +703,7 @@ export function decodeQuestionReply(j: unknown, at = "$"): QuestionReply {
   const o = obj(j, at);
   const $ownWords = own(o, "ownWords");
   return {
-    chosen: arr(need(o, "chosen", at), `${at}.chosen`, 32).map((x0, i0) => text(x0, `${at}.chosen[${i0}]`, 200)),
+    chosen: arr(need(o, "chosen", at), `${at}.chosen`, 16).map((x0, i0) => text(x0, `${at}.chosen[${i0}]`, 200)),
     ...($ownWords === undefined || $ownWords === null ? {} : { ownWords: text($ownWords, `${at}.ownWords`, 4000) }),
   };
 }
@@ -588,19 +714,48 @@ export function encodeQuestionReply(v: QuestionReply): Record<string, unknown> {
   };
 }
 
+/** An instant in RFC 3339 form, in UTC, as the service writes it. */
+export type Timestamp = string & { readonly __brand: "Timestamp" };
+export const Timestamp = (value: string): Timestamp => value as Timestamp;
+
 /**
- * One event in the stream the service sends to a client.
+ * One frame from the service: an event of the space's history, which has a `seq`, or the reply
+ * to a command, which has a `commandId`. A frame with both or neither is refused.
+ */
+export type ServiceFrame = EventEnvelope | ReplyEnvelope;
+export function decodeServiceFrame(j: unknown, at = "$"): ServiceFrame {
+  const o = obj(j, at);
+  if (["seq","commandId"].filter((k) => Object.hasOwn(o, k)).length !== 1) fail(at, "expected exactly one of seq, commandId");
+  if (Object.hasOwn(o, "seq")) return decodeEventEnvelope(o, at);
+  return decodeReplyEnvelope(o, at);
+}
+export function encodeServiceFrame(v: ServiceFrame): Record<string, unknown> {
+  if ("seq" in v) return encodeEventEnvelope(v);
+  return encodeReplyEnvelope(v);
+}
+
+/**
+ * One event of the space's history, as the service sends it to every connection.
  *
- * - Each connection gets its own stream, and the stream starts with a `stateRead`. Its `seq` is
- *   the position of the state it carries. The client replaces everything it holds with that
- *   state, drops the history pages it held, and takes that `seq` as the last one applied.
- * - `seq` is a position in the space's history, the same on every connection. It grows
- *   strictly within one stream and can skip numbers. A client that sees another event with a
- *   `seq` at or below the last one it applied ignores it. So a state read and then the stream
- *   after it leave no hole and apply nothing twice.
+ * - `seq` is the event's position in the space's history, the same on every connection. It
+ *   grows strictly on one connection and can skip numbers: an event this connection is not
+ *   sent still takes a number. A skip alone never means an event was lost.
+ * - A [`ReplyEnvelope`](crate::ReplyEnvelope) that reads the state or a page carries a
+ *   `position`. On one connection, every event sent before that reply has a `seq` at or below
+ *   its `position`, and every event after it a `seq` above. The client takes `position` as the
+ *   last `seq` it applied, and ignores an event at or below the last one it applied. So a read,
+ *   and then the events after it, leave no hole and apply nothing twice.
  * - `at` is when the service recorded the event. Order events by `seq`, never by `at`.
- * - After a lost connection the client connects again, which reads the state again, and asks
- *   again for the history pages it shows.
+ * - The one way a client learns it lost an event: an event that cannot apply to what it holds.
+ *   That is a `messageAppended` whose `offset` is past the end of the text it holds, a
+ *   `messageFinished` or `messageFailed` whose `length` differs from it, or an event that names
+ *   a bot, channel, or request the client should hold and does not. For a message in a page the
+ *   client holds, it reads that channel's newest page again. For anything else, it sends
+ *   `readState`. A client that does not hold a message ignores events about it.
+ * - After a lost connection the client connects again, says `hello`, reads the state again,
+ *   and reads again the history pages it shows. A new connection may start with events the
+ *   old one delivered: the client keeps the last `seq` it applied across connections, and the
+ *   same rule ignores them.
  */
 export interface EventEnvelope {
   readonly seq: bigint;
@@ -624,11 +779,11 @@ export function encodeEventEnvelope(v: EventEnvelope): Record<string, unknown> {
   };
 }
 
-export type Timestamp = string & { readonly __brand: "Timestamp" };
-export const Timestamp = (value: string): Timestamp => value as Timestamp;
-
-export type Event = MessageAdded | MessageDelta | TaskStateChanged | AuthorizationPending | StateRead | MessagesRead | MessageCreated | MessageFinished | MessageFailed | UnreadChanged | BotChanged | BotActivityChanged | BotRequestOpened | BotRequestResolved | CommandRejected | EventUnknown;
-/** A kind this build does not know, sent by a newer service. Keeps every field that arrived. */
+export type Event = MessageAdded | MessageDelta | TaskStateChanged | AuthorizationPending | MessageCreated | MessageAppended | MessageFinished | MessageFailed | ChannelPreviewChanged | UnreadChanged | BotChanged | BotActivityChanged | BotRequestOpened | BotRequestResolved | AwayDismissed | EventUnknown;
+/**
+ * A kind this build does not know, sent by a newer service. Keeps every field that arrived.
+ * The client ignores it.
+ */
 export interface EventUnknown {
   readonly type: "$unknown";
   readonly raw: Readonly<Record<string, unknown>>;
@@ -644,16 +799,16 @@ export function decodeEvent(j: unknown, at = "$"): Event {
       return decodeTaskStateChanged(o, at);
     case "authorizationPending":
       return decodeAuthorizationPending(o, at);
-    case "stateRead":
-      return decodeStateRead(o, at);
-    case "messagesRead":
-      return decodeMessagesRead(o, at);
     case "messageCreated":
       return decodeMessageCreated(o, at);
+    case "messageAppended":
+      return decodeMessageAppended(o, at);
     case "messageFinished":
       return decodeMessageFinished(o, at);
     case "messageFailed":
       return decodeMessageFailed(o, at);
+    case "channelPreviewChanged":
+      return decodeChannelPreviewChanged(o, at);
     case "unreadChanged":
       return decodeUnreadChanged(o, at);
     case "botChanged":
@@ -664,8 +819,8 @@ export function decodeEvent(j: unknown, at = "$"): Event {
       return decodeBotRequestOpened(o, at);
     case "botRequestResolved":
       return decodeBotRequestResolved(o, at);
-    case "commandRejected":
-      return decodeCommandRejected(o, at);
+    case "awayDismissed":
+      return decodeAwayDismissed(o, at);
     default:
       return { type: "$unknown", raw: unknownMember(o, at, 16, 40000) };
   }
@@ -680,16 +835,16 @@ export function encodeEvent(v: Event): Record<string, unknown> {
       return encodeTaskStateChanged(v);
     case "authorizationPending":
       return encodeAuthorizationPending(v);
-    case "stateRead":
-      return encodeStateRead(v);
-    case "messagesRead":
-      return encodeMessagesRead(v);
     case "messageCreated":
       return encodeMessageCreated(v);
+    case "messageAppended":
+      return encodeMessageAppended(v);
     case "messageFinished":
       return encodeMessageFinished(v);
     case "messageFailed":
       return encodeMessageFailed(v);
+    case "channelPreviewChanged":
+      return encodeChannelPreviewChanged(v);
     case "unreadChanged":
       return encodeUnreadChanged(v);
     case "botChanged":
@@ -700,8 +855,8 @@ export function encodeEvent(v: Event): Record<string, unknown> {
       return encodeBotRequestOpened(v);
     case "botRequestResolved":
       return encodeBotRequestResolved(v);
-    case "commandRejected":
-      return encodeCommandRejected(v);
+    case "awayDismissed":
+      return encodeAwayDismissed(v);
     case "$unknown":
       return v.raw;
   }
@@ -710,7 +865,8 @@ export function encodeEvent(v: Event): Record<string, unknown> {
  * A message was added to a channel.
  *
  * Version 1. From version 2 the service sends [`MessageCreated`], which carries the message's
- * own time, its state, and the command that posted it.
+ * own time, its state, and the command that posted it. Nothing from version 2 on edits a message
+ * or reacts to one: `editedAt` and [`Reaction`] stay only so version 1 frames decode.
  */
 export interface MessageAdded {
   readonly type: "messageAdded";
@@ -733,12 +889,12 @@ export function decodeMessageAdded(j: unknown, at = "$"): MessageAdded {
   const $editedAt = need(o, "editedAt", at);
   return {
     type: "messageAdded",
-    messageId: (text(need(o, "messageId", at), `${at}.messageId`, 128) as MessageId),
-    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 128) as ChannelId),
+    messageId: (text(need(o, "messageId", at), `${at}.messageId`, 64) as MessageId),
+    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
     author: decodeAuthor(need(o, "author", at), `${at}.author`),
-    text: text(need(o, "text", at), `${at}.text`, 65536),
-    attachments: arr(need(o, "attachments", at), `${at}.attachments`, 20).map((x0, i0) => decodeAttachmentRef(x0, `${at}.attachments[${i0}]`)),
-    ...($replyTo === undefined || $replyTo === null ? {} : { replyTo: (text($replyTo, `${at}.replyTo`, 128) as MessageId) }),
+    text: text(need(o, "text", at), `${at}.text`, 16384),
+    attachments: arr(need(o, "attachments", at), `${at}.attachments`, 8).map((x0, i0) => decodeAttachmentRef(x0, `${at}.attachments[${i0}]`)),
+    ...($replyTo === undefined || $replyTo === null ? {} : { replyTo: (text($replyTo, `${at}.replyTo`, 64) as MessageId) }),
     editedAt: $editedAt === null ? null : (text($editedAt, `${at}.editedAt`, 40) as Timestamp),
     reactions: record(obj(need(o, "reactions", at), `${at}.reactions`), `${at}.reactions`, 64, 32, (x0, k0) => decodeReaction(x0, `${at}.reactions.${k0}`)),
   };
@@ -757,8 +913,10 @@ export function encodeMessageAdded(v: MessageAdded): Record<string, unknown> {
   };
 }
 /**
- * More text for a message that a bot is still writing. Append `delta` to what came before. A
- * client that does not hold the message ignores it: the next history page holds the text.
+ * More text for a message that a bot is still writing. Append `delta` to what came before.
+ *
+ * Version 1. From version 2 the service sends [`MessageAppended`], which says where the text
+ * goes.
  */
 export interface MessageDelta {
   readonly type: "messageDelta";
@@ -770,8 +928,8 @@ export function decodeMessageDelta(j: unknown, at = "$"): MessageDelta {
   if (tagOf(o, "type", at) !== "messageDelta") fail(`${at}.type`, "expected messageDelta");
   return {
     type: "messageDelta",
-    messageId: (text(need(o, "messageId", at), `${at}.messageId`, 128) as MessageId),
-    delta: text(need(o, "delta", at), `${at}.delta`, 65536),
+    messageId: (text(need(o, "messageId", at), `${at}.messageId`, 64) as MessageId),
+    delta: text(need(o, "delta", at), `${at}.delta`, 16384),
   };
 }
 export function encodeMessageDelta(v: MessageDelta): Record<string, unknown> {
@@ -793,8 +951,8 @@ export function decodeTaskStateChanged(j: unknown, at = "$"): TaskStateChanged {
   if (tagOf(o, "type", at) !== "taskStateChanged") fail(`${at}.type`, "expected taskStateChanged");
   return {
     type: "taskStateChanged",
-    taskId: (text(need(o, "taskId", at), `${at}.taskId`, 128) as TaskId),
-    botId: (text(need(o, "botId", at), `${at}.botId`, 128) as BotId),
+    taskId: (text(need(o, "taskId", at), `${at}.taskId`, 64) as TaskId),
+    botId: (text(need(o, "botId", at), `${at}.botId`, 64) as BotId),
     state: decodeTaskState(need(o, "state", at), `${at}.state`),
   };
 }
@@ -824,10 +982,10 @@ export function decodeAuthorizationPending(j: unknown, at = "$"): AuthorizationP
   if (tagOf(o, "type", at) !== "authorizationPending") fail(`${at}.type`, "expected authorizationPending");
   return {
     type: "authorizationPending",
-    authorizationId: (text(need(o, "authorizationId", at), `${at}.authorizationId`, 128) as AuthorizationId),
-    taskId: (text(need(o, "taskId", at), `${at}.taskId`, 128) as TaskId),
-    botId: (text(need(o, "botId", at), `${at}.botId`, 128) as BotId),
-    summary: text(need(o, "summary", at), `${at}.summary`, 1000),
+    authorizationId: (text(need(o, "authorizationId", at), `${at}.authorizationId`, 64) as AuthorizationId),
+    taskId: (text(need(o, "taskId", at), `${at}.taskId`, 64) as TaskId),
+    botId: (text(need(o, "botId", at), `${at}.botId`, 64) as BotId),
+    summary: text(need(o, "summary", at), `${at}.summary`, 200),
   };
 }
 export function encodeAuthorizationPending(v: AuthorizationPending): Record<string, unknown> {
@@ -840,90 +998,9 @@ export function encodeAuthorizationPending(v: AuthorizationPending): Record<stri
   };
 }
 /**
- * The state of the space as the owner sees it, at this event's `seq`. The first event on every
- * connection. It holds no message history: a client reads that in pages with `readMessages`.
- */
-export interface StateRead {
-  readonly type: "stateRead";
-  readonly space: SpaceProfile;
-  /**
-   * The person signed in on this connection. A message whose author is this person is the
-   * owner's own.
-   */
-  readonly owner: PersonId;
-  readonly bots: readonly Bot[];
-  readonly channels: readonly Channel[];
-  /** Every request still open, oldest first. */
-  readonly requests: readonly BotRequest[];
-  /**
-   * Always present. What happened while the owner was away. Null when there is nothing to
-   * tell.
-   */
-  readonly away: AwayNotice | null;
-}
-export function decodeStateRead(j: unknown, at = "$"): StateRead {
-  const o = obj(j, at);
-  if (tagOf(o, "type", at) !== "stateRead") fail(`${at}.type`, "expected stateRead");
-  const $away = need(o, "away", at);
-  return {
-    type: "stateRead",
-    space: decodeSpaceProfile(need(o, "space", at), `${at}.space`),
-    owner: (text(need(o, "owner", at), `${at}.owner`, 128) as PersonId),
-    bots: arr(need(o, "bots", at), `${at}.bots`, 100).map((x0, i0) => decodeBot(x0, `${at}.bots[${i0}]`)),
-    channels: arr(need(o, "channels", at), `${at}.channels`, 500).map((x0, i0) => decodeChannel(x0, `${at}.channels[${i0}]`)),
-    requests: arr(need(o, "requests", at), `${at}.requests`, 100).map((x0, i0) => decodeBotRequest(x0, `${at}.requests[${i0}]`)),
-    away: $away === null ? null : decodeAwayNotice($away, `${at}.away`),
-  };
-}
-export function encodeStateRead(v: StateRead): Record<string, unknown> {
-  return {
-    type: "stateRead",
-    space: encodeSpaceProfile(v.space),
-    owner: v.owner,
-    bots: v.bots.map((x0) => encodeBot(x0)),
-    channels: v.channels.map((x0) => encodeChannel(x0)),
-    requests: v.requests.map((x0) => encodeBotRequest(x0)),
-    away: v.away === null ? null : encodeAwayNotice(v.away),
-  };
-}
-/**
- * A page of a channel's history, in answer to `readMessages`. Sent only to the connection
- * that asked. It holds the messages as they are at this event's `seq`: it replaces what the
- * client held of them, and events after it apply on top.
- */
-export interface MessagesRead {
-  readonly type: "messagesRead";
-  /** The `readMessages` this answers. */
-  readonly commandId: CommandId;
-  readonly channelId: ChannelId;
-  /** Oldest first. */
-  readonly messages: readonly Message[];
-  /** Older messages exist before the first one here. */
-  readonly hasOlder: boolean;
-}
-export function decodeMessagesRead(j: unknown, at = "$"): MessagesRead {
-  const o = obj(j, at);
-  if (tagOf(o, "type", at) !== "messagesRead") fail(`${at}.type`, "expected messagesRead");
-  return {
-    type: "messagesRead",
-    commandId: (text(need(o, "commandId", at), `${at}.commandId`, 128) as CommandId),
-    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 128) as ChannelId),
-    messages: arr(need(o, "messages", at), `${at}.messages`, 50).map((x0, i0) => decodeMessage(x0, `${at}.messages[${i0}]`)),
-    hasOlder: bool(need(o, "hasOlder", at), `${at}.hasOlder`),
-  };
-}
-export function encodeMessagesRead(v: MessagesRead): Record<string, unknown> {
-  return {
-    type: "messagesRead",
-    commandId: v.commandId,
-    channelId: v.channelId,
-    messages: v.messages.map((x0) => encodeMessage(x0)),
-    hasOlder: v.hasOlder,
-  };
-}
-/**
  * A message appeared in a channel. When its state is `writing`, a bot started it: its text
- * grows with `messageDelta`, and `messageFinished` or `messageFailed` ends it.
+ * grows with `messageAppended`, and `messageFinished` or `messageFailed` ends it. A client that
+ * holds the channel's newest page adds it there.
  */
 export interface MessageCreated {
   readonly type: "messageCreated";
@@ -943,19 +1020,66 @@ export function encodeMessageCreated(v: MessageCreated): Record<string, unknown>
     message: encodeMessage(v.message),
   };
 }
-/** A bot finished writing a message. Its text is what the client holds. */
+/**
+ * More text for a message a bot is writing.
+ *
+ * `offset` is where `text` starts in the message, counted in Unicode code points. A client that
+ * holds the message, while it is `writing`:
+ *
+ * - appends `text` when `offset` is the length of the text it holds;
+ * - ignores the event when `offset` plus the length of `text` is at most that length: it
+ *   holds the piece already;
+ * - otherwise lost a piece, and reads the channel's newest page again.
+ *
+ * A client that holds the message in another state, or does not hold it, ignores the event.
+ */
+export interface MessageAppended {
+  readonly type: "messageAppended";
+  readonly messageId: MessageId;
+  readonly channelId: ChannelId;
+  readonly offset: number;
+  readonly text: string;
+}
+export function decodeMessageAppended(j: unknown, at = "$"): MessageAppended {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "messageAppended") fail(`${at}.type`, "expected messageAppended");
+  return {
+    type: "messageAppended",
+    messageId: (text(need(o, "messageId", at), `${at}.messageId`, 64) as MessageId),
+    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
+    offset: int(need(o, "offset", at), `${at}.offset`, 0, 4294967295),
+    text: text(need(o, "text", at), `${at}.text`, 16384),
+  };
+}
+export function encodeMessageAppended(v: MessageAppended): Record<string, unknown> {
+  return {
+    type: "messageAppended",
+    messageId: v.messageId,
+    channelId: v.channelId,
+    offset: v.offset,
+    text: v.text,
+  };
+}
+/**
+ * A bot finished writing a message. `length` is the length of its whole text, in Unicode code
+ * points. A client that holds the message while it is `writing` marks it `complete` when its
+ * text has that length, and otherwise lost a piece and reads the channel's newest page again.
+ * It ignores the event in every other case: a second finish, or a finish after a failure.
+ */
 export interface MessageFinished {
   readonly type: "messageFinished";
   readonly messageId: MessageId;
   readonly channelId: ChannelId;
+  readonly length: number;
 }
 export function decodeMessageFinished(j: unknown, at = "$"): MessageFinished {
   const o = obj(j, at);
   if (tagOf(o, "type", at) !== "messageFinished") fail(`${at}.type`, "expected messageFinished");
   return {
     type: "messageFinished",
-    messageId: (text(need(o, "messageId", at), `${at}.messageId`, 128) as MessageId),
-    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 128) as ChannelId),
+    messageId: (text(need(o, "messageId", at), `${at}.messageId`, 64) as MessageId),
+    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
+    length: int(need(o, "length", at), `${at}.length`, 0, 4294967295),
   };
 }
 export function encodeMessageFinished(v: MessageFinished): Record<string, unknown> {
@@ -963,21 +1087,28 @@ export function encodeMessageFinished(v: MessageFinished): Record<string, unknow
     type: "messageFinished",
     messageId: v.messageId,
     channelId: v.channelId,
+    length: v.length,
   };
 }
-/** A bot stopped writing a message before it finished. Its text stays as it was. */
+/**
+ * A bot stopped writing a message before it finished. Its text stays as it was, `length` code
+ * points long. A client applies it as it applies [`MessageFinished`], and marks the message
+ * `failed`.
+ */
 export interface MessageFailed {
   readonly type: "messageFailed";
   readonly messageId: MessageId;
   readonly channelId: ChannelId;
+  readonly length: number;
 }
 export function decodeMessageFailed(j: unknown, at = "$"): MessageFailed {
   const o = obj(j, at);
   if (tagOf(o, "type", at) !== "messageFailed") fail(`${at}.type`, "expected messageFailed");
   return {
     type: "messageFailed",
-    messageId: (text(need(o, "messageId", at), `${at}.messageId`, 128) as MessageId),
-    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 128) as ChannelId),
+    messageId: (text(need(o, "messageId", at), `${at}.messageId`, 64) as MessageId),
+    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
+    length: int(need(o, "length", at), `${at}.length`, 0, 4294967295),
   };
 }
 export function encodeMessageFailed(v: MessageFailed): Record<string, unknown> {
@@ -985,6 +1116,34 @@ export function encodeMessageFailed(v: MessageFailed): Record<string, unknown> {
     type: "messageFailed",
     messageId: v.messageId,
     channelId: v.channelId,
+    length: v.length,
+  };
+}
+/**
+ * A channel's newest message that is not being written changed: a message was posted whole, or
+ * a bot finished or stopped writing one. The home screen replaces the channel's `lastMessage`
+ * with `preview`, without holding a page of the channel. A message being written never
+ * shows on the home screen.
+ */
+export interface ChannelPreviewChanged {
+  readonly type: "channelPreviewChanged";
+  readonly channelId: ChannelId;
+  readonly preview: MessagePreview;
+}
+export function decodeChannelPreviewChanged(j: unknown, at = "$"): ChannelPreviewChanged {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "channelPreviewChanged") fail(`${at}.type`, "expected channelPreviewChanged");
+  return {
+    type: "channelPreviewChanged",
+    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
+    preview: decodeMessagePreview(need(o, "preview", at), `${at}.preview`),
+  };
+}
+export function encodeChannelPreviewChanged(v: ChannelPreviewChanged): Record<string, unknown> {
+  return {
+    type: "channelPreviewChanged",
+    channelId: v.channelId,
+    preview: encodeMessagePreview(v.preview),
   };
 }
 /** A channel's unread count or read marker moved. */
@@ -1001,9 +1160,9 @@ export function decodeUnreadChanged(j: unknown, at = "$"): UnreadChanged {
   const $readUpTo = need(o, "readUpTo", at);
   return {
     type: "unreadChanged",
-    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 128) as ChannelId),
+    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
     unread: int(need(o, "unread", at), `${at}.unread`, 0, 4294967295),
-    readUpTo: $readUpTo === null ? null : (text($readUpTo, `${at}.readUpTo`, 128) as MessageId),
+    readUpTo: $readUpTo === null ? null : (text($readUpTo, `${at}.readUpTo`, 64) as MessageId),
   };
 }
 export function encodeUnreadChanged(v: UnreadChanged): Record<string, unknown> {
@@ -1044,7 +1203,7 @@ export function decodeBotActivityChanged(j: unknown, at = "$"): BotActivityChang
   if (tagOf(o, "type", at) !== "botActivityChanged") fail(`${at}.type`, "expected botActivityChanged");
   return {
     type: "botActivityChanged",
-    botId: (text(need(o, "botId", at), `${at}.botId`, 128) as BotId),
+    botId: (text(need(o, "botId", at), `${at}.botId`, 64) as BotId),
     activity: decodeBotActivity(need(o, "activity", at), `${at}.activity`),
   };
 }
@@ -1055,26 +1214,29 @@ export function encodeBotActivityChanged(v: BotActivityChanged): Record<string, 
     activity: encodeBotActivity(v.activity),
   };
 }
-/** A bot asks its owner something and waits. */
+/**
+ * A bot asks its owner something and waits. A client reads what the request asks, and the
+ * answers it takes, with `readRequest`.
+ */
 export interface BotRequestOpened {
   readonly type: "botRequestOpened";
-  readonly request: BotRequest;
+  readonly request: RequestSummary;
 }
 export function decodeBotRequestOpened(j: unknown, at = "$"): BotRequestOpened {
   const o = obj(j, at);
   if (tagOf(o, "type", at) !== "botRequestOpened") fail(`${at}.type`, "expected botRequestOpened");
   return {
     type: "botRequestOpened",
-    request: decodeBotRequest(need(o, "request", at), `${at}.request`),
+    request: decodeRequestSummary(need(o, "request", at), `${at}.request`),
   };
 }
 export function encodeBotRequestOpened(v: BotRequestOpened): Record<string, unknown> {
   return {
     type: "botRequestOpened",
-    request: encodeBotRequest(v.request),
+    request: encodeRequestSummary(v.request),
   };
 }
-/** A request no longer waits. Every client removes it. */
+/** A request no longer waits. Every client removes it, whatever the resolution. */
 export interface BotRequestResolved {
   readonly type: "botRequestResolved";
   readonly requestId: BotRequestId;
@@ -1086,8 +1248,8 @@ export function decodeBotRequestResolved(j: unknown, at = "$"): BotRequestResolv
   if (tagOf(o, "type", at) !== "botRequestResolved") fail(`${at}.type`, "expected botRequestResolved");
   return {
     type: "botRequestResolved",
-    requestId: (text(need(o, "requestId", at), `${at}.requestId`, 128) as BotRequestId),
-    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 128) as ChannelId),
+    requestId: (text(need(o, "requestId", at), `${at}.requestId`, 64) as BotRequestId),
+    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
     resolution: decodeResolution(need(o, "resolution", at), `${at}.resolution`),
   };
 }
@@ -1099,26 +1261,26 @@ export function encodeBotRequestResolved(v: BotRequestResolved): Record<string, 
     resolution: encodeResolution(v.resolution),
   };
 }
-/** The service did not apply a command. Sent only to the connection that sent it. */
-export interface CommandRejected {
-  readonly type: "commandRejected";
-  readonly commandId: CommandId;
-  readonly reason: CommandRejection;
+/**
+ * The owner saw the notice of what happened while they were away. Every client stops showing
+ * the notice whose `since` this is.
+ */
+export interface AwayDismissed {
+  readonly type: "awayDismissed";
+  readonly since: Timestamp;
 }
-export function decodeCommandRejected(j: unknown, at = "$"): CommandRejected {
+export function decodeAwayDismissed(j: unknown, at = "$"): AwayDismissed {
   const o = obj(j, at);
-  if (tagOf(o, "type", at) !== "commandRejected") fail(`${at}.type`, "expected commandRejected");
+  if (tagOf(o, "type", at) !== "awayDismissed") fail(`${at}.type`, "expected awayDismissed");
   return {
-    type: "commandRejected",
-    commandId: (text(need(o, "commandId", at), `${at}.commandId`, 128) as CommandId),
-    reason: decodeCommandRejection(need(o, "reason", at), `${at}.reason`),
+    type: "awayDismissed",
+    since: (text(need(o, "since", at), `${at}.since`, 40) as Timestamp),
   };
 }
-export function encodeCommandRejected(v: CommandRejected): Record<string, unknown> {
+export function encodeAwayDismissed(v: AwayDismissed): Record<string, unknown> {
   return {
-    type: "commandRejected",
-    commandId: v.commandId,
-    reason: encodeCommandRejection(v.reason),
+    type: "awayDismissed",
+    since: v.since,
   };
 }
 
@@ -1137,7 +1299,7 @@ export function decodeAuthor(j: unknown, at = "$"): Author {
     case "bot":
       return decodeBotAuthor(o, at);
     default:
-      return { kind: "$unknown", raw: unknownMember(o, at, 4, 256) };
+      return { kind: "$unknown", raw: unknownMember(o, at, 4, 128) };
   }
 }
 export function encodeAuthor(v: Author): Record<string, unknown> {
@@ -1159,7 +1321,7 @@ export function decodePersonAuthor(j: unknown, at = "$"): PersonAuthor {
   if (tagOf(o, "kind", at) !== "person") fail(`${at}.kind`, "expected person");
   return {
     kind: "person",
-    personId: (text(need(o, "personId", at), `${at}.personId`, 128) as PersonId),
+    personId: (text(need(o, "personId", at), `${at}.personId`, 64) as PersonId),
   };
 }
 export function encodePersonAuthor(v: PersonAuthor): Record<string, unknown> {
@@ -1177,7 +1339,7 @@ export function decodeBotAuthor(j: unknown, at = "$"): BotAuthor {
   if (tagOf(o, "kind", at) !== "bot") fail(`${at}.kind`, "expected bot");
   return {
     kind: "bot",
-    botId: (text(need(o, "botId", at), `${at}.botId`, 128) as BotId),
+    botId: (text(need(o, "botId", at), `${at}.botId`, 64) as BotId),
   };
 }
 export function encodeBotAuthor(v: BotAuthor): Record<string, unknown> {
@@ -1187,6 +1349,7 @@ export function encodeBotAuthor(v: BotAuthor): Record<string, unknown> {
   };
 }
 
+/** A person who uses the service. */
 export type PersonId = string & { readonly __brand: "PersonId" };
 export const PersonId = (value: string): PersonId => value as PersonId;
 
@@ -1208,6 +1371,7 @@ export function encodeReaction(v: Reaction): Record<string, unknown> {
   };
 }
 
+/** A [Task](crate#glossary). */
 export type TaskId = string & { readonly __brand: "TaskId" };
 export const TaskId = (value: string): TaskId => value as TaskId;
 
@@ -1330,19 +1494,104 @@ export function encodeSuspendReason(v: SuspendReason): string {
   return typeof v === "string" ? v : v.raw;
 }
 
-/** The [Space](crate#glossary) as its owner sees it. */
-export interface SpaceProfile {
-  readonly name: string;
+/**
+ * A message in a channel.
+ *
+ * Its text is plain text. A client shows it as it is and never reads markup in it. This
+ * version has no edits, deletions, or reactions.
+ */
+export interface Message {
+  readonly messageId: MessageId;
+  readonly channelId: ChannelId;
+  readonly author: Author;
+  /** When the service took the message in. A message being written has the time it started. */
+  readonly sentAt: Timestamp;
+  /** The whole text so far. While the message is `writing`, more arrives in `messageAppended`. */
+  readonly text: string;
+  readonly attachments: readonly AttachmentRef[];
+  /** Absent when the message answers nothing in particular. */
+  readonly replyTo?: MessageId;
+  /**
+   * The `postMessage` command that made this message. Present only on a message the owner
+   * posted from a client, so the client that sent it can replace its own echo.
+   */
+  readonly commandId?: CommandId;
+  readonly state: MessageState;
 }
-export function decodeSpaceProfile(j: unknown, at = "$"): SpaceProfile {
+export function decodeMessage(j: unknown, at = "$"): Message {
   const o = obj(j, at);
+  const $replyTo = own(o, "replyTo");
+  const $commandId = own(o, "commandId");
   return {
-    name: text(need(o, "name", at), `${at}.name`, 60),
+    messageId: (text(need(o, "messageId", at), `${at}.messageId`, 64) as MessageId),
+    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
+    author: decodeAuthor(need(o, "author", at), `${at}.author`),
+    sentAt: (text(need(o, "sentAt", at), `${at}.sentAt`, 40) as Timestamp),
+    text: text(need(o, "text", at), `${at}.text`, 16384),
+    attachments: arr(need(o, "attachments", at), `${at}.attachments`, 8).map((x0, i0) => decodeAttachmentRef(x0, `${at}.attachments[${i0}]`)),
+    ...($replyTo === undefined || $replyTo === null ? {} : { replyTo: (text($replyTo, `${at}.replyTo`, 64) as MessageId) }),
+    ...($commandId === undefined || $commandId === null ? {} : { commandId: (text($commandId, `${at}.commandId`, 64) as CommandId) }),
+    state: decodeMessageState(need(o, "state", at), `${at}.state`),
   };
 }
-export function encodeSpaceProfile(v: SpaceProfile): Record<string, unknown> {
+export function encodeMessage(v: Message): Record<string, unknown> {
   return {
-    name: v.name,
+    messageId: v.messageId,
+    channelId: v.channelId,
+    author: encodeAuthor(v.author),
+    sentAt: v.sentAt,
+    text: v.text,
+    attachments: v.attachments.map((x0) => encodeAttachmentRef(x0)),
+    ...(v.replyTo === undefined ? {} : { replyTo: v.replyTo }),
+    ...(v.commandId === undefined ? {} : { commandId: v.commandId }),
+    state: encodeMessageState(v.state),
+  };
+}
+
+/** Whether a message is whole. */
+export type MessageState = "complete" | "writing" | "failed" | MessageStateUnknown;
+/** A value this build does not know, sent by a newer one. Keeps the value. */
+export interface MessageStateUnknown {
+  readonly raw: string;
+}
+export function decodeMessageState(j: unknown, at = "$"): MessageState {
+  const s = text(j, at, 64);
+  switch (s) {
+    case "complete":
+    case "writing":
+    case "failed":
+      return s;
+    default:
+      return { raw: s };
+  }
+}
+export function encodeMessageState(v: MessageState): string {
+  return typeof v === "string" ? v : v.raw;
+}
+
+/** A channel's newest message that is not being written, cut to its first characters. */
+export interface MessagePreview {
+  readonly messageId: MessageId;
+  readonly author: Author;
+  readonly sentAt: Timestamp;
+  /** The first characters of the message's text. */
+  readonly text: string;
+}
+export function decodeMessagePreview(j: unknown, at = "$"): MessagePreview {
+  const o = obj(j, at);
+  return {
+    messageId: (text(need(o, "messageId", at), `${at}.messageId`, 64) as MessageId),
+    author: decodeAuthor(need(o, "author", at), `${at}.author`),
+    sentAt: (text(need(o, "sentAt", at), `${at}.sentAt`, 40) as Timestamp),
+    text: text(need(o, "text", at), `${at}.text`, 200),
+  };
+}
+export function encodeMessagePreview(v: MessagePreview): Record<string, unknown> {
+  return {
+    messageId: v.messageId,
+    author: encodeAuthor(v.author),
+    sentAt: v.sentAt,
+    text: v.text,
   };
 }
 
@@ -1360,7 +1609,7 @@ export interface Bot {
 export function decodeBot(j: unknown, at = "$"): Bot {
   const o = obj(j, at);
   return {
-    botId: (text(need(o, "botId", at), `${at}.botId`, 128) as BotId),
+    botId: (text(need(o, "botId", at), `${at}.botId`, 64) as BotId),
     name: text(need(o, "name", at), `${at}.name`, 40),
     role: text(need(o, "role", at), `${at}.role`, 120),
     look: decodeLook(need(o, "look", at), `${at}.look`),
@@ -1553,7 +1802,10 @@ export function encodeTemperament(v: Temperament): string {
   return typeof v === "string" ? v : v.raw;
 }
 
-/** What a bot is doing now. The avatar shows it. */
+/**
+ * What a bot is doing now. The avatar shows it. A value this build does not know is shown
+ * as an activity it cannot name, never as `idle`.
+ */
 export type BotActivity = "idle" | "thinking" | "working" | "writing" | "awaitingApproval" | "asking" | "done" | "paused" | "error" | "rateLimited" | BotActivityUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
 export interface BotActivityUnknown {
@@ -1581,6 +1833,508 @@ export function encodeBotActivity(v: BotActivity): string {
   return typeof v === "string" ? v : v.raw;
 }
 
+/**
+ * A [Request](crate#glossary) that waits for its owner, as the home list shows it. The client
+ * reads the whole request, with what it asks and the answers it takes, with `readRequest`.
+ */
+export interface RequestSummary {
+  readonly requestId: BotRequestId;
+  readonly botId: BotId;
+  /** The channel where the bot asks. The request appears there and in the home list. */
+  readonly channelId: ChannelId;
+  readonly openedAt: Timestamp;
+  /**
+   * The heading, written by the service from the request's kind, never by the bot: "May I
+   * run this command?"
+   */
+  readonly title: string;
+  /** The bot's one line, shown as the bot's: "May I push the HEIC fix?" */
+  readonly summary: ClaimedSummary;
+}
+export function decodeRequestSummary(j: unknown, at = "$"): RequestSummary {
+  const o = obj(j, at);
+  return {
+    requestId: (text(need(o, "requestId", at), `${at}.requestId`, 64) as BotRequestId),
+    botId: (text(need(o, "botId", at), `${at}.botId`, 64) as BotId),
+    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
+    openedAt: (text(need(o, "openedAt", at), `${at}.openedAt`, 40) as Timestamp),
+    title: text(need(o, "title", at), `${at}.title`, 120),
+    summary: (text(need(o, "summary", at), `${at}.summary`, 200) as ClaimedSummary),
+  };
+}
+export function encodeRequestSummary(v: RequestSummary): Record<string, unknown> {
+  return {
+    requestId: v.requestId,
+    botId: v.botId,
+    channelId: v.channelId,
+    openedAt: v.openedAt,
+    title: v.title,
+    summary: v.summary,
+  };
+}
+
+/**
+ * The bot's one line about what it asks, in its own words: what the bot claims, not what the
+ * app or the service says.
+ */
+export type ClaimedSummary = string & { readonly __brand: "ClaimedSummary" };
+export const ClaimedSummary = (value: string): ClaimedSummary => value as ClaimedSummary;
+
+/**
+ * Who or what ended a request, tagged by `by`. However it ended, every client removes the
+ * request from every screen, for a way it does not know too.
+ */
+export type Resolution = ClientAnswer | EngineAnswer | ResolutionExpired | ResolutionWithdrawn | ResolutionTaskCancelled | ResolutionUnknown;
+/** A way this build does not know. Keeps every field that arrived. The request is removed. */
+export interface ResolutionUnknown {
+  readonly by: "$unknown";
+  readonly raw: Readonly<Record<string, unknown>>;
+}
+export function decodeResolution(j: unknown, at = "$"): Resolution {
+  const o = obj(j, at);
+  switch (tagOf(o, "by", at)) {
+    case "client":
+      return decodeClientAnswer(o, at);
+    case "engine":
+      return decodeEngineAnswer(o, at);
+    case "expired":
+      return decodeResolutionExpired(o, at);
+    case "withdrawn":
+      return decodeResolutionWithdrawn(o, at);
+    case "taskCancelled":
+      return decodeResolutionTaskCancelled(o, at);
+    default:
+      return { by: "$unknown", raw: unknownMember(o, at, 4, 256) };
+  }
+}
+export function encodeResolution(v: Resolution): Record<string, unknown> {
+  switch (v.by) {
+    case "client":
+      return encodeClientAnswer(v);
+    case "engine":
+      return encodeEngineAnswer(v);
+    case "expired":
+      return encodeResolutionExpired(v);
+    case "withdrawn":
+      return encodeResolutionWithdrawn(v);
+    case "taskCancelled":
+      return encodeResolutionTaskCancelled(v);
+    case "$unknown":
+      return v.raw;
+  }
+}
+/**
+ * The owner answered from a client. A client whose own id is `clientId` answered it;
+ * every other client learns that another one did.
+ */
+export interface ClientAnswer {
+  readonly by: "client";
+  readonly clientId: ClientId;
+  readonly answer: RequestAnswer;
+}
+export function decodeClientAnswer(j: unknown, at = "$"): ClientAnswer {
+  const o = obj(j, at);
+  if (tagOf(o, "by", at) !== "client") fail(`${at}.by`, "expected client");
+  return {
+    by: "client",
+    clientId: (text(need(o, "clientId", at), `${at}.clientId`, 64) as ClientId),
+    answer: decodeRequestAnswer(need(o, "answer", at), `${at}.answer`),
+  };
+}
+export function encodeClientAnswer(v: ClientAnswer): Record<string, unknown> {
+  return {
+    by: "client",
+    clientId: v.clientId,
+    answer: encodeRequestAnswer(v.answer),
+  };
+}
+/** The owner answered in the engine's own app. */
+export interface EngineAnswer {
+  readonly by: "engine";
+  readonly answer: RequestAnswer;
+}
+export function decodeEngineAnswer(j: unknown, at = "$"): EngineAnswer {
+  const o = obj(j, at);
+  if (tagOf(o, "by", at) !== "engine") fail(`${at}.by`, "expected engine");
+  return {
+    by: "engine",
+    answer: decodeRequestAnswer(need(o, "answer", at), `${at}.answer`),
+  };
+}
+export function encodeEngineAnswer(v: EngineAnswer): Record<string, unknown> {
+  return {
+    by: "engine",
+    answer: encodeRequestAnswer(v.answer),
+  };
+}
+/** Nobody answered in time. */
+export interface ResolutionExpired {
+  readonly by: "expired";
+}
+export function decodeResolutionExpired(j: unknown, at = "$"): ResolutionExpired {
+  const o = obj(j, at);
+  if (tagOf(o, "by", at) !== "expired") fail(`${at}.by`, "expected expired");
+  return {
+    by: "expired",
+  };
+}
+export function encodeResolutionExpired(_v: ResolutionExpired): Record<string, unknown> {
+  return {
+    by: "expired",
+  };
+}
+/** The bot no longer needs an answer: its work moved on. */
+export interface ResolutionWithdrawn {
+  readonly by: "withdrawn";
+}
+export function decodeResolutionWithdrawn(j: unknown, at = "$"): ResolutionWithdrawn {
+  const o = obj(j, at);
+  if (tagOf(o, "by", at) !== "withdrawn") fail(`${at}.by`, "expected withdrawn");
+  return {
+    by: "withdrawn",
+  };
+}
+export function encodeResolutionWithdrawn(_v: ResolutionWithdrawn): Record<string, unknown> {
+  return {
+    by: "withdrawn",
+  };
+}
+/**
+ * The work the bot asked for was cancelled, by the owner or by the service, before anyone
+ * answered.
+ */
+export interface ResolutionTaskCancelled {
+  readonly by: "taskCancelled";
+}
+export function decodeResolutionTaskCancelled(j: unknown, at = "$"): ResolutionTaskCancelled {
+  const o = obj(j, at);
+  if (tagOf(o, "by", at) !== "taskCancelled") fail(`${at}.by`, "expected taskCancelled");
+  return {
+    by: "taskCancelled",
+  };
+}
+export function encodeResolutionTaskCancelled(_v: ResolutionTaskCancelled): Record<string, unknown> {
+  return {
+    by: "taskCancelled",
+  };
+}
+
+/**
+ * One client of the service: a browser or an app, signed in as the owner. The service gives
+ * each client its own, keeps it across that client's connections, and tells it in `welcome`.
+ * A resolution names the client that answered by this id.
+ */
+export type ClientId = string & { readonly __brand: "ClientId" };
+export const ClientId = (value: string): ClientId => value as ClientId;
+
+/** An answer a request took, by name: one of [`Approval`] or [`Refusal`]. */
+export type RequestAnswer = "approveOnce" | "approveForSession" | "reply" | "deny" | "denyWithNote" | "cancelTask" | "dismiss" | RequestAnswerUnknown;
+/** A value this build does not know, sent by a newer one. Keeps the value. */
+export interface RequestAnswerUnknown {
+  readonly raw: string;
+}
+export function decodeRequestAnswer(j: unknown, at = "$"): RequestAnswer {
+  const s = text(j, at, 64);
+  switch (s) {
+    case "approveOnce":
+    case "approveForSession":
+    case "reply":
+    case "deny":
+    case "denyWithNote":
+    case "cancelTask":
+    case "dismiss":
+      return s;
+    default:
+      return { raw: s };
+  }
+}
+export function encodeRequestAnswer(v: RequestAnswer): string {
+  return typeof v === "string" ? v : v.raw;
+}
+
+/**
+ * The one reply to a command, sent only to the connection that sent it. It has no `seq`: it is
+ * not part of the space's history. See [`EventEnvelope`](crate::EventEnvelope) for how a reply
+ * that reads the state or a page sits among the events.
+ */
+export interface ReplyEnvelope {
+  /** The command this answers. */
+  readonly commandId: CommandId;
+  readonly at: Timestamp;
+  readonly reply: Reply;
+}
+export function decodeReplyEnvelope(j: unknown, at = "$"): ReplyEnvelope {
+  frame(j, at);
+  const o = obj(j, at);
+  return {
+    commandId: (text(need(o, "commandId", at), `${at}.commandId`, 64) as CommandId),
+    at: (text(need(o, "at", at), `${at}.at`, 40) as Timestamp),
+    reply: decodeReply(need(o, "reply", at), `${at}.reply`),
+  };
+}
+export function encodeReplyEnvelope(v: ReplyEnvelope): Record<string, unknown> {
+  return {
+    commandId: v.commandId,
+    at: v.at,
+    reply: encodeReply(v.reply),
+  };
+}
+
+export type Reply = Welcome | StateRead | MessagesRead | RequestRead | CommandAccepted | CommandRejected | ReplyUnknown;
+/**
+ * A kind this build does not know, sent by a newer service. Keeps every field that arrived.
+ * The command it answers is answered, and was not rejected.
+ */
+export interface ReplyUnknown {
+  readonly type: "$unknown";
+  readonly raw: Readonly<Record<string, unknown>>;
+}
+export function decodeReply(j: unknown, at = "$"): Reply {
+  const o = obj(j, at);
+  switch (tagOf(o, "type", at)) {
+    case "welcome":
+      return decodeWelcome(o, at);
+    case "stateRead":
+      return decodeStateRead(o, at);
+    case "messagesRead":
+      return decodeMessagesRead(o, at);
+    case "requestRead":
+      return decodeRequestRead(o, at);
+    case "commandAccepted":
+      return decodeCommandAccepted(o, at);
+    case "commandRejected":
+      return decodeCommandRejected(o, at);
+    default:
+      return { type: "$unknown", raw: unknownMember(o, at, 16, 40000) };
+  }
+}
+export function encodeReply(v: Reply): Record<string, unknown> {
+  switch (v.type) {
+    case "welcome":
+      return encodeWelcome(v);
+    case "stateRead":
+      return encodeStateRead(v);
+    case "messagesRead":
+      return encodeMessagesRead(v);
+    case "requestRead":
+      return encodeRequestRead(v);
+    case "commandAccepted":
+      return encodeCommandAccepted(v);
+    case "commandRejected":
+      return encodeCommandRejected(v);
+    case "$unknown":
+      return v.raw;
+  }
+}
+/** The answer to `hello`. */
+export interface Welcome {
+  readonly type: "welcome";
+  /**
+   * The newest contract version the service speaks. A client older than it gets every new
+   * kind and value as unknown, and the service answers its commands as that client's version
+   * defines them.
+   */
+  readonly contractVersion: number;
+  /**
+   * The oldest contract version the service still serves. A client older than it gets
+   * `commandRejected` with `unsupportedVersion` instead of `welcome`.
+   */
+  readonly oldestContractVersion: number;
+  /**
+   * This client's id, assigned by the service and the same on every connection the client
+   * makes. `botRequestResolved` names the client that answered by it.
+   */
+  readonly clientId: ClientId;
+}
+export function decodeWelcome(j: unknown, at = "$"): Welcome {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "welcome") fail(`${at}.type`, "expected welcome");
+  return {
+    type: "welcome",
+    contractVersion: int(need(o, "contractVersion", at), `${at}.contractVersion`, 0, 4294967295),
+    oldestContractVersion: int(need(o, "oldestContractVersion", at), `${at}.oldestContractVersion`, 0, 4294967295),
+    clientId: (text(need(o, "clientId", at), `${at}.clientId`, 64) as ClientId),
+  };
+}
+export function encodeWelcome(v: Welcome): Record<string, unknown> {
+  return {
+    type: "welcome",
+    contractVersion: v.contractVersion,
+    oldestContractVersion: v.oldestContractVersion,
+    clientId: v.clientId,
+  };
+}
+/**
+ * The state of the space as the owner sees it, in answer to `readState`. It holds no message
+ * history: a client reads that in pages with `readMessages`. The client replaces everything it
+ * holds with it, drops the pages it held, and takes `position` as the last `seq` it applied.
+ */
+export interface StateRead {
+  readonly type: "stateRead";
+  /** The `seq` of the newest event this state holds. */
+  readonly position: bigint;
+  readonly space: SpaceProfile;
+  /**
+   * The person signed in on this connection. A message whose author is this person is the
+   * owner's own.
+   */
+  readonly owner: PersonId;
+  readonly bots: readonly Bot[];
+  readonly channels: readonly Channel[];
+  /** Every request still open, oldest first. */
+  readonly requests: readonly RequestSummary[];
+  /**
+   * Always present. What happened while the owner was away. Null when there is nothing to
+   * tell.
+   */
+  readonly away: AwayNotice | null;
+}
+export function decodeStateRead(j: unknown, at = "$"): StateRead {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "stateRead") fail(`${at}.type`, "expected stateRead");
+  const $away = need(o, "away", at);
+  return {
+    type: "stateRead",
+    position: u64(need(o, "position", at), `${at}.position`),
+    space: decodeSpaceProfile(need(o, "space", at), `${at}.space`),
+    owner: (text(need(o, "owner", at), `${at}.owner`, 64) as PersonId),
+    bots: arr(need(o, "bots", at), `${at}.bots`, 50).map((x0, i0) => decodeBot(x0, `${at}.bots[${i0}]`)),
+    channels: arr(need(o, "channels", at), `${at}.channels`, 100).map((x0, i0) => decodeChannel(x0, `${at}.channels[${i0}]`)),
+    requests: arr(need(o, "requests", at), `${at}.requests`, 50).map((x0, i0) => decodeRequestSummary(x0, `${at}.requests[${i0}]`)),
+    away: $away === null ? null : decodeAwayNotice($away, `${at}.away`),
+  };
+}
+export function encodeStateRead(v: StateRead): Record<string, unknown> {
+  return {
+    type: "stateRead",
+    position: v.position.toString(),
+    space: encodeSpaceProfile(v.space),
+    owner: v.owner,
+    bots: v.bots.map((x0) => encodeBot(x0)),
+    channels: v.channels.map((x0) => encodeChannel(x0)),
+    requests: v.requests.map((x0) => encodeRequestSummary(x0)),
+    away: v.away === null ? null : encodeAwayNotice(v.away),
+  };
+}
+/**
+ * A page of a channel's history, in answer to `readMessages`. It holds the messages as they are
+ * at `position`: it replaces what the client held of them, and the events after it apply on
+ * top.
+ */
+export interface MessagesRead {
+  readonly type: "messagesRead";
+  /** The `seq` of the newest event this page holds. */
+  readonly position: bigint;
+  readonly channelId: ChannelId;
+  /** Oldest first. */
+  readonly messages: readonly Message[];
+  /** Older messages exist before the first one here. */
+  readonly hasOlder: boolean;
+}
+export function decodeMessagesRead(j: unknown, at = "$"): MessagesRead {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "messagesRead") fail(`${at}.type`, "expected messagesRead");
+  return {
+    type: "messagesRead",
+    position: u64(need(o, "position", at), `${at}.position`),
+    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
+    messages: arr(need(o, "messages", at), `${at}.messages`, 16).map((x0, i0) => decodeMessage(x0, `${at}.messages[${i0}]`)),
+    hasOlder: bool(need(o, "hasOlder", at), `${at}.hasOlder`),
+  };
+}
+export function encodeMessagesRead(v: MessagesRead): Record<string, unknown> {
+  return {
+    type: "messagesRead",
+    position: v.position.toString(),
+    channelId: v.channelId,
+    messages: v.messages.map((x0) => encodeMessage(x0)),
+    hasOlder: v.hasOlder,
+  };
+}
+/**
+ * An open request, whole, in answer to `readRequest`. A request never changes, so it needs no
+ * position: the client holds it until `botRequestResolved`.
+ */
+export interface RequestRead {
+  readonly type: "requestRead";
+  readonly request: BotRequest;
+}
+export function decodeRequestRead(j: unknown, at = "$"): RequestRead {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "requestRead") fail(`${at}.type`, "expected requestRead");
+  return {
+    type: "requestRead",
+    request: decodeBotRequest(need(o, "request", at), `${at}.request`),
+  };
+}
+export function encodeRequestRead(v: RequestRead): Record<string, unknown> {
+  return {
+    type: "requestRead",
+    request: encodeBotRequest(v.request),
+  };
+}
+/** The service applied the command, or had applied it already. */
+export interface CommandAccepted {
+  readonly type: "commandAccepted";
+  /**
+   * The service had applied a command with this id before: this is a repeat, and nothing
+   * happened again.
+   */
+  readonly alreadyApplied: boolean;
+}
+export function decodeCommandAccepted(j: unknown, at = "$"): CommandAccepted {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "commandAccepted") fail(`${at}.type`, "expected commandAccepted");
+  return {
+    type: "commandAccepted",
+    alreadyApplied: bool(need(o, "alreadyApplied", at), `${at}.alreadyApplied`),
+  };
+}
+export function encodeCommandAccepted(v: CommandAccepted): Record<string, unknown> {
+  return {
+    type: "commandAccepted",
+    alreadyApplied: v.alreadyApplied,
+  };
+}
+/**
+ * The service did not apply the command, and never will under this id, except when the reason
+ * is `busy`.
+ */
+export interface CommandRejected {
+  readonly type: "commandRejected";
+  readonly reason: CommandRejection;
+}
+export function decodeCommandRejected(j: unknown, at = "$"): CommandRejected {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "commandRejected") fail(`${at}.type`, "expected commandRejected");
+  return {
+    type: "commandRejected",
+    reason: decodeCommandRejection(need(o, "reason", at), `${at}.reason`),
+  };
+}
+export function encodeCommandRejected(v: CommandRejected): Record<string, unknown> {
+  return {
+    type: "commandRejected",
+    reason: encodeCommandRejection(v.reason),
+  };
+}
+
+/** The [Space](crate#glossary) as its owner sees it. */
+export interface SpaceProfile {
+  readonly name: string;
+}
+export function decodeSpaceProfile(j: unknown, at = "$"): SpaceProfile {
+  const o = obj(j, at);
+  return {
+    name: text(need(o, "name", at), `${at}.name`, 60),
+  };
+}
+export function encodeSpaceProfile(v: SpaceProfile): Record<string, unknown> {
+  return {
+    name: v.name,
+  };
+}
+
 /** A [Channel](crate#glossary) as the home screen lists it. */
 export interface Channel {
   readonly channelId: ChannelId;
@@ -1594,7 +2348,10 @@ export interface Channel {
   readonly unread: number;
   /** Always present. The last message the owner read. Null when they read none. */
   readonly readUpTo: MessageId | null;
-  /** Always present. Null in a channel with no message yet. */
+  /**
+   * Always present. The newest message that is not being written, as `channelPreviewChanged`
+   * last set it. Null in a channel with no such message yet.
+   */
   readonly lastMessage: MessagePreview | null;
 }
 export function decodeChannel(j: unknown, at = "$"): Channel {
@@ -1603,11 +2360,11 @@ export function decodeChannel(j: unknown, at = "$"): Channel {
   const $readUpTo = need(o, "readUpTo", at);
   const $lastMessage = need(o, "lastMessage", at);
   return {
-    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 128) as ChannelId),
+    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
     name: $name === null ? null : text($name, `${at}.name`, 80),
-    botIds: arr(need(o, "botIds", at), `${at}.botIds`, 32).map((x0, i0) => (text(x0, `${at}.botIds[${i0}]`, 128) as BotId)),
+    botIds: arr(need(o, "botIds", at), `${at}.botIds`, 8).map((x0, i0) => (text(x0, `${at}.botIds[${i0}]`, 64) as BotId)),
     unread: int(need(o, "unread", at), `${at}.unread`, 0, 4294967295),
-    readUpTo: $readUpTo === null ? null : (text($readUpTo, `${at}.readUpTo`, 128) as MessageId),
+    readUpTo: $readUpTo === null ? null : (text($readUpTo, `${at}.readUpTo`, 64) as MessageId),
     lastMessage: $lastMessage === null ? null : decodeMessagePreview($lastMessage, `${at}.lastMessage`),
   };
 }
@@ -1622,73 +2379,131 @@ export function encodeChannel(v: Channel): Record<string, unknown> {
   };
 }
 
-/** The newest message of a channel, cut to its first characters. */
-export interface MessagePreview {
-  readonly messageId: MessageId;
-  readonly author: Author;
-  readonly sentAt: Timestamp;
-  /** The first characters of the message's text. */
-  readonly text: string;
+/** What happened while the owner was away, counted by kind. */
+export interface AwayNotice {
+  /** When the owner was last here. It names the notice. */
+  readonly since: Timestamp;
+  /** One count per kind, each kind at most once. A kind with nothing to count is left out. */
+  readonly counts: readonly AwayCount[];
+  /**
+   * The owner saw it, from some client, with `dismissAway`. A client shows a notice only
+   * while it is not dismissed.
+   */
+  readonly dismissed: boolean;
 }
-export function decodeMessagePreview(j: unknown, at = "$"): MessagePreview {
+export function decodeAwayNotice(j: unknown, at = "$"): AwayNotice {
   const o = obj(j, at);
   return {
-    messageId: (text(need(o, "messageId", at), `${at}.messageId`, 128) as MessageId),
-    author: decodeAuthor(need(o, "author", at), `${at}.author`),
-    sentAt: (text(need(o, "sentAt", at), `${at}.sentAt`, 40) as Timestamp),
-    text: text(need(o, "text", at), `${at}.text`, 200),
+    since: (text(need(o, "since", at), `${at}.since`, 40) as Timestamp),
+    counts: arr(need(o, "counts", at), `${at}.counts`, 16).map((x0, i0) => decodeAwayCount(x0, `${at}.counts[${i0}]`)),
+    dismissed: bool(need(o, "dismissed", at), `${at}.dismissed`),
   };
 }
-export function encodeMessagePreview(v: MessagePreview): Record<string, unknown> {
+export function encodeAwayNotice(v: AwayNotice): Record<string, unknown> {
   return {
-    messageId: v.messageId,
-    author: encodeAuthor(v.author),
-    sentAt: v.sentAt,
-    text: v.text,
+    since: v.since,
+    counts: v.counts.map((x0) => encodeAwayCount(x0)),
+    dismissed: v.dismissed,
   };
 }
 
+export interface AwayCount {
+  readonly kind: AwayKind;
+  readonly count: number;
+}
+export function decodeAwayCount(j: unknown, at = "$"): AwayCount {
+  const o = obj(j, at);
+  return {
+    kind: decodeAwayKind(need(o, "kind", at), `${at}.kind`),
+    count: int(need(o, "count", at), `${at}.count`, 0, 4294967295),
+  };
+}
+export function encodeAwayCount(v: AwayCount): Record<string, unknown> {
+  return {
+    kind: encodeAwayKind(v.kind),
+    count: v.count,
+  };
+}
+
+/** What a notice after time away counts. */
+export type AwayKind = "messages" | "requests" | "tasksFinished" | "failures" | AwayKindUnknown;
+/** A value this build does not know, sent by a newer one. Keeps the value. */
+export interface AwayKindUnknown {
+  readonly raw: string;
+}
+export function decodeAwayKind(j: unknown, at = "$"): AwayKind {
+  const s = text(j, at, 64);
+  switch (s) {
+    case "messages":
+    case "requests":
+    case "tasksFinished":
+    case "failures":
+      return s;
+    default:
+      return { raw: s };
+  }
+}
+export function encodeAwayKind(v: AwayKind): string {
+  return typeof v === "string" ? v : v.raw;
+}
+
 /**
- * A [Request](crate#glossary) that waits for its owner.
+ * A [Request](crate#glossary) that waits for its owner, whole.
  *
- * Every text in it is plain text, written in the bot's voice. A client shows it as it is.
+ * A request never changes once it is open, and its id is never used again, so an answer always
+ * answers the request the owner saw. A bot whose request does not fit the contract's bounds, or
+ * holds a path that is not Unicode text, has it denied by the service: the service never cuts
+ * what an owner approves. It also denies a question whose options repeat a label.
+ *
+ * The service writes `title` and every fact: a [`CommandLine`] and a [`FilePath`]. The bot
+ * writes every claim: the types named `Claimed`, which a client shows as the bot's words. A
+ * client shows each fact and claim whole, never cut, with every control character (U+0000 to
+ * U+001F, U+007F to U+009F), line or paragraph separator (U+2028, U+2029), and bidirectional
+ * formatting character (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) shown
+ * escaped, as `\u{202E}`, so none can hide or reorder what the owner approves.
  */
 export interface BotRequest {
   readonly requestId: BotRequestId;
   readonly botId: BotId;
-  /** The channel where the bot asks. The request appears there and in the home list. */
   readonly channelId: ChannelId;
   readonly openedAt: Timestamp;
-  /** The name of the machine the bot works on. */
+  /** The name of the machine the bot works on, as the service knows it. */
   readonly machine: string;
-  /** The heading: "May I run this command?" */
+  /** The heading, written by the service from the kind of `detail`, never by the bot. */
   readonly title: string;
-  /** One line for the home list: "May I push the HEIC fix?" */
-  readonly summary: string;
-  /** Always present. Why the bot asks. Null when it gave no reason. */
-  readonly reason: string | null;
+  /** The bot's one line, shown as the bot's. */
+  readonly summary: ClaimedSummary;
+  /** Always present. Why the bot says it asks, shown as the bot's. Null when it gave no reason. */
+  readonly reason: ClaimedReason | null;
   /** What the bot asks, by kind. */
   readonly detail: RequestDetail;
   /**
-   * The answers this request takes, in the order a client shows them. A client offers only
-   * these, and the service refuses every other one.
+   * The answers that let the bot go on, in the order a client shows them. A client offers
+   * them only when it knows the kind of `detail` and shows all of it. The service refuses an
+   * approval from a client whose contract version does not know that kind (`notShown`).
    */
-  readonly answers: readonly RequestAnswer[];
+  readonly approvals: readonly Approval[];
+  /**
+   * The answers that stop or skip what the bot asks, in the order a client shows them, after
+   * the approvals. A client offers every one it knows, whatever the kind of `detail`.
+   */
+  readonly refusals: readonly Refusal[];
 }
 export function decodeBotRequest(j: unknown, at = "$"): BotRequest {
   const o = obj(j, at);
   const $reason = need(o, "reason", at);
   return {
-    requestId: (text(need(o, "requestId", at), `${at}.requestId`, 128) as BotRequestId),
-    botId: (text(need(o, "botId", at), `${at}.botId`, 128) as BotId),
-    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 128) as ChannelId),
+    requestId: (text(need(o, "requestId", at), `${at}.requestId`, 64) as BotRequestId),
+    botId: (text(need(o, "botId", at), `${at}.botId`, 64) as BotId),
+    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
     openedAt: (text(need(o, "openedAt", at), `${at}.openedAt`, 40) as Timestamp),
     machine: text(need(o, "machine", at), `${at}.machine`, 80),
     title: text(need(o, "title", at), `${at}.title`, 120),
-    summary: text(need(o, "summary", at), `${at}.summary`, 1000),
-    reason: $reason === null ? null : text($reason, `${at}.reason`, 1000),
+    summary: (text(need(o, "summary", at), `${at}.summary`, 200) as ClaimedSummary),
+    reason: $reason === null ? null : (text($reason, `${at}.reason`, 1000) as ClaimedReason),
     detail: decodeRequestDetail(need(o, "detail", at), `${at}.detail`),
-    answers: arr(need(o, "answers", at), `${at}.answers`, 8).map((x0, i0) => decodeRequestAnswer(x0, `${at}.answers[${i0}]`)),
+    approvals: arr(need(o, "approvals", at), `${at}.approvals`, 3).map((x0, i0) => decodeApproval(x0, `${at}.approvals[${i0}]`)),
+    refusals: arr(need(o, "refusals", at), `${at}.refusals`, 4).map((x0, i0) => decodeRefusal(x0, `${at}.refusals[${i0}]`)),
   };
 }
 export function encodeBotRequest(v: BotRequest): Record<string, unknown> {
@@ -1702,15 +2517,21 @@ export function encodeBotRequest(v: BotRequest): Record<string, unknown> {
     summary: v.summary,
     reason: v.reason === null ? null : v.reason,
     detail: encodeRequestDetail(v.detail),
-    answers: v.answers.map((x0) => encodeRequestAnswer(x0)),
+    approvals: v.approvals.map((x0) => encodeApproval(x0)),
+    refusals: v.refusals.map((x0) => encodeRefusal(x0)),
   };
 }
+
+/** Why the bot says it asks, in its own words. */
+export type ClaimedReason = string & { readonly __brand: "ClaimedReason" };
+export const ClaimedReason = (value: string): ClaimedReason => value as ClaimedReason;
 
 /** What a request asks, tagged by `kind`. Each detail is plain data that a client shows as text. */
 export type RequestDetail = RunCommand | ReadFiles | ChangeFiles | AppPermission | AppAccess | Questions | RequestDetailUnknown;
 /**
- * A kind this build does not know. Keeps every field that arrived. A client shows the
- * request's title, summary, and reason, and offers its answers.
+ * A kind this build does not know. Keeps every field that arrived, and shows none of them.
+ * A client shows the request's title, summary, and reason, and offers only its refusals:
+ * never an approval of what it cannot show.
  */
 export interface RequestDetailUnknown {
   readonly kind: "$unknown";
@@ -1756,15 +2577,15 @@ export function encodeRequestDetail(v: RequestDetail): Record<string, unknown> {
 /** Run a command line. */
 export interface RunCommand {
   readonly kind: "runCommand";
-  /** The command line, as it would run. */
-  readonly command: string;
-  /** Always present. The folder it would run in. Null when the bot did not say. */
-  readonly directory: string | null;
+  /** The command line the service will run: a fact. */
+  readonly command: CommandLine;
+  /** Always present. The folder the bot says it runs in: a claim. Null when the bot did not say. */
+  readonly directory: ClaimedPath | null;
   /**
-   * Where its effect lands, from the nearest part to the farthest: a machine, a repository,
-   * a remote. Empty when it lands nowhere in particular.
+   * Where the bot says its effect lands, from the nearest part to the farthest: a machine, a
+   * repository, a remote. A claim. Empty when the bot named nothing.
    */
-  readonly destination: readonly string[];
+  readonly destination: readonly ClaimedName[];
 }
 export function decodeRunCommand(j: unknown, at = "$"): RunCommand {
   const o = obj(j, at);
@@ -1772,9 +2593,9 @@ export function decodeRunCommand(j: unknown, at = "$"): RunCommand {
   const $directory = need(o, "directory", at);
   return {
     kind: "runCommand",
-    command: text(need(o, "command", at), `${at}.command`, 8192),
-    directory: $directory === null ? null : text($directory, `${at}.directory`, 1024),
-    destination: arr(need(o, "destination", at), `${at}.destination`, 8).map((x0, i0) => text(x0, `${at}.destination[${i0}]`, 80)),
+    command: (text(need(o, "command", at), `${at}.command`, 8192) as CommandLine),
+    directory: $directory === null ? null : (text($directory, `${at}.directory`, 1024) as ClaimedPath),
+    destination: arr(need(o, "destination", at), `${at}.destination`, 8).map((x0, i0) => (text(x0, `${at}.destination[${i0}]`, 80) as ClaimedName)),
   };
 }
 export function encodeRunCommand(v: RunCommand): Record<string, unknown> {
@@ -1788,14 +2609,15 @@ export function encodeRunCommand(v: RunCommand): Record<string, unknown> {
 /** Read files. */
 export interface ReadFiles {
   readonly kind: "readFiles";
-  readonly paths: readonly string[];
+  /** The paths the service will read: facts. */
+  readonly paths: readonly FilePath[];
 }
 export function decodeReadFiles(j: unknown, at = "$"): ReadFiles {
   const o = obj(j, at);
   if (tagOf(o, "kind", at) !== "readFiles") fail(`${at}.kind`, "expected readFiles");
   return {
     kind: "readFiles",
-    paths: arr(need(o, "paths", at), `${at}.paths`, 100).map((x0, i0) => text(x0, `${at}.paths[${i0}]`, 1024)),
+    paths: arr(need(o, "paths", at), `${at}.paths`, 100).map((x0, i0) => (text(x0, `${at}.paths[${i0}]`, 1024) as FilePath)),
   };
 }
 export function encodeReadFiles(v: ReadFiles): Record<string, unknown> {
@@ -1826,10 +2648,10 @@ export function encodeChangeFiles(v: ChangeFiles): Record<string, unknown> {
 /** Let an app or a tool the bot uses do something on the owner's behalf. */
 export interface AppPermission {
   readonly kind: "appPermission";
-  /** Always present. The app's name. Null when the bot did not say. */
-  readonly app: string | null;
-  /** What it would do: "Read the state of the services". */
-  readonly action: string;
+  /** Always present. The app the bot names: a claim. Null when the bot did not say. */
+  readonly app: ClaimedName | null;
+  /** What the bot says it would do: "Read the state of the services". A claim. */
+  readonly action: ClaimedAction;
 }
 export function decodeAppPermission(j: unknown, at = "$"): AppPermission {
   const o = obj(j, at);
@@ -1837,8 +2659,8 @@ export function decodeAppPermission(j: unknown, at = "$"): AppPermission {
   const $app = need(o, "app", at);
   return {
     kind: "appPermission",
-    app: $app === null ? null : text($app, `${at}.app`, 80),
-    action: text(need(o, "action", at), `${at}.action`, 1000),
+    app: $app === null ? null : (text($app, `${at}.app`, 80) as ClaimedName),
+    action: (text(need(o, "action", at), `${at}.action`, 200) as ClaimedAction),
   };
 }
 export function encodeAppPermission(v: AppPermission): Record<string, unknown> {
@@ -1851,10 +2673,10 @@ export function encodeAppPermission(v: AppPermission): Record<string, unknown> {
 /** Let the bot reach an app the owner connected, or something the app holds. */
 export interface AppAccess {
   readonly kind: "appAccess";
-  /** Always present. The app's name. Null when the bot did not say. */
-  readonly app: string | null;
-  /** What it would reach: "Read the availability alerts". */
-  readonly action: string;
+  /** Always present. The app the bot names: a claim. Null when the bot did not say. */
+  readonly app: ClaimedName | null;
+  /** What the bot says it would reach: "Read the availability alerts". A claim. */
+  readonly action: ClaimedAction;
 }
 export function decodeAppAccess(j: unknown, at = "$"): AppAccess {
   const o = obj(j, at);
@@ -1862,8 +2684,8 @@ export function decodeAppAccess(j: unknown, at = "$"): AppAccess {
   const $app = need(o, "app", at);
   return {
     kind: "appAccess",
-    app: $app === null ? null : text($app, `${at}.app`, 80),
-    action: text(need(o, "action", at), `${at}.action`, 1000),
+    app: $app === null ? null : (text($app, `${at}.app`, 80) as ClaimedName),
+    action: (text(need(o, "action", at), `${at}.action`, 200) as ClaimedAction),
   };
 }
 export function encodeAppAccess(v: AppAccess): Record<string, unknown> {
@@ -1873,7 +2695,7 @@ export function encodeAppAccess(v: AppAccess): Record<string, unknown> {
     action: v.action,
   };
 }
-/** Questions for the owner. */
+/** Questions for the owner, in the bot's words. */
 export interface Questions {
   readonly kind: "questions";
   readonly questions: readonly Question[];
@@ -1893,9 +2715,33 @@ export function encodeQuestions(v: Questions): Record<string, unknown> {
   };
 }
 
-/** One file a bot asks to change, and the size of the change. */
+/**
+ * A command line exactly as the service will run it, if the owner approves: a fact from the
+ * service. It holds every Unicode character but U+0000, a line feed included.
+ */
+export type CommandLine = string & { readonly __brand: "CommandLine" };
+export const CommandLine = (value: string): CommandLine => value as CommandLine;
+
+/** A folder the bot says a command runs in. The service does not check it. */
+export type ClaimedPath = string & { readonly __brand: "ClaimedPath" };
+export const ClaimedPath = (value: string): ClaimedPath => value as ClaimedPath;
+
+/** A name the bot gives: an app, a part of a destination. The service does not check it. */
+export type ClaimedName = string & { readonly __brand: "ClaimedName" };
+export const ClaimedName = (value: string): ClaimedName => value as ClaimedName;
+
+/**
+ * A path the service will read or change, if the owner approves: a fact from the service. It
+ * holds every Unicode character but U+0000. The service denies a request for a path that is not
+ * Unicode text, which it could not show.
+ */
+export type FilePath = string & { readonly __brand: "FilePath" };
+export const FilePath = (value: string): FilePath => value as FilePath;
+
+/** One file the service will change, and the size of the change, as the service counts it. */
 export interface FileChange {
-  readonly path: string;
+  /** A fact. */
+  readonly path: FilePath;
   /** Lines added. */
   readonly added: number;
   /** Lines removed. */
@@ -1904,7 +2750,7 @@ export interface FileChange {
 export function decodeFileChange(j: unknown, at = "$"): FileChange {
   const o = obj(j, at);
   return {
-    path: text(need(o, "path", at), `${at}.path`, 1024),
+    path: (text(need(o, "path", at), `${at}.path`, 1024) as FilePath),
     added: int(need(o, "added", at), `${at}.added`, 0, 4294967295),
     removed: int(need(o, "removed", at), `${at}.removed`, 0, 4294967295),
   };
@@ -1916,6 +2762,10 @@ export function encodeFileChange(v: FileChange): Record<string, unknown> {
     removed: v.removed,
   };
 }
+
+/** What the bot says an app would do or reach, in its own words. */
+export type ClaimedAction = string & { readonly __brand: "ClaimedAction" };
+export const ClaimedAction = (value: string): ClaimedAction => value as ClaimedAction;
 
 export interface Question {
   /** A short heading. */
@@ -1936,7 +2786,7 @@ export function decodeQuestion(j: unknown, at = "$"): Question {
   return {
     header: text(need(o, "header", at), `${at}.header`, 80),
     prompt: text(need(o, "prompt", at), `${at}.prompt`, 1000),
-    options: arr(need(o, "options", at), `${at}.options`, 32).map((x0, i0) => decodeQuestionOption(x0, `${at}.options[${i0}]`)),
+    options: arr(need(o, "options", at), `${at}.options`, 16).map((x0, i0) => decodeQuestionOption(x0, `${at}.options[${i0}]`)),
     multiple: bool(need(o, "multiple", at), `${at}.multiple`),
     ownWords: bool(need(o, "ownWords", at), `${at}.ownWords`),
     required: bool(need(o, "required", at), `${at}.required`),
@@ -1954,7 +2804,10 @@ export function encodeQuestion(v: Question): Record<string, unknown> {
 }
 
 export interface QuestionOption {
-  /** What the option says, and what a reply names to choose it. Unique within its question. */
+  /**
+   * What the option says, and what a reply names to choose it. Unique within its question:
+   * the service denies a request whose question repeats a label.
+   */
   readonly label: string;
   /** More about the option. Empty when there is nothing more. */
   readonly description: string;
@@ -1963,7 +2816,7 @@ export function decodeQuestionOption(j: unknown, at = "$"): QuestionOption {
   const o = obj(j, at);
   return {
     label: text(need(o, "label", at), `${at}.label`, 200),
-    description: text(need(o, "description", at), `${at}.description`, 1000),
+    description: text(need(o, "description", at), `${at}.description`, 500),
   };
 }
 export function encodeQuestionOption(v: QuestionOption): Record<string, unknown> {
@@ -1973,290 +2826,60 @@ export function encodeQuestionOption(v: QuestionOption): Record<string, unknown>
   };
 }
 
-/** An answer a request takes, by name. */
-export type RequestAnswer = "deny" | "approveOnce" | "approveForSession" | "denyWithNote" | "cancelTask" | "reply" | "dismiss" | RequestAnswerUnknown;
+/**
+ * An answer that lets the bot go on with what it asked. A client offers one only after it
+ * showed the whole request. A value this build does not know is never offered.
+ */
+export type Approval = "approveOnce" | "approveForSession" | "reply" | ApprovalUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
-export interface RequestAnswerUnknown {
+export interface ApprovalUnknown {
   readonly raw: string;
 }
-export function decodeRequestAnswer(j: unknown, at = "$"): RequestAnswer {
+export function decodeApproval(j: unknown, at = "$"): Approval {
+  const s = text(j, at, 64);
+  switch (s) {
+    case "approveOnce":
+    case "approveForSession":
+    case "reply":
+      return s;
+    default:
+      return { raw: s };
+  }
+}
+export function encodeApproval(v: Approval): string {
+  return typeof v === "string" ? v : v.raw;
+}
+
+/**
+ * An answer that stops or skips what the bot asked. Safe to offer whatever the request
+ * asks. A value this build does not know is never offered.
+ */
+export type Refusal = "deny" | "denyWithNote" | "cancelTask" | "dismiss" | RefusalUnknown;
+/** A value this build does not know, sent by a newer one. Keeps the value. */
+export interface RefusalUnknown {
+  readonly raw: string;
+}
+export function decodeRefusal(j: unknown, at = "$"): Refusal {
   const s = text(j, at, 64);
   switch (s) {
     case "deny":
-    case "approveOnce":
-    case "approveForSession":
     case "denyWithNote":
     case "cancelTask":
-    case "reply":
     case "dismiss":
       return s;
     default:
       return { raw: s };
   }
 }
-export function encodeRequestAnswer(v: RequestAnswer): string {
-  return typeof v === "string" ? v : v.raw;
-}
-
-/** What happened while the owner was away, counted by kind. */
-export interface AwayNotice {
-  /** When the owner was last here. */
-  readonly since: Timestamp;
-  /** One count per kind, each kind at most once. A kind with nothing to count is left out. */
-  readonly counts: readonly AwayCount[];
-}
-export function decodeAwayNotice(j: unknown, at = "$"): AwayNotice {
-  const o = obj(j, at);
-  return {
-    since: (text(need(o, "since", at), `${at}.since`, 40) as Timestamp),
-    counts: arr(need(o, "counts", at), `${at}.counts`, 16).map((x0, i0) => decodeAwayCount(x0, `${at}.counts[${i0}]`)),
-  };
-}
-export function encodeAwayNotice(v: AwayNotice): Record<string, unknown> {
-  return {
-    since: v.since,
-    counts: v.counts.map((x0) => encodeAwayCount(x0)),
-  };
-}
-
-export interface AwayCount {
-  readonly kind: AwayKind;
-  readonly count: number;
-}
-export function decodeAwayCount(j: unknown, at = "$"): AwayCount {
-  const o = obj(j, at);
-  return {
-    kind: decodeAwayKind(need(o, "kind", at), `${at}.kind`),
-    count: int(need(o, "count", at), `${at}.count`, 0, 4294967295),
-  };
-}
-export function encodeAwayCount(v: AwayCount): Record<string, unknown> {
-  return {
-    kind: encodeAwayKind(v.kind),
-    count: v.count,
-  };
-}
-
-/** What a notice after time away counts. */
-export type AwayKind = "messages" | "requests" | "tasksFinished" | "failures" | AwayKindUnknown;
-/** A value this build does not know, sent by a newer one. Keeps the value. */
-export interface AwayKindUnknown {
-  readonly raw: string;
-}
-export function decodeAwayKind(j: unknown, at = "$"): AwayKind {
-  const s = text(j, at, 64);
-  switch (s) {
-    case "messages":
-    case "requests":
-    case "tasksFinished":
-    case "failures":
-      return s;
-    default:
-      return { raw: s };
-  }
-}
-export function encodeAwayKind(v: AwayKind): string {
+export function encodeRefusal(v: Refusal): string {
   return typeof v === "string" ? v : v.raw;
 }
 
 /**
- * A message in a channel.
- *
- * Its text is plain text. A client shows it as it is and never reads markup in it.
+ * Why the service did not apply a command. A client treats a reason it does not know as a
+ * refusal it must not retry.
  */
-export interface Message {
-  readonly messageId: MessageId;
-  readonly channelId: ChannelId;
-  readonly author: Author;
-  /** When the service took the message in. A message being written has the time it started. */
-  readonly sentAt: Timestamp;
-  /** The whole text so far. While the message is `writing`, more arrives in `messageDelta`. */
-  readonly text: string;
-  readonly attachments: readonly AttachmentRef[];
-  /** Absent when the message answers nothing in particular. */
-  readonly replyTo?: MessageId;
-  /** Always present. Null until the message is edited. */
-  readonly editedAt: Timestamp | null;
-  /** From an emoji to the reactions made with it. */
-  readonly reactions: Readonly<Record<string, Reaction>>;
-  /**
-   * The `postMessage` command that made this message. Present only on a message the owner
-   * posted from a client, so the client that sent it can replace its own echo.
-   */
-  readonly commandId?: CommandId;
-  readonly state: MessageState;
-}
-export function decodeMessage(j: unknown, at = "$"): Message {
-  const o = obj(j, at);
-  const $replyTo = own(o, "replyTo");
-  const $editedAt = need(o, "editedAt", at);
-  const $commandId = own(o, "commandId");
-  return {
-    messageId: (text(need(o, "messageId", at), `${at}.messageId`, 128) as MessageId),
-    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 128) as ChannelId),
-    author: decodeAuthor(need(o, "author", at), `${at}.author`),
-    sentAt: (text(need(o, "sentAt", at), `${at}.sentAt`, 40) as Timestamp),
-    text: text(need(o, "text", at), `${at}.text`, 65536),
-    attachments: arr(need(o, "attachments", at), `${at}.attachments`, 20).map((x0, i0) => decodeAttachmentRef(x0, `${at}.attachments[${i0}]`)),
-    ...($replyTo === undefined || $replyTo === null ? {} : { replyTo: (text($replyTo, `${at}.replyTo`, 128) as MessageId) }),
-    editedAt: $editedAt === null ? null : (text($editedAt, `${at}.editedAt`, 40) as Timestamp),
-    reactions: record(obj(need(o, "reactions", at), `${at}.reactions`), `${at}.reactions`, 64, 32, (x0, k0) => decodeReaction(x0, `${at}.reactions.${k0}`)),
-    ...($commandId === undefined || $commandId === null ? {} : { commandId: (text($commandId, `${at}.commandId`, 128) as CommandId) }),
-    state: decodeMessageState(need(o, "state", at), `${at}.state`),
-  };
-}
-export function encodeMessage(v: Message): Record<string, unknown> {
-  return {
-    messageId: v.messageId,
-    channelId: v.channelId,
-    author: encodeAuthor(v.author),
-    sentAt: v.sentAt,
-    text: v.text,
-    attachments: v.attachments.map((x0) => encodeAttachmentRef(x0)),
-    ...(v.replyTo === undefined ? {} : { replyTo: v.replyTo }),
-    editedAt: v.editedAt === null ? null : v.editedAt,
-    reactions: Object.fromEntries(Object.entries(v.reactions).map(([k0, x0]) => [k0, encodeReaction(x0)])),
-    ...(v.commandId === undefined ? {} : { commandId: v.commandId }),
-    state: encodeMessageState(v.state),
-  };
-}
-
-/** Whether a message is whole. */
-export type MessageState = "complete" | "writing" | "failed" | MessageStateUnknown;
-/** A value this build does not know, sent by a newer one. Keeps the value. */
-export interface MessageStateUnknown {
-  readonly raw: string;
-}
-export function decodeMessageState(j: unknown, at = "$"): MessageState {
-  const s = text(j, at, 64);
-  switch (s) {
-    case "complete":
-    case "writing":
-    case "failed":
-      return s;
-    default:
-      return { raw: s };
-  }
-}
-export function encodeMessageState(v: MessageState): string {
-  return typeof v === "string" ? v : v.raw;
-}
-
-/** Who or what ended a request, tagged by `by`. */
-export type Resolution = ClientAnswer | EngineAnswer | ResolutionExpired | ResolutionWithdrawn | ResolutionUnknown;
-/** A way this build does not know. Keeps every field that arrived. */
-export interface ResolutionUnknown {
-  readonly by: "$unknown";
-  readonly raw: Readonly<Record<string, unknown>>;
-}
-export function decodeResolution(j: unknown, at = "$"): Resolution {
-  const o = obj(j, at);
-  switch (tagOf(o, "by", at)) {
-    case "client":
-      return decodeClientAnswer(o, at);
-    case "engine":
-      return decodeEngineAnswer(o, at);
-    case "expired":
-      return decodeResolutionExpired(o, at);
-    case "withdrawn":
-      return decodeResolutionWithdrawn(o, at);
-    default:
-      return { by: "$unknown", raw: unknownMember(o, at, 4, 256) };
-  }
-}
-export function encodeResolution(v: Resolution): Record<string, unknown> {
-  switch (v.by) {
-    case "client":
-      return encodeClientAnswer(v);
-    case "engine":
-      return encodeEngineAnswer(v);
-    case "expired":
-      return encodeResolutionExpired(v);
-    case "withdrawn":
-      return encodeResolutionWithdrawn(v);
-    case "$unknown":
-      return v.raw;
-  }
-}
-/**
- * The owner answered from a client. The client that sent `commandId` is the one that
- * answered; every other client learns that someone else did.
- */
-export interface ClientAnswer {
-  readonly by: "client";
-  readonly commandId: CommandId;
-  readonly answer: RequestAnswer;
-}
-export function decodeClientAnswer(j: unknown, at = "$"): ClientAnswer {
-  const o = obj(j, at);
-  if (tagOf(o, "by", at) !== "client") fail(`${at}.by`, "expected client");
-  return {
-    by: "client",
-    commandId: (text(need(o, "commandId", at), `${at}.commandId`, 128) as CommandId),
-    answer: decodeRequestAnswer(need(o, "answer", at), `${at}.answer`),
-  };
-}
-export function encodeClientAnswer(v: ClientAnswer): Record<string, unknown> {
-  return {
-    by: "client",
-    commandId: v.commandId,
-    answer: encodeRequestAnswer(v.answer),
-  };
-}
-/** The owner answered in the engine's own app. */
-export interface EngineAnswer {
-  readonly by: "engine";
-  readonly answer: RequestAnswer;
-}
-export function decodeEngineAnswer(j: unknown, at = "$"): EngineAnswer {
-  const o = obj(j, at);
-  if (tagOf(o, "by", at) !== "engine") fail(`${at}.by`, "expected engine");
-  return {
-    by: "engine",
-    answer: decodeRequestAnswer(need(o, "answer", at), `${at}.answer`),
-  };
-}
-export function encodeEngineAnswer(v: EngineAnswer): Record<string, unknown> {
-  return {
-    by: "engine",
-    answer: encodeRequestAnswer(v.answer),
-  };
-}
-/** Nobody answered in time. */
-export interface ResolutionExpired {
-  readonly by: "expired";
-}
-export function decodeResolutionExpired(j: unknown, at = "$"): ResolutionExpired {
-  const o = obj(j, at);
-  if (tagOf(o, "by", at) !== "expired") fail(`${at}.by`, "expected expired");
-  return {
-    by: "expired",
-  };
-}
-export function encodeResolutionExpired(_v: ResolutionExpired): Record<string, unknown> {
-  return {
-    by: "expired",
-  };
-}
-/** The bot no longer needs an answer: its work stopped or moved on. */
-export interface ResolutionWithdrawn {
-  readonly by: "withdrawn";
-}
-export function decodeResolutionWithdrawn(j: unknown, at = "$"): ResolutionWithdrawn {
-  const o = obj(j, at);
-  if (tagOf(o, "by", at) !== "withdrawn") fail(`${at}.by`, "expected withdrawn");
-  return {
-    by: "withdrawn",
-  };
-}
-export function encodeResolutionWithdrawn(_v: ResolutionWithdrawn): Record<string, unknown> {
-  return {
-    by: "withdrawn",
-  };
-}
-
-/** Why the service did not apply a command. */
-export type CommandRejection = "unknownCommand" | "notFound" | "notOffered" | "invalid" | "busy" | CommandRejectionUnknown;
+export type CommandRejection = "unknownCommand" | "unsupportedVersion" | "helloFirst" | "notFound" | "notOffered" | "requestEnded" | "notShown" | "idReused" | "invalid" | "busy" | CommandRejectionUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
 export interface CommandRejectionUnknown {
   readonly raw: string;
@@ -2265,8 +2888,13 @@ export function decodeCommandRejection(j: unknown, at = "$"): CommandRejection {
   const s = text(j, at, 64);
   switch (s) {
     case "unknownCommand":
+    case "unsupportedVersion":
+    case "helloFirst":
     case "notFound":
     case "notOffered":
+    case "requestEnded":
+    case "notShown":
+    case "idReused":
     case "invalid":
     case "busy":
       return s;

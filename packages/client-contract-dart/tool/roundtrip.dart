@@ -21,10 +21,21 @@ final _codecs = <String, _Codec>{
     describe: (j) => describeCommand(CommandEnvelope.fromJson(j)),
     roundTrip: (j) => CommandEnvelope.fromJson(j).toJson(),
   ),
+  // An event or a reply is read as a client reads any frame from the service, and must be the
+  // envelope recorded.
   'event': (
-    describe: (j) => describeEvent(EventEnvelope.fromJson(j)),
-    roundTrip: (j) => EventEnvelope.fromJson(j).toJson(),
+    describe: (j) => describeEvent(_frame<EventEnvelope>(j)),
+    roundTrip: (j) => _frame<EventEnvelope>(j).toJson(),
   ),
+  'reply': (
+    describe: (j) => describeReply(_frame<ReplyEnvelope>(j)),
+    roundTrip: (j) => _frame<ReplyEnvelope>(j).toJson(),
+  ),
+};
+
+T _frame<T extends ServiceFrame>(Object? j) => switch (ServiceFrame.fromJson(j)) {
+  final T frame => frame,
+  _ => throw ContractDecodeError(r'$', 'expected a frame of $T'),
 };
 
 void main(List<String> args) {

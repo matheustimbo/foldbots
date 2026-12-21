@@ -288,6 +288,21 @@ export function readSchema(schema) {
       only(d, where, ["anyOf", "description"]);
       const read = d.anyOf.every((m) => isSchema(m) && m.type === "string") ? readEnum : readUnion;
       types[name] = { ...read(name, d, where), doc, where };
+    } else if (Array.isArray(d.oneOf)) {
+      // A choice between whole frames, told apart by a key only one of them has.
+      only(d, where, ["oneOf", "x-keys", "description"]);
+      const keys = d["x-keys"];
+      if (!Array.isArray(keys) || keys.length !== d.oneOf.length || keys.some((k) => typeof k !== "string" || !FIELD_NAME.test(k))) {
+        unsupported(pointer(where, "x-keys"), "a choice needs one camelCase key per member, in the order of its members");
+      }
+      const members = d.oneOf.map((m, i) => {
+        const at = pointer(where, "oneOf", i);
+        if (!isSchema(m) || m.$ref === undefined) unsupported(at, "a choice member is a $ref to a struct");
+        only(m, at, ["$ref"]);
+        return { name: refName(m.$ref, pointer(at, "$ref")), key: keys[i], where: at };
+      });
+      if (members.length < 2) unsupported(where, "a choice needs at least two members");
+      types[name] = { kind: "choice", members, doc, where };
     } else if (d.type === "string" && d.enum !== undefined) {
       unsupported(where, "a closed enum: give the Rust enum an `#[serde(untagged)] Unknown(String)` variant");
     } else if (d.type === "string" && d.pattern !== undefined) {
@@ -312,7 +327,7 @@ export function readSchema(schema) {
   const walk = (t) => (t.k === "ref" ? usedAsField.add(t.name) : t.of && walk(t.of));
   for (const t of Object.values(types)) {
     for (const f of t.fields ?? []) walk(f.type);
-    for (const m of t.members ?? []) for (const f of m.fields) walk(f.type);
+    for (const m of t.kind === "union" ? t.members : []) for (const f of m.fields) walk(f.type);
   }
   for (const s of memberStructs.keys()) {
     if (usedAsField.has(s)) unsupported(pointer("#/$defs", s), "a union member struct cannot also be a field type");
@@ -331,13 +346,32 @@ export function readSchema(schema) {
   for (const [name, t] of Object.entries(types)) {
     if (t.kind === "enum") declare(`${name}Known`, t.where);
     if (t.kind === "enum" || t.kind === "union") declare(`${name}Unknown`, t.where);
-    for (const m of t.members ?? []) declare(m.name, m.where);
+    for (const m of t.kind === "union" ? t.members : []) declare(m.name, m.where);
   }
 
   const roots = schema["x-roots"] ?? [];
   if (!Array.isArray(roots)) unsupported("#/x-roots", "expected an array of type names");
   roots.forEach((root, i) => types[root] ?? unsupported(pointer("#/x-roots", i), `root ${root} is not a type`));
-  return { version, limits, roots: new Set(roots), types };
+
+  // Each member of a choice is a root struct of its own, and its key is a required field that no
+  // other member has, so the key alone tells a frame's member, in decoding and in encoding.
+  const choiceOf = new Map();
+  for (const [name, t] of Object.entries(types)) {
+    if (t.kind !== "choice") continue;
+    if (!roots.includes(name)) unsupported(t.where, "a choice is a whole frame: list it in x-roots");
+    for (const m of t.members) {
+      const member = types[m.name];
+      if (member?.kind !== "object") unsupported(m.where, `${m.name} is not a struct`);
+      if (!roots.includes(m.name)) unsupported(m.where, `${m.name} is a whole frame: list it in x-roots`);
+      if (choiceOf.has(m.name)) unsupported(m.where, `${m.name} is already a member of ${choiceOf.get(m.name)}`);
+      choiceOf.set(m.name, name);
+      if (!member.fields.some((f) => f.name === m.key && f.presence === "required")) unsupported(m.where, `${m.name} needs the required field ${m.key}`);
+      for (const other of t.members) {
+        if (other !== m && types[other.name]?.fields?.some((f) => f.name === m.key)) unsupported(other.where, `${other.name} has the field ${m.key}, which tells ${m.name} apart`);
+      }
+    }
+  }
+  return { version, limits, roots: new Set(roots), choiceOf, types };
 }
 
 // ---------- shared ----------
@@ -627,6 +661,19 @@ function typescript({ version, limits, roots, types }) {
       case "object":
         out.push(struct(name, t.fields, t.doc));
         break;
+      case "choice": {
+        const keys = t.members.map((m) => m.key);
+        const [last] = t.members.slice(-1);
+        out.push(...jsdoc(t.doc), `export type ${name} = ${t.members.map((m) => m.name).join(" | ")};`);
+        out.push(`export function decode${name}(j: unknown, at = "$"): ${name} {`, `  const o = obj(j, at);`);
+        out.push(`  if (${JSON.stringify(keys)}.filter((k) => Object.hasOwn(o, k)).length !== 1) fail(at, ${JSON.stringify(`expected exactly one of ${keys.join(", ")}`)});`);
+        for (const m of t.members.slice(0, -1)) out.push(`  if (Object.hasOwn(o, ${JSON.stringify(m.key)})) return decode${m.name}(o, at);`);
+        out.push(`  return decode${last.name}(o, at);`, `}`);
+        out.push(`export function encode${name}(v: ${name}): Record<string, unknown> {`);
+        for (const m of t.members.slice(0, -1)) out.push(`  if (${JSON.stringify(m.key)} in v) return encode${m.name}(v);`);
+        out.push(`  return encode${last.name}(v);`, `}`);
+        break;
+      }
       case "union": {
         const tag = JSON.stringify(t.tag);
         out.push(...jsdoc(t.doc), `export type ${name} = ${[...t.members.map((m) => m.name), `${name}Unknown`].join(" | ")};`);
@@ -668,7 +715,7 @@ const dartField = (n) => (DART_FIELD_TAKEN.has(n) ? `${n}_` : n);
 const dartEnumValue = (n) => (DART_ENUM_TAKEN.has(n) ? `${n}_` : n);
 const dartStr = (s) => `'${s.replaceAll("\\", "\\\\").replaceAll("'", "\\'").replaceAll("$", "\\$")}'`;
 
-function dart({ version, limits, roots, types }) {
+function dart({ version, limits, roots, choiceOf, types }) {
   const kindOf = (name) => types[name].kind;
   const dType = (t) => {
     switch (t.k) {
@@ -935,8 +982,19 @@ function dart({ version, limits, roots, types }) {
         out.push(`final class ${name}Unknown implements ${name} {`, `  const ${name}Unknown(this.raw);`, `  final String raw;`, `  @override`, `  String toJson() => raw;`, `}`);
         break;
       case "object":
-        out.push(struct(name, t.fields, t.doc));
+        // A member of a choice extends it, so a frame decodes to one sealed type.
+        out.push(struct(name, t.fields, t.doc, choiceOf.get(name)));
         break;
+      case "choice": {
+        const keys = t.members.map((m) => dartStr(m.key)).join(", ");
+        out.push(...doc(t.doc), `sealed class ${name} {`, `  const ${name}();`);
+        out.push(`  factory ${name}.fromJson(Object? j, [String at = r'$']) {`, `    final o = _obj(j, at);`);
+        out.push(`    final keys = [for (final k in const [${keys}]) if (o.containsKey(k)) k];`, `    return switch (keys) {`);
+        for (const m of t.members) out.push(`      [${dartStr(m.key)}] => ${m.name}.fromJson(o, at),`);
+        out.push(`      _ => _fail(at, ${dartStr(`expected exactly one of ${t.members.map((m) => m.key).join(", ")}`)}),`, `    };`, `  }`);
+        out.push(`  Map<String, Object?> toJson();`, `}`);
+        break;
+      }
       case "union":
         out.push(...doc(t.doc), `sealed class ${name} {`, `  const ${name}();`);
         out.push(`  factory ${name}.fromJson(Object? j, [String at = r'$']) {`, `    final o = _obj(j, at);`, `    return switch (_tag(o, ${dartStr(t.tag)}, at)) {`);

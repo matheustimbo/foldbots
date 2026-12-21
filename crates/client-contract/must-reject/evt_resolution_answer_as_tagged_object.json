@@ -1,5 +1,5 @@
 {
-  "seq": "120",
+  "seq": "130",
   "at": "2026-12-19T10:00:00Z",
   "event": {
     "type": "botRequestResolved",
@@ -7,7 +7,7 @@
     "channelId": "ch_bento",
     "resolution": {
       "by": "client",
-      "commandId": "cmd_answer_1",
+      "clientId": "client_web_1",
       "answer": {
         "approveOnce": null
       }

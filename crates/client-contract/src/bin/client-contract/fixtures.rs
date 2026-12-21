@@ -21,6 +21,7 @@ pub enum Case {
     ContentByReference,
     UnknownCommandKind,
     UnknownEventKind,
+    UnknownReplyKind,
     UnknownUnionMember,
     UnknownEnumValue,
     UnknownField,
@@ -29,7 +30,7 @@ pub enum Case {
 
 impl Case {
     #[cfg(test)]
-    pub const ALL: [Case; 15] = [
+    pub const ALL: [Case; 16] = [
         Case::Absent,
         Case::Null,
         Case::U64AboveSafeInteger,
@@ -41,6 +42,7 @@ impl Case {
         Case::ContentByReference,
         Case::UnknownCommandKind,
         Case::UnknownEventKind,
+        Case::UnknownReplyKind,
         Case::UnknownUnionMember,
         Case::UnknownEnumValue,
         Case::UnknownField,
@@ -60,6 +62,7 @@ impl Case {
             Case::ContentByReference => "contentByReference",
             Case::UnknownCommandKind => "unknownCommandKind",
             Case::UnknownEventKind => "unknownEventKind",
+            Case::UnknownReplyKind => "unknownReplyKind",
             Case::UnknownUnionMember => "unknownUnionMember",
             Case::UnknownEnumValue => "unknownEnumValue",
             Case::UnknownField => "unknownField",
@@ -72,6 +75,17 @@ impl Case {
 pub enum Envelope {
     Command,
     Event,
+    Reply,
+}
+
+impl Envelope {
+    pub fn name(self) -> &'static str {
+        match self {
+            Envelope::Command => "command",
+            Envelope::Event => "event",
+            Envelope::Reply => "reply",
+        }
+    }
 }
 
 pub struct Fixture {
@@ -338,9 +352,14 @@ fn unknown_fields() -> Fixture {
     fixture
 }
 
+/// The id a client gives a fixture's command: random enough for the service, and readable.
+pub fn command_id(name: &str) -> CommandId {
+    CommandId(format!("{name}-0f3a9c2e7b5d"))
+}
+
 pub fn command(name: &'static str, cases: &[Case], command: Command) -> Fixture {
     let envelope = CommandEnvelope {
-        command_id: CommandId(format!("cmd_{name}")),
+        command_id: command_id(name),
         command,
     };
     Fixture {
@@ -360,6 +379,20 @@ pub fn event(name: &'static str, cases: &[Case], seq: u64, event: Event) -> Fixt
     Fixture {
         name,
         envelope: Envelope::Event,
+        cases: cases.to_vec(),
+        json: to_json(&envelope),
+    }
+}
+
+pub fn reply(name: &'static str, cases: &[Case], command: &str, reply: Reply) -> Fixture {
+    let envelope = ReplyEnvelope {
+        command_id: command_id(command),
+        at: Timestamp("2026-12-19T10:00:00Z".into()),
+        reply,
+    };
+    Fixture {
+        name,
+        envelope: Envelope::Reply,
         cases: cases.to_vec(),
         json: to_json(&envelope),
     }

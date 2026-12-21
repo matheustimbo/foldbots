@@ -112,7 +112,8 @@ open_enum!(
 );
 
 open_enum!(
-    /// What a bot is doing now. The avatar shows it.
+    /// What a bot is doing now. The avatar shows it. A value this build does not know is shown
+    /// as an activity it cannot name, never as `idle`.
     BotActivity {
         /// Nothing in progress. The bot is free.
         Idle = "idle",

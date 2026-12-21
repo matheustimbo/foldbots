@@ -1,6 +1,7 @@
 // Replays every recorded sequence with the generated Dart and compares the state a client
-// holds at the end with the one the sequence expects. The client rules of the stream are on
-// EventEnvelope in crates/client-contract/src/event.rs. Mirrors check/replay.ts.
+// holds at the end with the one the sequence expects. The client rules of the stream are written
+// on EventEnvelope in crates/client-contract/src/event.rs, on the events and replies they name,
+// and the replayed state on crates/client-contract/src/bin/client-contract/sequences.rs.
 //
 //   dart run tool/replay.dart <sequences-dir>
 
@@ -89,21 +90,36 @@ final class _Channel {
 
 /// The state a client holds after the steps, in the shape of a sequence's `expected`.
 Map<String, Object?> replay(List<Object?> steps) {
-  var position = BigInt.from(-1);
+  BigInt? position;
   var ignored = 0;
+  String? clientId;
+  final stale = <String>{};
   var bots = <String, String>{};
   var channels = <String, _Channel>{};
-  var requests = <String>[];
-  // The `before` of each readMessages sent, by command id: a page either replaces the newest
-  // history or goes in front of what the client holds.
-  final reads = <String, MessageId?>{};
-  _Held? message(MessageId id) {
-    for (final channel in channels.values) {
-      for (final m in channel.page ?? const <_Held>[]) {
-        if (m.messageId == id.value) return m;
-      }
+  var requests = <({String id, String? detail})>[];
+  Map<String, Object?>? away;
+  final commands = <String, String>{};
+  // Whether each readMessages sent asked for the newest page, by command id: the newest page
+  // replaces what the client holds, an older one goes in front of it.
+  final newest = <String, bool>{};
+
+  // An event that names a bot, channel, or request the client should hold and does not.
+  void lost() => stale.add('state');
+  _Held? message(ChannelId channel, MessageId id) {
+    for (final m in channels[channel.value]?.page ?? const <_Held>[]) {
+      if (m.messageId == id.value) return m;
     }
     return null;
+  }
+
+  void end(ChannelId channel, MessageId id, int length, String to) {
+    final m = message(channel, id);
+    if (m == null || m.state != 'writing') return;
+    if (m.text.runes.length == length) {
+      m.state = to;
+    } else {
+      stale.add('page ${channel.value}');
+    }
   }
 
   for (final raw in steps) {
@@ -112,7 +128,7 @@ Map<String, Object?> replay(List<Object?> steps) {
       case 'send':
         final envelope = CommandEnvelope.fromJson(step['envelope']);
         if (envelope.command case ReadMessages(:final before)) {
-          reads[envelope.commandId.value] = before;
+          newest[envelope.commandId.value] = before == null;
         }
         continue;
       case 'receive':
@@ -120,67 +136,148 @@ Map<String, Object?> replay(List<Object?> steps) {
       default:
         continue; // connect and disconnect change nothing held
     }
-    final envelope = EventEnvelope.fromJson(step['envelope']);
-    final event = envelope.event;
-    if (event is StateRead) {
-      position = envelope.seq;
-      bots = {for (final b in event.bots) b.botId.value: b.activity.toJson()};
-      channels = {
-        for (final c in event.channels) c.channelId.value: _Channel(c),
-      };
-      requests = [for (final r in event.requests) r.requestId.value];
-      continue;
-    }
-    if (envelope.seq <= position) {
-      ignored++;
-      continue;
-    }
-    position = envelope.seq;
-    switch (event) {
-      case MessagesRead(:final commandId, :final channelId, :final messages):
-        final channel = channels[channelId.value];
-        if (channel == null) break;
-        final page = messages.map(_Held.new).toList();
-        channel.page = reads[commandId.value] == null
-            ? page
-            : [...page, ...?channel.page];
-      case MessageCreated(message: final m):
-        final channel = channels[m.channelId.value];
-        if (channel == null) break;
-        channel.lastMessageId = m.messageId.value;
-        channel.page
-          ?..removeWhere((h) => h.messageId == m.messageId.value)
-          ..add(_Held(m));
-      case MessageDelta(:final messageId, :final delta):
-        message(messageId)?.text += delta;
-      case MessageFinished(:final messageId):
-        message(messageId)?.state = 'complete';
-      case MessageFailed(:final messageId):
-        message(messageId)?.state = 'failed';
-      case UnreadChanged(:final channelId, :final unread, :final readUpTo):
-        channels[channelId.value]
-          ?..unread = unread
-          ..readUpTo = readUpTo?.value;
-      case BotChanged(:final bot):
-        bots[bot.botId.value] = bot.activity.toJson();
-      case BotActivityChanged(:final botId, :final activity):
-        bots[botId.value] = activity.toJson();
-      case BotRequestOpened(:final request):
-        requests.add(request.requestId.value);
-      case BotRequestResolved(:final requestId):
-        requests.remove(requestId.value);
-      default:
-        break; // nothing the replayed state holds
+    switch (ServiceFrame.fromJson(step['envelope'])) {
+      case ReplyEnvelope(:final commandId, :final reply):
+        var outcome = 'answered';
+        switch (reply) {
+          case Welcome(clientId: final id):
+            clientId = id.value;
+          case StateRead():
+            position = reply.position;
+            stale.clear();
+            bots = {
+              for (final b in reply.bots) b.botId.value: b.activity.toJson(),
+            };
+            channels = {
+              for (final c in reply.channels) c.channelId.value: _Channel(c),
+            };
+            requests = [
+              for (final r in reply.requests)
+                (id: r.requestId.value, detail: null),
+            ];
+            away = switch (reply.away) {
+              null => null,
+              final a => {'since': a.since.value, 'dismissed': a.dismissed},
+            };
+          case MessagesRead(:final channelId, :final messages):
+            final channel = channels[channelId.value];
+            if (channel == null) break;
+            final page = messages.map(_Held.new).toList();
+            if (newest[commandId.value] ?? true) {
+              channel.page = page;
+              stale.remove('page ${channelId.value}');
+            } else {
+              channel.page = [...page, ...?channel.page];
+            }
+          case RequestRead(:final request):
+            final i = requests.indexWhere(
+              (r) => r.id == request.requestId.value,
+            );
+            if (i >= 0) {
+              requests[i] = (
+                id: request.requestId.value,
+                detail: request.detail.toJson()['kind'] as String?,
+              );
+            }
+          case CommandAccepted(:final alreadyApplied):
+            outcome = alreadyApplied ? 'alreadyApplied' : 'accepted';
+          case CommandRejected(:final reason):
+            outcome = 'rejected ${reason.toJson()}';
+          case ReplyUnknown():
+            break; // a reply this build does not know still answers the command
+        }
+        commands[commandId.value] = outcome;
+      case EventEnvelope(:final seq, :final event):
+        if (position case final p? when seq <= p) {
+          ignored++;
+          continue;
+        }
+        position = seq;
+        switch (event) {
+          case MessageCreated(message: final m):
+            final channel = channels[m.channelId.value];
+            if (channel == null) {
+              lost();
+            } else {
+              channel.page
+                ?..removeWhere((h) => h.messageId == m.messageId.value)
+                ..add(_Held(m));
+            }
+          case MessageAppended(
+            :final channelId,
+            :final messageId,
+            :final offset,
+            :final text,
+          ):
+            if (!channels.containsKey(channelId.value)) {
+              lost();
+              break;
+            }
+            final m = message(channelId, messageId);
+            if (m == null || m.state != 'writing') break;
+            final length = m.text.runes.length;
+            if (offset == length) {
+              m.text += text;
+            } else if (offset + text.runes.length > length) {
+              stale.add('page ${channelId.value}');
+            }
+          case MessageFinished(:final channelId, :final messageId, :final length):
+            end(channelId, messageId, length, 'complete');
+          case MessageFailed(:final channelId, :final messageId, :final length):
+            end(channelId, messageId, length, 'failed');
+          case ChannelPreviewChanged(:final channelId, :final preview):
+            final channel = channels[channelId.value];
+            if (channel == null) {
+              lost();
+            } else {
+              channel.lastMessageId = preview.messageId.value;
+            }
+          case UnreadChanged(:final channelId, :final unread, :final readUpTo):
+            final channel = channels[channelId.value];
+            if (channel == null) {
+              lost();
+            } else {
+              channel
+                ..unread = unread
+                ..readUpTo = readUpTo?.value;
+            }
+          case BotChanged(:final bot):
+            bots[bot.botId.value] = bot.activity.toJson();
+          case BotActivityChanged(:final botId, :final activity):
+            if (!bots.containsKey(botId.value)) {
+              lost();
+            } else {
+              bots[botId.value] = activity.toJson();
+            }
+          case BotRequestOpened(:final request):
+            if (!requests.any((r) => r.id == request.requestId.value)) {
+              requests.add((id: request.requestId.value, detail: null));
+            }
+          case BotRequestResolved(:final requestId):
+            final before = requests.length;
+            requests.removeWhere((r) => r.id == requestId.value);
+            if (requests.length == before) lost();
+          case AwayDismissed(:final since):
+            if (away?['since'] == since.value) away!['dismissed'] = true;
+          default:
+            break; // version 1 kinds, and kinds this build does not know
+        }
     }
   }
   return {
-    'position': position.toString(),
+    'clientId': clientId,
+    'position': position?.toString() ?? '',
     'ignored': ignored,
+    'stale': stale.toList()..sort(),
     'bots': bots,
     'channels': {
       for (final MapEntry(:key, :value) in channels.entries)
         key: value.toJson(),
     },
-    'requests': requests,
+    'requests': [
+      for (final r in requests) {'requestId': r.id, 'detail': r.detail},
+    ],
+    'away': away,
+    'commands': commands,
   };
 }

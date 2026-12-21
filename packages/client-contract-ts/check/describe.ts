@@ -7,6 +7,7 @@
 import {
   BotId,
   ChannelId,
+  type Approval,
   type Author,
   type AwayKind,
   type AwayNotice,
@@ -25,6 +26,8 @@ import {
   type Message,
   type MessageState,
   type Mouth,
+  type Refusal,
+  type ReplyEnvelope,
   type RequestAnswer,
   type RequestDetail,
   type RequestReply,
@@ -56,6 +59,11 @@ export function describeCommand(envelope: CommandEnvelope): string {
       return "markRead";
     case "answerBotRequest":
       return `answerBotRequest ${reply(command.reply)}`;
+    case "hello":
+    case "readState":
+    case "readRequest":
+    case "dismissAway":
+      return command.type;
     case "$unknown":
       return unknown(command.raw, "type");
     default:
@@ -74,36 +82,54 @@ export function describeEvent(envelope: EventEnvelope): string {
       return `taskStateChanged ${taskState(event.state)}`;
     case "authorizationPending":
       return "authorizationPending";
-    case "stateRead":
-      return [
-        "stateRead",
-        ...event.bots.map(bot),
-        ...event.channels.map(channel),
-        ...event.requests.map(request),
-        away(event.away),
-      ].join(" ");
-    case "messagesRead":
-      return ["messagesRead", ...event.messages.map(message)].join(" ");
     case "messageCreated":
       return `messageCreated ${message(event.message)}`;
+    case "messageAppended":
     case "messageFinished":
     case "messageFailed":
     case "unreadChanged":
+    case "botRequestOpened":
+    case "awayDismissed":
       return event.type;
+    case "channelPreviewChanged":
+      return `channelPreviewChanged ${author(event.preview.author)}`;
     case "botChanged":
       return `botChanged ${bot(event.bot)}`;
     case "botActivityChanged":
       return `botActivityChanged ${activity(event.activity)}`;
-    case "botRequestOpened":
-      return `botRequestOpened ${request(event.request)}`;
     case "botRequestResolved":
       return `botRequestResolved ${resolution(event.resolution)}`;
-    case "commandRejected":
-      return `commandRejected ${rejection(event.reason)}`;
     case "$unknown":
       return unknown(event.raw, "type");
     default:
       return exhaustive(event);
+  }
+}
+
+export function describeReply(envelope: ReplyEnvelope): string {
+  const reply = envelope.reply;
+  switch (reply.type) {
+    case "welcome":
+    case "commandAccepted":
+      return reply.type;
+    case "stateRead":
+      return [
+        "stateRead",
+        ...reply.bots.map(bot),
+        ...reply.channels.map(channel),
+        ...reply.requests.map(() => "request"),
+        away(reply.away),
+      ].join(" ");
+    case "messagesRead":
+      return ["messagesRead", ...reply.messages.map(message)].join(" ");
+    case "requestRead":
+      return `requestRead ${request(reply.request)}`;
+    case "commandRejected":
+      return `commandRejected ${rejection(reply.reason)}`;
+    case "$unknown":
+      return unknown(reply.raw, "type");
+    default:
+      return exhaustive(reply);
   }
 }
 
@@ -270,7 +296,32 @@ function messageState(value: MessageState): string {
 }
 
 function request(value: BotRequest): string {
-  return ["request", detail(value.detail), ...value.answers.map(answer)].join(" ");
+  return ["request", detail(value.detail), ...value.approvals.map(approval), ...value.refusals.map(refusal)].join(" ");
+}
+
+function approval(value: Approval): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "approveOnce":
+    case "approveForSession":
+    case "reply":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function refusal(value: Refusal): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "deny":
+    case "denyWithNote":
+    case "cancelTask":
+    case "dismiss":
+      return value;
+    default:
+      return exhaustive(value);
+  }
 }
 
 function detail(value: RequestDetail): string {
@@ -329,6 +380,7 @@ function resolution(value: Resolution): string {
       return `${value.by} ${answer(value.answer)}`;
     case "expired":
     case "withdrawn":
+    case "taskCancelled":
       return value.by;
     case "$unknown":
       return unknown(value.raw, "by");
@@ -358,8 +410,13 @@ function rejection(value: CommandRejection): string {
   if (typeof value !== "string") return `?${value.raw}`;
   switch (value) {
     case "unknownCommand":
+    case "unsupportedVersion":
+    case "helloFirst":
     case "notFound":
     case "notOffered":
+    case "requestEnded":
+    case "notShown":
+    case "idReused":
     case "invalid":
     case "busy":
       return value;
