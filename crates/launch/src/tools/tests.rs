@@ -288,19 +288,52 @@ fn a_mount_where_the_bot_writes_or_a_layered_folder_is_refused() {
     assert!(error.0.contains("fuse.sshfs"), "{error}");
 }
 
-/// The overflow user stands for root only where root is not mapped: with root mapped, root's
-/// files show as root's and the overflow user is another user, whose files are not trusted.
+/// A tool bound alone, one file from an overlay, sits on an overlay while its folder does not;
+/// a project on an overlay is refused here, not by the filter later.
+#[test]
+fn a_layered_tool_file_or_project_is_refused() {
+    let bot = writes(Path::new("/lab"));
+    let line = |point: &str, kind: &str| format!("9 1 0:9 / {point} rw - {kind} x rw\n");
+    let info = format!(
+        "{}{}",
+        line("/", "btrfs"),
+        line("/opt/tools/git", "overlay")
+    );
+    let error = bot
+        .alone(info.as_bytes(), &[Path::new("/opt/tools/git")])
+        .unwrap_err();
+    assert!(error.0.contains("/opt/tools/git"), "{error}");
+    bot.alone(info.as_bytes(), &[Path::new("/opt/tools/other")])
+        .expect("another tool there is not layered");
+    let info = format!("{}{}", line("/", "btrfs"), line("/lab/project", "overlay"));
+    let error = bot.alone(info.as_bytes(), &[]).unwrap_err();
+    assert!(error.0.contains("/lab/project"), "{error}");
+}
+
+/// The overflow user stands for root only where the host's root is not mapped into this
+/// namespace: a line maps outside id 0 (`uid_map` is inside, outside, count). Under `unshare -r`
+/// (`0 1000 1`, measured in `round7/exp/uidmap.out`) root's files show as the overflow user;
+/// under `1000 0 1` they show as 1000 and the overflow user is someone else.
 #[test]
 fn the_overflow_user_is_root_only_where_root_is_unmapped() {
     assert!(!overflow_may_be_root("         0          0 4294967295\n"));
     assert!(!overflow_may_be_root("0 0 1\n1000 1000 1\n"), "root mapped");
     assert!(
-        !overflow_may_be_root("0 1000 1\n"),
-        "root inside is this user"
+        overflow_may_be_root("         0       1000          1\n"),
+        "unshare -r: the host's root is not mapped"
     );
     assert!(
-        overflow_may_be_root("1000 0 1\n"),
-        "the tests' nested namespace"
+        !overflow_may_be_root("1000 0 1\n"),
+        "the host's root mapped to 1000"
+    );
+    assert!(!overflow_may_be_root("5 0 1\n"), "mapped to any inside id");
+    assert!(
+        !overflow_may_be_root("0 100000 65536\n1 0 1\n"),
+        "a later line"
+    );
+    assert!(
+        overflow_may_be_root("0 100000 65536\n"),
+        "a subordinate range"
     );
     assert!(overflow_may_be_root("1000 1000 1\n"));
     assert!(overflow_may_be_root(""));

@@ -206,6 +206,9 @@
 //!   provider reaches none of them (no process, no signal, no keyring call: the jail's probe
 //!   holds `keyring-*`, `processes`, `signal` and `procroot` through the launcher), but nothing
 //!   here limits what they do themselves.
+//! - A mount made on the host between the launcher's check and the jail's start. The rules of
+//!   [`tools`] on mounts and layers read `mountinfo` once, before the start: a bind or an overlay
+//!   made after that read, at or below a folder the bot writes or a tool's, is not seen.
 //!
 //! # The `.git` filter's list
 //!
