@@ -458,3 +458,43 @@ fn objects_past_the_bound_on_bytes() {
     lab.import("work", false)
         .expect("control: within the bound it goes through");
 }
+
+#[test]
+fn a_fifo_where_a_ref_should_be() {
+    use std::time::{Duration, Instant};
+    let lab = Lab::new();
+    lab.bot_commit("work", &[("a", b"a\n")]);
+    let fifo = lab.bot.join("refs/heads/work");
+    std::fs::remove_file(&fifo).expect("rm");
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &fifo,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::from_raw_mode(0o644),
+        0,
+    )
+    .expect("mkfifo");
+    let before = lab.snapshot();
+    let started = Instant::now();
+    assert!(matches!(lab.tip("work"), Err(Error::Refused(_))));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    lab.assert_untouched(&before);
+    // Control: a naive reader blocks until someone writes; here the test itself opens the other
+    // end to let it go.
+    let reader = std::thread::spawn({
+        let fifo = fifo.clone();
+        move || std::fs::read(fifo)
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !reader.is_finished(),
+        "control: a naive read blocks on the bot's fifo"
+    );
+    drop(
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&fifo)
+            .expect("writer"),
+    );
+    reader.join().expect("reader").expect("read");
+}
