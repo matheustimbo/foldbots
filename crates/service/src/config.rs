@@ -71,13 +71,14 @@
 //!   check; a file of this user's has one name; none sits on, or holds, an overlay or FUSE
 //!   mount; and it is apart from every place of every bot, both ways. A home is judged by a rule
 //!   of its own: never at or below a bot's place, while a bot's place may sit below it, and never
-//!   on an overlay or FUSE mount, while it may hold one, as homes do.
+//!   on an overlay or FUSE mount, while it may hold one, as homes do. A home its group can write
+//!   (mode `0775`) refuses the bot, on purpose: whoever writes there changes the owner's git.
 //!
 //! "Apart" is judged on disk, never by comparing path strings alone: by the device and inode of
 //! each folder above a path, and by `mountinfo`, which sees the folder a bind mount shows: two
 //! paths are apart when neither shows the other's subtree, and when no mount at or below one
 //! shows the same subtree as a mount at or below the other ([`launch::mounts`]). A place or an
-//! owner's path on an overlay or FUSE mount, or holding one, is refused: such a mount shows
+//! owner's path on an overlay, FUSE or eCryptfs mount, or holding one, is refused: such a mount shows
 //! folders of another, a lower or upper folder or a program's, which neither device numbers nor
 //! `mountinfo` tie back to it. The filter's mount at a bot's launcher folder is not a place: the
 //! launcher makes it at each start, in its own mount namespace, after this check; the place is
@@ -85,15 +86,24 @@
 //!
 //! What fails here falls in two kinds. A file that cannot be read or parsed, an owner's path every
 //! bot shares that fails its check, or two bots that share a place, refuse the whole file
-//! ([`ConfigError`]): which bot is right is the owner's to say. A bot whose own places cannot be
-//! resolved or are not apart from each other, whose tools fail their check, or whose provider is
-//! not supported confined, is refused alone ([`Refusal`]) and the others run.
+//! ([`ConfigError`]): which bot is right is the owner's to say. A bot whose own places are not
+//! named as they resolve or are not apart from each other, whose settings or tools fail their
+//! check, or whose provider is not supported confined, is refused alone ([`Refusal`]) and the
+//! others run.
+//!
+//! A bot refused alone keeps its places: its provider from an earlier run may still be alive. So
+//! every bot's places are read and compared before anything else of a bot is judged, and every
+//! owner's path is checked against them too. A place named through a link is compared where the
+//! link leads, one that does not exist yet where it would be. One that cannot be compared (missing
+//! from `launch`, no absolute path, a link that leads nowhere) refuses the whole file. A refused
+//! bot's place on an overlay, FUSE or eCryptfs mount is compared by its path and that mount alone:
+//! what the mount takes from another folder is not seen.
 
 use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use node::{BotId, CredentialKind};
 use rustix::fs::OFlags;
@@ -477,6 +487,17 @@ pub(crate) struct LaunchFile {
     tools: launch::settings::Tools,
 }
 
+/// The places a bot's `launch` names, read before and apart from the rest of it: a bot whose other
+/// settings do not read still has its places compared.
+#[derive(Deserialize)]
+struct PlacesFile {
+    project: PathBuf,
+    private: PathBuf,
+    state: PathBuf,
+    #[serde(default)]
+    read_only: Vec<PathBuf>,
+}
+
 /// What a place is to its bot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Role {
@@ -509,14 +530,13 @@ fn kept_apart(a: Role, b: Role) -> bool {
     !(a == Role::ReadOnly && b == Role::ReadOnly)
 }
 
-/// A bot that passed its own checks, with its places as they resolve.
+/// A bot that passed its own checks.
 struct Placed {
     id: BotId,
     provider: ProviderKind,
     socket_dir: PathBuf,
     launch: LaunchFile,
     env: Vec<(String, String)>,
-    places: Vec<(Role, PathBuf)>,
 }
 
 impl Config {
@@ -554,10 +574,11 @@ impl Config {
         }
         let info = mountinfo()?;
 
+        // Every bot's places, compared before anything else of any bot is judged: a bot refused
+        // below may still have a provider of an earlier run alive in them.
         let mut ids = HashSet::new();
-        let mut placed = Vec::new();
-        let mut refused = Vec::new();
-        for bot in file.bots {
+        let mut places = Vec::new();
+        for bot in &file.bots {
             check_id(&bot.id)?;
             if !ids.insert(bot.id.to_ascii_lowercase()) {
                 return Err(ConfigError(format!(
@@ -571,24 +592,19 @@ impl Config {
                     bot.id
                 )));
             }
+            places.extend(declared(bot)?);
+        }
+        apart_bots(&info, &places)?;
+        let owner = Owner { places };
+
+        let mut placed = Vec::new();
+        let mut refused = Vec::new();
+        for bot in file.bots {
             match place(&info, bot) {
                 Ok(bot) => placed.push(bot),
                 Err(refusal) => refused.push(refusal),
             }
         }
-        apart_bots(&info, &placed)?;
-        let owner = Owner {
-            places: placed
-                .iter()
-                .flat_map(|bot| {
-                    bot.places.iter().map(|(role, path)| Place {
-                        bot: bot.id.to_string(),
-                        role: *role,
-                        path: path.clone(),
-                    })
-                })
-                .collect(),
-        };
         let shared =
             |field: &str, path: &Path, kind| owner.check(field, path, kind).map_err(ConfigError);
         let config_file = std::path::absolute(path)
@@ -877,6 +893,66 @@ fn owner_variables(env: Vec<Value>) -> Result<Vec<(String, String)>, String> {
     Ok(pairs)
 }
 
+/// Every place `bot` names, where it leads on disk, whatever else is wrong with the bot. A place
+/// that cannot be compared refuses the whole file.
+fn declared(bot: &BotFile) -> Result<Vec<Place>, ConfigError> {
+    let fail = |what: String| {
+        ConfigError(format!(
+            "bot {}: its places cannot be compared with the other bots': {what}",
+            bot.id
+        ))
+    };
+    let launch: PlacesFile = serde_json::from_value(Value::Object(bot.launch.clone()))
+        .map_err(|e| fail(e.to_string()))?;
+    let own = [
+        (Role::Socket, &bot.socket_dir),
+        (Role::Private, &launch.private),
+        (Role::State, &launch.state),
+        (Role::Project, &launch.project),
+    ];
+    own.into_iter()
+        .chain(launch.read_only.iter().map(|path| (Role::ReadOnly, path)))
+        .map(|(role, path)| {
+            Ok(Place {
+                bot: bot.id.clone(),
+                role,
+                path: leads_to(path)
+                    .map_err(|e| fail(format!("{} {}: {e}", role.name(), path.display())))?,
+            })
+        })
+        .collect()
+}
+
+/// Where `path` leads on disk, every link followed. What does not exist yet is named from the
+/// closest folder above it that does. A link that leads nowhere is an error, and so is `..` after
+/// a name that does not exist: neither says where it would be.
+fn leads_to(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err("not an absolute path".into());
+    }
+    let absent = |at: &Path| {
+        std::fs::symlink_metadata(at).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    };
+    let mut real = Err("nothing above it exists".to_owned());
+    for at in path.ancestors() {
+        real = at
+            .canonicalize()
+            .map_err(|e| e.to_string())
+            .and_then(|real| {
+                let rest = path.strip_prefix(at).map_err(|e| e.to_string())?;
+                if rest.components().any(|c| c == Component::ParentDir) {
+                    return Err("holds `..` below a folder that does not exist".into());
+                }
+                // Joining an empty rest would add a trailing slash.
+                Ok(real.components().chain(rest.components()).collect())
+            });
+        if !absent(at) {
+            break;
+        }
+    }
+    real
+}
+
 /// The bot's provider kind, its launcher settings read, and its places, each named as it
 /// resolves and apart from the others. A bot whose places do not all exist yet, are named through
 /// a link or otherwise than byte for byte as they resolve, sit on an overlay or FUSE mount, meet
@@ -961,13 +1037,15 @@ fn place(info: &[u8], bot: BotFile) -> Result<Placed, Refusal> {
         places.push((Role::ReadOnly, as_resolves("read-only path", path)?));
     }
     for (role, path) in &places {
-        // A socket folder not made yet is judged by the folder that will hold it.
-        let at = if path.exists() {
-            path.as_path()
+        // A socket folder not made yet will live on its parent's own mount: what else is mounted
+        // below the parent is not the bot's.
+        let found = if path.exists() {
+            layered_at_or_below(info, path)
         } else {
-            path.parent().unwrap_or(path)
+            let parent = path.parent().unwrap_or(path);
+            launch::mounts::layered(info, parent).map(|kind| (parent.to_owned(), kind))
         };
-        if let Some((at, kind)) = layered_at_or_below(info, at) {
+        if let Some((at, kind)) = found {
             return Err(refuse(format!(
                 "its {} {} is on or holds a mount of type {kind} at {}, whose files another folder \
                  or a program supplies",
@@ -996,33 +1074,29 @@ fn place(info: &[u8], bot: BotFile) -> Result<Placed, Refusal> {
         socket_dir,
         launch,
         env,
-        places,
     })
 }
 
-/// Every pair of different bots keeps its places apart, two read-only paths aside.
-fn apart_bots(info: &[u8], bots: &[Placed]) -> Result<(), ConfigError> {
-    for (i, a) in bots.iter().enumerate() {
-        for b in &bots[i + 1..] {
-            for (role_a, path_a) in &a.places {
-                for (role_b, path_b) in &b.places {
-                    if kept_apart(*role_a, *role_b)
-                        && !apart(info, path_a, path_b).map_err(ConfigError)?
-                    {
-                        return Err(ConfigError(format!(
-                            "bots {} and {} share a place: {}'s {} {} and {}'s {} {} are the \
-                             same or one inside the other on disk",
-                            a.id,
-                            b.id,
-                            a.id,
-                            role_a.name(),
-                            path_a.display(),
-                            b.id,
-                            role_b.name(),
-                            path_b.display()
-                        )));
-                    }
-                }
+/// Every pair of places of different bots is apart, two read-only paths aside.
+fn apart_bots(info: &[u8], places: &[Place]) -> Result<(), ConfigError> {
+    for (i, a) in places.iter().enumerate() {
+        for b in &places[i + 1..] {
+            if a.bot != b.bot
+                && kept_apart(a.role, b.role)
+                && !apart(info, &a.path, &b.path).map_err(ConfigError)?
+            {
+                return Err(ConfigError(format!(
+                    "bots {} and {} share a place: {}'s {} {} and {}'s {} {} are the same or one \
+                     inside the other on disk",
+                    a.bot,
+                    b.bot,
+                    a.bot,
+                    a.role.name(),
+                    a.path.display(),
+                    b.bot,
+                    b.role.name(),
+                    b.path.display()
+                )));
             }
         }
     }

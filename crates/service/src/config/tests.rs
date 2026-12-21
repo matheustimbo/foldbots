@@ -285,10 +285,7 @@ fn two_bots_never_share_their_own_places() {
             "/launch/state",
             "/launch/project",
         ] {
-            for (spelled, expected) in [
-                (place.clone(), "bots a and b share a place"),
-                (via(place), "must be named as it resolves"),
-            ] {
+            for spelled in [place.clone(), via(place)] {
                 let mut b = lab.bot("b");
                 *b.pointer_mut(into).unwrap() = spelled.clone();
                 let loaded = lab.load(&lab.file(vec![a.clone(), b]));
@@ -296,7 +293,7 @@ fn two_bots_never_share_their_own_places() {
                     .map(|c| format!("loaded, refused {:?}", c.refused))
                     .unwrap_or_else(|e| e.0);
                 assert!(
-                    said.contains(expected),
+                    said.contains("bots a and b share a place"),
                     "{name} as {into} {spelled}: {said}"
                 );
                 cases += 1;
@@ -315,6 +312,152 @@ fn two_bots_never_share_their_own_places() {
         cases += 2;
     }
     assert_eq!(cases, 30);
+}
+
+/// Each reason a bot is refused alone, as a change to its entry, with words of the refusal.
+fn refusals(lab: &Lab) -> Vec<(&'static str, Value, &'static str)> {
+    let link = lab.root.join("b-link");
+    if !link.exists() {
+        std::fs::create_dir_all(lab.root.join("b-linked")).unwrap();
+        std::os::unix::fs::symlink(lab.root.join("b-linked"), &link).unwrap();
+    }
+    vec![
+        ("/launch/env", json!([["TZ", "a\nb"]]), "line break"),
+        ("/launch/inside", json!("/work//b"), "launch.inside"),
+        ("/launch/provider", json!("/usr/./b"), "launch.provider"),
+        ("/launch/path", json!(["/home"]), "launch.path"),
+        ("/launch/label", json!("a\nb"), "launch.label"),
+        ("/launch/tools", Value::Null, "name no tools"),
+        ("/launch/surprise", json!(1), "unknown field"),
+        ("/provider", json!("codex"), "is not supported"),
+        ("/launch/private", json!(link), "named as it resolves"),
+        (
+            "/socket_dir",
+            json!(link.join("exit")),
+            "named as it resolves",
+        ),
+        (
+            "/launch/read_only",
+            json!([lab.root.join("gone")]),
+            "cannot resolve",
+        ),
+    ]
+}
+
+/// `bot` with `value` at `pointer`; null removes the field.
+fn changed(mut bot: Value, pointer: &str, value: &Value) -> Value {
+    let (at, field) = pointer.rsplit_once('/').unwrap();
+    let at = bot.pointer_mut(at).unwrap().as_object_mut().unwrap();
+    if value.is_null() {
+        at.remove(field);
+    } else {
+        at.insert(field.into(), value.clone());
+    }
+    bot
+}
+
+/// A bot refused for a reason of its own still keeps its places: its provider of an earlier run
+/// may be alive. A good bot that shares one refuses the whole file, whatever refused the other,
+/// in either order. The control: the same bot, sharing nothing, is refused alone.
+#[test]
+fn a_refused_bots_places_are_still_compared() {
+    let lab = Lab::new();
+    let mut wrong = Vec::new();
+    for (pointer, value, said) in refusals(&lab) {
+        let b = changed(lab.bot("b"), pointer, &value);
+        let config = lab.load(&lab.file(vec![lab.bot("a"), b.clone()])).unwrap();
+        assert_eq!(config.bots.len(), 1, "{pointer}: {:?}", config.refused);
+        assert!(
+            config.refused[0].bot == "b" && config.refused[0].reason.contains(said),
+            "{pointer}: {:?}",
+            config.refused
+        );
+        for field in ["state", "project"] {
+            let mut a = lab.bot("a");
+            a["launch"][field] = b["launch"][field].clone();
+            for bots in [vec![a.clone(), b.clone()], vec![b.clone(), a.clone()]] {
+                let got = lab
+                    .load(&lab.file(bots))
+                    .map(|c| format!("loaded, refused {:?}", c.refused))
+                    .unwrap_or_else(|e| e.0);
+                if !got.contains("share a place") {
+                    wrong.push(format!("{pointer}, {field}: {got}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The place a refused bot names through a link is the one it leads to, and one that does not
+/// exist yet is where it would be: a good bot there refuses the whole file.
+#[test]
+fn a_refused_bots_place_is_compared_where_it_leads() {
+    let lab = Lab::new();
+    std::os::unix::fs::symlink(lab.root.join("a-state"), lab.root.join("alias")).unwrap();
+    for place in ["alias", "alias/not-made/yet", "a-state/not-made/yet"] {
+        let mut b = lab.bot("b");
+        b["launch"]["state"] = json!(lab.root.join(place));
+        let said = error(lab.load(&lab.file(vec![lab.bot("a"), b])));
+        assert!(
+            said.contains("bots a and b share a place"),
+            "{place}: {said}"
+        );
+    }
+}
+
+/// A place that cannot be compared refuses the whole file: one missing, one that is no path, a
+/// relative one, a link that leads nowhere, and `..` below a folder that does not exist.
+#[test]
+fn a_place_that_cannot_be_compared_refuses_the_whole_file() {
+    let lab = Lab::new();
+    std::os::unix::fs::symlink(lab.root.join("gone"), lab.root.join("dangling")).unwrap();
+    for (pointer, value) in [
+        ("/launch/state", Value::Null),
+        ("/launch/project", json!(7)),
+        ("/launch/private", json!("b-private")),
+        ("/launch/read_only", json!("/usr")),
+        ("/launch/read_only", json!([7])),
+        ("/launch/state", json!(lab.root.join("dangling"))),
+        ("/launch/state", json!(lab.root.join("dangling/below"))),
+        ("/launch/state", json!(lab.root.join("gone/../a-state"))),
+    ] {
+        let b = changed(lab.bot("b"), pointer, &value);
+        let said = error(lab.load(&lab.file(vec![lab.bot("a"), b])));
+        assert!(
+            said.contains("bot b") && said.contains("cannot be compared"),
+            "{pointer} {value}: {said}"
+        );
+    }
+}
+
+/// A good bot's home or tool, and a path of the engine's, at or below a place of a bot refused
+/// for a reason of its own are refused as they are with any other bot's place.
+#[test]
+fn an_owners_path_in_a_refused_bots_place_is_refused() {
+    let lab = Lab::new();
+    let mut wrong = Vec::new();
+    lab.bot("b");
+    let home = lab.root.join("b-state/home");
+    std::fs::create_dir_all(&home).unwrap();
+    let git = program(&lab.root.join("b-project/git"));
+    for (pointer, value, _) in refusals(&lab) {
+        let b = changed(lab.bot("b"), pointer, &value);
+        for (field, path) in [("/launch/home", &home), ("/launch/tools/git", &git)] {
+            let a = changed(lab.bot("a"), field, &json!(path));
+            let config = lab.load(&lab.file(vec![a, b.clone()])).unwrap();
+            let refused: Vec<&str> = config.refused.iter().map(|r| r.bot.as_str()).collect();
+            if !config.bots.is_empty() || !refused.contains(&"a") {
+                wrong.push(format!("{pointer}, {field}: refused {refused:?}"));
+            }
+        }
+        let config = lab.load(&lab.file(vec![lab.bot("a"), b])).unwrap();
+        let engine = config.owner.check("engine.cli", &git, OwnerKind::Program);
+        if !engine.is_err_and(|e| e.contains("b-project")) {
+            wrong.push(format!("{pointer}: the engine's program passes"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Two bots never share a project, nor one inside the other; two read-only paths may meet,

@@ -70,6 +70,8 @@ impl Lab {
             "x/p/sub/inner",
             "x/p/sub/q/inner",
             "y/q/inner",
+            // The folder that holds a socket folder not made yet, and an unrelated one beside it.
+            "exits/unrelated",
         ] {
             private(&root.join(folder));
         }
@@ -218,6 +220,10 @@ pub fn binds_are_judged_on_disk() {
     };
     let (green_blue, blue_green) = (nested(0, 1), nested(1, 0));
     let shared: &[&str] = &["share a place"];
+    let mut unmade = plain.clone();
+    unmade["bots"][1]["socket_dir"] = json!(lab.at("exits/blue"));
+    let mut made = plain.clone();
+    made["bots"][1]["socket_dir"] = json!(lab.at("exits/unrelated"));
 
     let cases: &[(&str, &Value, &[Mount], Expect)] = &[
         ("no mount", &plain, &[], Both),
@@ -382,6 +388,34 @@ pub fn binds_are_judged_on_disk() {
             &plain,
             &[Overlay("elsewhere/sub", "elsewhere/other", "home")],
             Refused(&["green", "blue"], &["overlay", "launch.home"]),
+        ),
+        // A socket folder not made yet lives where its parent does: what else is mounted below
+        // the parent is not its own.
+        (
+            "an unrelated overlay beside blue's socket folder not made yet",
+            &unmade,
+            &[Overlay(
+                "elsewhere/sub",
+                "elsewhere/other",
+                "exits/unrelated",
+            )],
+            Both,
+        ),
+        (
+            "an overlay as the parent of blue's socket folder not made yet",
+            &unmade,
+            &[Overlay("elsewhere/sub", "elsewhere/other", "exits")],
+            Refused(&["blue"], &["overlay", "socket folder"]),
+        ),
+        (
+            "an overlay as blue's socket folder",
+            &made,
+            &[Overlay(
+                "elsewhere/sub",
+                "elsewhere/other",
+                "exits/unrelated",
+            )],
+            Refused(&["blue"], &["overlay", "socket folder"]),
         ),
         (
             "control: an overlay below the home",
