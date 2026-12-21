@@ -30,6 +30,7 @@ T3 Code runs the agents and keeps the original conversations. This project does 
 | `packages/client-contract-ts` | TypeScript types for the client contract, generated from the Rust types |
 | `packages/client-contract-dart` | Dart types for the client contract, generated from the Rust types |
 | `crates/gitfilter` | `foldbots-gitfilter`, a FUSE filter over a bot's project that gives the bot its own git directory and refuses the writes it knows can make the host's git run a program; its crate docs say what stays open (owner config that runs code from the work tree) |
+| `crates/launch` | `foldbots-launch`, which starts a bot's provider in the jail over the git filter's view, in a mount namespace of its own, and protects the work-tree files the owner's git config runs; its crate docs list what it guarantees, what it does not, and the caller's duties |
 
 ## Development
 
@@ -44,6 +45,7 @@ mise run jail       # the sandbox against a hostile probe (needs bubblewrap and 
 mise run client-contract-gen    # regenerate the client contract's schema and TypeScript and Dart packages
 mise run client-contract-check  # client contract checks in TypeScript and Dart
 mise run gitfilter  # mount tests of the git filter (Linux, needs FUSE)
+mise run launch     # the launcher end to end: the jail over the filter's view (needs bubblewrap, user namespaces and FUSE)
 ```
 
 The two `client-contract-*` tasks install their own pinned Node, Dart, and TypeScript the first time they run. The other tasks need Rust alone.
