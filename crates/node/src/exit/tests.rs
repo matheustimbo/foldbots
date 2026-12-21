@@ -74,6 +74,14 @@ impl Lab {
     }
 }
 
+/// A test that fails with judgments at the gate lets them go, or the runtime would wait for them
+/// forever as it shuts down.
+impl Drop for Lab {
+    fn drop(&mut self) {
+        self.judging.probe.let_through(usize::MAX);
+    }
+}
+
 /// Lets every task the exits woke run before the test goes on.
 async fn settle() {
     for _ in 0..16 {

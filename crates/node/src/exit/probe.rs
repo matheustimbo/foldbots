@@ -72,7 +72,9 @@ impl Probe {
     }
 
     pub(crate) fn let_through(&self, judgments: usize) {
-        self.lock().passes += judgments;
+        let mut state = self.lock();
+        state.passes = state.passes.saturating_add(judgments);
+        drop(state);
         self.let_go.notify_all();
     }
 
