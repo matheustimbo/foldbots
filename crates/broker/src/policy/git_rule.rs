@@ -11,7 +11,8 @@ use crate::git::{BranchName, GitAction, MAX_BRANCH_PARTS, Namespace, RemoteName}
 /// the policy names no `max_refs`.
 pub const DEFAULT_MAX_REFS: usize = 256;
 /// The bytes a bot's free imports may bring in 24 hours before the next waits, when the policy
-/// names no `free_import_bytes_per_day`.
+/// names no `free_import_bytes_per_day`. An import's bytes count once it has landed, so the
+/// import that passes the budget, and any of the bot's running beside it, still land.
 pub const DEFAULT_FREE_IMPORT_BYTES_PER_DAY: u64 = 2 * 1024 * 1024 * 1024;
 
 /// The owner's choice for one bot. The default, when the policy names none, is [`GitMode::Approve`].
