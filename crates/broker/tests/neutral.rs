@@ -9,7 +9,10 @@ const NEUTRAL: [&str; 3] = ["broker", "jail", "gitfilter"];
 
 /// Files of another branch's crate that named the engine when the rule came. They are that
 /// branch's to change; each must still name it, so the list only shrinks.
-const NAMED_BEFORE_THE_RULE: [&str; 9] = [
+///
+/// The four of `jail` name no engine in code. They name a place on disk, `~/.t3/userdata`, in
+/// the list of the home's credential folders the jail refuses, beside those of other tools.
+const NAMED_BEFORE_THE_RULE: [&str; 13] = [
     "gitfilter/src/lib.rs",
     "gitfilter/src/ops/tests.rs",
     "gitfilter/src/policy.rs",
@@ -19,6 +22,10 @@ const NAMED_BEFORE_THE_RULE: [&str; 9] = [
     "gitfilter/tests/mount/policy.rs",
     "gitfilter/tests/mount/routes.rs",
     "gitfilter/tests/support/mod.rs",
+    "jail/src/lib.rs",
+    "jail/src/paths.rs",
+    "jail/src/spec.rs",
+    "jail/src/spec/tests.rs",
 ];
 
 /// Whether `line` names the engine: `t3`, the `t` in any case, where a word or a part of an
