@@ -72,6 +72,11 @@ const TESTS: &[(&str, fn())] = &[
     ("crafted_index", routes::index),
     ("lifecycle_provider_exits", lifecycle::provider_exits),
     ("lifecycle_provider_killed", lifecycle::provider_killed),
+    ("lifecycle_filter_killed", lifecycle::filter_killed),
+    (
+        "inner_half_threads_hold_no_capability",
+        lifecycle::inner_half_threads_hold_no_capability,
+    ),
     (
         "lifecycle_launcher_terminated",
         lifecycle::launcher_terminated,

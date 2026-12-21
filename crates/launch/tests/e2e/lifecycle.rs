@@ -16,6 +16,7 @@ use crate::lab::{
     Lab, Shape, assert_nothing_left, eventually, finish, kill_group, nonce, processes_naming, sh,
     signal, text, wait_for_file,
 };
+use crate::procs::{Role, chain};
 
 const WAIT: &str = r#"touch "$P/.lab-up"; while [ ! -e "$P/.lab-stop" ]; do sleep 0.1; done"#;
 
@@ -380,4 +381,80 @@ pub fn private_in_a_home_place_programs_read() {
     );
     assert_eq!((out.status.code(), ran), (Some(0), true), "{}", text(&out));
     assert_nothing_left(&control);
+}
+
+/// The capability sets every thread of `pid` holds, as `/proc` shows them: effective and
+/// permitted, nonzero for any capability.
+fn thread_capabilities(pid: u32) -> Vec<(bool, bool)> {
+    let mut found = Vec::new();
+    for task in fs::read_dir(format!("/proc/{pid}/task"))
+        .expect("the threads")
+        .flatten()
+    {
+        let status = fs::read_to_string(task.path().join("status")).expect("a thread's status");
+        let set = |name: &str| {
+            status
+                .lines()
+                .find_map(|l| l.strip_prefix(name))
+                .is_some_and(|v| v.trim().chars().any(|c| c != '0'))
+        };
+        found.push((set("CapEff:"), set("CapPrm:")));
+    }
+    found
+}
+
+/// While the jail runs, no thread of the inner half holds a capability: the threads it starts
+/// come after it drops them. The control is the filter, which holds `CAP_SYS_ADMIN` in the
+/// namespace to mount, read the same way.
+pub fn inner_half_threads_hold_no_capability() {
+    let lab = Lab::new();
+    let mut child = lab.launch(&["-c", WAIT]).spawn().expect("the launcher");
+    wait_for_file(&lab.project.join(".lab-up"), &mut child);
+    let processes = chain(child.id());
+    let of = |role: Role| {
+        processes
+            .iter()
+            .find(|p| p.role == role)
+            .map(|p| thread_capabilities(p.pid))
+            .unwrap_or_default()
+    };
+    let (inner, filter) = (of(Role::InnerHalf), of(Role::Filter));
+    fs::write(lab.project.join(".lab-stop"), "").expect("stop");
+    let out = finish(child, Duration::from_secs(60));
+    assert!(out.status.success(), "{}", text(&out));
+    assert_nothing_left(&lab);
+    println!("  inner half's threads (effective, permitted): {inner:?}; filter's: {filter:?}");
+    assert!(inner.len() > 1, "the inner half's threads: {inner:?}");
+    assert!(
+        inner.iter().all(|(eff, prm)| !eff && !prm),
+        "a thread of the inner half holds a capability: {inner:?}"
+    );
+    assert!(
+        filter.iter().any(|(eff, _)| *eff),
+        "control: the filter shows no capability: {filter:?}"
+    );
+}
+
+/// The filter killed while the provider runs: the inner half ends the jail, the launcher exits
+/// with its own status for it, and nothing is left.
+pub fn filter_killed() {
+    let lab = Lab::new();
+    let mut child = lab.launch(&["-c", WAIT]).spawn().expect("the launcher");
+    wait_for_file(&lab.project.join(".lab-up"), &mut child);
+    let filter: Vec<u32> = chain(child.id())
+        .iter()
+        .filter(|p| p.role == Role::Filter)
+        .map(|p| p.pid)
+        .collect();
+    assert_eq!(filter.len(), 1, "the filter's process: {filter:?}");
+    signal(filter[0], Signal::KILL);
+    let out = finish(child, Duration::from_secs(60));
+    println!("  launcher: {}", out.status);
+    assert_eq!(out.status.code(), Some(124), "{}", text(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("the filter ended while the jail ran"),
+        "{}",
+        text(&out)
+    );
+    assert_nothing_left(&lab);
 }

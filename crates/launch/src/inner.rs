@@ -14,9 +14,10 @@ use rustix::process::{Pid, Signal, kill_process};
 use rustix::thread::{CapabilitySet, CapabilitySets, clear_ambient_capability_set};
 use serde::{Deserialize, Serialize};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+use signal_hook::iterator::Signals;
 
 use crate::handoff::{self, PLAN_FD};
-use crate::mounts::mounted_here;
+use crate::mounts::{filter_mounted_here, mounted_here};
 use crate::owner::{Error, error};
 use crate::settings::LABEL_ENV;
 
@@ -24,8 +25,12 @@ use crate::settings::LABEL_ENV;
 pub const READY_DEADLINE: Duration = Duration::from_secs(30);
 /// How long the filter may take to stop once asked, past its own deadline.
 pub const STOP_DEADLINE: Duration = Duration::from_secs(10);
-/// The status the launcher exits with when it fails itself.
+/// The status the launcher exits with when it fails itself: it could not start the provider, or
+/// could not confirm the filter's unmount after the run.
 pub const LAUNCH_FAILED: i32 = 125;
+/// The status the launcher exits with when the filter ended while the jail ran, which the
+/// launcher then ended.
+pub const FILTER_DIED: i32 = 124;
 
 /// What the host half hands to this one.
 #[derive(Debug, Serialize, Deserialize)]
@@ -98,34 +103,58 @@ impl Plan {
 }
 
 /// Runs the plan and returns the status to exit with: the jail's, or 128 plus the stop signal,
-/// or [`LAUNCH_FAILED`].
+/// or [`FILTER_DIED`], or [`LAUNCH_FAILED`].
+///
+/// Capabilities are a thread's own, so the order matters: the filter starts from this process's
+/// one thread, which then drops every capability before any other thread exists. The signal
+/// handler is registered first, and the thread that reads it starts after the drop, as does the
+/// one that reads the filter's ready line. No thread of the inner half holds `CAP_SYS_ADMIN`
+/// while the jail runs (`inner_half_threads_hold_no_capability` reads them from the host).
 pub fn run(plan: &Plan) -> i32 {
     let stop = Arc::new(AtomicI32::new(0));
     let jail_pid = Arc::new(AtomicU32::new(0));
-    if let Err(e) = watch_signals(Arc::clone(&stop), Arc::clone(&jail_pid)) {
+    let failed = |e: Error| {
         eprintln!("foldbots-launch: {e}");
-        return LAUNCH_FAILED;
-    }
-    let mut daemon = match start_filter(plan, &stop) {
-        Ok(daemon) => daemon,
-        Err(e) => {
-            eprintln!("foldbots-launch: {e}");
-            return LAUNCH_FAILED;
-        }
+        LAUNCH_FAILED
     };
-    let status = if let Some(code) = stopped(&stop) {
-        Ok(code)
+    let signals = match Signals::new([SIGTERM, SIGINT, SIGHUP]) {
+        Ok(signals) => signals,
+        Err(e) => return failed(error!("cannot watch signals: {e}")),
+    };
+    let mut daemon = match spawn_filter(plan) {
+        Ok(daemon) => daemon,
+        Err(e) => return failed(e),
+    };
+    let started = drop_capabilities()
+        .and_then(|()| watch_signals(signals, Arc::clone(&stop), Arc::clone(&jail_pid)))
+        .and_then(|()| wait_ready(plan, &mut daemon, &stop));
+    if let Err(e) = started {
+        let _ = daemon.kill();
+        let _ = daemon.wait();
+        return failed(e);
+    }
+    let ended = if let Some(code) = stopped(&stop) {
+        Ok(Ended::Jail(code))
     } else {
         run_jail(plan, &mut daemon, &stop, &jail_pid)
     };
     let stopped_cleanly = stop_filter(plan, &mut daemon);
-    match (status, stopped_cleanly) {
-        (Ok(code), Ok(())) => stopped(&stop).unwrap_or(code),
-        (Err(e), _) | (_, Err(e)) => {
-            eprintln!("foldbots-launch: {e}");
-            LAUNCH_FAILED
+    match (ended, stopped_cleanly) {
+        (Ok(Ended::Jail(code)), Ok(())) => stopped(&stop).unwrap_or(code),
+        (Ok(Ended::FilterDied), Ok(())) => {
+            eprintln!("foldbots-launch: the filter ended while the jail ran");
+            FILTER_DIED
         }
+        (Err(e), _) | (_, Err(e)) => failed(e),
     }
+}
+
+/// How the jail's run ended.
+enum Ended {
+    /// The jail ended with this status.
+    Jail(i32),
+    /// The filter ended first, and the jail was ended.
+    FilterDied,
 }
 
 fn stopped(stop: &AtomicI32) -> Option<i32> {
@@ -135,10 +164,39 @@ fn stopped(stop: &AtomicI32) -> Option<i32> {
     }
 }
 
+/// Drops every capability of this process, which must have one thread: capabilities are each
+/// thread's own, and a thread started before would keep them.
+fn drop_capabilities() -> Result<(), Error> {
+    let status = std::fs::read_to_string("/proc/self/status")
+        .map_err(|e| error!("cannot read this process's status: {e}"))?;
+    let threads = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Threads:"))
+        .map(str::trim);
+    if threads != Some("1") {
+        return Err(error!(
+            "the inner half has {} threads before it drops its capabilities, not 1",
+            threads.unwrap_or("an unknown number of")
+        ));
+    }
+    clear_ambient_capability_set().map_err(|e| error!("cannot clear capabilities: {e}"))?;
+    rustix::thread::set_capabilities(
+        None,
+        CapabilitySets {
+            effective: CapabilitySet::empty(),
+            permitted: CapabilitySet::empty(),
+            inheritable: CapabilitySet::empty(),
+        },
+    )
+    .map_err(|e| error!("cannot drop capabilities: {e}"))
+}
+
 /// A stop signal is recorded, and ends the jail when it runs. The filter is stopped after.
-fn watch_signals(stop: Arc<AtomicI32>, jail_pid: Arc<AtomicU32>) -> Result<(), Error> {
-    let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP])
-        .map_err(|e| error!("cannot watch signals: {e}"))?;
+fn watch_signals(
+    mut signals: Signals,
+    stop: Arc<AtomicI32>,
+    jail_pid: Arc<AtomicU32>,
+) -> Result<(), Error> {
     std::thread::Builder::new()
         .name("signals".into())
         .spawn(move || {
@@ -154,7 +212,8 @@ fn watch_signals(stop: Arc<AtomicI32>, jail_pid: Arc<AtomicU32>) -> Result<(), E
         .map_err(|e| error!("cannot start the signal thread: {e}"))
 }
 
-fn start_filter(plan: &Plan, stop: &AtomicI32) -> Result<Child, Error> {
+/// Starts the filter with its arguments on standard input and the plan's environment.
+fn spawn_filter(plan: &Plan) -> Result<Child, Error> {
     let (program, args) = plan
         .daemon
         .split_first()
@@ -173,11 +232,16 @@ fn start_filter(plan: &Plan, stop: &AtomicI32) -> Result<Child, Error> {
     if let Some(label) = &plan.label {
         command.env(LABEL_ENV, label);
     }
-    let mut daemon = command
+    command
         .stdin(std::fs::File::from(list))
         .stdout(Stdio::piped())
         .spawn()
-        .map_err(|e| error!("cannot start the filter {program}: {e}"))?;
+        .map_err(|e| error!("cannot start the filter {program}: {e}"))
+}
+
+/// Waits for the filter's ready line and its mount in this namespace's `mountinfo`. A stop
+/// signal ends the wait without an error, so the caller stops the filter.
+fn wait_ready(plan: &Plan, daemon: &mut Child, stop: &AtomicI32) -> Result<(), Error> {
     let stdout = daemon
         .stdout
         .take()
@@ -203,39 +267,37 @@ fn start_filter(plan: &Plan, stop: &AtomicI32) -> Result<Child, Error> {
     };
     let shown = ready && eventually(deadline, || mounted_here(&plan.mount).unwrap_or(false));
     if !shown && stopped(stop).is_none() {
-        let _ = daemon.kill();
-        let _ = daemon.wait();
         return Err(error!(
             "the filter did not mount {} within {READY_DEADLINE:?}",
             plan.mount.display()
         ));
     }
-    Ok(daemon)
+    Ok(())
 }
 
-/// Drops every capability this thread holds in the namespace, then runs the jail and waits for
-/// it. If the filter ends first, the jail is ended.
+/// Runs the jail and waits for it, once the filter is still alive and the mount point holds its
+/// mount: the last mount there, of the filter's file system type. If the filter ends first, the
+/// jail is ended.
 fn run_jail(
     plan: &Plan,
     daemon: &mut Child,
     stop: &AtomicI32,
     jail_pid: &AtomicU32,
-) -> Result<i32, Error> {
-    clear_ambient_capability_set().map_err(|e| error!("cannot clear capabilities: {e}"))?;
-    rustix::thread::set_capabilities(
-        None,
-        CapabilitySets {
-            effective: CapabilitySet::empty(),
-            permitted: CapabilitySet::empty(),
-            inheritable: CapabilitySet::empty(),
-        },
-    )
-    .map_err(|e| error!("cannot drop capabilities: {e}"))?;
+) -> Result<Ended, Error> {
     let mut command = jail_command(plan)?;
     command
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
+    if daemon.try_wait().ok().flatten().is_some() {
+        return Ok(Ended::FilterDied);
+    }
+    if !filter_mounted_here(&plan.mount)? {
+        return Err(error!(
+            "{} does not hold the filter's mount right before the jail starts",
+            plan.mount.display()
+        ));
+    }
     let mut jail = command
         .spawn()
         .map_err(|e| error!("cannot start {}: {e}", plan.bwrap.display()))?;
@@ -248,12 +310,12 @@ fn run_jail(
             .try_wait()
             .map_err(|e| error!("wait for the jail: {e}"))?
         {
-            return Ok(exit_code(status));
+            return Ok(Ended::Jail(exit_code(status)));
         }
         if daemon.try_wait().ok().flatten().is_some() {
             let _ = jail.kill();
             let _ = jail.wait();
-            return Err(error!("the filter ended while the jail ran"));
+            return Ok(Ended::FilterDied);
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -380,17 +442,19 @@ mod tests {
         let mut plan = plan(Vec::new(), &[]);
         plan.daemon = vec![recorder.display().to_string()];
         plan.label = Some("lab-label".into());
-        let stop = std::sync::atomic::AtomicI32::new(0);
         let mut tries = 0;
         // Another test's fork can hold the script open for writing until it execs.
-        while let Err(e) = super::start_filter(&plan, &stop) {
-            if !e.0.contains("Text file busy") {
-                break;
+        let mut filter = loop {
+            match super::spawn_filter(&plan) {
+                Ok(filter) => break filter,
+                Err(e) => {
+                    tries += 1;
+                    assert!(e.0.contains("Text file busy") && tries < 100, "{e}");
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
             }
-            tries += 1;
-            assert!(tries < 100, "{e}");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        };
+        filter.wait().expect("the stand-in filter");
         let env = std::fs::read_to_string(&out).expect("the filter's environment");
         let expected = [
             "FOLDBOTS_LAUNCH_LABEL=lab-label",
