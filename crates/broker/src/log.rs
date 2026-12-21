@@ -2,8 +2,9 @@
 //! call: never an argument, an id the bot chose, a message, or a credential. A git call may add a
 //! [`Detail`] for the owner: the protected paths an import or a publish touches, which the bot's
 //! commits name, or what a remote answered a push. A detail is bounded, and every character that
-//! would hide or change how the text around it reads (control and bidirectional characters,
-//! invisible ones, spaces other than U+0020) shows as `?` (see [`crate::git::for_owner`]).
+//! would hide or change how the text around it reads shows as `?`: as of Unicode 16.0, general
+//! categories Cc, Cf, Zl, Zp, Zs but for U+0020, every Default_Ignorable_Code_Point, and U+2800
+//! (see [`crate::git::for_owner`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, PoisonError};

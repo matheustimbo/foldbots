@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::{ProjectId, Slot};
 
+mod masked;
 mod shown;
 
 pub use shown::{

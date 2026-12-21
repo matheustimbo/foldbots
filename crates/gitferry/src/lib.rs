@@ -109,8 +109,10 @@
 //! one on a later Unicode version that maps more code points to ASCII than 16.0 does.
 //! What is shown of a path is bounded (its first and last 1024 bytes here, then
 //! [`broker::git::reported_paths`]: its start and its last part), and the list ends with `…` past
-//! [`broker::git::MAX_REPORTED_PATHS`]. The broker shows each path with control and invisible
-//! characters masked. A re-import of the commit the ref already holds reports the same way.
+//! [`broker::git::MAX_REPORTED_PATHS`]. The broker shows each path with `?` for each code point of
+//! general categories Cc, Cf, Zl, Zp, Zs but for U+0020, each Default_Ignorable_Code_Point (as of
+//! Unicode 16.0, from the same generator as the fold table), and U+2800. A re-import of the commit
+//! the ref already holds reports the same way.
 //!
 //! # Import
 //!

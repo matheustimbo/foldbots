@@ -1,6 +1,8 @@
 //! What of a git call reaches the owner's log: paths and a remote's words, bounded and with
 //! every character that would hide or change how the text around it reads shown as `?`.
 
+use super::masked::MASKED;
+
 /// The most paths a report holds.
 pub const MAX_REPORTED_PATHS: usize = 100;
 /// The most characters of one reported path.
@@ -13,37 +15,26 @@ pub const MAX_REMOTE_SAID: usize = 2000;
 /// What marks a text cut short.
 const CUT: char = '\u{2026}';
 
-/// Whether `c` is a character a log line must not carry as itself: a control character, a line
-/// or paragraph separator, or one that changes how the text around it reads without showing
-/// (bidirectional marks and isolates, zero-width characters, the byte order mark, tag characters,
-/// variation selectors, and the Hangul fillers, which show as blank), or a space other than
-/// U+0020 (the no-break and typographic spaces, the ideographic one, and the blank Braille
-/// pattern), which shows as one or as nothing, so two names never look alike.
+/// Whether `c` is a character a log line must not carry as itself, because it hides or changes
+/// how the text around it reads, or shows as a space or as nothing, so two names never look alike:
+/// as of Unicode 16.0, general categories Cc (control), Cf (format: bidirectional marks, zero-width
+/// characters, the byte order mark, tags), Zl and Zp (line and paragraph separators), Zs (spaces)
+/// but for U+0020, every Default_Ignorable_Code_Point (variation selectors, the Hangul fillers,
+/// the combining grapheme joiner and the code points reserved as ignorable), and the blank Braille
+/// pattern U+2800. The table is generated (`crates/gitferry/src/fold/table.py`).
 fn hidden(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{00a0}'
-                | '\u{00ad}'
-                | '\u{061c}'
-                | '\u{115f}'
-                | '\u{1160}'
-                | '\u{1680}'
-                | '\u{180e}'
-                | '\u{2000}'..='\u{200f}'
-                | '\u{2028}'..='\u{202f}'
-                | '\u{205f}'..='\u{2064}'
-                | '\u{2066}'..='\u{206f}'
-                | '\u{2800}'
-                | '\u{3000}'
-                | '\u{3164}'
-                | '\u{fe00}'..='\u{fe0f}'
-                | '\u{feff}'
-                | '\u{ffa0}'
-                | '\u{fff9}'..='\u{fffb}'
-                | '\u{e0000}'..='\u{e007f}'
-                | '\u{e0100}'..='\u{e01ef}'
-        )
+    c == '\u{2800}'
+        || MASKED
+            .binary_search_by(|(first, last)| {
+                if *last < c {
+                    std::cmp::Ordering::Less
+                } else if *first > c {
+                    std::cmp::Ordering::Greater
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .is_ok()
 }
 
 fn masked(c: char, newlines: bool) -> char {
@@ -168,6 +159,65 @@ mod tests {
             reported_paths([".husky x"])
         );
         assert_eq!(for_owner("a b", 10, false), "a b");
+    }
+
+    #[test]
+    fn default_ignorable_and_format_code_points_are_masked() {
+        // The ones a review found shown raw (Unicode 16.0's DerivedCoreProperties.txt and
+        // general category Cf).
+        let ranges = [
+            (0x34f, 0x34f),
+            (0x600, 0x605),
+            (0x6dd, 0x6dd),
+            (0x70f, 0x70f),
+            (0x890, 0x891),
+            (0x8e2, 0x8e2),
+            (0x17b4, 0x17b5),
+            (0x180b, 0x180d),
+            (0x180f, 0x180f),
+            (0x2065, 0x2065),
+            (0xfff0, 0xfff8),
+            (0x1bca0, 0x1bca3),
+            (0x1d173, 0x1d17a),
+        ];
+        for c in ranges
+            .iter()
+            .flat_map(|(a, b)| *a..=*b)
+            .filter_map(char::from_u32)
+        {
+            assert_eq!(for_owner(&format!("a{c}b"), 10, false), "a?b", "{c:?}");
+        }
+    }
+
+    #[test]
+    fn over_the_whole_code_space_what_is_masked_is_what_the_table_says() {
+        assert_eq!(super::super::masked::UNICODE_VERSION, "16.0.0");
+        assert!(
+            MASKED
+                .windows(2)
+                .all(|w| w[0].0 <= w[0].1 && w[0].1 < w[1].0)
+        );
+        let mut masked = 0;
+        for c in (0..=0x10ffff).filter_map(char::from_u32) {
+            let shown = for_owner(&format!("a{c}b"), 10, false);
+            let hides = shown == "a?b" && c != '?';
+            assert!(hides || shown == format!("a{c}b"), "{c:?}");
+            let listed = MASKED.iter().any(|(a, b)| (*a..=*b).contains(&c));
+            assert_eq!(hides, listed || c == '\u{2800}', "{c:?}");
+            // What the standard library knows of agrees: every control character and every
+            // white space but U+0020 is masked.
+            if c.is_control() || (c.is_whitespace() && c != ' ') {
+                assert!(hides, "{c:?}");
+            }
+            masked += u32::from(listed);
+        }
+        assert_eq!(masked, super::super::masked::MASKED_COUNT);
+        for shown in ['a', 'é', '\u{301}', '\u{6587}', '\u{2801}', '\u{1f600}'] {
+            assert_eq!(
+                for_owner(&format!("a{shown}b"), 10, false),
+                format!("a{shown}b")
+            );
+        }
     }
 
     #[test]
