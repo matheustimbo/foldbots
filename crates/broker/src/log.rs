@@ -6,9 +6,13 @@ use std::sync::{Mutex, PoisonError};
 
 use node::BotId;
 
-/// The log keeps this many decisions per bot, its newest ones, so one bot can push out only its
-/// own.
+/// The log keeps this many of a bot's other decisions, its newest ones, so one bot can push out
+/// only its own.
 pub const DECISIONS_KEPT_PER_BOT: usize = 4096;
+/// The log keeps this many of a bot's launches that changed or may have changed the engine's
+/// state, allowed or [`Verdict::Unknown`], in a ring of their own: reads, refusals and pings
+/// never push one out.
+pub const LAUNCHES_KEPT_PER_BOT: usize = 4096;
 
 /// One tool operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -77,6 +81,14 @@ pub struct Decision {
     pub verdict: Verdict,
 }
 
+impl Decision {
+    /// A launch the engine may have carried out.
+    fn may_have_changed_state(&self) -> bool {
+        self.asked == Asked::Tool(Operation::LaunchThread)
+            && matches!(self.verdict, Verdict::Allowed | Verdict::Unknown(_))
+    }
+}
+
 /// Each bot's newest decisions, each numbered in the order the broker made it.
 #[derive(Default)]
 pub(crate) struct DecisionLog(Mutex<Kept>);
@@ -84,7 +96,14 @@ pub(crate) struct DecisionLog(Mutex<Kept>);
 #[derive(Default)]
 struct Kept {
     next: u64,
-    per_bot: HashMap<BotId, VecDeque<(u64, Decision)>>,
+    per_bot: HashMap<BotId, Rings>,
+}
+
+/// One bot's two rings.
+#[derive(Default)]
+struct Rings {
+    launches: VecDeque<(u64, Decision)>,
+    others: VecDeque<(u64, Decision)>,
 }
 
 impl DecisionLog {
@@ -92,24 +111,31 @@ impl DecisionLog {
         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let number = kept.next;
         kept.next += 1;
-        let log = kept.per_bot.entry(bot.clone()).or_default();
-        if log.len() == DECISIONS_KEPT_PER_BOT {
-            log.pop_front();
+        let decision = Decision {
+            bot: bot.clone(),
+            asked,
+            verdict,
+        };
+        let rings = kept.per_bot.entry(bot.clone()).or_default();
+        let (ring, size) = if decision.may_have_changed_state() {
+            (&mut rings.launches, LAUNCHES_KEPT_PER_BOT)
+        } else {
+            (&mut rings.others, DECISIONS_KEPT_PER_BOT)
+        };
+        if ring.len() == size {
+            ring.pop_front();
         }
-        log.push_back((
-            number,
-            Decision {
-                bot: bot.clone(),
-                asked,
-                verdict,
-            },
-        ));
+        ring.push_back((number, decision));
     }
 
     /// Every bot's kept decisions, oldest first.
     pub(crate) fn snapshot(&self) -> Vec<Decision> {
         let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut all: Vec<&(u64, Decision)> = kept.per_bot.values().flatten().collect();
+        let mut all: Vec<&(u64, Decision)> = kept
+            .per_bot
+            .values()
+            .flat_map(|rings| rings.launches.iter().chain(&rings.others))
+            .collect();
         all.sort_unstable_by_key(|(number, _)| *number);
         all.into_iter()
             .map(|(_, decision)| decision.clone())
@@ -145,5 +171,44 @@ mod tests {
         // Oldest first, across bots.
         assert_eq!(kept.first().map(|d| d.asked), Some(Asked::Initialize));
         assert_eq!(kept.last().map(|d| d.asked), Some(Asked::Notification));
+    }
+
+    #[test]
+    fn a_bot_cannot_push_its_launches_out_with_other_calls() {
+        let log = DecisionLog::default();
+        let green = BotId::new("green");
+        let launch = Asked::Tool(Operation::LaunchThread);
+        log.record(&green, launch, Verdict::Unknown(Reason::Dropped));
+        log.record(&green, launch, Verdict::Allowed);
+        log.record(&green, launch, Verdict::Refused(Reason::Budget));
+        for _ in 0..5000 {
+            log.record(&green, Asked::Ping, Verdict::Allowed);
+        }
+        let kept = log.snapshot();
+        let shapes: Vec<_> = kept.iter().take(2).map(|d| (d.asked, d.verdict)).collect();
+        assert_eq!(
+            shapes,
+            [
+                (launch, Verdict::Unknown(Reason::Dropped)),
+                (launch, Verdict::Allowed)
+            ],
+            "the launches that may have changed state stay, oldest first"
+        );
+        assert_eq!(kept.len(), 2 + DECISIONS_KEPT_PER_BOT);
+        assert!(kept[2..].iter().all(|d| d.asked == Asked::Ping));
+    }
+
+    #[test]
+    fn a_bot_pushes_out_only_its_own_oldest_launches() {
+        let log = DecisionLog::default();
+        let green = BotId::new("green");
+        let launch = Asked::Tool(Operation::LaunchThread);
+        log.record(&green, launch, Verdict::Unknown(Reason::Deadline));
+        for _ in 0..LAUNCHES_KEPT_PER_BOT {
+            log.record(&green, launch, Verdict::Allowed);
+        }
+        let kept = log.snapshot();
+        assert_eq!(kept.len(), LAUNCHES_KEPT_PER_BOT);
+        assert!(kept.iter().all(|d| d.verdict == Verdict::Allowed));
     }
 }
