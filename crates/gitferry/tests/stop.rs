@@ -515,3 +515,46 @@ async fn the_broker_logs_an_update_that_landed_and_then_died_as_allowed() {
     assert_eq!(decision.verdict, broker::Verdict::Allowed, "{decision:?}");
     assert_eq!(lab.imported("work").as_deref(), Some(commit.as_str()));
 }
+
+#[test]
+fn checks_that_end_past_their_time_stop_the_import_before_it_writes() {
+    let mut lab = Lab::new();
+    // No new object: no pack, and nothing but the time stands between the last look and the
+    // update.
+    owners_commit_as_branch(&lab);
+    let [once, twice, go] = ["read-once", "read-twice", "go"].map(|f| lab.root.join(f));
+    // The second read of the bot's ref, the last look before the update, which runs to the
+    // call's end, returns only once the checks' time is over.
+    lab.wrap_git(&format!(
+        "case \" $* \" in *'%(symref)'*)
+           if [ -e '{twice}' ]; then :
+           elif [ -e '{once}' ]; then
+             touch '{twice}'; while [ ! -e '{go}' ]; do sleep 0.05; done
+           else touch '{once}'; fi ;;
+         esac",
+        once = once.display(),
+        twice = twice.display(),
+        go = go.display(),
+    ));
+    lab.limits = Limits {
+        owner_time: Duration::from_secs(4),
+        ..lab.limits
+    };
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let checks_end = deadline - lab.limits.owner_time;
+    let opening = std::thread::spawn(move || {
+        std::thread::sleep(
+            (checks_end + Duration::from_millis(500)).saturating_duration_since(Instant::now()),
+        );
+        std::fs::write(go, "").expect("go");
+    });
+    let result = lab.import_with("green", "work", false, &Caller::until(deadline));
+    opening.join().expect("thread");
+    assert!(twice.exists(), "the last look was held");
+    assert!(matches!(result, Err(Error::Deadline)), "{result:?}");
+    assert!(
+        Instant::now() < deadline,
+        "ended by the checks' end, not the call's"
+    );
+    assert_eq!(lab.imported("work"), None);
+}
