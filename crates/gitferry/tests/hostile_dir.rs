@@ -474,18 +474,28 @@ fn a_symlink_at_a_folder_on_the_way_inside_the_bots_folder() {
 
 #[test]
 fn a_symlink_at_a_folder_on_the_way_out_of_the_bots_folder() {
-    let lab = Lab::new();
-    let outside = lab.root.join("outside-refs");
-    let commit = heads_through_a_symlink(&lab, &outside);
-    let before = lab.snapshot();
-    assert!(matches!(lab.tip("work"), Err(Error::Refused(_))));
-    lab.assert_untouched(&before);
-    let followed = lab.naive(&["rev-parse", "refs/heads/work"], &[]);
-    assert_eq!(
-        String::from_utf8_lossy(&followed.stdout).trim(),
-        commit,
-        "control"
-    );
+    // A path that climbs out, and an absolute one, which also crosses from the lab's mount to `/`.
+    for absolute in [false, true] {
+        let lab = Lab::new();
+        let target = if absolute {
+            lab.root.join("outside-refs")
+        } else {
+            std::path::PathBuf::from("../../outside-refs")
+        };
+        let commit = heads_through_a_symlink(&lab, &target);
+        let before = lab.snapshot();
+        assert!(
+            matches!(lab.tip("work"), Err(Error::Refused(_))),
+            "{target:?}"
+        );
+        lab.assert_untouched(&before);
+        let followed = lab.naive(&["rev-parse", "refs/heads/work"], &[]);
+        assert_eq!(
+            String::from_utf8_lossy(&followed.stdout).trim(),
+            commit,
+            "control: {target:?}"
+        );
+    }
 }
 
 #[test]
