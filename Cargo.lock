@@ -1603,7 +1603,10 @@ name = "t3-adapter"
 version = "0.0.0"
 dependencies = [
  "broker",
+ "bytes",
  "futures-util",
+ "http",
+ "node",
  "reqwest",
  "rustix",
  "serde",

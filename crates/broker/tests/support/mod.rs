@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use broker::{
-    Broker, Engine, EngineError, Launch, Message, ProjectId, Role, ThreadEntry, ThreadId,
+    Broker, Engine, EngineError, Launch, Message, ProjectId, Role, Slot, ThreadEntry, ThreadId,
     ThreadView, Timing,
 };
 use bytes::Bytes;
@@ -52,6 +52,8 @@ pub enum LaunchMode {
     Fail,
     /// Waits this long before it succeeds.
     Slow(Duration),
+    /// Panics.
+    Panic,
 }
 
 #[derive(Default)]
@@ -62,6 +64,9 @@ struct World {
     fetched: Vec<ThreadId>,
     launches: Vec<(BotId, Launch)>,
     mode: LaunchMode,
+    /// How long a launch's work goes on after its future is dropped, as a process the engine
+    /// must still stop does.
+    linger: Duration,
     /// The next listing says it has its answer, then waits to be released before it returns it.
     list_hold: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     /// The same for the next fetch of a thread's content.
@@ -101,6 +106,10 @@ pub struct FakeEngine {
     pub abandoned: Arc<AtomicUsize>,
     /// Launches running now.
     pub launching: Arc<AtomicUsize>,
+    /// Launches whose work goes on now, a dropped one's lingering work included.
+    pub live: Arc<AtomicUsize>,
+    /// The most `live` ever was.
+    pub most_live: Arc<AtomicUsize>,
 }
 
 pub const PROJECTS: [&str; 3] = ["p-green", "p-blue", "p-common"];
@@ -131,6 +140,11 @@ impl FakeEngine {
 
     pub fn set_launch(&self, mode: LaunchMode) {
         self.world().mode = mode;
+    }
+
+    /// Lets each dropped launch's work go on for `linger`.
+    pub fn set_linger(&self, linger: Duration) {
+        self.world().linger = linger;
     }
 
     /// Holds the next listing once the engine has its answer, until the test releases it.
@@ -197,8 +211,50 @@ impl Drop for Running {
     }
 }
 
+/// One launch's work, counted in `live` until it ends: when the launch returns, or `linger`
+/// after its future is dropped. It holds the call's slot until then, as the port asks.
+struct Work {
+    live: Arc<AtomicUsize>,
+    linger: Duration,
+    done: bool,
+    slot: Option<Slot>,
+}
+
+impl Work {
+    fn start(engine: &FakeEngine, linger: Duration, slot: Slot) -> Self {
+        let now = engine.live.fetch_add(1, Ordering::SeqCst) + 1;
+        engine.most_live.fetch_max(now, Ordering::SeqCst);
+        Self {
+            live: engine.live.clone(),
+            linger,
+            done: false,
+            slot: Some(slot),
+        }
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        let live = self.live.clone();
+        if self.done || self.linger.is_zero() {
+            live.fetch_sub(1, Ordering::SeqCst);
+            return;
+        }
+        let (linger, slot) = (self.linger, self.slot.take());
+        tokio::spawn(async move {
+            tokio::time::sleep(linger).await;
+            live.fetch_sub(1, Ordering::SeqCst);
+            drop(slot);
+        });
+    }
+}
+
 impl Engine for FakeEngine {
-    async fn threads(&self, project: &ProjectId) -> Result<Vec<ThreadEntry>, EngineError> {
+    async fn threads(
+        &self,
+        project: &ProjectId,
+        _slot: Slot,
+    ) -> Result<Vec<ThreadEntry>, EngineError> {
         let (entries, hold) = {
             let mut world = self.world();
             world.listed.push(project.clone());
@@ -217,7 +273,11 @@ impl Engine for FakeEngine {
         Ok(entries)
     }
 
-    async fn locate(&self, thread: &ThreadId) -> Result<Option<ProjectId>, EngineError> {
+    async fn locate(
+        &self,
+        thread: &ThreadId,
+        _slot: Slot,
+    ) -> Result<Option<ProjectId>, EngineError> {
         let mut world = self.world();
         world.looked_up.push(thread.clone());
         Ok(world
@@ -227,7 +287,11 @@ impl Engine for FakeEngine {
             .map(|t| t.project.clone()))
     }
 
-    async fn thread(&self, thread: &ThreadId) -> Result<Option<ThreadView>, EngineError> {
+    async fn thread(
+        &self,
+        thread: &ThreadId,
+        _slot: Slot,
+    ) -> Result<Option<ThreadView>, EngineError> {
         let (view, hold) = {
             let mut world = self.world();
             world.fetched.push(thread.clone());
@@ -238,14 +302,26 @@ impl Engine for FakeEngine {
         Ok(view)
     }
 
-    async fn launch(&self, bot: &BotId, launch: &Launch) -> Result<ThreadId, EngineError> {
-        let mode = self.world().mode;
+    async fn launch(
+        &self,
+        bot: &BotId,
+        launch: &Launch,
+        slot: Slot,
+    ) -> Result<ThreadId, EngineError> {
+        let (mode, linger) = {
+            let world = self.world();
+            (world.mode, world.linger)
+        };
         let _running = Running::new(&self.launching);
+        let mut work = Work::start(self, linger, slot);
         let mut guard = Abandoned(self.abandoned.clone(), false);
-        if let LaunchMode::Slow(wait) = mode {
-            tokio::time::sleep(wait).await;
+        match mode {
+            LaunchMode::Slow(wait) => tokio::time::sleep(wait).await,
+            LaunchMode::Panic => panic!("the engine panics"),
+            LaunchMode::Succeed | LaunchMode::Fail => {}
         }
         guard.1 = true;
+        work.done = true;
         if let LaunchMode::Fail = mode {
             return Err(EngineError);
         }

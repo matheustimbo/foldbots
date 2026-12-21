@@ -231,3 +231,119 @@ async fn an_authorization_too_long_for_the_clock_is_refused() {
         Err(AuthorizeError::TooLong)
     );
 }
+
+/// A launch for green as its exit would hand it to the broker, answered as JSON.
+fn launch_request() -> http::Request<bytes::Bytes> {
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": { "name": "thread_launch",
+                                   "arguments": { "projectId": "p-green", "prompt": "x" } } });
+    http::Request::post("/mcp")
+        .header("content-type", "application/json")
+        .header("accept", "application/json")
+        .body(bytes::Bytes::from(body.to_string()))
+        .expect("request")
+}
+
+fn busy_refusals(lab: &Lab) -> usize {
+    lab.broker
+        .decisions()
+        .iter()
+        .filter(|d| d.verdict == Verdict::Refused(Reason::Busy))
+        .count()
+}
+
+/// The bound counts what the engine is doing, not the futures the broker holds: a call dropped
+/// by a hang-up or by its deadline keeps its slot while the engine's work for it goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_that_outlives_a_dropped_call_keeps_its_slot() {
+    use node::ToolsEndpoint;
+    let timing = Timing {
+        call_deadline: Duration::from_millis(40),
+        keep_alive: Duration::from_secs(10),
+    };
+    let lab = Lab::with_timing(&strict_policy(1, 1000), timing);
+    lab.engine
+        .set_launch(support::LaunchMode::Slow(Duration::from_secs(60)));
+    lab.engine.set_linger(Duration::from_millis(500));
+    let green = BotId::new("green");
+    // Sixteen hang-ups, each once its launch is running or refused.
+    for _ in 0..16 {
+        let _ = tokio::time::timeout(
+            Duration::from_millis(20),
+            lab.broker.call(&green, launch_request()),
+        )
+        .await;
+    }
+    // Sixteen deadlines.
+    for _ in 0..16 {
+        lab.broker.call(&green, launch_request()).await;
+    }
+    let most = lab
+        .engine
+        .most_live
+        .load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        most <= broker::MAX_ENGINE_CALLS_PER_BOT,
+        "{most} launches' work at once"
+    );
+    assert!(busy_refusals(&lab) > 0, "the bound never held a call back");
+}
+
+/// How a call ends before its engine answers.
+#[derive(Clone, Copy, Debug)]
+enum Ending {
+    HangUp,
+    Deadline,
+    Panic,
+}
+
+/// Calls that end by a hang-up, a deadline or a panic in the engine, more of them than the
+/// bound, give their slots back: the next call is not refused as busy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slot_comes_back_after_a_hang_up_a_deadline_and_a_panic() {
+    use node::ToolsEndpoint;
+    let timing = Timing {
+        call_deadline: Duration::from_millis(40),
+        keep_alive: Duration::from_secs(10),
+    };
+    let lab = Lab::with_timing(&strict_policy(1, 1000), timing);
+    let green = BotId::new("green");
+    for ending in [Ending::HangUp, Ending::Deadline, Ending::Panic] {
+        let mode = match ending {
+            Ending::Panic => support::LaunchMode::Panic,
+            _ => support::LaunchMode::Slow(Duration::from_secs(60)),
+        };
+        lab.engine.set_launch(mode);
+        for _ in 0..=broker::MAX_ENGINE_CALLS_PER_BOT {
+            let (broker, bot) = (lab.broker.clone(), green.clone());
+            let call = tokio::spawn(async move { broker.call(&bot, launch_request()).await });
+            match ending {
+                Ending::HangUp => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    call.abort();
+                    assert!(call.await.is_err_and(|e| e.is_cancelled()));
+                }
+                Ending::Deadline => assert!(call.await.is_ok()),
+                Ending::Panic => assert!(call.await.is_err_and(|e| e.is_panic())),
+            }
+        }
+        let verdicts: Vec<_> = lab.broker.decisions().iter().map(|d| d.verdict).collect();
+        let last = &verdicts[verdicts.len() - broker::MAX_ENGINE_CALLS_PER_BOT - 1..];
+        let reason = match ending {
+            Ending::Deadline => Reason::Deadline,
+            _ => Reason::Dropped,
+        };
+        assert!(
+            last.iter().all(|v| *v == Verdict::Unknown(reason)),
+            "{ending:?}: {last:?}"
+        );
+        lab.engine.set_launch(support::LaunchMode::Succeed);
+        let answer = lab.broker.call(&green, launch_request()).await;
+        assert_eq!(answer.status(), 200, "{ending:?}");
+        assert_eq!(
+            lab.broker.decisions().last().map(|d| d.verdict),
+            Some(Verdict::Allowed),
+            "{ending:?}: the slots came back"
+        );
+    }
+}

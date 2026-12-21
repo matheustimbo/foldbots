@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::process::{ExitStatus, Output, Stdio};
 use std::time::Duration;
 
+use broker::Slot;
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -95,10 +96,16 @@ impl T3Cli {
 
 impl T3Cli {
     /// Runs `t3 <args>` to its end and returns what it wrote to standard output. A failure to
-    /// start, a non-zero exit, or the timeout is an error that names `command`.
-    pub(crate) async fn stdout(&self, command: &'static str, args: &[&str]) -> Result<Vec<u8>> {
+    /// start, a non-zero exit, or the timeout is an error that names `command`. `slot` is held
+    /// until the command's process group is gone, also when this future is dropped first.
+    pub(crate) async fn stdout(
+        &self,
+        command: &'static str,
+        args: &[&str],
+        slot: Slot,
+    ) -> Result<Vec<u8>> {
         let failed = |detail: String| T3Error::Cli { command, detail };
-        let output = run(self.command(args), self.timeout)
+        let output = run(self.command(args), self.timeout, Some(slot))
             .await
             .map_err(|error| failed(error.kind().to_string()))?
             .ok_or_else(|| failed("timed out".into()))?;
@@ -144,7 +151,7 @@ pub async fn issue_session(cli: &T3Cli, scopes: &[Scope], ttl: Duration) -> Resu
     for scope in scopes {
         args.extend(["--scope".to_owned(), scope.as_str().to_owned()]);
     }
-    let output = run(cli.command(&args), cli.timeout)
+    let output = run(cli.command(&args), cli.timeout, None)
         .await
         .map_err(|error| T3Error::Cli {
             command: COMMAND,
@@ -181,12 +188,14 @@ pub async fn issue_session(cli: &T3Cli, scopes: &[Scope], ttl: Duration) -> Resu
 }
 
 /// Runs a command to its end and returns its output, or `None` once `timeout` has passed. Then
-/// its whole process group is stopped, as it is when the caller drops this future.
+/// its whole process group is stopped, as it is when the caller drops this future. `slot` is
+/// held until the group's leader is reaped.
 async fn run(
     mut command: tokio::process::Command,
     timeout: Duration,
+    slot: Option<Slot>,
 ) -> std::io::Result<Option<Output>> {
-    let mut group = Group::spawn(command.stdout(Stdio::piped()).stderr(Stdio::piped()))?;
+    let mut group = Group::spawn(command.stdout(Stdio::piped()).stderr(Stdio::piped()), slot)?;
     let (stdout, stderr) = group.pipes();
     let finished = tokio::time::timeout(timeout, async {
         tokio::join!(
@@ -238,23 +247,30 @@ async fn read_bounded(pipe: Option<impl AsyncRead + Unpin>, max: usize) -> Optio
 /// only after the group's last signal. Until then the kernel keeps the leader's id, which is the
 /// group's id, from passing to another process, so a signal to the group cannot reach anyone
 /// else. Dropped before the reaping, as when the caller drops the command's future, it stops the
-/// group on a task of its own.
+/// group on a task of its own, and the broker's slot for the call goes only when that task has
+/// reaped the leader.
 struct Group(Option<Leader>);
 
 struct Leader {
     id: Pid,
     child: Child,
+    /// Dropped with the leader, after its reaping.
+    _slot: Option<Slot>,
 }
 
 impl Group {
-    fn spawn(command: &mut tokio::process::Command) -> std::io::Result<Self> {
+    fn spawn(command: &mut tokio::process::Command, slot: Option<Slot>) -> std::io::Result<Self> {
         let child = command.spawn()?;
         let id = child
             .id()
             .and_then(|id| i32::try_from(id).ok())
             .and_then(Pid::from_raw)
             .ok_or_else(|| std::io::Error::other("the child has no process id"))?;
-        Ok(Self(Some(Leader { id, child })))
+        Ok(Self(Some(Leader {
+            id,
+            child,
+            _slot: slot,
+        })))
     }
 
     fn leader(&mut self) -> &mut Leader {
@@ -296,7 +312,7 @@ impl Drop for Group {
                 runtime.spawn(async move { leader.stop().await });
             }
             // No runtime to wait on: the group goes at once. The leader is reaped after this,
-            // when `kill_on_drop` drops it.
+            // when `kill_on_drop` drops it, and the slot goes with it now.
             Err(_) => leader.signal(Signal::KILL),
         }
     }

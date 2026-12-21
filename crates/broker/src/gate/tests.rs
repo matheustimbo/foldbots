@@ -11,19 +11,19 @@ use crate::engine::{ThreadEntry, ThreadView};
 struct NoEngine;
 
 impl Engine for NoEngine {
-    async fn threads(&self, _: &ProjectId) -> Result<Vec<ThreadEntry>, EngineError> {
+    async fn threads(&self, _: &ProjectId, _: Slot) -> Result<Vec<ThreadEntry>, EngineError> {
         Err(EngineError)
     }
 
-    async fn locate(&self, _: &ThreadId) -> Result<Option<ProjectId>, EngineError> {
+    async fn locate(&self, _: &ThreadId, _: Slot) -> Result<Option<ProjectId>, EngineError> {
         Err(EngineError)
     }
 
-    async fn thread(&self, _: &ThreadId) -> Result<Option<ThreadView>, EngineError> {
+    async fn thread(&self, _: &ThreadId, _: Slot) -> Result<Option<ThreadView>, EngineError> {
         Err(EngineError)
     }
 
-    async fn launch(&self, _: &BotId, _: &Launch) -> Result<ThreadId, EngineError> {
+    async fn launch(&self, _: &BotId, _: &Launch, _: Slot) -> Result<ThreadId, EngineError> {
         Err(EngineError)
     }
 }

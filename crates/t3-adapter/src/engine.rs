@@ -1,7 +1,8 @@
 //! T3 Code as the broker's engine: the one implementation of [`broker::Engine`].
 //!
 //! - **Listing** runs `t3 thread list --project=<id> --json`, the project in the same argument so
-//!   it never reads as an option. The adapter reads `threadId`, `projectId` and `title` of each
+//!   it never reads as an option. The call's [`broker::Slot`] is held until the command's process
+//!   group is gone, so a dropped listing counts against the bot's bound while it is stopped. The adapter reads `threadId`, `projectId` and `title` of each
 //!   entry and ignores the rest. An entry of another project is left out; a missing or `null`
 //!   title lists as empty. Output past [`crate::cli::MAX_CLI_OUTPUT`] fails the listing.
 //! - **Locating** a thread is `orchestration.getThreadProjection` with no fields: the thread's
@@ -29,7 +30,7 @@
 
 use std::collections::HashMap;
 
-use broker::{BotId, Engine, EngineError, Launch, Message, Role, ThreadEntry, ThreadView};
+use broker::{BotId, Engine, EngineError, Launch, Message, Role, Slot, ThreadEntry, ThreadView};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -67,21 +68,27 @@ impl T3Engine {
 }
 
 impl Engine for T3Engine {
-    async fn threads(&self, project: &broker::ProjectId) -> Result<Vec<ThreadEntry>, EngineError> {
+    async fn threads(
+        &self,
+        project: &broker::ProjectId,
+        slot: Slot,
+    ) -> Result<Vec<ThreadEntry>, EngineError> {
         // One argument, so the id can never be read as an option of its own.
         let project_arg = format!("--project={project}");
         let args = ["thread", "list", project_arg.as_str(), "--json"];
         let stdout = self
             .cli
-            .stdout("thread list", &args)
+            .stdout("thread list", &args, slot)
             .await
             .map_err(|_| EngineError)?;
         entries(project, &stdout)
     }
 
+    // A socket call's work ends with its future: the slot goes with it.
     async fn locate(
         &self,
         thread: &broker::ThreadId,
+        _slot: Slot,
     ) -> Result<Option<broker::ProjectId>, EngineError> {
         let request = GetThreadSummary::new(ThreadId::new(thread.as_str()));
         let Some(summary) = found(self.client.call(request).await)? else {
@@ -92,7 +99,11 @@ impl Engine for T3Engine {
             .map_err(|_| EngineError)
     }
 
-    async fn thread(&self, thread: &broker::ThreadId) -> Result<Option<ThreadView>, EngineError> {
+    async fn thread(
+        &self,
+        thread: &broker::ThreadId,
+        _slot: Slot,
+    ) -> Result<Option<ThreadView>, EngineError> {
         let request = GetThreadProjection::messages(ThreadId::new(thread.as_str()));
         match found(self.client.call(request).await)? {
             Some(projection) => view(projection).map(Some),
@@ -100,7 +111,12 @@ impl Engine for T3Engine {
         }
     }
 
-    async fn launch(&self, bot: &BotId, launch: &Launch) -> Result<broker::ThreadId, EngineError> {
+    async fn launch(
+        &self,
+        bot: &BotId,
+        launch: &Launch,
+        _slot: Slot,
+    ) -> Result<broker::ThreadId, EngineError> {
         let selection = self.runs_as.get(bot).ok_or(EngineError)?;
         let thread = ThreadId::random();
         for command in commands(selection, &thread, launch) {

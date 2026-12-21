@@ -27,9 +27,9 @@
 //!   not from the bot, and is checked after the engine answers, against the policy as it is
 //!   then. A listing asks the engine for a project only while the bot reads it, and shows what
 //!   it got only for the projects the bot still reads once every answer is in; a listing left
-//!   with none it may read is refused. A thread
-//!   outside the bot's reach and a thread that does not exist get the same answer, byte for
-//!   byte, after the same single lookup, [`Engine::locate`]; the content of neither is fetched.
+//!   with none it may read is refused. A thread outside the bot's reach and a thread that does
+//!   not exist get the same answer, byte for byte, after the same single lookup,
+//!   [`Engine::locate`]; the content of neither is fetched.
 //! - **Delegated work runs as the bot.** A launch carries the bot's identity to
 //!   [`Engine::launch`] and names no provider, workspace, runtime mode or path: the tool schema
 //!   has no such field, and a call with any field it does not name is refused.
@@ -44,8 +44,10 @@
 //!   to the project voids it for good, as does a reload that fails.
 //! - **One bot cannot take the engine from the others.** A bot may have
 //!   [`MAX_ENGINE_CALLS_PER_BOT`] engine calls running at once; a call over that is refused at
-//!   once, before it spends budget or an authorization. Four lets a model's parallel tool calls
-//!   through, and keeps a bot to four engine calls at a time, where its exit allows 32 connections.
+//!   once, before it spends budget or an authorization. A call holds its [`Slot`] until the
+//!   engine's work for it has ended, also when the broker dropped the call first, so the bound
+//!   counts what the engine is doing. Four lets a model's parallel tool calls through, where its
+//!   exit allows 32 connections.
 //! - **Every call is bounded.** Each engine call has [`Timing::call_deadline`]. A tool call
 //!   answered as an event stream sends a keep-alive every [`Timing::keep_alive`], so a bot that
 //!   hung up is noticed at the next write and its call is dropped. Listings, reads, titles and
@@ -117,8 +119,8 @@ pub mod tools;
 pub mod wire;
 
 pub use engine::{
-    Engine, EngineError, InvalidId, Launch, MAX_ID_LEN, Message, ProjectId, Role, ThreadEntry,
-    ThreadId, ThreadView,
+    Engine, EngineError, InvalidId, Launch, MAX_ID_LEN, Message, ProjectId, Role, Slot,
+    ThreadEntry, ThreadId, ThreadView,
 };
 pub use gate::{AuthorizeError, Broker, InvalidTiming, MAX_ENGINE_CALLS_PER_BOT, MAX_WAIT, Timing};
 pub use grant::{AuthorizationId, MAX_PENDING_AUTHORIZATIONS};

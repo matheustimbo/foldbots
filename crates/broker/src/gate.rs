@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use node::BotId;
 use serde_json::{Value, json};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Semaphore;
 use tokio::time::{Instant, timeout_at};
 
-use crate::engine::{Engine, EngineError, Launch, ProjectId, ThreadId};
+use crate::engine::{Engine, EngineError, Launch, ProjectId, Slot, ThreadId};
 use crate::grant::{AuthorizationId, Grants};
 use crate::log::{Asked, Decision, DecisionLog, Reason, Verdict};
 use crate::policy::{Access, Policy, PolicyError};
@@ -268,28 +268,32 @@ impl<E: Engine> Broker<E> {
         };
         // Everything that decides runs here, under the lock, before the first await, so two calls
         // racing for one budget or one authorization cannot both pass.
-        // The permit holds one of the bot's engine slots until the call ends or is dropped.
-        let (plan, _permit) = match self.plan(bot, call) {
+        // The slot is one of the bot's engine slots. Each engine call gets a clone, and the slot
+        // is free again once the call and the engine's work for it have ended.
+        let (plan, slot) = match self.plan(bot, call) {
             Ok(plan) => plan,
             Err(reason) => {
                 entry.verdict = Verdict::Refused(reason);
                 return None;
             }
         };
+        if let Plan::Launch(_) = plan {
+            // Spent: from here on the launch may happen.
+            entry.verdict = Verdict::Unknown(Reason::Dropped);
+        }
         let (verdict, value) = match plan {
             Plan::Answer(value) => (Verdict::Allowed, Some(value)),
-            Plan::List(projects) => match self.list(bot, &projects).await {
+            Plan::List(projects) => match self.list(bot, &projects, &slot).await {
                 Ok(value) => (Verdict::Allowed, Some(value)),
                 Err(reason) => (Verdict::Refused(reason), None),
             },
-            Plan::Read(thread) => match self.read(bot, &thread).await {
+            Plan::Read(thread) => match self.read(bot, &thread, &slot).await {
                 Ok(value) => (Verdict::Allowed, Some(value)),
                 Err(reason) => (Verdict::Refused(reason), None),
             },
             Plan::Launch(launch) => {
                 let deadline = Instant::now() + self.0.timing.call_deadline;
-                entry.verdict = Verdict::Unknown(Reason::Dropped);
-                match bounded(deadline, self.0.engine.launch(bot, &launch)).await {
+                match bounded(deadline, self.0.engine.launch(bot, &launch, slot)).await {
                     Ok(thread) => (Verdict::Allowed, Some(json!({ "threadId": thread }))),
                     Err(reason) => (Verdict::Unknown(reason), None),
                 }
@@ -301,28 +305,24 @@ impl<E: Engine> Broker<E> {
 
     /// Decides a call. A call that reaches the engine takes one of the bot's engine slots first,
     /// so a bot at its bound spends no budget or authorization on a call it cannot make.
-    fn plan(
-        &self,
-        bot: &BotId,
-        call: Call,
-    ) -> Result<(Plan, Option<OwnedSemaphorePermit>), Reason> {
+    fn plan(&self, bot: &BotId, call: Call) -> Result<(Plan, Slot), Reason> {
         let mut state = self.lock();
         let state = &mut *state;
         let policy = state.policy.as_ref().ok_or(Reason::NoPolicy)?;
         let mine = policy.bot(bot).ok_or(Reason::UnknownBot)?;
-        let permit = match call {
-            Call::ListProjects => None,
+        let slot = match call {
+            // Answered from the policy: no engine call to count.
+            Call::ListProjects => Slot::untracked(),
             _ => {
                 let slots = state
                     .engine_calls
                     .entry(bot.clone())
                     .or_insert_with(|| Arc::new(Semaphore::new(MAX_ENGINE_CALLS_PER_BOT)));
-                Some(
-                    slots
-                        .clone()
-                        .try_acquire_owned()
-                        .map_err(|_| Reason::Busy)?,
-                )
+                let permit = slots
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| Reason::Busy)?;
+                Slot::taken(permit)
             }
         };
         let plan = match call {
@@ -382,19 +382,19 @@ impl<E: Engine> Broker<E> {
                 Ok(Plan::Launch(launch))
             }
         }?;
-        Ok((plan, permit))
+        Ok((plan, slot))
     }
 
     /// One thread, if the bot may read it. Its project comes from the engine's state and is
     /// checked against the policy as it is after each wait. A thread that does not exist gets the
     /// same refusal as one out of reach, and neither has its content fetched.
-    async fn read(&self, bot: &BotId, thread: &ThreadId) -> Result<Value, Reason> {
+    async fn read(&self, bot: &BotId, thread: &ThreadId, slot: &Slot) -> Result<Value, Reason> {
         let deadline = Instant::now() + self.0.timing.call_deadline;
-        let project = bounded(deadline, self.0.engine.locate(thread)).await?;
+        let project = bounded(deadline, self.0.engine.locate(thread, slot.clone())).await?;
         if !project.is_some_and(|project| self.may(bot, &project, Access::Read)) {
             return Err(Reason::OutOfScope);
         }
-        match bounded(deadline, self.0.engine.thread(thread)).await? {
+        match bounded(deadline, self.0.engine.thread(thread, slot.clone())).await? {
             Some(view) if self.may(bot, &view.project, Access::Read) => Ok(shown_thread(view)),
             _ => Err(Reason::OutOfScope),
         }
@@ -404,7 +404,12 @@ impl<E: Engine> Broker<E> {
     /// and what it answered is shown only for the projects the bot still reads once every answer
     /// is in. A listing left with none of its projects readable is refused, whether it named one
     /// project or listed them all.
-    async fn list(&self, bot: &BotId, projects: &[ProjectId]) -> Result<Value, Reason> {
+    async fn list(
+        &self,
+        bot: &BotId,
+        projects: &[ProjectId],
+        slot: &Slot,
+    ) -> Result<Value, Reason> {
         let deadline = Instant::now() + self.0.timing.call_deadline;
         let mut answered = Vec::new();
         let mut room = MAX_LISTED;
@@ -415,7 +420,8 @@ impl<E: Engine> Broker<E> {
             if self.lock().reads(bot, project).is_err() {
                 continue;
             }
-            let mut entries = bounded(deadline, self.0.engine.threads(project)).await?;
+            let mut entries =
+                bounded(deadline, self.0.engine.threads(project, slot.clone())).await?;
             entries.truncate(room);
             room -= entries.len();
             answered.push((project, entries));

@@ -3,9 +3,11 @@
 
 use std::fmt;
 use std::future::Future;
+use std::sync::Arc;
 
 use node::BotId;
 use serde::{Deserialize, Serialize};
+use tokio::sync::OwnedSemaphorePermit;
 
 /// The most bytes a project or thread id may have.
 pub const MAX_ID_LEN: usize = 64;
@@ -117,16 +119,50 @@ pub struct Launch {
 #[error("the engine call failed")]
 pub struct EngineError;
 
+/// One of a bot's [`crate::MAX_ENGINE_CALLS_PER_BOT`] engine slots, taken by one tool call. The
+/// broker counts the call against the bot's bound until this slot and every clone of it have
+/// dropped. Each engine call gets a clone; an engine whose work for a call can outlive the call's
+/// future, such as something it must still stop after the broker dropped the call, keeps that
+/// clone with the work until the work has ended. The bound then holds for what the engine does,
+/// not only for the futures the broker holds.
+#[derive(Clone)]
+pub struct Slot {
+    /// Held, never read: the bot's slot is free once the last clone drops.
+    _permit: Option<Arc<OwnedSemaphorePermit>>,
+}
+
+impl Slot {
+    pub(crate) fn taken(permit: OwnedSemaphorePermit) -> Self {
+        Self {
+            _permit: Some(Arc::new(permit)),
+        }
+    }
+
+    /// A slot that counts against no bound, for calling an engine outside a broker, as an
+    /// engine's own tests do.
+    pub fn untracked() -> Self {
+        Self { _permit: None }
+    }
+}
+
+impl fmt::Debug for Slot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Slot(..)")
+    }
+}
+
 /// What the broker asks of an engine. The broker decides; the engine only reports its state and
 /// carries out a launch the broker already allowed.
 ///
 /// The broker drops a call's future when the bot hangs up or the call's deadline passes, at
-/// whatever await it has reached. An implementation must be safe to cancel at any await.
+/// whatever await it has reached. An implementation must be safe to cancel at any await, and
+/// must hold the call's [`Slot`] for as long as any work it started for the call goes on.
 pub trait Engine: Send + Sync + 'static {
     /// The threads of one project. The broker asks only for projects the bot may read.
     fn threads(
         &self,
         project: &ProjectId,
+        slot: Slot,
     ) -> impl Future<Output = Result<Vec<ThreadEntry>, EngineError>> + Send;
 
     /// The project a thread lives in, from the engine's own state, or `None` when the engine has
@@ -136,6 +172,7 @@ pub trait Engine: Send + Sync + 'static {
     fn locate(
         &self,
         thread: &ThreadId,
+        slot: Slot,
     ) -> impl Future<Output = Result<Option<ProjectId>, EngineError>> + Send;
 
     /// One thread with its title and messages, or `None` when the engine has no such thread. The
@@ -144,6 +181,7 @@ pub trait Engine: Send + Sync + 'static {
     fn thread(
         &self,
         thread: &ThreadId,
+        slot: Slot,
     ) -> impl Future<Output = Result<Option<ThreadView>, EngineError>> + Send;
 
     /// Starts a thread that runs as `bot`: inside the same confinement, with the same identity,
@@ -152,6 +190,7 @@ pub trait Engine: Send + Sync + 'static {
         &self,
         bot: &BotId,
         launch: &Launch,
+        slot: Slot,
     ) -> impl Future<Output = Result<ThreadId, EngineError>> + Send;
 }
 

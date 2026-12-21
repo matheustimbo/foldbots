@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use broker::{BotId, Engine, EngineError, Launch, ProjectId, Role, ThreadId};
+use broker::{BotId, Engine, EngineError, Launch, ProjectId, Role, Slot, ThreadId};
 use fake::*;
 use serde_json::{Value, json};
 use t3_adapter::T3Client;
@@ -188,7 +188,7 @@ async fn a_listing_reads_the_shape_t3_code_prints() {
     );
     let listed = lab
         .engine
-        .threads(&project("p-green"))
+        .threads(&project("p-green"), Slot::untracked())
         .await
         .expect("listed");
     let shown: Vec<_> = listed
@@ -214,12 +214,16 @@ async fn a_listing_reads_the_shape_t3_code_prints() {
 
     lab.prints(br#"[{ "projectId": "p-green", "title": "no id" }]"#);
     assert_eq!(
-        lab.engine.threads(&project("p-green")).await,
+        lab.engine
+            .threads(&project("p-green"), Slot::untracked())
+            .await,
         Err(EngineError)
     );
     lab.prints(b"{}");
     assert_eq!(
-        lab.engine.threads(&project("p-green")).await,
+        lab.engine
+            .threads(&project("p-green"), Slot::untracked())
+            .await,
         Err(EngineError)
     );
 }
@@ -230,10 +234,16 @@ async fn a_listing_past_the_output_bound_fails() {
     let mut out = b"[]".to_vec();
     out.resize(MAX_CLI_OUTPUT, b' ');
     lab.prints(&out);
-    assert_eq!(lab.engine.threads(&project("p")).await, Ok(Vec::new()));
+    assert_eq!(
+        lab.engine.threads(&project("p"), Slot::untracked()).await,
+        Ok(Vec::new())
+    );
     out.push(b' ');
     lab.prints(&out);
-    assert_eq!(lab.engine.threads(&project("p")).await, Err(EngineError));
+    assert_eq!(
+        lab.engine.threads(&project("p"), Slot::untracked()).await,
+        Err(EngineError)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -247,10 +257,15 @@ async fn locating_a_thread_asks_for_no_messages() {
     })
     .await;
     assert_eq!(
-        lab.engine.locate(&thread("t-1")).await,
+        lab.engine.locate(&thread("t-1"), Slot::untracked()).await,
         Ok(Some(project("p-green")))
     );
-    assert_eq!(lab.engine.locate(&thread("t-nowhere")).await, Ok(None));
+    assert_eq!(
+        lab.engine
+            .locate(&thread("t-nowhere"), Slot::untracked())
+            .await,
+        Ok(None)
+    );
     let asked = lab.asked.all();
     assert_eq!(asked.len(), 2);
     assert_eq!(asked[0].1, json!({ "threadId": "t-1", "fields": [] }));
@@ -268,14 +283,32 @@ async fn only_t3_codes_not_found_answer_reads_as_no_thread() {
         _ => Err(json!([{ "_tag": "Die", "defect": "boom" }])),
     })
     .await;
-    assert_eq!(lab.engine.locate(&thread("t-missing")).await, Ok(None));
-    assert_eq!(lab.engine.thread(&thread("t-missing")).await, Ok(None));
     assert_eq!(
-        lab.engine.locate(&thread("t-other-fail")).await,
+        lab.engine
+            .locate(&thread("t-missing"), Slot::untracked())
+            .await,
+        Ok(None)
+    );
+    assert_eq!(
+        lab.engine
+            .thread(&thread("t-missing"), Slot::untracked())
+            .await,
+        Ok(None)
+    );
+    assert_eq!(
+        lab.engine
+            .locate(&thread("t-other-fail"), Slot::untracked())
+            .await,
         Err(EngineError)
     );
-    assert_eq!(lab.engine.locate(&thread("t-die")).await, Err(EngineError));
-    assert_eq!(lab.engine.thread(&thread("t-die")).await, Err(EngineError));
+    assert_eq!(
+        lab.engine.locate(&thread("t-die"), Slot::untracked()).await,
+        Err(EngineError)
+    );
+    assert_eq!(
+        lab.engine.thread(&thread("t-die"), Slot::untracked()).await,
+        Err(EngineError)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -295,7 +328,7 @@ async fn a_read_maps_t3_codes_projection_to_the_ports_view() {
     .await;
     let view = lab
         .engine
-        .thread(&thread("t-1"))
+        .thread(&thread("t-1"), Slot::untracked())
         .await
         .expect("read")
         .expect("found");
@@ -336,7 +369,7 @@ async fn a_launch_creates_the_thread_then_starts_it_as_the_bot() {
     };
     let id = lab
         .engine
-        .launch(&BotId::new("green"), &launch)
+        .launch(&BotId::new("green"), &launch, Slot::untracked())
         .await
         .expect("launched");
     let asked = lab.asked.all();
@@ -361,7 +394,9 @@ async fn a_launch_creates_the_thread_then_starts_it_as_the_bot() {
 
     // A bot with no instance of its own cannot launch, and nothing is sent.
     assert_eq!(
-        lab.engine.launch(&BotId::new("blue"), &launch).await,
+        lab.engine
+            .launch(&BotId::new("blue"), &launch, Slot::untracked())
+            .await,
         Err(EngineError)
     );
     assert_eq!(lab.asked.all().len(), 2);
@@ -377,8 +412,116 @@ async fn a_launch_whose_thread_is_not_created_sends_no_message() {
         prompt: "x".into(),
     };
     assert_eq!(
-        lab.engine.launch(&BotId::new("green"), &launch).await,
+        lab.engine
+            .launch(&BotId::new("green"), &launch, Slot::untracked())
+            .await,
         Err(EngineError)
     );
     assert_eq!(lab.asked.all().len(), 1);
+}
+
+/// The `t3` processes in `pids` that are still alive.
+fn alive(pids: &Path) -> usize {
+    std::fs::read_to_string(pids)
+        .unwrap_or_default()
+        .lines()
+        .filter(|pid| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|stat| stat.rsplit(") ").next().map(|rest| !rest.starts_with('Z')))
+                .unwrap_or(false)
+        })
+        .count()
+}
+
+fn started(pids: &Path) -> usize {
+    std::fs::read_to_string(pids)
+        .unwrap_or_default()
+        .lines()
+        .count()
+}
+
+/// A bot that hangs up on listing after listing, against a `t3` that ignores SIGTERM, never has
+/// more `t3` processes alive than the broker's bound: a hung-up call's process counts until it
+/// is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn hang_ups_never_leave_more_t3_processes_than_the_bound() {
+    use node::ToolsEndpoint;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let script = root.join("t3");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\n[ \"$1\" != probe ] || exit 0\ntrap '' TERM\n\
+         echo $$ >> \"$PIDS_FILE\"\nexec /usr/bin/sleep 300\n",
+    )
+    .expect("script");
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .expect("mode");
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while let Err(error) = std::process::Command::new(&script).arg("probe").status() {
+        assert!(
+            error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                && std::time::Instant::now() < deadline,
+            "the stand-in does not run: {error}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let pids = root.join("pids");
+    let cli = T3Cli::new(&script, root).var("PIDS_FILE", &pids);
+    let (client, _) = socket(unused).await;
+    let engine = T3Engine::new(client, cli, HashMap::new());
+    let policy = root.join("policy.json");
+    std::fs::write(
+        &policy,
+        r#"{"format":1,"revision":1,"bots":{"green":{"launch_budget":0,
+            "projects":{"p-green":["read"]}}}}"#,
+    )
+    .expect("policy");
+    let (broker, loaded) =
+        broker::Broker::open(&policy, engine, broker::Timing::default()).expect("timing");
+    loaded.expect("policy loads");
+    let green = BotId::new("green");
+    let listing = || {
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                           "params": { "name": "thread_list", "arguments": {} } });
+        http::Request::post("/mcp")
+            .header("content-type", "application/json")
+            .header("accept", "application/json")
+            .body(bytes::Bytes::from(body.to_string()))
+            .expect("request")
+    };
+
+    let mut most = 0;
+    for _ in 0..16 {
+        let before = started(&pids);
+        let call = broker.call(&green, listing());
+        // Hang up once the call's `t3` has started, or take the refusal of a call that never
+        // started one.
+        tokio::select! {
+            _ = call => {}
+            () = async {
+                while started(&pids) == before {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            } => {}
+        }
+        most = most.max(alive(&pids));
+    }
+    // Every process goes, SIGKILL after the grace, before the test ends.
+    let gone = std::time::Instant::now() + Duration::from_secs(10);
+    while alive(&pids) > 0 && std::time::Instant::now() < gone {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(alive(&pids), 0, "a stopped t3 is still alive");
+    assert!(
+        most <= broker::MAX_ENGINE_CALLS_PER_BOT,
+        "{most} t3 processes alive at once"
+    );
+    let busy = broker
+        .decisions()
+        .iter()
+        .filter(|d| d.verdict == broker::Verdict::Refused(broker::Reason::Busy))
+        .count();
+    assert!(busy > 0, "the bound never held a call back");
 }

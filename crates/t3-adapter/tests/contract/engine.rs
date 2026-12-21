@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use broker::{BotId, Engine, Launch};
+use broker::{BotId, Engine, Launch, Slot};
 use t3_adapter::T3Engine;
 use t3_adapter::ids::ProjectId;
 use t3_adapter::model::ThreadOnly;
@@ -52,7 +52,7 @@ async fn a_listing_has_the_shape_the_engine_reads() {
         let engine = engine(&lab, lab.operator().await);
 
         let listed = engine
-            .threads(&port_project(&project))
+            .threads(&port_project(&project), Slot::untracked())
             .await
             .expect("the listing reads");
         let mut ids: Vec<&str> = listed.iter().map(|t| t.id.as_str()).collect();
@@ -99,8 +99,14 @@ async fn a_missing_thread_is_not_found() {
 
         let engine = engine(&lab, client);
         let missing = port_thread(&missing);
-        assert!(matches!(engine.locate(&missing).await, Ok(None)));
-        assert!(matches!(engine.thread(&missing).await, Ok(None)));
+        assert!(matches!(
+            engine.locate(&missing, Slot::untracked()).await,
+            Ok(None)
+        ));
+        assert!(matches!(
+            engine.thread(&missing, Slot::untracked()).await,
+            Ok(None)
+        ));
         lab.finish().await;
     })
     .await;
@@ -151,10 +157,12 @@ async fn locating_answers_the_project_and_no_message() {
             .expect("the summary reads");
 
         let engine = engine(&lab, client);
-        let located = engine.locate(&port_thread(&thread)).await;
+        let located = engine
+            .locate(&port_thread(&thread), Slot::untracked())
+            .await;
         assert!(matches!(located, Ok(Some(ref p)) if *p == port_project(&project)));
         let view = engine
-            .thread(&port_thread(&thread))
+            .thread(&port_thread(&thread), Slot::untracked())
             .await
             .expect("the read")
             .expect("the thread");
@@ -186,11 +194,11 @@ async fn a_launch_creates_the_thread_and_its_first_message() {
             prompt: prompt.clone(),
         };
         let launched = engine
-            .launch(&BotId::new("green"), &launch)
+            .launch(&BotId::new("green"), &launch, Slot::untracked())
             .await
             .expect("the launch");
         assert!(matches!(
-            engine.locate(&launched).await,
+            engine.locate(&launched, Slot::untracked()).await,
             Ok(Some(ref p)) if *p == launch.project
         ));
         let thread = ThreadId::new(launched.as_str());
