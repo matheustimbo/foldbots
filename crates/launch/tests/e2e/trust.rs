@@ -181,8 +181,11 @@ pub fn a_tool_bound_below_the_state_is_refused() {
     assert_eq!(ran, (Some(0), false, true, false), "{}", text(&out_control));
 }
 
-/// The bot's state is an overlay whose upper layer is the settings' git folder: refused. The
-/// control mounts the same overlay where the bot does not write.
+/// The bot's state is an overlay whose upper layer is the settings' git folder: refused, as a
+/// mount at the state. Then the other way round, with no mount where the bot writes: the git
+/// folder is an overlay whose upper layer is the state, so what the bot writes there shows in
+/// the git folder; refused, as a tool's folder on an overlay. The control mounts the same
+/// overlay where the bot does not write.
 pub fn a_tool_under_an_overlay_of_the_state_is_refused() {
     let overlay = r#"mkdir -p "$3/lower" "$3/work" && mount -t overlay overlay -o "lowerdir=$3/lower,upperdir=$1,workdir=$3/work" "$2""#;
     let mut lab = Lab::new();
@@ -197,6 +200,20 @@ pub fn a_tool_under_an_overlay_of_the_state_is_refused() {
     );
     open_up(&scratch);
     let refused = outcome(&lab, &out, "at or below", &canary);
+
+    let mut lab = Lab::new();
+    let tool = git_tool(&lab.root.join("gittool"));
+    let canary = prepared(&mut lab, &tool, "git");
+    let scratch = lab.root.join("tmp/ovl");
+    let state_on_top = r#"mkdir -p "$3/lower" "$3/work" && cp -a "$2/." "$3/lower/" && mount -t overlay overlay -o "lowerdir=$3/lower,upperdir=$1,workdir=$3/work" "$2""#;
+    let out_layer = in_namespace(
+        &lab,
+        REWRITE_STATE,
+        state_on_top,
+        &[&lab.state, &lab.root.join("gittool"), &scratch],
+    );
+    open_up(&scratch);
+    let layered = outcome(&lab, &out_layer, "overlay filesystem", &canary);
 
     let mut control = Lab::new();
     let tool = git_tool(&control.root.join("gittool"));
@@ -214,8 +231,17 @@ pub fn a_tool_under_an_overlay_of_the_state_is_refused() {
     );
     open_up(&scratch);
     let ran = outcome(&control, &out_control, "at or below", &canary);
-    println!("  overlay over the state: {refused:?}; control: {ran:?}");
+    println!(
+        "  overlay over the state: {refused:?}; git folder over the state: {layered:?}; \
+         control: {ran:?}"
+    );
     assert_eq!(refused, (Some(125), true, false, false), "{}", text(&out));
+    assert_eq!(
+        layered,
+        (Some(125), true, false, false),
+        "{}",
+        text(&out_layer)
+    );
     assert_eq!(ran, (Some(0), false, true, false), "{}", text(&out_control));
 }
 

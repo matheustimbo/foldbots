@@ -47,14 +47,17 @@ pub fn reported_values_stop_the_start_only_when_asked() {
 }
 
 /// The owner adds settings while the bot runs: the report after the run names the paths one
-/// adds as changed while the bot could write them, and both new values as changed and reported;
-/// the run's status is the provider's.
+/// adds as changed while the bot could write them, and both new values as changed and reported,
+/// with a reported value whose bytes change while its key and origin stay; the run's status is
+/// the provider's.
 pub fn a_config_changed_during_the_run_is_reported() {
     let lab = Lab::new();
+    lab.git_ok(&lab.project, &["config", "alias.same", "!true $A"]);
     let mut child = lab.launch(&["-c", WAIT]).spawn().expect("the launcher");
     wait_for_file(&lab.project.join(".lab-up"), &mut child);
     lab.git_ok(&lab.project, &["config", "core.pager", "./new-pager"]);
     lab.git_ok(&lab.project, &["config", "alias.later", "!eval ./later"]);
+    lab.git_ok(&lab.project, &["config", "alias.same", "!true $B"]);
     fs::write(lab.project.join(".lab-stop"), "").expect("stop");
     let out = finish(child, Duration::from_secs(60));
     assert!(out.status.success(), "{}", text(&out));
@@ -80,6 +83,7 @@ pub fn a_config_changed_during_the_run_is_reported() {
         serde_json::json!([
             {"key": "alias.later", "origin": "file:.git/config",
                 "reason": "program not on the inert list"},
+            {"key": "alias.same", "origin": "file:.git/config", "reason": "runs a shell line"},
             {"key": "core.pager", "origin": "file:.git/config", "reason": "runs a project file"}
         ])
     );
