@@ -1,0 +1,40 @@
+{
+  "name": "@foldbots/web",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --mode mock",
+    "build": "pnpm tokens:check && tsc -b && eslint --max-warnings 0 . && vite build",
+    "build:mock": "vite build --mode mock --outDir dist-mock",
+    "test": "vitest run",
+    "tokens": "node ../../design/tokens2css.mjs ../../design/tokens.json src/theme/tokens.css",
+    "tokens:check": "node ../../design/tokens2css.mjs ../../design/tokens.json src/theme/tokens.css --check",
+    "capture": "node scripts/capture.mjs"
+  },
+  "dependencies": {
+    "@foldbots/client-contract": "workspace:*",
+    "@fontsource-variable/geist": "5.3.1",
+    "@fontsource-variable/geist-mono": "5.3.1",
+    "react": "19.2.9",
+    "react-dom": "19.2.9"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.15",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "eslint": "10.17.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "globals": "17.15.0",
+    "jsdom": "31.3.0",
+    "playwright-core": "1.66.1",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.76.0",
+    "vite": "8.4.4",
+    "vitest": "5.1.2"
+  }
+}
