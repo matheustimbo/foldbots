@@ -269,7 +269,8 @@ impl<E: Engine> Broker<E> {
     ///
     /// The decision is logged when `entry` drops, so a call dropped at an await, as when the bot
     /// hangs up, is logged too: as [`Verdict::Unknown`] once a launch has spent its budget or
-    /// authorization, else as refused.
+    /// authorization, else as refused. A call dropped before its first poll never ran: it
+    /// changed nothing and leaves no line.
     pub(crate) async fn run(&self, bot: &BotId, call: Call) -> Option<Value> {
         let mut entry = Entry {
             log: &self.0.log,

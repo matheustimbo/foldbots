@@ -59,11 +59,11 @@
 //!   400. `GET` and `DELETE` get 405, as the MCP spec asks.
 //! - **The log is shape only.** [`Broker::decisions`] holds, per call, the bot, what it asked
 //!   for and the verdict with its reason. A tool call is logged even when it is dropped at an
-//!   await. Per bot, the log keeps the newest [`LAUNCHES_KEPT_PER_BOT`] launches that were allowed
-//!   or may have happened, and apart from them the newest [`DECISIONS_KEPT_PER_BOT`] other
-//!   decisions, so a bot's calls push out only its own entries, and its reads, refusals and pings
-//!   never push out a launch. Never an argument, a name the bot chose, a message, or a
-//!   credential.
+//!   await; one dropped before it first ran changed nothing and leaves no line. Per bot, the log
+//!   keeps the newest [`LAUNCHES_KEPT_PER_BOT`] launches that were allowed or may have happened,
+//!   and apart from them the newest [`DECISIONS_KEPT_PER_BOT`] other decisions, so a bot's calls
+//!   push out only its own entries, and its reads, refusals and pings never push out a launch.
+//!   Never an argument, a name the bot chose, a message, or a credential.
 //!
 //! # What it does not guarantee
 //!

@@ -272,10 +272,9 @@ async fn a_bot_that_hangs_up_on_a_stream_drops_its_call_at_the_next_keep_alive()
     );
 }
 
-/// A bot that hangs up on a plain JSON answer: whatever the exit does with the call, the launch
-/// is in the log.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_bot_that_hangs_up_on_a_json_answer_leaves_its_launch_in_the_log() {
+/// Sends a launch that waits 300 ms in the engine, answered as JSON, and hangs up 50 ms later,
+/// with `trailing` written after the request. Returns the launch's verdict once it is logged.
+async fn hang_up_on_json(trailing: &str) -> (Verdict, Lab) {
     let mut lab = Lab::new(&strict_policy(1, 2));
     lab.engine
         .set_launch(LaunchMode::Slow(Duration::from_millis(300)));
@@ -287,23 +286,47 @@ async fn a_bot_that_hangs_up_on_a_json_answer_leaves_its_launch_in_the_log() {
     let mut stream = UnixStream::connect(&socket).await.expect("connect");
     let request = format!(
         "POST /mcp HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\n\
-         accept: {JSON_ONLY}\r\ncontent-length: {}\r\n\r\n{body}X",
+         accept: {JSON_ONLY}\r\ncontent-length: {}\r\n\r\n{body}{trailing}",
         body.len()
     );
     stream.write_all(request.as_bytes()).await.expect("write");
     tokio::time::sleep(Duration::from_millis(50)).await;
     drop(stream);
-    support::within("the launch is logged", async {
-        while !lab
-            .broker
-            .decisions()
-            .iter()
-            .any(|d| d.asked == Asked::Tool(Operation::LaunchThread))
-        {
+    let verdict = support::within("the launch is logged", async {
+        loop {
+            let logged = lab
+                .broker
+                .decisions()
+                .iter()
+                .find(|d| d.asked == Asked::Tool(Operation::LaunchThread))
+                .map(|d| d.verdict);
+            if let Some(verdict) = logged {
+                return verdict;
+            }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await;
+    (verdict, lab)
+}
+
+/// A bot that hangs up cleanly on a JSON answer: the exit sees the end of its input and drops
+/// the call, so the launch is logged as one that may have happened, and never finishes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clean_hang_up_on_a_json_answer_drops_the_launch() {
+    let (verdict, lab) = hang_up_on_json("").await;
+    assert_eq!(verdict, Verdict::Unknown(Reason::Dropped));
+    assert_eq!(lab.engine.abandoned.load(Ordering::SeqCst), 1);
+    assert!(lab.engine.launches().is_empty());
+}
+
+/// A bot that hangs up with bytes it sent still unread: the exit does not see the hang-up until
+/// it writes, so the launch runs to its end and is logged as allowed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hang_up_with_unread_bytes_on_a_json_answer_lets_the_launch_finish() {
+    let (verdict, lab) = hang_up_on_json("X").await;
+    assert_eq!(verdict, Verdict::Allowed);
+    assert_eq!(lab.engine.launches().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
