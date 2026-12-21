@@ -53,25 +53,161 @@ const text = (j: unknown, at: string, max: number): string => {
 const bool = (j: unknown, at: string): boolean => (typeof j === "boolean" ? j : fail(at, "expected a boolean"));
 const int = (j: unknown, at: string, min: number, max: number): number =>
   typeof j === "number" && Number.isInteger(j) && j >= min && j <= max ? j + 0 : fail(at, `expected an integer from ${min} to ${max}`);
-const frame = (j: unknown, at: string): void => {
-  const path: (string | number)[] = [];
-  const where = (): string => path.reduce<string>((a, p) => (typeof p === "number" ? `${a}[${p}]` : `${a}.${p}`), at);
-  const walk = (v: unknown, depth: number): void => {
-    if (typeof v === "string") {
-      if (!v.isWellFormed()) fail(where(), "expected Unicode text, without a lone surrogate");
-    } else if (typeof v === "number") {
-      if (!Number.isFinite(v)) fail(where(), "expected a finite number");
-    } else if (typeof v === "object" && v !== null) {
-      if (depth > FRAME_DEPTH_MAX) fail(where(), `expected at most ${FRAME_DEPTH_MAX} levels of objects and arrays`);
-      for (const [k, x] of Array.isArray(v) ? v.entries() : Object.entries(v)) {
-        path.push(k);
-        if (typeof k === "string" && !k.isWellFormed()) fail(where(), "expected a key in Unicode text, without a lone surrogate");
-        walk(x, depth + 1);
-        path.pop();
+const scan = (text: string): void => {
+  const n = text.length;
+  const bad = (i: number, why: string): never => fail("$", `at character ${i}: ${why}`);
+  const isHigh = (c: number): boolean => c >= 0xd800 && c <= 0xdbff;
+  const isLow = (c: number): boolean => c >= 0xdc00 && c <= 0xdfff;
+  const isDigit = (c: number): boolean => c >= 0x30 && c <= 0x39;
+  // Each UTF-16 unit takes 1 to 3 bytes in UTF-8, and a pair 4, so only a text of between
+  // FRAME_BYTES_MAX / 3 and FRAME_BYTES_MAX units is counted.
+  let bytes = n;
+  if (n * 3 > FRAME_BYTES_MAX && n <= FRAME_BYTES_MAX) {
+    bytes = 0;
+    for (let i = 0; i < n; i++) {
+      const c = text.charCodeAt(i);
+      if (isHigh(c) && isLow(text.charCodeAt(i + 1))) {
+        bytes += 4;
+        i++;
+      } else bytes += c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
+    }
+  }
+  if (bytes > FRAME_BYTES_MAX) fail("$", `a frame takes at most ${FRAME_BYTES_MAX} bytes`);
+  let i = 0;
+  const space = (): void => {
+    for (let c = text.charCodeAt(i); c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d; c = text.charCodeAt(++i));
+  };
+  const hex = (): number => {
+    const h = text.slice(i, i + 4);
+    if (!/^[0-9a-fA-F]{4}$/.test(h)) bad(i, "expected four hex digits after \\u");
+    i += 4;
+    return parseInt(h, 16);
+  };
+  // A string, from its opening quote. Its value is read only for a key, which is compared after
+  // its escapes are read.
+  const string = (read: boolean): string => {
+    let out = "";
+    i++;
+    for (;;) {
+      const c = text.charCodeAt(i);
+      if (Number.isNaN(c)) bad(i, "a string is not closed");
+      if (c === 0x22) {
+        i++;
+        return out;
       }
+      if (c < 0x20) bad(i, "a control character in a string is written as an escape");
+      if (c === 0x5c) {
+        const e = text[i + 1];
+        i += 2;
+        let u: number;
+        switch (e) {
+          case '"':
+          case "\\":
+          case "/":
+            u = e.charCodeAt(0);
+            break;
+          case "b":
+            u = 0x08;
+            break;
+          case "f":
+            u = 0x0c;
+            break;
+          case "n":
+            u = 0x0a;
+            break;
+          case "r":
+            u = 0x0d;
+            break;
+          case "t":
+            u = 0x09;
+            break;
+          case "u":
+            u = hex();
+            if (isLow(u)) bad(i - 6, "a lone low surrogate");
+            if (isHigh(u)) {
+              if (!text.startsWith("\\u", i)) bad(i, "a high surrogate is followed at once by an escaped low one");
+              i += 2;
+              const low = hex();
+              if (!isLow(low)) bad(i - 6, "a high surrogate is followed at once by an escaped low one");
+              if (read) out += String.fromCharCode(u, low);
+              continue;
+            }
+            break;
+          default:
+            return bad(i - 1, "an unknown escape");
+        }
+        if (read) out += String.fromCharCode(u);
+        continue;
+      }
+      // A raw surrogate, which a UTF-16 string can hold alone.
+      if (isLow(c)) bad(i, "a lone low surrogate");
+      const width = isHigh(c) ? 2 : 1;
+      if (width === 2 && !isLow(text.charCodeAt(i + 1))) bad(i, "a lone high surrogate");
+      if (read) out += text.slice(i, i + width);
+      i += width;
     }
   };
-  walk(j, 1);
+  const number = (): void => {
+    const minus = text[i] === "-";
+    if (minus) i++;
+    const start = i;
+    if (text[i] === "0") i++;
+    else if (isDigit(text.charCodeAt(i))) while (isDigit(text.charCodeAt(i))) i++;
+    else bad(i, "expected a digit");
+    if (isDigit(text.charCodeAt(i))) bad(i, "a number has no leading zero");
+    if (text[i] === "." || text[i] === "e" || text[i] === "E") bad(i, "a number is an integer, written without a fraction or an exponent");
+    const digits = text.slice(start, i);
+    if (minus && digits === "0") bad(i, "zero is written 0, not -0");
+    if (digits.length > 16 || (digits.length === 16 && digits > "9007199254740991")) {
+      bad(i, "a number lies within -9007199254740991 to 9007199254740991");
+    }
+  };
+  const value = (depth: number): void => {
+    const c = text[i];
+    if (c === "{" || c === "[") {
+      if (depth > FRAME_DEPTH_MAX) bad(i, `a frame nests at most ${FRAME_DEPTH_MAX} levels of objects and arrays`);
+      const close = c === "{" ? "}" : "]";
+      const keys = c === "{" ? new Set<string>() : null;
+      i++;
+      space();
+      if (text[i] === close) {
+        i++;
+        return;
+      }
+      for (;;) {
+        if (keys) {
+          if (text[i] !== '"') bad(i, "expected a key");
+          const at = i;
+          const key = string(true);
+          if (keys.has(key)) bad(at, "a key appears twice in one object");
+          keys.add(key);
+          space();
+          if (text[i] !== ":") bad(i, "expected `:`");
+          i++;
+          space();
+        }
+        value(depth + 1);
+        space();
+        if (text[i] === close) {
+          i++;
+          return;
+        }
+        if (text[i] !== ",") bad(i, `expected \`,\` or \`${close}\``);
+        i++;
+        space();
+      }
+    }
+    if (c === '"') string(false);
+    else if (c === "-" || isDigit(text.charCodeAt(i))) number();
+    else if (text.startsWith("true", i)) i += 4;
+    else if (text.startsWith("false", i)) i += 5;
+    else if (text.startsWith("null", i)) i += 4;
+    else bad(i, "expected a value");
+  };
+  space();
+  value(1);
+  space();
+  if (i !== n) bad(i, "expected the end of the frame");
 };
 const unknownMember = (o: Readonly<Record<string, unknown>>, at: string, maxDepth: number, maxWeight: number): Readonly<Record<string, unknown>> => {
   let weight = 0;
@@ -122,13 +258,17 @@ export interface CommandEnvelope {
   readonly commandId: CommandId;
   readonly command: Command;
 }
-export function decodeCommandEnvelope(j: unknown, at = "$"): CommandEnvelope {
-  frame(j, at);
+function decodeCommandEnvelopeValue(j: unknown, at: string): CommandEnvelope {
   const o = obj(j, at);
   return {
     commandId: (text(need(o, "commandId", at), `${at}.commandId`, 64) as CommandId),
     command: decodeCommand(need(o, "command", at), `${at}.command`),
   };
+}
+/** Reads a CommandEnvelope from a frame's text: the scan, then the types. */
+export function decodeCommandEnvelope(text: string): CommandEnvelope {
+  scan(text);
+  return decodeCommandEnvelopeValue(JSON.parse(text) as unknown, "$");
 }
 export function encodeCommandEnvelope(v: CommandEnvelope): Record<string, unknown> {
   return {
@@ -723,11 +863,16 @@ export const Timestamp = (value: string): Timestamp => value as Timestamp;
  * to a command, which has a `commandId`. A frame with both or neither is refused.
  */
 export type ServiceFrame = EventEnvelope | ReplyEnvelope;
-export function decodeServiceFrame(j: unknown, at = "$"): ServiceFrame {
+function decodeServiceFrameValue(j: unknown, at: string): ServiceFrame {
   const o = obj(j, at);
   if (["seq","commandId"].filter((k) => Object.hasOwn(o, k)).length !== 1) fail(at, "expected exactly one of seq, commandId");
-  if (Object.hasOwn(o, "seq")) return decodeEventEnvelope(o, at);
-  return decodeReplyEnvelope(o, at);
+  if (Object.hasOwn(o, "seq")) return decodeEventEnvelopeValue(o, at);
+  return decodeReplyEnvelopeValue(o, at);
+}
+/** Reads a ServiceFrame from a frame's text: the scan, then the types. */
+export function decodeServiceFrame(text: string): ServiceFrame {
+  scan(text);
+  return decodeServiceFrameValue(JSON.parse(text) as unknown, "$");
 }
 export function encodeServiceFrame(v: ServiceFrame): Record<string, unknown> {
   if ("seq" in v) return encodeEventEnvelope(v);
@@ -762,14 +907,18 @@ export interface EventEnvelope {
   readonly at: Timestamp;
   readonly event: Event;
 }
-export function decodeEventEnvelope(j: unknown, at = "$"): EventEnvelope {
-  frame(j, at);
+function decodeEventEnvelopeValue(j: unknown, at: string): EventEnvelope {
   const o = obj(j, at);
   return {
     seq: u64(need(o, "seq", at), `${at}.seq`),
     at: (text(need(o, "at", at), `${at}.at`, 40) as Timestamp),
     event: decodeEvent(need(o, "event", at), `${at}.event`),
   };
+}
+/** Reads a EventEnvelope from a frame's text: the scan, then the types. */
+export function decodeEventEnvelope(text: string): EventEnvelope {
+  scan(text);
+  return decodeEventEnvelopeValue(JSON.parse(text) as unknown, "$");
 }
 export function encodeEventEnvelope(v: EventEnvelope): Record<string, unknown> {
   return {
@@ -2063,14 +2212,18 @@ export interface ReplyEnvelope {
   readonly at: Timestamp;
   readonly reply: Reply;
 }
-export function decodeReplyEnvelope(j: unknown, at = "$"): ReplyEnvelope {
-  frame(j, at);
+function decodeReplyEnvelopeValue(j: unknown, at: string): ReplyEnvelope {
   const o = obj(j, at);
   return {
     commandId: (text(need(o, "commandId", at), `${at}.commandId`, 64) as CommandId),
     at: (text(need(o, "at", at), `${at}.at`, 40) as Timestamp),
     reply: decodeReply(need(o, "reply", at), `${at}.reply`),
   };
+}
+/** Reads a ReplyEnvelope from a frame's text: the scan, then the types. */
+export function decodeReplyEnvelope(text: string): ReplyEnvelope {
+  scan(text);
+  return decodeReplyEnvelopeValue(JSON.parse(text) as unknown, "$");
 }
 export function encodeReplyEnvelope(v: ReplyEnvelope): Record<string, unknown> {
   return {

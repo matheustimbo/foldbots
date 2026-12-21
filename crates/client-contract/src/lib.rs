@@ -8,8 +8,9 @@
 //!
 //! # The wire
 //!
-//! UTF-8 JSON text, at most [`FRAME_BYTES_MAX`](bounds::FRAME_BYTES_MAX) bytes a frame, checked as a
-//! whole before any part is read (see `frame.rs`). Field names are camelCase. A union carries its kind in a tag field (`type`,
+//! UTF-8 JSON text, at most [`FRAME_BYTES_MAX`](bounds::FRAME_BYTES_MAX) bytes a frame. A frame is
+//! read from its text with `from_text`, which scans the whole text before any part is decoded
+//! (see `frame.rs`). Field names are camelCase. A union carries its kind in a tag field (`type`,
 //! `kind`, or `state`). A [`Uint64`] travels as a decimal string. An optional field is absent
 //! when it has no value: a writer never sends it as `null`, and a reader takes `null` as
 //! absent. A nullable field is always present and travels as `null` when it has no value.
@@ -64,6 +65,7 @@ pub use bot::*;
 pub use bounded::{List, OverBound, Text, TextMap};
 pub use command::*;
 pub use event::*;
+pub use frame::FrameError;
 pub use message::*;
 pub use reply::*;
 pub use request::*;

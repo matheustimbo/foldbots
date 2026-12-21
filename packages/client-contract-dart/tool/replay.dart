@@ -126,7 +126,7 @@ Map<String, Object?> replay(List<Object?> steps) {
     final step = raw as Map<String, Object?>;
     switch (step['step']) {
       case 'send':
-        final envelope = CommandEnvelope.fromJson(step['envelope']);
+        final envelope = CommandEnvelope.fromText(jsonEncode(step['envelope']));
         if (envelope.command case ReadMessages(:final before)) {
           newest[envelope.commandId.value] = before == null;
         }
@@ -136,7 +136,7 @@ Map<String, Object?> replay(List<Object?> steps) {
       default:
         continue; // connect and disconnect change nothing held
     }
-    switch (ServiceFrame.fromJson(step['envelope'])) {
+    switch (ServiceFrame.fromText(jsonEncode(step['envelope']))) {
       case ReplyEnvelope(:final commandId, :final reply):
         var outcome = 'answered';
         switch (reply) {

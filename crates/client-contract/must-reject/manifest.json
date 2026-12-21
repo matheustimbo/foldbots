@@ -12,6 +12,10 @@
       "envelope": "command",
       "why": "A frame starts with JSON, never with a byte order mark. Dart's UTF-8 decoder dropped it."
     },
+    "cmd_command_id_twice": {
+      "envelope": "command",
+      "why": "A key appears once in an object. TypeScript and Dart kept the last command id, which made the answer depend on the parser."
+    },
     "cmd_decision_as_number": {
       "envelope": "command",
       "why": "An enum value is a string."
@@ -36,6 +40,14 @@
       "envelope": "command",
       "why": "The first thing a client says is its contract version, a number."
     },
+    "cmd_hello_version_exponent": {
+      "envelope": "command",
+      "why": "A version is an integer, written without an exponent."
+    },
+    "cmd_hello_version_one_point_zero": {
+      "envelope": "command",
+      "why": "A version is an integer, written without a fraction."
+    },
     "cmd_id_as_number": {
       "envelope": "command",
       "why": "An id is a string."
@@ -59,6 +71,10 @@
     "cmd_invalid_utf8": {
       "envelope": "command",
       "why": "A frame is UTF-8 text. TypeScript read the byte as U+FFFD."
+    },
+    "cmd_lone_surrogate_in_ignored_key": {
+      "envelope": "command",
+      "why": "A key no one reads is Unicode text too."
     },
     "cmd_mark_read_without_message": {
       "envelope": "command",
@@ -96,6 +112,10 @@
       "envelope": "command",
       "why": "Text is Unicode. A low surrogate before a high one makes no pair."
     },
+    "cmd_text_twice": {
+      "envelope": "command",
+      "why": "A key appears once in an object: a parser that kept the first text and one that kept the last would post different messages."
+    },
     "cmd_unknown_member_33_levels": {
       "envelope": "command",
       "why": "A frame nests at most 32 levels, inside an unknown member too."
@@ -103,6 +123,10 @@
     "cmd_unknown_member_above_safe_integer": {
       "envelope": "command",
       "why": "An unknown member holds only integers that TypeScript keeps exactly: at most 2^53 - 1 either way."
+    },
+    "cmd_unknown_member_exponent": {
+      "envelope": "command",
+      "why": "A number has no exponent, in a command no one knows too."
     },
     "cmd_unknown_member_fraction": {
       "envelope": "command",
@@ -115,6 +139,10 @@
     "cmd_unknown_member_lone_surrogate_value": {
       "envelope": "command",
       "why": "An unknown member keeps only Unicode text."
+    },
+    "cmd_unknown_member_negative_infinite": {
+      "envelope": "command",
+      "why": "A number has no exponent, and -1e400 is no finite integer."
     },
     "evt_activity_as_number": {
       "envelope": "event",
@@ -140,17 +168,69 @@
       "envelope": "event",
       "why": "A known kind with a missing field fails, here a new one: a request names its channel."
     },
+    "evt_empty_key_twice": {
+      "envelope": "event",
+      "why": "A key appears once in an object, the empty key too."
+    },
     "evt_event_without_tag": {
       "envelope": "event",
       "why": "A union member carries its tag."
+    },
+    "evt_extra_low_surrogate_after_pair": {
+      "envelope": "event",
+      "why": "A pair takes one low surrogate; a second one is lone."
     },
     "evt_finished_without_length": {
       "envelope": "event",
       "why": "A finish carries the length of the whole text."
     },
+    "evt_high_surrogate_at_end_of_string": {
+      "envelope": "event",
+      "why": "An escaped high surrogate is followed at once by an escaped low surrogate, not by the end of the string."
+    },
+    "evt_high_surrogate_then_escaped_letter": {
+      "envelope": "event",
+      "why": "An escaped high surrogate is followed at once by an escaped low surrogate."
+    },
+    "evt_high_surrogate_then_letter": {
+      "envelope": "event",
+      "why": "An escaped high surrogate is followed at once by an escaped low surrogate, not by a letter."
+    },
+    "evt_ignored_field_33_levels_of_objects": {
+      "envelope": "event",
+      "why": "A frame nests at most 32 levels of objects too."
+    },
+    "evt_ignored_field_fraction": {
+      "envelope": "event",
+      "why": "A number has no fraction, in a field no one reads too."
+    },
+    "evt_key_twice_by_escape": {
+      "envelope": "event",
+      "why": "A key appears once in an object, compared after its escapes are read."
+    },
+    "evt_key_twice_by_escaped_slash": {
+      "envelope": "event",
+      "why": "A key appears once in an object: \\/ is /."
+    },
     "evt_known_kind_missing_field": {
       "envelope": "event",
       "why": "A known kind with a missing field is malformed, not unknown."
+    },
+    "evt_lone_high_in_value_overwritten_by_text": {
+      "envelope": "event",
+      "why": "A lone surrogate is refused in a value a later key would overwrite."
+    },
+    "evt_lone_high_surrogate_upper_case_hex": {
+      "envelope": "event",
+      "why": "A lone surrogate is refused however its hex digits are written."
+    },
+    "evt_lone_low_surrogate_key": {
+      "envelope": "event",
+      "why": "A key is Unicode text: a lone low surrogate written as an escape is refused."
+    },
+    "evt_lone_surrogate_in_overwritten_value": {
+      "envelope": "event",
+      "why": "A key appears once in an object, and a lone surrogate is refused in a value a later key would overwrite too. Rust refused it, TypeScript and Dart kept the last value and accepted it."
     },
     "evt_message_id_65_characters": {
       "envelope": "event",
@@ -200,6 +280,10 @@
       "envelope": "event",
       "why": "An enum value is a string. Rust's derive took the externally tagged form."
     },
+    "evt_reversed_surrogates_in_key": {
+      "envelope": "event",
+      "why": "A low surrogate before a high one makes no pair, in a key too."
+    },
     "evt_seq_21_digits_with_leading_zeros": {
       "envelope": "event",
       "why": "A Uint64 has one spelling. Rust took any run of digits."
@@ -211,6 +295,10 @@
     "evt_seq_as_number": {
       "envelope": "event",
       "why": "A Uint64 travels as a string."
+    },
+    "evt_seq_twice": {
+      "envelope": "event",
+      "why": "A key appears once in an object: two positions for one event."
     },
     "evt_seq_with_leading_zero": {
       "envelope": "event",
@@ -228,6 +316,14 @@
       "envelope": "event",
       "why": "A known nested member with a missing field is malformed."
     },
+    "evt_two_high_surrogates": {
+      "envelope": "event",
+      "why": "Two high surrogates make no pair."
+    },
+    "evt_type_twice": {
+      "envelope": "event",
+      "why": "A key appears once in an object: two kinds for one event."
+    },
     "evt_unknown_activity_65_characters": {
       "envelope": "event",
       "why": "A value this build does not know is kept, up to 64 code points."
@@ -239,6 +335,86 @@
     "evt_unknown_author_weight_129": {
       "envelope": "event",
       "why": "An unknown author weighs at most 128: one per value plus every code point of its keys and strings."
+    },
+    "evt_unknown_member_17_digits": {
+      "envelope": "event",
+      "why": "A number of 17 digits lies outside -(2^53 - 1) to 2^53 - 1."
+    },
+    "evt_unknown_member_above_safe_integer": {
+      "envelope": "event",
+      "why": "A number lies within -(2^53 - 1) to 2^53 - 1, in a member no one reads too."
+    },
+    "evt_unknown_member_below_safe_integer": {
+      "envelope": "event",
+      "why": "A number lies within -(2^53 - 1) to 2^53 - 1, below zero too."
+    },
+    "evt_unknown_member_exponent_that_rounds": {
+      "envelope": "event",
+      "why": "A number has no exponent. Rust refused it, TypeScript and Dart rounded it to 2^53 - 1 and accepted it."
+    },
+    "evt_unknown_member_key_twice_same_value": {
+      "envelope": "event",
+      "why": "A key appears once in an object, even with the same value twice."
+    },
+    "evt_unknown_member_long_fraction": {
+      "envelope": "event",
+      "why": "A number is an integer, written without a fraction, in a member no one reads too. Rust refused it, TypeScript and Dart rounded it to 2^53 - 1 and accepted it."
+    },
+    "evt_unknown_member_minus_zero": {
+      "envelope": "event",
+      "why": "Zero is written 0, in a member no one reads too."
+    },
+    "evt_unknown_member_minus_zero_fraction": {
+      "envelope": "event",
+      "why": "Zero is written 0."
+    },
+    "evt_unknown_member_nested_fraction": {
+      "envelope": "event",
+      "why": "A number has no fraction, nested in a member no one reads too."
+    },
+    "evt_unknown_member_nested_key_twice": {
+      "envelope": "event",
+      "why": "A key appears once in every object, nested ones included."
+    },
+    "evt_unknown_member_whole_exponent": {
+      "envelope": "event",
+      "why": "A number has no exponent, in a member no one reads too."
+    },
+    "evt_unread_exponent": {
+      "envelope": "event",
+      "why": "A number has no exponent."
+    },
+    "evt_unread_exponent_upper_case": {
+      "envelope": "event",
+      "why": "A number has no exponent, in either case."
+    },
+    "evt_unread_exponent_with_plus": {
+      "envelope": "event",
+      "why": "A number has no exponent, with a sign either."
+    },
+    "evt_unread_fraction_and_exponent": {
+      "envelope": "event",
+      "why": "A number has no fraction and no exponent, even when they make a whole number."
+    },
+    "evt_unread_fraction_that_rounds": {
+      "envelope": "event",
+      "why": "A count is an integer, written without a fraction. Rust's parser read 101, TypeScript and Dart refused: the scan refuses the spelling before any parser rounds it."
+    },
+    "evt_unread_minus_zero": {
+      "envelope": "event",
+      "why": "Zero is written 0. Dart reads -0 as a double, the others as an integer."
+    },
+    "evt_unread_negative_exponent": {
+      "envelope": "event",
+      "why": "A number has no exponent, even one that leaves a whole number."
+    },
+    "evt_unread_one_point_zero": {
+      "envelope": "event",
+      "why": "A whole number written with a fraction is refused: one spelling per integer."
+    },
+    "evt_unread_zero_point_zero": {
+      "envelope": "event",
+      "why": "Zero is written 0, without a fraction."
     },
     "rpl_approvals_4": {
       "envelope": "reply",
@@ -255,6 +431,14 @@
     "rpl_destination_9_parts": {
       "envelope": "reply",
       "why": "A destination holds at most 8 parts."
+    },
+    "rpl_ignored_field_33_levels": {
+      "envelope": "reply",
+      "why": "A frame nests at most 32 levels, the envelope included, in a reply too."
+    },
+    "rpl_ignored_field_fraction": {
+      "envelope": "reply",
+      "why": "A number has no fraction, in a reply's field no one reads too."
     },
     "rpl_page_17_messages": {
       "envelope": "reply",
@@ -275,6 +459,10 @@
     "rpl_state_read_without_owner": {
       "envelope": "reply",
       "why": "A known kind with a missing field fails, here a new one: a state read names the owner, so a client knows its own messages."
+    },
+    "rpl_type_twice": {
+      "envelope": "reply",
+      "why": "A key appears once in an object: two kinds for one reply."
     },
     "rpl_welcome_without_client_id": {
       "envelope": "reply",

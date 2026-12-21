@@ -158,11 +158,64 @@ const tool = (name) => {
 };
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
+// A root reads a frame's text.
+const text = (v) => JSON.stringify(v);
 const withField = (key, value) => Object.assign(clone(full), { [key]: value });
 const without = (key) => {
   const v = clone(full);
   delete v[key];
   return v;
+};
+
+// Frames for the scan, by the rule in README.md ("The scan"): each is the full value with one change
+// in its text, and whether the scan takes it. The sample's frame bound is 4096 bytes and its depth 6.
+const withText = (extra) => `${text(full).slice(0, -1)},"ignored":${extra}}`;
+const padded = (bytes, char = " ") => {
+  const base = text(full);
+  return base.slice(0, -1) + `,"ignored":"${char.repeat(Math.floor((bytes - Buffer.byteLength(base) - 13) / Buffer.byteLength(char)))}"}`;
+};
+const scanCases = {
+  full: [text(full), true],
+  spaces: [` \t\r\n${text(full)}\n `, true],
+  safeMax: [withText("9007199254740991"), true],
+  safeMin: [withText("-9007199254740991"), true],
+  zero: [withText("0"), true],
+  escapedPair: [withText('"\\ud83d\\ude00"'), true],
+  rawPair: [withText('"\ud83d\ude00"'), true],
+  nul: [withText('"\\u0000"'), true],
+  sameKeyNested: [withText('{"ignored":1}'), true],
+  fraction: [withText("1.0"), false],
+  exponent: [withText("1e0"), false],
+  upperExponent: [withText("1E0"), false],
+  minusZero: [withText("-0"), false],
+  aboveSafe: [withText("9007199254740992"), false],
+  belowSafe: [withText("-9007199254740992"), false],
+  leadingZero: [withText("01"), false],
+  plus: [withText("+1"), false],
+  bareFraction: [withText(".5"), false],
+  infinity: [withText("Infinity"), false],
+  keyTwice: [withText('1,"ignored":2'), false],
+  keyTwiceByEscape: [withText('1,"\\u0069gnored":2'), false],
+  keyTwiceNested: [withText('{"a":1,"a":1}'), false],
+  escapedLoneHigh: [withText('"\\ud800"'), false],
+  escapedLoneLow: [withText('"\\udc00"'), false],
+  escapedHighThenLetter: [withText('"\\ud800\\u0041"'), false],
+  escapedReversed: [withText('"\\udc00\\ud800"'), false],
+  loneInOverwrittenValue: [withText('"\\ud800","ignored":1'), false],
+  loneInKey: [withText('{"\\ud800":1}'), false],
+  rawLoneHigh: [withText('"a\ud800"'), false],
+  rawLoneLow: [withText('"\udc00"'), false],
+  rawLoneInKey: [withText('{"\ud800":1}'), false],
+  byteOrderMark: [`\ufeff${text(full)}`, false],
+  trailing: [`${text(full)} {}`, false],
+  controlCharacter: [withText('"\t"'), false],
+  atDepth: [withText("[[[[[]]]]]"), true],
+  pastDepth: [withText("[[[[[[]]]]]]"), false],
+  atBound: [padded(4096), true],
+  pastBound: [padded(4097), false],
+  atBoundInTwoByteCharacters: [padded(4096, "é"), true],
+  pastBoundInTwoByteCharacters: [padded(4098, "é"), false],
+  pastBoundInAstralCharacters: [padded(4100, "😀"), false],
 };
 
 describe("generated TypeScript", () => {
@@ -175,43 +228,43 @@ describe("generated TypeScript", () => {
   });
   after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
+  const root = (value) => C.decodeRoot(text(value));
   const decodeError = (value, at) =>
-    assert.throws(() => C.decodeRoot(value), (e) => e instanceof C.ContractDecodeError && e.at === at, `expected an error at ${at}`);
+    assert.throws(() => root(value), (e) => e instanceof C.ContractDecodeError && e.at === at, `expected an error at ${at}`);
 
   test("a full value survives decode and encode unchanged", () => {
-    const parsed = JSON.parse(JSON.stringify(full));
-    assert.deepEqual(C.encodeRoot(C.decodeRoot(parsed)), parsed);
+    assert.deepEqual(C.encodeRoot(root(full)), clone(full));
   });
 
   test("the contract version is exported", () => assert.equal(C.CONTRACT_VERSION, 7));
 
   test("a nullable primitive written as a type array", () => {
-    assert.equal(C.decodeRoot(full).done, false);
-    assert.equal("done" in C.decodeRoot(without("done")), false);
-    assert.equal(C.decodeRoot(withField("note", "x")).note, "x");
-    assert.equal(C.encodeRoot(C.decodeRoot(full)).note, null);
+    assert.equal(root(full).done, false);
+    assert.equal("done" in root(without("done")), false);
+    assert.equal(root(withField("note", "x")).note, "x");
+    assert.equal(C.encodeRoot(root(full)).note, null);
     decodeError(without("note"), "$");
   });
 
   test("u64 is a bigint at full range, and nothing else is accepted", () => {
-    assert.equal(C.decodeRoot(full).size, 18446744073709551615n);
+    assert.equal(root(full).size, 18446744073709551615n);
     decodeError(withField("size", "18446744073709551616"), "$.size");
     decodeError(withField("size", 5), "$.size");
     decodeError(withField("size", "-1"), "$.size");
     decodeError(withField("size", "01"), "$.size");
     decodeError(withField("size", "000000000000000000001"), "$.size");
-    assert.equal(C.decodeRoot(withField("size", "0")).size, 0n);
+    assert.equal(root(withField("size", "0")).size, 0n);
   });
 
   test("an optional field: absent stays absent, null reads as absent", () => {
-    assert.equal("owner" in C.decodeRoot(without("owner")), false);
-    assert.equal("owner" in C.decodeRoot(withField("owner", null)), false);
-    assert.equal("owner" in C.encodeRoot(C.decodeRoot(without("owner"))), false);
+    assert.equal("owner" in root(without("owner")), false);
+    assert.equal("owner" in root(withField("owner", null)), false);
+    assert.equal("owner" in C.encodeRoot(root(without("owner"))), false);
   });
 
   test("a nullable field must be present, and null stays null", () => {
-    assert.equal(C.decodeRoot(full).since, null);
-    assert.equal(C.encodeRoot(C.decodeRoot(full)).since, null);
+    assert.equal(root(full).since, null);
+    assert.equal(C.encodeRoot(root(full)).since, null);
     decodeError(without("since"), "$");
   });
 
@@ -224,7 +277,8 @@ describe("generated TypeScript", () => {
     bad.shapes[0].radius = 256;
     decodeError(bad, "$.shapes[0].radius");
     bad.shapes[0].radius = 1.5;
-    decodeError(bad, "$.shapes[0].radius");
+    decodeError(bad, "$");
+    assert.throws(() => C.decodeCircle({ shape: "circle", center: { x: 1, y: 2 }, radius: 1.5 }), (e) => e.at === "$.radius");
   });
 
   test("errors carry the path through nested lists and maps", () => {
@@ -237,7 +291,7 @@ describe("generated TypeScript", () => {
   });
 
   test("an unknown enum value keeps what arrived", () => {
-    const decoded = C.decodeRoot(withField("color", "blue"));
+    const decoded = root(withField("color", "blue"));
     assert.deepEqual(decoded.color, { raw: "blue" });
     assert.equal(C.encodeRoot(decoded).color, "blue");
     decodeError(withField("color", 1), "$.color");
@@ -245,7 +299,7 @@ describe("generated TypeScript", () => {
   });
 
   test("an unknown union member keeps every field that arrived", () => {
-    const decoded = C.decodeRoot(full).shapes[3];
+    const decoded = root(full).shapes[3];
     assert.deepEqual(decoded, { shape: "$unknown", raw: { shape: "hexagon", sides: 6 } });
   });
 
@@ -256,13 +310,13 @@ describe("generated TypeScript", () => {
   });
 
   test("a decoded map holds only what arrived, with no prototype", () => {
-    const { nested } = C.decodeRoot(full);
+    const { nested } = root(full);
     assert.equal(Object.getPrototypeOf(nested), null);
     assert.equal(Object.getPrototypeOf(nested.a), null);
     assert.equal("toString" in nested, false);
     assert.equal(nested.constructor, undefined);
     assert.deepEqual(Object.keys(nested), ["a", "__proto__"]);
-    assert.deepEqual(C.encodeRoot(C.decodeRoot(full)).nested, JSON.parse(JSON.stringify(full)).nested);
+    assert.deepEqual(C.encodeRoot(root(full)).nested, JSON.parse(JSON.stringify(full)).nested);
   });
 
   test("a member's own decoder refuses another member's tag", () => {
@@ -275,7 +329,7 @@ describe("generated TypeScript", () => {
 
   test("a string is bounded in code points, not in UTF-16 units", () => {
     // Four astral characters are four code points and eight UTF-16 units.
-    assert.equal(C.decodeRoot(withField("name", "😀😀😀😀")).name, "😀😀😀😀");
+    assert.equal(root(withField("name", "😀😀😀😀")).name, "😀😀😀😀");
     decodeError(withField("name", "abcde"), "$.name");
     decodeError(withField("name", "😀😀😀😀😀"), "$.name");
     decodeError(withField("note", "abcde"), "$.note");
@@ -302,38 +356,24 @@ describe("generated TypeScript", () => {
     decodeError(bad, "$.shapes[2].shape");
   });
 
-  test("a frame is Unicode text everywhere, in keys and in fields no one reads", () => {
-    decodeError(withField("name", "a\ud800"), "$.name");
-    decodeError(withField("name", "\udc00"), "$.name");
-    decodeError(withField("name", "\udc00\ud800"), "$.name");
-    decodeError(withField("ignored", ["\ud83d"]), "$.ignored[0]");
-    decodeError(withField("nested", { "\ud800": {} }), "$.nested.\ud800");
-    assert.equal(C.decodeRoot(withField("name", "\ud83d\ude00")).name, "😀");
-  });
-
-  test("a frame holds only finite numbers, read by their value", () => {
-    decodeError(withField("ignored", Infinity), "$.ignored");
-    decodeError(withField("ignored", NaN), "$.ignored");
-    const zero = clone(full);
-    zero.shapes[0].radius = -0;
-    assert.ok(Object.is(C.decodeRoot(zero).shapes[0].radius, 0), "-0 is read as 0");
+  test("the scan takes a frame or refuses it at $, by the rule in README.md", () => {
+    for (const [name, [frame, takes]] of Object.entries(scanCases)) {
+      if (takes) assert.ok(C.decodeRoot(frame), name);
+      else assert.throws(() => C.decodeRoot(frame), (e) => e instanceof C.ContractDecodeError && e.at === "$", name);
+    }
   });
 
   test("a choice reads the member its one key names, and refuses both keys or neither", () => {
-    assert.deepEqual(C.decodeFrame({ tick: "18446744073709551615" }), { tick: 18446744073709551615n });
-    assert.deepEqual(C.decodeFrame({ answer: "a" }), { answer: "a" });
-    assert.deepEqual(C.encodeFrame(C.decodeFrame({ tick: "1" })), { tick: "1" });
-    assert.deepEqual(C.encodeFrame(C.decodeFrame({ answer: "a" })), { answer: "a" });
+    const frame = (value) => C.decodeFrame(text(value));
+    assert.deepEqual(frame({ tick: "18446744073709551615" }), { tick: 18446744073709551615n });
+    assert.deepEqual(frame({ answer: "a" }), { answer: "a" });
+    assert.deepEqual(C.encodeFrame(frame({ tick: "1" })), { tick: "1" });
+    assert.deepEqual(C.encodeFrame(frame({ answer: "a" })), { answer: "a" });
     for (const value of [{ tick: "1", answer: "a" }, {}, []]) {
-      assert.throws(() => C.decodeFrame(value), (e) => e instanceof C.ContractDecodeError && e.at === "$");
+      assert.throws(() => frame(value), (e) => e instanceof C.ContractDecodeError && e.at === "$");
     }
-    // The member is a whole frame, checked as one.
-    assert.throws(() => C.decodeFrame({ answer: "a", x: "\ud800" }), (e) => e instanceof C.ContractDecodeError && e.at === "$.x");
-  });
-  test("a frame nests at most its depth, the root included", () => {
-    // The root is level 1, and each array in "ignored" one more: five of them make 6.
-    assert.ok(C.decodeRoot(withField("ignored", [[[[[]]]]])));
-    decodeError(withField("ignored", [[[[[[]]]]]]), "$.ignored[0][0][0][0][0]");
+    // A choice reads a frame's text, which the scan checks first.
+    assert.throws(() => C.decodeFrame('{"answer":"a","x":"\\ud800"}'), (e) => e instanceof C.ContractDecodeError && e.at === "$");
     assert.equal(C.FRAME_DEPTH_MAX, 6);
     assert.equal(C.FRAME_BYTES_MAX, 4096);
   });
@@ -342,16 +382,18 @@ describe("generated TypeScript", () => {
     const at = (raw) => withField("shapes", [raw]);
     // Weight: 1 for the member, 5 for "shape", 1 + 4 for "blob", 1 for "v", 1 + n for its string.
     const heavy = (n) => at({ shape: "blob", v: "x".repeat(n) });
-    assert.equal(C.decodeRoot(heavy(64 - 13)).shapes[0].raw.v.length, 51);
+    assert.equal(root(heavy(64 - 13)).shapes[0].raw.v.length, 51);
     decodeError(heavy(64 - 12), "$.shapes[0].v");
-    assert.ok(C.decodeRoot(at({ shape: "blob", v: [[]] })));
+    assert.ok(root(at({ shape: "blob", v: [[]] })));
     decodeError(at({ shape: "blob", v: [[[]]] }), "$.shapes[0].v[0][0]");
-    decodeError(at({ shape: "blob", v: 1.5 }), "$.shapes[0].v");
-    decodeError(at({ shape: "blob", v: 2 ** 53 }), "$.shapes[0].v");
-    assert.equal(C.decodeRoot(at({ shape: "blob", v: -(2 ** 53 - 1) })).shapes[0].raw.v, -(2 ** 53 - 1));
-    assert.ok(Object.is(C.decodeRoot(at({ shape: "blob", v: -0 })).shapes[0].raw.v, 0), "-0 is kept as 0");
+    // The scan refuses these first; a union read from a value refuses them on its own.
+    decodeError(at({ shape: "blob", v: 1.5 }), "$");
+    assert.throws(() => C.decodeShape({ shape: "blob", v: 1.5 }), (e) => e.at === "$.v");
+    assert.throws(() => C.decodeShape({ shape: "blob", v: 2 ** 53 }), (e) => e.at === "$.v");
+    assert.equal(root(at({ shape: "blob", v: -(2 ** 53 - 1) })).shapes[0].raw.v, -(2 ** 53 - 1));
+    assert.ok(Object.is(C.decodeShape({ shape: "blob", v: -0 }).raw.v, 0), "-0 is kept as 0");
     const input = JSON.parse('{"shape": "blob", "__proto__": {"v": 1}}');
-    const { raw } = C.decodeRoot(at(input)).shapes[0];
+    const { raw } = C.decodeShape(input);
     input.shape = "changed";
     assert.equal(raw.shape, "blob", "raw is a copy");
     assert.deepEqual(Object.keys(raw), ["shape", "__proto__"]);
@@ -370,28 +412,29 @@ describe("generated Dart", () => {
       fs.writeFileSync(path.join(dir, "lib", "sample.dart"), generate(sample).dart);
       fs.copyFileSync(path.join(here, "testdata", "sample_cases.dart"), path.join(dir, "bin", "main.dart"));
       execFileSync("dart", ["pub", "get", "--offline"], { cwd: dir, stdio: "pipe" });
+      // Every case is a frame's text, as the TypeScript reads it.
       const input = JSON.stringify({
-        full,
-        unknownColor: withField("color", "blue"),
-        noSince: without("since"),
-        leadingZero: withField("size", "01"),
-        circleAsDot: { shape: "dot", center: { x: 1, y: 2 }, radius: 3, at: { x: 0, y: 0 } },
-        nameAstral: withField("name", "😀😀😀😀"),
-        nameTooLong: withField("name", "😀😀😀😀😀"),
-        ownerTooLong: withField("owner", "123456789"),
-        gridTooLong: withField("grid", [["a", "b", "c", "d"]]),
-        nestedTooMany: withField("nested", { a: {}, b: {}, c: {} }),
-        nestedKeyTooLong: withField("nested", { "0123456789": {} }),
-        loneSurrogate: withField("ignored", { "a\ud800": 1 }),
-        tooDeep: withField("ignored", [[[[[[]]]]]]),
-        wholeDouble: { shape: "circle", center: { x: 1, y: 2 }, radius: 3.5 },
-        unknownTooHeavy: withField("shapes", [{ shape: "blob", v: "x".repeat(64 - 12) }]),
-        unknownTooDeep: withField("shapes", [{ shape: "blob", v: [[[]]] }]),
-        unknownFraction: withField("shapes", [{ shape: "blob", v: 1.5 }]),
-        frameTick: { tick: "7" },
-        frameAnswer: { answer: "a" },
-        frameBoth: { tick: "7", answer: "a" },
-        frameNeither: {},
+        cases: Object.fromEntries(Object.entries({
+          full,
+          unknownColor: withField("color", "blue"),
+          noSince: without("since"),
+          leadingZero: withField("size", "01"),
+          circleAsDot: { shape: "dot", center: { x: 1, y: 2 }, radius: 3, at: { x: 0, y: 0 } },
+          nameAstral: withField("name", "😀😀😀😀"),
+          nameTooLong: withField("name", "😀😀😀😀😀"),
+          ownerTooLong: withField("owner", "123456789"),
+          gridTooLong: withField("grid", [["a", "b", "c", "d"]]),
+          nestedTooMany: withField("nested", { a: {}, b: {}, c: {} }),
+          nestedKeyTooLong: withField("nested", { "0123456789": {} }),
+          wholeDouble: { shape: "circle", center: { x: 1, y: 2 }, radius: 3.5 },
+          unknownTooHeavy: withField("shapes", [{ shape: "blob", v: "x".repeat(64 - 12) }]),
+          unknownTooDeep: withField("shapes", [{ shape: "blob", v: [[[]]] }]),
+          frameTick: { tick: "7" },
+          frameAnswer: { answer: "a" },
+          frameBoth: { tick: "7", answer: "a" },
+          frameNeither: {},
+        }).map(([name, value]) => [name, text(value)])),
+        scan: Object.fromEntries(Object.entries(scanCases).map(([name, [frame]]) => [name, frame])),
       });
       const out = JSON.parse(execFileSync("dart", ["run", "bin/main.dart"], { cwd: dir, input, encoding: "utf8" }));
       assert.deepEqual(out.roundTrip, JSON.parse(JSON.stringify(full)));
@@ -409,14 +452,13 @@ describe("generated Dart", () => {
       assert.equal(out.gridTooLongError, "$.grid[0]");
       assert.equal(out.nestedTooManyError, "$.nested");
       assert.equal(out.nestedKeyTooLongError, "$.nested.0123456789");
-      assert.equal(out.loneSurrogateError, "$.ignored.a\ud800");
-      assert.equal(out.tooDeepError, "$.ignored[0][0][0][0][0]");
+      assert.deepEqual(out.scan, Object.fromEntries(Object.entries(scanCases).map(([name, [, takes]]) => [name, takes ? null : "$"])));
       assert.equal(out.fractionRadiusError, "$.radius");
       assert.equal(out.wholeRadius, 3, "a double that holds a whole number is that number");
       assert.deepEqual(out.unknownWhole, { shape: "blob", v: 0 });
       assert.equal(out.unknownTooHeavyError, "$.shapes[0].v");
       assert.equal(out.unknownTooDeepError, "$.shapes[0].v[0][0]");
-      assert.equal(out.unknownFractionError, "$.shapes[0].v");
+      assert.equal(out.unknownFractionError, "$.v");
       assert.deepEqual(out.frames, ["ping 7", "pong a"]);
       assert.deepEqual(out.frameErrors, ["$", "$"]);
     } finally {

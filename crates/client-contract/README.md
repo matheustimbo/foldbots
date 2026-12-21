@@ -31,17 +31,14 @@ mise run client-contract-check  # everything below, in all three languages
 3. **Type-level checks.**
    - Mixed-up ids do not compile in Rust, TypeScript, or Dart. In Dart, each line of `tool/must_not_compile/mixed_ids.dart` marked `// error: <code>` must raise that error.
    - The step adds an event kind and an enum value to a copy of the schema. The exhaustive matches in `check/describe.ts` and `tool/describe.dart` must then stop compiling, and the Rust matches in `label.rs` must refuse a missing arm.
-4. **Round trip and compatibility.** TypeScript and Dart decode and re-encode every fixture of every recorded version. Then `client-contract verify` compares their output with Rust's. It also checks that each language refused every input in `must-reject/`, and prints the counts per language. Last, `check/replay.ts` and `tool/replay.dart` replay every sequence in `sequences/` with the rules below and must reach the state it expects.
+4. **Round trip and compatibility.** TypeScript and Dart decode and re-encode every fixture of every recorded version. Then `client-contract verify` compares their output with Rust's. It also checks that each language refused every input in `must-reject/`, and prints the counts per language. Then the three languages read the differential set (see [The scan](#the-scan)), and `client-contract differential` fails unless each takes exactly the frames the rule takes. Last, `check/replay.ts` and `tool/replay.dart` replay every sequence in `sequences/` with the rules below and must reach the state it expects.
 
 ## The wire
 
-- The wire format is JSON with camelCase field names. A frame is UTF-8 text, without a byte order mark, of at most `FRAME_BYTES_MAX` bytes (2 MiB). A reader refuses a longer one before it parses it, and refuses a byte that is not UTF-8 instead of replacing it. A Dart reader that decodes bytes with `utf8.decode` checks for the mark first, because that decoder drops it.
+- The wire format is JSON with camelCase field names. A frame is UTF-8 text, without a byte order mark, of at most `FRAME_BYTES_MAX` bytes (2 MiB). A reader refuses a byte that is not UTF-8 instead of replacing it. A Dart reader that decodes bytes with `utf8.decode` checks for the mark first, because that decoder drops it.
 - A client sends `CommandEnvelope`s and reads `ServiceFrame`s: an `EventEnvelope`, which has a `seq`, or a `ReplyEnvelope`, which has a `commandId`. A frame with both keys or neither is refused.
-- Every root decoder (`CommandEnvelope`, `EventEnvelope`, `ReplyEnvelope`, and `ServiceFrame` through them) checks the whole frame before it reads any part, in all three languages (`src/frame.rs`):
-  - It nests at most `FRAME_DEPTH_MAX` (32) levels of objects and arrays, the envelope included.
-  - Every string and every key is Unicode text. A lone surrogate (`"\ud800"`) is refused, in a field no one reads too.
-  - Every number is finite, and a number is read by its value: `1`, `1.0`, `1e0` are the same whole number, and `-0` is `0`. Writers send `1` and `0`.
-  - A key that appears twice keeps its last value.
+- Every root is read from a frame's text, never from a value a JSON parser made: `from_text` in Rust, `decodeCommandEnvelope(text)` and `decodeServiceFrame(text)` in TypeScript, `CommandEnvelope.fromText` and `ServiceFrame.fromText` in Dart. Each scans the text first, by the rule below, then parses it, then decodes the types.
+- A writer escapes only what JSON requires: `"`, `\`, and the control characters U+0000 to U+001F, each as a `\` escape of at most 6 bytes. Every other character it writes as UTF-8, at most 4 bytes for one code point. The worst case of 6 bytes per code point in `client-contract sizes` assumes it. A reader refuses a frame past `FRAME_BYTES_MAX` whatever its content, so a writer that escapes more can write a frame no reader takes.
 - A union carries its kind in a tag field: `type` for commands, events, and replies, `kind` for an author and for what a request asks, `state` for a task state, `answer` for a reply to a request, and `by` for how a request ended.
 - A `Uint64` travels as a decimal string, because JSON numbers lose precision above 2^53.
 - Every kind of frame fits `FRAME_BYTES_MAX` at its worst: every string full of control characters, 6 bytes each, every list and map full, every unknown member at its weight. `cargo run -p client-contract -- sizes` prints the worst case of each kind, and a test fails when one passes the bound. The largest is a full page of history, `messagesRead`, at 1,960,167 bytes.
@@ -49,6 +46,21 @@ mise run client-contract-check  # everything below, in all three languages
 - An absent field and a `null` field are different things:
   - An optional field (an `Option` with `skip_serializing_if`) is absent when it has no value. A writer never sends it as `null`. A reader in every language takes `null` as absent, and writes it back absent.
   - A nullable field (an `Option` marked required) is always present and travels as `null` when it has no value.
+
+### The scan
+
+JSON parsers disagree at the edges. Before this rule, Rust read `"unread":100.99999999999999` as 101 while TypeScript and Dart refused it, TypeScript and Dart rounded `9007199254740991.4999999999999999999999` and `9.00719925474099149999e15` into range while Rust refused them, and TypeScript and Dart kept the last of two equal keys, so a lone surrogate in a value the second key overwrote never reached their checks. So no reader trusts its parser with a frame. It scans the frame's text once, before any typed decoding, and refuses the frame when:
+
+1. its UTF-8 text is longer than `FRAME_BYTES_MAX` bytes;
+2. it is not exactly one JSON value (RFC 8259), with only space, tab, line feed, and carriage return around and between its parts, so a byte order mark or a second value is refused;
+3. an object or an array opens past level `FRAME_DEPTH_MAX` (32), the outermost value being level 1;
+4. an object holds a key twice, compared after its escapes are read: `"a"` and `"\u0061"` are the same key;
+5. a number has a fraction or an exponent (`1.0`, `1e0`), is `-0`, or lies outside -(2^53 - 1) to 2^53 - 1. No field of the contract holds anything but an integer, and every integer has one spelling;
+6. a string or a key holds a lone surrogate: an escaped high surrogate (`\ud800` to `\udbff`) not followed at once by an escaped low one (`\udc00` to `\udfff`), or an escaped low surrogate not preceded at once by an escaped high one. A string in TypeScript or Dart is UTF-16 and can also hold a raw one, which is refused the same way. The rule holds in every string of the frame, a value a later key would overwrite included.
+
+After the scan the language's own parser reads the text, and it has no choice left to make: no number to round, no duplicate to pick, no surrogate to keep or refuse. The same rule is written three times, in `src/frame.rs` and in the generator (`codegen/schema2code.mjs`), which emits it into the TypeScript and Dart packages.
+
+`scripts/client-contract-differential.mjs` writes the differential set: frames that differ from a valid one only in the spelling of a number (in an integer field and in a member no one reads), in how keys and escapes are arranged (in values, keys, nested objects, overwritten values, and a known text field), or in their size and depth, each with what the rule says of it. The check runs all three decoders over it and fails on any frame where one of them disagrees with the rule.
 
 ### The stream
 
@@ -121,9 +133,12 @@ The case files are written by hand. They are inputs, not generated output.
 
 ### What the three languages agree on
 
-`must-reject/` holds every input on which the three decoders disagreed when they were last run over a hostile set: lone and reversed surrogates in a text, an id, a tag, a key, an enum value, an unknown member, and a field no one reads; a number that is not finite; a frame nested past its depth; an unknown member past its depth or weight or holding a fraction or an integer past 2^53 - 1; a byte that is not UTF-8; a byte order mark. On these inputs they now agree: a NUL character (`"\u0000"`) is text like any other; `1.0`, `1e0` and `-0` in an integer field are whole numbers; a key twice keeps its last value.
+The three decoders read a frame by the same scan and the same types, so they take the same frames:
 
-A reader that is not one of these decoders must apply the same rules. The checks run on a decoded JSON value, so the frame's size in bytes is the transport's to check.
+- Every input in `must-reject/` is refused by all three.
+- On the differential set, each takes exactly the frames the scan's rule takes.
+
+Both sets are inputs, not a proof. A reader that is not one of these decoders must apply the same scan to the frame's text before it parses it.
 
 ## When the compatibility gate fails
 
@@ -161,7 +176,8 @@ The generator understands only the shapes this contract uses. It throws `Unsuppo
 | Branded string id | TypeScript `string & { __brand }`, Dart extension type, with a `maxLength` |
 | Open enum of camelCase strings | literal union with an unknown case |
 | Open union tagged by one field | sum type with an unknown case, whose member carries `x-maxDepth` and `x-maxWeight` |
-| `x-frame` at the top: `maxBytes`, `maxDepth` | exported constants, and the whole-frame check in each root decoder |
+| `x-frame` at the top: `maxBytes`, `maxDepth` | exported constants, and the scan of a frame's text |
+| `x-roots` at the top | a root reads a frame's text: `decodeX(text)` in TypeScript, `X.fromText(text)` in Dart |
 
 Each shape lists the keywords it may hold. Any other keyword stops generation, wherever it appears. It refuses:
 

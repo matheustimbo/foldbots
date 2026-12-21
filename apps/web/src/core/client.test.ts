@@ -377,7 +377,7 @@ describe("events", () => {
   it("keeps the stream position on an event kind it does not know", async () => {
     const { service, client } = setup();
     await live(client);
-    const unknown = decodeEventEnvelope({ seq: String(service.seq + 5n), at: "2026-12-21T10:00:00Z", event: { type: "botWaved", botId: "bot-bento" } });
+    const unknown = decodeEventEnvelope(JSON.stringify({ seq: String(service.seq + 5n), at: "2026-12-21T10:00:00Z", event: { type: "botWaved", botId: "bot-bento" } }));
     service.deliver(unknown);
     await vi.waitFor(() => expect(client.getState().seq).toBe(service.seq + 5n));
   });

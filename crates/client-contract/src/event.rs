@@ -333,6 +333,13 @@ pub struct AwayDismissed {
     pub since: Timestamp,
 }
 
+impl EventEnvelope {
+    /// Reads an event from its text, as a client reads one: the scan in `frame.rs`, then the types.
+    pub fn from_text(text: &str) -> Result<Self, crate::FrameError> {
+        crate::frame::from_text(text)
+    }
+}
+
 impl<'de> Deserialize<'de> for EventEnvelope {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
@@ -342,7 +349,7 @@ impl<'de> Deserialize<'de> for EventEnvelope {
             at: Timestamp,
             event: Event,
         }
-        let Fields { seq, at, event } = crate::frame::read_root(d)?;
+        let Fields { seq, at, event } = Fields::deserialize(d)?;
         Ok(Self { seq, at, event })
     }
 }

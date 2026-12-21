@@ -42,6 +42,13 @@ impl JsonSchema for ServiceFrame {
     }
 }
 
+impl ServiceFrame {
+    /// Reads a frame from the service from its text, as a client reads one: the scan in `frame.rs`, then the types.
+    pub fn from_text(text: &str) -> Result<Self, crate::FrameError> {
+        crate::frame::from_text(text)
+    }
+}
+
 impl<'de> Deserialize<'de> for ServiceFrame {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let value = Value::deserialize(d)?;
@@ -194,6 +201,13 @@ open_enum!(
     }
 );
 
+impl ReplyEnvelope {
+    /// Reads a reply from its text, as a client reads one: the scan in `frame.rs`, then the types.
+    pub fn from_text(text: &str) -> Result<Self, crate::FrameError> {
+        crate::frame::from_text(text)
+    }
+}
+
 impl<'de> Deserialize<'de> for ReplyEnvelope {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
@@ -207,7 +221,7 @@ impl<'de> Deserialize<'de> for ReplyEnvelope {
             command_id,
             at,
             reply,
-        } = crate::frame::read_root(d)?;
+        } = Fields::deserialize(d)?;
         Ok(Self {
             command_id,
             at,

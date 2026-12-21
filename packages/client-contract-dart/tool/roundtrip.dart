@@ -12,28 +12,28 @@ import 'package:foldbots_client_contract/foldbots_client_contract.dart';
 import 'describe.dart';
 
 typedef _Codec = ({
-  String Function(Object?) describe,
-  Object? Function(Object?) roundTrip,
+  String Function(String) describe,
+  Object? Function(String) roundTrip,
 });
 
+// Each decoder reads a frame's text. An event or a reply is read as a client reads any frame from
+// the service, and must be the envelope recorded.
 final _codecs = <String, _Codec>{
   'command': (
-    describe: (j) => describeCommand(CommandEnvelope.fromJson(j)),
-    roundTrip: (j) => CommandEnvelope.fromJson(j).toJson(),
+    describe: (text) => describeCommand(CommandEnvelope.fromText(text)),
+    roundTrip: (text) => CommandEnvelope.fromText(text).toJson(),
   ),
-  // An event or a reply is read as a client reads any frame from the service, and must be the
-  // envelope recorded.
   'event': (
-    describe: (j) => describeEvent(_frame<EventEnvelope>(j)),
-    roundTrip: (j) => _frame<EventEnvelope>(j).toJson(),
+    describe: (text) => describeEvent(_frame<EventEnvelope>(text)),
+    roundTrip: (text) => _frame<EventEnvelope>(text).toJson(),
   ),
   'reply': (
-    describe: (j) => describeReply(_frame<ReplyEnvelope>(j)),
-    roundTrip: (j) => _frame<ReplyEnvelope>(j).toJson(),
+    describe: (text) => describeReply(_frame<ReplyEnvelope>(text)),
+    roundTrip: (text) => _frame<ReplyEnvelope>(text).toJson(),
   ),
 };
 
-T _frame<T extends ServiceFrame>(Object? j) => switch (ServiceFrame.fromJson(j)) {
+T _frame<T extends ServiceFrame>(String text) => switch (ServiceFrame.fromText(text)) {
   final T frame => frame,
   _ => throw ContractDecodeError(r'$', 'expected a frame of $T'),
 };
@@ -60,10 +60,10 @@ void main(List<String> args) {
     for (final MapEntry(key: name, value: entry) in fixtures.entries) {
       final codec = _codecs[(entry as Map<String, Object?>)['envelope']]!;
       try {
-        final json = _read('$golden/$version/$name.json');
-        labels[name] = codec.describe(json);
+        final text = File('$golden/$version/$name.json').readAsStringSync();
+        labels[name] = codec.describe(text);
         File('${into.path}/$name.json')
-            .writeAsStringSync(jsonEncode(codec.roundTrip(json)));
+            .writeAsStringSync(jsonEncode(codec.roundTrip(text)));
       } on Object catch (e) {
         labels[name] = 'error: $e';
       }
@@ -102,7 +102,7 @@ Object? _read(String path) => jsonDecode(File(path).readAsStringSync());
 
 /// A frame is UTF-8 JSON text. `utf8.decode` refuses a byte that is not UTF-8 but drops a leading
 /// byte order mark, which JSON does not allow, so the mark is refused first.
-Object? _readFrame(String path) {
+String _readFrame(String path) {
   final bytes = File(path).readAsBytesSync();
   if (bytes.length >= 3 &&
       bytes[0] == 0xef &&
@@ -110,5 +110,5 @@ Object? _readFrame(String path) {
       bytes[2] == 0xbf) {
     throw const FormatException('a frame starts with a byte order mark');
   }
-  return jsonDecode(utf8.decode(bytes));
+  return utf8.decode(bytes);
 }

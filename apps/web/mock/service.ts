@@ -49,8 +49,8 @@ export interface MockOptions {
 export const OWNER = PersonId("person-owner");
 
 const wire = {
-  event: (e: EventEnvelope): EventEnvelope => decodeEventEnvelope(JSON.parse(JSON.stringify(encodeEventEnvelope(e)))),
-  command: (c: CommandEnvelope): CommandEnvelope => decodeCommandEnvelope(JSON.parse(JSON.stringify(encodeCommandEnvelope(c)))),
+  event: (e: EventEnvelope): EventEnvelope => decodeEventEnvelope(JSON.stringify(encodeEventEnvelope(e))),
+  command: (c: CommandEnvelope): CommandEnvelope => decodeCommandEnvelope(JSON.stringify(encodeCommandEnvelope(c))),
 };
 
 export class MockService {

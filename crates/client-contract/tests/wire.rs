@@ -330,9 +330,9 @@ fn the_schema_reads_only_an_unknown_tag_as_unknown() {
     );
 }
 
-/// A frame's rules hold for a frame read straight from text, as a service reads it.
+/// A frame read from its text, as a service reads it: the scan, then the types.
 fn command_from_text(text: &str) -> Result<CommandEnvelope, String> {
-    serde_json::from_str(text).map_err(|e| e.to_string())
+    CommandEnvelope::from_text(text).map_err(|e| e.to_string())
 }
 
 fn nested_arrays(n: usize) -> String {
@@ -355,30 +355,39 @@ fn a_frame_nests_at_most_its_depth_the_envelope_included() {
 }
 
 #[test]
-fn a_whole_number_is_read_by_its_value() {
+fn a_number_is_an_integer_with_one_spelling() {
     let event = |count: &str| {
         format!(
             r#"{{"seq":"1","at":"t","event":{{"type":"messageAdded","messageId":"m","channelId":"c","author":{{"kind":"bot","botId":"b"}},"text":"x","attachments":[],"editedAt":null,"reactions":{{"e":{{"count":{count},"byMe":false}}}}}}}}"#
         )
     };
-    for spelling in ["3", "3.0", "3e0", "0.3e1"] {
-        let env: EventEnvelope = serde_json::from_str(&event(spelling)).expect(spelling);
-        assert_eq!(encode(&env)["event"]["reactions"]["e"]["count"], json!(3));
-    }
-    let env: EventEnvelope = serde_json::from_str(&event("-0")).expect("-0");
-    assert_eq!(encode(&env)["event"]["reactions"]["e"]["count"], json!(0));
-    for refused in ["3.5", "-1", "4294967296", "1e400"] {
-        serde_json::from_str::<EventEnvelope>(&event(refused)).expect_err(refused);
+    let env = EventEnvelope::from_text(&event("3")).expect("3");
+    assert_eq!(encode(&env)["event"]["reactions"]["e"]["count"], json!(3));
+    for refused in [
+        "3.0",
+        "3e0",
+        "0.3e1",
+        "-0",
+        "100.99999999999999",
+        "3.5",
+        "-1",
+        "4294967296",
+        "1e400",
+    ] {
+        EventEnvelope::from_text(&event(refused)).expect_err(refused);
     }
 }
 
 #[test]
-fn a_key_twice_keeps_its_last_value_as_in_typescript_and_dart() {
-    let env = command_from_text(
+fn a_key_appears_once_in_an_object() {
+    for text in [
         r#"{"commandId":"a","commandId":"b","command":{"type":"x-unknown-command"}}"#,
-    )
-    .expect("decodes");
-    assert_eq!(env.command_id, CommandId("b".into()));
+        r#"{"commandId":"a","command":{"type":"x-unknown-command","v":"\ud800","v":1}}"#,
+        r#"{"commandId":"a","command":{"type":"x-unknown-command","v":1,"\u0076":1}}"#,
+    ] {
+        let err = command_from_text(text).expect_err(text);
+        assert!(err.contains("twice") || err.contains("surrogate"), "{err}");
+    }
 }
 
 #[test]
@@ -419,12 +428,17 @@ fn an_unknown_member_is_kept_within_its_bound() {
                 .expect_err("not a safe whole number");
         assert!(err.contains("whole numbers"), "{err}");
     }
-    let env: EventEnvelope = serde_json::from_str(
-        r#"{"seq":"1","at":"t","event":{"type":"x-unknown-event","v":-0,"w":2.0}}"#,
+    let env = EventEnvelope::from_text(
+        r#"{"seq":"1","at":"t","event":{"type":"x-unknown-event","v":-9007199254740991,"w":2}}"#,
     )
     .expect("whole numbers");
     assert_eq!(
         encode(&env)["event"],
-        json!({ "type": "x-unknown-event", "v": 0, "w": 2 })
+        json!({ "type": "x-unknown-event", "v": -9_007_199_254_740_991_i64, "w": 2 })
     );
+    for refused in ["-0", "2.0", "2e0"] {
+        let text =
+            format!(r#"{{"seq":"1","at":"t","event":{{"type":"x-unknown-event","v":{refused}}}}}"#);
+        EventEnvelope::from_text(&text).expect_err(refused);
+    }
 }

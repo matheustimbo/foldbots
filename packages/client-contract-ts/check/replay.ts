@@ -67,12 +67,12 @@ export function replay(steps: readonly unknown[]): ReplayState {
   for (const raw of steps) {
     const step = raw as { step: string; envelope?: unknown };
     if (step.step === "send") {
-      const { commandId, command } = decodeCommandEnvelope(step.envelope);
+      const { commandId, command } = decodeCommandEnvelope(JSON.stringify(step.envelope));
       if (command.type === "readMessages") newest.set(commandId, command.before === undefined);
       continue;
     }
     if (step.step !== "receive") continue; // connect and disconnect change nothing held
-    const frame = decodeServiceFrame(step.envelope);
+    const frame = decodeServiceFrame(JSON.stringify(step.envelope));
     if ("commandId" in frame) {
       const { commandId, reply } = frame;
       let outcome = "answered";

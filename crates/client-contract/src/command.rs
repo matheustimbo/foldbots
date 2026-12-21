@@ -163,6 +163,13 @@ pub struct DismissAway {
     pub since: Timestamp,
 }
 
+impl CommandEnvelope {
+    /// Reads a command from its text, as the service reads one: the scan in `frame.rs`, then the types.
+    pub fn from_text(text: &str) -> Result<Self, crate::FrameError> {
+        crate::frame::from_text(text)
+    }
+}
+
 impl<'de> Deserialize<'de> for CommandEnvelope {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
@@ -174,7 +181,7 @@ impl<'de> Deserialize<'de> for CommandEnvelope {
         let Fields {
             command_id,
             command,
-        } = crate::frame::read_root(d)?;
+        } = Fields::deserialize(d)?;
         Ok(Self {
             command_id,
             command,

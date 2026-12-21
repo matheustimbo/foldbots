@@ -13,6 +13,9 @@
 //!     decoding and re-encoding the same fixtures (`<dir>/v<N>/<name>.json`, `<dir>/v<N>/labels.json`).
 //!     Then checks that the current contract refuses every input in must-reject/, and so does
 //!     each client (`<dir>/must-reject.json`).
+//! client-contract differential <cases.json> [--client <lang>=<results.json>]...
+//!     Reads every frame of the differential set (`scripts/client-contract-differential.mjs`)
+//!     and checks that Rust and each client take exactly the frames the scan's rule takes.
 //! ```
 
 #[cfg(test)]
@@ -52,7 +55,19 @@ fn main() -> ExitCode {
                 Err(report.failures.join("\n"))
             }
         }),
-        _ => Err("usage: client-contract write | sizes | verify [--client <lang>=<dir>]...".into()),
+        Some("differential") => match args.get(1) {
+            Some(cases) => clients(&args[2..]).and_then(|clients| {
+                let (summary, failures) = differential(Path::new(cases), &clients)?;
+                println!("{summary}");
+                if failures.is_empty() {
+                    Ok(())
+                } else {
+                    Err(failures.join("\n"))
+                }
+            }),
+            None => Err("usage: client-contract differential <cases.json> [--client <lang>=<results.json>]...".into()),
+        },
+        _ => Err("usage: client-contract write | sizes | verify [--client <lang>=<dir>]... | differential <cases.json> [--client <lang>=<results.json>]...".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -199,10 +214,6 @@ fn write(crate_dir: &Path) -> Result<(), String> {
 
 // ---------- verifying ----------
 
-fn decode<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, String> {
-    serde_json::from_value(value.clone()).map_err(|e| e.to_string())
-}
-
 /// A fixture as the current contract reads it. An event or a reply is read as a client reads
 /// any frame from the service, as a [`ServiceFrame`], and must be the envelope recorded.
 #[derive(PartialEq, Debug)]
@@ -214,9 +225,16 @@ enum Decoded {
 
 impl Decoded {
     fn read(envelope: &str, value: &Value) -> Result<Self, String> {
+        Self::from_text(envelope, &value.to_string())
+    }
+    /// Reads a frame from its text, as a reader on the wire does: the scan, then the types.
+    fn from_text(envelope: &str, text: &str) -> Result<Self, String> {
+        let error = |e: client_contract::FrameError| e.to_string();
         match envelope {
-            "command" => decode(value).map(Decoded::Command),
-            "event" | "reply" => match (envelope, decode::<ServiceFrame>(value)?) {
+            "command" => CommandEnvelope::from_text(text)
+                .map(Decoded::Command)
+                .map_err(error),
+            "event" | "reply" => match (envelope, ServiceFrame::from_text(text).map_err(error)?) {
                 ("event", ServiceFrame::Event(e)) => Ok(Decoded::Event(Box::new(e))),
                 ("reply", ServiceFrame::Reply(r)) => Ok(Decoded::Reply(Box::new(r))),
                 _ => Err(format!("recorded as {envelope}, read as the other frame")),
@@ -452,8 +470,7 @@ pub fn verify_must_reject(
         // A frame is UTF-8 JSON text: a byte that is not UTF-8 is refused, not replaced.
         let ours = std::str::from_utf8(&bytes)
             .map_err(|e| e.to_string())
-            .and_then(|text| serde_json::from_str(text).map_err(|e| e.to_string()))
-            .and_then(|value: Value| Decoded::read(envelope, &value));
+            .and_then(|text| Decoded::from_text(envelope, text));
         report.refuse(
             "rust",
             &at,
@@ -472,6 +489,76 @@ pub fn verify_must_reject(
         }
     }
     Ok(())
+}
+
+/// Reads every frame of the differential set, and checks that Rust and each client take exactly
+/// the frames the scan's rule takes. Returns the counts, and one line for each disagreement.
+pub fn differential(
+    cases: &Path,
+    clients: &[(String, PathBuf)],
+) -> Result<(String, Vec<String>), String> {
+    let set = read_json(cases)?;
+    let cases = set["cases"]
+        .as_array()
+        .ok_or("a differential set without cases")?;
+    let results: Vec<(&String, Value)> = clients
+        .iter()
+        .map(|(lang, path)| read_json(path).map(|r| (lang, r)))
+        .collect::<Result<_, _>>()?;
+    let mut failures = Vec::new();
+    let mut families: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut taken = 0;
+    for case in cases {
+        let (Some(name), Some(family), Some(envelope), Some(text), Some(takes)) = (
+            case["name"].as_str(),
+            case["family"].as_str(),
+            case["envelope"].as_str(),
+            case["text"].as_str(),
+            case["takes"].as_bool(),
+        ) else {
+            return Err(format!("a malformed case: {case}"));
+        };
+        *families.entry(family).or_default() += 1;
+        taken += usize::from(takes);
+        let expected = if takes { "accepted" } else { "rejected" };
+        let ours = Decoded::from_text(envelope, text);
+        let mut verdicts = vec![("rust", if ours.is_ok() { "accepted" } else { "rejected" })];
+        for (lang, results) in &results {
+            verdicts.push((
+                lang.as_str(),
+                results[name].as_str().unwrap_or("no result written"),
+            ));
+        }
+        for (lang, verdict) in verdicts {
+            if verdict != expected {
+                let shown: String = text.chars().take(160).collect();
+                failures.push(format!(
+                    "FAIL {lang} {name}: {verdict}, the rule says {expected}: {shown}{}",
+                    ours.as_ref()
+                        .err()
+                        .map(|e| format!(" (rust: {e})"))
+                        .unwrap_or_default()
+                ));
+            }
+        }
+    }
+    let langs: Vec<&str> = ["rust"]
+        .into_iter()
+        .chain(results.iter().map(|(lang, _)| lang.as_str()))
+        .collect();
+    let summary = format!(
+        "differential: {} frames ({}), the rule takes {taken} and refuses {}; {} checked, {} disagree",
+        cases.len(),
+        families
+            .iter()
+            .map(|(family, n)| format!("{family} {n}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        cases.len() - taken,
+        langs.join(", "),
+        failures.len()
+    );
+    Ok((summary, failures))
 }
 
 #[cfg(test)]

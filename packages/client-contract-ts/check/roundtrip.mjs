@@ -15,11 +15,11 @@ if (!golden || !mustReject || !out) {
   process.exit(2);
 }
 
-// An event or a reply is read as a client reads any frame from the service, and must be the
-// envelope recorded.
+// Each decoder reads a frame's text. An event or a reply is read as a client reads any frame from
+// the service, and must be the envelope recorded.
 const frameOf = (key, describe) => ({
-  decode: (j) => {
-    const frame = contract.decodeServiceFrame(j);
+  decode: (text) => {
+    const frame = contract.decodeServiceFrame(text);
     if (!(key in frame)) throw new contract.ContractDecodeError("$", `expected a frame with ${key}`);
     return frame;
   },
@@ -41,7 +41,7 @@ for (const version of fs.readdirSync(golden).filter((d) => /^v\d+$/.test(d))) {
   for (const [name, { envelope }] of Object.entries(fixtures)) {
     const { decode, encode, describe } = envelopes[envelope];
     try {
-      const value = decode(JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), "utf8")));
+      const value = decode(fs.readFileSync(path.join(dir, `${name}.json`), "utf8"));
       labels[name] = describe(value);
       fs.writeFileSync(path.join(into, `${name}.json`), JSON.stringify(encode(value)));
     } catch (e) {
@@ -52,7 +52,7 @@ for (const version of fs.readdirSync(golden).filter((d) => /^v\d+$/.test(d))) {
 }
 
 // A frame is UTF-8 JSON text. A byte that is not UTF-8 is refused, not replaced, and a byte order
-// mark stays in the text, where JSON.parse refuses it.
+// mark stays in the text, where the scan refuses it.
 const frameText = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 class NotUtf8 extends Error {}
 const readFrame = (file) => {
@@ -63,7 +63,7 @@ const readFrame = (file) => {
   } catch {
     throw new NotUtf8("not UTF-8");
   }
-  return JSON.parse(text);
+  return text;
 };
 
 const { cases } = JSON.parse(fs.readFileSync(path.join(mustReject, "manifest.json"), "utf8"));
@@ -74,7 +74,7 @@ for (const [name, { envelope }] of Object.entries(cases)) {
     results[name] = `accepted: ${describe(decode(readFrame(path.join(mustReject, `${name}.json`))))}`;
   } catch (e) {
     // Only a refusal counts. Any other error is a bug in the decoder and stops the run.
-    if (!(e instanceof contract.ContractDecodeError || e instanceof SyntaxError || e instanceof NotUtf8)) throw e;
+    if (!(e instanceof contract.ContractDecodeError || e instanceof NotUtf8)) throw e;
     results[name] = `rejected: ${e.message}`;
   }
 }

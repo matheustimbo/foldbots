@@ -36,8 +36,8 @@ impl Member {
     }
 
     /// Keeps a member this build does not know, within its union's bound.
-    pub fn unknown<E: Error>(mut self, bound: UnknownBound) -> Result<Map<String, Value>, E> {
-        crate::frame::check_unknown(&mut self.fields, bound)
+    pub fn unknown<E: Error>(self, bound: UnknownBound) -> Result<Map<String, Value>, E> {
+        crate::frame::check_unknown(&self.fields, bound)
             .map_err(|e| E::custom(format_args!("{}: {e}", self.kind)))?;
         Ok(self.fields)
     }

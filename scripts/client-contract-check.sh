@@ -7,7 +7,8 @@
 #      a kind is added, in Rust, TypeScript, and Dart
 #   4. round trip and compatibility: TypeScript and Dart decode and re-encode every recorded
 #      fixture of every version, and Rust compares the result with its own. Every language must
-#      refuse every input in the must-reject corpus. TypeScript and Dart replay every recorded
+#      refuse every input in the must-reject corpus, and take exactly the frames of the
+#      differential set that the scan's rule takes. TypeScript and Dart replay every recorded
 #      sequence and reach the state it expects
 set -euo pipefail
 
@@ -96,10 +97,15 @@ for addition in event-kind enum-value; do
     "tool/describe.dart.*non_exhaustive_switch" in_dir "$grown/dart" dart analyze
 done
 
-step "4/4 round trip and compatibility of every recorded version, the must-reject corpus, and the sequences"
+step "4/4 round trip and compatibility of every recorded version, the must-reject corpus, the differential set, and the sequences"
 node "$ts/check/roundtrip.mjs" "$crate/golden" "$crate/must-reject" "$work/out/ts"
 (cd "$dart_pkg" && dart run tool/roundtrip.dart "$root/$crate/golden" "$root/$crate/must-reject" "$work/out/dart")
 cargo run --quiet -p client-contract -- verify --client "ts=$work/out/ts" --client "dart=$work/out/dart"
+node scripts/client-contract-differential.mjs "$work/differential.json"
+node "$ts/check/differential.mjs" "$work/differential.json" "$work/out/ts-differential.json"
+(cd "$dart_pkg" && dart run tool/differential.dart "$work/differential.json" "$work/out/dart-differential.json")
+cargo run --quiet -p client-contract -- differential "$work/differential.json" \
+  --client "ts=$work/out/ts-differential.json" --client "dart=$work/out/dart-differential.json"
 node "$ts/check/replay.mjs" "$crate/sequences"
 (cd "$dart_pkg" && dart run tool/replay.dart "$root/$crate/sequences")
 
