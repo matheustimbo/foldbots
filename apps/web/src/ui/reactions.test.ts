@@ -69,7 +69,7 @@ describe("what a bot's face reacts to", () => {
 describe("what a bot's face reacts to in the owner's own messages", () => {
   const withOutgoing = (text: string, delivery: Pick<Extract<Outgoing, { status: "failed" }>, "status" | "refusal"> | { status: "sending" | "accepted" }): ClientState => ({
     ...live,
-    outgoing: [{ commandId: CommandId("command-9"), channelId: CHANNEL, text, ...delivery }],
+    outgoing: [{ commandId: CommandId("command-9"), textId: CommandId("command-9"), channelId: CHANNEL, text, ...delivery }],
   });
 
   it("the service accepting it: received, or thanked when it thanks", () => {

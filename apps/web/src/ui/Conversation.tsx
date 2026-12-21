@@ -3,7 +3,7 @@ import { memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, 
 import type { Bot, BotId, ChannelId, CommandId, Message, MessageId, RequestSummary } from "@foldbots/client-contract";
 import { composerEdit, emptyComposer, isLongPaste } from "@foldbots/foldies";
 import { retryable } from "../core/client.ts";
-import { botById, channelById, shownHistory, type ClientState, type Outgoing } from "../core/model.ts";
+import { botById, channelById, outgoingTexts, shownHistory, type ClientState, type OutgoingText } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
 import { Avatar, sameFace } from "./Avatar.tsx";
 import { useClient } from "./client-context.ts";
@@ -59,7 +59,7 @@ export function Conversation({ state, channelId, wide, onBack }: { state: Client
   const messages = history?.messages ?? [];
   // Requests stay at the end, with the owner's answer, until the service says they ended.
   const requests = state.requests.filter((r) => r.channelId === channelId);
-  const outgoing = state.outgoing.filter((o) => o.channelId === channelId);
+  const outgoing = outgoingTexts(state, channelId);
   const unread = channel?.unread ?? 0;
   const { ref: logRef, onScroll, toEnd } = useLog(messages, unread > 0, {
     onOlder: () => {
@@ -150,7 +150,7 @@ export function Conversation({ state, channelId, wide, onBack }: { state: Client
           );
         })}
         {outgoing.map((o) => (
-          <OutgoingMessage key={o.commandId} outgoing={o} onRetry={(id) => client.retry(id)} onDismiss={(id) => client.dismiss(id)} />
+          <OutgoingMessage key={o.id} outgoing={o} onRetry={(id) => client.retry(id)} onDismiss={(id) => client.dismiss(id)} />
         ))}
         {requests.map((request) => {
           const asking = botById(state, request.botId);
@@ -343,9 +343,9 @@ function OutgoingMessage({
   onRetry,
   onDismiss,
 }: {
-  outgoing: Outgoing;
-  onRetry: (commandId: CommandId) => void;
-  onDismiss: (commandId: CommandId) => void;
+  outgoing: OutgoingText;
+  onRetry: (id: CommandId) => void;
+  onDismiss: (id: CommandId) => void;
 }) {
   const tone = { sending: "message-sending", accepted: "", failed: "message-failed" }[outgoing.status];
   return (
@@ -360,11 +360,11 @@ function OutgoingMessage({
             {t.conversation.notSent(refusalText(outgoing.refusal))}
           </p>
           {retryable(outgoing.refusal) && (
-            <button type="button" className="link fb-text-small" onClick={() => onRetry(outgoing.commandId)}>
+            <button type="button" className="link fb-text-small" onClick={() => onRetry(outgoing.id)}>
               {t.conversation.retry}
             </button>
           )}
-          <button type="button" className="link fb-text-small" onClick={() => onDismiss(outgoing.commandId)}>
+          <button type="button" className="link fb-text-small" onClick={() => onDismiss(outgoing.id)}>
             {t.conversation.dismiss}
           </button>
         </div>

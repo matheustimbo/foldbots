@@ -24,3 +24,12 @@ export interface SocketServer {
 }
 
 export function serveSockets(onConnection: (connection: ServerConnection) => ConnectionHandlers): Promise<SocketServer>;
+
+export interface SilentServer extends SocketServer {
+  /** Connections taken since the start. */
+  accepted(): number;
+  /** Connections open now. */
+  open(): number;
+}
+
+export function serveSilence(): Promise<SilentServer>;

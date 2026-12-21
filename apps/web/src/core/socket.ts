@@ -5,7 +5,7 @@ import type { Transport } from "./transport.ts";
 const NORMAL = 1000;
 
 export const webSocketTransport = (address: string): Transport => ({
-  connect: (handlers) =>
+  connect: (handlers, signal) =>
     new Promise((resolve, reject) => {
       const socket = new WebSocket(address);
       /** This side ended it, or it already told of its end. */
@@ -16,7 +16,14 @@ export const webSocketTransport = (address: string): Transport => ({
         reject(new Error("the socket closed")); // no effect once it opened
         handlers.closed(reason);
       };
+      const abandon = () => {
+        over = true;
+        socket.close();
+        reject(new Error("given up before the socket opened"));
+      };
+      signal.addEventListener("abort", abandon, { once: true });
       socket.addEventListener("open", () => {
+        signal.removeEventListener("abort", abandon);
         resolve({
           send: (text) => {
             if (!over && socket.readyState === WebSocket.OPEN) socket.send(text);

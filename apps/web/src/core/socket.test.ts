@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BENTO, PENDING, channelOf, scenario } from "../../mock/scenario.ts";
 import { recorded, sequences } from "../../mock/sequences.ts";
 import { MockService } from "../../mock/service.ts";
-import { serveSockets, type ConnectionHandlers, type ServerConnection, type SocketServer } from "../../mock/socket-server.mjs";
+import { serveSilence, serveSockets, type ConnectionHandlers, type ServerConnection, type SocketServer } from "../../mock/socket-server.mjs";
 import { CONNECT_TIMEOUT_MS, FoldClient, REPLY_TIMEOUT_MS } from "./client.ts";
 import { shownHistory } from "./model.ts";
 import { webSocketTransport } from "./socket.ts";
@@ -32,14 +32,17 @@ function start(address: string) {
   let frames = 0;
   const socket = webSocketTransport(address);
   const counted: Transport = {
-    connect: (handlers) =>
-      socket.connect({
-        ...handlers,
-        frame: (text) => {
-          handlers.frame(text);
-          frames++;
+    connect: (handlers, signal) =>
+      socket.connect(
+        {
+          ...handlers,
+          frame: (text) => {
+            handlers.frame(text);
+            frames++;
+          },
         },
-      }),
+        signal,
+      ),
   };
   const client = new FoldClient(counted, {
     setTimer: (run, ms) => {
@@ -147,10 +150,13 @@ describe("a service that misbehaves", () => {
       connections.push(connection);
       const connected = connections.length;
       let n = 0;
-      const inner: Promise<Connection> = service.transport.connect({
-        frame: (text) => say(connection, text, ++n, connected),
-        closed: (reason) => connection.close(POLICY, reason),
-      });
+      const inner: Promise<Connection> = service.transport.connect(
+        {
+          frame: (text) => say(connection, text, ++n, connected),
+          closed: (reason) => connection.close(POLICY, reason),
+        },
+        new AbortController().signal,
+      );
       return {
         text: (text) => {
           heard.push(text);
@@ -317,12 +323,32 @@ describe("a service that misbehaves", () => {
   });
 });
 
+describe("a server that takes the connection and never answers", () => {
+  it("holds one socket at most however often the client tries, and none once it stopped", async () => {
+    const server = await serveSilence();
+    open.push({ stop: () => server.close() });
+    const client = new FoldClient(webSocketTransport(server.address), {
+      setTimer: (run, ms) => {
+        const timer = setTimeout(run, ms === CONNECT_TIMEOUT_MS ? 50 : 10);
+        return () => clearTimeout(timer);
+      },
+    });
+    open.push(client);
+    client.start();
+    await until(() => expect(server.accepted()).toBeGreaterThanOrEqual(5));
+    await until(() => expect(server.open()).toBeLessThanOrEqual(1));
+    await until(() => expect(server.open()).toBe(1)); // stopped in the middle of a handshake
+    client.stop();
+    await until(() => expect(server.open()).toBe(0));
+  });
+});
+
 describe("the transport", () => {
   it("rejects when nothing listens, and tells of it once", async () => {
     const server = await serveSockets(() => ({ text: () => {} }));
     await server.close();
     const closed = vi.fn();
-    await expect(webSocketTransport(server.address).connect({ frame: () => {}, closed })).rejects.toThrow();
+    await expect(webSocketTransport(server.address).connect({ frame: () => {}, closed }, new AbortController().signal)).rejects.toThrow();
     expect(closed).toHaveBeenCalledTimes(1);
   });
 
@@ -331,7 +357,7 @@ describe("the transport", () => {
     const gone = vi.fn();
     const server = await serve(() => ({ text: (text) => void heard.push(text), closed: gone }));
     const closed = vi.fn();
-    const connection = await webSocketTransport(server.address).connect({ frame: () => {}, closed });
+    const connection = await webSocketTransport(server.address).connect({ frame: () => {}, closed }, new AbortController().signal);
     connection.send("a");
     connection.close();
     connection.send("b");

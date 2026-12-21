@@ -1,22 +1,24 @@
 // The client against the mock service: both speak text frames, so every command and event here
 // crosses the contract's codec.
-import { ApprovalToken, BotRequestId, CommandId, MessageId, Timestamp, encodeCommandEnvelope, type Command, type Event } from "@foldbots/client-contract";
+import { ApprovalToken, BotRequestId, ClientId, CommandId, CommandLine, MessageId, Timestamp, encodeCommandEnvelope, type Command, type Event } from "@foldbots/client-contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Clock } from "../../mock/clock.ts";
-import { ACCESS, BENTO, CORAL, LABELS, NEW_KIND, PENDING, channelOf, scenario, type ScenarioName } from "../../mock/scenario.ts";
+import { ACCESS, BENTO, CORAL, LABELS, NEW_KIND, PENDING, channelOf, request, scenario, type ScenarioName } from "../../mock/scenario.ts";
 import { MockService, PAGE, THIS_CLIENT } from "../../mock/service.ts";
 import {
+  ANSWER_GUARD_MS,
   BUSY_TRIES,
   CONNECT_TIMEOUT_MS,
   FoldClient,
   RECONNECT_MAX_MS,
+  REQUEST_READS,
   REPLY_TIMEOUT_MS,
   REREADS,
   REREAD_REFILL_MS,
   STABLE_MS,
   splitText,
 } from "./client.ts";
-import { TEXT_MAX, codePoints, shownHistory } from "./model.ts";
+import { TEXT_MAX, codePoints, outgoingTexts, shownHistory } from "./model.ts";
 import { UNDECODABLE_FRAME, type Transport } from "./transport.ts";
 
 const DM = channelOf(BENTO);
@@ -30,8 +32,8 @@ afterEach(() => {
 function listen(transport: Transport) {
   const sent: string[][] = [];
   const spied: Transport = {
-    connect: async (handlers) => {
-      const connection = await transport.connect(handlers);
+    connect: async (handlers, signal) => {
+      const connection = await transport.connect(handlers, signal);
       const texts: string[] = [];
       sent.push(texts);
       return {
@@ -230,6 +232,47 @@ describe("commands", () => {
     expect(state().outgoing).toEqual([]);
   });
 
+  describe("a text of several parts", () => {
+    const PARTS = ["a", "b", "c"].map((c) => c.repeat(TEXT_MAX));
+    const posted = (service: MockService) => service.texts(DM).filter((text) => text.length === TEXT_MAX);
+
+    it("sends no part before the ones ahead of it were accepted, also after one stops and is sent again", async () => {
+      const { service, client, clock, state } = await setup();
+      for (let i = 0; i < BUSY_TRIES; i++) service.refuseNext("busy");
+      const ids = client.postMessage(DM, PARTS.join(""));
+      expect(ids).toHaveLength(3);
+      await clock.advance(60_000);
+      expect(posted(service)).toEqual([]);
+      expect(state().outgoing.map((o) => o.status)).toEqual(["failed", "failed", "failed"]);
+      // What the owner writes meanwhile is another text: it does not wait.
+      client.postMessage(DM, "outra");
+      await clock.settle();
+      expect(service.texts(DM).at(-1)).toBe("outra");
+      client.retry(ids[0] ?? CommandId(""));
+      await clock.settle();
+      expect(posted(service)).toEqual(PARTS);
+      expect(state().outgoing).toEqual([]);
+      for (const id of ids) expect(service.applied(id)).toBe(true);
+    });
+
+    it("has one state on screen, holding what was not accepted yet", async () => {
+      const { service, client, clock, state } = await setup();
+      const whole = () => outgoingTexts(state(), DM);
+      const ids = client.postMessage(DM, PARTS.join(""));
+      expect(whole()).toMatchObject([{ id: ids[0], text: PARTS.join(""), status: "sending" }]);
+      service.refuseNext("invalid"); // the first part
+      await clock.settle();
+      expect(whole()).toMatchObject([{ id: ids[0], text: PARTS.join(""), status: "failed", refusal: "invalid" }]);
+      expect(service.received("postMessage")).toHaveLength(1);
+      client.dismiss(ids[0] ?? CommandId(""));
+      expect(whole()).toEqual([]);
+      await clock.advance(60_000);
+      service.dropConnections();
+      await clock.advance(500);
+      expect(posted(service)).toEqual([]);
+    });
+  });
+
   it("never sends a rejected command again, not even when asked or after a reconnect", async () => {
     const { service, client, clock, state } = await setup();
     service.refuseNext("invalid");
@@ -286,6 +329,24 @@ describe("commands", () => {
     expect(splitText("curto")).toEqual(["curto"]);
   });
 
+  it("splits between whole characters, never inside a letter with its marks or a composed emoji", () => {
+    const parts = [...new Intl.Segmenter().segment("e\u0301👩\u200D💻🇧🇷👍🏽")].map((s) => s.segment);
+    for (const character of parts) {
+      for (let before = TEXT_MAX - codePoints(character); before <= TEXT_MAX; before++) {
+        const text = `${"a".repeat(before)}${character}fim`;
+        const pieces = splitText(text);
+        expect(pieces.join("")).toBe(text);
+        expect(pieces).toHaveLength(2);
+        expect(pieces.filter((piece) => piece.includes(character))).toHaveLength(1);
+        for (const piece of pieces) expect(codePoints(piece)).toBeLessThanOrEqual(TEXT_MAX);
+      }
+    }
+    // One character longer than a message has to be cut, and still loses nothing.
+    const endless = `a${"\u0301".repeat(2 * TEXT_MAX)}`;
+    expect(splitText(endless).join("")).toBe(endless);
+    for (const piece of splitText(endless)) expect(codePoints(piece)).toBeLessThanOrEqual(TEXT_MAX);
+  });
+
   it("dismisses the away notice once", async () => {
     const { service, client, clock, state } = await setup();
     client.dismissAway();
@@ -339,6 +400,96 @@ describe("requests", () => {
     expect(client.answer(PENDING, { answer: "deny" })).toBe(true);
     await clock.settle();
     expect(service.received("answerBotRequest").map((c) => c.reply)).toEqual([{ answer: "deny" }]);
+  });
+
+  it("does not approve while disconnected, and approves later only with a read of the new connection", async () => {
+    const { service, client, clock, state } = await setup();
+    client.showRequest(PENDING);
+    await clock.settle();
+    const old = state().details.get(PENDING)?.approvalToken;
+    service.dropConnections();
+    expect(client.answer(PENDING, { answer: "approveOnce" })).toBe(false);
+    expect(state().fadedDetails.has(PENDING)).toBe(true); // still on screen
+    await clock.advance(500);
+    expect(service.received("answerBotRequest")).toEqual([]);
+    const token = state().details.get(PENDING)?.approvalToken;
+    expect(token).not.toBe(old);
+    expect(client.answer(PENDING, { answer: "approveOnce" })).toBe(true);
+    await clock.settle();
+    expect(service.received("answerBotRequest").map((c) => c.reply)).toEqual([{ answer: "approveOnce", approvalToken: token }]);
+  });
+
+  it("keeps a refusal made while disconnected, which changes nothing when the request ended meanwhile", async () => {
+    const refuse = async (meanwhile: (service: MockService) => void) => {
+      const { service, client, clock, state } = await setup();
+      client.showRequest(PENDING);
+      await clock.settle();
+      service.dropConnections();
+      expect(client.answer(PENDING, { answer: "deny" })).toBe(true);
+      meanwhile(service);
+      await clock.advance(500);
+      return { service, state };
+    };
+    const kept = await refuse(() => {});
+    expect(kept.state().ended).toMatchObject([{ resolution: { by: "client", clientId: THIS_CLIENT, answer: "deny" } }]);
+    const late = await refuse((service) => service.resolve(PENDING, { by: "client", clientId: ClientId("client-of-the-phone"), answer: "approveOnce" }));
+    // The service refused it: the request ended once, and this client does not claim the refusal did it.
+    expect(late.service.received("answerBotRequest")).toHaveLength(1);
+    expect(late.state().ended).toMatchObject([{ resolution: null }]);
+  });
+
+  it("ignores an approval of another request right after an answer, and again right after the answered one leaves", async () => {
+    const { service, client, clock, state } = await setup("requests");
+    for (const id of [PENDING, ACCESS]) client.showRequest(id);
+    await clock.settle();
+    // The service takes its time: the answered request leaves later than the first click.
+    service.refuseNext("busy", "answerBotRequest");
+    expect(client.answer(PENDING, { answer: "approveOnce" })).toBe(true);
+    expect(client.answer(ACCESS, { answer: "approveOnce" })).toBe(false);
+    await clock.advance(ANSWER_GUARD_MS);
+    expect(state().requests.some((r) => r.requestId === PENDING)).toBe(false);
+    expect(client.answer(ACCESS, { answer: "approveOnce" })).toBe(false);
+    await clock.advance(ANSWER_GUARD_MS - 1);
+    expect(client.answer(ACCESS, { answer: "approveForSession" })).toBe(false);
+    await clock.advance(1);
+    expect(client.answer(ACCESS, { answer: "approveOnce" })).toBe(true);
+  });
+
+  it("takes a refusal of another request right after an answer", async () => {
+    const { client, clock } = await setup("requests");
+    for (const id of [PENDING, ACCESS]) client.showRequest(id);
+    await clock.settle();
+    client.answer(PENDING, { answer: "approveOnce" });
+    expect(client.answer(ACCESS, { answer: "deny" })).toBe(true);
+  });
+
+  it("reads at most a few whole requests at a time, and the others as those arrive", async () => {
+    const seed = scenario("away");
+    const requests = Array.from({ length: 11 }, (_, i) => request(`request-${i}`, BENTO, Timestamp("2026-12-21T10:00:00Z"), { kind: "runCommand", command: CommandLine("ls"), directory: null, destination: [] }));
+    const service = new MockService({ ...seed, requests }, { schedule: () => {} });
+    const waiting: string[] = [];
+    let deliver: (text: string) => void = () => {};
+    const slow: Transport = {
+      connect: (handlers, signal) => {
+        deliver = (text) => handlers.frame(text);
+        return service.transport.connect({ ...handlers, frame: (text) => (text.includes('"requestRead"') ? void waiting.push(text) : handlers.frame(text)) }, signal);
+      },
+    };
+    const clock = new Clock();
+    const client = new FoldClient(slow, { setTimer: clock.setTimer });
+    running.add(client);
+    client.start();
+    await clock.settle();
+    for (const { requestId } of requests) client.showRequest(requestId);
+    await clock.settle();
+    expect(REQUEST_READS).toBe(4);
+    expect(service.received("readRequest")).toHaveLength(4);
+    while (waiting.length > 0) {
+      deliver(waiting.shift() ?? "");
+      await clock.settle();
+      expect(waiting.length).toBeLessThanOrEqual(4);
+    }
+    expect(client.getState().details.size).toBe(11);
   });
 
   it("refuses with no token", async () => {
@@ -542,7 +693,7 @@ describe("the mock service", () => {
     const service = new MockService(scenario("away"), { schedule: () => {} });
     const frames: { reply?: { type: string; reason?: string } }[] = [];
     let closed: string | null = null;
-    const open = () => service.transport.connect({ frame: (text) => frames.push(JSON.parse(text) as (typeof frames)[number]), closed: (reason) => (closed = reason) });
+    const open = () => service.transport.connect({ frame: (text) => frames.push(JSON.parse(text) as (typeof frames)[number]), closed: (reason) => (closed = reason) }, new AbortController().signal);
     const connection = await open();
     let n = 0;
     const send = async (command: Command, id = `0123456789abcdef-${String(n++).padStart(6, "0")}`) => {

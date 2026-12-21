@@ -571,7 +571,7 @@ describe("conversation", () => {
     const field = screen.getByRole("textbox", { name: "Mensagem para Bento" });
     fireEvent.change(field, { target: { value: "a".repeat(TEXT_MAX + 1) } });
     await user.type(field, "{Enter}");
-    expect(await screen.findByText("Seu texto passou do tamanho de uma mensagem e foi enviado em 2 partes.")).toBeTruthy();
+    expect(await screen.findByText("Seu texto passou do tamanho de uma mensagem e vai em 2 partes.")).toBeTruthy();
     await vi.waitFor(() => expect(service.received("postMessage")).toHaveLength(2));
     await user.type(field, "b");
     expect(screen.queryByText(/passou do tamanho/)).toBeNull();

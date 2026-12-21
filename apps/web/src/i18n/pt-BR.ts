@@ -69,7 +69,7 @@ export const ptBR = {
     placeholder: (name: string) => `Mensagem para ${name}`,
     send: "Enviar mensagem",
     sending: "Enviando…",
-    split: (n: number) => `Seu texto passou do tamanho de uma mensagem e foi enviado em ${n} partes.`,
+    split: (n: number) => `Seu texto passou do tamanho de uma mensagem e vai em ${n} partes.`,
     empty: "Nenhuma mensagem ainda.",
     loading: "Buscando as mensagens…",
     older: "Ver mensagens anteriores",

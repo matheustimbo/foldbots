@@ -19,7 +19,7 @@ import {
   type RequestReply,
   type ServiceFrame,
 } from "@foldbots/client-contract";
-import { TEXT_MAX, disconnected, initialState, offeredAnswers, received, refused, sent, type Approving, type ClientState, type Refusing } from "./model.ts";
+import { TEXT_MAX, codePoints, disconnected, initialState, offeredAnswers, received, refused, sent, type Approving, type ClientState, type Outgoing, type Refusing } from "./model.ts";
 import { UNDECODABLE_FRAME, type Connection, type Transport } from "./transport.ts";
 
 export interface ClientOptions {
@@ -52,7 +52,14 @@ export const BUSY_FIRST_MS = 1_000;
 export const REREADS = 3;
 export const REREAD_REFILL_MS = 10_000;
 /** Whole requests read at a time. */
-const REQUEST_READS = 4;
+export const REQUEST_READS = 4;
+/**
+ * After an answer, and again when the answered request leaves the screen, no other request can be
+ * approved for this long: the next one's button may have moved under the pointer. It is longer
+ * than the slowest double click a system can be set to (900 ms on Windows; 500 ms is usual), and
+ * shorter than it takes to read what the next request asks.
+ */
+export const ANSWER_GUARD_MS = 1_000;
 /** Events that arrive together reach the screen together, at most this often. */
 const PUBLISH_MS = 50;
 
@@ -78,6 +85,8 @@ export class FoldClient {
   // The connection. `#generation` grows with each one and each loss, so a stale one's callbacks do nothing.
   #generation = 0;
   #connection: Connection | null = null;
+  /** Gives up a connection still being made. */
+  #connecting: AbortController | null = null;
   #welcomed = false;
   #attempt = 0;
   /** The timers of this connection: connecting, or how long it lasted. */
@@ -101,6 +110,8 @@ export class FoldClient {
   readonly #marked = new Map<ChannelId, MessageId>();
   readonly #toMark = new Map<ChannelId, MessageId>();
   #publishing: Cancel | null = null;
+  /** While an answer is this fresh, only this request can be approved. */
+  #justAnswered: { readonly requestId: BotRequestId; readonly cancel: Cancel } | null = null;
 
   constructor(transport: Transport, options: ClientOptions = {}) {
     this.#transport = transport;
@@ -129,6 +140,8 @@ export class FoldClient {
     this.#refill = null;
     this.#publishing?.();
     this.#publishing = null;
+    this.#justAnswered?.cancel();
+    this.#justAnswered = null;
   }
 
   // What the screen shows
@@ -180,15 +193,21 @@ export class FoldClient {
 
   // The owner's commands
 
-  /** Posts a message as the owner. A text past the contract's bound goes as several, in order. */
+  /**
+   * Posts a message as the owner. A text past the contract's bound goes as several, in order: none
+   * leaves before the ones ahead of it were accepted, and when one stops the rest stop with it.
+   */
   postMessage(channelId: ChannelId, text: string): readonly CommandId[] {
-    return splitText(text.toWellFormed()).map((piece) => this.#make({ type: "postMessage", channelId, text: piece, attachments: [] }));
+    return this.#make(...splitText(text.toWellFormed()).map((piece): Command => ({ type: "postMessage", channelId, text: piece, attachments: [] })));
   }
 
   /**
    * Answers a request with one of the answers it offers. The first answer wins: while it is on
    * its way or accepted, another does nothing. An approval needs the whole request read by this
-   * client, of a kind this build knows, and carries that read's token. Returns whether it was made.
+   * client on this connection, of a kind this build knows, and carries that read's token. A
+   * refusal needs none of it, and is kept while disconnected: it lets the bot do nothing, a
+   * request never changes, and the service rejects it when the request ended meanwhile.
+   * Returns whether it was made.
    */
   answer(requestId: BotRequestId, choice: Choice): boolean {
     const { requests, details, fadedDetails, answers } = this.#state;
@@ -204,6 +223,7 @@ export class FoldClient {
       case "approveForSession":
       case "reply": {
         if (fresh === undefined || !offered.approvals.includes(choice.answer)) return false;
+        if (this.#justAnswered !== null && this.#justAnswered.requestId !== requestId) return false;
         const { approvalToken } = fresh;
         reply = choice.answer === "reply" ? { answer: "reply", approvalToken, replies: choice.replies.map(wellFormed) } : { answer: choice.answer, approvalToken };
         break;
@@ -220,7 +240,13 @@ export class FoldClient {
     if (reply.answer !== "$unknown" && !("approvalToken" in reply) && !offered.refusals.includes(reply.answer)) return false;
     if (answer !== undefined) this.#forget(answer.commandId);
     this.#make({ type: "answerBotRequest", requestId, reply });
+    this.#guard(requestId);
     return true;
+  }
+
+  #guard(requestId: BotRequestId): void {
+    this.#justAnswered?.cancel();
+    this.#justAnswered = { requestId, cancel: this.#setTimer(() => (this.#justAnswered = null), ANSWER_GUARD_MS) };
   }
 
   /** The owner saw the notice of what happened while they were away. */
@@ -230,19 +256,22 @@ export class FoldClient {
     this.#make({ type: "dismissAway", since: away.since });
   }
 
-  /** Sends a command a busy service did not take again: the same envelope, with the same id. */
-  retry(commandId: CommandId): void {
-    const text = this.#texts.get(commandId);
-    const failed = [...this.#state.outgoing, ...this.#state.answers.values()].some((d) => d.commandId === commandId && d.status === "failed" && retryable(d.refusal));
-    if (text === undefined || !failed) return;
-    this.#set(sent(this.#state, decodeCommandEnvelope(text)));
+  /** Sends again what a busy service did not take of a text: the same envelopes, with the same ids, in order. */
+  retry(textId: CommandId): void {
+    let state = this.#state;
+    for (const o of this.#state.outgoing) {
+      const text = this.#texts.get(o.commandId);
+      if (o.textId === textId && o.status === "failed" && retryable(o.refusal) && text !== undefined) state = sent(state, decodeCommandEnvelope(text), textId);
+    }
+    this.#set(state);
     this.#pump();
   }
 
-  /** Drops a message that was not sent. */
-  dismiss(commandId: CommandId): void {
-    this.#forget(commandId);
-    this.#set({ ...this.#state, outgoing: this.#state.outgoing.filter((o) => o.commandId !== commandId || o.status !== "failed") });
+  /** Drops what was not sent of a text. */
+  dismiss(textId: CommandId): void {
+    const dropped = (o: Outgoing) => o.textId === textId && o.status === "failed";
+    for (const o of this.#state.outgoing) if (dropped(o)) this.#forget(o.commandId);
+    this.#set({ ...this.#state, outgoing: this.#state.outgoing.filter((o) => !dropped(o)) });
   }
 
   // The queue
@@ -251,20 +280,24 @@ export class FoldClient {
     return [...this.#state.pending.values()].some(match);
   }
 
-  #make(command: Command): CommandId {
-    const envelope: CommandEnvelope = { commandId: this.#newCommandId(), command };
-    const { commandId } = envelope;
-    this.#set(sent(this.#state, envelope));
-    const text = JSON.stringify(encodeCommandEnvelope(envelope));
-    try {
-      // The service would close the connection over a frame it cannot decode.
-      decodeCommandEnvelope(text);
-      this.#texts.set(commandId, text);
-    } catch {
-      this.#set(refused(this.#state, commandId, "invalid"));
+  /** Makes commands: several are the parts of one text, in order. */
+  #make(...commands: readonly Command[]): readonly CommandId[] {
+    const envelopes = commands.map((command): CommandEnvelope => ({ commandId: this.#newCommandId(), command }));
+    let state = this.#state;
+    for (const envelope of envelopes) state = sent(state, envelope, envelopes[0]?.commandId);
+    for (const envelope of envelopes) {
+      const text = JSON.stringify(encodeCommandEnvelope(envelope));
+      try {
+        // The service would close the connection over a frame it cannot decode.
+        decodeCommandEnvelope(text);
+        this.#texts.set(envelope.commandId, text);
+      } catch {
+        state = refused(state, envelope.commandId, "invalid");
+      }
     }
+    this.#set(state);
     this.#pump();
-    return commandId;
+    return envelopes.map((e) => e.commandId);
   }
 
   /** Sends what may be sent now, and asks for what the screen needs. */
@@ -276,7 +309,9 @@ export class FoldClient {
     for (const [commandId, command] of this.#state.pending) {
       if (this.#connection !== connection) return; // sending can end it
       if (command.type === "postMessage") {
-        // One at a time per channel, so a busy answer cannot reorder what the owner wrote.
+        // One at a time per channel, in the order written, so a busy answer reorders nothing. A part
+        // of a text that stops takes the parts after it out of the queue (`refused`), and `retry`
+        // puts them back in order. A text written after one that stopped does not wait for it.
         if (posting.has(command.channelId)) continue;
         posting.add(command.channelId);
       }
@@ -361,15 +396,19 @@ export class FoldClient {
     const current = () => this.#running && generation === this.#generation;
     this.#set({ ...this.#state, status: "connecting" });
     this.#connectionTimer = this.#timer(() => this.#lost(), CONNECT_TIMEOUT_MS);
+    this.#connecting = new AbortController();
     this.#transport
-      .connect({
-        frame: (text) => {
-          if (current()) this.#frame(text);
+      .connect(
+        {
+          frame: (text) => {
+            if (current()) this.#frame(text);
+          },
+          closed: (reason) => {
+            if (current()) this.#lost(reason);
+          },
         },
-        closed: (reason) => {
-          if (current()) this.#lost(reason);
-        },
-      })
+        this.#connecting.signal,
+      )
       .then(
         (connection) => {
           if (!current()) {
@@ -378,6 +417,7 @@ export class FoldClient {
           }
           this.#connectionTimer?.();
           this.#connectionTimer = null;
+          this.#connecting = null;
           this.#connection = connection;
           this.#make({ type: "hello", contractVersion: CONTRACT_VERSION });
         },
@@ -489,6 +529,8 @@ export class FoldClient {
 
   #disconnect(): void {
     this.#generation++;
+    this.#connecting?.abort();
+    this.#connecting = null;
     this.#connection?.close();
     this.#connection = null;
     this.#welcomed = false;
@@ -506,6 +548,10 @@ export class FoldClient {
   /** `soon`: the listeners hear of it with whatever else arrives in the next `PUBLISH_MS`. */
   #set(state: ClientState, when: "now" | "soon" = "now"): void {
     if (state === this.#state) return;
+    for (const [requestId, { status }] of this.#state.answers) {
+      // The answered request leaves, and what is below it moves up.
+      if (status !== "failed" && !state.requests.some((r) => r.requestId === requestId)) this.#guard(requestId);
+    }
     this.#state = state;
     if (when === "soon") {
       this.#publishing ??= this.#setTimer(() => this.#publish(), PUBLISH_MS);
@@ -523,24 +569,38 @@ export class FoldClient {
 
 const wellFormed = ({ chosen, ownWords }: QuestionReply): QuestionReply => ({ chosen, ...(ownWords === undefined ? {} : { ownWords: ownWords.toWellFormed() }) });
 
+const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
 /**
  * Cuts a text into pieces of at most `TEXT_MAX` code points: at the last line break of the last
- * half of a piece, else at its last space, else between two characters. Nothing is lost.
+ * half of a piece, else at its last space, else between two characters as a reader sees them: a
+ * letter keeps its marks, and an emoji its parts. Nothing is lost.
  */
 export function splitText(text: string): string[] {
-  const points = Array.from(text);
+  if (codePoints(text) <= TEXT_MAX) return [text];
+  const characters = Array.from(segmenter.segment(text), ({ segment }) => ({ segment, size: codePoints(segment) })).flatMap((c) => {
+    if (c.size <= TEXT_MAX) return [c];
+    // One character longer than a message (a letter under endless marks) is cut all the same.
+    return Array.from(c.segment, (segment) => ({ segment, size: 1 }));
+  });
   const pieces: string[] = [];
   let start = 0;
-  while (points.length - start > TEXT_MAX) {
-    const end = start + TEXT_MAX;
-    const cut = (at: (c: string) => boolean): number => {
-      for (let i = end; i > start + TEXT_MAX / 2; i--) if (at(points[i - 1] ?? "")) return i;
-      return 0;
-    };
-    const next = cut((c) => c === "\n") || cut((c) => /\s/u.test(c)) || end;
-    pieces.push(points.slice(start, next).join(""));
+  while (start < characters.length) {
+    let size = 0;
+    let end = start;
+    let line = 0;
+    let space = 0;
+    for (; end < characters.length; end++) {
+      const { segment = "", size: more = 0 } = characters[end] ?? {};
+      if (size + more > TEXT_MAX) break;
+      size += more;
+      if (size <= TEXT_MAX / 2) continue;
+      if (segment.endsWith("\n")) line = end + 1;
+      if (/\s$/u.test(segment)) space = end + 1;
+    }
+    const next = end === characters.length ? end : line || space || end;
+    pieces.push(characters.slice(start, next).map((c) => c.segment).join(""));
     start = next;
   }
-  pieces.push(points.slice(start).join(""));
   return pieces;
 }

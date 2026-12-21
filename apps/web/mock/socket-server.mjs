@@ -3,6 +3,7 @@
 // on 127.0.0.1 and a free port, and it can end a connection badly. What it says is the caller's.
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
+import { createServer as createTcpServer } from "node:net";
 
 const ACCEPT_KEY = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"; // RFC 6455, 1.3
 const CONTINUATION = 0;
@@ -112,6 +113,30 @@ export async function serveSockets(onConnection) {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   return {
     address: `ws://127.0.0.1:${server.address().port}/`,
+    close: () =>
+      new Promise((resolve) => {
+        for (const socket of sockets) socket.destroy();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+/** Takes every TCP connection and never says a word: a WebSocket's handshake with it never ends. */
+export async function serveSilence() {
+  const sockets = new Set();
+  let accepted = 0;
+  const server = createTcpServer((socket) => {
+    accepted++;
+    sockets.add(socket);
+    socket.on("error", () => {});
+    socket.on("close", () => sockets.delete(socket));
+    socket.resume();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    address: `ws://127.0.0.1:${server.address().port}/`,
+    accepted: () => accepted,
+    open: () => sockets.size,
     close: () =>
       new Promise((resolve) => {
         for (const socket of sockets) socket.destroy();

@@ -4,8 +4,11 @@
  * same bytes and the client cannot tell them apart.
  */
 export interface Transport {
-  /** Opens a connection. Rejects when it cannot. */
-  connect(handlers: TransportHandlers): Promise<Connection>;
+  /**
+   * Opens a connection. Rejects when it cannot. Aborting `signal` before it opened gives it up and
+   * frees what it holds: a server may take a connection and never answer. After that, `close` ends it.
+   */
+  connect(handlers: TransportHandlers, signal: AbortSignal): Promise<Connection>;
 }
 
 export interface TransportHandlers {

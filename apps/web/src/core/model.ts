@@ -46,8 +46,14 @@ export type Delivery = { readonly status: "sending" } | { readonly status: "acce
 /** The owner's answer to a request, from the moment it is sent until the request ends. */
 export type Answer = { readonly commandId: CommandId; readonly reply: RequestReply } & Delivery;
 
-/** A message the owner posted, shown until the service's own copy of it arrives. */
-export type Outgoing = { readonly commandId: CommandId; readonly channelId: ChannelId; readonly text: string } & Delivery;
+/**
+ * A message the owner posted, shown until the service's own copy of it arrives. A text past the
+ * contract's bound goes as several, which share a `textId`: the id of the first.
+ */
+export type Outgoing = { readonly commandId: CommandId; readonly textId: CommandId; readonly channelId: ChannelId; readonly text: string } & Delivery;
+
+/** A text of the owner as they wrote it: what is left of it to arrive, and one state for all of it. */
+export type OutgoingText = { readonly id: CommandId; readonly text: string } & Delivery;
 
 /** Consecutive messages of a channel, up to its newest. */
 export interface History {
@@ -162,12 +168,12 @@ const only = <K, V>(map: ReadonlyMap<K, V>, keep: (key: K, value: V) => boolean)
 
 // Commands
 
-/** The client made a command: shows the owner's message or answer as being sent. */
-export function sent(state: ClientState, { commandId, command }: CommandEnvelope): ClientState {
+/** The client made a command: shows the owner's message, a part of the text `textId`, or answer as being sent. */
+export function sent(state: ClientState, { commandId, command }: CommandEnvelope, textId: CommandId = commandId): ClientState {
   const next = { ...state, pending: withEntry(state.pending, commandId, command) };
   switch (command.type) {
     case "postMessage": {
-      const echo: Outgoing = { commandId, channelId: command.channelId, text: command.text, status: "sending" };
+      const echo: Outgoing = { commandId, textId, channelId: command.channelId, text: command.text, status: "sending" };
       const again = state.outgoing.some((o) => o.commandId === commandId);
       return { ...next, outgoing: again ? state.outgoing.map((o) => (o.commandId === commandId ? echo : o)) : [...state.outgoing, echo] };
     }
@@ -192,9 +198,14 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
 const isRead = (command: Command) =>
   command.type === "hello" || command.type === "readState" || command.type === "readMessages" || command.type === "readRequest";
 
-/** The connection ended. The owner's commands stay pending: the next connection sends them again. */
+/**
+ * The connection ended. The owner's commands stay pending: the next connection sends them again.
+ * The whole requests read stay on screen, but an approval needs one read on the connection it goes on.
+ */
 export const disconnected = (state: ClientState): ClientState => ({
   ...state,
+  details: new Map(),
+  fadedDetails: new Map([...state.fadedDetails, ...state.details]),
   status: state.status === "outdated" ? "outdated" : "offline",
   pending: only(state.pending, (_, command) => !isRead(command)),
 });
@@ -205,8 +216,16 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
   if (command === undefined) return state;
   const next = { ...state, pending: without(state.pending, commandId) };
   switch (command.type) {
-    case "postMessage":
-      return { ...next, outgoing: state.outgoing.map((o) => (o.commandId === commandId ? { ...o, status: "failed", refusal } : o)) };
+    case "postMessage": {
+      // The parts after it stop with it: a text never arrives with a hole, or out of order.
+      const from = state.outgoing.findIndex((o) => o.commandId === commandId);
+      const stopped = new Set(state.outgoing.flatMap((o, i) => (from >= 0 && i >= from && o.textId === state.outgoing[from]?.textId ? [o.commandId] : [])));
+      return {
+        ...next,
+        pending: only(next.pending, (id) => !stopped.has(id)),
+        outgoing: state.outgoing.map((o) => (stopped.has(o.commandId) ? { ...o, status: "failed", refusal } : o)),
+      };
+    }
     case "answerBotRequest": {
       const { requestId } = command;
       const answer = state.answers.get(requestId);
@@ -236,7 +255,7 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
   const next = { ...state, pending: without(state.pending, commandId) };
   switch (command.type) {
     case "postMessage":
-      return { ...next, outgoing: state.outgoing.map((o) => (o.commandId === commandId ? { commandId, channelId: o.channelId, text: o.text, status: "accepted" } : o)) };
+      return { ...next, outgoing: state.outgoing.map((o) => (o.commandId === commandId ? { commandId, textId: o.textId, channelId: o.channelId, text: o.text, status: "accepted" } : o)) };
     case "answerBotRequest": {
       const { requestId } = command;
       const answer = state.answers.get(requestId);
@@ -530,6 +549,20 @@ export function offeredAnswers({ detail, approvals, refusals }: BotRequest): { a
 export const botById = (state: ClientState, botId: BotId): Bot | undefined => state.bots.find((b) => b.botId === botId);
 
 export const channelById = (state: ClientState, channelId: ChannelId): Channel | undefined => state.channels.find((c) => c.channelId === channelId);
+
+/** The owner's texts on their way to a channel, oldest first. One part that stopped is the state of its text. */
+export function outgoingTexts(state: ClientState, channelId: ChannelId): OutgoingText[] {
+  const texts = new Map<CommandId, OutgoingText>();
+  for (const part of state.outgoing) {
+    if (part.channelId !== channelId) continue;
+    const { textId: id } = part;
+    const before = texts.get(id);
+    const text = (before?.text ?? "") + part.text;
+    if (part.status === "failed") texts.set(id, before?.status === "failed" ? { ...before, text } : { id, text, status: "failed", refusal: part.refusal });
+    else texts.set(id, before === undefined || before.status === "accepted" ? { id, text, status: part.status } : { ...before, text });
+  }
+  return [...texts.values()];
+}
 
 /** The messages to show for a channel: the history held, under what is still being read again. */
 export function shownHistory(state: ClientState, channelId: ChannelId): History | undefined {

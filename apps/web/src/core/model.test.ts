@@ -27,7 +27,7 @@ import {
 } from "@foldbots/client-contract";
 import { describe, expect, it } from "vitest";
 import { recorded, sequences } from "../../mock/sequences.ts";
-import { MESSAGES_HELD, disconnected, initialState, received, refused, sent, shownHistory, type ClientState } from "./model.ts";
+import { ENDED_HELD, MESSAGES_HELD, disconnected, initialState, received, refused, sent, shownHistory, type ClientState } from "./model.ts";
 
 const outcome = (reply: Reply): string =>
   reply.type === "commandAccepted" ? (reply.alreadyApplied ? "alreadyApplied" : "accepted") : reply.type === "commandRejected" ? `rejected ${encodeCommandRejection(reply.reason)}` : "answered";
@@ -214,7 +214,7 @@ describe("the owner's own messages", () => {
 
   it("replaces the echo with the message that names its command, before or after the reply", () => {
     const start = post(page(live(), []));
-    expect(start.outgoing).toEqual([{ commandId: POST, channelId: DM, text: "oi", status: "sending" }]);
+    expect(start.outgoing).toEqual([{ commandId: POST, textId: POST, channelId: DM, text: "oi", status: "sending" }]);
     const eventFirst = event(start, { type: "messageCreated", message: mine });
     expect(eventFirst.outgoing).toEqual([]);
     expect(accept(eventFirst).outgoing).toEqual([]);
@@ -268,6 +268,17 @@ describe("requests", () => {
   it("says a request ended, and not how, when a state read no longer lists it", () => {
     const state = ask(waiting(), { type: "readState" }, stateRead({ position: 12n }));
     expect(state.ended).toMatchObject([{ request: { requestId: ASK }, resolution: null }]);
+  });
+
+  it("remembers the newest ended requests, and no more, whether events or a state read ended them", () => {
+    expect(ENDED_HELD).toBe(30);
+    const many = Array.from({ length: ENDED_HELD + 5 }, (_, i) => ({ ...summary, requestId: BotRequestId(`req-${i}`) }));
+    const last = many.slice(-ENDED_HELD).map((r) => r.requestId);
+    const ended = (state: ClientState) => state.ended.map((e) => e.request.requestId);
+    let state = live({ requests: many });
+    for (const { requestId } of many) state = event(state, { type: "botRequestResolved", requestId, channelId: DM, resolution: { by: "expired" } });
+    expect(ended(state)).toEqual(last);
+    expect(ended(ask(live({ requests: many }), { type: "readState" }, stateRead({ position: 12n })))).toEqual(last);
   });
 
   it("reads a request again after an approval the service cannot tie to a read", () => {
