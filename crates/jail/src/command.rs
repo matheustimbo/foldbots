@@ -193,7 +193,8 @@ mod tests {
                  if /usr/bin/env | /usr/bin/grep -q -v -E '^(PWD|SHLVL|_)='; \
                  then echo dirty; else echo clean; fi > {o}.env\n\
                  /usr/bin/timeout 3 /usr/bin/cat > {o}.stdin\n\
-                 /usr/bin/readlink /proc/$$/fd/1 /proc/$$/fd/2 > {o}.stdio\necho to-stdout\n",
+                 out=$(/usr/bin/readlink /proc/$$/fd/1)\nerr=$(/usr/bin/readlink /proc/$$/fd/2)\n\
+                 printf '%s\\n%s\\n' "$out" "$err" > {o}.stdio\necho to-stdout\n",
                 o = scratch.path("recorded").display()
             ),
         )
