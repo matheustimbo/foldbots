@@ -47,6 +47,38 @@ describe("what a bot's face reacts to", () => {
     expect(reactionsBetween(live, { ...live, messages: new Map([[CHANNEL, grown]]) })).toEqual([]);
   });
 
+  it("a bot's message that a fresh state read places before ones already there", () => {
+    const missed = said({ kind: "bot", botId: LOLA }, "m-0");
+    const read: ClientState = { ...live, messages: new Map([[CHANNEL, [missed, ...(live.messages.get(CHANNEL) ?? [])]]]) };
+    expect(reactionsBetween(live, read)).toEqual([{ botId: LOLA, reaction: "hasNews" }]);
+  });
+
+  it("reads no more of the history for a streamed delta than for a short log", () => {
+    let reads = 0;
+    const counted = (list: TimedMessage[]) =>
+      new Proxy(list, {
+        get(target, key, receiver) {
+          if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+          return Reflect.get(target, key, receiver) as unknown;
+        },
+      });
+    const readsForDelta = (n: number) => {
+      const history = Array.from({ length: n }, (_, i) => said({ kind: "bot", botId: NILO }, `h-${n}-${i}`));
+      const streamed = [...history];
+      const last = streamed[n - 1];
+      if (last === undefined) throw new Error("empty history");
+      streamed[n - 1] = { ...last, message: { ...last.message, text: `${last.message.text} e mais` } };
+      reads = 0;
+      const out = reactionsBetween(
+        { ...live, messages: new Map([[CHANNEL, counted(history)]]) },
+        { ...live, messages: new Map([[CHANNEL, counted(streamed)]]) },
+      );
+      expect(out).toEqual([]);
+      return reads;
+    };
+    expect(readsForDelta(20_000)).toBe(readsForDelta(20));
+  });
+
   it("not what the first state read brings", () => {
     expect(reactionsBetween({ ...initialState }, live)).toEqual([]);
   });

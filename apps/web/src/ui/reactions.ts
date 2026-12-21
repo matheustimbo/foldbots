@@ -4,6 +4,7 @@ import type { BotId } from "@foldbots/client-contract";
 import { isThanks } from "@foldbots/foldies";
 import type { Modifier, Reaction } from "@foldbots/foldies/description";
 import { createContext, useContext, useEffect, useRef } from "react";
+import type { TimedMessage } from "../core/gaps.ts";
 import type { ClientState } from "../core/state.ts";
 
 export interface FaceListener {
@@ -63,10 +64,9 @@ export function reactionsBetween(before: ClientState, after: ClientState): { bot
   const out = new Map<string, { botId: BotId; reaction: Reaction }>();
   const add = (botId: BotId, reaction: Reaction) => out.set(`${botId} ${reaction}`, { botId, reaction });
 
-  const known = new Set([...before.messages.values()].flatMap((list) => list.map((m) => m.message.messageId)));
-  for (const list of after.messages.values()) {
-    for (const { message } of list) {
-      if (message.author.kind === "bot" && !known.has(message.messageId)) add(message.author.botId, "hasNews");
+  for (const [channelId, list] of after.messages) {
+    for (const { message } of added(before.messages.get(channelId), list)) {
+      if (message.author.kind === "bot") add(message.author.botId, "hasNews");
     }
   }
 
@@ -85,6 +85,20 @@ export function reactionsBetween(before: ClientState, after: ClientState): { bot
     else if (answer.decision === "deny") add(asked.pending.botId, "declined");
   }
   return [...out.values()];
+}
+
+/**
+ * The messages in `after` that `before` did not hold. Events only append, and a delta keeps the
+ * list's length and last message, so this reads the new tail alone; only a fresh state read that
+ * reorders or replaces the list is compared id by id.
+ */
+function added(before: readonly TimedMessage[] | undefined, after: readonly TimedMessage[]): readonly TimedMessage[] {
+  if (before === after) return [];
+  const last = before?.at(-1);
+  if (before === undefined || last === undefined) return after;
+  if (after[before.length - 1]?.message.messageId === last.message.messageId) return after.slice(before.length);
+  const known = new Set(before.map((m) => m.message.messageId));
+  return after.filter((m) => !known.has(m.message.messageId));
 }
 
 /** Plays on the faces what each new state brings. */
