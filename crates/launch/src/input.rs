@@ -14,28 +14,34 @@
 //! - **Tool servers never pass.** `mcp_set_servers` goes out with `servers: {}`, whatever it
 //!   held. Nothing in the list decides anything, a server's name least of all.
 //! - **Instructions never pass.** `appendSystemPrompt` and `additionalContext` are dropped.
-//! - **What was dropped does not come back.** Each string of 16 bytes or more below a `headers`
-//!   or `env` key of a dropped server list is remembered, without its scheme when it is a
-//!   `Bearer X`. The line refuses when one is in any text of it, dropped text included, from
-//!   the same line on. At 1024 values or 1 MiB of them
-//!   the next new one refuses the line that brings it.
-//! - **Bounded.** 34 MiB for a `user` line and 1 MiB for any other; 32 levels and 200,000 values,
-//!   counted over the bytes before anything is built.
+//! - **What was dropped does not come back by accident.** The credentials below `headers`, `env`
+//!   and `oauth` in a dropped server list are remembered, and a line refuses when one is in any
+//!   text of it, dropped text included, from the same line on. `input/dropped.rs` says what
+//!   counts as one, what does not, and what this is not for. At 1024 values or 1 MiB of them the
+//!   next new one refuses the line that brings it.
+//! - **Bounded.** 34 MiB for a `user` line and 1 MiB for any other or for the first; 32 levels and
+//!   200,000 values. All are judged over the bytes before anything is built. What goes out takes
+//!   at most twice [`LONGEST_LINE`]: a line break of three bytes is written in six.
 //! - **A refusal holds no value.** It has the line's number, the place in the table's own words,
-//!   and the rule. A name the table lacks is given only when it is at most 40 letters or `_`.
+//!   and the rule. A name the table lacks is given only when it is at most 40 letters or `_`,
+//!   holds no string dropped from `headers`, `env` or `oauth`, and is no part of one, unless it
+//!   is a part of three letters or fewer.
 //!
 //! A number in a tool's input keeps its value for a reader of doubles, which the provider is:
 //! serde_json's `float_roundtrip` reads every number to the nearest double, and an integer of up
 //! to 64 bits keeps its digits. `arbitrary_precision` would keep the text of all of them, but a
 //! feature holds for the whole build, and that one changes how every crate's own visitors see
-//! numbers.
+//! numbers. `-0` goes out as `-0.0`, the same double.
 //!
 //! # Not caught
 //!
 //! - Free text the table lets through: a prompt, a title, a reason, a tool's input. A credential
-//!   pasted there reaches the bot, unless it was in a dropped server list first.
-//! - A dropped credential that comes back encoded, or cut across two strings; and one that was
-//!   elsewhere in the list, such as in a URL or an argument.
+//!   pasted there reaches the bot, unless it was in a dropped server list first. The title in
+//!   `initialize` goes out before any list has come, so a credential of one is not known there,
+//!   unless the provider's arguments held it.
+//! - A dropped credential that comes back encoded, or cut across two strings; one that was
+//!   elsewhere in the list, such as in a URL or an argument; and one under a name, or in a form,
+//!   that `input/dropped.rs` takes for ordinary.
 
 use std::fmt;
 
@@ -53,7 +59,8 @@ pub(crate) mod table;
 /// more: one byte past it, the line refuses whatever follows.
 pub const LONGEST_LINE: usize = table::LINE;
 
-/// One session's input. A provider process gets a filter of its own.
+/// One session's input. A provider process gets a filter of its own: the one that
+/// [`crate::args::provider`] gives with its arguments, which knows the credentials dropped there.
 #[derive(Debug, Default)]
 pub struct Filter {
     state: State,
@@ -73,6 +80,14 @@ enum State {
 }
 
 impl Filter {
+    /// A session that has not started, before which these were dropped.
+    pub(crate) fn after(dropped: Dropped) -> Filter {
+        Filter {
+            dropped,
+            ..Filter::default()
+        }
+    }
+
     /// Judges the next line, given without its newline. Returns the line to write to the
     /// provider, also without one, which holds no line break. After a refusal every line gets
     /// that same refusal.
@@ -103,10 +118,19 @@ impl Filter {
         if line.len() > table::LINE {
             return Err(whole(Rule::TooLarge));
         }
-        let message = json::read(line).map_err(whole)?;
-        let kind = message.get("type").and_then(Value::as_str);
-        if kind != Some("user") && line.len() > table::CONTROL {
-            return Err(whole(Rule::TooLarge));
+        let written = json::measure(line).map_err(whole)?;
+        if line.len() > table::CONTROL {
+            let may_be_long = matches!(self.state, State::Open) && json::is_of_type(line, "user");
+            if !may_be_long {
+                return Err(whole(Rule::TooLarge));
+            }
+        }
+        let message = json::build(line, written).map_err(whole)?;
+        let subtype = message.pointer("/request/subtype").and_then(Value::as_str);
+        match (&self.state, subtype == Some("initialize")) {
+            (State::New, false) => return Err(whole(Rule::BeforeInitialize)),
+            (State::Open, true) => return Err(whole(Rule::InitializedTwice)),
+            _ => {}
         }
         // Before the line is judged: its own credentials may be in the rest of it too.
         if let Some(servers) = message.pointer("/request/servers") {
@@ -116,12 +140,7 @@ impl Filter {
         if let Err(rule) = writer.write(&table::MESSAGE, &message) {
             return Err((writer.path, rule));
         }
-        let subtype = message.pointer("/request/subtype").and_then(Value::as_str);
-        match (&self.state, subtype == Some("initialize")) {
-            (State::New, false) => Err(whole(Rule::BeforeInitialize)),
-            (State::Open, true) => Err(whole(Rule::InitializedTwice)),
-            _ => Ok(writer.out),
-        }
+        Ok(writer.out)
     }
 }
 
@@ -202,7 +221,7 @@ impl fmt::Display for Rule {
 }
 
 /// A name the engine wrote and the table lacks, kept only when it does not look like a
-/// credential: 1 to 40 ASCII letters or `_`, with no remembered value in it.
+/// credential: 1 to 40 ASCII letters or `_` that show nothing of a dropped one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Name(Option<String>);
 
@@ -210,17 +229,23 @@ impl Name {
     pub(crate) fn new(text: &str, dropped: &Dropped) -> Name {
         let plain = (1..=40).contains(&text.len())
             && text.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_')
-            && !dropped.in_text(text);
+            && !dropped.shown_by(text);
         Name(plain.then(|| text.to_owned()))
     }
 
     /// An option's name without its leading dashes, kept when it is 1 to 40 lowercase letters
-    /// and dashes, as every option of the provider is but a few.
-    pub(crate) fn of_option(option: &str) -> Name {
+    /// and dashes that show nothing of a dropped credential.
+    pub(crate) fn of_option(option: &str, dropped: &Dropped) -> Name {
         let text = option.trim_start_matches('-');
         let plain = (1..=40).contains(&text.len())
-            && text.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+            && text.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+            && !dropped.shown_by(text);
         Name(plain.then(|| text.to_owned()))
+    }
+
+    /// A name of our own, which the engine did not choose.
+    pub(crate) fn known(name: &'static str) -> Name {
+        Name(Some(name.to_owned()))
     }
 
     /// The name, or nothing when it was withheld.

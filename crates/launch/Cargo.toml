@@ -40,6 +40,9 @@ command-fds = "0.3.4"
 # has it on already, through `client-contract`.
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip", "preserve_order"] }
+# Looks for every credential dropped from a tool server list in one pass over a text, linear in
+# its length whatever the credentials are. Without its default features it depends on nothing.
+aho-corasick = { version = "1.1.5", default-features = false, features = ["std"] }
 
 # The end-to-end tests need bubblewrap, FUSE and unprivileged user namespaces, so they run only
 # when asked: `mise run launch`.

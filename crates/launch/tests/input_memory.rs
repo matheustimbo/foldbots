@@ -36,8 +36,12 @@ fn judge(line: &str) -> (bool, usize) {
         .expect("passes");
     reset();
     let (_, before) = peak_and_now();
-    let passed = filter.line(line.as_bytes()).is_ok();
+    let out = filter.line(line.as_bytes());
     let (peak, _) = peak_and_now();
+    let passed = out.is_ok_and(|out| {
+        assert!(out.len() <= 2 * LONGEST_LINE);
+        true
+    });
     (passed, peak.saturating_sub(before))
 }
 
@@ -70,6 +74,12 @@ fn the_largest_lines_take_a_bounded_amount_of_memory() {
             false,
             MIB,
         ),
+        (
+            "33 MiB that are no `user` line",
+            prompt(&format!("\"{}\"", "x".repeat(room))).replace("user", "none"),
+            false,
+            MIB,
+        ),
         // Under every bound: text as long as a line may be, held once read and once written.
         (
             "34 MiB of text",
@@ -82,6 +92,14 @@ fn the_largest_lines_take_a_bounded_amount_of_memory() {
             prompt(&format!("\"{}\"", "\\n".repeat(room / 2))),
             true,
             2 * LONGEST_LINE,
+        ),
+        // The text that grows most, three bytes written in six: held once read and once written
+        // is three times the line, and the allocator keeps some of what the written one outgrew.
+        (
+            "34 MiB of U+2028",
+            prompt(&format!("\"{}\"", "\u{2028}".repeat(room / 3))),
+            true,
+            4 * LONGEST_LINE,
         ),
         // Trees of small values, just under the bound. After the texts: what these free stays with
         // the process, and a text put there would not show.
@@ -96,6 +114,16 @@ fn the_largest_lines_take_a_bounded_amount_of_memory() {
             input(&r#"{"a":0},"#.repeat(99_000)),
             true,
             96 * MIB,
+        ),
+        // Near the most bytes of credentials that are remembered, and what finds them.
+        (
+            "1,000 KiB of a credential",
+            format!(
+                r#"{{"type":"control_request","request_id":"a","request":{{"subtype":"mcp_set_servers","servers":{{"x":{{"env":{{"A":"{}"}}}}}}}}}}"#,
+                "xy".repeat(500 << 10)
+            ),
+            true,
+            64 * MIB,
         ),
     ];
     for (name, line, passes, most) in cases {

@@ -2,7 +2,7 @@
 
 use std::io;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_json::ser::{Formatter, Serializer};
 
@@ -22,7 +22,11 @@ pub const VALUES: usize = 200_000;
 /// a reader keeps, the engine never writes such a line, and dropping one unseen would drop a
 /// credential the filter must remember.
 pub fn read(bytes: &[u8]) -> Result<Value, Rule> {
-    let written = measure(bytes)?;
+    build(bytes, measure(bytes)?)
+}
+
+/// The value of a line that [`measure`] passed, and found to write this many members.
+pub fn build(bytes: &[u8], written: usize) -> Result<Value, Rule> {
     // The message of this error can quote the line, so it goes nowhere.
     let value = serde_json::from_slice(bytes).map_err(|_| Rule::NotJson)?;
     if members(&value) == written {
@@ -35,7 +39,7 @@ pub fn read(bytes: &[u8]) -> Result<Value, Rule> {
 /// Checks [`DEPTH`] and [`VALUES`] in one pass that builds nothing, and returns how many members
 /// the objects of the line write. The counts are exact for valid JSON; for anything else the
 /// parser stops at the fault, having built no more than was counted before it.
-fn measure(bytes: &[u8]) -> Result<usize, Rule> {
+pub fn measure(bytes: &[u8]) -> Result<usize, Rule> {
     let (mut depth, mut values, mut members) = (0_usize, 0_usize, 0_usize);
     let (mut in_string, mut escaped) = (false, false);
     // At the start of the line, or just after `[` or `{`: what comes next, unless it closes, is
@@ -77,6 +81,16 @@ fn measure(bytes: &[u8]) -> Result<usize, Rule> {
         }
     }
     Ok(members)
+}
+
+/// Whether a line is an object whose `type` is this one, read without building the value.
+pub fn is_of_type(bytes: &[u8], kind: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Typed<'line> {
+        #[serde(rename = "type")]
+        kind: &'line str,
+    }
+    serde_json::from_slice::<Typed>(bytes).is_ok_and(|typed| typed.kind == kind)
 }
 
 /// How many members the objects of `value` hold. A key written twice was kept once.

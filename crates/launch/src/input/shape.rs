@@ -14,6 +14,13 @@ pub enum Shape {
     Word(&'static [&'static str]),
     Bool,
     Null,
+    /// A name of 1 to this many bytes: letters and digits of any script, spaces, and what the
+    /// names of models and skills are written with.
+    Plain(usize),
+    /// A whole number, from the first to the second.
+    Whole(u64, u64),
+    /// The same, as a string of its digits alone.
+    Digits(u64, u64),
     /// Any object, of at most this many bytes once written: a tool's own input.
     Free(usize),
     /// Any value, never written. Only a field can be dropped.
@@ -26,6 +33,9 @@ pub enum Shape {
     One(&'static Shape),
     /// An object with these fields and no other.
     Object(Fields),
+    /// An object of at most this many fields, each named as [`Shape::Plain`] of 128 bytes, and
+    /// all of one shape.
+    Map(&'static Shape, usize),
     /// An object whose field of this name is one of these words, and which has that word's
     /// fields and no other.
     Tagged(&'static str, &'static [(&'static str, Fields)]),
@@ -93,6 +103,26 @@ impl<'d> Writer<'d> {
             (Shape::Bool, Value::Bool(_)) | (Shape::Null, Value::Null) => {
                 json::write(&mut self.out, value)
             }
+            (Shape::Plain(most), Value::String(text)) if is_plain(text, *most) => {
+                if self.dropped.in_text(text) {
+                    return Err(Rule::DroppedCameBack);
+                }
+                json::write(&mut self.out, text)
+            }
+            (Shape::Whole(least, most), Value::Number(number))
+                if number
+                    .as_u64()
+                    .is_some_and(|n| (*least..=*most).contains(&n)) =>
+            {
+                json::write(&mut self.out, number)
+            }
+            (Shape::Digits(least, most), Value::String(text))
+                if text
+                    .parse()
+                    .is_ok_and(|n| (*least..=*most).contains(&n) && n.to_string() == *text) =>
+            {
+                json::write(&mut self.out, text)
+            }
             (Shape::Free(most), Value::Object(_)) => {
                 if self.dropped.in_value(value) {
                     return Err(Rule::DroppedCameBack);
@@ -116,6 +146,7 @@ impl<'d> Writer<'d> {
             }
             (Shape::One(item), Value::Array(items)) if items.len() == 1 => self.items(item, items),
             (Shape::Object(fields), Value::Object(object)) => self.object(None, fields, object),
+            (Shape::Map(shape, most), Value::Object(object)) => self.map(shape, *most, object),
             (Shape::Tagged(tag, kinds), Value::Object(object)) => {
                 let word = object.get(*tag).ok_or(Rule::Missing(tag))?;
                 let Some(text) = word.as_str() else {
@@ -148,6 +179,33 @@ impl<'d> Writer<'d> {
             self.write(shape, item)?;
         }
         self.out.push(b']');
+        self.path.pop();
+        Ok(())
+    }
+
+    fn map(
+        &mut self,
+        shape: &'static Shape,
+        most: usize,
+        object: &Map<String, Value>,
+    ) -> Result<(), Rule> {
+        if object.len() > most {
+            return Err(Rule::TooLarge);
+        }
+        self.path.push("[]");
+        self.out.push(b'{');
+        let mut empty = true;
+        for (name, value) in object {
+            if !is_plain(name, 128) {
+                return Err(Rule::WrongValue);
+            }
+            if self.dropped.in_text(name) {
+                return Err(Rule::DroppedCameBack);
+            }
+            self.key(&mut empty, name)?;
+            self.write(shape, value)?;
+        }
+        self.out.push(b'}');
         self.path.pop();
         Ok(())
     }
@@ -202,4 +260,11 @@ impl<'d> Writer<'d> {
         self.out.push(b':');
         Ok(())
     }
+}
+
+fn is_plain(text: &str, most: usize) -> bool {
+    (1..=most).contains(&text.len())
+        && text
+            .chars()
+            .all(|c| c.is_alphanumeric() || " -_.:/@+[]".contains(c))
 }

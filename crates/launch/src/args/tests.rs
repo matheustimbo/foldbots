@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
-use super::{OPTIONS, Own, Refusal, Rule, provider};
+use super::{OPTIONS, Own, Refusal, Rule, Start, Takes};
 use crate::input::{self, Name};
 
 const SECRET: &str = "LAB-MADE-UP-VALUE-0123456789";
@@ -23,6 +23,20 @@ fn list(args: &[&str]) -> Vec<String> {
 
 fn object(value: Value) -> Map<String, Value> {
     value.as_object().expect("an object").clone()
+}
+
+/// The arguments the provider starts with.
+fn provider(args: &[String], own: &Own) -> Result<Vec<String>, Refusal> {
+    super::provider(args, own).map(|start| start.args)
+}
+
+fn unknown(option: &str) -> Rule {
+    Rule::Unknown(Name::of_option(option, &Default::default()))
+}
+
+/// A server list whose one header is this.
+fn config(header: &str) -> String {
+    json!({"mcpServers": {"x": {"type": "http", "headers": {"A": header}}}}).to_string()
 }
 
 fn own() -> Own {
@@ -57,7 +71,14 @@ fn the_version_alone_passes_as_it_came() {
     let version = list(&["--version"]);
     assert_eq!(provider(&version, &own()), Ok(version.clone()));
     for more in [&["--version"][..], &["--version", "--version"]] {
-        assert_eq!(refused(more), Rule::Unknown(Name::of_option("--version")));
+        assert_eq!(refused(more), unknown("--version"));
+    }
+    for more in [
+        &["--version", "--model"][..],
+        &["--model", "--version"],
+        &["--version", "x"],
+    ] {
+        assert!(provider(&list(more), &own()).is_err(), "{more:?}");
     }
 }
 
@@ -66,7 +87,8 @@ fn the_version_alone_passes_as_it_came() {
 fn the_engines_own_starts_pass_with_our_servers_and_settings() {
     let ours = [
         "--strict-mcp-config",
-        r#"--mcp-config={"mcpServers":{"own":{"type":"http","url":"http://127.0.0.1:1/mcp"}}}"#,
+        "--mcp-config",
+        r#"{"mcpServers":{"own":{"type":"http","url":"http://127.0.0.1:1/mcp"}}}"#,
         "--allowedTools=mcp__own__*",
     ];
     let probe = [
@@ -125,7 +147,7 @@ fn the_engines_servers_and_tool_grants_never_pass() {
         &["--mcp-config", &config][..],
         &["--mcp-config", &config, &config, "/etc/servers.json"],
         &[&attached],
-        &[&attached, &config, "--mcp-config", &config],
+        &[&attached, "--mcp-config", &config],
         &["--allowedTools=Bash,mcp__engine__*"],
         &["--allowedTools", "Bash", SECRET],
         &["--strict-mcp-config", "--strict-mcp-config"],
@@ -144,9 +166,100 @@ fn the_engines_servers_and_tool_grants_never_pass() {
 }
 
 #[test]
+fn an_attached_value_is_the_only_one() {
+    for option in ["--mcp-config", "--allowedTools"] {
+        for value in ["x", ""] {
+            assert_eq!(
+                refused(&[&format!("{option}={value}"), "a prompt"]),
+                Rule::NoOption
+            );
+        }
+    }
+}
+
+#[test]
+fn a_credential_of_a_dropped_server_list_comes_back_in_no_argument() {
+    let came_back =
+        |name: &'static str, path| Rule::Inside(name, path, input::Rule::DroppedCameBack);
+    let sent = config(&format!("Bearer {SECRET}"));
+    let folder = format!("/{SECRET}");
+    let skill = json!({"skillOverrides": {SECRET: "off"}}).to_string();
+    let denied = json!({"deniedMcpServers": [{"serverName": SECRET}]}).to_string();
+    let alias = json!({"env": {"ANTHROPIC_DEFAULT_OPUS_MODEL": SECRET}}).to_string();
+    for (argument, rule) in [
+        (["--model", SECRET], came_back("--model", vec![])),
+        (["--add-dir", &folder], came_back("--add-dir", vec![])),
+        (
+            ["--settings", &skill],
+            came_back("--settings", vec!["skillOverrides", "[]"]),
+        ),
+        (
+            ["--settings", &denied],
+            came_back("--settings", vec!["deniedMcpServers"]),
+        ),
+        (
+            ["--settings", &alias],
+            came_back("--settings", vec!["env", "ANTHROPIC_DEFAULT_OPUS_MODEL"]),
+        ),
+    ] {
+        passed(&argument);
+        let attached = format!("--mcp-config={sent}");
+        for list in [
+            &["--mcp-config", sent.as_str()][..],
+            &["--mcp-config", "{}", &sent],
+            &[&attached],
+        ] {
+            assert_eq!(refused(&[list, &argument].concat()), rule);
+            assert_eq!(refused(&[&argument, list].concat()), rule);
+        }
+    }
+    // Nor as the name of an option.
+    let short = config("Bearer shortpassword");
+    for option in ["--shortpassword", "--word", "--x-shortpassword"] {
+        let rule = refused(&[option, "--mcp-config", &short]);
+        assert_eq!(
+            rule,
+            Rule::Unknown(Name::of_option("--1", &Default::default()))
+        );
+    }
+}
+
+#[test]
+fn the_input_filter_knows_the_credentials_the_arguments_held() {
+    let lines = |more: &[&str]| {
+        let args = list(&[&LINES, more].concat());
+        let Start { mut input, .. } = super::provider(&args, &own()).expect("passes");
+        let start = json!({"type": "control_request", "request_id": "r",
+            "request": {"subtype": "initialize", "title": SECRET}});
+        input.line(start.to_string().as_bytes())
+    };
+    let came_back = lines(&["--mcp-config", &config(SECRET)]).expect_err("refused");
+    assert_eq!(came_back.rule, input::Rule::DroppedCameBack);
+    // Of a file nothing is known but its path.
+    for file in ["/etc/servers.json", "servers.json"] {
+        lines(&["--mcp-config", file]).expect("passes");
+    }
+    lines(&[]).expect("passes");
+}
+
+#[test]
+fn a_server_list_that_cannot_be_read_is_refused() {
+    let deep = format!("{}1{}", "{\"a\":".repeat(33), "}".repeat(33));
+    for (text, rule) in [
+        ("{", input::Rule::NotJson),
+        (r#" {"a":1,"a":2}"#, input::Rule::SameKeyTwice),
+        (&deep, input::Rule::TooDeep),
+    ] {
+        let rule = Rule::Inside("--mcp-config", vec![], rule);
+        assert_eq!(refused(&["--mcp-config", text]), rule);
+        assert_eq!(refused(&[&format!("--mcp-config={text}")]), rule);
+    }
+}
+
+#[test]
 fn only_json_lines_start() {
     let try_these = |args: &[&str]| provider(&list(args), &own()).expect_err("refused").rule;
-    for print in ["-p", "--print"] {
+    for print in ["-p", "--print", "--print=1", "-pfoo"] {
         assert_eq!(refused(&[print]), Rule::PrintMode);
         assert_eq!(
             try_these(&[print, "--output-format", "json"]),
@@ -181,12 +294,20 @@ fn an_option_not_on_the_list_is_refused() {
         "--system-prompt-file",
         "--permission-prompts",
     ] {
-        let rule = Rule::Unknown(Name::of_option(option));
+        let rule = unknown(option);
         assert_eq!(refused(&[option, SECRET]), rule);
         assert_eq!(refused(&[&format!("{option}={SECRET}")]), rule);
         assert!(rule_text(&rule).contains(&option[2..]), "{option}");
     }
-    let withheld = Rule::Unknown(Name::of_option("--1"));
+    // Ours to name, though one has a capital and a dropped value is in the other.
+    let plugin = config("plugin");
+    assert_eq!(
+        refused(&["--plugin-dir=x", "--mcp-config", &plugin]),
+        unknown("--plugin-dir")
+    );
+    let reason = rule_text(&refused(&["--disallowedTools=Bash"]));
+    assert_eq!(reason, "argument 0: unknown option `disallowedTools`");
+    let withheld = unknown("--1");
     let token = format!("--{SECRET}");
     let long = format!("--{}", "a".repeat(41));
     for option in [
@@ -202,10 +323,7 @@ fn an_option_not_on_the_list_is_refused() {
     }
     // Names match whole, by their exact bytes.
     for option in ["--mode", "--models", "--set", "-model"] {
-        assert_eq!(
-            refused(&[option, "x"]),
-            Rule::Unknown(Name::of_option(option))
-        );
+        assert_eq!(refused(&[option, "x"]), unknown(option));
     }
 }
 
@@ -241,7 +359,11 @@ fn each_option_takes_its_own_values_and_no_other() {
         ("--thinking", &["adaptive"], &["disabled", ""]),
         ("--thinking-display", &["summarized"], &["full"]),
         ("--effort", &["low", "max"], &["most", "LOW"]),
-        ("--model", &["m", "a/b[1m]"], &["", long.as_str()]),
+        (
+            "--model",
+            &["m", "a/b[1m]", &long[1..]],
+            &["", long.as_str(), "a\nb", "a\0", "a\u{7f}", "a\u{1f}b"],
+        ),
         (
             "--permission-prompt-tool",
             &["stdio"],
@@ -250,17 +372,22 @@ fn each_option_takes_its_own_values_and_no_other() {
         ("--tools", &["default"], &["", "Bash"]),
         (
             "--setting-sources",
-            &["user", "project,local"],
-            &["", "user,", "managed", "user, local"],
+            &["", "user", "project,local"],
+            &["user,", "managed", "user, local"],
         ),
         ("--permission-mode", &["plan", "auto"], &["root"]),
-        ("--add-dir", &["/w"], &["w", "", "../w", far.as_str()]),
+        (
+            "--add-dir",
+            &["/w", "/w w/é", &far[..4096]],
+            &["w", "", "../w", far.as_str(), "/w\nx", "/\t"],
+        ),
         (
             "--session-id",
             &[UUID],
             &["", SECRET, bad_group, not_hex.as_str()],
         ),
         ("--resume", &[UUID], &["", "last"]),
+        ("--resume-session-at", &[UUID], &["", "last", SECRET]),
     ] {
         for good in good {
             let attached = format!("{option}={good}");
@@ -342,8 +469,8 @@ fn settings_hold_only_what_the_table_names_and_ours_go_over_them() {
     for (text, path, rule) in [
         (
             json!({"env": {"KEY": SECRET}}).to_string(),
-            vec![],
-            named("env"),
+            vec!["env"],
+            named("KEY"),
         ),
         (
             json!({"hooks": {"Stop": [{"command": SECRET}]}}).to_string(),
@@ -377,7 +504,10 @@ fn settings_hold_only_what_the_table_names_and_ours_go_over_them() {
             input::Rule::TooLarge,
         ),
     ] {
-        assert_eq!(refused(&["--settings", &text]), Rule::Settings(path, rule));
+        assert_eq!(
+            refused(&["--settings", &text]),
+            Rule::Inside("--settings", path, rule)
+        );
     }
 
     let ours = Own {
@@ -407,6 +537,81 @@ fn settings_hold_only_what_the_table_names_and_ours_go_over_them() {
             "--strict-mcp-config"
         ])
     );
+}
+
+/// What the engine's code writes there, each in the form it writes it.
+#[test]
+fn the_settings_the_engine_writes_pass_in_closed_forms() {
+    let sent = json!({"alwaysThinkingEnabled": false, "autoCompactWindow": 300_000,
+        "skillOverrides": {"a-skill": "off", "a plugin:Revisão": "off"},
+        "deniedMcpServers": [{"serverName": "notes"}],
+        "env": {"ANTHROPIC_DEFAULT_OPUS_MODEL": "opus", "ANTHROPIC_DEFAULT_SONNET_MODEL": "sonnet",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": "haiku", "ANTHROPIC_DEFAULT_FABLE_MODEL": "a/b[1m]",
+            "ENABLE_TOOL_SEARCH": "true", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000"}});
+    let mut expected = sent.clone();
+    expected
+        .as_object_mut()
+        .expect("an object")
+        .remove("deniedMcpServers");
+    let out = passed(&["--settings", &sent.to_string()]);
+    assert_eq!(out[0], "--settings");
+    assert_eq!(
+        serde_json::from_str::<Value>(&out[1]).expect("JSON"),
+        expected
+    );
+
+    let many = |n: usize| -> Value {
+        json!({"skillOverrides": (0..n).map(|i| (format!("s{i}"), json!("off"))).collect::<Map<_, _>>()})
+    };
+    let named = |n: usize| json!({"skillOverrides": {"s".repeat(n): "off"}});
+    let alias = |text: &str| json!({"env": {"ANTHROPIC_DEFAULT_OPUS_MODEL": text}});
+    let window = |n: u64| json!({"autoCompactWindow": n});
+    let digits = |text: &str| json!({"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": text}});
+    for good in [
+        many(1024),
+        named(128),
+        alias(&"m".repeat(256)),
+        window(100_000),
+        window(1_000_000),
+        digits("100000"),
+        digits("1000000"),
+    ] {
+        passed(&["--settings", &good.to_string()]);
+    }
+    for bad in [
+        many(1025),
+        named(129),
+        named(0),
+        json!({"skillOverrides": {"a\nb": "off"}}),
+        json!({"skillOverrides": {"a": "on"}}),
+        json!({"skillOverrides": {"a": {"b": "off"}}}),
+        json!({"skillOverrides": ["a"]}),
+        alias(""),
+        alias(&"m".repeat(257)),
+        alias("a\nb"),
+        alias("a;b"),
+        window(99_999),
+        window(1_000_001),
+        json!({"autoCompactWindow": 150_000.5}),
+        json!({"autoCompactWindow": "300000"}),
+        json!({"alwaysThinkingEnabled": null}),
+        digits("99999"),
+        digits("1000001"),
+        digits("0300000"),
+        digits("+300000"),
+        digits("300000 "),
+        json!({"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": 300_000}}),
+        json!({"env": {"ENABLE_TOOL_SEARCH": "auto"}}),
+        json!({"env": {"ANTHROPIC_BASE_URL": "http://x"}}),
+        json!({"env": {"PATH": "/x"}}),
+        json!({"env": null}),
+    ] {
+        let rule = refused(&["--settings", &bad.to_string()]);
+        assert!(
+            matches!(rule, Rule::Inside("--settings", ..)),
+            "{bad}: {rule:?}"
+        );
+    }
 }
 
 #[test]
@@ -453,12 +658,61 @@ fn a_refusal_says_which_argument_and_no_value() {
         "argument 5: --settings, fastMode: not a value this place takes"
     );
     assert_eq!(
-        refusal(&["--settings", r#"{"env":1}"#]),
-        "argument 5: --settings: unknown field `env`"
+        refusal(&["--settings", r#"{"hooks":1}"#]),
+        "argument 5: --settings: unknown field `hooks`"
     );
     assert_eq!(
         refusal(&[SECRET]),
         "argument 5 is neither an option nor an option's value"
+    );
+}
+
+/// The whole list, by hand: what is added to it or taken from it is changed here too.
+#[test]
+fn the_list_of_options_is_this() {
+    let list: Vec<String> = OPTIONS
+        .iter()
+        .map(|(name, takes, many)| {
+            let takes = match takes {
+                Takes::Nothing => "nothing".to_owned(),
+                Takes::Word(words) => words.join("|"),
+                Takes::Words(words) => format!("some of {}", words.join("|")),
+                Takes::Id => "a UUID".to_owned(),
+                Takes::Model => "a model".to_owned(),
+                Takes::Folder => "a folder".to_owned(),
+                Takes::Settings => "settings".to_owned(),
+                Takes::Ours => "ours".to_owned(),
+                Takes::Replaced => "replaced".to_owned(),
+            };
+            format!("{name} {takes}{}", if *many { ", again" } else { "" })
+        })
+        .collect();
+    assert_eq!(
+        list,
+        [
+            "--output-format stream-json",
+            "--input-format stream-json",
+            "--verbose nothing",
+            "--thinking adaptive",
+            "--thinking-display summarized, again",
+            "--effort low|medium|high|xhigh|max",
+            "--model a model",
+            "--permission-prompt-tool stdio",
+            "--tools default",
+            "--setting-sources some of user|project|local",
+            "--permission-mode default|acceptEdits|plan|bypassPermissions|dontAsk|auto",
+            "--allow-dangerously-skip-permissions nothing",
+            "--include-partial-messages nothing",
+            "--no-session-persistence nothing",
+            "--add-dir a folder, again",
+            "--session-id a UUID",
+            "--resume a UUID",
+            "--resume-session-at a UUID",
+            "--settings settings",
+            "--strict-mcp-config ours, again",
+            "--mcp-config replaced, again",
+            "--allowedTools replaced, again",
+        ]
     );
 }
 

@@ -7,7 +7,8 @@
 use super::shape::Fields;
 use super::shape::Need::{May, Must};
 use super::shape::Shape::{
-    self, Bool, Dropped, Emptied, Free, List, Null, Object, One, OneOf, Tagged, Text, Word,
+    self, Bool, Digits, Dropped, Emptied, Free, List, Map, Null, Object, One, OneOf, Plain, Tagged,
+    Text, Whole, Word,
 };
 
 /// The longest line, in bytes: a `user` line, whose attachments take up to 28 MiB.
@@ -76,7 +77,11 @@ const REQUEST: Shape = Tagged(
                 ("systemPrompt", May, One(&Text(0))),
                 ("title", May, TITLE),
                 ("promptSuggestions", May, Bool),
-                ("supportedDialogKinds", May, One(&Word(&["resume_return"]))),
+                (
+                    "supportedDialogKinds",
+                    May,
+                    List(&Word(&["resume_return"]), 1),
+                ),
             ],
         ),
         // The engine's tool servers and the owner's, with their credentials. The bot's own come
@@ -112,7 +117,11 @@ const REQUEST: Shape = Tagged(
     ],
 );
 
-/// The settings the provider's `--settings` argument may carry: the live ones above, and three
+/// The window past which the provider compacts a session, in tokens.
+const WINDOW: (u64, u64) = (100_000, 1_000_000);
+const MODEL_ALIAS: Shape = Plain(256);
+
+/// The settings the provider's `--settings` argument may carry: the live ones above, and those
 /// only a start has.
 pub static START_SETTINGS: Shape = Object(&[
     ("effortLevel", May, EFFORT),
@@ -121,6 +130,29 @@ pub static START_SETTINGS: Shape = Object(&[
     ("precomputeCompactionEnabled", May, Bool),
     ("showThinkingSummaries", May, Bool),
     ("disableAllHooks", May, Bool),
+    ("alwaysThinkingEnabled", May, Bool),
+    ("autoCompactWindow", May, Whole(WINDOW.0, WINDOW.1)),
+    // Skills the owner switched off.
+    ("skillOverrides", May, Map(&Word(&["off"]), 1024)),
+    // Names of the owner's tool servers, none of which the bot gets.
+    ("deniedMcpServers", May, Dropped),
+    // No other variable: one can carry a credential, or name a program or another host.
+    (
+        "env",
+        May,
+        Object(&[
+            ("ANTHROPIC_DEFAULT_OPUS_MODEL", May, MODEL_ALIAS),
+            ("ANTHROPIC_DEFAULT_SONNET_MODEL", May, MODEL_ALIAS),
+            ("ANTHROPIC_DEFAULT_HAIKU_MODEL", May, MODEL_ALIAS),
+            ("ANTHROPIC_DEFAULT_FABLE_MODEL", May, MODEL_ALIAS),
+            ("ENABLE_TOOL_SEARCH", May, Word(&["true"])),
+            (
+                "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+                May,
+                Digits(WINDOW.0, WINDOW.1),
+            ),
+        ]),
+    ),
 ]);
 
 const RESPONSE: Shape = Tagged(

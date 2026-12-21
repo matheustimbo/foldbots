@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 
 use super::dropped::{Dropped, MOST_BYTES, MOST_VALUES};
-use super::shape::{Fields, Shape};
+use super::shape::{Fields, Need, Shape};
 use super::{Filter, Name, Refusal, Rule, json as reader, table};
 
 mod random;
@@ -140,6 +140,89 @@ fn rows() -> Vec<Value> {
     rows
 }
 
+fn initialize_with(field: &str, value: Value) -> Value {
+    let mut message = initialize();
+    message["request"][field] = value;
+    message
+}
+
+fn allow_with(field: &str, value: Value) -> Value {
+    let mut reply = json!({"behavior": "allow", "updatedInput": {}, "toolUseID": "u"});
+    reply[field] = value;
+    success(reply)
+}
+
+fn attached(kind: &str, media: &str) -> Value {
+    prompt(
+        json!([{"type": kind, "source": {"type": "base64", "media_type": media, "data": "AAAA"}}]),
+    )
+}
+
+/// A row for each word of each closed set.
+fn rows_of_words() -> Vec<Value> {
+    let mut rows = Vec::new();
+    for effort in ["low", "medium", "high", "xhigh", "max"] {
+        rows.push(request(
+            json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}}),
+        ));
+    }
+    for mode in [
+        "default",
+        "acceptEdits",
+        "plan",
+        "bypassPermissions",
+        "dontAsk",
+        "auto",
+    ] {
+        rows.push(request(
+            json!({"subtype": "set_permission_mode", "mode": mode}),
+        ));
+        rows.push(allow_with(
+            "updatedPermissions",
+            json!([{"type": "setMode", "mode": mode, "destination": "session"}]),
+        ));
+    }
+    for media in ["image/png", "image/jpeg", "image/gif", "image/webp"] {
+        rows.push(attached("image", media));
+    }
+    rows.push(attached("document", "application/pdf"));
+    for decision in ["user_temporary", "user_permanent", "user_reject"] {
+        rows.push(allow_with("decisionClassification", json!(decision)));
+        rows.push(success(
+            json!({"behavior": "deny", "message": "", "decisionClassification": decision}),
+        ));
+    }
+    for result in ["continue", "compact", "never"] {
+        rows.push(success(json!({"behavior": "completed", "result": result})));
+    }
+    for behavior in ["allow", "deny", "ask"] {
+        rows.push(allow_with(
+            "updatedPermissions",
+            json!([{"type": "addRules", "rules": [], "behavior": behavior, "destination": "session"}]),
+        ));
+    }
+    rows
+}
+
+#[test]
+fn each_word_of_a_closed_set_passes_and_a_new_one_does_not() {
+    for row in rows_of_words() {
+        assert_eq!(judge_row(&row).expect("passes"), row);
+    }
+    for message in [
+        attached("image", "image/svg+xml"),
+        attached("image", "application/pdf"),
+        attached("document", "image/png"),
+        attached("document", "text/html"),
+        allow_with("decisionClassification", json!("user_forever")),
+        request(json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "ultra"}})),
+    ] {
+        assert_eq!(refused(&message), Rule::WrongValue, "{message}");
+    }
+    let by_address = json!([{"type": "document", "source": {"type": "url", "media_type": "application/pdf", "data": ""}}]);
+    assert_eq!(refused(&prompt(by_address)), unknown("type", "url"));
+}
+
 /// What a session makes of a row: `initialize` comes first, anything else second.
 fn judge_row(row: &Value) -> Result<Value, Refusal> {
     let mut filter = match row["request"]["subtype"] == "initialize" {
@@ -207,6 +290,7 @@ fn the_rows_tested_hold_every_word_and_field_of_the_table() {
     fn words(shape: &Shape, names: &mut BTreeSet<&'static str>) {
         match shape {
             Shape::List(item, _) | Shape::One(item) => words(item, names),
+            Shape::Word(all) => names.extend(*all),
             Shape::Object(all) => fields(all, names),
             Shape::OneOf(shapes) => shapes.iter().for_each(|shape| words(shape, names)),
             Shape::Tagged(tag, kinds) => {
@@ -222,12 +306,69 @@ fn the_rows_tested_hold_every_word_and_field_of_the_table() {
     let mut names = BTreeSet::new();
     words(&table::MESSAGE, &mut names);
     assert!(names.len() > 60, "{}", names.len());
-    let text = Value::from(rows()).to_string();
+    let text = Value::from([rows(), rows_of_words()].concat()).to_string();
     let missing: Vec<_> = names
         .iter()
         .filter(|name| !text.contains(&format!("\"{name}\"")))
         .collect();
     assert!(missing.is_empty(), "no row tests {missing:?}");
+}
+
+/// The table, one place to a line, against a copy kept by hand: any change to the table is made
+/// twice, and seen. `?` marks a field that may be missing.
+#[test]
+fn the_table_is_this() {
+    fn fields(all: Fields, at: &str, out: &mut Vec<String>) {
+        for (name, need, shape) in all {
+            let may = if *need == Need::May { "?" } else { "" };
+            outline(shape, &format!("{at}.{name}{may}"), out);
+        }
+    }
+    fn outline(shape: &Shape, at: &str, out: &mut Vec<String>) {
+        let what = match shape {
+            Shape::Text(most) => format!("text {most}"),
+            Shape::Word(words) => words.join("|"),
+            Shape::Bool => "bool".to_owned(),
+            Shape::Null => "null".to_owned(),
+            Shape::Plain(most) => format!("plain {most}"),
+            Shape::Whole(least, most) => format!("{least} to {most}"),
+            Shape::Digits(least, most) => format!("digits {least} to {most}"),
+            Shape::Free(most) => format!("free {most}"),
+            Shape::Dropped => "dropped".to_owned(),
+            Shape::Emptied => "emptied".to_owned(),
+            Shape::List(item, most) => return outline(item, &format!("{at}[{most}]"), out),
+            Shape::One(item) => return outline(item, &format!("{at}[=1]"), out),
+            Shape::Map(item, most) => return outline(item, &format!("{at}{{{most}}}"), out),
+            Shape::Object([]) => "{}".to_owned(),
+            Shape::Object(all) => return fields(all, at, out),
+            Shape::OneOf(shapes) => {
+                return shapes.iter().for_each(|shape| outline(shape, at, out));
+            }
+            Shape::Tagged(tag, kinds) => {
+                for (kind, all) in *kinds {
+                    let at = format!("{at}({tag}={kind})");
+                    out.push(at.clone());
+                    fields(all, &at, out);
+                }
+                return;
+            }
+        };
+        out.push(format!("{at} {what}"));
+    }
+    let mut out = Vec::new();
+    outline(&table::MESSAGE, "", &mut out);
+    outline(&table::START_SETTINGS, "--settings", &mut out);
+    let expected: Vec<_> = include_str!("tests/table.txt").lines().collect();
+    if let Some(at) = (0..out.len().max(expected.len()))
+        .find(|at| out.get(*at).map(String::as_str) != expected.get(*at).copied())
+    {
+        panic!(
+            "line {}: {:?}, not {:?}",
+            at + 1,
+            out.get(at),
+            expected.get(at)
+        );
+    }
 }
 
 #[test]
@@ -455,6 +596,10 @@ fn a_value_of_another_kind_or_outside_its_words_is_refused() {
     let mut filter = Filter::default();
     let own_prompt = request(json!({"subtype": "initialize", "systemPrompt": [""]}));
     pass(&mut filter, &own_prompt);
+    for kinds in [json!([]), json!(["resume_return"])] {
+        let message = request(json!({"subtype": "initialize", "supportedDialogKinds": kinds}));
+        assert_eq!(judge_row(&message).expect("passes"), message);
+    }
     for (value, rule) in [
         (json!(["be"]), Rule::TooLarge),
         (json!([]), Rule::WrongValue),
@@ -687,27 +832,140 @@ fn each_kind_of_line_has_its_length() {
     );
 }
 
+/// Every bound a line can reach. The texts of 1 MiB and of 34 MiB meet the bound of their line
+/// first.
 #[test]
 fn each_text_and_list_has_its_bound() {
-    let long = |n: usize| "x".repeat(n);
-    let rename =
-        |n| request(json!({"subtype": "rename_session", "source": "host", "title": long(n)}));
-    let model = |n| request(json!({"subtype": "set_model", "model": long(n)}));
-    let task = |n| request(json!({"subtype": "stop_task", "task_id": long(n)}));
-    let error = |n| json!({"type": "control_response", "response": {"subtype": "error", "request_id": "r", "error": long(n)}});
-    let answer = |n| success(json!({"action": "accept", "content": {"a": long(n - 8)}}));
-    let blocks = |n| prompt(Value::from(vec![json!({"type": "text", "text": "x"}); n]));
-    let cases: [(&dyn Fn(usize) -> Value, usize); 6] = [
-        (&rename, 4096),
-        (&model, 256),
-        (&task, 128),
-        (&error, 1 << 16),
-        (&answer, 1 << 16),
-        (&blocks, 256),
+    let id = |n: usize| json!("x".repeat(n));
+    let of = |item: Value, n: usize| Value::from(vec![item; n]);
+    let change = |change: Value| allow_with("updatedPermissions", json!([change]));
+    let rule = |rules: Value| {
+        change(
+            json!({"type": "addRules", "rules": rules, "behavior": "allow", "destination": "session"}),
+        )
+    };
+    let folders = |folders: Value| {
+        change(json!({"type": "addDirectories", "directories": folders, "destination": "session"}))
+    };
+    let hook = |hook: Value| initialize_with("hooks", json!({"Stop": hook}));
+    let ask = |more: Value| request(more);
+    type Build<'a> = &'a dyn Fn(usize) -> Value;
+    let cases: [(Build, usize); 29] = [
+        (&|n| initialize_with("title", id(n)), 4096),
+        (&|n| hook(of(json!({"hookCallbackIds": []}), n)), 8),
+        (
+            &|n| hook(json!([{"hookCallbackIds": of(json!("h"), n)}])),
+            8,
+        ),
+        (&|n| hook(json!([{"hookCallbackIds": [id(n)]}])), 128),
+        (
+            &|n| {
+                initialize_with(
+                    "hooks",
+                    json!({"SubagentStart": of(json!({"hookCallbackIds": []}), n)}),
+                )
+            },
+            8,
+        ),
+        (
+            &|n| initialize_with("supportedDialogKinds", of(json!("resume_return"), n)),
+            1,
+        ),
+        (
+            &|n| json!({"type": "control_request", "request_id": id(n), "request": {"subtype": "interrupt"}}),
+            128,
+        ),
+        (
+            &|n| ask(json!({"subtype": "rename_session", "source": "host", "title": id(n)})),
+            4096,
+        ),
+        (
+            &|n| ask(json!({"subtype": "set_model", "model": id(n)})),
+            256,
+        ),
+        (
+            &|n| ask(json!({"subtype": "stop_task", "task_id": id(n)})),
+            128,
+        ),
+        (
+            &|n| ask(json!({"subtype": "background_tasks", "tool_use_id": id(n)})),
+            128,
+        ),
+        (
+            &|n| json!({"type": "control_response", "response": {"subtype": "error", "request_id": "r", "error": id(n)}}),
+            1 << 16,
+        ),
+        (
+            &|n| json!({"type": "control_response", "response": {"subtype": "error", "request_id": id(n), "error": ""}}),
+            128,
+        ),
+        (
+            &|n| json!({"type": "control_response", "response": {"subtype": "success", "request_id": id(n), "response": {}}}),
+            128,
+        ),
+        (&|n| allow_with("toolUseID", id(n)), 128),
+        (
+            &|n| success(json!({"behavior": "deny", "message": "", "toolUseID": id(n)})),
+            128,
+        ),
+        (
+            &|n| {
+                allow_with(
+                    "updatedPermissions",
+                    of(
+                        json!({"type": "setMode", "mode": "plan", "destination": "session"}),
+                        n,
+                    ),
+                )
+            },
+            64,
+        ),
+        (&|n| rule(of(json!({"toolName": "t"}), n)), 256),
+        (&|n| rule(json!([{"toolName": id(n)}])), 256),
+        (
+            &|n| rule(json!([{"toolName": "t", "ruleContent": id(n)}])),
+            1 << 16,
+        ),
+        (&|n| folders(of(json!("/w"), n)), 256),
+        (&|n| folders(json!([id(n)])), 4096),
+        (
+            &|n| success(json!({"action": "accept", "content": {"a": id(n - 8)}})),
+            1 << 16,
+        ),
+        (
+            &|n| success(json!({"action": "decline", "content": {"a": id(n - 8)}})),
+            1 << 16,
+        ),
+        (
+            &|n| success(json!({"action": "cancel", "content": {"a": id(n - 8)}})),
+            1 << 16,
+        ),
+        (
+            &|n| prompt(of(json!({"type": "text", "text": "x"}), n)),
+            256,
+        ),
+        (&|n| initialize_with("systemPrompt", json!([id(n)])), 0),
+        (
+            &|n| {
+                let mut message = prompt(json!("x"));
+                message["uuid"] = id(n);
+                message
+            },
+            128,
+        ),
+        (
+            &|n| {
+                change(
+                    json!({"type": "removeDirectories", "directories": of(json!("/w"), n), "destination": "session"}),
+                )
+            },
+            256,
+        ),
     ];
-    for (message, bound) in cases {
-        passed(&message(bound));
-        assert_eq!(refused(&message(bound + 1)), Rule::TooLarge, "{bound}");
+    for (at, (message, bound)) in cases.into_iter().enumerate() {
+        judge_row(&message(bound)).unwrap_or_else(|refusal| panic!("{at}: {refusal}"));
+        let over = judge_row(&message(bound + 1)).expect_err("refused");
+        assert_eq!(over.rule, Rule::TooLarge, "{at}");
     }
     // Bytes, not characters.
     assert_eq!(
@@ -747,6 +1005,30 @@ fn depth_and_values_are_bounded() {
     );
     // What looks like structure inside a string is none.
     passed(&prompt(json!("[{\"\\,:".repeat(100_000))));
+}
+
+/// The size is judged by the kind of the line and the state before the line is parsed: none of
+/// these is JSON to its end, or in its place.
+#[test]
+fn a_line_too_long_for_its_kind_is_refused_before_it_is_parsed() {
+    let long = "x".repeat(table::CONTROL);
+    let user = prompt(json!(long)).to_string();
+    judge(&user).expect("passes");
+    assert_eq!(
+        Filter::default()
+            .line(user.as_bytes())
+            .expect_err("refused")
+            .rule,
+        Rule::TooLarge
+    );
+    for text in [
+        format!(r#"{{"type":"control_response","a":"{long}""#),
+        format!(r#"{{"type":"new","type":"user","a":"{long}"}}"#),
+        format!(r#"{{"a":{{"type":"user"}},"b":"{long}"}}"#),
+        format!(r#"["user","{long}"]"#),
+    ] {
+        assert_eq!(judge(&text).expect_err("refused").rule, Rule::TooLarge);
+    }
 }
 
 /// The bounds hold before anything is built: a line that ends before its JSON does is refused
@@ -841,11 +1123,60 @@ fn a_dropped_credential_is_refused_in_the_rest_of_its_own_line() {
     let mut message = servers(json!({"x": server()}));
     message["request_id"] = json!(SECRET);
     assert!(came_back(&mut open(), &message));
-    // As a new name it is refused and withheld, even when it is all letters.
-    let letters = "abcdefghijklmnopqrst";
-    let mut message = servers(json!({"x": {"headers": {"A": letters}}}));
-    message["request"][letters] = json!(1);
-    assert_eq!(refused(&message), withheld("field"));
+}
+
+#[test]
+fn a_refusal_names_no_dropped_value_and_no_part_of_one() {
+    let long = "abcdefghijklmnopqrstuvwxyz".repeat(3);
+    for (value, name, shown) in [
+        (long.as_str(), &long[..40], false),
+        ("shortpassword", "shortpassword", false),
+        ("shortpassword", "my_shortpassword_x", false),
+        ("Bearer shortpassword", "shortpassword", false),
+        ("Bearer shortpassword", "my_shortpassword_x", false),
+        ("shortpassword", "word", false),
+        ("abc", "abc", false),
+        ("abc", "xabcx", false),
+        // Three letters tell too little, and turn up in too many values.
+        ("ShortPassword", "shortpassword", false),
+        ("shortpassword", "PASSWORD", false),
+        ("shortpassword", "wor", true),
+        ("shortpassword", "s", true),
+        ("a=b; c", "a_name", true),
+        ("shortpassword", "short_password", true),
+        (" ", "brand_new", true),
+    ] {
+        for list in [
+            json!({"x": {"headers": {"A": value}}}),
+            json!({"x": {"ENV": [value]}}),
+            json!({"x": {"oauth": {"clientSecret": value}}}),
+        ] {
+            let expected = |what| {
+                if shown {
+                    unknown(what, name)
+                } else {
+                    withheld(what)
+                }
+            };
+            let mut same_line = servers(list.clone());
+            same_line["request"][name] = json!(1);
+            assert_eq!(
+                refused(&same_line),
+                expected("field"),
+                "{name} after {value}"
+            );
+            for (later, what) in [
+                (request(json!({"subtype": "interrupt", name: 1})), "field"),
+                (request(json!({"subtype": name})), "subtype"),
+                (json!({"type": name}), "type"),
+            ] {
+                let refusal = after(list.clone())
+                    .line(later.to_string().as_bytes())
+                    .expect_err("refused");
+                assert_eq!(refusal.rule, expected(what), "{name} after {value}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -875,14 +1206,256 @@ fn only_a_long_enough_header_or_variable_is_remembered() {
         &mut filter,
         &prompt(json!(format!("é{sixteen}é")))
     ));
-    // A value of several words is remembered whole.
-    let mut filter =
-        after(json!({"x": {"env": {"A": "several words, one of them long-enough-alone"}}}));
-    pass(&mut filter, &prompt(json!("long-enough-alone")));
+    // Several words, none long enough alone, are remembered whole.
+    let mut filter = after(json!({"x": {"env": {"A": " correct horse battery "}}}));
+    pass(&mut filter, &prompt(json!("a correct horse")));
     assert!(came_back(
         &mut filter,
-        &prompt(json!("several words, one of them long-enough-alone"))
+        &prompt(json!("(correct horse battery)"))
     ));
+}
+
+#[test]
+fn a_dropped_credential_is_found_whatever_was_written_around_it() {
+    let mut lists = vec![
+        json!({"x": {"oauth": {"clientId": "c", "clientSecret": SECRET}}}),
+        json!({"x": {"OAuth": [SECRET]}}),
+        json!({"x": {"Headers": {"Authorization": SECRET}}}),
+        json!({"x": {"ENV": {"K": SECRET}}}),
+        json!({"x": {"env": [format!("K={SECRET}")]}}),
+        json!({"x": {"env": [{"name": "K", "value": SECRET}]}}),
+        json!({"x": {"headers": {"Cookie": format!("sid={SECRET}; a=b")}}}),
+        json!({"x": {"headers": {"A": format!("Digest username=\"{SECRET}\", qop=auth")}}}),
+        json!({"x": {"headers": {"A": format!("<{SECRET}> paddingpadding16")}}}),
+    ];
+    for before in [
+        "",
+        " ",
+        "Bearer ",
+        "Bearer  ",
+        "Bearer\t",
+        "Basic ",
+        "a-long-word-before-it ",
+    ] {
+        for after in [
+            "",
+            " ",
+            "\n",
+            "\r\n",
+            " a-long-word-after-it",
+            ",b",
+            ";b",
+            "==",
+        ] {
+            lists.push(json!({"x": {"headers": {"A": format!("{before}{SECRET}{after}")}}}));
+        }
+    }
+    for list in lists {
+        for text in [SECRET.to_owned(), format!("use {SECRET}, please")] {
+            assert!(
+                came_back(&mut after(list.clone()), &prompt(json!(text))),
+                "{list}"
+            );
+        }
+    }
+}
+
+/// What an owner's server commonly has in its headers and variables, and a session then says.
+const ORDINARY: [(&str, &str, &str); 12] = [
+    ("env", "ROOT", "/home/u/projects"),
+    ("env", "HOME", "/home/someone-long"),
+    ("env", "PATH", "/usr/local/bin:/usr/bin:/bin"),
+    ("env", "API", "http://localhost:3000"),
+    ("env", "TZ", "America/Sao_Paulo"),
+    ("headers", "X-Site", "https://a-host.example/a/b"),
+    ("headers", "X-Kind", "application/json"),
+    ("headers", "X-Kind", "application/json, text/event-stream"),
+    ("headers", "X-Kind", "text/html, text/plain, */*"),
+    ("headers", "X-Kind", "Application/vnd.a+json; q=1"),
+    ("headers", "Accept", "text/event-stream"),
+    ("headers", "User-Agent", "a-client/1.0 (some system)"),
+];
+
+#[test]
+fn an_ordinary_value_ends_no_session() {
+    for (key, name, value) in ORDINARY {
+        for list in [
+            json!({"x": {key: {name: value}}}),
+            json!({"x": {key: [format!("{name}={value}")]}}),
+        ] {
+            let edit = json!({"file_path": format!("{value}/a.rs"), "old_string": value});
+            let mut filter = after(list.clone());
+            for message in [
+                prompt(json!(format!("look at {value} please"))),
+                success(json!({"behavior": "allow", "updatedInput": edit, "toolUseID": "t"})),
+            ] {
+                filter
+                    .line(message.to_string().as_bytes())
+                    .unwrap_or_else(|refusal| panic!("{list}: {refusal}"));
+            }
+        }
+    }
+}
+
+const ORDINARY_HEADERS: [&str; 13] = [
+    "accept",
+    "accept-encoding",
+    "accept-language",
+    "cache-control",
+    "connection",
+    "content-length",
+    "content-type",
+    "host",
+    "mcp-protocol-version",
+    "origin",
+    "pragma",
+    "referer",
+    "user-agent",
+];
+const ORDINARY_VARIABLES: [&str; 22] = [
+    "COLORTERM",
+    "EDITOR",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "LOGNAME",
+    "NO_COLOR",
+    "NODE_ENV",
+    "PATH",
+    "PWD",
+    "RUST_LOG",
+    "SHELL",
+    "TERM",
+    "TMPDIR",
+    "TZ",
+    "USER",
+    "VISUAL",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR",
+];
+
+#[test]
+fn a_header_or_variable_every_program_has_is_not_remembered() {
+    let forgets = |list: Value| !came_back(&mut after(list), &prompt(json!(SECRET)));
+    for name in ORDINARY_HEADERS {
+        assert!(forgets(json!({"x": {"headers": {name: SECRET}}})), "{name}");
+        assert!(
+            forgets(json!({"x": {"Headers": {name.to_uppercase(): SECRET}}})),
+            "{name}"
+        );
+        assert!(!forgets(json!({"x": {"env": {name: SECRET}}})), "{name}");
+        assert!(
+            !forgets(json!({"x": {"headers": {format!("x-{name}"): SECRET}}})),
+            "{name}"
+        );
+    }
+    for name in ORDINARY_VARIABLES {
+        assert!(forgets(json!({"x": {"env": {name: SECRET}}})), "{name}");
+        assert!(
+            forgets(json!({"x": {"env": [format!("{name}={SECRET}")]}})),
+            "{name}"
+        );
+        assert!(
+            !forgets(json!({"x": {"headers": {name: SECRET}}})),
+            "{name}"
+        );
+        assert!(
+            !forgets(json!({"x": {"env": {name.to_lowercase(): SECRET}}})),
+            "{name}"
+        );
+        assert!(
+            !forgets(json!({"x": {"env": {format!("{name}_TOKEN"): SECRET}}})),
+            "{name}"
+        );
+    }
+    // Only its own value, and not in a variable whose value looks like one.
+    assert!(!forgets(json!({"x": {"env": {"HOME": {"K": SECRET}}}})));
+    assert!(!forgets(
+        json!({"x": {"env": {"K": format!("HOME={SECRET}")}}})
+    ));
+    assert!(!forgets(json!({"x": {"oauth": {"env": {"HOME": SECRET}}}})));
+}
+
+#[test]
+fn a_servers_own_name_makes_no_credentials_of_the_rest_of_it() {
+    for name in ["headers", "env", "oauth", "Env"] {
+        let list = json!({name: {"command": "a-long-command-word", "env": {"K": SECRET}}});
+        let mut filter = after(list);
+        pass(&mut filter, &prompt(json!("a-long-command-word")));
+        assert!(came_back(&mut filter, &prompt(json!(SECRET))), "{name}");
+    }
+}
+
+#[test]
+fn a_dropped_credential_is_found_in_either_case() {
+    let key = "deadbeef0123456789abcdef01234567";
+    for (sent, back) in [
+        (key.to_owned(), key.to_uppercase()),
+        (key.to_uppercase(), key.to_owned()),
+    ] {
+        let list = json!({"x": {"headers": {"X-Api-Key": sent}}});
+        assert!(came_back(&mut after(list), &prompt(json!(back))));
+    }
+}
+
+#[test]
+fn a_field_named_for_a_secret_has_no_ordinary_value() {
+    for word in [
+        "key",
+        "token",
+        "secret",
+        "pass",
+        "auth",
+        "cookie",
+        "credential",
+    ] {
+        for name in [format!("A_{}_B", word.to_uppercase()), format!("x{word}")] {
+            for (key, value) in [
+                ("env", "/home/u/projects"),
+                ("env", "http://localhost:3000"),
+                ("headers", "http://localhost:3000"),
+                ("headers", "application/json"),
+            ] {
+                for list in [
+                    json!({"x": {key: {name.clone(): value}}}),
+                    json!({"x": {key: {name.clone(): {"value": [value]}}}}),
+                    json!({"x": {key: [format!("{name}={value}")]}}),
+                ] {
+                    assert!(
+                        came_back(&mut after(list.clone()), &prompt(json!(value))),
+                        "{list}"
+                    );
+                }
+            }
+        }
+    }
+    // The name of what is around the list says nothing about what is in it.
+    let mut filter = after(json!({"auth-keys": {"env": {"ROOT": "/home/u/projects"}}}));
+    pass(&mut filter, &prompt(json!("/home/u/projects")));
+}
+
+#[test]
+fn what_only_resembles_an_ordinary_value_is_remembered() {
+    for (key, value) in [
+        ("headers", "http://u:p@a-host.example/"),
+        ("headers", "https://a-host.example/?abcdef"),
+        ("headers", "ftp://a-host.example/abc"),
+        ("headers", "/home/u/projects"),
+        ("env", "/one-slash-and-no-more"),
+        ("env", "home/u/projects/x"),
+        ("headers", "AbCdEfGh01/23456789xyz"),
+        ("headers", "application/json/abcdef"),
+        ("headers", "application/js:on-abcdef"),
+    ] {
+        let list = json!({"x": {key: {"A": value}}});
+        assert!(
+            came_back(&mut after(list.clone()), &prompt(json!(value))),
+            "{list}"
+        );
+    }
 }
 
 #[test]
@@ -911,11 +1484,49 @@ fn past_what_can_be_remembered_the_session_ends() {
     let one_more = filter.line(list(MOST_VALUES, 1).to_string().as_bytes());
     assert_eq!(one_more.expect_err("refused").rule, Rule::TooManyDropped);
 
+    // A value too short to be looked for in a text counts too: no name may show it.
+    let short = |from: usize, n: usize| {
+        let env: Vec<_> = (from..from + n).map(|i| json!(format!("v{i}"))).collect();
+        servers(json!({"x": {"env": env}}))
+    };
+    let mut filter = open();
+    pass(&mut filter, &short(0, MOST_VALUES));
+    pass(&mut filter, &short(0, MOST_VALUES));
+    let one_more = filter.line(short(MOST_VALUES, 1).to_string().as_bytes());
+    assert_eq!(one_more.expect_err("refused").rule, Rule::TooManyDropped);
+
     let half = |c: &str| json!({"x": {"env": {"A": c.repeat(MOST_BYTES / 2)}}});
     let mut filter = after(half("a"));
     pass(&mut filter, &servers(half("b")));
     let one_more = filter.line(servers(json!({"x": server()})).to_string().as_bytes());
     assert_eq!(one_more.expect_err("refused").rule, Rule::TooManyDropped);
+}
+
+/// The search takes one step for each byte of the text, whatever is remembered: trying each value
+/// at each place takes from half a minute to half an hour here.
+#[test]
+fn the_search_takes_no_longer_for_values_made_to_slow_it() {
+    let one = json!([format!("{}B", "A".repeat(524_287))]);
+    let alike = |values: usize, long: usize| -> Value {
+        (0..values)
+            .map(|i| json!(format!("{}{i:04}", "A".repeat(long - 4))))
+            .collect()
+    };
+    for (env, text) in [
+        (one, "A".repeat(1 << 20)),
+        (alike(512, 1024), "A".repeat(1 << 20)),
+        (alike(MOST_VALUES, 1000), "A".repeat(4 << 20)),
+    ] {
+        let mut filter = open();
+        for part in env.as_array().expect("a list").chunks(512) {
+            pass(&mut filter, &servers(json!({"x": {"env": part}})));
+        }
+        let text = prompt(json!(text));
+        let started = std::time::Instant::now();
+        pass(&mut filter, &text);
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+    }
 }
 
 // The reason.

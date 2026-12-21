@@ -1,0 +1,125 @@
+(type=control_request)
+(type=control_request).request_id text 128
+(type=control_request).request(subtype=initialize)
+(type=control_request).request(subtype=initialize).hooks?.SubagentStart?[8].hookCallbackIds[8] text 128
+(type=control_request).request(subtype=initialize).hooks?.Stop?[8].hookCallbackIds[8] text 128
+(type=control_request).request(subtype=initialize).appendSystemPrompt? dropped
+(type=control_request).request(subtype=initialize).systemPrompt?[=1] text 0
+(type=control_request).request(subtype=initialize).title? text 4096
+(type=control_request).request(subtype=initialize).promptSuggestions? bool
+(type=control_request).request(subtype=initialize).supportedDialogKinds?[1] resume_return
+(type=control_request).request(subtype=mcp_set_servers)
+(type=control_request).request(subtype=mcp_set_servers).servers emptied
+(type=control_request).request(subtype=interrupt)
+(type=control_request).request(subtype=get_settings)
+(type=control_request).request(subtype=mcp_status)
+(type=control_request).request(subtype=list_permission_rules)
+(type=control_request).request(subtype=get_usage)
+(type=control_request).request(subtype=get_usage).skip_behaviors? bool
+(type=control_request).request(subtype=get_context_usage)
+(type=control_request).request(subtype=get_context_usage).detail? summary
+(type=control_request).request(subtype=set_model)
+(type=control_request).request(subtype=set_model).model? text 256
+(type=control_request).request(subtype=set_permission_mode)
+(type=control_request).request(subtype=set_permission_mode).mode default|acceptEdits|plan|bypassPermissions|dontAsk|auto
+(type=control_request).request(subtype=apply_flag_settings)
+(type=control_request).request(subtype=apply_flag_settings).settings.effortLevel? low|medium|high|xhigh|max
+(type=control_request).request(subtype=apply_flag_settings).settings.fastMode? bool
+(type=control_request).request(subtype=apply_flag_settings).settings.fastMode? null
+(type=control_request).request(subtype=apply_flag_settings).settings.ultracode? bool
+(type=control_request).request(subtype=apply_flag_settings).settings.ultracode? null
+(type=control_request).request(subtype=apply_flag_settings).settings.precomputeCompactionEnabled? bool
+(type=control_request).request(subtype=rename_session)
+(type=control_request).request(subtype=rename_session).title text 4096
+(type=control_request).request(subtype=rename_session).source host
+(type=control_request).request(subtype=stop_task)
+(type=control_request).request(subtype=stop_task).task_id text 128
+(type=control_request).request(subtype=background_tasks)
+(type=control_request).request(subtype=background_tasks).tool_use_id? text 128
+(type=control_response)
+(type=control_response).response(subtype=success)
+(type=control_response).response(subtype=success).request_id text 128
+(type=control_response).response(subtype=success).response(behavior=allow)
+(type=control_response).response(subtype=success).response(behavior=allow).updatedInput free 1048576
+(type=control_response).response(subtype=success).response(behavior=allow).toolUseID text 128
+(type=control_response).response(subtype=success).response(behavior=allow).decisionClassification? user_temporary|user_permanent|user_reject
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=addRules)
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=addRules).rules[256].toolName text 256
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=addRules).rules[256].ruleContent? text 65536
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=addRules).behavior allow|deny|ask
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=addRules).destination session
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=replaceRules)
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=replaceRules).rules[256].toolName text 256
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=replaceRules).rules[256].ruleContent? text 65536
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=replaceRules).behavior allow|deny|ask
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=replaceRules).destination session
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=removeRules)
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=removeRules).rules[256].toolName text 256
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=removeRules).rules[256].ruleContent? text 65536
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=removeRules).behavior allow|deny|ask
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=removeRules).destination session
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=addDirectories)
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=addDirectories).directories[256] text 4096
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=addDirectories).destination session
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=removeDirectories)
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=removeDirectories).directories[256] text 4096
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=removeDirectories).destination session
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=setMode)
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=setMode).mode default|acceptEdits|plan|bypassPermissions|dontAsk|auto
+(type=control_response).response(subtype=success).response(behavior=allow).updatedPermissions?[64](type=setMode).destination session
+(type=control_response).response(subtype=success).response(behavior=deny)
+(type=control_response).response(subtype=success).response(behavior=deny).message text 1048576
+(type=control_response).response(subtype=success).response(behavior=deny).toolUseID? text 128
+(type=control_response).response(subtype=success).response(behavior=deny).decisionClassification? user_temporary|user_permanent|user_reject
+(type=control_response).response(subtype=success).response(behavior=deny).interrupt? bool
+(type=control_response).response(subtype=success).response(behavior=cancelled)
+(type=control_response).response(subtype=success).response(behavior=completed)
+(type=control_response).response(subtype=success).response(behavior=completed).result continue|compact|never
+(type=control_response).response(subtype=success).response(action=accept)
+(type=control_response).response(subtype=success).response(action=accept).content? free 65536
+(type=control_response).response(subtype=success).response(action=decline)
+(type=control_response).response(subtype=success).response(action=decline).content? free 65536
+(type=control_response).response(subtype=success).response(action=cancel)
+(type=control_response).response(subtype=success).response(action=cancel).content? free 65536
+(type=control_response).response(subtype=success).response.continue bool
+(type=control_response).response(subtype=success).response.hookSpecificOutput.hookEventName SubagentStart
+(type=control_response).response(subtype=success).response.hookSpecificOutput.additionalContext dropped
+(type=control_response).response(subtype=success).response {}
+(type=control_response).response(subtype=error)
+(type=control_response).response(subtype=error).request_id text 128
+(type=control_response).response(subtype=error).error text 65536
+(type=user)
+(type=user).message.role user
+(type=user).message.content text 35651584
+(type=user).message.content[256](type=text)
+(type=user).message.content[256](type=text).text text 35651584
+(type=user).message.content[256](type=image)
+(type=user).message.content[256](type=image).source(type=base64)
+(type=user).message.content[256](type=image).source(type=base64).media_type image/png|image/jpeg|image/gif|image/webp
+(type=user).message.content[256](type=image).source(type=base64).data text 35651584
+(type=user).message.content[256](type=document)
+(type=user).message.content[256](type=document).source(type=base64)
+(type=user).message.content[256](type=document).source(type=base64).media_type application/pdf
+(type=user).message.content[256](type=document).source(type=base64).data text 35651584
+(type=user).parent_tool_use_id null
+(type=user).uuid? text 128
+(type=user).priority? next
+(type=user).client_composed? bool
+--settings.effortLevel? low|medium|high|xhigh|max
+--settings.fastMode? bool
+--settings.fastMode? null
+--settings.ultracode? bool
+--settings.ultracode? null
+--settings.precomputeCompactionEnabled? bool
+--settings.showThinkingSummaries? bool
+--settings.disableAllHooks? bool
+--settings.alwaysThinkingEnabled? bool
+--settings.autoCompactWindow? 100000 to 1000000
+--settings.skillOverrides?{1024} off
+--settings.deniedMcpServers? dropped
+--settings.env?.ANTHROPIC_DEFAULT_OPUS_MODEL? plain 256
+--settings.env?.ANTHROPIC_DEFAULT_SONNET_MODEL? plain 256
+--settings.env?.ANTHROPIC_DEFAULT_HAIKU_MODEL? plain 256
+--settings.env?.ANTHROPIC_DEFAULT_FABLE_MODEL? plain 256
+--settings.env?.ENABLE_TOOL_SEARCH? true
+--settings.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW? digits 100000 to 1000000
