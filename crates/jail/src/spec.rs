@@ -48,10 +48,10 @@ pub struct Project {
 /// project shows that folder writable through the project anyway, so the read-only view would
 /// protect nothing.
 ///
-/// The `.git` filter needs exactly that case: the owner's `objects` folder, below the project,
-/// shown read-only elsewhere. A [`ProjectSource`] that lifts the refusal for it must hold two
-/// things: its view of the project does not show that folder writable anywhere, and the read-only
-/// path's inside path is below nothing the jail binds writable.
+/// [`ProjectSource::View`] lifts the refusal for one place only: a source in or below the
+/// project's own `.git` folder, such as the owner's `objects`. See [`View`] for why that holds.
+/// The inside path is still held to every rule inside, so it is below nothing the jail binds
+/// writable.
 #[derive(Debug, Clone)]
 pub struct ReadOnlyAt {
     /// The path on the host.
@@ -72,20 +72,79 @@ impl From<PathBuf> for ReadOnlyAt {
 
 /// Where the project's files come from on the host.
 ///
-/// This is the one place the project's source is chosen. The `.git` filter will add its view
-/// here, so the jail binds the filter's mount and never the real folder.
+/// This is the one place the project's source is chosen.
 #[derive(Debug, Clone)]
 pub enum ProjectSource {
     /// The real folder, bound directly. The bot can then write the project's `.git`, which
     /// host tools run programs from. See the crate's docs.
     Folder(PathBuf),
+    /// The `.git` filter's view of the project, bound in place of the real folder.
+    View(View),
+}
+
+/// The `.git` filter's view: its mount, and the two folders it shows there.
+///
+/// The jail binds `mount`, and holds all three folders to the rules of a host folder bound
+/// read-write, since the bot writes both backing folders through the mount: each must be a
+/// canonical folder, apart from the home folder, the system folders, the folders host programs
+/// trust, and every other path the jail names.
+///
+/// One exception: a [`Spec::read_only`] source in or below `<project>/.git` may sit below the
+/// project. The filter shows the bot's git directory at `.git`, never the project's own, and
+/// never follows a symlink, so nothing below `<project>/.git` is reachable through the mount,
+/// for reading or for writing. A hard link from the mount to such a file would need a path to
+/// it in the same mount, and the read-only bind is another mount (`EXDEV`). So the read-only bind
+/// is the only way in. The filter refuses to start when the bot's git directory or the mount
+/// point is, holds or lies inside the project's own git directory, so `git` here cannot be the
+/// project's `.git`. Any other folder below the project shows writable through the mount, and
+/// stays refused.
+#[derive(Debug, Clone)]
+pub struct View {
+    /// Where the filter is mounted, in the mount namespace bubblewrap starts in. On the host it is
+    /// an empty folder.
+    pub mount: PathBuf,
+    /// The owner's project folder, which the filter shows without its `.git`.
+    pub project: PathBuf,
+    /// The bot's git directory, which the filter shows as `.git`.
+    pub git: PathBuf,
 }
 
 impl ProjectSource {
+    /// The folder bubblewrap binds as the project.
     pub(crate) fn path(&self) -> &Path {
         match self {
             ProjectSource::Folder(path) => path,
+            ProjectSource::View(view) => &view.mount,
         }
+    }
+
+    /// Every host folder the bot writes through the project.
+    fn host(&self) -> Vec<Bound<'_>> {
+        let writable = |what, path| Bound {
+            what,
+            path,
+            writable: true,
+        };
+        match self {
+            ProjectSource::Folder(path) => vec![writable("project source", path)],
+            ProjectSource::View(view) => vec![
+                writable("filter's mount point", &view.mount),
+                writable("project source", &view.project),
+                writable("bot's git directory", &view.git),
+            ],
+        }
+    }
+
+    /// Whether `read_only`, a read-only source, may sit below `project`, a host folder of this
+    /// source. Only a view allows it, and only for its project's own `.git`. See [`View`].
+    fn hides(&self, read_only: &Bound, project: &Bound) -> bool {
+        let ProjectSource::View(view) = self else {
+            return false;
+        };
+        !read_only.writable
+            && read_only.what == READ_ONLY
+            && project.path == view.project
+            && read_only.path.starts_with(view.project.join(".git"))
     }
 }
 
@@ -117,16 +176,17 @@ impl Jail {
     /// Checks `spec` against the host, with `home` as the owner's home folder.
     ///
     /// Every path the jail binds must be absolute and canonical, byte for byte, and must exist as
-    /// it is named; the project's source, the state and the socket folder must be folders. On the
-    /// host and inside alike, no bound path may be `/`, `home` or a folder above it, may sit on,
-    /// above or below a system folder, `/proc` or `/dev`, or may sit on or below another bound
-    /// path. No host path may be `/var/tmp` itself. A host folder bound read-write may not be, or
-    /// sit below, a folder that host programs trust: `/etc`, `/usr`, `/bin`, `/sbin`, `/lib`,
-    /// `/lib32`, `/lib64`, `/libx32`, `/opt`, `/var` (but below `/var/tmp`), `/run` (but on a
-    /// disk in `/run/media/<user>/<disk>`), `/sys`, `/proc`, `/dev`, `/boot`, `/efi`, `/root`,
-    /// `/srv`, `/nix` and `/snap`; nor be `/mnt`, `/media`, `/run/media` or a folder in them
-    /// above a disk (`/mnt/<disk>`, `/media/<user>/<disk>`); nor be, sit below or hold a place in
-    /// `home` where a write is a known way to run code as the owner or take the owner's
+    /// it is named; the project's source (for a [`View`], its mount point and both folders it
+    /// shows), the state and the socket folder must be folders. On the host and inside alike, no
+    /// bound path may be `/`, `home` or a folder above it, may sit on, above or below a system
+    /// folder, `/proc` or `/dev`, or may sit on or below another bound path, but for the one case
+    /// [`View`] allows. No host path may be `/var/tmp` itself. A host folder bound read-write may
+    /// not be, or sit below, a folder that host programs trust: `/etc`, `/usr`, `/bin`, `/sbin`,
+    /// `/lib`, `/lib32`, `/lib64`, `/libx32`, `/opt`, `/var` (but below `/var/tmp`), `/run` (but
+    /// on a disk in `/run/media/<user>/<disk>`), `/sys`, `/proc`, `/dev`, `/boot`, `/efi`,
+    /// `/root`, `/srv`, `/nix` and `/snap`; nor be `/mnt`, `/media`, `/run/media` or a folder in
+    /// them above a disk (`/mnt/<disk>`, `/media/<user>/<disk>`); nor be, sit below or hold a
+    /// place in `home` where a write is a known way to run code as the owner or take the owner's
     /// credentials, such as `~/.ssh`, `~/.config`, `~/.local`, `~/bin`, `~/.cargo`, a shell's
     /// startup files or `~/.t3/userdata` (the whole list is `IN_HOME` in `paths.rs`). A dot
     /// folder in `home` that the list does not name, such as `~/.t3/worktrees`, is allowed. This
@@ -135,12 +195,14 @@ impl Jail {
     /// hold one at their top level, directly or through a symlink.
     pub fn new(spec: Spec, home: &Path) -> Result<Jail, JailError> {
         let home = canonical(home, "home")?;
-        folder(spec.project.source.path(), "project source")?;
+        for bound in spec.project.source.host() {
+            folder(bound.path, bound.what)?;
+        }
         lexically_normal(&spec.project.inside, "project")?;
         folder(&spec.state, "state")?;
         folder(&spec.socket_dir, "socket folder")?;
         for path in &spec.read_only {
-            canonical(&path.source, "read-only path")?;
+            canonical(&path.source, READ_ONLY)?;
             lexically_normal(&path.inside, "read-only path inside")?;
         }
         let (host, inside) = (host_paths(&spec), inside_paths(&spec));
@@ -151,13 +213,15 @@ impl Jail {
             not_shared(bound)?;
             untrusted(bound, &home)?;
         }
-        apart(&host, |_, _| false)?;
+        apart(&host, |one, other| spec.project.source.hides(one, other))?;
         apart(&inside, |_, _| false)?;
         // The socket folder holds the exit's socket: it is there to be reached.
-        no_socket(spec.project.source.path(), "project source")?;
+        for bound in spec.project.source.host() {
+            no_socket(bound.path, bound.what)?;
+        }
         no_socket(&spec.state, "state")?;
         for path in &spec.read_only {
-            no_socket(&path.source, "read-only path")?;
+            no_socket(&path.source, READ_ONLY)?;
         }
         if !spec.program.is_absolute() {
             return Err(JailError::RelativeProgram(spec.program.clone()));
@@ -183,14 +247,41 @@ impl Jail {
     }
 }
 
-/// Every path bound from the host, as the host sees it.
+/// What a read-only path is called in errors, and how [`ProjectSource::hides`] knows one.
+const READ_ONLY: &str = "read-only path";
+
+/// Every path bound from the host, as the host sees it, and every host folder the bot writes
+/// through the project.
 fn host_paths(spec: &Spec) -> Vec<Bound<'_>> {
-    let mut bound = vec![
-        Bound {
-            what: "project source",
-            path: spec.project.source.path(),
-            writable: true,
-        },
+    let mut bound = spec.project.source.host();
+    bound.extend(fixed(spec));
+    bound.extend(spec.read_only.iter().map(|path| Bound {
+        what: READ_ONLY,
+        path: &path.source,
+        writable: false,
+    }));
+    bound
+}
+
+/// Every path bound inside the jail, as the jail sees it.
+fn inside_paths(spec: &Spec) -> Vec<Bound<'_>> {
+    let mut bound = vec![Bound {
+        what: "project",
+        path: &spec.project.inside,
+        writable: true,
+    }];
+    bound.extend(fixed(spec));
+    bound.extend(spec.read_only.iter().map(|path| Bound {
+        what: "read-only path inside",
+        path: &path.inside,
+        writable: false,
+    }));
+    bound
+}
+
+/// The folders bound at the same path on both sides.
+fn fixed(spec: &Spec) -> [Bound<'_>; 2] {
+    [
         Bound {
             what: "state",
             path: &spec.state,
@@ -201,25 +292,7 @@ fn host_paths(spec: &Spec) -> Vec<Bound<'_>> {
             path: &spec.socket_dir,
             writable: false,
         },
-    ];
-    bound.extend(spec.read_only.iter().map(|path| Bound {
-        what: "read-only path",
-        path: &path.source,
-        writable: false,
-    }));
-    bound
-}
-
-/// Every path bound inside the jail, as the jail sees it.
-fn inside_paths(spec: &Spec) -> Vec<Bound<'_>> {
-    let mut bound = host_paths(spec);
-    bound[0].what = "project";
-    bound[0].path = &spec.project.inside;
-    for (bound, path) in bound[3..].iter_mut().zip(&spec.read_only) {
-        bound.what = "read-only path inside";
-        bound.path = &path.inside;
-    }
-    bound
+    ]
 }
 
 #[cfg(test)]
