@@ -3,7 +3,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use super::{Tools, check_path, default_path, joined, trusted};
+use super::{Tools, check_path, check_path_in, default_path, joined, trusted, trusted_by};
 
 fn mode(path: &Path, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
@@ -120,4 +120,89 @@ fn every_tool_is_checked_with_the_mount_helper() {
             .check(&default_path(), &[root.join("project")])
             .is_err()
     );
+}
+
+/// A tool the launcher's user owns with a second name elsewhere can be changed through that
+/// name, which may sit where the bot writes: refused. A tool of root's is not held to it.
+#[test]
+fn a_tool_of_this_user_with_another_name_is_refused() {
+    let lab = tempfile::tempdir().unwrap();
+    let root = lab.path().canonicalize().unwrap();
+    mode(&root, 0o700);
+    let tool = program(&root.join("tools"), "filter");
+    trusted("filter", &tool, &[]).expect("the control, one name");
+    std::fs::create_dir(root.join("project")).unwrap();
+    std::fs::hard_link(&tool, root.join("project/filter")).unwrap();
+    let error = trusted("filter", &tool, std::slice::from_ref(&root.join("project"))).unwrap_err();
+    assert!(error.0.contains("another name"), "{error}");
+    let shared = std::fs::read_dir("/usr/bin")
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && m.uid() == 0 && m.nlink() > 1)
+        })
+        .expect("a file of root's with two names in /usr/bin, as the control");
+    let shared = shared.canonicalize().unwrap();
+    trusted("tool", &shared, &[]).expect("root's tool with two names");
+}
+
+/// A tool whose folder is, on disk, a folder of the project shown elsewhere by a bind mount is
+/// refused, though its path is apart: the folders are compared from `mountinfo`.
+#[test]
+fn a_tool_bound_from_a_folder_the_bot_writes_is_refused() {
+    let lab = tempfile::tempdir().unwrap();
+    let root = lab.path().canonicalize().unwrap();
+    mode(&root, 0o700);
+    let tool = program(&root.join("tools"), "git");
+    let project = root.join("project");
+    std::fs::create_dir_all(project.join("sub")).unwrap();
+    let info = |source: &Path| {
+        format!(
+            "1 0 0:99 / / rw - lab lab rw\n2 1 0:99 {} {} rw - lab lab rw\n",
+            source.display(),
+            root.join("tools").display()
+        )
+    };
+    let places = std::slice::from_ref(&project);
+    trusted_by(
+        info(&root.join("elsewhere")).as_bytes(),
+        "git",
+        &tool,
+        places,
+    )
+    .expect("the control, bound from elsewhere");
+    let error =
+        trusted_by(info(&project.join("sub")).as_bytes(), "git", &tool, places).unwrap_err();
+    assert!(error.0.contains("on disk"), "{error}");
+    let error = trusted_by(b"", "git", &tool, places).unwrap_err();
+    assert!(error.0.contains("no mount"), "{error}");
+}
+
+/// The mount helper named by the settings must be absolute: a relative one would resolve from
+/// wherever the launcher was started.
+#[test]
+fn a_relative_mount_helper_is_refused() {
+    let error = tools(Some("fusermount3")).fusermount(&[]).unwrap_err();
+    assert!(error.0.contains("absolute"), "{error}");
+}
+
+/// A search path's folder is tested as it resolves: a link below the system's folders that leads
+/// out of them is refused, and so is one that leads, on disk, into a folder the bot writes.
+#[test]
+fn the_search_path_is_tested_as_it_resolves() {
+    let lab = tempfile::tempdir().unwrap();
+    let root = lab.path().canonicalize().unwrap();
+    let system = root.join("sys");
+    std::fs::create_dir_all(system.join("bin")).unwrap();
+    std::fs::create_dir_all(root.join("home/bin")).unwrap();
+    std::os::unix::fs::symlink(root.join("home/bin"), system.join("out")).unwrap();
+    let systems = [system.as_path()];
+    check_path_in(&[system.join("bin")], &systems).expect("the control");
+    check_path_in(&[system.join("missing/bin")], &systems).expect("a folder not made yet");
+    let error = check_path_in(&[system.join("out")], &systems).unwrap_err();
+    assert!(error.0.contains("resolves to"), "{error}");
+    let error = check_path_in(&[system.join("out/sub")], &systems).unwrap_err();
+    assert!(error.0.contains("resolves to"), "{error}");
 }

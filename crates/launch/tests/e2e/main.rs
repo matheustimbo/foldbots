@@ -25,6 +25,7 @@ mod lifecycle;
 mod procs;
 mod protect;
 mod routes;
+mod trust;
 
 // The jail's probe lab names its targets and its mutations from the crate's root.
 use jailprobe::{mutations, targets};
@@ -117,6 +118,14 @@ const TESTS: &[(&str, fn())] = &[
     (
         "restart_runs_nothing_of_the_bot",
         lifecycle::restart_runs_nothing_of_the_bot,
+    ),
+    (
+        "a_tool_bound_from_the_project_is_refused",
+        trust::a_tool_bound_from_the_project_is_refused,
+    ),
+    (
+        "a_tool_hard_linked_into_the_project_is_refused",
+        trust::a_tool_hard_linked_into_the_project_is_refused,
     ),
 ];
 

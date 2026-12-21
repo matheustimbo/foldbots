@@ -134,6 +134,7 @@ on_exit() {
   fi
   clean_lab
   rm -f "$OUT"
+  [ -z "${BIN:-}" ] || rm -rf "$BIN"
   if [ -e "$LAB" ] || [ -n "$(lab_processes)" ] || [ -n "$(lab_mounts)" ]; then
     echo "could not clean ${LAB}:" >&2
     report_leftovers || true
@@ -147,8 +148,6 @@ MIN_TESTS=40
 
 cargo build -q -p gitfilter --bin foldbots-gitfilter -p jail --bin jail-entry
 target="$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
-export FOLDBOTS_GITFILTER_BIN="${target}/debug/foldbots-gitfilter"
-export FOLDBOTS_JAIL_ENTRY="${target}/debug/jail-entry"
 
 LAB="$(mktemp -d /tmp/foldbots-launch.XXXXXX)"
 OUT="$(mktemp /tmp/foldbots-launch-out.XXXXXX)"
@@ -156,6 +155,13 @@ export TMPDIR="$LAB"
 trap on_exit EXIT
 trap 'interrupted=INT; exit 130' INT
 trap 'interrupted=TERM; exit 143' TERM
+
+# Cargo gives each binary a second name in target/debug/deps, a hard link, and the launcher
+# refuses a tool of its user's with another name: the tests run copies, one name each.
+BIN="$(mktemp -d /tmp/foldbots-launch-bin.XXXXXX)"
+cp "${target}/debug/foldbots-gitfilter" "${target}/debug/jail-entry" "$BIN/"
+export FOLDBOTS_GITFILTER_BIN="${BIN}/foldbots-gitfilter"
+export FOLDBOTS_JAIL_ENTRY="${BIN}/jail-entry"
 
 listed="$(cargo test -q -p launch --test e2e -- --ignored --list | grep -c ': test$' || true)"
 [ "$listed" -ge "$MIN_TESTS" ] ||

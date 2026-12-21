@@ -19,7 +19,8 @@ fn read_info(at: &Path) -> Result<Vec<u8>, Error> {
     std::fs::read(at).map_err(|e| error!("cannot read {}: {e}", at.display()))
 }
 
-fn own_mountinfo() -> Result<Vec<u8>, Error> {
+/// This process's own `mountinfo`.
+pub fn own_mountinfo() -> Result<Vec<u8>, Error> {
     read_info(Path::new(OWN))
 }
 
@@ -78,13 +79,13 @@ fn holders_in(proc: &Path, path: &Path) -> Result<Vec<u32>, Error> {
 /// bind mount shows a folder under another path, which a comparison of paths misses; so do the
 /// device numbers `stat` reports, which differ between btrfs subvolumes of one filesystem while
 /// `mountinfo` names the filesystem once and the subvolume in each mount's root.
-pub fn one_inside_the_other(info: &[u8], a: &Path, b: &Path) -> bool {
-    match (on_disk(info, a), on_disk(info, b)) {
-        (Some((fs_a, at_a)), Some((fs_b, at_b))) => {
-            fs_a == fs_b && (at_a.starts_with(&at_b) || at_b.starts_with(&at_a))
-        }
-        _ => false,
-    }
+/// A path no mount of the text holds is an error, never "apart".
+pub fn one_inside_the_other(info: &[u8], a: &Path, b: &Path) -> Result<bool, Error> {
+    let found = |path: &Path| {
+        on_disk(info, path).ok_or_else(|| error!("no mount in mountinfo holds {}", path.display()))
+    };
+    let ((fs_a, at_a), (fs_b, at_b)) = (found(a)?, found(b)?);
+    Ok(fs_a == fs_b && (at_a.starts_with(&at_b) || at_b.starts_with(&at_a)))
 }
 
 /// [`one_inside_the_other`] by this process's own mount namespace. A `mountinfo` that cannot be
@@ -94,7 +95,7 @@ pub fn one_inside_the_other_here(a: &Path, b: &Path) -> Result<bool, Error> {
 }
 
 fn one_inside_the_other_by(info: &Path, a: &Path, b: &Path) -> Result<bool, Error> {
-    Ok(one_inside_the_other(&read_info(info)?, a, b))
+    one_inside_the_other(&read_info(info)?, a, b)
 }
 
 /// The filesystem `path` lives on, as `mountinfo`'s `major:minor`, and its path from that
@@ -192,7 +193,9 @@ mod tests {
 
     #[test]
     fn folders_are_compared_by_filesystem_and_path_within_it() {
-        let at = |a: &str, b: &str| one_inside_the_other(DISK, Path::new(a), Path::new(b));
+        let at = |a: &str, b: &str| {
+            one_inside_the_other(DISK, Path::new(a), Path::new(b)).expect("both held")
+        };
         assert!(
             at("/home/u/project", "/tmp/private"),
             "a bind of a subfolder"
@@ -217,6 +220,11 @@ mod tests {
         assert!(
             !at("/home/u/project", "/srv/u/project"),
             "the same path in another subvolume"
+        );
+        let unheld = b"28 26 0:58 / /tmp rw - tmpfs tmpfs rw\n";
+        assert!(
+            one_inside_the_other(unheld, Path::new("/tmp/a"), Path::new("/home/u")).is_err(),
+            "a path no mount holds is an error, not apart"
         );
     }
 

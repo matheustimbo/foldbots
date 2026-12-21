@@ -6,15 +6,22 @@
 //!
 //! - The search path is fixed by the settings, never the caller's: absolute folders at or below
 //!   the system's folders ([`jail::SYSTEM`]), which only root changes on a sound host.
-//! - `fusermount3` is named by an absolute path below those folders, or found in that search
-//!   path, and handed to the filter as `FUSERMOUNT_PATH`, so the filter never searches for it.
+//! - `fusermount3` is named by an absolute path that resolves below those folders, or found in
+//!   that search path, and handed to the filter as `FUSERMOUNT_PATH`, so the filter never searches for it.
 //! - Every tool is named as it resolves, and sits apart from every folder the bot writes or the
 //!   jail shows: not in, below or above the project, the launcher's folder, the state, the
 //!   socket's folder or a read-only path.
+//! - Every tool and every folder of the search path is apart from those folders on disk too, as
+//!   `mountinfo` shows: a bind mount can show a folder of the project under a path that is apart.
+//!   The search path's folders are tested as they resolve, a folder not made yet by where the
+//!   folder above it leads.
 //! - The tool and every folder above it belong to root or to the launcher's own user, and none
 //!   is writable by anyone else, but for a folder of root's with the sticky bit, such as `/tmp`,
 //!   where no other user can move what the launcher's user made. A developer's build folder in
 //!   the home passes; one the bot could write does not, by the rule before.
+//! - A tool file of the launcher's own user has one name: a hard link elsewhere, where the bot
+//!   may write, changes the same file. Root's files are not held to it (`e2fsck` and its other
+//!   names in `/usr/bin` are one file), since only root changes them.
 //! - In a user namespace other than the host's, the kernel shows the files of every user the
 //!   namespace does not map, root's among them, as owned by its overflow user. The launcher
 //!   cannot tell root from another unmapped user there, and takes the overflow user as root.
@@ -66,12 +73,23 @@ pub fn joined(path: &[PathBuf]) -> OsString {
 
 /// Whether `path` is one of the system's folders or below one, by its components.
 fn in_system(path: &Path) -> bool {
-    jail::SYSTEM.iter().any(|folder| path.starts_with(folder))
+    in_any(path, jail::SYSTEM)
+}
+
+fn in_any<S: AsRef<Path>>(path: &Path, folders: &[S]) -> bool {
+    folders.iter().any(|folder| path.starts_with(folder))
 }
 
 /// Each folder of the search path is absolute, has no `.` or `..`, holds no `:`, and is in the
 /// system's folders.
 pub fn check_path(path: &[PathBuf]) -> Result<(), Error> {
+    check_path_in(path, jail::SYSTEM)
+}
+
+fn check_path_in<S: AsRef<Path> + std::fmt::Debug>(
+    path: &[PathBuf],
+    system: &[S],
+) -> Result<(), Error> {
     if path.is_empty() {
         return Err(error!("the search path is empty"));
     }
@@ -80,15 +98,46 @@ pub fn check_path(path: &[PathBuf]) -> Result<(), Error> {
             .components()
             .all(|c| matches!(c, Component::RootDir | Component::Normal(_)));
         let colon = folder.as_os_str().as_encoded_bytes().contains(&b':');
-        if !folder.is_absolute() || !plain || colon || !in_system(folder) {
+        if !folder.is_absolute() || !plain || colon || !in_any(folder, system) {
             return Err(error!(
                 "the search path's folder {} must be absolute, plain, and at or below one of {:?}",
                 folder.display(),
-                jail::SYSTEM
+                system
+            ));
+        }
+        let real = resolved(folder);
+        if !in_any(&real, system) {
+            return Err(error!(
+                "the search path's folder {} resolves to {}, which is not at or below one of {:?}",
+                folder.display(),
+                real.display(),
+                system
             ));
         }
     }
     Ok(())
+}
+
+/// `path` with its longest part that exists resolved: a folder not made yet is judged by where
+/// the folder above it leads.
+fn resolved(path: &Path) -> PathBuf {
+    let mut missing = Vec::new();
+    let mut at = path;
+    loop {
+        if let Ok(real) = at.canonicalize() {
+            return missing
+                .iter()
+                .rev()
+                .fold(real, |real, part| real.join(part));
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => {
+                missing.push(name);
+                at = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
 }
 
 impl Tools {
@@ -96,6 +145,12 @@ impl Tools {
     /// file. Below the system's folders either way.
     pub fn fusermount(&self, path: &[PathBuf]) -> Result<PathBuf, Error> {
         let found = match &self.fusermount {
+            Some(named) if !named.is_absolute() => {
+                return Err(error!(
+                    "the mount helper {} is not an absolute path",
+                    named.display()
+                ));
+            }
             Some(named) => named.clone(),
             None => path
                 .iter()
@@ -125,6 +180,10 @@ impl Tools {
     /// Every tool, the mount helper resolved from `path`, against the rules of this module.
     /// `places` are the folders the bot writes or the jail shows, as they resolve.
     pub fn check(&self, path: &[PathBuf], places: &[PathBuf]) -> Result<(), Error> {
+        let info = crate::mounts::own_mountinfo()?;
+        for folder in path {
+            apart_on_disk(&info, "the search path's folder", &resolved(folder), places)?;
+        }
         let fusermount = self.fusermount(path)?;
         let tools = [
             ("bwrap", self.bwrap.as_path()),
@@ -134,13 +193,34 @@ impl Tools {
             ("fusermount", &fusermount),
         ];
         for (what, tool) in tools {
-            trusted(what, tool, places)?;
+            trusted_by(&info, what, tool, places)?;
         }
         Ok(())
     }
 }
 
+/// `path` and every place are apart on disk, by a `mountinfo` text: a bind mount can show a
+/// folder the bot writes under a path that is apart from it.
+fn apart_on_disk(info: &[u8], what: &str, path: &Path, places: &[PathBuf]) -> Result<(), Error> {
+    for place in places {
+        if crate::mounts::one_inside_the_other(info, path, place)? {
+            return Err(error!(
+                "{what} {} and {} are one inside the other on disk: one of them is a bind mount \
+                 of a folder of the other, which the bot writes or the jail shows",
+                path.display(),
+                place.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 fn trusted(what: &str, tool: &Path, places: &[PathBuf]) -> Result<(), Error> {
+    trusted_by(&crate::mounts::own_mountinfo()?, what, tool, places)
+}
+
+fn trusted_by(info: &[u8], what: &str, tool: &Path, places: &[PathBuf]) -> Result<(), Error> {
     let real = tool
         .canonicalize()
         .map_err(|e| error!("the tool {what} at {}: {e}", tool.display()))?;
@@ -162,13 +242,15 @@ fn trusted(what: &str, tool: &Path, places: &[PathBuf]) -> Result<(), Error> {
             place.display()
         ));
     }
+    apart_on_disk(info, &format!("the tool {what}"), tool, places)?;
     let me = rustix::process::geteuid().as_raw();
     let root = unmapped_root()?;
     for at in tool.ancestors() {
         let meta = std::fs::symlink_metadata(at)
             .map_err(|e| error!("the tool {what}: {}: {e}", at.display()))?;
-        let owner_ok = meta.uid() == 0 || meta.uid() == me || Some(meta.uid()) == root;
-        let sticky_root = meta.is_dir() && meta.uid() == 0 && meta.mode() & 0o1000 != 0;
+        let of_root = meta.uid() == 0 || Some(meta.uid()) == root;
+        let owner_ok = of_root || meta.uid() == me;
+        let sticky_root = meta.is_dir() && of_root && meta.mode() & 0o1000 != 0;
         let others_write = meta.mode() & 0o022 != 0 && !sticky_root;
         if !owner_ok || others_write {
             return Err(error!(
@@ -177,6 +259,14 @@ fn trusted(what: &str, tool: &Path, places: &[PathBuf]) -> Result<(), Error> {
                 at.display()
             ));
         }
+    }
+    let meta = std::fs::metadata(tool).map_err(|e| error!("the tool {what}: {e}"))?;
+    if meta.uid() == me && meta.nlink() > 1 {
+        return Err(error!(
+            "the tool {what} at {} has another name, a hard link, through which it can be \
+             changed wherever that name lives",
+            tool.display()
+        ));
     }
     Ok(())
 }
