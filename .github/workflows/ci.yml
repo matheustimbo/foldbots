@@ -257,6 +257,56 @@ jobs:
         env:
           CARGO_TERM_COLOR: always
 
+  # The launcher end to end: the filter's FUSE mount and the jail's bubblewrap together, so it
+  # installs what the gitfilter and jail jobs install.
+  launch:
+    name: Launcher end to end
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          cache_key_prefix: mise-rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # As in the gitfilter job: Ubuntu 24.04's fusermount3 3.14 leaves a killed daemon's mount
+      # behind, so the helper is built from a pinned libfuse release and installed set-user-ID.
+      # The launcher takes the first fusermount3 in /usr/local/bin, /usr/bin and /bin, and runs it
+      # only where root owns it and every folder above it, closed to others. The runner's
+      # /usr/local/bin is not, so the helper replaces the system's in /usr/bin, and none may be
+      # in /usr/local/bin ahead of it.
+      - name: Install fusermount3 from libfuse 3.18.3
+        env:
+          LIBFUSE_URL: https://github.com/libfuse/libfuse/releases/download/fuse-3.18.3/fuse-3.18.3.tar.gz
+          LIBFUSE_SHA256: bcd19582c5e30f7fe45dd86a5540e998590aa01903afc7ebcbeea6c8ac5421ee
+        run: |
+          sudo apt-get update
+          # keyutils: the jail's probe lab, which this suite reuses, runs in its own keyring.
+          sudo apt-get install -y --no-install-recommends meson ninja-build bubblewrap keyutils
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o libfuse.tar.gz "$LIBFUSE_URL"
+          echo "${LIBFUSE_SHA256}  libfuse.tar.gz" | sha256sum -c -
+          tar -xzf libfuse.tar.gz
+          meson setup libfuse-build fuse-3.18.3 -Dexamples=false -Dtests=false -Dinitscriptdir= -Dudevrulesdir=/nonexistent
+          ninja -C libfuse-build util/fusermount3
+          sudo install -o root -g root -m 4755 libfuse-build/util/fusermount3 /usr/bin/fusermount3
+          sudo modprobe fuse
+          test ! -e /usr/local/bin/fusermount3
+          fusermount3 -V
+      # As in the jail job: bubblewrap and the launcher's own namespace need unprivileged user
+      # namespaces, which Ubuntu's AppArmor restricts. This turns off a host-wide protection. Only
+      # on hosted, single-use runners, never on a self-hosted one.
+      - name: Allow unprivileged user namespaces
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - run: mise run launch
+        env:
+          CARGO_TERM_COLOR: always
+
   golden-frozen:
     name: Published golden sets are unchanged
     if: github.event_name == 'pull_request'
