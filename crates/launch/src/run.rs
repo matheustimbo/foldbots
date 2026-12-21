@@ -124,8 +124,8 @@ fn text(args: Vec<std::ffi::OsString>) -> Result<Vec<String>, Error> {
 }
 
 /// Reads the owner's config again once the bot has ended, and records in `protected.json` the
-/// paths it names now that the run's list did not: they changed while the bot could write
-/// them. Nothing is refused for it.
+/// paths it names now that the run's list did not, and the values unresolved now that were not:
+/// they changed while the bot could write them. Nothing is refused for it.
 fn recheck(settings: &Settings, before: &Report) -> Result<(), Error> {
     let after = protect::find(&settings.git(), &settings.project, &settings.protect);
     if let Err(e) = &after {

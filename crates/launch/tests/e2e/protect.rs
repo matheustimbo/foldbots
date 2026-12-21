@@ -46,13 +46,18 @@ pub fn unresolved_values_stop_the_start_only_when_asked() {
     assert!(!report.to_string().contains("LAB_UNKNOWN"), "{report}");
 }
 
-/// The owner adds a setting while the bot runs: the report after the run names what it adds,
-/// as changed while the bot could write it, and the run's status is the provider's.
+/// The owner adds settings while the bot runs: the report after the run names the paths one
+/// adds as changed while the bot could write them, and the value the launcher cannot follow as
+/// changed and unresolved; the run's status is the provider's.
 pub fn a_config_changed_during_the_run_is_reported() {
     let lab = Lab::new();
     let mut child = lab.launch(&["-c", WAIT]).spawn().expect("the launcher");
     wait_for_file(&lab.project.join(".lab-up"), &mut child);
     lab.git_ok(&lab.project, &["config", "core.pager", "./new-pager"]);
+    lab.git_ok(
+        &lab.project,
+        &["config", "alias.later", "!./later $LAB_NEW"],
+    );
     fs::write(lab.project.join(".lab-stop"), "").expect("stop");
     let out = finish(child, Duration::from_secs(60));
     assert!(out.status.success(), "{}", text(&out));
@@ -64,6 +69,11 @@ pub fn a_config_changed_during_the_run_is_reported() {
         report["changed"],
         serde_json::json!([{"path": "new-pager", "reason": "config", "key": "core.pager",
             "origin": "file:.git/config"}])
+    );
+    assert_eq!(
+        report["changed_unresolved"],
+        serde_json::json!([{"key": "alias.later", "origin": "file:.git/config",
+            "reason": "a variable whose value is not known"}])
     );
     let listed = report["protected"].to_string();
     assert!(

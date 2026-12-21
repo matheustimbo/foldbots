@@ -17,7 +17,10 @@
 //!   report can say so.
 //! - Remote helpers named by a URL's `<transport>::` or by `remote.<name>.vcs`: git runs
 //!   `git-remote-<transport>` from its search path, never from the work tree. `ext::` runs a
-//!   command of the URL's own, so an `ext::` URL is unresolved.
+//!   command of the URL's own, so an `ext::` URL of a remote or a submodule, or one a URL is
+//!   rewritten to, is unresolved. Git runs it only where `protocol.ext.allow` (or
+//!   `protocol.allow`) lets it, `never` by default (git-config(1), `protocol.allow`); the
+//!   launcher does not read that policy and lists the URL either way.
 //!
 //! Settings of tools that are not installed on the machine the survey ran on are not covered
 //! beyond the rows below: `git-lfs` was not installed, and its rows follow git-lfs-config(5) as
@@ -123,6 +126,7 @@ const KEYS: &[Key] = &[
     Key("remote", Sub::Any, "uploadpack", Kind::Command, &[]), // git-config(1)
     Key("remote", Sub::Any, "url", Kind::Url, &[]),      // git-remote-ext(1)
     Key("remote", Sub::Any, "pushurl", Kind::Url, &[]),  // git-remote-ext(1)
+    Key("submodule", Sub::Any, "url", Kind::Url, &[]),   // git-config(1), gitmodules(5)
     Key("url", Sub::Any, "insteadof", Kind::UrlBase, &[]), // git-config(1)
     Key("url", Sub::Any, "pushinsteadof", Kind::UrlBase, &[]), // git-config(1)
     Key("browser", Sub::Any, "cmd", Kind::Command, &[]), // git-web--browse(1)
@@ -284,6 +288,7 @@ mod tests {
         assert_eq!(of("lfs.x.path"), None);
         assert_eq!(of("remote.origin.url"), Some(Kind::Url));
         assert_eq!(of("remote.origin.pushurl"), Some(Kind::Url));
+        assert_eq!(of("submodule.s.url"), Some(Kind::Url));
         assert_eq!(of("url.ext::x.insteadof"), Some(Kind::UrlBase));
         assert_eq!(
             kind("difftool.x.cmd").map(|f| f.data),

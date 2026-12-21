@@ -19,7 +19,8 @@
 //! 6. when the provider ends, or on SIGTERM, SIGINT or SIGHUP, stops the jail and the filter,
 //!    and confirms that no process of the machine keeps a mount at the mount point;
 //! 7. reads the owner's config again and records in `protected.json`, as `changed`, the paths
-//!    it names now and did not at the start.
+//!    it names now and did not at the start, and as `changed_unresolved`, the values it cannot
+//!    follow now and could at the start, or that are new.
 //!
 //! It exits with:
 //!

@@ -41,8 +41,9 @@ use crate::owner::{Error, Git, error};
 pub use derive::{is_bool, pathname};
 pub use keys::Kind;
 
-/// The version of `protected.json`'s shape. 2: unresolved values, no values, `changed`.
-pub const FORMAT: u32 = 2;
+/// The version of `protected.json`'s shape. 2: unresolved values, no values, `changed`. 3:
+/// `changed_unresolved`.
+pub const FORMAT: u32 = 3;
 
 /// One protected path, relative to the project root, and why.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -86,24 +87,35 @@ pub struct Report {
 }
 
 impl Report {
-    /// `protected.json`: this report, and after a run, the paths found since.
+    /// `protected.json`: this report, and after a run, the paths and the unresolved values
+    /// found since.
     pub fn json(&self, after: Option<&Result<Report, Error>>) -> Result<String, Error> {
         let before: BTreeSet<&str> = self.protected.iter().map(|p| p.path.as_str()).collect();
-        let changed = match after {
-            Some(Ok(after)) => Some(
-                after
-                    .protected
-                    .iter()
-                    .filter(|p| !before.contains(p.path.as_str()))
-                    .collect(),
+        let (changed, changed_unresolved) = match after {
+            Some(Ok(after)) => (
+                Some(
+                    after
+                        .protected
+                        .iter()
+                        .filter(|p| !before.contains(p.path.as_str()))
+                        .collect(),
+                ),
+                Some(
+                    after
+                        .unresolved
+                        .iter()
+                        .filter(|u| !self.unresolved.contains(u))
+                        .collect(),
+                ),
             ),
-            _ => None,
+            _ => (None, None),
         };
         let json = Json {
             format: FORMAT,
             protected: &self.protected,
             unresolved: &self.unresolved,
             changed,
+            changed_unresolved,
             changed_unknown: match after {
                 Some(Err(e)) => Some(&e.0),
                 _ => None,
@@ -121,6 +133,10 @@ struct Json<'a> {
     /// Paths the config names after the run and did not before it.
     #[serde(skip_serializing_if = "Option::is_none")]
     changed: Option<Vec<&'a Protected>>,
+    /// Values unresolved after the run that were not before it: new, or changed so the
+    /// launcher no longer follows them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    changed_unresolved: Option<Vec<&'a Unresolved>>,
     /// Why the config could not be read after the run.
     #[serde(skip_serializing_if = "Option::is_none")]
     changed_unknown: Option<&'a String>,

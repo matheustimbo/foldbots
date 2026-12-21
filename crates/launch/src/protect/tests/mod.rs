@@ -160,7 +160,7 @@ fn each_value_is_protected_outside_or_unresolved() {
     let json = report.json(None).unwrap();
     assert!(!json.contains("SECRET_LAB"), "{json}");
     assert!(!json.contains("\"value\""), "{json}");
-    assert!(json.contains("\"format\":2"), "{json}");
+    assert!(json.contains("\"format\":3"), "{json}");
 }
 
 /// A2: git reads a `!` only as a value's first character (an alias with a space before its
@@ -251,6 +251,7 @@ fn the_surveyed_keys_name_what_they_run() {
             "[lfs \"extension.e\"]\n\tclean = ./lfs-clean %f\n",
             "[remote \"origin\"]\n\turl = ext::./tunnel %S\n",
             "[url \"ext::x\"]\n\tinsteadOf = https://e.invalid/\n",
+            "[submodule \"s\"]\n\turl = ext::./sub-tunnel %S\n",
             "[credential]\n\thelper = store --file=./creds\n",
             "[credential \"https://e.invalid\"]\n\thelper = !./cred\n",
             "[credential \"https://f.invalid\"]\n\thelper = {abs}/abs-helper --opt\n",
@@ -279,7 +280,11 @@ fn the_surveyed_keys_name_what_they_run() {
     );
     assert_eq!(
         unresolved_keys(&report),
-        ["remote.origin.url", "url.ext::x.insteadof"]
+        [
+            "remote.origin.url",
+            "submodule.s.url",
+            "url.ext::x.insteadof"
+        ]
     );
 }
 
@@ -335,9 +340,18 @@ fn a_recheck_reports_what_changed() {
         protected: vec![config("a")],
         unresolved: Vec::new(),
     };
+    let unresolved = |key: &str| Unresolved {
+        key: key.into(),
+        origin: "file:.git/config".into(),
+        reason: "a glob".into(),
+    };
+    let before = Report {
+        unresolved: vec![unresolved("alias.old")],
+        ..before
+    };
     let after = Report {
         protected: vec![config("a"), config("b")],
-        unresolved: Vec::new(),
+        unresolved: vec![unresolved("alias.new"), unresolved("alias.old")],
     };
     let json: serde_json::Value =
         serde_json::from_str(&before.json(Some(&Ok(after))).unwrap()).unwrap();
@@ -345,6 +359,12 @@ fn a_recheck_reports_what_changed() {
         json["changed"],
         serde_json::json!([{"path": "b", "reason": "config", "key": "core.pager", "origin": "file:.git/config"}])
     );
+    assert_eq!(
+        json["changed_unresolved"],
+        serde_json::json!([{"key": "alias.new", "origin": "file:.git/config", "reason": "a glob"}]),
+        "a value that became unresolved during the run"
+    );
+    assert_eq!(json["format"], 3);
     assert_eq!(json["protected"].as_array().map(Vec::len), Some(1));
     let failed: serde_json::Value = serde_json::from_str(
         &before
