@@ -253,7 +253,8 @@ impl Owner<'_> {
     /// Sets `name` to `new` if it still holds `old` (`None`: if it does not exist), never through
     /// a symbolic ref. Stopped at its deadline gently, so a git that can removes its lock; whether
     /// the ref moved is then read again. A lock still there after a failure is
-    /// [`Error::Locked`].
+    /// [`Error::Locked`]. Once the update has started, a ref that cannot be read again is
+    /// [`Error::Failed`]: it may have moved.
     pub(crate) fn update_ref(
         &self,
         name: &str,
@@ -271,10 +272,17 @@ impl Owner<'_> {
             .gently()
             .run(None, deadline);
         let after = Instant::now() + limits::GRACE;
+        let now = || {
+            self.read_ref(name, after).map_err(|error| {
+                Error::Failed(format!(
+                    "the namespaced ref could not be read once its update started: {error}"
+                ))
+            })
+        };
         match output {
             Ok(output) if output.ok() => Ok(()),
             Ok(output) => {
-                if self.read_ref(name, after)?.as_ref() != old {
+                if now()?.as_ref() != old {
                     return Err(Error::Moved);
                 }
                 if self.locked(name) {
@@ -282,7 +290,7 @@ impl Owner<'_> {
                 }
                 Self::checked(output, "the namespaced ref was not set").map(drop)
             }
-            Err(stopped) => match self.read_ref(name, after)? {
+            Err(stopped) => match now()? {
                 Some(now) if now == *new => Ok(()),
                 _ if self.locked(name) => Err(Error::Locked),
                 now if now.as_ref() == old => Err(Error::from(stopped)),

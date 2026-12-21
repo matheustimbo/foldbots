@@ -357,3 +357,70 @@ fn a_caller_that_leaves_while_the_ref_is_written_does_not_stop_it() {
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(lab.imported("work").as_deref(), Some(commit.as_str()));
 }
+
+/// A wrapped git whose `update-ref` sets the ref and then fails, and whose listing of refs after
+/// it does `then`: the import cannot learn where the ref is.
+fn update_then_unreadable(lab: &mut Lab, then: &str) {
+    let marker = lab.root.join("updated");
+    lab.wrap_git(&format!(
+        "case \" $* \" in
+           *\" update-ref \"*) '{git}' \"$@\"; : > '{marker}'; exit 1 ;;
+           *\" for-each-ref \"*) [ -e '{marker}' ] && {{ {then}; }} ;;
+         esac",
+        git = lab.git.display(),
+        marker = marker.display(),
+    ));
+}
+
+/// The owner's own commit as the bot's branch: the import writes no pack.
+fn owners_commit_as_branch(lab: &Lab) -> String {
+    let side = lab.owner_git(&["commit-tree", "-m", "side", "main^{tree}", "-p", "main"]);
+    lab.owner_git(&["update-ref", "refs/heads/side", &side]);
+    lab.set_branch("work", &side);
+    side
+}
+
+#[test]
+fn a_ref_unread_after_the_update_started_is_failed_not_nothing_changed() {
+    for then in [
+        // The read stalls past its deadline.
+        "sleep 20",
+        // The read answers what is not a commit id.
+        "printf 'refs/foldbots/green/work\\000nothex\\000\\n'; exit 0",
+    ] {
+        let mut lab = Lab::new();
+        let side = owners_commit_as_branch(&lab);
+        update_then_unreadable(&mut lab, then);
+        let result = lab.import("work", false);
+        assert!(
+            matches!(result, Err(Error::Failed(_))),
+            "{then}: {result:?}"
+        );
+        assert_eq!(
+            lab.imported("work").as_deref(),
+            Some(side.as_str()),
+            "{then}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_broker_logs_a_ref_unread_after_the_update_as_unknown() {
+    let mut lab = Lab::new();
+    let side = owners_commit_as_branch(&lab);
+    update_then_unreadable(&mut lab, "sleep 20");
+    let broker = lab.wired(
+        r#"{"mode":"approve_push"}"#,
+        lab.settings(),
+        broker::Timing::default(),
+    );
+    let decision = support::wired::import(&broker, "work").await;
+    assert!(
+        matches!(
+            decision.verdict,
+            broker::Verdict::Unknown(broker::Reason::Git(broker::GitError::Failed))
+        ),
+        "{decision:?}"
+    );
+    assert_eq!(lab.imported("work").as_deref(), Some(side.as_str()));
+}
