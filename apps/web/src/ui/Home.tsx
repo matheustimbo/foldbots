@@ -72,7 +72,7 @@ export function Home({
               return (
                 <li key={bot.botId}>
                   <button type="button" className="pinned-bot" onClick={() => open(bot)} aria-label={t.home.open(bot.name)}>
-                    <Avatar name={bot.name} color={bot.color} activity={bot.activity} size={wide ? 78 : 102} />
+                    <Avatar botId={bot.botId} name={bot.name} color={bot.color} activity={bot.activity} size={wide ? 78 : 102} />
                     <span className="pinned-name">
                       <Said className="fb-text-pinned-name">{bot.name}</Said>
                       <UnreadBadge count={channel?.unread ?? 0} />
@@ -130,7 +130,7 @@ export function Home({
                   aria-current={wide && channel?.channelId === openChannel ? "page" : undefined}
                   onClick={() => open(bot)}
                 >
-                  <Avatar name={bot.name} color={bot.color} activity={bot.activity} size={48} />
+                  <Avatar botId={bot.botId} name={bot.name} color={bot.color} activity={bot.activity} size={48} />
                   <span className="recent-row-text">
                     <span className="recent-row-top">
                       <Said className="fb-text-row-name">{bot.name}</Said>

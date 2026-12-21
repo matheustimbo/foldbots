@@ -8,6 +8,7 @@ import { BotPanel } from "./BotPanel.tsx";
 import { useClientState } from "./client-context.ts";
 import { Conversation } from "./Conversation.tsx";
 import { Home } from "./Home.tsx";
+import { useStateReactions } from "./reactions.ts";
 import { forDisplay } from "./text.tsx";
 
 /** Matches the desktop layout: list 358, conversation 760, panel 322 (tokens: size.desktop*). */
@@ -50,6 +51,7 @@ function defaultChannel(state: ClientState): ChannelId | null {
 export function App() {
   const raw = useClientState();
   const state = useMemo(() => forDisplay(raw, t.bot.unnamed), [raw]);
+  useStateReactions(raw);
   const wide = useMedia(WIDE);
   const route = useRoute();
 

@@ -10,7 +10,7 @@ export function BotPanel({ state, bot }: { state: ClientState; bot: BotProfile }
   const waiting = pendingAuthorizations(state, bot.botId)[0];
   return (
     <aside className="bot-panel" aria-label={t.bot.details(bot.name)}>
-      <Avatar name={bot.name} color={bot.color} activity={bot.activity} size={150} />
+      <Avatar botId={bot.botId} name={bot.name} color={bot.color} activity={bot.activity} size={150} />
       <Said as="h2" className="fb-text-bot-title">
         {bot.name}
       </Said>
