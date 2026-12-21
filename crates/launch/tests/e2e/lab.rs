@@ -126,6 +126,13 @@ impl Lab {
             root,
         };
         lab.settings = lab.default_settings();
+        // Git 2.56 starts maintenance in the background after a commit, which takes
+        // `objects/maintenance.lock` while a test snapshots the owner's git.
+        fs::write(
+            lab.home.join(".gitconfig"),
+            "[maintenance]\n\tauto = false\n",
+        )
+        .expect("the lab's global config");
         lab.make_repo(&lab.source);
         match shape {
             Shape::Repo => lab.make_repo(&lab.project),
