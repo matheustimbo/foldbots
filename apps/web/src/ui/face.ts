@@ -17,7 +17,9 @@ const looks = new Map<string, FoldieLook>();
 /**
  * SEAM: contract v2 sends each bot's whole look and replaces this guess, which keeps the bot's
  * colour and picks the other parts from its id, so two bots differ and one bot never changes.
- * Computed once per bot and colour; the same object after that.
+ * Computed once per bot and colour; the same object after that. The guess cuts the id's hash by
+ * the package's part lists, in their order and the order of their entries: reordering, adding to
+ * or removing from any of them gives every bot a different face.
  */
 export function lookOf(botId: BotId, color: BotColor): FoldieLook {
   const key = `${botId} ${color}`;
