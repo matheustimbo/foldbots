@@ -279,14 +279,17 @@ mod tests {
         Ok(back)
     }
 
-    /// The entry dropped the connection: it ended, cleanly or by a reset, and did not hang.
+    /// The entry dropped the connection: it ended, cleanly or by a reset, and did not hang. A
+    /// connection the entry already dropped can also refuse the bot's own half close.
     fn dropped(port: u16) {
         match echoed(port) {
             Ok(back) => assert_eq!(back, b""),
             Err(e) => assert!(
                 matches!(
                     e.kind(),
-                    io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe
+                    io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::NotConnected
                 ),
                 "hung or failed: {e}"
             ),
