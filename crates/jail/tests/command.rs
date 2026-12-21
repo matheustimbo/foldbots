@@ -1,6 +1,7 @@
 //! The jail's command with the real bubblewrap: the provider keeps its standard input, output
 //! and error, the filter holds with them set, bubblewrap's descriptors stay its own, its command
-//! line on the host names no value and no project path, and its own errors reach the caller.
+//! line on the host names no value and no project path, its own errors reach the caller, and the
+//! entry outlives every signal the provider sends it.
 //!
 //! They need bubblewrap and unprivileged user namespaces, so they run only when asked, with the
 //! probe: `mise run jail`. Every child starts with an empty environment plus lab values, and a
@@ -263,4 +264,28 @@ fn bubblewraps_own_error_reaches_the_callers_standard_error() {
         error.starts_with("bwrap: ") && error.contains("gone"),
         "bubblewrap's own error did not reach the caller"
     );
+}
+
+/// The entry is the jail's first process, so the kernel drops every signal sent to it from inside
+/// that has no handler (`SIGNAL_UNKILLABLE`, `kernel/signal.c`), `SIGKILL` and `SIGSTOP` included.
+/// The Rust runtime's handlers for `SIGSEGV` and `SIGBUS` put the default back and return, so a
+/// second one is dropped too. The provider cannot end the jail by signalling the entry, its
+/// parent.
+#[test]
+#[ignore = "needs bubblewrap and user namespaces: mise run jail"]
+fn the_entry_outlives_every_signal_its_provider_sends_it() {
+    let mut lab = Lab::new();
+    let script = concat!(
+        "for round in 1 2; do for s in $(/usr/bin/seq 1 64); do ",
+        "/usr/bin/kill --signal $s $PPID 2>/dev/null; done; done; ",
+        "/usr/bin/sleep 0.5; echo survived"
+    );
+    let args = lab.through_entry("/bin/sh", &["-c", script]);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let jail = lab.jail(&entry(), &args, vec![]);
+    let child = lab.start(&jail, Stdio::null(), Stdio::piped(), Stdio::null());
+    let out = output(child);
+    let status = child.wait().expect("wait");
+    assert!(status.success(), "the jail ended with {status}");
+    assert!(out == b"survived\n", "a signal ended the entry");
 }

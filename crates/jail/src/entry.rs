@@ -67,6 +67,10 @@ impl Entry {
     /// It adopts every process the provider orphans and reaps it, as the jail's first process
     /// must.
     pub fn run(self) -> io::Result<i32> {
+        // close_fds 0.3.2 returns nothing. It asks `close_range` for `CLOSE_RANGE_CLOEXEC` first;
+        // on a kernel without it, it walks `/proc/self/fd`, which the jail's own `/proc` shows,
+        // and marks each descriptor close-on-exec with `fcntl`, ignoring errors
+        // (`closefds/cloexec.rs`, `util.rs`, `iterfds/dirfd.rs`).
         close_fds::set_fds_cloexec(3, &[]);
         if let Some(name) = terminal_on_stdio() {
             return Err(io::Error::other(format!(

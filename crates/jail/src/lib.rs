@@ -77,7 +77,11 @@
 //! - **The entry is out of the provider's reach.** It makes itself non-dumpable before the
 //!   provider starts, so the provider can neither trace it nor read its memory, `environ` or
 //!   descriptors, whatever the host's `kernel.yama.ptrace_scope` (`tests/entry.rs`). As the
-//!   jail's first process it adopts and reaps every process the provider orphans.
+//!   jail's first process it adopts and reaps every process the provider orphans, and the
+//!   provider cannot end the jail by signalling it: the kernel drops a signal sent from inside
+//!   to a namespace's first process unless it has a handler (`kernel/signal.c`), `SIGKILL`
+//!   included, and the Rust runtime's handlers for `SIGSEGV` and `SIGBUS` put the default back
+//!   and return (`tests/command.rs`, every signal from 1 to 64, twice).
 //! - **Its own host name**, [`HOSTNAME`] (`hostname`).
 //! - **It ends with its parent and with its first process.** `--die-with-parent` kills the jail
 //!   when the process that started bubblewrap dies, `--as-pid-1` included. When the first
@@ -148,9 +152,11 @@
 //!   end, so a bot can hold every slot. That stalls only its own exit.
 //! - **Tested on Linux only,** on x86_64 with bubblewrap 0.13.1 run unprivileged, on this
 //!   project's development machine. CI runs Ubuntu 24.04's bubblewrap, 0.9.0 when this was
-//!   written, and prints its version; every flag the jail uses is in 0.9.0's source. Bubblewrap
-//!   0.12.0 fixed symlinks followed out of the sandbox during setup (GHSA-pxhw-h44j-8pfx); an
-//!   older one is safe only with that fix backported. Not with a setuid bubblewrap, not on
+//!   written, and prints its version; every flag the jail uses is in 0.9.0's source. The man
+//!   page dates none of `--as-pid-1`, `--seccomp`, `--disable-userns`, `--unshare-cgroup` and
+//!   `--hostname`, so the probe fails first, saying which, when `bwrap --help` does not list
+//!   one of them or `--args`. Bubblewrap 0.12.0 fixed symlinks followed out of the sandbox
+//!   during setup (GHSA-pxhw-h44j-8pfx); an older one is safe only with that fix backported. Not with a setuid bubblewrap, not on
 //!   aarch64, and not on macOS or Windows.
 //!
 //! # What the caller must do
