@@ -49,7 +49,10 @@ impl Git {
     /// Runs git in `dir` with `args`, from a cleared environment: the owner's home, the search
     /// path, no terminal prompt and no optional index write. Nothing of the launcher's caller
     /// reaches it, so no `GIT_DIR`, `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_COUNT` points it elsewhere.
-    /// Git reads the system, global, local and worktree config, as the owner's own git does.
+    /// Git reads the system, global, local and worktree config from their default places: the
+    /// system file, `~/.gitconfig` and `~/.config/git/config`. An owner whose own environment
+    /// sets `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` or `GIT_CONFIG_NOSYSTEM`
+    /// has config the launcher does not read: the crate's "Not guaranteed" says so.
     ///
     /// Git runs no program of the owner's: [`NOTHING_RUNS`] turns off the monitor that reading
     /// the index starts, hooks and the untracked cache, and the commands the launcher runs read

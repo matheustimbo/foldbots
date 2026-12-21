@@ -9,17 +9,22 @@
 //! - unresolved: what it names is not known before it runs (a variable, a glob, a nested
 //!   shell). The report lists it by key and origin, never by value, which may hold a secret.
 //!
-//! A command line is split as the shell splits it (`shell`), and each word that is not an
-//! option, a placeholder or a URL is a path relative to the project root, where git runs it,
-//! whether or not the path exists. So a bare word protects a file of that name at the root, and
-//! a word naming a folder protects the folder: `PATH=./bin:$PATH tool` protects `bin` and a
-//! root file `tool`. This over-protects: an alias `!npm test -- src` keeps the bot from writing
-//! `src`, `npm` and `test` at the root, and the report names each. A path that does not exist
+//! A command line resolves only when every part of it is a form `shell` and `shell::classify` list,
+//! and is unresolved otherwise: the reader refuses what it does not model. In a line that resolves,
+//! each word that is not an option, a placeholder or a URL is a path relative to the project root,
+//! where git runs it, whether or not the path exists. So a bare word protects a file of that name
+//! at the root, and a word naming a folder protects the folder: `PATH=./bin:$PATH tool` protects
+//! `bin` and a root file `tool`. This over-protects: an alias `!prettier --check src` keeps the bot from
+//! writing `src` and a root file `prettier`, and the report names each. A path that does not exist
 //! yet is protected at its first missing part, which the bot then cannot make.
 //!
-//! The hooks folder's hook files are read for what they source or run (`hooks`). What a command
-//! goes on to run is not followed further: a hook that runs `npm run lint` runs what
-//! `package.json` says, and `package.json` stays writable.
+//! The hooks folder's hook files are walked like any path and read for what they source or run
+//! (`hooks`). What a command goes on to run is not followed further: a hook that runs `npm run
+//! lint` runs what `package.json` says, and `package.json` stays writable; `npm` itself, like
+//! every build tool and interpreter that takes code, leaves the value unresolved.
+//!
+//! The filter takes UTF-8 paths. A path whose name is not UTF-8 is protected at the folder
+//! above that name, and the value is unresolved.
 //!
 //! The list is a snapshot taken before the bot starts. The bot can write files the snapshot
 //! did not name, and a later read of the config may name more; the launcher reads it again
