@@ -160,6 +160,34 @@ fn each_value_is_protected_outside_or_unresolved() {
     assert!(json.contains("\"format\":2"), "{json}");
 }
 
+/// A2: git reads a `!` only as a value's first character (an alias with a space before its
+/// `!` ran nothing, `exp/a-facts.out`), and strips it only for the keys that take one.
+#[test]
+fn a_bang_counts_only_at_the_start_and_only_where_git_reads_it() {
+    let owner = Owner::new();
+    owner.config(concat!(
+        "[alias]\n\tsp = \" !./spaced\"\n\tbang = !./banged\n\tplain = ./not-run\n",
+        "[core]\n\tpager = !./pager-word\n",
+    ));
+    // The pager has no `!` to strip: the shell runs `!./pager-word` as one path, whose first
+    // part is the folder `!.`.
+    assert_eq!(protected_paths(&owner.find()), ["!.", "banged"]);
+}
+
+/// A shell line must run from the project root, where git runs it: a `cd` elsewhere, or a word
+/// that names the root itself, leaves the value unresolved.
+#[test]
+fn a_cd_elsewhere_or_a_word_naming_the_root_is_unresolved() {
+    let owner = Owner::new();
+    owner.config(concat!(
+        "[alias]\n\tin = !cd sub && ./x\n\ttop = !cd \"$PWD\" && ./y\n",
+        "\tfmt = !prettier --write .\n",
+    ));
+    let report = owner.find();
+    assert_eq!(unresolved_keys(&report), ["alias.fmt", "alias.in"]);
+    assert_eq!(protected_paths(&report), ["prettier", "x", "y"]);
+}
+
 /// A4: a bare or relative word is a path at the root whether or not it exists, and a word that
 /// names a folder protects the folder. A missing path is protected at its first missing part.
 #[test]
