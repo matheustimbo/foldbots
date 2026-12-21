@@ -31,6 +31,7 @@ impl Lab {
         for what in ["project", "state", "exit"] {
             std::fs::create_dir_all(at(what)).unwrap();
         }
+        std::fs::create_dir_all(self.root.join("home")).unwrap();
         private(&at("private"));
         json!({
             "id": id,
@@ -40,7 +41,7 @@ impl Lab {
                 "project": at("project"),
                 "private": at("private"),
                 "state": at("state"),
-                "home": self.root,
+                "home": self.root.join("home"),
                 "provider": "/usr/bin/true",
                 "tools": {"bwrap": "/usr/bin/true", "gitfilter": "/usr/bin/true",
                           "entry": "/usr/bin/true", "git": "/usr/bin/git"},
@@ -185,8 +186,10 @@ fn the_run_folder_is_private_and_named_as_it_resolves() {
     let lab = Lab::new();
     let good = lab.file(vec![lab.bot("a")]);
     lab.load(&good).expect("the control");
-    std::fs::set_permissions(lab.root.join("run"), PermissionsExt::from_mode(0o750)).unwrap();
-    assert!(error(lab.load(&good)).contains("mode 0700"));
+    for mode in [0o750, 0o1700, 0o2700, 0o4700] {
+        std::fs::set_permissions(lab.root.join("run"), PermissionsExt::from_mode(mode)).unwrap();
+        assert!(error(lab.load(&good)).contains("mode 0700"), "{mode:o}");
+    }
     std::fs::set_permissions(lab.root.join("run"), PermissionsExt::from_mode(0o700)).unwrap();
     std::os::unix::fs::symlink(lab.root.join("run"), lab.root.join("alias")).unwrap();
     let mut file = good.clone();
@@ -540,4 +543,318 @@ fn a_bots_own_places_are_apart_but_read_only_paths_may_meet() {
         "{:?}",
         config.refused
     );
+}
+
+/// The field names a type's derived `Deserialize` reads, as serde hands them to the format.
+fn fields<T: serde::de::DeserializeOwned>() -> Vec<&'static str> {
+    use serde::de::{Error, Visitor};
+    struct Probe<'a>(&'a mut Vec<&'static str>);
+    impl<'de> serde::Deserializer<'de> for Probe<'_> {
+        type Error = serde::de::value::Error;
+        fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Self::Error> {
+            Err(Self::Error::custom("not a struct"))
+        }
+        fn deserialize_struct<V: Visitor<'de>>(
+            self,
+            _: &'static str,
+            fields: &'static [&'static str],
+            _: V,
+        ) -> Result<V::Value, Self::Error> {
+            self.0.extend(fields);
+            Err(Self::Error::custom("probed"))
+        }
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf
+            option unit unit_struct newtype_struct seq tuple tuple_struct map enum identifier
+            ignored_any
+        }
+    }
+    let mut found = Vec::new();
+    let _ = T::deserialize(Probe(&mut found));
+    assert!(
+        !found.is_empty(),
+        "{} is not a struct",
+        std::any::type_name::<T>()
+    );
+    found.sort_unstable();
+    found
+}
+
+/// Every field of the launcher's settings is one the service reads into its own type, or one
+/// it writes itself: a field the launcher gains fails this until the service reads it. The
+/// same for the launcher's tools.
+#[test]
+fn the_service_reads_every_field_of_the_launchers_settings() {
+    let mut read = fields::<LaunchFile>();
+    read.extend(SERVICE_OWNED);
+    read.sort_unstable();
+    assert_eq!(read, fields::<launch::settings::Settings>());
+    let mut tools = TOOLS.to_vec();
+    tools.sort_unstable();
+    assert_eq!(tools, fields::<launch::settings::Tools>());
+}
+
+/// The settings the service writes carry every field of the launcher's settings, each from the
+/// checked value, when the owner sets every optional one; and the launcher's own checks of the
+/// settings, `protect` among them, pass.
+#[test]
+fn the_written_settings_carry_every_field_checked() {
+    let lab = Lab::new();
+    let mut a = lab.bot("a");
+    let shown = lab.root.join("shown");
+    std::fs::create_dir(&shown).unwrap();
+    a["launch"]["inside"] = json!("/work/a");
+    a["launch"]["read_only"] = json!([shown]);
+    a["launch"]["env"] = json!([["TZ", "UTC"]]);
+    a["launch"]["protect"] = json!(["engine.json"]);
+    a["launch"]["path"] = json!(["/usr/bin", "/bin"]);
+    a["launch"]["label"] = json!("lab-a");
+    a["launch"]["tools"]["fusermount"] = json!("/usr/bin/true");
+    let config = lab.load(&lab.file(vec![a])).unwrap();
+    let bot = &config.bots[0];
+    let written = crate::bot::written(&bot.launch, &bot.socket_dir, &["engine".into()]);
+    let mut keys: Vec<&str> = written
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, fields::<launch::settings::Settings>());
+    let tools: Vec<&str> = written["tools"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(tools.len(), TOOLS.len(), "{tools:?}");
+    assert_eq!(written["home"], json!(lab.root.join("home")));
+    assert_eq!(written["label"], json!("lab-a"));
+}
+
+/// A bot's home at, below or bound from a place of any bot, its own included, refuses that bot:
+/// the owner's git reads its settings from there, outside every jail. Places below a home load.
+#[test]
+fn a_home_at_or_below_a_bots_place_refuses_that_bot() {
+    let lab = Lab::new();
+    let b = lab.bot("b");
+    let below = lab.root.join("b-state/home");
+    std::fs::create_dir(&below).unwrap();
+    for home in [
+        lab.root.join("b-state"),
+        below,
+        lab.root.join("a-state"),
+        lab.root.join("b-project"),
+    ] {
+        let mut a = lab.bot("a");
+        a["launch"]["home"] = json!(home);
+        let config = lab.load(&lab.file(vec![a, b.clone()])).unwrap();
+        let ids: Vec<&str> = config.bots.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(ids, ["b"], "{}: {:?}", home.display(), config.refused);
+        let reason = &config.refused[0].reason;
+        assert!(
+            reason.contains("launch.home") && reason.contains("is or is held by"),
+            "{reason}"
+        );
+    }
+    // The places of a bot below its home.
+    let home = lab.root.join("owner");
+    std::fs::create_dir(&home).unwrap();
+    let mut c = lab.bot("c");
+    for (field, name) in [("project", "c-project"), ("state", "c-state")] {
+        std::fs::create_dir(home.join(name)).unwrap();
+        c["launch"][field] = json!(home.join(name));
+    }
+    c["launch"]["home"] = json!(home);
+    let config = lab.load(&lab.file(vec![c])).unwrap();
+    assert!(config.refused.is_empty(), "{:?}", config.refused);
+}
+
+/// A sticky folder of root's that everyone writes, such as the system's temporary folder.
+fn sticky_folder() -> PathBuf {
+    let tmp = std::env::temp_dir().canonicalize().unwrap();
+    let meta = std::fs::metadata(&tmp).unwrap();
+    assert!(
+        meta.mode() & 0o1002 == 0o1002 && meta.uid() == 0,
+        "this test needs {} to be root's, sticky and open to all, as /tmp is",
+        tmp.display()
+    );
+    tmp
+}
+
+/// An owner's path whose own folder others can write is refused even when that folder has the
+/// sticky bit: a program, a policy or a home there can be removed by its owner and replaced
+/// later by another user's file of the same name, which no check after load sees. The same
+/// path in a folder of the owner's loads.
+#[test]
+fn an_owner_path_in_a_folder_others_write_is_refused_even_sticky() {
+    let lab = Lab::new();
+    let tmp = sticky_folder();
+    let planted = tempfile::Builder::new().tempfile_in(&tmp).unwrap();
+    std::fs::copy("/usr/bin/true", planted.path()).unwrap();
+    std::fs::set_permissions(planted.path(), PermissionsExt::from_mode(0o700)).unwrap();
+    let tools = lab.root.join("tools");
+    private(&tools);
+    let mut file = lab.file(vec![lab.bot("a")]);
+    file["launcher"] = json!(program(&tools.join("launcher")));
+    lab.load(&file).expect("the control");
+    file["launcher"] = json!(planted.path());
+    let said = error(lab.load(&file));
+    assert!(said.contains("the sticky bit or not"), "{said}");
+
+    // The lab's own folder sits in the temporary folder: as a home it is refused.
+    let mut a = lab.bot("a");
+    a["launch"]["home"] = json!(lab.root);
+    let config = lab.load(&lab.file(vec![a])).unwrap();
+    assert!(
+        config.refused[0].reason.contains("the sticky bit or not"),
+        "{:?}",
+        config.refused
+    );
+}
+
+/// Paths are compared as bytes: a doubled slash, a `.` part or a trailing slash is refused, in a
+/// place that exists and in a socket folder not made yet, and in an owner's path, which the
+/// operating system would all read as the plain spelling.
+#[test]
+fn paths_are_judged_as_bytes() {
+    let lab = Lab::new();
+    let spelled = |path: &Path, how: &str| -> Value {
+        let text = path.to_str().unwrap();
+        let (head, leaf) = text.rsplit_once('/').unwrap();
+        json!(match how {
+            "double" => format!("{head}//{leaf}"),
+            "dot" => format!("{head}/./{leaf}"),
+            _ => format!("{text}/"),
+        })
+    };
+    for how in ["double", "dot", "trailing"] {
+        for pointer in ["/launch/state", "/launch/project", "/socket_dir"] {
+            let mut a = lab.bot("a");
+            let plain = PathBuf::from(a.pointer(pointer).unwrap().as_str().unwrap());
+            let plain = if pointer == "/socket_dir" {
+                plain.join("not-made-yet")
+            } else {
+                plain
+            };
+            *a.pointer_mut(pointer).unwrap() = spelled(&plain, how);
+            let config = lab.load(&lab.file(vec![a])).unwrap();
+            assert!(config.bots.is_empty(), "{how} {pointer}");
+            let reason = &config.refused[0].reason;
+            assert!(
+                reason.contains("byte for byte") || reason.contains("repeated `/`"),
+                "{how} {pointer}: {reason}"
+            );
+        }
+        let mut file = lab.file(vec![lab.bot("a")]);
+        file["policy"] = spelled(&lab.root.join("policy.json"), how);
+        let said = error(lab.load(&file));
+        assert!(said.contains("byte for byte"), "{how} policy: {said}");
+    }
+}
+
+/// `launch.env` holds what the jail takes, refused at load: a name given twice, a value with a
+/// NUL or a line break, and a value past the bound. A value at the bound loads.
+#[test]
+fn launch_env_is_judged_at_load_as_the_jail_judges_it() {
+    let lab = Lab::new();
+    let at_bound = "x".repeat(MAX_ENV_VALUE);
+    let past = "x".repeat(MAX_ENV_VALUE + 1);
+    for (env, said) in [
+        (json!([["TZ", "UTC"], ["TZ", "UTC"]]), "TZ"),
+        (json!([["TZ", "U\u{0}TC"]]), "NUL"),
+        (json!([["TZ", "UTC\nLD_PRELOAD=/x"]]), "line break"),
+        (json!([["TZ", "UTC\r"]]), "line break"),
+        (json!([["TZ", past]]), "past 4096"),
+    ] {
+        let mut a = lab.bot("a");
+        a["launch"]["env"] = env.clone();
+        let config = lab.load(&lab.file(vec![a])).unwrap();
+        assert!(config.bots.is_empty(), "{env}");
+        assert!(
+            config.refused[0].reason.contains(said),
+            "{env}: {:?}",
+            config.refused
+        );
+    }
+    let mut a = lab.bot("a");
+    a["launch"]["env"] = json!([["TZ", at_bound]]);
+    let config = lab.load(&lab.file(vec![a])).unwrap();
+    assert!(config.refused.is_empty(), "{:?}", config.refused);
+}
+
+/// The paths inside the jail are spelled plainly, the search path is the launcher's rule, and
+/// the label holds no line break: each refused at load, never at the first provider start.
+#[test]
+fn the_other_launcher_fields_are_judged_at_load() {
+    let lab = Lab::new();
+    for (pointer, value, said) in [
+        ("inside", json!("/work//a"), "repeated `/`"),
+        ("provider", json!("/usr/bin/./true"), "with no `.`"),
+        ("path", json!(["/home"]), "search path"),
+        ("label", json!("a\nb"), "line break"),
+    ] {
+        let mut a = lab.bot("a");
+        a["launch"][pointer] = value.clone();
+        let config = lab.load(&lab.file(vec![a])).unwrap();
+        assert!(config.bots.is_empty(), "{pointer} {value}");
+        assert!(
+            config.refused[0].reason.contains(said),
+            "{pointer} {value}: {:?}",
+            config.refused
+        );
+    }
+}
+
+/// The policy is judged again at each read, by its open descriptor: a mode others may write, a
+/// second name, or another file in its place with another mode is refused; the same file as at
+/// load opens.
+#[test]
+fn the_policy_is_judged_again_by_its_descriptor() {
+    let lab = Lab::new();
+    let config = lab.load(&lab.file(vec![lab.bot("a")])).unwrap();
+    let policy = lab.root.join("policy.json");
+    config.policy.open().expect("the file checked at load");
+    std::fs::set_permissions(&policy, PermissionsExt::from_mode(0o666)).unwrap();
+    let said = config.policy.open().unwrap_err();
+    assert!(said.contains("not the file checked at start"), "{said}");
+    std::fs::set_permissions(&policy, PermissionsExt::from_mode(0o644)).unwrap();
+    config.policy.open().expect("as at load again");
+    std::fs::hard_link(&policy, lab.root.join("second-name")).unwrap();
+    assert!(config.policy.open().is_err(), "a second name");
+    std::fs::remove_file(lab.root.join("second-name")).unwrap();
+    std::fs::remove_file(&policy).unwrap();
+    std::fs::write(&policy, "{}").unwrap();
+    std::fs::set_permissions(&policy, PermissionsExt::from_mode(0o600)).unwrap();
+    assert!(config.policy.open().is_err(), "another file, another mode");
+    std::fs::remove_file(&policy).unwrap();
+    std::os::unix::fs::symlink(lab.root.join("key"), &policy).unwrap();
+    assert!(config.policy.open().is_err(), "a link");
+}
+
+/// An overlay or FUSE mount at a path, or below it, is found, and no other type is taken for
+/// one. The mounts themselves are made in the node suite (`e2e/bound.rs`), all but the FUSE one.
+#[test]
+fn a_mount_another_folder_or_a_program_supplies_is_found_at_or_below() {
+    for (kind, found) in [
+        ("overlay", true),
+        ("fuse", true),
+        ("fuse.sshfs", true),
+        ("fuseblk", true),
+        ("btrfs", false),
+        ("tmpfs", false),
+        ("fusectl", false),
+    ] {
+        let info = format!(
+            "26 1 0:32 / / rw - ext4 /dev/sda rw\n40 26 0:77 / /a/b rw - {kind} source rw\n"
+        );
+        let at = |path: &str| {
+            super::layered_at_or_below(info.as_bytes(), Path::new(path)).map(|(at, _)| at)
+        };
+        let expected = found.then(|| PathBuf::from("/a/b"));
+        assert_eq!(at("/a"), expected, "{kind}, below");
+        assert_eq!(at("/a/b"), expected, "{kind}, at");
+        assert_eq!(at("/a/b/c").is_some(), found, "{kind}, on it");
+        assert_eq!(at("/a/other"), None, "{kind}, beside");
+    }
 }

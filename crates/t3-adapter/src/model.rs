@@ -103,7 +103,10 @@ pub struct EnvironmentDescriptor {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
-    pub provider_instances: BTreeMap<ProviderInstanceId, ProviderInstance>,
+    /// Each instance as JSON, not as a [`ProviderInstance`]: an owner's instance of a shape this
+    /// crate does not know must not fail the read. It is for reading only. A number past 64 bits
+    /// loses digits here, so an instance the adapter did not write is never sent back.
+    pub provider_instances: BTreeMap<ProviderInstanceId, serde_json::Value>,
 }
 
 /// One provider instance in T3 Code's settings: a driver and where its binary and home live.

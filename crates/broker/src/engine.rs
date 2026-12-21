@@ -236,23 +236,31 @@ pub trait Provision: Send + Sync + 'static {
     fn descriptors_per_call(&self) -> usize;
 
     /// Starts `bot`'s threads with `start` from now on, in place of the provider's own program.
-    /// A failure leaves the engine as it was, or with no way to start the bot's provider at all.
+    /// A registration the engine already holds under `bot`'s name that starts another program is
+    /// not the caller's: it stays as it is, and the call fails. A failure leaves the engine as it
+    /// was, or with no way to start the bot's provider at all.
     fn register(
         &self,
         bot: &BotId,
         start: &ProviderStart,
     ) -> impl Future<Output = Result<(), EngineError>> + Send;
 
-    /// Every registration [`Provision::register`] made that the engine still holds, by any node:
-    /// the bot and the program it starts. A registration the engine holds under a name
-    /// `register` never gives is not listed.
+    /// Every registration under a name [`Provision::register`] gives that the engine holds, by
+    /// any node or by hand: the bot and the program it starts, an empty path when it names none
+    /// the engine can read. A registration under a name `register` never gives is not listed.
     fn registered(
         &self,
     ) -> impl Future<Output = Result<Vec<(BotId, ProviderStart)>, EngineError>> + Send;
 
-    /// Withdraws `bot`'s registration: the engine no longer starts its threads with a node's
-    /// program. A bot with none succeeds. A failure may leave the registration in place.
-    fn unregister(&self, bot: &BotId) -> impl Future<Output = Result<(), EngineError>> + Send;
+    /// Withdraws `bot`'s registration when it starts `start`: the engine no longer starts its
+    /// threads with that program. A bot with none succeeds. A registration under `bot`'s name
+    /// that starts any other program is not the caller's, stays, and fails the call. A failure
+    /// may leave the registration in place.
+    fn unregister(
+        &self,
+        bot: &BotId,
+        start: &ProviderStart,
+    ) -> impl Future<Output = Result<(), EngineError>> + Send;
 }
 
 #[cfg(test)]

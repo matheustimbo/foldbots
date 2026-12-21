@@ -413,7 +413,10 @@ impl Lab {
         };
         within(
             "install the scripted provider",
-            admin.call(UpdateSettings { patch }),
+            admin.call(UpdateSettings {
+                patch,
+                ..UpdateSettings::default()
+            }),
         )
         .await
         .expect("server.updateSettings");
@@ -772,6 +775,39 @@ pub async fn send_frame(socket: &mut RawSocket, frame: serde_json::Value) {
         ))
         .await
         .expect("send frame");
+}
+
+/// Sends one request on a raw socket, its payload as the text given, and returns the text of the
+/// message that holds its answer: the bytes T3 Code wrote, before any decoder.
+pub async fn call_as_text(socket: &mut RawSocket, id: u32, tag: &str, payload: &str) -> String {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let request = format!(
+        r#"{{"_tag":"Request","id":"{id}","tag":"{tag}","payload":{payload},"headers":[]}}"#
+    );
+    socket.send(Message::text(request)).await.expect("send");
+    let id = id.to_string();
+    loop {
+        let message = within("an answer", socket.next())
+            .await
+            .expect("socket open")
+            .expect("socket readable");
+        let Message::Text(text) = message else {
+            continue;
+        };
+        let read = serde_json::from_str(&text).expect("frame is JSON");
+        let frames = match read {
+            serde_json::Value::Array(frames) => frames,
+            frame => vec![frame],
+        };
+        if let Some(exit) = frames
+            .iter()
+            .find(|f| f["_tag"] == "Exit" && f["requestId"] == id.as_str())
+        {
+            assert!(exit["exit"]["_tag"] == "Success", "T3 Code refused {tag}");
+            return text.to_string();
+        }
+    }
 }
 
 /// The frames of the next text message on a raw socket.

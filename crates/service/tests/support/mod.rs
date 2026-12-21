@@ -198,10 +198,17 @@ impl Provision for LabEngine {
         if self.refuse.iter().any(|b| b == bot.as_str()) {
             return Err(EngineError);
         }
-        self.registered
+        let mut registered = self
+            .registered
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(bot.as_str().to_owned(), start.program.clone());
+            .unwrap_or_else(PoisonError::into_inner);
+        if registered
+            .get(bot.as_str())
+            .is_some_and(|program| *program != start.program)
+        {
+            return Err(EngineError);
+        }
+        registered.insert(bot.as_str().to_owned(), start.program.clone());
         Ok(())
     }
 
@@ -214,16 +221,22 @@ impl Provision for LabEngine {
             .collect())
     }
 
-    async fn unregister(&self, bot: &BotId) -> Result<(), EngineError> {
+    async fn unregister(&self, bot: &BotId, start: &ProviderStart) -> Result<(), EngineError> {
         self.seen.push(format!("unregister {bot}"));
         if self.refuse_unregister.iter().any(|b| b == bot.as_str()) {
             return Err(EngineError);
         }
-        self.registered
+        let mut registered = self
+            .registered
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(bot.as_str());
-        Ok(())
+            .unwrap_or_else(PoisonError::into_inner);
+        match registered.get(bot.as_str()) {
+            Some(program) if *program != start.program => Err(EngineError),
+            _ => {
+                registered.remove(bot.as_str());
+                Ok(())
+            }
+        }
     }
 }
 

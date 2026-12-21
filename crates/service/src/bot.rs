@@ -13,9 +13,9 @@ use node::{
     Credential, Exit, ExitConfig, Limits, ModelPolicy, SOCKET_NAME, ToolsEndpoint, Upstream,
     UpstreamAuth,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-use crate::config::{BotConfig, Config, ProviderKind};
+use crate::config::{BotConfig, Config, Launch, ProviderKind};
 
 /// The loopback port the jail's entry listens on inside every bot's jail. Each jail has its own
 /// network namespace, so one fixed port serves them all.
@@ -128,7 +128,13 @@ pub async fn start<T: ToolsEndpoint, E: Provision>(
     // Dropped on any failure below, it takes its socket with it.
     let exit = Exit::open(exit_config(bot, config, credential)?, tools)
         .map_err(|e| format!("the exit: {e}"))?;
-    launch::settings::Settings::load(&settings_path).map_err(|e| e.to_string())?;
+    // The launcher's own checks, the jail's among them, so nothing is registered that would fail
+    // at every launch. They run the owner's git, so not on the runtime's own threads.
+    let loaded = launch::settings::Settings::load(&settings_path).map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || launch::run::check(&loaded))
+        .await
+        .map_err(|e| format!("the launcher's checks: {e}"))?
+        .map_err(|e| e.to_string())?;
     write(
         folder,
         PROGRAM,
@@ -145,7 +151,7 @@ pub async fn start<T: ToolsEndpoint, E: Provision>(
     })
 }
 
-/// The bot's launcher settings: the owner's, with its checked tools and what the service owns.
+/// The bot's launcher settings, or why the engine cannot run it confined.
 fn settings<E: Provision>(bot: &BotConfig, engine: &E) -> Result<Value, String> {
     let ProviderKind::ClaudeCode = bot.provider;
     if let ToolServerChannel::Other(how) = engine.tool_server_channel() {
@@ -163,8 +169,17 @@ fn settings<E: Provision>(bot: &BotConfig, engine: &E) -> Result<Value, String> 
                 .into(),
         );
     }
-    let mut launch = bot.launch.clone();
-    let mut env = owner_variables(launch.remove("env"))?;
+    Ok(written(&bot.launch, &bot.socket_dir, &servers))
+}
+
+/// The launcher settings the service writes: every field of `launch`, each from its checked
+/// value, the variables the service sets, and the fields the service owns.
+pub(crate) fn written(launch: &Launch, socket_dir: &Path, servers: &[String]) -> Value {
+    let mut env: Vec<Value> = launch
+        .env
+        .iter()
+        .map(|(name, value)| json!([name, value]))
+        .collect();
     let path = launch::tools::DEFAULT_PATH.join(":");
     env.extend([
         json!([
@@ -175,61 +190,34 @@ fn settings<E: Provision>(bot: &BotConfig, engine: &E) -> Result<Value, String> 
         json!(["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"]),
         json!(["PATH", path]),
     ]);
-    let tools: serde_json::Map<String, Value> = bot
+    let tools: Map<String, Value> = launch
         .tools
         .iter()
         .map(|(name, path)| ((*name).to_owned(), json!(path.path())))
         .collect();
-    launch.insert("tools".into(), Value::Object(tools));
-    launch.insert("env".into(), Value::Array(env));
-    launch.insert("socket".into(), json!(bot.socket_dir.join(SOCKET_NAME)));
-    launch.insert("port".into(), json!(PROVIDER_PORT));
-    launch.insert("strip_mcp_servers".into(), json!(servers));
-    Ok(Value::Object(launch))
-}
-
-/// The owner's `launch.env`: `[name, value]` pairs of strings, each name in
-/// [`OWNER_VARIABLES`].
-fn owner_variables(env: Option<Value>) -> Result<Vec<Value>, String> {
-    let pairs = match env {
-        None => return Ok(Vec::new()),
-        Some(Value::Array(pairs)) => pairs,
-        Some(_) => return Err("launch.env is not a list of [name, value] pairs".into()),
-    };
-    for pair in &pairs {
-        let Some([name, value]) = pair.as_array().map(Vec::as_slice) else {
-            return Err("launch.env holds an entry that is not a [name, value] pair".into());
-        };
-        let Some(name) = name.as_str() else {
-            return Err(format!(
-                "launch.env names a variable that is not a string: {name}"
-            ));
-        };
-        if name.contains(['=', '\0']) {
-            return Err(format!(
-                "launch.env names {:?}, which holds '=' or a NUL",
-                name.escape_debug().to_string()
-            ));
-        }
-        if !value.is_string() {
-            return Err(format!(
-                "launch.env gives {name} a value that is not a string"
-            ));
-        }
-        if SERVICE_VARIABLES.contains(&name) {
-            return Err(format!(
-                "launch.env sets {name}, which the service sets for the provider"
-            ));
-        }
-        if !OWNER_VARIABLES.contains(&name) {
-            return Err(format!(
-                "launch.env sets {name}, which is not among the variables a bot's provider may \
-                 be given: {}",
-                OWNER_VARIABLES.join(", ")
-            ));
-        }
+    let mut out = Map::new();
+    out.insert("project".into(), json!(launch.project));
+    if let Some(inside) = &launch.inside {
+        out.insert("inside".into(), json!(inside));
     }
-    Ok(pairs)
+    out.insert("private".into(), json!(launch.private));
+    out.insert("state".into(), json!(launch.state));
+    out.insert("home".into(), json!(launch.home.path()));
+    out.insert("read_only".into(), json!(launch.read_only));
+    out.insert("env".into(), Value::Array(env));
+    out.insert("provider".into(), json!(launch.provider));
+    out.insert("protect".into(), json!(launch.protect));
+    if let Some(path) = &launch.path {
+        out.insert("path".into(), json!(path));
+    }
+    if let Some(label) = &launch.label {
+        out.insert("label".into(), json!(label));
+    }
+    out.insert("tools".into(), Value::Object(tools));
+    out.insert("socket".into(), json!(socket_dir.join(SOCKET_NAME)));
+    out.insert("port".into(), json!(PROVIDER_PORT));
+    out.insert("strip_mcp_servers".into(), json!(servers));
+    Value::Object(out)
 }
 
 /// `exec`s the launcher with the settings and every argument the engine gave, each quoted for
@@ -256,10 +244,10 @@ pub fn folder(run: &Path, id: &str) -> Result<PathBuf, String> {
     let meta = std::fs::symlink_metadata(&folder).map_err(|e| e.to_string())?;
     if !meta.is_dir()
         || meta.uid() != rustix::process::geteuid().as_raw()
-        || meta.mode() & 0o077 != 0
+        || meta.mode() & 0o7077 != 0
     {
         return Err(format!(
-            "{} must be a folder of this user's, mode 0700",
+            "{} must be a folder of this user's, mode 0700, with no set-id or sticky bit",
             folder.display()
         ));
     }

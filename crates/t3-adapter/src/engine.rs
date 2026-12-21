@@ -27,12 +27,17 @@
 //!
 //! - **Registering** a bot ([`broker::Provision`]) writes the provider instance
 //!   [`instance_for`] names into T3 Code's settings: the `claudeAgent` driver, on, with the
-//!   node's program as its binary. It reads the settings first and writes them back whole with
-//!   that one instance set, so the owner's other instances stay, every field of theirs kept as
-//!   read, those the adapter does not know included; an owner who edits the settings between
-//!   the read and the write loses that edit. **Withdrawing** reads and writes the same way, less
-//!   the bot's instance. **Listing** the registrations reads every instance whose id starts with
-//!   [`INSTANCE_PREFIX`], with its binary. The session needs `settings:write` and
+//!   node's program as its binary. T3 Code 0.1.17 takes a change to one instance
+//!   ([`ProviderInstanceMutation`]), so the adapter sends that instance alone and no other
+//!   instance ever leaves T3 Code's own settings. A name nobody holds is *created*, which T3 Code
+//!   refuses if the name was taken meanwhile. A name whose instance starts this node's program is
+//!   set again. A name whose instance starts another program is not this node's: registering
+//!   refuses and leaves it.
+//!   **Withdrawing** removes the bot's instance, only when it starts the program the node names.
+//!   T3 Code has no conditional change, so an owner who puts their own instance under a bot's
+//!   name between the adapter's read and its set or removal loses it.
+//!   **Listing** the registrations reads, of every instance whose id starts with
+//!   [`INSTANCE_PREFIX`], its binary alone. The session needs `settings:write` and
 //!   `providers:manage` besides `orchestration:read` and `orchestration:operate`.
 //! - **The tool server** T3 Code hands a `claudeAgent` provider is [`TOOL_SERVER`], with a bearer
 //!   token in its headers. T3 Code 0.1.17 hands it on the provider's standard input
@@ -50,7 +55,8 @@
 //! answers in constant time whether a thread exists, or a listing of a project's thread ids the
 //! adapter could cache; no such call exists in 0.1.17.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 
 use broker::{
     BotId, Engine, EngineError, Launch, Message, ProviderStart, Provision, Role, Slot, ThreadEntry,
@@ -71,8 +77,8 @@ use crate::model::{
     self, Actor, CreationSource, ProviderInstance, ProviderInstanceConfig, ThreadProjection,
 };
 use crate::rpc::{
-    DispatchCommand, GetSettings, GetThreadProjection, GetThreadSummary, SettingsPatch,
-    UpdateSettings,
+    DispatchCommand, GetSettings, GetThreadProjection, GetThreadSummary, ProviderInstanceMutation,
+    SettingsPatch, UpdateSettings,
 };
 
 /// The title of a launched thread whose bot gave none.
@@ -204,49 +210,69 @@ impl Provision for T3Engine {
     }
 
     async fn register(&self, bot: &BotId, start: &ProviderStart) -> Result<(), EngineError> {
-        let mut instances = self.instances().await?;
-        instances.insert(
-            instance_for(bot),
-            ProviderInstance {
-                driver: BOT_DRIVER.into(),
-                enabled: true,
-                config: Some(ProviderInstanceConfig {
-                    binary_path: Some(start.program.clone()),
-                    ..ProviderInstanceConfig::default()
-                }),
-                extra: serde_json::Map::new(),
+        let instance_id = instance_for(bot);
+        let instance = ProviderInstance {
+            driver: BOT_DRIVER.into(),
+            enabled: true,
+            config: Some(ProviderInstanceConfig {
+                binary_path: Some(start.program.clone()),
+                ..ProviderInstanceConfig::default()
+            }),
+            extra: serde_json::Map::new(),
+        };
+        let change = match self.instances().await?.get(&instance_id) {
+            None => ProviderInstanceMutation::Create {
+                instance_id,
+                instance,
             },
-        );
-        self.write_instances(instances).await
+            Some(held) if starts(held, start) => ProviderInstanceMutation::Upsert {
+                instance_id,
+                instance,
+            },
+            Some(_) => return Err(EngineError),
+        };
+        self.change(change).await
     }
 
     async fn registered(&self) -> Result<Vec<(BotId, ProviderStart)>, EngineError> {
         Ok(self
             .instances()
             .await?
-            .into_iter()
-            .filter_map(|(id, instance)| {
+            .iter()
+            .filter_map(|(id, held)| {
                 let bot = id.as_str().strip_prefix(INSTANCE_PREFIX)?;
-                let program = instance.config?.binary_path?;
+                let program = program_of(held).unwrap_or_default();
                 Some((BotId::new(bot), ProviderStart { program }))
             })
             .collect())
     }
 
-    async fn unregister(&self, bot: &BotId) -> Result<(), EngineError> {
-        let mut instances = self.instances().await?;
-        if instances.remove(&instance_for(bot)).is_none() {
-            return Ok(());
+    async fn unregister(&self, bot: &BotId, start: &ProviderStart) -> Result<(), EngineError> {
+        let instance_id = instance_for(bot);
+        match self.instances().await?.get(&instance_id) {
+            None => Ok(()),
+            Some(held) if starts(held, start) => {
+                self.change(ProviderInstanceMutation::Remove { instance_id })
+                    .await
+            }
+            Some(_) => Err(EngineError),
         }
-        self.write_instances(instances).await
     }
 }
 
+/// The program an instance starts, if it names one.
+fn program_of(instance: &Value) -> Option<PathBuf> {
+    instance["config"]["binaryPath"].as_str().map(PathBuf::from)
+}
+
+/// Whether an instance starts the program the node made, which is what makes it the node's.
+fn starts(instance: &Value, start: &ProviderStart) -> bool {
+    program_of(instance).as_ref() == Some(&start.program)
+}
+
 impl T3Engine {
-    /// Every provider instance in T3 Code's settings, each with the fields it holds.
-    async fn instances(
-        &self,
-    ) -> Result<std::collections::BTreeMap<ProviderInstanceId, ProviderInstance>, EngineError> {
+    /// Every provider instance in T3 Code's settings.
+    async fn instances(&self) -> Result<BTreeMap<ProviderInstanceId, Value>, EngineError> {
         self.client
             .call(GetSettings {})
             .await
@@ -254,16 +280,13 @@ impl T3Engine {
             .map_err(|_| EngineError)
     }
 
-    /// Writes `instances` as T3 Code's whole list of provider instances.
-    async fn write_instances(
-        &self,
-        instances: std::collections::BTreeMap<ProviderInstanceId, ProviderInstance>,
-    ) -> Result<(), EngineError> {
-        let patch = SettingsPatch {
-            provider_instances: Some(instances),
-        };
+    /// Changes one provider instance and names no other.
+    async fn change(&self, change: ProviderInstanceMutation) -> Result<(), EngineError> {
         self.client
-            .call(UpdateSettings { patch })
+            .call(UpdateSettings {
+                patch: SettingsPatch::default(),
+                provider_instance_mutation: Some(change),
+            })
             .await
             .map(|_| ())
             .map_err(|_| EngineError)

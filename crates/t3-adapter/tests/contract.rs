@@ -57,6 +57,11 @@ fn outcome<T>(result: &Result<T, T3Error>) -> &'static str {
     }
 }
 
+/// The provider instance `id` in `settings`, in the adapter's own type.
+fn typed(settings: &Settings, id: &ProviderInstanceId) -> Option<ProviderInstance> {
+    serde_json::from_value(settings.provider_instances.get(id)?.clone()).ok()
+}
+
 /// The one request in `requests`.
 fn only(requests: Vec<PendingRequest>) -> PendingRequest {
     let count = requests.len();
@@ -661,12 +666,15 @@ async fn a_provider_instance_written_to_settings_reads_back() {
             provider_instances: Some(BTreeMap::from([(id.clone(), instance.clone())])),
         };
         let written = admin
-            .call(UpdateSettings { patch })
+            .call(UpdateSettings {
+                patch,
+                ..UpdateSettings::default()
+            })
             .await
             .expect("server.updateSettings");
         assert_sent!(
-            written.provider_instances.get(&id),
-            Some(&instance),
+            typed(&written, &id),
+            Some(instance.clone()),
             "the written instance"
         );
 
@@ -674,11 +682,7 @@ async fn a_provider_instance_written_to_settings_reads_back() {
             .call(GetSettings {})
             .await
             .expect("server.getSettings");
-        assert_sent!(
-            read.provider_instances.get(&id),
-            Some(&instance),
-            "the instance read back"
-        );
+        assert_sent!(typed(&read, &id), Some(instance), "the instance read back");
         lab.finish().await;
     })
     .await;

@@ -19,6 +19,8 @@ broker = { path = "../broker" }
 launch = { path = "../launch" }
 # The exit.
 node = { path = "../node" }
+# The jail's own rules for a provider's environment and a path's spelling, reused at load.
+jail = { path = "../jail" }
 # File owners and modes, the descriptor limit.
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 # The configuration file.

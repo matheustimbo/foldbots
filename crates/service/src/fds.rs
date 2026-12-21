@@ -21,7 +21,7 @@ pub const RESERVE: usize = 128;
 
 /// One bot's worst case: its exit's, and its engine calls' at the bound.
 pub fn per_bot(per_engine_call: usize) -> usize {
-    PER_EXIT + per_engine_call * broker::MAX_ENGINE_CALLS_PER_BOT
+    PER_EXIT.saturating_add(per_engine_call.saturating_mul(broker::MAX_ENGINE_CALLS_PER_BOT))
 }
 
 /// What the process may still open for bots.
@@ -61,4 +61,17 @@ fn open() -> usize {
         // The listing's own handle is one of them.
         .map(|entries| entries.count().saturating_sub(1))
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    /// An engine's share counts, and no claim of one overflows the sum.
+    #[test]
+    fn a_bots_share_holds_its_engine_calls_and_saturates() {
+        assert_eq!(
+            super::per_bot(8),
+            super::PER_EXIT + 8 * broker::MAX_ENGINE_CALLS_PER_BOT
+        );
+        assert_eq!(super::per_bot(usize::MAX), usize::MAX);
+    }
 }

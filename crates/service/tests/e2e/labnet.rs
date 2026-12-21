@@ -351,8 +351,11 @@ impl Provision for RemoteEngine {
             .collect())
     }
 
-    async fn unregister(&self, bot: &BotId) -> Result<(), EngineError> {
-        self.call("unregister", Some(bot), "").await.map(|_| ())
+    async fn unregister(&self, bot: &BotId, start: &ProviderStart) -> Result<(), EngineError> {
+        let program = start.program.display().to_string();
+        self.call("unregister", Some(bot), &program)
+            .await
+            .map(|_| ())
     }
 }
 

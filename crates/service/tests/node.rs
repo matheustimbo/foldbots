@@ -349,10 +349,30 @@ async fn an_entry_named_like_the_services_own_that_is_not_its_file_is_left() {
     }
 }
 
+/// Which list each bot is in, and that none is in two.
+fn listed(node: &Node<LabEngine>) -> [Vec<String>; 3] {
+    let mut lists = [
+        node.serving().iter().map(|(b, _)| b.to_string()).collect(),
+        node.refused()
+            .iter()
+            .map(|r| r.bot.clone())
+            .collect::<Vec<_>>(),
+        node.withdrawn().iter().map(|b| b.to_string()).collect(),
+    ];
+    let mut all: Vec<&String> = lists.iter().flatten().collect();
+    let count = all.len();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), count, "a bot in two lists: {lists:?}");
+    lists.iter_mut().for_each(|l| l.sort_unstable());
+    lists
+}
+
 /// A bot that does not run now leaves nothing to start: its files from an earlier run go and
 /// its registration is withdrawn, whether it is refused at load, waits for descriptor room, is
-/// refused in its run folder, or is gone from the configuration. A registration of another
-/// node's program stays.
+/// refused in its run folder, or is gone from the configuration. Only the last is said to be
+/// withdrawn: the others are refused, and the reason says so. A registration of another node's
+/// program stays.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bot_that_does_not_run_now_is_withdrawn() {
     let lab = Lab::new();
@@ -372,9 +392,13 @@ async fn a_bot_that_does_not_run_now_is_withdrawn() {
     let config = lab.config(&lab.file(vec![lab.bot("a"), c, lab.bot("d")], "http://127.0.0.1:9"));
     let node = Node::start(config, engine.clone()).await.unwrap();
     let registered = engine.registered();
-    let mut withdrawn: Vec<&str> = node.withdrawn().iter().map(|b| b.as_str()).collect();
-    withdrawn.sort_unstable();
-    assert_eq!(withdrawn, ["c", "d", "e"]);
+    let [serving, refused, withdrawn] = listed(&node);
+    assert_eq!(serving, ["a"]);
+    assert_eq!(refused, ["c", "d"], "{:?}", node.refused());
+    assert_eq!(withdrawn, ["e"]);
+    for refusal in node.refused() {
+        assert!(refusal.reason.contains("is withdrawn"), "{refusal:?}");
+    }
     assert!(
         registered.contains_key("a") && registered.contains_key("f"),
         "{registered:?}"
@@ -401,14 +425,9 @@ async fn a_bot_that_does_not_run_now_is_withdrawn() {
     let node = Node::start_within(config, engine.clone(), room)
         .await
         .unwrap();
-    assert_eq!(node.serving().len(), 1);
-    assert_eq!(
-        node.withdrawn()
-            .iter()
-            .map(|b| b.as_str())
-            .collect::<Vec<_>>(),
-        ["b"]
-    );
+    let [serving, refused, withdrawn] = listed(&node);
+    assert_eq!((serving, refused), (vec!["a".into()], vec!["b".into()]));
+    assert!(withdrawn.is_empty(), "{withdrawn:?}");
     assert!(
         node.refused()[0].reason.contains("descriptor"),
         "{:?}",
@@ -470,6 +489,173 @@ async fn a_failed_start_gives_its_descriptor_room_to_the_next_bot() {
         .unwrap();
     let serving: Vec<String> = node.serving().iter().map(|(b, _)| b.to_string()).collect();
     assert_eq!(serving, ["b"], "{:?}", node.refused());
+    drop(node);
+}
+
+/// A bot that waited for descriptor room and then ran keeps the registration of its earlier run:
+/// it is never withdrawn, and it is in the serving list alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_that_waited_for_room_and_ran_is_not_withdrawn() {
+    let lab = Lab::new();
+    let engine = LabEngine {
+        // The program of its earlier run is gone while it waits.
+        watch: Some(lab.program("b")),
+        ..LabEngine::default()
+    };
+    lab.earlier_run("b", &engine);
+    std::fs::create_dir_all(lab.root.join("exits/a")).unwrap();
+    std::fs::write(lab.socket("a"), "a file of the owner's").unwrap();
+    let config = lab.config(&lab.file(vec![lab.bot("a"), lab.bot("b")], "http://127.0.0.1:9"));
+    let room = service::fds::per_bot(LAB_DESCRIPTORS_PER_CALL);
+    let node = Node::start_within(config, engine.clone(), room)
+        .await
+        .unwrap();
+    let [serving, refused, withdrawn] = listed(&node);
+    assert_eq!((serving, refused), (vec!["b".into()], vec!["a".into()]));
+    assert!(withdrawn.is_empty(), "{withdrawn:?}");
+    let seen = engine.seen.all();
+    assert!(!seen.contains(&"unregister b".to_owned()), "{seen:?}");
+    let first = seen.iter().find(|l| l.starts_with("tool_servers"));
+    assert_eq!(first.map(String::as_str), Some("tool_servers absent"));
+    assert_eq!(engine.registered()["b"], lab.program("b"));
+    drop(node);
+}
+
+/// A bot's room counts its engine calls: with room for its exit alone, it does not run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bots_room_counts_its_engine_calls() {
+    let lab = Lab::new();
+    let whole =
+        service::fds::PER_EXIT + LAB_DESCRIPTORS_PER_CALL * broker::MAX_ENGINE_CALLS_PER_BOT;
+    for (room, runs) in [(service::fds::PER_EXIT, 0), (whole - 1, 0), (whole, 1)] {
+        let config = lab.config(&lab.file(vec![lab.bot("a")], "http://127.0.0.1:9"));
+        let node = Node::start_within(config, LabEngine::default(), room)
+            .await
+            .unwrap();
+        assert_eq!(node.serving().len(), runs, "room {room}");
+        drop(node);
+    }
+}
+
+/// A bot's folder in `run` that others may enter, or with a set-id or sticky bit, is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bots_run_folder_is_private_with_no_special_bit() {
+    let lab = Lab::new();
+    let folder = lab.root.join("run/a");
+    private(&folder);
+    for (mode, runs) in [
+        (0o1700, 0),
+        (0o2700, 0),
+        (0o4700, 0),
+        (0o750, 0),
+        (0o700, 1),
+    ] {
+        std::fs::set_permissions(&folder, PermissionsExt::from_mode(mode)).unwrap();
+        let node = start(&lab, LabEngine::default(), vec![lab.bot("a")]).await;
+        assert_eq!(node.serving().len(), runs, "{mode:o}: {:?}", node.refused());
+        drop(node);
+    }
+}
+
+/// The engine holds a registration under the bot's name that starts another program: an owner's,
+/// or this node's own from a `run` that moved. The bot is refused with the program named, opens
+/// no exit, and the registration stays as it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_registration_that_is_not_provably_the_nodes_is_left_and_reported() {
+    let lab = Lab::new();
+    let engine = LabEngine::default();
+    let elsewhere = lab.root.join("old-run/b/provider");
+    for bot in ["b", "gone"] {
+        engine
+            .registered
+            .lock()
+            .unwrap()
+            .insert(bot.into(), elsewhere.clone());
+    }
+    let node = start(&lab, engine.clone(), vec![lab.bot("a"), lab.bot("b")]).await;
+    let [serving, refused, withdrawn] = listed(&node);
+    assert_eq!((serving, refused), (vec!["a".into()], vec!["b".into()]));
+    assert!(withdrawn.is_empty(), "{withdrawn:?}");
+    let reason = &node.refused()[0].reason;
+    assert!(
+        reason.contains(&elsewhere.display().to_string()),
+        "{reason}"
+    );
+    assert_eq!(engine.registered()["b"], elsewhere);
+    assert_eq!(engine.registered()["gone"], elsewhere);
+    let mut unproven: Vec<&str> = node.unproven().iter().map(|(b, _)| b.as_str()).collect();
+    unproven.sort_unstable();
+    assert_eq!(unproven, ["b", "gone"]);
+    assert!(!lab.socket("b").exists());
+    drop(node);
+}
+
+/// Settings the launcher reads but the jail refuses never register: the start runs the jail's own
+/// checks. `/usr` is the system's inside every jail, and a state below `~/.config` is a place
+/// where a write runs code as the owner.
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_the_jail_would_refuse_never_register() {
+    let lab = Lab::new();
+    let mut inside = lab.bot("b");
+    inside["launch"]["inside"] = json!("/usr/project");
+    let mut state = lab.bot("c");
+    let below = lab.root.join("c-home/.config/state");
+    std::fs::create_dir_all(&below).unwrap();
+    state["launch"]["state"] = json!(below);
+    let engine = LabEngine::default();
+    let node = start(&lab, engine.clone(), vec![lab.bot("a"), inside, state]).await;
+    let [serving, refused, _] = listed(&node);
+    assert_eq!(serving, ["a"]);
+    assert_eq!(refused, ["b", "c"], "{:?}", node.refused());
+    let seen = engine.seen.all();
+    for bot in ["b", "c"] {
+        assert!(!seen.contains(&format!("register {bot}")), "{seen:?}");
+        assert!(!lab.program(bot).exists() && !lab.socket(bot).exists());
+    }
+    drop(node);
+}
+
+/// A reload judges the policy file as the load did. One others may write, a link, a second name
+/// or a folder in its place fails the reload, and every tool call is refused until a good one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_policy_changed_since_the_start_fails_the_reload() {
+    let lab = Lab::new();
+    let node = start(&lab, LabEngine::default(), vec![lab.bot("a")]).await;
+    let policy = lab.root.join("policy.json");
+    let read = async || {
+        let args = json!({"threadId": "t-p-a"});
+        let answer = tool(&lab.socket("a"), "thread_read", args).await;
+        text(&answer).contains("secret of p-a")
+    };
+    assert!(read().await, "the control");
+    let mode = |mode| std::fs::set_permissions(&policy, PermissionsExt::from_mode(mode)).unwrap();
+    let mut revision = 1;
+    let mut good = async || {
+        revision += 1;
+        let _ = std::fs::remove_file(&policy);
+        lab.policy(revision, &["a", "b"]);
+        assert_eq!(node.reload_policy().unwrap(), revision);
+        assert!(read().await, "after a good reload");
+    };
+    let aside = lab.root.join("aside.json");
+    good().await;
+
+    mode(0o666);
+    assert!(node.reload_policy().is_err(), "others may write it");
+    assert!(!read().await, "answered on a refused policy");
+    good().await;
+
+    std::fs::hard_link(&policy, &aside).unwrap();
+    assert!(node.reload_policy().is_err(), "a second name");
+    assert!(!read().await);
+    std::fs::remove_file(&aside).unwrap();
+    good().await;
+
+    std::fs::rename(&policy, &aside).unwrap();
+    std::os::unix::fs::symlink(&aside, &policy).unwrap();
+    assert!(node.reload_policy().is_err(), "a link");
+    assert!(!read().await);
+    good().await;
     drop(node);
 }
 

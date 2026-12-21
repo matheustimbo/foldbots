@@ -291,80 +291,157 @@ async fn a_launch_creates_the_thread_and_its_first_message() {
     .await;
 }
 
+/// An owner's instance as an owner may have written it. T3 Code 0.1.17 orders the top level its
+/// own way, drops keys there it does not know and refuses a wrong type there, but holds `config`
+/// as written, so the odd things sit there. Keys in an odd order, `null` fields, a 20-digit
+/// integer, and `binaryPath` and `homePath` as numbers, which the adapter's own instance type
+/// refuses.
+const OWNERS: &str = r#"{"driver":"claudeAgent","enabled":true,"config":{"zeta":null,"homePath":7,"count":98765432109876543210,"binaryPath":-1,"customModels":["lab-model-b",null,"lab-model-a"],"alpha":{"z":1,"a":null}}}"#;
+
+/// [`OWNERS`] as T3 Code 0.1.17 holds it: the same bytes but the integer, which it rounds as a
+/// JavaScript number on its own first read. It still has 20 digits and is past a `u64`, so a
+/// decoder into `serde_json::Value` would write it back as a float.
+const OWNERS_HELD: &str = r#""claudeAgent_owner":{"driver":"claudeAgent","enabled":true,"config":{"zeta":null,"homePath":7,"count":98765432109876540000,"binaryPath":-1,"customModels":["lab-model-b",null,"lab-model-a"],"alpha":{"z":1,"a":null}}}"#;
+
+const REGISTER: &[Scope] = &[
+    Scope::OrchestrationRead,
+    Scope::OrchestrationOperate,
+    Scope::SettingsWrite,
+    Scope::ProvidersManage,
+];
+
+/// A plain instance that starts `program`.
+fn starting(program: &std::path::Path) -> t3_adapter::model::ProviderInstance {
+    t3_adapter::model::ProviderInstance {
+        driver: "claudeAgent".into(),
+        enabled: true,
+        config: Some(t3_adapter::model::ProviderInstanceConfig {
+            binary_path: Some(program.to_owned()),
+            ..Default::default()
+        }),
+        extra: serde_json::Map::new(),
+    }
+}
+
+/// Whether the settings T3 Code sends hold the owner's instance byte for byte. Read on a raw
+/// socket, before any decoder.
+async fn holds_the_owners(lab: &Lab) -> bool {
+    let mut socket = lab.raw_socket(&[Scope::OrchestrationRead]).await;
+    call_as_text(&mut socket, 1, "server.getSettings", "{}")
+        .await
+        .contains(OWNERS_HELD)
+}
+
+/// `server.updateSettings` in T3 Code 0.1.17 takes a change to one provider instance. `create`
+/// fails over an id that exists, `upsert` and `remove` touch the instance they name, and every
+/// other instance stays. A `patch` is no way to do it: it replaces the list whole.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_change_to_one_provider_instance_leaves_the_others() {
+    use t3_adapter::ids::ProviderInstanceId;
+    use t3_adapter::rpc::{ProviderInstanceMutation as Change, SettingsPatch, UpdateSettings};
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let admin = lab.client(REGISTER).await;
+        let id = |name: &str| ProviderInstanceId::new(format!("claudeAgent_{name}"));
+        let one = starting(&lab.dir().join("none/one"));
+        let two = starting(&lab.dir().join("none/two"));
+        let change = |change| UpdateSettings {
+            provider_instance_mutation: Some(change),
+            ..UpdateSettings::default()
+        };
+        let create = |name: &str, instance: &t3_adapter::model::ProviderInstance| {
+            change(Change::Create {
+                instance_id: id(name),
+                instance: instance.clone(),
+            })
+        };
+        admin.call(create("a", &one)).await.expect("create a");
+        let held = admin.call(create("b", &one)).await.expect("create b");
+        assert_sent!(typed(&held, &id("a")), Some(one.clone()), "a, b created");
+        assert_sent!(typed(&held, &id("b")), Some(one.clone()), "b, created");
+
+        assert!(
+            matches!(
+                admin.call(create("a", &two)).await,
+                Err(T3Error::Rejected { .. })
+            ),
+            "T3 Code created an instance over one that exists"
+        );
+        let upsert = change(Change::Upsert {
+            instance_id: id("b"),
+            instance: two.clone(),
+        });
+        let held = admin.call(upsert).await.expect("upsert b");
+        assert_sent!(typed(&held, &id("a")), Some(one.clone()), "a, b changed");
+        assert_sent!(typed(&held, &id("b")), Some(two.clone()), "b, changed");
+
+        let remove = change(Change::Remove {
+            instance_id: id("b"),
+        });
+        let held = admin.call(remove).await.expect("remove b");
+        assert_sent!(typed(&held, &id("a")), Some(one), "a, b removed");
+        assert_sent!(typed(&held, &id("b")), None, "b, removed");
+
+        let patch = SettingsPatch {
+            provider_instances: Some(std::collections::BTreeMap::from([(id("b"), two)])),
+        };
+        let held = admin
+            .call(UpdateSettings {
+                patch,
+                ..UpdateSettings::default()
+            })
+            .await
+            .expect("a patch");
+        assert_sent!(typed(&held, &id("a")), None, "a, left out of a patch");
+        lab.finish().await;
+    })
+    .await;
+}
+
 /// Registering a bot writes its own provider instance, whose binary is the program the node
-/// made, and keeps every instance the owner already had.
+/// made, and leaves the owner's instance as T3 Code holds it, byte for byte, through a
+/// registration, one made again, a refused one and the withdrawal.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
 async fn registering_a_bot_writes_its_instance_and_keeps_the_owners() {
     use broker::{ProviderStart, Provision};
-    use t3_adapter::ids::ProviderInstanceId;
-    use t3_adapter::model::ProviderInstance;
-    use t3_adapter::rpc::{GetSettings, SettingsPatch, UpdateSettings};
     each_binary(|bin| async move {
         let lab = Lab::start(&bin).await;
-        let admin = lab
-            .client(&[
+        let mut socket = lab
+            .raw_socket(&[
                 Scope::OrchestrationRead,
                 Scope::SettingsWrite,
                 Scope::ProvidersManage,
             ])
             .await;
-        let owners = ProviderInstanceId::new("claudeAgent_owner");
-        // Fields the adapter does not model, at both levels, as T3 Code 0.1.17 names them.
-        let owner_instance: ProviderInstance = serde_json::from_value(serde_json::json!({
-            "driver": "claudeAgent",
-            "enabled": true,
-            "displayName": "The owner's Claude",
-            "config": { "customModels": ["lab-model-a", "lab-model-b"] },
-        }))
-        .expect("an instance");
-        let patch = SettingsPatch {
-            provider_instances: Some(BTreeMap::from([(owners.clone(), owner_instance.clone())])),
+        let payload =
+            format!(r#"{{"patch":{{"providerInstances":{{"claudeAgent_owner":{OWNERS}}}}}}}"#);
+        call_as_text(&mut socket, 1, "server.updateSettings", &payload).await;
+        drop(socket);
+        assert!(
+            holds_the_owners(&lab).await,
+            "T3 Code does not hold the owner's instance as this test expects"
+        );
+
+        let engine = engine(&lab, lab.client(REGISTER).await);
+        let green = BotId::new("green");
+        let start = ProviderStart {
+            program: lab.dir().join("run/green/provider"),
         };
-        admin
-            .call(UpdateSettings { patch })
-            .await
-            .expect("the owner's instance");
-
-        let client = lab
-            .client(&[
-                Scope::OrchestrationRead,
-                Scope::OrchestrationOperate,
-                Scope::SettingsWrite,
-                Scope::ProvidersManage,
-            ])
-            .await;
-        let engine = engine(&lab, client);
-        let program = lab.dir().join("run/green/provider");
-        engine
-            .register(
-                &BotId::new("green"),
-                &ProviderStart {
-                    program: program.clone(),
-                },
-            )
-            .await
-            .expect("register");
-
-        let read = admin
-            .call(GetSettings {})
+        for again in ["first", "again"] {
+            engine.register(&green, &start).await.expect("register");
+            assert!(holds_the_owners(&lab).await, "the owner's, {again}");
+        }
+        let reader = lab.client(&[Scope::OrchestrationRead]).await;
+        let read = reader
+            .call(t3_adapter::rpc::GetSettings {})
             .await
             .expect("server.getSettings");
-        let ours = read
-            .provider_instances
-            .get(&t3_adapter::engine::instance_for(&BotId::new("green")))
-            .expect("the bot's instance");
-        assert_sent!(ours.driver.as_str(), "claudeAgent", "the bot's driver");
-        assert_sent!(ours.enabled, true, "the bot's instance is on");
         assert_sent!(
-            ours.config.as_ref().and_then(|c| c.binary_path.as_ref()),
-            Some(&program),
-            "the bot's binary"
-        );
-        assert_sent!(
-            read.provider_instances.get(&owners),
-            Some(&owner_instance),
-            "the owner's instance is kept"
+            typed(&read, &t3_adapter::engine::instance_for(&green)),
+            Some(starting(&start.program)),
+            "the bot's instance"
         );
         assert_sent!(
             engine.tool_servers(),
@@ -372,40 +449,33 @@ async fn registering_a_bot_writes_its_instance_and_keeps_the_owners() {
             "the tool server"
         );
 
-        let listed = engine.registered().await.expect("the registrations");
+        let elsewhere = ProviderStart {
+            program: lab.dir().join("elsewhere/green/provider"),
+        };
+        assert!(
+            engine.register(&green, &elsewhere).await.is_err(),
+            "a registration over an instance that starts another program"
+        );
+        assert!(
+            engine.unregister(&green, &elsewhere).await.is_err(),
+            "a withdrawal of an instance that starts another program"
+        );
         assert_sent!(
-            listed,
-            vec![(
-                BotId::new("green"),
-                ProviderStart {
-                    program: program.clone()
-                }
-            )],
+            engine.registered().await.expect("the registrations"),
+            vec![(green.clone(), start.clone())],
             "the registrations"
         );
-        engine
-            .unregister(&BotId::new("green"))
-            .await
-            .expect("withdrawn");
-        let read = admin
-            .call(GetSettings {})
-            .await
-            .expect("server.getSettings");
-        assert_sent!(
-            read.provider_instances
-                .get(&t3_adapter::engine::instance_for(&BotId::new("green"))),
-            None,
-            "the bot's instance after its withdrawal"
-        );
-        assert_sent!(
-            read.provider_instances.get(&owners),
-            Some(&owner_instance),
-            "the owner's instance after a withdrawal"
-        );
+        assert!(holds_the_owners(&lab).await, "the owner's, after refusals");
+
+        engine.unregister(&green, &start).await.expect("withdrawn");
         assert_sent!(
             engine.registered().await.expect("the registrations"),
             Vec::new(),
             "the registrations after the withdrawal"
+        );
+        assert!(
+            holds_the_owners(&lab).await,
+            "the owner's, after withdrawal"
         );
         lab.finish().await;
     })
@@ -447,7 +517,7 @@ async fn the_tool_servers_t3_code_hands_a_bots_provider_are_the_ones_named() {
              IFS= read -r first; printf '%s\\n' \"$first\" > '{d}/stdin.$$'\n\
              id=$(printf '%s' \"$first\" | /usr/bin/sed -n 's/.*\"request_id\":\"\\([^\"]*\\)\".*/\\1/p')\n\
              printf '{{\"type\":\"control_response\",\"response\":{{\"subtype\":\"success\",\"request_id\":\"%s\",\"response\":{{\"commands\":[],\"models\":[]}}}}}}\\n' \"$id\"\n\
-             /usr/bin/cat <&0 >> '{d}/stdin.$$' & sleep 15; kill $! 2>/dev/null\n\
+             /usr/bin/cat <&0 >> '{d}/stdin.$$' & /usr/bin/sleep 15; kill $! 2>/dev/null\n\
              : > '{d}/done.$$'\nexit 1\n",
             d = seen.display()
         );
@@ -543,6 +613,10 @@ async fn the_tool_servers_t3_code_hands_a_bots_provider_are_the_ones_named() {
             secrets.len()
         );
         assert!(
+            !(in_argument.is_empty() && on_stdin.is_empty()),
+            "T3 Code handed the bot's provider no tool server, so nothing here was observed"
+        );
+        assert!(
             in_argument.iter().chain(&on_stdin).all(|n| strip.contains(n)),
             "T3 Code handed {in_argument:?} and {on_stdin:?}, the engine strips {strip:?}"
         );
@@ -568,6 +642,7 @@ fn header_values(server: &serde_json::Value) -> Vec<String> {
         .map(|h| {
             h.values()
                 .filter_map(|v| v.as_str())
+                .filter(|v| !v.is_empty())
                 .map(str::to_owned)
                 .collect()
         })
