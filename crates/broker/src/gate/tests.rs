@@ -67,7 +67,7 @@ fn overlap(
 ) -> (Result<u64, PolicyError>, Result<u64, PolicyError>, bool) {
     let (events, seen) = mpsc::channel();
     let (b, b_path) = (broker.clone(), path.to_owned());
-    let mut waited = false;
+    let mut first = None;
     let a = broker.reload_with(
         || {},
         || {
@@ -83,15 +83,19 @@ fn overlap(
                 );
                 let _ = events.send(B::Done(done));
             });
-            waited = matches!(seen.recv_timeout(Duration::from_secs(10)), Ok(B::Waits));
+            first = Some(
+                seen.recv_timeout(Duration::from_secs(10))
+                    .expect("reload B starts"),
+            );
             read
         },
     );
-    let b = loop {
-        match seen.recv().expect("reload B ends") {
-            B::Waits => continue,
-            B::Done(b) => break b,
-        }
+    let (b, waited) = match first.expect("reload A read") {
+        B::Done(b) => (b, false),
+        B::Waits => match seen.recv().expect("reload B ends") {
+            B::Done(b) => (b, true),
+            B::Waits => unreachable!("reload B waits once"),
+        },
     };
     (a, b, waited)
 }
