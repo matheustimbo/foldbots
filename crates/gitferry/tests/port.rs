@@ -135,3 +135,27 @@ async fn a_bot_or_project_with_no_place_is_unavailable() {
         .await;
     assert!(failed.is_err());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_the_broker_dropped_lands_nothing_later() {
+    let mut lab = Lab::new();
+    let made = lab.bot_commit("work", &[("a", b"a\n")]);
+    lab.wrap_git("case \" $* \" in *\" fsck \"*) sleep 4 ;; esac");
+    let ferry = ferry(&lab);
+    let import = Import {
+        branch: name("work"),
+        commit: CommitId::parse(&made).expect("id"),
+        force: false,
+    };
+    let (bot, project) = (BotId::new("green"), project("site"));
+    let call = ferry.import(&bot, &project, &import, soon(), Slot::untracked());
+    // The broker stops waiting while the checks run: the call's future is dropped.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), call)
+            .await
+            .is_err()
+    );
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(lab.imported("work"), None, "the dropped import landed");
+    assert!(lab.work_is_empty());
+}

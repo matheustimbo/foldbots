@@ -353,51 +353,6 @@ impl Lab {
         script
     }
 
-    /// Makes the tool run git through a shell script that runs `body` first, with `$@` git's
-    /// arguments, then the lab's git.
-    pub fn wrap_git(&mut self, body: &str) {
-        let script = self.root.join("bin/wrapped-git");
-        std::fs::write(
-            &script,
-            format!("#!/bin/sh\n{body}\nexec '{}' \"$@\"\n", self.git.display()),
-        )
-        .expect("script");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        self.tool_git = script;
-    }
-
-    /// The files in the owner's `objects/pack`, and any other entry of `objects` but the object
-    /// folders git makes.
-    pub fn owner_store_files(&self) -> Vec<String> {
-        let objects = self.owner_git.join("objects");
-        let mut found: Vec<String> = std::fs::read_dir(objects.join("pack"))
-            .expect("pack")
-            .flatten()
-            .map(|e| format!("pack/{}", e.file_name().to_string_lossy()))
-            .collect();
-        found.extend(
-            std::fs::read_dir(&objects)
-                .expect("objects")
-                .flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|name| {
-                    !(name.len() == 2 && name.bytes().all(|b| b.is_ascii_hexdigit()))
-                        && name != "pack"
-                        && name != "info"
-                }),
-        );
-        found.sort();
-        found
-    }
-
-    /// Every lock file under the owner's `.git`.
-    pub fn owner_locks(&self) -> Vec<String> {
-        self.snapshot()
-            .into_keys()
-            .filter(|path| path.ends_with(".lock"))
-            .collect()
-    }
-
     pub fn canary_fired(&self) -> bool {
         self.canary.exists()
     }
