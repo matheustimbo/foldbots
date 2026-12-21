@@ -377,45 +377,67 @@ async fn arguments_past_their_bounds_are_refused_before_the_engine() {
     assert_eq!(lab.engine.launches().len(), 1);
 }
 
+/// A launch the owner authorized for `bot`, as the call's arguments.
+fn authorized(lab: &Lab, bot: &str, project: &str, prompt: &str) -> Value {
+    let launch = broker::Launch {
+        project: support::project(project),
+        title: None,
+        prompt: prompt.into(),
+    };
+    let grant = lab
+        .broker
+        .authorize(&node::BotId::new(bot), launch, Duration::from_secs(60))
+        .expect("authorize");
+    json!({ "projectId": project, "prompt": prompt, "authorization": grant.as_str() })
+}
+
 /// Every refused tool call gets the same status, headers and bytes, whatever the reason, in the
-/// framing the client asked for.
+/// framing the client asked for. A launch the engine failed or did not confirm in time reads as
+/// a refusal too.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_refusal_reads_the_same_in_each_framing() {
     for accept in [JSON_ONLY, BOTH] {
-        let mut lab = Lab::new(&strict_policy(1, 0));
-        let green = Client {
-            accept,
-            ..Client::new(&lab.exit_socket("green"))
+        let timing = Timing {
+            call_deadline: Duration::from_millis(300),
+            keep_alive: Duration::from_secs(10),
         };
-        let red = Client {
+        let mut lab = Lab::with_timing(&strict_policy(1, 0), timing);
+        let client = |lab: &mut Lab, bot| Client {
             accept,
-            ..Client::new(&lab.exit_socket("red"))
+            ..Client::new(&lab.exit_socket(bot))
         };
+        let green = client(&mut lab, "green");
+        let red = client(&mut lab, "red");
+        let blue = client(&mut lab, "blue");
         let launch = json!({ "projectId": "p-green", "prompt": "x" });
+        let refused = |reason| Verdict::Refused(reason);
         let mut refusals = vec![
-            (Reason::NotATool, green.tool("thread_send", json!({})).await),
             (
-                Reason::BadArguments,
+                refused(Reason::NotATool),
+                green.tool("thread_send", json!({})).await,
+            ),
+            (
+                refused(Reason::BadArguments),
                 green.tool("thread_read", json!({})).await,
             ),
             (
-                Reason::OutOfScope,
+                refused(Reason::OutOfScope),
                 green
                     .tool("thread_read", json!({ "threadId": "t-blue" }))
                     .await,
             ),
             (
-                Reason::OutOfScope,
+                refused(Reason::OutOfScope),
                 green
                     .tool("thread_list", json!({ "projectId": "p-blue" }))
                     .await,
             ),
             (
-                Reason::Budget,
+                refused(Reason::Budget),
                 green.tool("thread_launch", launch.clone()).await,
             ),
             (
-                Reason::Authorization,
+                refused(Reason::Authorization),
                 green
                     .tool(
                         "thread_launch",
@@ -424,33 +446,75 @@ async fn every_refusal_reads_the_same_in_each_framing() {
                     .await,
             ),
             (
-                Reason::UnknownBot,
+                refused(Reason::UnknownBot),
                 red.tool("project_list", json!({})).await,
             ),
         ];
+
+        // Blue fills its engine slots; its next call is refused as busy.
+        lab.engine
+            .set_launch(LaunchMode::Slow(Duration::from_secs(60)));
+        let fillers: Vec<_> = (0..broker::MAX_ENGINE_CALLS_PER_BOT)
+            .map(|i| {
+                let args = authorized(&lab, "blue", "p-blue", &format!("filler {i}"));
+                let socket = blue.socket.clone();
+                tokio::spawn(async move { Client::new(&socket).tool("thread_launch", args).await })
+            })
+            .collect();
+        support::within("blue fills its bound", async {
+            while lab.engine.launching.load(Ordering::SeqCst) < broker::MAX_ENGINE_CALLS_PER_BOT {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        refusals.push((
+            refused(Reason::Busy),
+            blue.tool("thread_read", json!({ "threadId": "t-blue" }))
+                .await,
+        ));
+        let late = authorized(&lab, "green", "p-green", "late");
+        refusals.push((
+            Verdict::Unknown(Reason::Deadline),
+            green.tool("thread_launch", late).await,
+        ));
+        lab.engine.set_launch(LaunchMode::Fail);
+        let failing = authorized(&lab, "green", "p-green", "failing");
+        refusals.push((
+            Verdict::Unknown(Reason::EngineFailed),
+            green.tool("thread_launch", failing).await,
+        ));
+        for filler in fillers {
+            assert_eq!(filler.await.expect("task").allowed(), None);
+        }
+
         lab.write_policy("{");
         assert!(lab.broker.reload().is_err());
         refusals.push((
-            Reason::NoPolicy,
+            refused(Reason::NoPolicy),
             green.tool("project_list", json!({})).await,
         ));
 
         let first = &refusals[0].1;
         assert_eq!(first.allowed(), None);
-        for (reason, answer) in &refusals {
+        for (verdict, answer) in &refusals {
             assert_eq!(
                 (answer.status, &answer.headers, &answer.body),
                 (first.status, &first.headers, &first.body),
-                "{reason:?} with accept {accept}"
+                "{verdict:?} with accept {accept}"
             );
         }
         let streamed = first.content_type == "text/event-stream";
         assert_eq!(streamed, accept == BOTH, "{accept}: {first:?}");
-        let logged: Vec<_> = lab.broker.decisions().iter().map(|d| d.verdict).collect();
-        let expected: Vec<_> = refusals
+        // The log names each reason. Blue's fillers end at their deadline, logged among these.
+        let fillers = node::BotId::new("blue");
+        let logged: Vec<_> = lab
+            .broker
+            .decisions()
             .iter()
-            .map(|(reason, _)| Verdict::Refused(*reason))
+            .filter(|d| !(d.bot == fillers && d.verdict == Verdict::Unknown(Reason::Deadline)))
+            .map(|d| d.verdict)
             .collect();
+        let expected: Vec<_> = refusals.iter().map(|(verdict, _)| *verdict).collect();
         assert_eq!(logged, expected);
     }
 }
