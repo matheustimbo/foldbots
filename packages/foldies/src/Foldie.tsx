@@ -12,11 +12,11 @@ import {
   type ReactElement,
   type Ref,
 } from 'react';
-import { FoldieEngine, type Target } from './engine.ts';
+import { FoldieEngine, stillFrame, type Target } from './engine.ts';
 import { lookToJson, type FoldieLook } from './look.ts';
 import { motion } from './motion/table.ts';
 import type { FoldieState, Modifier, Reaction } from './motion/types.ts';
-import { createPainter, FoldieSkeleton, type Painter } from './paint.tsx';
+import { createPainter, firstPaint, FoldieSkeleton, type Painter } from './paint.tsx';
 import { defaultScheduler, systemReducedMotion, type Animated, type Point, type Scheduler } from './scheduler.ts';
 import { stateOrFallback } from './state.ts';
 import { ptBR, type FoldieStrings } from './strings.pt-BR.ts';
@@ -119,6 +119,8 @@ export function Foldie(props: FoldieProps): ReactElement {
   const lookAtRef = useRef<{ until: number; point: () => Point | null } | null>(null);
   const painterRef = useRef<Painter | null>(null);
   const lookKey = lookToJson(look);
+  // Computed once per mount of the svg (keyed by the look), so React never rewrites what the painter owns.
+  const first = useMemo(() => firstPaint(stillFrame(state, look.temperament, size), look), [lookKey]);
   const targetRef = useRef<Target | null>(null);
 
   const animated = useMemo<Animated>(
@@ -338,7 +340,7 @@ export function Foldie(props: FoldieProps): ReactElement {
         if (gestures === 'full') e.preventDefault();
       }}
     >
-      <FoldieSkeleton look={look} outline={props.outline} />
+      <FoldieSkeleton look={look} outline={props.outline} first={first} />
     </svg>
   );
 }

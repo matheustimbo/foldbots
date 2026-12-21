@@ -1,6 +1,7 @@
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createRoot, hydrateRoot, type Root } from 'react-dom/client';
+import { renderToString } from 'react-dom/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Foldie, FoldieStack, type FoldieLook, type FoldieState, type StackBot } from '../src/index.ts';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -46,7 +47,8 @@ describe('<Foldie>', () => {
     render(<Foldie look={look} state="error" name="Bento" size={48} reducedMotion />);
     const fold = svg().querySelector('[data-part="fold"]')!;
     expect(fold.getAttribute('fill')).toBe('#F2777A');
-    expect(svg().querySelector('[data-part="sign"]')!.children.length).toBe(1);
+    const shown = [...svg().querySelectorAll('[data-part^="sign-"]')].filter(g => g.getAttribute('display') === 'inline');
+    expect(shown.map(g => g.getAttribute('data-part'))).toEqual(['sign-cross']);
     expect(svg().querySelector('[data-part="skin"]')!.getAttribute('fill')).toBe('#ff9f6e');
   });
 
@@ -87,5 +89,50 @@ describe('<FoldieStack>', () => {
     render(<FoldieStack bots={bots(3)} background="#0E0F11" reducedMotion />);
     expect(host.querySelectorAll('svg').length).toBe(3);
     expect(host.textContent).toBe('');
+  });
+});
+
+describe('server-rendered markup', () => {
+  const html = (state: FoldieState, size = 48) => renderToString(<Foldie look={look} state={state} name="Bento" size={size} />);
+  const parse = (markup: string) => {
+    const box = document.createElement('div');
+    box.innerHTML = markup;
+    return (part: string, attr: string) => box.querySelector(`[data-part="${part}"]`)?.getAttribute(attr) ?? null;
+  };
+
+  it('already has the look’s fills and the state’s still pose', () => {
+    const at = parse(html('error'));
+    expect(at('skin', 'fill')).toBe('#ff9f6e');
+    expect(at('fold', 'fill')).toBe('#F2777A');
+    expect(at('fold', 'd')).toMatch(/^M57 91Q/);
+    expect(at('sign-cross', 'display')).toBe('inline');
+    expect(at('sign-dots', 'display')).toBe('none');
+    expect(at('drawnEye0', 'd')).not.toBe('');
+    expect(at('pupil0', 'visibility')).toBe('hidden');
+    expect(at('mouthDot', 'visibility')).toBe('visible');
+    expect(at('body', 'transform')).toContain('translate(0 0)');
+    expect(at('sleep', 'opacity')).toBe('0');
+  });
+
+  it('draws each state the way reduced motion holds it', () => {
+    expect(parse(html('thinking'))('body', 'transform')).toContain('rotate(2.5 50 95)');
+    expect(parse(html('paused'))('skin', 'fill')).toBe('#858b95');
+    expect(parse(html('writing'))('sign-lines-2', 'visibility')).toBe('visible');
+  });
+
+  it('hydrates without a mismatch', () => {
+    const container = document.createElement('div');
+    container.innerHTML = html('asking');
+    document.body.append(container);
+    const errors: unknown[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation(e => void errors.push(e));
+    let hydrated!: Root;
+    act(() => {
+      hydrated = hydrateRoot(container, <Foldie look={look} state="asking" name="Bento" size={48} />, { onRecoverableError: e => void errors.push(e) });
+    });
+    act(() => hydrated.unmount());
+    spy.mockRestore();
+    container.remove();
+    expect(errors).toEqual([]);
   });
 });

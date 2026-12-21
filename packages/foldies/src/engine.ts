@@ -517,3 +517,8 @@ export class FoldieEngine {
     return frame;
   }
 }
+
+/** A state's still frame, as reduced motion shows it: what the server renders before any script runs. */
+export function stillFrame(state: FoldieState, temperament: TemperamentKey, size: number): Frame {
+  return new FoldieEngine({ state, temperament, size, now: 0, random: () => 0.5 }).tick(0, 0.016, { reduced: true, target: null });
+}
