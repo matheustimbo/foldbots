@@ -303,6 +303,7 @@
     )
 )]
 
+pub mod args;
 pub mod botgit;
 pub mod handoff;
 pub mod inner;

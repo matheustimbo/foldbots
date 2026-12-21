@@ -20,12 +20,12 @@ const ID: Shape = Text(128);
 const TITLE: Shape = Text(4096);
 const HOOKS: Shape = List(&Object(&[("hookCallbackIds", Must, List(&ID, 8))]), 8);
 /// The provider's effort levels.
-const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+pub const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const EFFORT: Shape = Word(EFFORTS);
 const SWITCH: Shape = OneOf(&[Bool, Null]);
 
 /// The provider's permission modes.
-const MODES: &[&str] = &[
+pub const MODES: &[&str] = &[
     "default",
     "acceptEdits",
     "plan",
@@ -111,6 +111,17 @@ const REQUEST: Shape = Tagged(
         ("background_tasks", &[("tool_use_id", May, ID)]),
     ],
 );
+
+/// The settings the provider's `--settings` argument may carry: the live ones above, and three
+/// only a start has.
+pub static START_SETTINGS: Shape = Object(&[
+    ("effortLevel", May, EFFORT),
+    ("fastMode", May, SWITCH),
+    ("ultracode", May, SWITCH),
+    ("precomputeCompactionEnabled", May, Bool),
+    ("showThinkingSummaries", May, Bool),
+    ("disableAllHooks", May, Bool),
+]);
 
 const RESPONSE: Shape = Tagged(
     "subtype",

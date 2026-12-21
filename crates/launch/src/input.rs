@@ -207,10 +207,19 @@ impl fmt::Display for Rule {
 pub struct Name(Option<String>);
 
 impl Name {
-    fn new(text: &str, dropped: &Dropped) -> Name {
+    pub(crate) fn new(text: &str, dropped: &Dropped) -> Name {
         let plain = (1..=40).contains(&text.len())
             && text.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_')
             && !dropped.in_text(text);
+        Name(plain.then(|| text.to_owned()))
+    }
+
+    /// An option's name without its leading dashes, kept when it is 1 to 40 lowercase letters
+    /// and dashes, as every option of the provider is but a few.
+    pub(crate) fn of_option(option: &str) -> Name {
+        let text = option.trim_start_matches('-');
+        let plain = (1..=40).contains(&text.len())
+            && text.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
         Name(plain.then(|| text.to_owned()))
     }
 
