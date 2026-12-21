@@ -30,8 +30,11 @@ pub(super) enum Shape {
     Tagged(&'static Tags),
     /// A tool definition, judged by the tool rule.
     Tool,
-    /// A string that names a tool: one the body declares, or any name no server tool goes by.
-    ToolName,
+    /// A string that names a tool the body declares.
+    Declared,
+    /// A string that names a tool where the name can outlive the tool in the history: one the
+    /// body declares, or an undeclared name that is not a server tool's.
+    Reference,
 }
 
 /// An object with a closed set of fields.
@@ -541,7 +544,7 @@ static TOOL_REFERENCES: Tags = Tags {
 
 static TOOL_REFERENCE: Variant = variant(
     "tool_reference",
-    &[("tool_name", Shape::ToolName), CACHE_FIELD],
+    &[("tool_name", Shape::Reference), CACHE_FIELD],
 );
 
 /// The blocks a `tool_result` may hold.
@@ -746,12 +749,12 @@ const ALLOWED_CALLERS: (&str, Shape) = (
 /// `inline-tools-2026-09-15`, which is refused, so `tool_definition` is too.
 static TOOL_ADDITION: Tags = Tags {
     place: "tool_addition.tool",
-    variants: &[&variant("tool_reference", &[("name", Shape::ToolName)])],
+    variants: &[&variant("tool_reference", &[("name", Shape::Declared)])],
 };
 
 static TOOL_REMOVAL: Tags = Tags {
     place: "tool_removal.tool",
-    variants: &[&variant("tool_reference", &[("name", Shape::ToolName)])],
+    variants: &[&variant("tool_reference", &[("name", Shape::Reference)])],
 };
 
 static TOOL_CHOICE: Tags = Tags {
@@ -762,7 +765,7 @@ static TOOL_CHOICE: Tags = Tags {
         &variant(
             "tool",
             &[
-                ("name", Shape::ToolName),
+                ("name", Shape::Declared),
                 ("disable_parallel_tool_use", Shape::Scalar),
             ],
         ),
@@ -1176,7 +1179,7 @@ static URL_SOURCE_ALL_OR_NONE: Tags = Tags {
 
 static URL_SOURCE_TOOLS: Tags = Tags {
     place: "url_sources.tools",
-    variants: &[&variant("tool_reference", &[("name", Shape::ToolName)])],
+    variants: &[&variant("tool_reference", &[("name", Shape::Declared)])],
 };
 
 const CODE_EXECUTION: &[(&str, Shape)] = &[
@@ -1203,8 +1206,9 @@ const REGEX: &[(&str, Shape)] = &[
     ("strict", Shape::Scalar),
 ];
 
-/// The names server tools go by. A name that refers to a tool may name one of these only when
-/// the body declares it, so an opened tool is reached only through its own entry.
+/// The names server tools go by. A reference may name one of these, or one of these followed by
+/// `_` and a digit, only when the body declares it, so an opened tool is reached only through
+/// its own entry.
 pub(super) const SERVER_TOOL_NAMES: &[&str] = &[
     "web_search",
     "web_fetch",

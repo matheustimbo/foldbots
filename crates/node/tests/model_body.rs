@@ -247,6 +247,41 @@ fn hostile() -> Vec<Shape> {
         "tool_reference to an undeclared server tool",
         message(json!([{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "tool_reference", "tool_name": "web_search"}]}])),
     ));
+    // `tool_choice` and an addition name a declared tool. A reference or a removal may outlive
+    // its tool, so it may name an undeclared one, but never one shaped like a server tool's.
+    shapes.push(Shape::json(
+        "tool_choice names an undeclared tool",
+        with("tool_choice", json!({"type": "tool", "name": "ghost"})),
+    ));
+    shapes.push(Shape::json(
+        "tool_addition of an undeclared tool",
+        message(
+            json!([{"type": "tool_addition", "tool": {"type": "tool_reference", "name": "ghost"}}]),
+        ),
+    ));
+    for (what, name) in [
+        ("a dated server tool", "web_search_20250305"),
+        ("a server tool with a number", "code_execution_1"),
+        ("a dated advisor", "advisor_20260301"),
+        ("a name with a space", "has space"),
+        ("a name with a dot", "a.b"),
+        ("an empty name", ""),
+    ] {
+        shapes.push(Shape::json(
+            format!("tool_reference to {what}"),
+            message(json!([{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "tool_reference", "tool_name": name}]}])),
+        ));
+        shapes.push(Shape::json(
+            format!("tool_removal of {what}"),
+            message(
+                json!([{"type": "tool_removal", "tool": {"type": "tool_reference", "name": name}}]),
+            ),
+        ));
+    }
+    shapes.push(Shape::json(
+        "tool_reference to a name too long",
+        message(json!([{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "tool_reference", "tool_name": "x".repeat(257)}]}])),
+    ));
     shapes.push(Shape::json(
         "tool_reference to the advisor",
         message(json!([{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "tool_reference", "tool_name": "advisor"}]}])),
@@ -978,6 +1013,96 @@ const REASONS: &[(&str, Refusal)] = &[
         },
     ),
     (
+        "tool_choice names an undeclared tool",
+        Refusal::ToolName {
+            place: "tool_choice",
+        },
+    ),
+    (
+        "tool_addition of an undeclared tool",
+        Refusal::ToolName {
+            place: "tool_addition.tool",
+        },
+    ),
+    (
+        "tool_reference to a dated server tool",
+        Refusal::ToolName {
+            place: "tool_result.content",
+        },
+    ),
+    (
+        "tool_removal of a dated server tool",
+        Refusal::ToolName {
+            place: "tool_removal.tool",
+        },
+    ),
+    (
+        "tool_reference to a server tool with a number",
+        Refusal::ToolName {
+            place: "tool_result.content",
+        },
+    ),
+    (
+        "tool_removal of a server tool with a number",
+        Refusal::ToolName {
+            place: "tool_removal.tool",
+        },
+    ),
+    (
+        "tool_reference to a dated advisor",
+        Refusal::ToolName {
+            place: "tool_result.content",
+        },
+    ),
+    (
+        "tool_removal of a dated advisor",
+        Refusal::ToolName {
+            place: "tool_removal.tool",
+        },
+    ),
+    (
+        "tool_reference to a name with a space",
+        Refusal::ToolName {
+            place: "tool_result.content",
+        },
+    ),
+    (
+        "tool_removal of a name with a space",
+        Refusal::ToolName {
+            place: "tool_removal.tool",
+        },
+    ),
+    (
+        "tool_reference to a name with a dot",
+        Refusal::ToolName {
+            place: "tool_result.content",
+        },
+    ),
+    (
+        "tool_removal of a name with a dot",
+        Refusal::ToolName {
+            place: "tool_removal.tool",
+        },
+    ),
+    (
+        "tool_reference to an empty name",
+        Refusal::ToolName {
+            place: "tool_result.content",
+        },
+    ),
+    (
+        "tool_removal of an empty name",
+        Refusal::ToolName {
+            place: "tool_removal.tool",
+        },
+    ),
+    (
+        "tool_reference to a name too long",
+        Refusal::ToolName {
+            place: "tool_result.content",
+        },
+    ),
+    (
         "url image",
         Refusal::Type {
             place: "image.source",
@@ -1492,6 +1617,37 @@ async fn a_claude_code_call_goes_through_as_sent() {
         }
     }
     assert!(exit.decisions().iter().all(|d| d.refusal.is_none()));
+}
+
+/// A reference or a removal outlives its tool in the history, as when its tool server went away:
+/// it may name a tool the request no longer declares, when the name is not a server tool's.
+#[tokio::test]
+async fn a_reference_may_name_a_tool_gone_from_the_request() {
+    let lab = Lab::new();
+    let upstream = FakeUpstream::ok().await;
+    let tools = Tools::default();
+    let exit = lab.exit("bot-a", &upstream.origin, &tools);
+
+    for name in [
+        "mcp__gone__search",
+        "web-search",
+        "web_searcher",
+        "code_execution_x",
+        &"x".repeat(256),
+    ] {
+        let body = message(json!([
+            {"type": "tool_result", "tool_use_id": "t", "content": [{"type": "tool_reference", "tool_name": name}]},
+            {"type": "tool_removal", "tool": {"type": "tool_reference", "name": name}},
+        ]));
+        let (status, _) =
+            text(send(exit.socket(), post("/v1/messages", body.to_string())).await).await;
+        assert_eq!(
+            status,
+            http::StatusCode::OK,
+            "{name}: {:?}",
+            exit.decisions().last()
+        );
+    }
 }
 
 /// Every field the default rule allows that the reference marks "or null", set to `null`.
@@ -2078,6 +2234,17 @@ fn opened_hostile() -> Vec<(Shape, Refusal)> {
         ),
         (
             Shape::json(
+                "web fetch url source naming an undeclared tool",
+                declared(json!(
+                    {"type": "web_fetch_20250910", "name": "web_fetch", "url_sources": {"client_tool_results": {"type": "except", "tools": [{"type": "tool_reference", "name": "ghost"}]}}}
+                )),
+            ),
+            Refusal::ToolName {
+                place: "url_sources.tools",
+            },
+        ),
+        (
+            Shape::json(
                 "web search result with an unknown field",
                 opened(
                     json!([{"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": [
@@ -2207,6 +2374,15 @@ fn web_only_hostile() -> Vec<(Shape, Refusal)> {
                 "filtering search with no callers",
                 declared(
                     json!({"type": "web_search_20260209", "name": "web_search", "allowed_callers": []}),
+                ),
+            ),
+            missing,
+        ),
+        (
+            Shape::json(
+                "filtering search with direct named twice",
+                declared(
+                    json!({"type": "web_search_20260209", "name": "web_search", "allowed_callers": ["direct", "direct"]}),
                 ),
             ),
             missing,

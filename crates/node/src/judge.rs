@@ -400,8 +400,8 @@ struct Judge<'a, 'v> {
     policy: &'a ModelPolicy,
     /// The names of the tools the body declares.
     declared: HashSet<&'v str>,
-    /// Names that refer to a tool, and where.
-    references: Vec<(&'static str, &'v str)>,
+    /// Names that refer to a tool, where, and whether the name may outlive its tool.
+    references: Vec<(&'static str, &'v str, bool)>,
 }
 
 impl<'v> Judge<'_, 'v> {
@@ -449,11 +449,15 @@ impl<'v> Judge<'_, 'v> {
             (Shape::Object(table), _) => self.object(table, value),
             (Shape::Tagged(tags), _) => self.tagged(tags, value),
             (Shape::Tool, _) => self.tool(value),
-            (Shape::ToolName, Json::String(name)) => {
-                self.references.push((place, name));
+            (Shape::Declared, Json::String(name)) => {
+                self.references.push((place, name, false));
                 Ok(())
             }
-            (Shape::ToolName, _) => wrong,
+            (Shape::Reference, Json::String(name)) => {
+                self.references.push((place, name, true));
+                Ok(())
+            }
+            (Shape::Declared | Shape::Reference, _) => wrong,
         }
     }
 
@@ -511,11 +515,11 @@ impl<'v> Judge<'_, 'v> {
         };
         self.fields(place, variant.fields, entries, true)?;
         // Without code execution opened, a web tool that would filter its results by running
-        // code must name `direct` as its only caller.
+        // code must name `direct` as its only caller, exactly once.
         let direct_only = matches!(
             value.get("allowed_callers"),
             Some(Json::Array(callers))
-                if !callers.is_empty() && callers.iter().all(|c| c.as_str() == Some("direct"))
+                if matches!(callers.as_slice(), [only] if only.as_str() == Some("direct"))
         );
         if variant.filters_with_code
             && !self.policy.opens(ServerTool::CodeExecution)
@@ -596,19 +600,37 @@ impl<'v> Judge<'_, 'v> {
         Ok(())
     }
 
-    /// A name that refers to a tool names one the body declares, or a name no server tool goes
-    /// by: a reference resolves only against the request's own tools, so a client tool gone
-    /// from `tools`, as when its tool server went away, does nothing on the API's side.
+    /// A name that refers to a tool names one the body declares. A tool reference or a removal
+    /// may also name a tool gone from `tools`, as when its tool server went away: see
+    /// [`may_name_a_gone_tool`].
     fn references_are_declared(&self) -> Result<(), Refusal> {
-        match self
-            .references
-            .iter()
-            .find(|(_, name)| SERVER_TOOL_NAMES.contains(name) && !self.declared.contains(name))
-        {
-            Some((place, _)) => Err(Refusal::ToolName { place }),
+        match self.references.iter().find(|(_, name, may_outlive)| {
+            !self.declared.contains(name) && !(*may_outlive && may_name_a_gone_tool(name))
+        }) {
+            Some((place, ..)) => Err(Refusal::ToolName { place }),
             None => Ok(()),
         }
     }
+}
+
+/// Whether a reference may name `name` when the body does not declare it: the reference's own
+/// pattern, `^[a-zA-Z0-9_-]{1,256}$`, and neither a server tool's name nor one followed by `_`
+/// and a digit, as a dated version is. This rests on the reference saying names resolve only
+/// against the tools declared in the request, and a new server tool name the table does not
+/// know would pass here.
+fn may_name_a_gone_tool(name: &str) -> bool {
+    let dated = |server: &str| {
+        name.strip_prefix(server)
+            .and_then(|rest| rest.strip_prefix('_'))
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    (1..=256).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        && !SERVER_TOOL_NAMES
+            .iter()
+            .any(|server| name == *server || dated(server))
 }
 
 fn is_custom(tool: &Json<'_>) -> bool {
@@ -690,7 +712,7 @@ fn collect_shape(shape: &Shape, words: &mut HashSet<&'static str>) {
         Shape::Gated(names) => words.extend(names.iter().map(|(name, _)| *name)),
         Shape::Object(table) => collect_table(table, words),
         Shape::Tagged(tags) => collect_tags(tags, words),
-        Shape::Scalar | Shape::Data | Shape::Tool | Shape::ToolName => {}
+        Shape::Scalar | Shape::Data | Shape::Tool | Shape::Declared | Shape::Reference => {}
     }
 }
 

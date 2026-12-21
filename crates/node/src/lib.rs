@@ -63,18 +63,23 @@
 //!     only directly. A server tool (web search, web fetch, code execution, tool search) passes
 //!     only while the policy opens it; the MCP toolset, the advisor and the toolsets of 2026-08
 //!     never. A tool added mid-conversation is named, never defined (`tool_definition` is
-//!     refused). A name that refers to a tool, in `tool_choice`, a tool reference, an addition
-//!     or a removal, names a tool the body declares or a name no server tool goes by.
+//!     refused). `tool_choice`, an addition and a web fetch's `url_sources` name a tool the
+//!     body declares. A tool reference and a removal, which can outlive their tool in the
+//!     history, may also name an undeclared tool by the reference's own pattern,
+//!     `^[a-zA-Z0-9_-]{1,256}$`, when the name is neither a server tool's nor one followed by
+//!     `_` and a digit. This allowance rests on the reference saying names resolve only against
+//!     the tools declared in the request, and a new server tool name the table does not know
+//!     would pass here.
 //!   - *Opened server tools.* Opening a tool allows its entries in `tools`, its
 //!     `server_tool_use` calls and its result blocks, each judged against its own table of
 //!     fields and types from the reference. Whatever is opened, a file id, a container, and a
 //!     `file` or `url` source stay refused. A caller and `allowed_callers` may name code
 //!     execution only while it is opened, and a web tool from `20260209` on, which the API makes
-//!     filter its results by running code, must then name `direct` as its only caller. A tool
-//!     reference in a tool search result follows the rule for names above.
+//!     filter its results by running code, must then have exactly `["direct"]` as its callers.
+//!     A tool reference in a tool search result follows the rule for names above.
 //!   - *Content.* Text, thinking, tool calls and results, and images and documents as inline
-//!     data, nested ones included. `system` is text only. An image or document by
-//!     `url` or `file` is refused, as are `container_upload`, MCP blocks, compaction and fallback
+//!     data, nested ones included. `system` is text only. An image or document by `url` or
+//!     `file` is refused, as are `container_upload`, MCP blocks, compaction and fallback
 //!     blocks.
 //! - **Answers stream.** The upstream's answer reaches the bot as it arrives, and a bot that
 //!   hangs up drops the upstream connection once the exit notices, with the exceptions below.
