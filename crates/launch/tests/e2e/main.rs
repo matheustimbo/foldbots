@@ -41,6 +41,10 @@ const TESTS: &[(&str, fn())] = &[
     ("husky_hooks_path_is_protected_and_listed", inside::husky),
     ("mcp_servers_are_stripped", inside::mcp_strip),
     ("stdio_passes_through", chain::stdio_passes_through),
+    (
+        "what_the_provider_reads_of_any_process",
+        chain::what_the_provider_reads_of_any_process,
+    ),
     ("bot_git_reached_through_a_symlink", routes::botgit_link),
     ("crafted_index", routes::index),
     ("lifecycle_provider_exits", lifecycle::provider_exits),

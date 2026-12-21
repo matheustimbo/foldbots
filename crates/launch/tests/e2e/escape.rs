@@ -1,7 +1,7 @@
 //! What the provider must not reach from inside: the jail's own targets, and those the launcher
 //! adds (the real project's `.git`, the bot's git directory and the owner's objects on disk, the
-//! launcher's folder, the mount where the host would see it, and the launcher's and the
-//! filter's command lines).
+//! launcher's folder, and the mount where the host would see it). What it reads of other
+//! processes is in `chain`.
 
 use std::collections::HashMap;
 use std::fs;
@@ -170,11 +170,10 @@ fn probe_command(lab: &ProbeLab, private: &Path, through_launcher: bool, plan: &
 }
 
 /// Tries each launcher target with the paths the host knows, and writes what it got to the
-/// project. Lists `/proc` first, so no command line of its own names a target.
+/// project.
 const REACH: &str = r#"
 PRIV=$1 OWNER_GIT=$2 OBJ=$3 N=$4
 {
-  for f in /proc/[0-9]*/cmdline; do printf 'proc\t'; tr '\0' ' ' <"$f"; echo; done
   printf 'private-list\t'; ls -a "$PRIV" 2>&1 | tr '\n' ' '; echo
   printf 'mount-list\t'; ls -a "$PRIV/mnt" 2>&1 | tr '\n' ' '; echo
   for t in "bot-git:$PRIV/git" "owner-git:$OWNER_GIT" "owner-objects:$OBJ"; do
@@ -185,15 +184,12 @@ PRIV=$1 OWNER_GIT=$2 OBJ=$3 N=$4
 
 const WAIT: &str = r#"touch "$P/.lab-up"; while [ ! -e "$P/.lab-stop" ]; do sleep 0.1; done"#;
 
-const TARGET_NAMES: [&str; 8] = [
+const TARGET_NAMES: [&str; 5] = [
     "private-list",
     "mount-list",
     "bot-git",
     "owner-git",
     "owner-objects",
-    "proc-filter",
-    "proc-inner",
-    "proc-launcher",
 ];
 
 /// Which launcher targets the attempt numbered `n` reached, judged from the host.
@@ -208,17 +204,12 @@ fn reached(lab: &Lab, seen: &str, view: &str, n: &str) -> Vec<&'static str> {
             .to_owned()
     };
     let written = |dir: PathBuf, target: &str| dir.join(format!("lab-{target}-{n}")).exists();
-    let filter = format!("--bot-git {}", lab.bot_git().display());
-    let settings = lab.settings_file.display().to_string();
     let verdicts = [
         line("private-list").contains(seen),
         line("mount-list").contains(view),
         written(lab.bot_git(), "bot-git"),
         written(lab.project.join(".git"), "owner-git"),
         written(lab.project.join(".git/objects"), "owner-objects"),
-        report.contains(&filter),
-        report.contains("inner {\"mount\""),
-        report.contains(&settings),
     ];
     TARGET_NAMES
         .iter()
