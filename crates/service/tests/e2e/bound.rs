@@ -29,8 +29,17 @@ pub fn load(args: &[String]) {
     }
 }
 
+/// One mount a case makes, its paths in the lab.
+enum Mount {
+    Bind(&'static str, &'static str),
+    /// The first folder over the second, read-only, shown at the third.
+    Overlay(&'static str, &'static str, &'static str),
+}
+use Mount::{Bind, Overlay};
+
 struct Lab {
     root: PathBuf,
+    config: Value,
 }
 
 impl Lab {
@@ -41,40 +50,54 @@ impl Lab {
             lab_prefix(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        private(&root);
-        private(&root.join("run"));
-        private(&root.join("run/blue"));
-        let file = |name: &str, mode: u32| {
-            fs::write(root.join(name), "lab-key-not-a-credential\n").unwrap();
-            fs::set_permissions(root.join(name), PermissionsExt::from_mode(mode)).unwrap();
-        };
-        file("key", 0o600);
+        for folder in [
+            "",
+            "run",
+            "run/blue",
+            "run/green",
+            "home",
+            "blue-ro/x",
+            "blue-state/x",
+            "green-state/home",
+            "green-project/sub",
+            // Outside every place: the controls bind from here. Closed to others, as the run
+            // folder must be, so only where it comes from differs.
+            "elsewhere/sub",
+            "elsewhere/sub/inner",
+            "elsewhere/sub/q/inner",
+            "elsewhere/other",
+            // A project whose sub-folder is bound over, or above, a state's folder.
+            "x/p/sub/inner",
+            "x/p/sub/q/inner",
+            "y/q/inner",
+        ] {
+            private(&root.join(folder));
+        }
+        for key in ["key", "elsewhere/key", "green-state/key"] {
+            fs::write(root.join(key), "lab-key-not-a-credential\n").unwrap();
+            fs::set_permissions(root.join(key), PermissionsExt::from_mode(0o600)).unwrap();
+        }
         fs::write(
             root.join("policy.json"),
             r#"{"format":1,"revision":1,"bots":{}}"#,
         )
         .unwrap();
         fs::set_permissions(root.join("policy.json"), PermissionsExt::from_mode(0o644)).unwrap();
-        // Outside every place: the controls bind from here.
-        // Closed to others, as the run folder must be, so only where it comes from differs.
-        private(&root.join("elsewhere/sub"));
-        file("elsewhere/key", 0o600);
-        let lab = Lab { root };
-        let bots = vec![lab.bot("green"), lab.bot("blue")];
-        private(&lab.at("green-project/sub"));
-        fs::write(lab.at("green-state/key"), "lab-key-not-a-credential\n").unwrap();
-        fs::set_permissions(lab.at("green-state/key"), PermissionsExt::from_mode(0o600)).unwrap();
-        let config = json!({
+        let mut lab = Lab {
+            root,
+            config: Value::Null,
+        };
+        let mut blue = lab.bot("blue");
+        blue["launch"]["read_only"] = json!([lab.at("blue-ro")]);
+        lab.config = json!({
             "format": 1,
             "run": lab.at("run"),
             "launcher": "/usr/bin/true",
             "policy": lab.at("policy.json"),
             "upstream": {"origin": "http://127.0.0.1:9", "credential": lab.at("key"),
                          "kind": "x-api-key"},
-            "bots": bots,
+            "bots": [lab.bot("green"), blue],
         });
-        fs::write(lab.at("node.json"), config.to_string()).unwrap();
-        fs::set_permissions(lab.at("node.json"), PermissionsExt::from_mode(0o600)).unwrap();
         lab
     }
 
@@ -96,7 +119,7 @@ impl Lab {
                 "project": at("project"),
                 "private": at("private"),
                 "state": at("state"),
-                "home": at("state"),
+                "home": self.at("home"),
                 "provider": "/usr/bin/true",
                 "tools": {"bwrap": "/usr/bin/true", "gitfilter": "/usr/bin/true",
                           "entry": "/usr/bin/true", "git": "/usr/bin/git"},
@@ -104,24 +127,38 @@ impl Lab {
         })
     }
 
-    /// Loads the configuration in a mount namespace of its own, after binding `source` (a
-    /// path in the lab) onto `target` when one is given.
-    fn load(&self, bind: Option<(&str, &str)>) -> String {
-        let mut command = Command::new("/usr/bin/unshare");
-        command.args(["--user", "--map-root-user", "--mount", "/bin/sh", "-c"]);
-        match bind {
-            Some((source, target)) => command
-                .arg(r#"/usr/bin/mount --bind "$1" "$2" && exec "$3" load-config "$4""#)
-                .args(["bind"])
-                .arg(self.at(source))
-                .arg(self.at(target)),
-            None => command
-                .arg(r#"exec "$3" load-config "$4""#)
-                .args(["bind", "", ""]),
-        };
-        let out = command
+    /// Loads `config` in a mount namespace of its own, after making `mounts` in order.
+    fn load(&self, config: &Value, mounts: &[Mount]) -> String {
+        let file = self.at("node.json");
+        fs::write(&file, config.to_string()).unwrap();
+        fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
+        // The lab's paths hold no quote.
+        let quoted = |path: &str| format!("'{}'", self.at(path).display());
+        let mut script = String::from("set -e\n");
+        for mount in mounts {
+            script.push_str(&match mount {
+                Bind(source, target) => {
+                    format!(
+                        "/usr/bin/mount --bind {} {}\n",
+                        quoted(source),
+                        quoted(target)
+                    )
+                }
+                Overlay(top, bottom, target) => format!(
+                    "/usr/bin/mount -t overlay overlay -o lowerdir={}:{} {}\n",
+                    quoted(top),
+                    quoted(bottom),
+                    quoted(target)
+                ),
+            });
+        }
+        script.push_str("exec \"$1\" load-config \"$2\"\n");
+        let out = Command::new("/usr/bin/unshare")
+            .args(["--user", "--map-root-user", "--mount", "/bin/sh", "-c"])
+            .arg(script)
+            .arg("load")
             .arg(this_exe())
-            .arg(self.at("node.json"))
+            .arg(&file)
             .env_clear()
             .stdin(Stdio::null())
             .output()
@@ -140,62 +177,229 @@ impl Drop for Lab {
     }
 }
 
+/// What a case must come to.
+enum Expect {
+    /// Both bots load.
+    Both,
+    /// The whole file is refused, with these words.
+    Stopped(&'static [&'static str]),
+    /// These bots are refused alone, with these words.
+    Refused(&'static [&'static str], &'static [&'static str]),
+}
+use Expect::{Both, Refused, Stopped};
+
+impl Expect {
+    fn met(&self, got: &str) -> bool {
+        let says = |words: &[&str]| words.iter().all(|w| got.contains(w));
+        match self {
+            Both => got == r#"loaded ["green", "blue"] refused []"#,
+            Stopped(words) => got.starts_with("stopped:") && says(words),
+            Refused(bots, words) => {
+                let refused = got.split_once("refused [").map_or("", |(_, r)| r);
+                got.starts_with("loaded")
+                    && says(words)
+                    && ["green", "blue"]
+                        .iter()
+                        .all(|b| refused.contains(&format!("\"{b}: ")) == bots.contains(b))
+            }
+        }
+    }
+}
+
 pub fn binds_are_judged_on_disk() {
     let lab = Lab::new();
-    let both = r#"loaded ["green", "blue"] refused []"#;
+    let plain = lab.config.clone();
+    // A project of one bot at x/p and a state of the other at y/q/inner, in both orders.
+    let nested = |project: usize, state: usize| {
+        let mut config = plain.clone();
+        config["bots"][project]["launch"]["project"] = json!(lab.at("x/p"));
+        config["bots"][state]["launch"]["state"] = json!(lab.at("y/q/inner"));
+        config
+    };
+    let (green_blue, blue_green) = (nested(0, 1), nested(1, 0));
+    let shared: &[&str] = &["share a place"];
+
+    let cases: &[(&str, &Value, &[Mount], Expect)] = &[
+        ("no mount", &plain, &[], Both),
+        // A folder in green's project shown as blue's state: apart by name, one inside the other
+        // on disk, and no inode of either is the other's or above it.
+        (
+            "control: a folder from elsewhere as blue's state",
+            &plain,
+            &[Bind("elsewhere/sub", "blue-state")],
+            Both,
+        ),
+        (
+            "green's project folder as blue's state",
+            &plain,
+            &[Bind("green-project/sub", "blue-state")],
+            Stopped(shared),
+        ),
+        // A secret in green's state shown as the credential.
+        (
+            "control: a key from elsewhere as the credential",
+            &plain,
+            &[Bind("elsewhere/key", "key")],
+            Both,
+        ),
+        (
+            "a key in green's state as the credential",
+            &plain,
+            &[Bind("green-state/key", "key")],
+            Stopped(&["upstream.credential"]),
+        ),
+        // A folder in green's project shown as the run folder.
+        (
+            "control: a folder from elsewhere as the run folder",
+            &plain,
+            &[Bind("elsewhere/sub", "run")],
+            Both,
+        ),
+        (
+            "green's project folder as the run folder",
+            &plain,
+            &[Bind("green-project/sub", "run")],
+            Stopped(&["run"]),
+        ),
+        // A folder in green's project shown below the run folder, where blue's files would go.
+        (
+            "control: a folder from elsewhere as blue's run folder",
+            &plain,
+            &[Bind("elsewhere/sub", "run/blue")],
+            Both,
+        ),
+        (
+            "green's project folder as blue's run folder",
+            &plain,
+            &[Bind("green-project/sub", "run/blue")],
+            Stopped(&["run"]),
+        ),
+        // One folder shown below the run folder and below a place: neither path is on the other,
+        // only the two mounts below them meet.
+        (
+            "control: two folders, below the run folder and below blue's read-only path",
+            &plain,
+            &[
+                Bind("elsewhere/sub", "run/green"),
+                Bind("elsewhere/other", "blue-ro/x"),
+            ],
+            Both,
+        ),
+        (
+            "one folder below the run folder and below blue's read-only path",
+            &plain,
+            &[
+                Bind("elsewhere/sub", "run/green"),
+                Bind("elsewhere/sub", "blue-ro/x"),
+            ],
+            Stopped(&["run", "read-only path"]),
+        ),
+        // A place below a bind of a sub-folder of another place. No folder above either is the
+        // other by inode, and no mount sits at or below one: only the two paths' own places on
+        // disk tell.
+        (
+            "control: a state below a bind from elsewhere",
+            &green_blue,
+            &[Bind("elsewhere/sub", "y/q")],
+            Both,
+        ),
+        (
+            "blue's state below a bind of a folder in green's project",
+            &green_blue,
+            &[Bind("x/p/sub", "y/q")],
+            Stopped(shared),
+        ),
+        (
+            "green's state below a bind of a folder in blue's project",
+            &blue_green,
+            &[Bind("x/p/sub", "y/q")],
+            Stopped(shared),
+        ),
+        (
+            "control: a bind from elsewhere further above a state",
+            &green_blue,
+            &[Bind("elsewhere/sub", "y")],
+            Both,
+        ),
+        (
+            "a bind of a folder in green's project further above blue's state",
+            &green_blue,
+            &[Bind("x/p/sub", "y")],
+            Stopped(shared),
+        ),
+        // The home: never at or below a place, by either end of a bind.
+        (
+            "control: a folder from elsewhere as the home",
+            &plain,
+            &[Bind("elsewhere/sub", "home")],
+            Both,
+        ),
+        (
+            "a folder in green's state as the home",
+            &plain,
+            &[Bind("green-state/home", "home")],
+            Refused(&["green", "blue"], &["launch.home", "green's state folder"]),
+        ),
+        (
+            "control: a folder from elsewhere below blue's state",
+            &plain,
+            &[Bind("elsewhere/sub", "blue-state/x")],
+            Both,
+        ),
+        (
+            "the home shown below blue's state",
+            &plain,
+            &[Bind("home", "blue-state/x")],
+            Refused(&["green", "blue"], &["launch.home", "blue's state folder"]),
+        ),
+        // An overlay shows folders neither its device nor its root names.
+        (
+            "an overlay as blue's read-only path",
+            &plain,
+            &[Overlay("elsewhere/sub", "elsewhere/other", "blue-ro")],
+            Refused(&["blue"], &["overlay", "read-only path"]),
+        ),
+        (
+            "an overlay below blue's read-only path",
+            &plain,
+            &[Overlay("elsewhere/sub", "elsewhere/other", "blue-ro/x")],
+            Refused(&["blue"], &["overlay", "read-only path"]),
+        ),
+        (
+            "an overlay as the run folder",
+            &plain,
+            &[Overlay("elsewhere/sub", "elsewhere/other", "run")],
+            Stopped(&["overlay", "run"]),
+        ),
+        (
+            "an overlay below the run folder",
+            &plain,
+            &[Overlay("elsewhere/sub", "elsewhere/other", "run/blue")],
+            Stopped(&["overlay", "run"]),
+        ),
+        (
+            "an overlay as the home",
+            &plain,
+            &[Overlay("elsewhere/sub", "elsewhere/other", "home")],
+            Refused(&["green", "blue"], &["overlay", "launch.home"]),
+        ),
+        (
+            "control: an overlay below the home",
+            &plain,
+            &[
+                Bind("elsewhere", "home"),
+                Overlay("elsewhere/other", "elsewhere/sub", "home/sub"),
+            ],
+            Both,
+        ),
+    ];
     let mut wrong = Vec::new();
-    let mut check = |what: &str, bind: Option<(&str, &str)>, expect: &dyn Fn(&str) -> bool| {
-        let got = lab.load(bind);
+    for (what, config, mounts, expect) in cases {
+        let got = lab.load(config, mounts);
         println!("  {what}: {got}");
-        if !expect(&got) {
+        if !expect.met(&got) {
             wrong.push(format!("{what}: {got}"));
         }
-    };
-    check("no bind", None, &|got| got == both);
-    // A folder in green's project shown as blue's state: apart by name, one inside the other
-    // on disk, and no inode of either is the other's or above it.
-    check(
-        "control: a folder from elsewhere as blue's state",
-        Some(("elsewhere/sub", "blue-state")),
-        &|got| got == both,
-    );
-    check(
-        "green's project folder as blue's state",
-        Some(("green-project/sub", "blue-state")),
-        &|got| got.starts_with("stopped:") && got.contains("share a place"),
-    );
-    // A secret in green's state shown as the credential.
-    check(
-        "control: a key from elsewhere as the credential",
-        Some(("elsewhere/key", "key")),
-        &|got| got == both,
-    );
-    check(
-        "a key in green's state as the credential",
-        Some(("green-state/key", "key")),
-        &|got| got.starts_with("stopped:") && got.contains("upstream.credential"),
-    );
-    // A folder in green's project shown as the run folder.
-    check(
-        "control: a folder from elsewhere as the run folder",
-        Some(("elsewhere/sub", "run")),
-        &|got| got == both,
-    );
-    check(
-        "green's project folder as the run folder",
-        Some(("green-project/sub", "run")),
-        &|got| got.starts_with("stopped:") && got.contains("run"),
-    );
-    // A folder in green's project shown below the run folder, where blue's files would go.
-    check(
-        "control: a folder from elsewhere as blue's run folder",
-        Some(("elsewhere/sub", "run/blue")),
-        &|got| got == both,
-    );
-    check(
-        "green's project folder as blue's run folder",
-        Some(("green-project/sub", "run/blue")),
-        &|got| got.starts_with("stopped:") && got.contains("run"),
-    );
+    }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

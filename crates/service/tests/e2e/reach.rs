@@ -77,11 +77,10 @@ pub fn barrier(args: &[String]) {
     let step = &args[0];
     let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
     let here = std::env::current_dir().expect("the current folder");
-    fs::write(
-        home.join(format!("alive-{step}")),
-        here.display().to_string(),
-    )
-    .expect("alive");
+    say(
+        &home.join(format!("alive-{step}")),
+        &here.display().to_string(),
+    );
     if !wait_for(&home.join(format!("go-{step}"))) {
         std::process::exit(3);
     }
@@ -90,11 +89,19 @@ pub fn barrier(args: &[String]) {
         .stdin(Stdio::null())
         .status()
         .expect("the run");
-    fs::write(home.join(format!("done-{step}")), "").expect("done");
+    say(&home.join(format!("done-{step}")), "");
     if !wait_for(&home.join(format!("end-{step}"))) {
         std::process::exit(3);
     }
     std::process::exit(status.code().unwrap_or(1));
+}
+
+/// Writes a barrier file whole: under another name first, so whoever waits for it never reads
+/// it empty.
+fn say(path: &Path, text: &str) {
+    let new = path.with_extension("new");
+    fs::write(&new, text).expect("a barrier file");
+    fs::rename(&new, path).expect("its name");
 }
 
 fn wait_for(path: &Path) -> bool {
@@ -130,11 +137,11 @@ pub fn coordinate(states: &[PathBuf; 2], steps: &[&str]) -> Result<Vec<[String; 
         let read = |s: &PathBuf| fs::read_to_string(s.join(format!("alive-{step}"))).unwrap();
         seen.push([read(&states[0]), read(&states[1])]);
         for state in states {
-            fs::write(state.join(format!("go-{step}")), "").unwrap();
+            say(&state.join(format!("go-{step}")), "");
         }
         both("done")?;
         for state in states {
-            fs::write(state.join(format!("end-{step}")), "").unwrap();
+            say(&state.join(format!("end-{step}")), "");
         }
     }
     Ok(seen)
