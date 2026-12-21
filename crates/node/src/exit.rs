@@ -23,11 +23,12 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
 use crate::error::ExitError;
+use crate::judge::{self, ModelPolicy, Refusal, Stop};
 use crate::limits::{
-    ACCEPT_ERROR_PAUSE, BODY_READ_TIMEOUT, BUDGET_WAIT, HEADER_READ_TIMEOUT, Limits, MAX_HEAD,
-    MAX_MODEL_BODY, MAX_TOOLS_BODY,
+    ACCEPT_ERROR_PAUSE, BODY_READ_TIMEOUT, BUDGET_WAIT, HEADER_READ_TIMEOUT, JUDGING_BUDGET,
+    Limits, MAX_HEAD, MAX_MODEL_BODY, MAX_TOOLS_BODY,
 };
-use crate::log::{Decision, DecisionLog};
+use crate::log::{Decision, DecisionLog, Entry};
 use crate::route::{Route, route};
 use crate::socket;
 use crate::upstream::{Upstream, answer_headers};
@@ -116,6 +117,9 @@ pub struct ExitConfig {
     pub upstream: Upstream,
     /// This exit's share of the host. [`Limits::default`] unless the host says otherwise.
     pub limits: Limits,
+    /// What this bot's model calls may ask the model API to do on its side.
+    /// [`ModelPolicy::default`] opens nothing.
+    pub policy: ModelPolicy,
 }
 
 /// One bot's exit. Dropping it stops the exit and every connection on it, and removes its socket.
@@ -143,6 +147,12 @@ struct Shared<T> {
     client: reqwest::Client,
     /// Request-body bytes this exit may still hold, one permit per byte.
     budget: Arc<Semaphore>,
+    policy: Arc<ModelPolicy>,
+    /// One permit, held from before a model call's body waits for the process's judging budget
+    /// until its judgment ends: the exit's one place in that queue.
+    turn: Arc<Semaphore>,
+    /// The process's [`JUDGING`]. Unit tests give an exit a budget of its own.
+    judging: &'static Judging,
     tools: T,
 }
 
@@ -150,6 +160,14 @@ impl Exit {
     /// Binds the socket and starts serving. Call it inside a Tokio runtime with I/O and time
     /// enabled. Outside any runtime it fails with [`ExitError::NoRuntime`] and changes nothing.
     pub fn open<T: ToolsEndpoint>(config: ExitConfig, tools: T) -> Result<Self, ExitError> {
+        Self::open_judged_by(config, tools, &JUDGING)
+    }
+
+    fn open_judged_by<T: ToolsEndpoint>(
+        config: ExitConfig,
+        tools: T,
+        judging: &'static Judging,
+    ) -> Result<Self, ExitError> {
         tokio::runtime::Handle::try_current().map_err(|_| ExitError::NoRuntime)?;
         // The limits and the client first: both can fail on the configuration, and then no
         // socket is left behind.
@@ -164,6 +182,9 @@ impl Exit {
             upstream: config.upstream,
             client,
             budget: Arc::new(Semaphore::new(limits.body_budget)),
+            policy: Arc::new(config.policy),
+            turn: Arc::new(Semaphore::new(1)),
+            judging,
             tools,
         });
         Ok(Self {
@@ -243,14 +264,14 @@ async fn handle<T: ToolsEndpoint>(
     request: Request<Incoming>,
 ) -> Result<Response<ExitBody>, Infallible> {
     let route = route(&request);
-    shared.log.record(route, request.method(), request.uri());
+    let entry = shared.log.record(route, request.method(), request.uri());
     Ok(match route {
         Route::Refused => status(StatusCode::FORBIDDEN),
-        Route::Model => forward(&shared, request).await,
+        Route::Model => forward(&shared, request, entry).await,
         Route::Tools => {
             let (mut parts, incoming) = request.into_parts();
             let bytes = match read_body(&shared, incoming, MAX_TOOLS_BODY).await {
-                Ok(bytes) => bytes,
+                Ok(held) => held.into_bytes(),
                 Err(refusal) => return Ok(refusal),
             };
             parts.headers = tools_headers(&parts.headers);
@@ -262,21 +283,48 @@ async fn handle<T: ToolsEndpoint>(
     })
 }
 
-/// Sends a model call upstream and streams the answer back as it arrives. Dropping the returned
-/// body, as hyper does when the bot hangs up, drops the upstream connection. An upstream silent
-/// for longer than the exit's [`Limits::upstream_silence`] ends the call: with 504 before the
-/// answer starts, by cutting the answer after.
-async fn forward<T>(shared: &Shared<T>, request: Request<Incoming>) -> Response<ExitBody> {
+/// Judges a model call whole, sends what was judged upstream, and streams the answer back as it
+/// arrives. A call the rule refuses gets 403 and an empty body, and its decision the reason.
+/// Dropping the returned body, as hyper does when the bot hangs up, drops the upstream
+/// connection. An upstream silent for longer than the exit's [`Limits::upstream_silence`] ends
+/// the call: with 504 before the answer starts, by cutting the answer after.
+async fn forward<T>(
+    shared: &Shared<T>,
+    request: Request<Incoming>,
+    entry: Entry,
+) -> Response<ExitBody> {
+    let refuse = |refusal: Refusal| {
+        shared.log.refuse(entry, refusal);
+        status(StatusCode::FORBIDDEN)
+    };
     let (parts, incoming) = request.into_parts();
-    let bytes = match read_body(shared, incoming, MAX_MODEL_BODY).await {
-        Ok(bytes) => bytes,
-        Err(refusal) => return refusal,
+    // The target and the headers first: a body that will be refused anyway is not read.
+    let query = match judge::query(&parts.uri) {
+        Ok(query) => query,
+        Err(refusal) => return refuse(refusal),
+    };
+    let beta = match judge::headers(&shared.policy, &parts.headers) {
+        Ok(beta) => beta,
+        Err(refusal) => return refuse(refusal),
+    };
+    let held = match read_body(shared, incoming, MAX_MODEL_BODY).await {
+        Ok(held) => held,
+        Err(answer) => return answer,
+    };
+    let bytes = match judged(shared, held).await {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(refusal)) => return refuse(refusal),
+        Err(answer) => return answer,
     };
     let upstream = &shared.upstream;
+    let mut headers = upstream.request_headers(&parts.headers);
+    if let Some(beta) = beta {
+        headers.insert("anthropic-beta", beta);
+    }
     let sent = shared
         .client
-        .request(parts.method, upstream.target(&parts.uri))
-        .headers(upstream.request_headers(&parts.headers))
+        .request(parts.method, upstream.target(parts.uri.path(), query))
+        .headers(headers)
         .body(bytes)
         .send()
         .await;
@@ -305,19 +353,111 @@ fn without_trailers(frame: Frame<Bytes>) -> Frame<Bytes> {
     }
 }
 
+/// What exits may hold at once for judging, one permit per byte, served in the order asked.
+struct Judging {
+    budget: Semaphore,
+    #[cfg(test)]
+    probe: probe::Probe,
+}
+
+/// The one judging budget of the process, shared by every exit it runs.
+static JUDGING: Judging = Judging {
+    budget: Semaphore::const_new(JUDGING_BUDGET),
+    #[cfg(test)]
+    probe: probe::Probe::open(),
+};
+
+/// Judges a model call's body on the blocking pool, and gives the bytes to send: the body itself
+/// when it is the compact JSON of what was judged, or else that JSON, which takes over the
+/// body's budget. When it is longer than the body, as a number written `1e5` becomes
+/// `100000.0`, the difference is taken from the budget at once, or the call gets 503. Written
+/// anew past [`MAX_MODEL_BODY`], it gets 413.
+///
+/// The judgment first takes its exit's turn, then reserves its [`judge::cost`] from the
+/// process's [`JUDGING_BUDGET`], waiting at most [`BUDGET_WAIT`]. Both are held until the
+/// judgment ends, even when the bot hangs up meanwhile, so an exit never has two judgments
+/// running or queued for the budget. A body written anew replaces the bot's bytes before the
+/// judgment ends, so after it only one of the two is held.
+async fn judged<T>(
+    shared: &Shared<T>,
+    held: Held,
+) -> Result<Result<Bytes, Refusal>, Response<ExitBody>> {
+    let judging = shared.judging;
+    #[cfg(test)]
+    let _arrived = judging.probe.arrive();
+    // The semaphore is never closed.
+    let Ok(turn) = shared.turn.clone().acquire_owned().await else {
+        return Err(status(StatusCode::SERVICE_UNAVAILABLE));
+    };
+    #[cfg(test)]
+    let place = judging.probe.place(&shared.bot);
+    // At most `judge::cost(MAX_MODEL_BODY)`, which a test keeps within the budget and a u32.
+    let cost = u32::try_from(judge::cost(held.bytes.len())).unwrap_or(u32::MAX);
+    let reserved = match timeout(BUDGET_WAIT, judging.budget.acquire_many(cost)).await {
+        Ok(Ok(reserved)) => reserved,
+        _ => return Err(status(StatusCode::SERVICE_UNAVAILABLE)),
+    };
+    let policy = shared.policy.clone();
+    let task = tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let judgment = judging.probe.judgment();
+        // The bot's bytes go before the judgment's share of the budget does, so they are never
+        // held beside the bytes written anew outside it.
+        let judged = match judge::body(&policy, &held.bytes) {
+            Ok(None) => Ok(held),
+            Ok(Some(written)) => {
+                let Held { bytes, reservation } = held;
+                drop(bytes);
+                Ok(Held {
+                    bytes: written,
+                    reservation,
+                })
+            }
+            Err(stop) => {
+                drop(held);
+                Err(stop)
+            }
+        };
+        #[cfg(test)]
+        drop((judgment, place));
+        drop((reserved, turn));
+        judged
+    });
+    let mut held = match task.await {
+        Ok(Ok(held)) => held,
+        Ok(Err(Stop::Refused(refusal))) => return Ok(Err(refusal)),
+        Ok(Err(Stop::TooLarge)) => return Err(status(StatusCode::PAYLOAD_TOO_LARGE)),
+        Err(_) => return Err(status(StatusCode::INTERNAL_SERVER_ERROR)),
+    };
+    // The reservation is the bot's body's length; bytes written anew may differ from it.
+    let (len, have) = (held.bytes.len(), held.reservation.num_permits());
+    if len < have {
+        drop(held.reservation.split(have - len));
+    } else if len > have {
+        let more = u32::try_from(len - have)
+            .ok()
+            .and_then(|more| shared.budget.clone().try_acquire_many_owned(more).ok());
+        match more {
+            Some(more) => held.reservation.merge(more),
+            None => return Err(status(StatusCode::SERVICE_UNAVAILABLE)),
+        }
+    }
+    Ok(Ok(held.into_bytes()))
+}
+
 /// Reads the bot's whole body, up to `cap` bytes, into memory held once. A failure is the
 /// answer to give.
 ///
 /// The body first reserves its size from the exit's budget: its declared length, or the cap
 /// when it has none. Past [`BUDGET_WAIT`] it gets 503 unread. Then it must arrive within
 /// [`BODY_READ_TIMEOUT`], or it gets 408. Once read, the body gives back the part of the
-/// reservation it did not use. The bytes returned carry the rest, their own length, and give it
-/// back when the last copy of them drops.
+/// reservation it did not use. The body returned carries the rest, its own length, and gives it
+/// back when the last copy of its bytes drops.
 async fn read_body<T>(
     shared: &Shared<T>,
     mut incoming: Incoming,
     cap: usize,
-) -> Result<Bytes, Response<ExitBody>> {
+) -> Result<Held, Response<ExitBody>> {
     let hint = incoming.size_hint();
     // A declared length over the cap is refused before any of the body is read.
     if hint.lower() > cap as u64 {
@@ -366,10 +506,10 @@ async fn read_body<T>(
             held.shrink_to_fit();
             let mut reservation = reservation;
             drop(reservation.split(reserved - held.len()));
-            Ok(Bytes::from_owner(Held {
+            Ok(Held {
                 bytes: held,
-                _reservation: reservation,
-            }))
+                reservation,
+            })
         }
         Ok(Err(refusal)) => Err(refusal),
         Err(_) => Err(status(StatusCode::REQUEST_TIMEOUT)),
@@ -379,7 +519,13 @@ async fn read_body<T>(
 /// A body's bytes and its share of the budget, freed together.
 struct Held {
     bytes: Vec<u8>,
-    _reservation: OwnedSemaphorePermit,
+    reservation: OwnedSemaphorePermit,
+}
+
+impl Held {
+    fn into_bytes(self) -> Bytes {
+        Bytes::from_owner(self)
+    }
 }
 
 impl AsRef<[u8]> for Held {
@@ -403,3 +549,8 @@ fn status(code: StatusCode) -> Response<ExitBody> {
     *response.status_mut() = code;
     response
 }
+
+#[cfg(test)]
+mod probe;
+#[cfg(test)]
+mod tests;
