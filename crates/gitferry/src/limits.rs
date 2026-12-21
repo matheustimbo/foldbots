@@ -1,5 +1,15 @@
-//! The bounds on what a bot's git directory can make the tool read, hold or run. Every one is
-//! checked before the work it bounds goes on, and a request past one is refused whole.
+//! The bounds on what a bot's git directory can make the tool read, hold or run. A request past
+//! one is refused whole.
+//!
+//! Checked before the work they bound: the files of the bot's directory (a ref file,
+//! `packed-refs`, the entries of a folder, packs and their bytes, loose objects and their bytes),
+//! the object count each pack's header claims, and the size every object's header claims, read
+//! by `cat-file --batch-check` before any content is.
+//!
+//! Not checked before the work, only held by the bound on memory and the deadline: what a delta
+//! resolves to while `unpack-objects` builds it, and a loose object whose header claims less than
+//! its content inflates to. Git reads either until it fails under [`MEMORY`] or
+//! [`Limits::import_time`] ends it. The bound on tree depth is git's own (`core.maxTreeDepth`), checked as git walks.
 
 use std::time::Duration;
 
@@ -7,10 +17,12 @@ use std::time::Duration;
 pub const REF_FILE: u64 = 256;
 /// The most symbolic refs followed, inside `refs/heads/`, to reach a commit.
 pub const SYMREF_HOPS: usize = 5;
-/// The most bytes of `packed-refs`.
+/// The most bytes of `packed-refs`, which bounds its lines too: a line the tool takes is at least
+/// 42 bytes, so 4 MiB hold fewer than 100,000.
 pub const PACKED_REFS: u64 = 4 * 1024 * 1024;
-/// The most lines of `packed-refs`.
-pub const PACKED_REF_LINES: usize = 100_000;
+/// The most entries of a folder of the bot's objects read beyond the ones the tool takes, such as
+/// a pack's `.idx`, `.rev` or `.keep`, or a temporary file.
+pub const OTHER_ENTRIES: usize = 4096;
 /// The most pack files taken from the bot's `objects/pack`.
 pub const PACKS: usize = 64;
 /// The most bytes copied from the bot's objects, packs and loose objects together.
@@ -28,9 +40,15 @@ pub const DELTA_DEPTH: u32 = 50;
 pub const MEMORY: u64 = 2 * 1024 * 1024 * 1024;
 /// The longest an import may take, every git it runs included.
 pub const IMPORT_TIME: Duration = Duration::from_secs(300);
+/// The part of an import's time kept for the owner's repository: an import that has less left
+/// when its checks end stops before it writes there.
+pub const OWNER_TIME: Duration = Duration::from_secs(30);
 /// The longest a push may take.
 pub const PUSH_TIME: Duration = Duration::from_secs(120);
-/// The most bytes of a git's output kept; the rest is read and dropped.
+/// How long a git that writes to the owner's repository or a remote has to end once asked, before
+/// it is killed.
+pub const GRACE: Duration = Duration::from_secs(2);
+/// The most bytes of a git's output this tool reads whole. More is a refusal, never a cut.
 pub const OUTPUT: usize = 16 * 1024 * 1024;
 
 /// The bounds one tool applies. [`Limits::DEFAULT`] holds the constants above; a test lab lowers
@@ -42,7 +60,9 @@ pub struct Limits {
     pub objects: usize,
     pub object_bytes: u64,
     pub memory: u64,
+    pub output: usize,
     pub import_time: Duration,
+    pub owner_time: Duration,
     pub push_time: Duration,
 }
 
@@ -53,7 +73,9 @@ impl Limits {
         objects: OBJECTS,
         object_bytes: OBJECT_BYTES,
         memory: MEMORY,
+        output: OUTPUT,
         import_time: IMPORT_TIME,
+        owner_time: OWNER_TIME,
         push_time: PUSH_TIME,
     };
 }

@@ -1,6 +1,8 @@
 //! The broker's decisions: who asked, for what, and what the broker did. Only the shape of a
 //! call: never an argument, an id the bot chose, a message, or a credential. A git call may add a
-//! [`Detail`] for the owner: what an import touched, or what a remote answered a push.
+//! [`Detail`] for the owner: the protected paths an import or a publish touches, which the bot's
+//! commits name, or what a remote answered a push. A detail is bounded and shows no control
+//! character or bidirectional mark (see [`crate::git::for_owner`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, PoisonError};
@@ -91,9 +93,14 @@ pub enum Reason {
 /// commits or from the remote, so it is for the owner's eyes, never the bot's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Detail {
-    /// The paths an import changed that the owner's git configuration names as programs.
+    /// The protected paths an import changed that the owner's branches do not have, as
+    /// [`crate::git::reported_paths`] shows them.
     Imported { touched_protected: Vec<String> },
-    /// What the remote printed for a push, cut to [`crate::git::MAX_REMOTE_SAID`] characters.
+    /// Why a publish the rule would have let through waits: the protected paths it would bring
+    /// that the owner's branches do not have, shown the same way.
+    Unseen { touched_protected: Vec<String> },
+    /// What the remote printed for a push, as [`crate::git::for_owner`] shows it, at most
+    /// [`crate::git::MAX_REMOTE_SAID`] characters.
     Remote { said: String },
 }
 

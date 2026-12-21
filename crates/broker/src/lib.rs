@@ -86,7 +86,10 @@
 //!   keeps the newest [`LAUNCHES_KEPT_PER_BOT`] launches that were allowed or may have happened,
 //!   and apart from them the newest [`DECISIONS_KEPT_PER_BOT`] other decisions, so a bot's calls
 //!   push out only its own entries, and its reads, refusals and pings never push out a launch.
-//!   Never an argument, a name the bot chose, a message, or a credential.
+//!   Never an argument, a message, or a credential, and no name the bot chose but one kind: a
+//!   git call's [`Detail`], for the owner, holds the paths the bot's commits change that the
+//!   owner should see, and what a remote said. Each is bounded ([`git::MAX_REPORTED_CHARS`],
+//!   [`git::MAX_REMOTE_SAID`]) and shows no control character or bidirectional mark.
 //!
 //! # What it does not guarantee
 //!
@@ -153,8 +156,8 @@ pub use gate::{
     AuthorizeError, Broker, InvalidTiming, MAX_ENGINE_CALLS_PER_BOT, MAX_WAIT, MIN_WAIT, Timing,
 };
 pub use git::{
-    BranchName, CommitId, Git, GitAction, GitError, Import, Imported, InvalidName, NoGit, Publish,
-    Published, RemoteName,
+    BranchName, CommitId, Git, GitAction, GitError, Import, Imported, InvalidName, Namespace,
+    NoGit, Publish, Published, RemoteName,
 };
 pub use grant::{AuthorizationId, MAX_PENDING_AUTHORIZATIONS};
 pub use log::{

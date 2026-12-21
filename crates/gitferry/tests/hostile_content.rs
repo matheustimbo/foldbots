@@ -225,11 +225,62 @@ fn the_owners_own_hooks_and_fsmonitor_stay_off() {
     let before = lab.snapshot();
     lab.import("work", false).expect("import");
     lab.assert_only_ref(&before, "work");
-    // Control: the owner's own git runs them.
+    // Control: the owner's own git runs the hook, and, with the hooks gone, the monitor.
     let main = lab.owner_git(&["rev-parse", "main"]);
     lab.run(&lab.owner, &["update-ref", "refs/heads/x", &main], None);
     assert!(
         lab.canary_fired(),
         "control: the owner's git runs the owner's hook"
+    );
+    std::fs::remove_file(&lab.canary).expect("rm");
+    std::fs::remove_dir_all(&hooks).expect("rm hooks");
+    lab.run(&lab.owner, &["status", "--porcelain"], None);
+    assert!(
+        lab.canary_fired(),
+        "control: the owner's git runs the owner's fsmonitor"
+    );
+}
+
+#[test]
+fn a_namespaced_ref_the_owner_made_symbolic() {
+    let lab = Lab::new();
+    lab.bot_commit("work", &[("a", b"a\n")]);
+    let main = lab.owner_git(&["rev-parse", "main"]);
+    lab.owner_git(&[
+        "symbolic-ref",
+        "refs/foldbots/green/work",
+        "refs/heads/main",
+    ]);
+    let before = lab.snapshot();
+    assert!(matches!(lab.import("work", true), Err(Error::Refused(_))));
+    lab.assert_untouched(&before);
+    assert_eq!(lab.owner_git(&["rev-parse", "main"]), main);
+    // Control: git writes through a symbolic ref unless told not to.
+    let other = lab.owner_git(&["commit-tree", "-m", "other", "main^{tree}", "-p", &main]);
+    lab.owner_git(&["update-ref", "refs/foldbots/green/work", &other]);
+    assert_eq!(lab.owner_git(&["rev-parse", "main"]), other, "control");
+}
+
+#[test]
+fn a_namespaced_ref_made_symbolic_after_it_was_read() {
+    let mut lab = Lab::new();
+    let first = lab.bot_commit("work", &[("a", b"1\n")]);
+    lab.import("work", false).expect("first");
+    lab.owner_git(&["update-ref", "refs/heads/target", &first]);
+    let tree = lab.tree_with(&[("a", b"2\n")]);
+    let second = lab.commit(&tree, &[&first], "second");
+    lab.set_branch("work", &second);
+    // Between the tool's read and its write, the ref becomes a symbolic ref to an owner's branch
+    // holding the value the tool read.
+    lab.wrap_git(&format!(
+        "case \" $* \" in *\" update-ref \"*) '{}' --git-dir='{}' symbolic-ref refs/foldbots/green/work refs/heads/target ;; esac",
+        lab.git.display(),
+        lab.owner_git.display()
+    ));
+    let _ = lab.import("work", false);
+    assert_eq!(
+        lab.owner_git(&["rev-parse", "refs/heads/target"]),
+        first,
+        "the owner's branch moved"
     );
 }

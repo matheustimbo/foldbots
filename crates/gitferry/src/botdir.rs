@@ -59,6 +59,24 @@ pub(crate) struct Found {
     pub(crate) len: u64,
 }
 
+/// The bytes a pack starts with: `PACK`, a version and an object count.
+pub(crate) const PACK_HEADER: usize = 12;
+
+impl Found {
+    /// Reads a pack's header from the start of the file and returns the object count it claims.
+    pub(crate) fn pack_header(&mut self) -> Result<([u8; PACK_HEADER], u32), Error> {
+        let mut header = [0u8; PACK_HEADER];
+        std::io::Read::read_exact(&mut self.file, &mut header)
+            .map_err(|_| Error::Refused("a pack shorter than its header"))?;
+        let [p, a, c, k, v0, v1, v2, v3, n0, n1, n2, n3] = header;
+        let version = u32::from_be_bytes([v0, v1, v2, v3]);
+        if [p, a, c, k] != *b"PACK" || !matches!(version, 2 | 3) {
+            return Err(Error::Refused("a pack whose header is not git's"));
+        }
+        Ok((header, u32::from_be_bytes([n0, n1, n2, n3])))
+    }
+}
+
 impl BotDir {
     /// Opens the folder at `path`, which must be a folder and not a symlink.
     pub(crate) fn open(path: &Path) -> Result<Self, Error> {
@@ -148,16 +166,19 @@ impl BotDir {
 
     /// Every pack file in `objects/pack`, by its git name, with no more than `max` of them.
     pub(crate) fn packs(&self, max: usize, max_bytes: u64) -> Result<Vec<Found>, Error> {
-        let names = self.names("objects/pack", |name| {
-            name.strip_prefix("pack-")
-                .and_then(|n| n.strip_suffix(".pack"))
-                .is_some_and(|hex| {
-                    HashKind::Sha1.is_id(hex.as_bytes()) || HashKind::Sha256.is_id(hex.as_bytes())
-                })
-        })?;
-        if names.len() > max {
-            return Err(Error::Refused("too many packs"));
-        }
+        let names = self.names(
+            "objects/pack",
+            |name| {
+                name.strip_prefix("pack-")
+                    .and_then(|n| n.strip_suffix(".pack"))
+                    .is_some_and(|hex| {
+                        HashKind::Sha1.is_id(hex.as_bytes())
+                            || HashKind::Sha256.is_id(hex.as_bytes())
+                    })
+            },
+            max,
+            "too many packs",
+        )?;
         names
             .into_iter()
             .map(|name| {
@@ -170,18 +191,28 @@ impl BotDir {
     /// The paths of every loose object, `objects/<2 hex>/<rest>`, at most `max`.
     pub(crate) fn loose_objects(&self, kind: HashKind, max: usize) -> Result<Vec<String>, Error> {
         let rest = kind.hex_len() - 2;
-        let fans = self.names("objects", HashKind::is_hex_byte_pair)?;
+        let fans = self.names(
+            "objects",
+            HashKind::is_hex_byte_pair,
+            256,
+            "too many folders",
+        )?;
         let mut found = Vec::new();
         for fan in fans {
-            let names = self.names(&format!("objects/{fan}"), |name| {
-                name.len() == rest && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-            })?;
-            for name in names {
-                if found.len() == max {
-                    return Err(Error::Refused("too many objects"));
-                }
-                found.push(format!("objects/{fan}/{name}"));
-            }
+            let names = self.names(
+                &format!("objects/{fan}"),
+                |name| {
+                    name.len() == rest
+                        && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                },
+                max - found.len(),
+                "too many objects",
+            )?;
+            found.extend(
+                names
+                    .into_iter()
+                    .map(|name| format!("objects/{fan}/{name}")),
+            );
         }
         Ok(found)
     }
@@ -192,19 +223,38 @@ impl BotDir {
             .ok_or(Error::Refused("an object went away"))
     }
 
-    /// The names in the folder at `path` that `keep` takes, or none when it does not exist.
-    fn names(&self, path: &str, keep: impl Fn(&str) -> bool) -> Result<Vec<String>, Error> {
+    /// The names in the folder at `path` that `keep` takes, or none when it does not exist. More
+    /// than `max` of them is refused with `too_many`, and so is a folder with more than
+    /// [`limits::OTHER_ENTRIES`] other entries; reading stops at the first entry past either.
+    fn names(
+        &self,
+        path: &str,
+        keep: impl Fn(&str) -> bool,
+        max: usize,
+        too_many: &'static str,
+    ) -> Result<Vec<String>, Error> {
         let Some(fd) = self.beneath(path, OFlags::RDONLY | OFlags::DIRECTORY)? else {
             return Ok(Vec::new());
         };
         let dir = Dir::read_from(&fd).map_err(|_| Error::Refused("a folder cannot be read"))?;
         let mut names = Vec::new();
+        let mut others = 0usize;
         for entry in dir {
             let entry = entry.map_err(|_| Error::Refused("a folder cannot be read"))?;
-            if let Ok(name) = entry.file_name().to_str()
-                && keep(name)
-            {
-                names.push(name.to_owned());
+            match entry.file_name().to_str() {
+                Ok("." | "..") => {}
+                Ok(name) if keep(name) => {
+                    if names.len() == max {
+                        return Err(Error::Refused(too_many));
+                    }
+                    names.push(name.to_owned());
+                }
+                _ => {
+                    others += 1;
+                    if others > limits::OTHER_ENTRIES {
+                        return Err(Error::Refused("too many other entries in a folder"));
+                    }
+                }
             }
         }
         names.sort();
@@ -257,9 +307,6 @@ fn packed(bytes: &[u8], name: &[u8], kind: HashKind) -> Result<Option<CommitId>,
     let mut found = None;
     let mut after_ref = false;
     for (number, line) in body.split(|b| *b == b'\n').enumerate() {
-        if number >= limits::PACKED_REF_LINES {
-            return Err(Error::Refused("too many packed refs"));
-        }
         if number == 0 && line.starts_with(b"# pack-refs with:") {
             continue;
         }
@@ -367,5 +414,124 @@ mod tests {
             assert!(loose(bad.as_bytes(), HashKind::Sha1).is_err(), "{bad:?}");
         }
         assert!(loose(format!("{A}\n").as_bytes(), HashKind::Sha256).is_err());
+    }
+
+    /// A lab folder holding the bot's folder `bot` and a file `secret` beside it.
+    fn lab() -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = std::fs::canonicalize(dir.path()).expect("canonical");
+        std::fs::create_dir_all(root.join("bot/refs/heads")).expect("mkdir");
+        std::fs::write(root.join("secret"), "outside\n").expect("write");
+        (dir, root)
+    }
+
+    #[test]
+    fn a_path_that_climbs_or_starts_at_the_root_is_refused() {
+        let (_dir, root) = lab();
+        let bot = BotDir::open(&root.join("bot")).expect("open");
+        let absolute = root.join("secret");
+        for path in [
+            "../secret",
+            "refs/../../secret",
+            absolute.to_str().expect("utf-8"),
+        ] {
+            assert!(bot.read(path, 64).is_err(), "{path}");
+        }
+        // Control: each path names the file outside, as the kernel resolves it with no flag.
+        assert!(std::fs::read(root.join("bot/refs/../../secret")).is_ok());
+    }
+
+    #[test]
+    fn no_symlinks_alone_refuses_a_magic_link() {
+        // The flag set also names `NO_MAGICLINKS`; this shows it is not what refuses a magic
+        // link, so no test can tell it is gone. The magic link is this process's own descriptor
+        // of a lab file.
+        let (_dir, root) = lab();
+        let file = std::fs::File::open(root.join("secret")).expect("open");
+        let number = std::os::fd::AsRawFd::as_raw_fd(&file).to_string();
+        let fds = rustix::fs::open(
+            "/proc/self/fd",
+            OFlags::RDONLY | OFlags::DIRECTORY,
+            Mode::empty(),
+        )
+        .expect("/proc/self/fd");
+        let refused = rustix::fs::openat2(
+            &fds,
+            number.as_str(),
+            OFlags::RDONLY,
+            Mode::empty(),
+            ResolveFlags::NO_SYMLINKS,
+        );
+        assert_eq!(refused.err(), Some(Errno::LOOP));
+        // Control: with no flag, the magic link opens the file.
+        let opened = rustix::fs::openat2(
+            &fds,
+            number.as_str(),
+            OFlags::RDONLY,
+            Mode::empty(),
+            ResolveFlags::empty(),
+        );
+        assert!(opened.is_ok());
+    }
+
+    /// Run by [`a_mount_inside_the_folder_is_refused`] in a mount namespace of its own, where
+    /// `refs/heads/x` of the folder `FOLDBOTS_XDEV_PROBE` names is a mount holding a ref `b`.
+    #[test]
+    #[ignore = "run in a mount namespace by a_mount_inside_the_folder_is_refused"]
+    fn xdev_probe() {
+        let Some(root) = std::env::var_os("FOLDBOTS_XDEV_PROBE") else {
+            return;
+        };
+        let root = std::path::PathBuf::from(root);
+        // Control: the ref is there, across the mount.
+        assert!(
+            std::fs::read(root.join("refs/heads/x/b")).is_ok(),
+            "control"
+        );
+        let bot = BotDir::open(&root).expect("open");
+        assert!(matches!(
+            bot.read("refs/heads/x/b", 64),
+            Err(Error::Refused("a path that leaves the bot's git directory"))
+        ));
+        std::fs::write(root.join("probe-ran"), "").expect("mark");
+    }
+
+    #[test]
+    fn a_mount_inside_the_folder_is_refused() {
+        let (_dir, root) = lab();
+        let bot = root.join("bot");
+        std::fs::create_dir(bot.join("refs/heads/x")).expect("mkdir");
+        let script = "mount -t tmpfs lab \"$1/refs/heads/x\" || exit 1\n\
+                      echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > \"$1/refs/heads/x/b\"\n\
+                      exec \"$2\" --exact botdir::tests::xdev_probe --ignored --quiet";
+        let exe = std::env::current_exe().expect("exe");
+        let unshare = |args: &[&std::ffi::OsStr]| {
+            std::process::Command::new("unshare")
+                .args(["--user", "--map-root-user", "--mount"])
+                .args(args)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("FOLDBOTS_XDEV_PROBE", &bot)
+                .output()
+        };
+        if !unshare(&["true".as_ref()]).is_ok_and(|out| out.status.success()) {
+            eprintln!("skipped: no unprivileged mount namespace here");
+            return;
+        }
+        let out = unshare(&[
+            "sh".as_ref(),
+            "-c".as_ref(),
+            script.as_ref(),
+            "sh".as_ref(),
+            bot.as_os_str(),
+            exe.as_os_str(),
+        ])
+        .expect("unshare");
+        assert!(
+            out.status.success() && bot.join("probe-ran").exists(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }

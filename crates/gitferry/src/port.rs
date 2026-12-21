@@ -1,31 +1,51 @@
 //! This crate behind the broker's git port: each call runs on tokio's blocking threads, holding
-//! the broker's slot until the git work has ended, also when the broker dropped the call.
+//! the broker's slot until the git work has ended, also when the broker dropped the call. A
+//! dropped call sets its [`Caller`]'s flag, so work not yet carried to the owner's repository or
+//! the remote stops there.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use broker::{
-    BranchName, CommitId, Git, GitError, Import, Imported, ProjectId, Publish, Published, Slot,
+    BranchName, CommitId, Git, GitError, Import, Imported, Namespace, ProjectId, Publish,
+    Published, Slot,
 };
 use node::BotId;
 
 use crate::error::Error;
-use crate::ferry::{self, Settings};
+use crate::ferry::{self, Caller, Settings};
 
 /// Where one bot's git work for one project happens.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Place {
     /// The bot's own git directory on the host, in the stored form.
     pub bot_git_dir: PathBuf,
     /// The owner's git directory: the repository's common one.
     pub owner_git_dir: PathBuf,
-    /// The work-tree paths the owner's git config names as programs, which an import reports.
+    /// The work-tree paths the owner's git config names as programs, which a report includes
+    /// besides the paths it always reports.
     pub protected: Vec<String>,
     /// What the owner's settings name for a push: variables put on top of the cleared
-    /// environment, such as the one that reaches an SSH agent. Never read or logged here.
+    /// environment, such as the one that reaches an SSH agent or names a credential helper's
+    /// socket. Never read or logged here.
     pub push_env: Vec<(OsString, OsString)>,
+}
+
+impl fmt::Debug for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<_> = self.push_env.iter().map(|(name, _)| name).collect();
+        f.debug_struct("Place")
+            .field("bot_git_dir", &self.bot_git_dir)
+            .field("owner_git_dir", &self.owner_git_dir)
+            .field("protected", &self.protected)
+            .field("push_env", &format_args!("{names:?} (values redacted)"))
+            .finish()
+    }
 }
 
 /// The git port: [`Place`]s by bot and project, and how to run git. A bot and project it has no
@@ -34,6 +54,15 @@ pub struct Place {
 pub struct Ferry {
     settings: Arc<Settings>,
     places: Arc<HashMap<(BotId, ProjectId), Place>>,
+}
+
+/// Sets the caller's flag when the call is dropped before its work ended.
+struct Leaving(Arc<AtomicBool>);
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
 impl Ferry {
@@ -49,8 +78,9 @@ impl Ferry {
         &self,
         bot: &BotId,
         project: &ProjectId,
+        deadline: Instant,
         slot: Slot,
-        work: impl FnOnce(&Settings, &BotId, &Place) -> Result<T, Error> + Send + 'static,
+        work: impl FnOnce(&Settings, &Caller, &BotId, &Place) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, GitError> {
         let place = self
             .places
@@ -59,9 +89,11 @@ impl Ferry {
             .ok_or(GitError::Unavailable)?;
         let settings = self.settings.clone();
         let bot = bot.clone();
+        let caller = Caller::until(deadline);
+        let _leaving = Leaving(caller.cancel.clone());
         let task = tokio::task::spawn_blocking(move || {
             let _slot = slot;
-            work(&settings, &bot, &place)
+            work(&settings, &caller, &bot, &place)
         });
         match task.await {
             Ok(result) => result.map_err(GitError::from),
@@ -76,12 +108,25 @@ impl Git for Ferry {
         bot: &BotId,
         project: &ProjectId,
         branch: &BranchName,
+        deadline: Instant,
         slot: Slot,
     ) -> Result<CommitId, GitError> {
         let branch = branch.clone();
-        self.blocking(bot, project, slot, move |settings, _, place| {
-            ferry::tip(settings, &place.bot_git_dir, &place.owner_git_dir, &branch)
-        })
+        self.blocking(
+            bot,
+            project,
+            deadline,
+            slot,
+            move |settings, caller, _, place| {
+                ferry::tip(
+                    settings,
+                    caller,
+                    &place.bot_git_dir,
+                    &place.owner_git_dir,
+                    &branch,
+                )
+            },
+        )
         .await
     }
 
@@ -90,12 +135,67 @@ impl Git for Ferry {
         bot: &BotId,
         project: &ProjectId,
         branch: &BranchName,
+        deadline: Instant,
         slot: Slot,
     ) -> Result<Option<CommitId>, GitError> {
         let branch = branch.clone();
-        self.blocking(bot, project, slot, move |settings, bot, place| {
-            ferry::imported(settings, bot, &place.owner_git_dir, &branch)
-        })
+        self.blocking(
+            bot,
+            project,
+            deadline,
+            slot,
+            move |settings, caller, bot, place| {
+                ferry::imported(settings, caller, bot, &place.owner_git_dir, &branch)
+            },
+        )
+        .await
+    }
+
+    async fn namespace(
+        &self,
+        bot: &BotId,
+        project: &ProjectId,
+        branch: &BranchName,
+        deadline: Instant,
+        slot: Slot,
+    ) -> Result<Namespace, GitError> {
+        let branch = branch.clone();
+        self.blocking(
+            bot,
+            project,
+            deadline,
+            slot,
+            move |settings, caller, bot, place| {
+                ferry::namespace(settings, caller, bot, &place.owner_git_dir, &branch)
+            },
+        )
+        .await
+    }
+
+    async fn unseen(
+        &self,
+        bot: &BotId,
+        project: &ProjectId,
+        commit: &CommitId,
+        deadline: Instant,
+        slot: Slot,
+    ) -> Result<Vec<String>, GitError> {
+        let commit = commit.clone();
+        self.blocking(
+            bot,
+            project,
+            deadline,
+            slot,
+            move |settings, caller, _, place| {
+                ferry::unseen(
+                    settings,
+                    caller,
+                    &place.owner_git_dir,
+                    &place.protected,
+                    &commit,
+                )
+            },
+        )
         .await
     }
 
@@ -104,19 +204,27 @@ impl Git for Ferry {
         bot: &BotId,
         project: &ProjectId,
         import: &Import,
+        deadline: Instant,
         slot: Slot,
     ) -> Result<Imported, GitError> {
         let import = import.clone();
-        self.blocking(bot, project, slot, move |settings, bot, place| {
-            ferry::import(
-                settings,
-                bot,
-                &place.bot_git_dir,
-                &place.owner_git_dir,
-                &place.protected,
-                &import,
-            )
-        })
+        self.blocking(
+            bot,
+            project,
+            deadline,
+            slot,
+            move |settings, caller, bot, place| {
+                ferry::import(
+                    settings,
+                    caller,
+                    bot,
+                    &place.bot_git_dir,
+                    &place.owner_git_dir,
+                    &place.protected,
+                    &import,
+                )
+            },
+        )
         .await
     }
 
@@ -125,18 +233,26 @@ impl Git for Ferry {
         bot: &BotId,
         project: &ProjectId,
         publish: &Publish,
+        deadline: Instant,
         slot: Slot,
     ) -> Result<Published, GitError> {
         let publish = publish.clone();
-        self.blocking(bot, project, slot, move |settings, bot, place| {
-            ferry::publish(
-                settings,
-                bot,
-                &place.owner_git_dir,
-                &place.push_env,
-                &publish,
-            )
-        })
+        self.blocking(
+            bot,
+            project,
+            deadline,
+            slot,
+            move |settings, caller, bot, place| {
+                ferry::publish(
+                    settings,
+                    caller,
+                    bot,
+                    &place.owner_git_dir,
+                    &place.push_env,
+                    &publish,
+                )
+            },
+        )
         .await
     }
 }

@@ -3,11 +3,13 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use tokio::sync::Semaphore;
 
 use broker::{
-    BranchName, CommitId, Git, GitError, Import, Imported, ProjectId, Publish, Published, Slot,
+    BranchName, CommitId, Git, GitError, Import, Imported, Namespace, ProjectId, Publish,
+    Published, Slot,
 };
 use node::BotId;
 
@@ -59,14 +61,37 @@ struct World {
     publishes: Vec<(BotId, ProjectId, Publish)>,
     calls: usize,
     reject: bool,
-    fail: bool,
+    fail: Option<GitError>,
+    /// The namespace the port reports; a branch in `imported` counts as there.
+    refs: usize,
+    unseen: Vec<String>,
+    bytes: u64,
+    touched: Vec<String>,
+    remote_said: String,
+    /// How long an import takes once through its gate.
+    import_takes: Duration,
+    /// The deadline the last call was given.
+    deadline: Option<Instant>,
     tip_gate: Option<Gate>,
     import_gate: Option<Gate>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct FakeGit {
     world: Arc<Mutex<World>>,
+}
+
+impl Default for FakeGit {
+    fn default() -> Self {
+        let world = World {
+            touched: vec![".husky/pre-commit".into()],
+            remote_said: "REMOTE-CANARY says hello".into(),
+            ..World::default()
+        };
+        Self {
+            world: Arc::new(Mutex::new(world)),
+        }
+    }
 }
 
 impl FakeGit {
@@ -90,7 +115,44 @@ impl FakeGit {
 
     /// Every import and publish fails as if it may have happened.
     pub fn fail(&self) {
-        self.world().fail = true;
+        self.fail_with(GitError::Failed);
+    }
+
+    /// Every import and publish fails with `error`.
+    pub fn fail_with(&self, error: GitError) {
+        self.world().fail = Some(error);
+    }
+
+    /// The bot has `refs` refs in its namespace.
+    pub fn set_refs(&self, refs: usize) {
+        self.world().refs = refs;
+    }
+
+    /// A publish's commit brings these protected changes the owner's branches lack.
+    pub fn set_unseen(&self, paths: &[&str]) {
+        self.world().unseen = paths.iter().map(|p| (*p).to_owned()).collect();
+    }
+
+    /// Each import brings `bytes`.
+    pub fn set_bytes(&self, bytes: u64) {
+        self.world().bytes = bytes;
+    }
+
+    /// What an import reports and a remote says.
+    pub fn set_words(&self, touched: &[&str], remote_said: &str) {
+        let mut world = self.world();
+        world.touched = touched.iter().map(|p| (*p).to_owned()).collect();
+        world.remote_said = remote_said.into();
+    }
+
+    /// Each import takes `time` before it answers.
+    pub fn imports_take(&self, time: Duration) {
+        self.world().import_takes = time;
+    }
+
+    /// The deadline the last call was given.
+    pub fn last_deadline(&self) -> Option<Instant> {
+        self.world().deadline
     }
 
     pub fn imports(&self) -> Vec<(BotId, ProjectId, Import)> {
@@ -127,12 +189,14 @@ impl Git for FakeGit {
         _: &BotId,
         _: &ProjectId,
         branch: &BranchName,
+        deadline: Instant,
         _: Slot,
     ) -> Result<CommitId, GitError> {
         let gate = self.world().tip_gate.clone();
         Gate::pass(gate).await;
         let mut world = self.world();
         world.calls += 1;
+        world.deadline = Some(deadline);
         Ok(world
             .tips
             .get(branch.as_str())
@@ -145,10 +209,12 @@ impl Git for FakeGit {
         _: &BotId,
         _: &ProjectId,
         branch: &BranchName,
+        deadline: Instant,
         _: Slot,
     ) -> Result<Option<CommitId>, GitError> {
         let mut world = self.world();
         world.calls += 1;
+        world.deadline = Some(deadline);
         Ok(world
             .imported
             .get(branch.as_str())
@@ -156,25 +222,64 @@ impl Git for FakeGit {
             .unwrap_or_else(|| Some(commit(Self::TIP))))
     }
 
+    async fn namespace(
+        &self,
+        _: &BotId,
+        _: &ProjectId,
+        branch: &BranchName,
+        deadline: Instant,
+        _: Slot,
+    ) -> Result<Namespace, GitError> {
+        let mut world = self.world();
+        world.calls += 1;
+        world.deadline = Some(deadline);
+        Ok(Namespace {
+            refs: world.refs,
+            has_branch: world
+                .imported
+                .get(branch.as_str())
+                .is_some_and(Option::is_some),
+        })
+    }
+
+    async fn unseen(
+        &self,
+        _: &BotId,
+        _: &ProjectId,
+        _: &CommitId,
+        deadline: Instant,
+        _: Slot,
+    ) -> Result<Vec<String>, GitError> {
+        let mut world = self.world();
+        world.calls += 1;
+        world.deadline = Some(deadline);
+        Ok(world.unseen.clone())
+    }
+
     async fn import(
         &self,
         bot: &BotId,
         project: &ProjectId,
         import: &Import,
+        deadline: Instant,
         _: Slot,
     ) -> Result<Imported, GitError> {
         let gate = self.world().import_gate.clone();
         Gate::pass(gate).await;
+        let takes = self.world().import_takes;
+        tokio::time::sleep(takes).await;
         let mut world = self.world();
         world.calls += 1;
+        world.deadline = Some(deadline);
         world
             .imports
             .push((bot.clone(), project.clone(), import.clone()));
-        if world.fail {
-            return Err(GitError::Failed);
+        if let Some(error) = world.fail {
+            return Err(error);
         }
         Ok(Imported {
-            touched_protected: vec![".husky/pre-commit".into()],
+            touched_protected: world.touched.clone(),
+            bytes: world.bytes,
         })
     }
 
@@ -183,19 +288,21 @@ impl Git for FakeGit {
         bot: &BotId,
         project: &ProjectId,
         publish: &Publish,
+        deadline: Instant,
         _: Slot,
     ) -> Result<Published, GitError> {
         let mut world = self.world();
         world.calls += 1;
+        world.deadline = Some(deadline);
         world
             .publishes
             .push((bot.clone(), project.clone(), publish.clone()));
-        if world.fail {
-            return Err(GitError::Failed);
+        if let Some(error) = world.fail {
+            return Err(error);
         }
         Ok(Published {
             accepted: !world.reject,
-            remote_said: "REMOTE-CANARY says hello".into(),
+            remote_said: world.remote_said.clone(),
         })
     }
 }

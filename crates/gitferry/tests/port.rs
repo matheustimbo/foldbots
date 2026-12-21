@@ -3,6 +3,7 @@
 mod support;
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use broker::{BranchName, CommitId, Git, GitError, Import, ProjectId, Publish, RemoteName, Slot};
 use gitferry::{Ferry, Place};
@@ -20,6 +21,10 @@ fn ferry(lab: &Lab) -> Ferry {
     Ferry::new(lab.settings(), places)
 }
 
+fn soon() -> Instant {
+    Instant::now() + Duration::from_secs(60)
+}
+
 fn project(text: &str) -> ProjectId {
     ProjectId::parse(text).expect("project")
 }
@@ -35,7 +40,7 @@ async fn an_import_and_a_publish_through_the_port() {
     let ferry = ferry(&lab);
     let (bot, project) = (BotId::new("green"), project("site"));
     let commit = ferry
-        .tip(&bot, &project, &name("work"), Slot::untracked())
+        .tip(&bot, &project, &name("work"), soon(), Slot::untracked())
         .await
         .expect("tip");
     assert_eq!(commit.as_str(), made);
@@ -45,7 +50,7 @@ async fn an_import_and_a_publish_through_the_port() {
         force: false,
     };
     let imported = ferry
-        .import(&bot, &project, &import, Slot::untracked())
+        .import(&bot, &project, &import, soon(), Slot::untracked())
         .await
         .expect("import");
     assert_eq!(
@@ -53,7 +58,7 @@ async fn an_import_and_a_publish_through_the_port() {
         vec![".husky/pre-push".to_owned()]
     );
     let held = ferry
-        .imported(&bot, &project, &name("work"), Slot::untracked())
+        .imported(&bot, &project, &name("work"), soon(), Slot::untracked())
         .await;
     assert_eq!(held, Ok(Some(commit.clone())));
     let publish = |remote: &str| Publish {
@@ -64,12 +69,24 @@ async fn an_import_and_a_publish_through_the_port() {
         force: false,
     };
     let published = ferry
-        .publish(&bot, &project, &publish("origin"), Slot::untracked())
+        .publish(
+            &bot,
+            &project,
+            &publish("origin"),
+            soon(),
+            Slot::untracked(),
+        )
         .await
         .expect("publish");
     assert!(published.accepted, "{}", published.remote_said);
     let invented = ferry
-        .publish(&bot, &project, &publish("upstream"), Slot::untracked())
+        .publish(
+            &bot,
+            &project,
+            &publish("upstream"),
+            soon(),
+            Slot::untracked(),
+        )
         .await;
     assert_eq!(invented.map(|p| p.accepted), Err(GitError::NoRemote));
 }
@@ -85,6 +102,7 @@ async fn a_bot_or_project_with_no_place_is_unavailable() {
                 &BotId::new(bot),
                 &project(wanted),
                 &name("work"),
+                soon(),
                 Slot::untracked(),
             )
             .await;
@@ -95,6 +113,7 @@ async fn a_bot_or_project_with_no_place_is_unavailable() {
             &BotId::new("green"),
             &project("site"),
             &name("nothing"),
+            soon(),
             Slot::untracked(),
         )
         .await;
@@ -110,6 +129,7 @@ async fn a_bot_or_project_with_no_place_is_unavailable() {
             &BotId::new("green"),
             &project("site"),
             &import,
+            soon(),
             Slot::untracked(),
         )
         .await;

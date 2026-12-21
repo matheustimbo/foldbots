@@ -11,11 +11,35 @@ use broker::{CommitId, RemoteName};
 
 use crate::botdir::HashKind;
 use crate::error::Error;
+use crate::limits;
+use crate::quarantine::FSCK_ERRORS;
 use crate::run::{Base, Git, Output};
+
+/// The flags of every push, each switching off something the owner's config could add to it
+/// (see the crate's docs for where each comes from).
+const PUSH_FLAGS: [&str; 8] = [
+    "-c",
+    "push.pushOption=",
+    "-c",
+    "push.negotiate=false",
+    "push",
+    "--porcelain",
+    "--no-verify",
+    "--no-follow-tags",
+];
+const PUSH_NEGATIONS: [&str; 2] = ["--no-signed", "--no-recurse-submodules"];
 
 pub(crate) struct Owner<'a> {
     pub(crate) base: &'a Base,
     pub(crate) git_dir: &'a Path,
+}
+
+/// The bot's refs in its namespace as an import finds them.
+pub(crate) struct Namespace {
+    pub(crate) refs: usize,
+    pub(crate) has: bool,
+    /// Another of the bot's refs is a folder where this one would be a file, or the reverse.
+    pub(crate) clash: bool,
 }
 
 impl Owner<'_> {
@@ -55,20 +79,54 @@ impl Owner<'_> {
         self.git_dir.join("objects")
     }
 
-    /// The object every ref of the owner's names, each once.
+    /// The object each of the owner's refs names, each once: history the owner has.
     pub(crate) fn tips(&self, deadline: Instant) -> Result<Vec<String>, Error> {
+        self.names_under(None, "%(objectname)", deadline)
+    }
+
+    /// The commit each of the owner's branches (`refs/heads/`) names, each once: what a report
+    /// compares against.
+    pub(crate) fn branches(&self, deadline: Instant) -> Result<Vec<String>, Error> {
+        self.names_under(Some("refs/heads/"), "%(objectname)", deadline)
+    }
+
+    fn names_under(
+        &self,
+        prefix: Option<&str>,
+        format: &str,
+        deadline: Instant,
+    ) -> Result<Vec<String>, Error> {
         let output = self
             .git()
-            .args(["for-each-ref", "--format=%(objectname)"])
+            .arg("for-each-ref")
+            .arg(format!("--format={format}"))
+            .args(prefix)
             .run(None, deadline)?;
         let output = Self::checked(output, "the owner's refs")?;
-        let mut tips: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        let mut names: Vec<String> = String::from_utf8_lossy(&output.stdout)
             .lines()
             .map(str::to_owned)
             .collect();
-        tips.sort();
-        tips.dedup();
-        Ok(tips)
+        names.sort();
+        names.dedup();
+        Ok(names)
+    }
+
+    /// The refs under `prefix` (the bot's namespace, ending in `/`), and how `name` sits among
+    /// them.
+    pub(crate) fn namespace(
+        &self,
+        prefix: &str,
+        name: &str,
+        deadline: Instant,
+    ) -> Result<Namespace, Error> {
+        let refs = self.names_under(Some(prefix), "%(refname)", deadline)?;
+        let under = |a: &str, b: &str| a.strip_prefix(b).is_some_and(|r| r.starts_with('/'));
+        Ok(Namespace {
+            refs: refs.len(),
+            has: refs.iter().any(|r| r == name),
+            clash: refs.iter().any(|r| under(r, name) || under(name, r)),
+        })
     }
 
     /// The commit `name` holds, `None` when there is no such ref. A symbolic ref there is refused:
@@ -111,19 +169,58 @@ impl Owner<'_> {
         Ok(None)
     }
 
-    /// Adds the objects of the pack at `pack` to the owner's store, each checked again by git.
+    /// A new folder inside the owner's object folder, where an import's pack is written and
+    /// checked before it moves in. Inside it, so the move is a rename on one filesystem; gone when
+    /// dropped, so a pack that fails leaves nothing.
+    pub(crate) fn staging(&self) -> Result<tempfile::TempDir, Error> {
+        tempfile::Builder::new()
+            .prefix("foldbots-incoming-")
+            .tempdir_in(self.objects())
+            .map_err(|e| Error::Failed(e.to_string()))
+    }
+
+    /// Checks the pack at `pack`, inside a [`Owner::staging`] folder, with the owner's `git
+    /// index-pack --strict`, every object and link, then moves it into the owner's `objects/pack`,
+    /// its index last, so git sees it whole or not at all. A pack git refuses is a refusal.
     pub(crate) fn receive(&self, pack: &Path, memory: u64, deadline: Instant) -> Result<(), Error> {
-        let mut file = std::fs::File::open(pack).map_err(|e| Error::Failed(e.to_string()))?;
+        let promoted: Vec<String> = FSCK_ERRORS.iter().map(|id| format!("{id}=error")).collect();
         let output = self
             .git()
-            .args(["index-pack", "--stdin", "--strict", "--threads=1"])
+            .args(["index-pack", "--threads=1"])
+            .arg(format!("--strict={}", promoted.join(",")))
+            .arg(pack)
             .memory(memory)
-            .run(Some(&mut file), deadline)?;
-        Self::checked(output, "the owner's store took no pack").map(drop)
+            .gently()
+            .run(None, deadline)?;
+        if !output.ok() {
+            return Err(Error::Refused("the owner's store refused the objects"));
+        }
+        let name = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if !name.bytes().all(|b| b.is_ascii_hexdigit()) || name.is_empty() {
+            return Err(Error::Failed("index-pack named no pack".into()));
+        }
+        let into = self.objects().join("pack");
+        let mut moved = Vec::new();
+        for ext in ["pack", "rev", "idx"] {
+            let from = pack.with_extension(ext);
+            if ext == "rev" && !from.exists() {
+                continue;
+            }
+            let to = into.join(format!("pack-{name}.{ext}"));
+            if let Err(error) = std::fs::rename(&from, &to) {
+                for done in moved {
+                    let _ = std::fs::remove_file(done);
+                }
+                return Err(Error::Failed(error.to_string()));
+            }
+            moved.push(to);
+        }
+        Ok(())
     }
 
     /// Sets `name` to `new` if it still holds `old` (`None`: if it does not exist), never through
-    /// a symbolic ref.
+    /// a symbolic ref. Stopped at its deadline gently, so it removes its lock; whether the ref
+    /// moved is then read again.
     pub(crate) fn update_ref(
         &self,
         name: &str,
@@ -138,27 +235,68 @@ impl Owner<'_> {
             .git()
             .args(["update-ref", "--no-deref", "-m", "foldbots import", name])
             .args([new.as_str(), old_value])
-            .run(None, deadline)?;
-        if output.ok() {
-            return Ok(());
+            .gently()
+            .run(None, deadline);
+        let after = Instant::now() + limits::GRACE;
+        match output {
+            Ok(output) if output.ok() => Ok(()),
+            Ok(output) => {
+                if self.read_ref(name, after)?.as_ref() != old {
+                    return Err(Error::Moved);
+                }
+                Self::checked(output, "the namespaced ref was not set").map(drop)
+            }
+            Err(stopped) => match self.read_ref(name, after)? {
+                Some(now) if now == *new => Ok(()),
+                now if now.as_ref() == old => Err(Error::from(stopped)),
+                _ => Err(Error::Moved),
+            },
         }
-        if self.read_ref(name, deadline)?.as_ref() != old {
-            return Err(Error::Moved);
-        }
-        Self::checked(output, "the namespaced ref was not set").map(drop)
     }
 
-    /// Whether the owner's repository has a remote by this name with a URL.
+    /// Whether the owner's repository has `remote` as one remote with exactly one URL a push
+    /// goes to. A remote group (`remotes.<name>`) of that name, which a push would expand to its
+    /// members, or a remote whose push reaches several URLs, is not one.
     pub(crate) fn has_remote(&self, remote: &RemoteName, deadline: Instant) -> Result<bool, Error> {
+        if !self
+            .values(&format!("remotes.{remote}"), deadline)?
+            .is_empty()
+        {
+            return Ok(false);
+        }
+        let pushurls = self.values(&format!("remote.{remote}.pushurl"), deadline)?;
+        let urls = if pushurls.is_empty() {
+            self.values(&format!("remote.{remote}.url"), deadline)?
+        } else {
+            pushurls
+        };
+        Ok(urls.len() == 1)
+    }
+
+    /// The values of the multi-valued `key` as git reads them: an empty value clears the ones
+    /// before it.
+    fn values(&self, key: &str, deadline: Instant) -> Result<Vec<Vec<u8>>, Error> {
         let output = self
             .git()
-            .args(["config", "--get", &format!("remote.{remote}.url")])
+            .args(["config", "--null", "--get-all", key])
             .run(None, deadline)?;
-        Ok(output.ok() && !output.stdout.trim_ascii().is_empty())
+        let mut values = Vec::new();
+        let Some(listed) = output.stdout.strip_suffix(b"\0") else {
+            return Ok(values);
+        };
+        for value in listed.split(|b| *b == 0) {
+            if value.is_empty() {
+                values.clear();
+            } else {
+                values.push(value.to_vec());
+            }
+        }
+        Ok(values)
     }
 
-    /// Pushes `commit` to `refs/heads/<target>` on the owner's remote `remote`. The environment
-    /// is the cleared one with `env` on top: what the owner's settings name for the remote.
+    /// Pushes with `refspec` to the owner's remote `remote`. The environment is the cleared one
+    /// with `env` on top: what the owner's settings name for the remote. Stopped at its deadline
+    /// gently; a push stopped may have landed.
     pub(crate) fn push(
         &self,
         remote: &RemoteName,
@@ -166,23 +304,16 @@ impl Owner<'_> {
         env: &[(OsString, OsString)],
         deadline: Instant,
     ) -> Result<Output, Error> {
-        Ok(self
-            .git()
-            .args([
-                "-c",
-                "push.gpgSign=false",
-                "-c",
-                "push.recurseSubmodules=no",
-                "-c",
-                "submodule.recurse=false",
-                "push",
-                "--porcelain",
-                "--no-verify",
-            ])
+        self.git()
+            .args(PUSH_FLAGS)
+            .args(PUSH_NEGATIONS)
+            .arg("--")
             .arg(remote.as_str())
             .arg(refspec)
             .envs(env)
-            .run(None, deadline)?)
+            .gently()
+            .run(None, deadline)
+            .map_err(|stopped| Error::Failed(stopped.to_string()))
     }
 }
 
@@ -206,16 +337,22 @@ mod tests {
         for name in ["home", "hooks"] {
             std::fs::create_dir(dir.path().join(name)).expect("mkdir");
         }
-        let git = ["/usr/bin/git", "/usr/local/bin/git", "/bin/git"]
-            .iter()
+        let git = std::env::var_os("FOLDBOTS_GITFERRY_GIT")
             .map(PathBuf::from)
-            .find(|p| p.is_file())
-            .expect("git in /usr/bin, /usr/local/bin or /bin");
+            .or_else(|| {
+                ["/usr/bin/git", "/usr/local/bin/git", "/bin/git"]
+                    .iter()
+                    .map(PathBuf::from)
+                    .find(|p| p.is_file())
+            })
+            .expect("git in FOLDBOTS_GITFERRY_GIT, /usr/bin, /usr/local/bin or /bin");
         let base = Base {
             git,
             path: "/usr/bin:/bin".into(),
             home: dir.path().join("home"),
             hooks: dir.path().join("hooks"),
+            output: crate::limits::OUTPUT,
+            cancel: Default::default(),
         };
         let git_dir = dir.path().join("owner.git");
         let init = Git::new(&base, &git_dir)

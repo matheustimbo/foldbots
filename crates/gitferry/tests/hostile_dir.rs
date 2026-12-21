@@ -363,6 +363,17 @@ fn noise(len: usize) -> Vec<u8> {
         .collect()
 }
 
+/// Flips the byte `from_end` bytes before the end of `path`.
+fn damage_byte(path: &std::path::Path, from_end: usize) {
+    let mut bytes = std::fs::read(path).expect("read");
+    let at = bytes.len() - from_end;
+    bytes[at] ^= 0xff;
+    let mut permissions = std::fs::metadata(path).expect("meta").permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o644);
+    std::fs::set_permissions(path, permissions).expect("chmod");
+    std::fs::write(path, bytes).expect("write");
+}
+
 #[test]
 fn a_pack_with_a_bad_checksum() {
     let lab = Lab::new();
@@ -374,19 +385,21 @@ fn a_pack_with_a_bad_checksum() {
         .map(|e| e.path())
         .find(|p| p.extension().is_some_and(|e| e == "pack"))
         .expect("a pack");
-    let mut bytes = std::fs::read(&pack).expect("pack");
-    let middle = bytes.len() / 2;
-    bytes[middle] ^= 0xff;
-    let mut permissions = std::fs::metadata(&pack).expect("meta").permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o644);
-    std::fs::set_permissions(&pack, permissions).expect("chmod");
-    std::fs::write(&pack, bytes).expect("write");
+    // Only the sum at the end is damaged, and the index's copy of it to match: every object in
+    // the pack is whole.
+    damage_byte(&pack, 1);
+    damage_byte(&pack.with_extension("idx"), 21);
     let before = lab.snapshot();
     assert!(matches!(lab.import("work", false), Err(Error::Refused(_))));
     lab.assert_untouched(&before);
-    // Control: git reads a pack without checking its sum, so the commit looks whole.
-    let shown = lab.naive(&["cat-file", "-p", &commit], &[]);
-    assert!(shown.status.success(), "control");
+    // Control: git reads a pack without checking its sum, so the damaged pack serves every
+    // object, the noise blob too.
+    let tree = format!("{commit}^{{tree}}");
+    let blob = format!("{commit}:noise");
+    for object in [commit.as_str(), tree.as_str(), blob.as_str()] {
+        let shown = lab.naive(&["cat-file", "-p", object], &[]);
+        assert!(shown.status.success(), "control: {object}");
+    }
 }
 
 #[test]

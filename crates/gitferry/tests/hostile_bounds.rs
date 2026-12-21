@@ -292,3 +292,46 @@ fn loose_objects_each_small_and_too_many_bytes_together() {
     lab.import("work", false)
         .expect("control: within the bound it goes through");
 }
+
+#[test]
+fn too_many_packs() {
+    let mut lab = Lab::new();
+    lab.bot_commit("one", &[("a", b"1\n")]);
+    lab.bot_git(&["repack", "-d", "-l", "-q"], b"");
+    lab.bot_commit("work", &[("a", b"2\n")]);
+    lab.bot_git(&["repack", "-d", "-l", "-q"], b"");
+    lab.limits.packs = 1;
+    let before = lab.snapshot();
+    assert!(matches!(
+        lab.import("work", false),
+        Err(Error::Refused("too many packs"))
+    ));
+    lab.assert_untouched(&before);
+    lab.limits.packs = 2;
+    lab.import("work", false)
+        .expect("control: within the bound it goes through");
+}
+
+#[test]
+fn too_many_other_entries_beside_the_packs() {
+    let lab = Lab::new();
+    lab.bot_commit("work", &[("a", b"a\n")]);
+    lab.pack_bot();
+    let packs = lab.bot.join("objects/pack");
+    // The pack's `.idx` (and `.rev`) are other entries already.
+    let present = std::fs::read_dir(&packs)
+        .expect("packs")
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().ends_with(".pack"))
+        .count();
+    for n in present..gitferry::limits::OTHER_ENTRIES {
+        std::fs::write(packs.join(format!("tmp_{n}")), b"").expect("write");
+    }
+    lab.import("work", false)
+        .expect("control: up to the bound, other entries are passed over");
+    lab.owner_git(&["update-ref", "-d", "refs/foldbots/green/work"]);
+    std::fs::write(packs.join("tmp_one_more"), b"").expect("write");
+    let before = lab.snapshot();
+    assert!(matches!(lab.import("work", false), Err(Error::Refused(_))));
+    lab.assert_untouched(&before);
+}

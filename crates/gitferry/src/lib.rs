@@ -3,7 +3,25 @@
 //! the bot writes every byte of it.
 //!
 //! [`Ferry`] implements the broker's git port; the broker decides, this crate carries out exactly
-//! what it decided. [`ferry`] holds the same four operations, blocking.
+//! what it decided. [`ferry`] holds the same operations, blocking.
+//!
+//! # What the caller must hold
+//!
+//! - No folder on the way to the bot's git directory, nor the owner's repository, nor
+//!   [`Settings::work`], nor the git program [`Settings::git`] names, is writable by a bot. The
+//!   crate opens the bot's directory below one handle and trusts the path to it.
+//! - [`Settings::path`] names folders no bot writes: git and what it starts are found there.
+//! - [`Place::push_env`] is how the caller hands a push what the owner's setup needs, such as the
+//!   variable that reaches an SSH agent or names a credential helper's socket. Nothing else of the
+//!   caller's environment reaches git. The suite pushes only to a local bare repository: a push
+//!   over SSH or HTTPS with what `push_env` hands it is unproven here.
+//! - Git runs in a process group of its own (`process_group(0)`), not a session of its own: it
+//!   keeps the caller's controlling terminal, and a transport program could read from it or be
+//!   stopped by it. A caller with a terminal must run this crate with none: as a daemon, or in a
+//!   session of its own.
+//! - The bot may be running while its directory is read. Every file is read once, within its
+//!   bound, into the quarantine or memory, and every check runs on that copy: a bot that writes
+//!   meanwhile gets a refusal or a failure, never an unchecked object or ref.
 //!
 //! # Reading the bot's git directory
 //!
@@ -11,79 +29,130 @@
 //! A branch's commit comes from its loose ref, following a symbolic ref only to another branch
 //! of `refs/heads/` and at most [`limits::SYMREF_HOPS`] times, else from its line in
 //! `packed-refs`, whose every line must parse. Every file is opened below one handle on the
-//! folder, with no symlink followed at any component, and must be a regular file within its
-//! bound. Only a full object id of the owner's hash is taken. Nothing else is read: not
+//! folder (`openat2` with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV`, and
+//! `RESOLVE_NO_MAGICLINKS`, which `RESOLVE_NO_SYMLINKS` already holds), and must be a regular file
+//! within its bound. A pack's header is read first and its object count bounded before git sees
+//! the pack. Only a full object id of the owner's hash is taken. Nothing else is read: not
 //! `config`, hooks, `alternates`, `commondir`, `gitdir` files, the index or logs. Ref names are
 //! never read from the folder: the broker's grammar makes them, and the tool names the ref it
 //! writes.
 //!
-//! # The quarantine
+//! # The quarantine and which layer checks what
 //!
 //! Each import makes a fresh bare repository from an empty template, under its own config, and
-//! takes the bot's objects into it (see [`quarantine`]): each pack through `git index-pack
-//! --stdin --fsck-objects` under a memory bound, each loose object copied by name and later
-//! hashed by `git fsck --strict`. The owner's object folder is its one alternate, by this tool's
-//! choice. Bounds ([`limits`]): packs, bytes, objects, an object's size (from headers, before any
-//! content is read), git's address space, tree depth, delta depth, and time.
+//! takes the bot's objects into it ([`quarantine`]): each pack through `git unpack-objects` under
+//! a memory bound, each loose object copied by name, so every object there is loose. The owner's
+//! object folder is its one alternate, by this tool's choice, added only after the bound on the
+//! bot's objects. Bounds ([`limits`]): packs, bytes, objects, an object's size (from headers,
+//! before any content is read), git's address space, tree depth, delta depth, output and time.
 //!
-//! # Checks before anything reaches the owner
+//! - `git fsck --strict --no-full` hashes and checks every loose object, and so every object the
+//!   bot brought: a packed one was unpacked first. It would not look into a pack, and
+//!   `index-pack --fsck-objects` does not read `fsck.<id>` settings, nor check a `.gitmodules`
+//!   blob outside the pack (measured with git 2.43.0 and 2.56.1): that is why nothing is
+//!   left packed. The hostile suite runs every `.git` and `.gitmodules` case both loose and
+//!   packed.
+//! - Measured with git 2.43.0, 2.44.0 and 2.56.1, `fsck --strict` refuses a tree entry named
+//!   `.git` in every form git itself treats as `.git`: any letter case, trailing spaces or dots,
+//!   HFS+ ignorable code points (`.g\u{200c}it`), NTFS short names (`git~1`) and streams
+//!   (`.git::$INDEX_ALLOCATION`), and `\` as a separator (`x\.git`). It refuses a `.gitmodules`
+//!   that is a symlink or whose URL or path reads as an option, whose `update` runs a command, or
+//!   whose name climbs, also when the blob is the owner's. Four checks git-fsck(1) lists at the
+//!   level `info` are raised to errors (`quarantine`'s `FSCK_ERRORS`): `.gitattributes`,
+//!   `.gitignore` and `.mailmap` through a symlink, and a `.gitmodules` git cannot parse. The other
+//!   `info` ones are about refs or a tag's form (`badTagName`, `missingTaggerEntry`) or a file mode
+//!   git reads as the nearest valid one (`badFilemode`). No form was found that fsck misses, so
+//!   this crate adds no name check of its own.
+//! - `git rev-list --objects` from the branch's commit to the owner's refs: every object it needs
+//!   is one the bot brought or one a ref of the owner's reaches. An object the owner holds that no
+//!   ref reaches, which the bot may name to learn of it or bring it into a branch, is refused.
+//! - A root commit is refused while the owner has a branch: a bot's history grows from the owner's.
+//! - The namespaced ref is moved only forward unless the import is forced, and a branch whose ref
+//!   would clash with another of the bot's (`a` and `a/b`) is refused.
+//! - The owner's `git index-pack --strict`, with the same four checks raised, indexes what reaches
+//!   its store.
 //!
-//! - `git fsck --strict` on the quarantine's objects. Measured with git 2.56.1, it refuses a tree
-//!   entry named `.git` in every form git itself treats as `.git`: any letter case, trailing
-//!   spaces or dots, HFS+ ignorable code points (`.g\u{200c}it`), NTFS short names (`git~1`)
-//!   and streams (`.git::$INDEX_ALLOCATION`), and `\` as a separator (`x\.git`). It refuses a
-//!   `.gitmodules` (in those forms too) that is a symlink or whose URL or path reads as an
-//!   option, whose `update` runs a command, or whose name climbs, also when the blob is the
-//!   owner's. The hostile suite proves each; no form was found that it misses, so this crate adds
-//!   no name check of its own.
-//! - The branch names a commit, and every object reachable from it and from no ref of the
-//!   owner's exists: each parent chain ends in history the owner has.
-//! - The namespaced ref is moved only forward unless the import is forced.
-//! - A report, not a refusal: the changed paths that are, or are below, a path the caller names
-//!   as protected (what the owner's git config names as programs).
+//! # The report
+//!
+//! Not a refusal: the changed paths of every commit the branch brings that none of the owner's
+//! branches (`refs/heads/`) has, read from `git log --raw` as git streams it, merges against each
+//! parent, with no replace ref. A path is reported when it is, or is below, a path the caller
+//! names as protected, when its last part is `.gitattributes`, `.gitmodules` or `.lfsconfig` at
+//! any depth (in the forms `fsck` folds), or when it is a new or changed symlink or a gitlink. Each
+//! path is cut to a bound and the list ends with `…` past [`broker::git::MAX_REPORTED_PATHS`]. The
+//! broker shows each path with control and invisible characters masked.
 //!
 //! # Import
 //!
-//! The new objects are packed in the quarantine and indexed again by the owner's `git
-//! index-pack --strict`, then `refs/foldbots/<bot>/<branch>` is set by compare-and-swap on its old
-//! value, never through a symbolic ref. Nothing else of the owner's changes: not the work tree,
-//! the index, `HEAD`, a branch or the config.
+//! The new objects are packed in the quarantine (none, and nothing reaches the owner's store, when
+//! the owner holds them all), staged in a folder of the owner's object store and indexed there,
+//! then moved into `objects/pack` by rename. `refs/foldbots/<bot>/<branch>` is set by
+//! compare-and-swap on its old value, never through a symbolic ref. The checks end
+//! [`Limits::owner_time`] before the deadline; an import with less left, or whose caller left,
+//! ends before the owner's repository changes. A git that writes there is asked to end
+//! (`SIGTERM`) at the deadline, so it removes its locks, and killed [`limits::GRACE`] later.
+//! Nothing else of the owner's changes: not the work tree, the index, `HEAD`, a branch or the
+//! config.
 //!
 //! # Publish
 //!
 //! The imported ref must still hold the commit the broker decided on, and the remote must be one
-//! the owner's repository has by name. The push names that commit and `refs/heads/<target>`, with
-//! `+` only when forced. What the remote prints is returned for the owner's log, cut and with
-//! control characters masked.
+//! the owner's repository has by name with one URL a push goes to: a remote group
+//! (`remotes.<name>`, which git 2.56 expands on push, git-push(1) "REMOTE GROUPS"), several push
+//! URLs, or an empty one is no remote. The push names that commit and `refs/heads/<target>`,
+//! with `+` only when forced, after `--`. Each `push.*` key git-config(1) lists, as it stands:
+//!
+//! - `push.followTags`: `--no-follow-tags`. `push.gpgSign`: `--no-signed`.
+//!   `push.recurseSubmodules` and `submodule.recurse`: `--no-recurse-submodules`.
+//!   `push.pushOption`: `-c push.pushOption=` (an empty value clears the list).
+//!   `push.negotiate`: `-c push.negotiate=false`. The `pre-push` hook: `--no-verify`, besides the
+//!   empty hooks folder.
+//! - `push.default`, `push.autoSetupRemote`, `remote.<name>.push` and `branch.<name>.pushRemote`
+//!   apply only when a push names no refspec or no remote; it names both (measured with git
+//!   2.43.0 and 2.56.1).
+//!   `push.useBitmaps` and `push.useForceIfIncludes` change how, not what, is pushed.
+//! - `remote.<name>.mirror` makes git refuse a refspec: the publish fails, nothing is pushed.
+//!
+//! What the remote prints is returned for the owner's log, cut and with control characters
+//! masked. A push stopped at its deadline may have reached the remote, so it is a failure, never a
+//! refusal.
 //!
 //! # Running git
 //!
 //! Every git runs with a cleared environment: `PATH` from [`Settings`], `HOME` an empty folder,
-//! `GIT_DIR` named, no system or global config, no terminal prompt, no replace refs; with hooks
-//! pointed at an empty folder, `core.fsmonitor` off and no automatic maintenance; in a process
-//! group of its own, killed whole at its deadline and when it ends. A git older than
-//! [`ferry::OLDEST_GIT`], the version these checks were measured on, is not run: an older one
-//! may ignore a setting such as `core.maxTreeDepth` in silence.
+//! `GIT_DIR` named, no system or global config (`GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL` set to
+//! `/dev/null`: the owner's `~/.gitconfig` does not apply), no terminal prompt, no replace refs, no
+//! optional locks; with hooks pointed at an empty folder, `core.fsmonitor` off, no automatic
+//! maintenance, and `core.maxTreeDepth` set; in a process group of its own, killed whole at its
+//! deadline and when it ends. A git older than [`ferry::OLDEST_GIT`] is not run
+//! ([`broker::GitError::OldGit`]): the suite was run on 2.39.5, 2.42.4, 2.43.0, 2.44.0 and 2.56.1,
+//! and before 2.43.0 git has no `core.maxTreeDepth` and ignores it in silence.
 //!
 //! # What remains open
 //!
-//! - Git still reads the owner's own config when it runs in the owner's repository, includes
-//!   and all; the command line overrides hooks, `core.fsmonitor` and maintenance, not the rest.
-//!   During a push, the transport and credential programs the owner's config names run, as the
-//!   owner set them; this crate reads no credential and logs none.
+//! - Git still reads the owner's repository config, includes and all; the command line overrides
+//!   hooks, `core.fsmonitor`, maintenance and the push keys above, not the rest. During a push,
+//!   the transport and credential programs, `url.<base>.pushInsteadOf`, `core.sshCommand` and
+//!   `remote.<name>.receivepack` apply as the owner set them; this crate reads no credential and
+//!   logs none.
 //! - A push also moves the owner's tracking ref `refs/remotes/<remote>/<target>` and its log.
+//! - An owner whose config pushes or mirrors every ref (`remote.<name>.mirror`, or
+//!   `remote.<name>.push = refs/*:refs/*`) publishes `refs/foldbots/*` with their own pushes.
 //! - A process that leaves git's process group (`setsid`) and keeps its pipes open can hold a
 //!   reader until it exits. The gits of an import start none; a push's transport program, the
 //!   owner's, could.
 //! - The memory bound is set on a running git, just after it starts (`prlimit`; a bound set
 //!   before `exec` needs `unsafe`, which the workspace forbids). A git fed on stdin, as
-//!   `index-pack` with the bot's packs, gets it before its first byte. One that reads the
+//!   `unpack-objects` with the bot's packs, gets it before its first byte. One that reads the
 //!   quarantine itself, as `fsck` and `cat-file`, runs unbound for the moment between `exec` and
 //!   the call; by then each object's size has been bounded from its header.
+//! - A staging folder stays in the owner's object store only if this process itself dies during
+//!   an import; its name starts `foldbots-incoming-`.
+//! - The bot's own objects must be in its directory: an object the bot's git found only through
+//!   its alternates, and the owner holds unreachable, is refused (see above).
 //! - A bot's directory in the reftable format reads as having no branch.
 //! - A `.gitmodules` URL `ssh://-oProxyCommand=…` or `ext::…` passes `fsck`; git refuses both
 //!   when a submodule is cloned (`protocol.ext.allow`, its `ssh` checks), not here.
-//! - Objects the owner holds but no ref of the owner's reaches count as history the owner has.
 #![cfg_attr(
     not(test),
     deny(
@@ -103,10 +172,11 @@ pub mod limits;
 mod owner;
 mod port;
 pub mod quarantine;
+mod report;
 mod run;
 
 pub use botdir::HashKind;
 pub use error::Error;
-pub use ferry::{Settings, namespaced_ref};
+pub use ferry::{Caller, Settings, namespaced_ref};
 pub use limits::Limits;
 pub use port::{Ferry, Place};

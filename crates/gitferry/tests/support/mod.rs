@@ -9,10 +9,10 @@ use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use broker::{BranchName, CommitId, Import, Imported, Publish, Published, RemoteName};
-use gitferry::{Error, Limits, Settings, ferry};
+use gitferry::{Caller, Error, Limits, Settings, ferry};
 use node::BotId;
 
 mod hostile;
@@ -32,18 +32,34 @@ pub struct Lab {
     pub remote: PathBuf,
     pub canary: PathBuf,
     pub work: PathBuf,
+    /// The git the lab runs for itself.
     pub git: PathBuf,
+    /// The git the tool runs: [`Lab::git`] unless a test wraps it.
+    pub tool_git: PathBuf,
     pub limits: Limits,
 }
 
-fn which_git() -> PathBuf {
+/// The git the lab and the tool run: the one `FOLDBOTS_GITFERRY_GIT` names by absolute path, else
+/// the system's. Running the suite against several builds of git is how the oldest one the tool
+/// takes was measured.
+pub fn which_git() -> PathBuf {
+    if let Some(named) = std::env::var_os("FOLDBOTS_GITFERRY_GIT") {
+        let git = PathBuf::from(named);
+        assert!(
+            git.is_absolute() && git.is_file(),
+            "FOLDBOTS_GITFERRY_GIT must name a git program by absolute path, not {git:?}"
+        );
+        return git;
+    }
     for dir in ["/usr/bin", "/usr/local/bin", "/bin"] {
         let git = Path::new(dir).join("git");
         if git.is_file() {
             return git;
         }
     }
-    panic!("no git in /usr/bin, /usr/local/bin or /bin: install git");
+    panic!(
+        "no git in /usr/bin, /usr/local/bin or /bin: install git, or name one in FOLDBOTS_GITFERRY_GIT"
+    );
 }
 
 impl Lab {
@@ -61,6 +77,7 @@ impl Lab {
             canary: root.join("CANARY"),
             work: root.join("work"),
             git: which_git(),
+            tool_git: which_git(),
             limits: Limits {
                 import_time: Duration::from_secs(60),
                 push_time: Duration::from_secs(30),
@@ -119,7 +136,7 @@ impl Lab {
 
     pub fn settings(&self) -> Settings {
         Settings {
-            git: self.git.clone(),
+            git: self.tool_git.clone(),
             path: "/usr/local/bin:/usr/bin:/bin".into(),
             work: self.work.clone(),
             limits: self.limits,
@@ -336,6 +353,51 @@ impl Lab {
         script
     }
 
+    /// Makes the tool run git through a shell script that runs `body` first, with `$@` git's
+    /// arguments, then the lab's git.
+    pub fn wrap_git(&mut self, body: &str) {
+        let script = self.root.join("bin/wrapped-git");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\n{body}\nexec '{}' \"$@\"\n", self.git.display()),
+        )
+        .expect("script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        self.tool_git = script;
+    }
+
+    /// The files in the owner's `objects/pack`, and any other entry of `objects` but the object
+    /// folders git makes.
+    pub fn owner_store_files(&self) -> Vec<String> {
+        let objects = self.owner_git.join("objects");
+        let mut found: Vec<String> = std::fs::read_dir(objects.join("pack"))
+            .expect("pack")
+            .flatten()
+            .map(|e| format!("pack/{}", e.file_name().to_string_lossy()))
+            .collect();
+        found.extend(
+            std::fs::read_dir(&objects)
+                .expect("objects")
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|name| {
+                    !(name.len() == 2 && name.bytes().all(|b| b.is_ascii_hexdigit()))
+                        && name != "pack"
+                        && name != "info"
+                }),
+        );
+        found.sort();
+        found
+    }
+
+    /// Every lock file under the owner's `.git`.
+    pub fn owner_locks(&self) -> Vec<String> {
+        self.snapshot()
+            .into_keys()
+            .filter(|path| path.ends_with(".lock"))
+            .collect()
+    }
+
     pub fn canary_fired(&self) -> bool {
         self.canary.exists()
     }
@@ -348,9 +410,15 @@ impl Lab {
         found
     }
 
+    /// A caller that waits as long as any operation of the lab may take.
+    pub fn caller(&self) -> Caller {
+        Caller::until(Instant::now() + Duration::from_secs(600))
+    }
+
     pub fn tip(&self, branch: &str) -> Result<CommitId, Error> {
         ferry::tip(
             &self.settings(),
+            &self.caller(),
             &self.bot,
             &self.owner_git,
             &branch_name(branch),
@@ -363,6 +431,17 @@ impl Lab {
     }
 
     pub fn import_as(&self, bot: &str, branch: &str, force: bool) -> Result<Imported, Error> {
+        self.import_with(bot, branch, force, &self.caller())
+    }
+
+    /// Imports `branch` as `bot` for `caller`, with `.husky` protected.
+    pub fn import_with(
+        &self,
+        bot: &str,
+        branch: &str,
+        force: bool,
+        caller: &Caller,
+    ) -> Result<Imported, Error> {
         let commit = self.tip(branch)?;
         let import = Import {
             branch: branch_name(branch),
@@ -371,11 +450,34 @@ impl Lab {
         };
         ferry::import(
             &self.settings(),
+            caller,
             &BotId::new(bot),
             &self.bot,
             &self.owner_git,
             &[".husky".to_owned()],
             &import,
+        )
+    }
+
+    /// The report a publish of `commit` would be decided on, with `.husky` protected.
+    pub fn unseen(&self, commit: &str) -> Result<Vec<String>, Error> {
+        ferry::unseen(
+            &self.settings(),
+            &self.caller(),
+            &self.owner_git,
+            &[".husky".to_owned()],
+            &CommitId::parse(commit).expect("commit"),
+        )
+    }
+
+    /// Bot `green`'s namespace and whether `branch` is in it.
+    pub fn namespace(&self, branch: &str) -> Result<broker::Namespace, Error> {
+        ferry::namespace(
+            &self.settings(),
+            &self.caller(),
+            &BotId::new("green"),
+            &self.owner_git,
+            &branch_name(branch),
         )
     }
 
@@ -411,6 +513,7 @@ impl Lab {
             env.iter().map(|(k, v)| (k.into(), v.into())).collect();
         ferry::publish(
             &self.settings(),
+            &self.caller(),
             &BotId::new("green"),
             &self.owner_git,
             &env,

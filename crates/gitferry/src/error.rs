@@ -9,6 +9,7 @@ pub enum Error {
     #[error("no such branch")]
     NoBranch,
     /// The bot's git directory or its commits failed a check or a bound; the text says which.
+    /// Nothing of the owner's changed.
     #[error("refused: {0}")]
     Refused(&'static str),
     #[error("not a fast-forward")]
@@ -19,11 +20,14 @@ pub enum Error {
     NoRemote,
     /// The git this tool was given is older than [`crate::ferry::OLDEST_GIT`], or says no
     /// version.
-    #[error("git is older than the one this tool was measured on")]
+    #[error("git is older than the oldest this tool runs")]
     OldGit,
-    #[error("a deadline passed")]
+    /// The deadline passed, or the caller stopped waiting, before the work wrote to the owner's
+    /// repository or the remote: nothing changed.
+    #[error("a deadline passed before anything changed")]
     Deadline,
-    /// A step failed that should not: the text is git's, for the owner, never the bot.
+    /// A step failed that should not: the text is git's, for the owner, never the bot. It may
+    /// have changed something.
     #[error("git failed: {0}")]
     Failed(String),
 }
@@ -31,7 +35,8 @@ pub enum Error {
 impl From<RunError> for Error {
     fn from(error: RunError) -> Self {
         match error {
-            RunError::Deadline => Error::Deadline,
+            RunError::Deadline | RunError::Cancelled => Error::Deadline,
+            RunError::Overflow => Error::Refused("git's output is past the bound on output"),
             RunError::Io(error) => Error::Failed(error.to_string()),
         }
     }
@@ -45,8 +50,9 @@ impl From<Error> for GitError {
             Error::NotFastForward => GitError::NotFastForward,
             Error::Moved => GitError::Moved,
             Error::NoRemote => GitError::NoRemote,
-            Error::OldGit => GitError::Unavailable,
-            Error::Deadline | Error::Failed(_) => GitError::Failed,
+            Error::OldGit => GitError::OldGit,
+            Error::Deadline => GitError::Deadline,
+            Error::Failed(_) => GitError::Failed,
         }
     }
 }

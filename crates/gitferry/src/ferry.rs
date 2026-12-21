@@ -1,13 +1,15 @@
-//! The four operations, blocking: a branch's tip in the bot's git directory, an imported ref's
-//! value, an import, and a publish.
+//! The operations, blocking: a branch's tip in the bot's git directory, an imported ref's value,
+//! the bot's namespace, the report of a commit's protected changes, an import, and a publish.
 
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use broker::git::MAX_REPORTED_PATHS;
-use broker::{BranchName, CommitId, Import, Imported, Publish, Published};
+use broker::git::{MAX_REMOTE_SAID, plain_bot_name};
+use broker::{BranchName, CommitId, Import, Imported, Namespace, Publish, Published};
 use node::BotId;
 
 use crate::botdir::BotDir;
@@ -15,6 +17,7 @@ use crate::error::Error;
 use crate::limits::Limits;
 use crate::owner::Owner;
 use crate::quarantine::Quarantine;
+use crate::report;
 use crate::run::{Base, Git};
 
 /// How this tool runs git.
@@ -29,31 +32,46 @@ pub struct Settings {
     pub limits: Limits,
 }
 
-/// The oldest git this tool runs, as `(major, minor)`: the one its checks were measured on. An
-/// older git may lack one, such as `core.maxTreeDepth`, and would ignore the setting in silence.
-pub const OLDEST_GIT: (u32, u32) = (2, 56);
+/// What the caller of one operation gives it: the time it must end by, and a flag the caller sets
+/// when it stops waiting. Work that has not yet written to the owner's repository or the remote
+/// stops at either.
+#[derive(Clone, Debug)]
+pub struct Caller {
+    pub deadline: Instant,
+    pub cancel: Arc<AtomicBool>,
+}
 
-/// The most characters of a bot's name in its namespace.
-pub const MAX_BOT_NAME: usize = 64;
+impl Caller {
+    /// A caller that waits until `deadline`.
+    pub fn until(deadline: Instant) -> Self {
+        Self {
+            deadline,
+            cancel: Arc::default(),
+        }
+    }
 
-/// The ref an import writes: `refs/foldbots/<bot>/<branch>`. The bot's name must be one to
-/// [`MAX_BOT_NAME`] ASCII letters, digits, `-` and `_`, the first a letter or a digit, so no bot
-/// can name a namespace that is another's, or reach `refs/heads` or `HEAD`; the branch is a
-/// [`BranchName`], whose grammar keeps it inside the namespace.
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+}
+
+/// The oldest git this tool runs, as `(major, minor)`: the oldest its whole suite was measured
+/// on. An older one lacks `core.maxTreeDepth` and would ignore the setting in silence.
+pub const OLDEST_GIT: (u32, u32) = (2, 43);
+
+/// The ref an import writes: `refs/foldbots/<bot>/<branch>`. The bot's name must be a plain one
+/// ([`plain_bot_name`]), as the broker's policy requires, so no bot can name a namespace that is
+/// another's, or reach `refs/heads` or `HEAD`; the branch is a [`BranchName`], whose grammar keeps
+/// it inside the namespace.
 pub fn namespaced_ref(bot: &BotId, branch: &BranchName) -> Result<String, Error> {
-    let name = bot.as_str();
-    let plain = (1..=MAX_BOT_NAME).contains(&name.len())
-        && name
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    if !plain {
+    Ok(format!("{}{branch}", namespace_of(bot)?))
+}
+
+fn namespace_of(bot: &BotId) -> Result<String, Error> {
+    if !plain_bot_name(bot.as_str()) {
         return Err(Error::Refused("the bot's name cannot name a namespace"));
     }
-    Ok(format!("refs/foldbots/{name}/{branch}"))
+    Ok(format!("refs/foldbots/{bot}/"))
 }
 
 /// One operation's folders: an empty home, an empty hooks folder, an empty template, and room
@@ -64,7 +82,7 @@ struct Scratch {
 }
 
 impl Scratch {
-    fn new(settings: &Settings) -> Result<Self, Error> {
+    fn new(settings: &Settings, caller: &Caller) -> Result<Self, Error> {
         let failed = |e: std::io::Error| Error::Failed(e.to_string());
         let dir = tempfile::Builder::new()
             .prefix("gitferry-")
@@ -78,11 +96,12 @@ impl Scratch {
             path: settings.path.clone(),
             home: dir.path().join("home"),
             hooks: dir.path().join("hooks"),
+            output: settings.limits.output,
+            cancel: caller.cancel.clone(),
         };
-        let deadline = Instant::now() + settings.limits.import_time;
         let version = Git::new(&base, &base.home)
             .arg("version")
-            .run(None, deadline)?;
+            .run(None, caller.deadline)?;
         if !version.ok() || git_version(&version.stdout).is_none_or(|v| v < OLDEST_GIT) {
             return Err(Error::OldGit);
         }
@@ -91,6 +110,13 @@ impl Scratch {
 
     fn path(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
+    }
+
+    fn owner<'a>(&'a self, git_dir: &'a Path) -> Owner<'a> {
+        Owner {
+            base: &self.base,
+            git_dir,
+        }
     }
 }
 
@@ -104,56 +130,94 @@ fn git_version(said: &[u8]) -> Option<(u32, u32)> {
 /// The commit the bot's `branch` names, read as data from `bot_dir`; ids are the owner's kind.
 pub fn tip(
     settings: &Settings,
+    caller: &Caller,
     bot_dir: &Path,
     owner_git_dir: &Path,
     branch: &BranchName,
 ) -> Result<CommitId, Error> {
-    let scratch = Scratch::new(settings)?;
-    let deadline = Instant::now() + settings.limits.import_time;
-    let owner = Owner {
-        base: &scratch.base,
-        git_dir: owner_git_dir,
-    };
-    let kind = owner.kind(deadline)?;
+    let scratch = Scratch::new(settings, caller)?;
+    let kind = scratch.owner(owner_git_dir).kind(caller.deadline)?;
     BotDir::open(bot_dir)?.tip(branch, kind)
 }
 
 /// The commit the bot's imported `branch` holds in the owner's repository.
 pub fn imported(
     settings: &Settings,
+    caller: &Caller,
     bot: &BotId,
     owner_git_dir: &Path,
     branch: &BranchName,
 ) -> Result<Option<CommitId>, Error> {
     let name = namespaced_ref(bot, branch)?;
-    let scratch = Scratch::new(settings)?;
-    let deadline = Instant::now() + settings.limits.import_time;
-    Owner {
-        base: &scratch.base,
-        git_dir: owner_git_dir,
-    }
-    .read_ref(&name, deadline)
+    let scratch = Scratch::new(settings, caller)?;
+    scratch
+        .owner(owner_git_dir)
+        .read_ref(&name, caller.deadline)
+}
+
+/// How many refs the bot has in its namespace of the owner's repository, and whether `branch` is
+/// one.
+pub fn namespace(
+    settings: &Settings,
+    caller: &Caller,
+    bot: &BotId,
+    owner_git_dir: &Path,
+    branch: &BranchName,
+) -> Result<Namespace, Error> {
+    let prefix = namespace_of(bot)?;
+    let name = namespaced_ref(bot, branch)?;
+    let scratch = Scratch::new(settings, caller)?;
+    let found = scratch
+        .owner(owner_git_dir)
+        .namespace(&prefix, &name, caller.deadline)?;
+    Ok(Namespace {
+        refs: found.refs,
+        has_branch: found.has,
+    })
+}
+
+/// The protected paths the commits reachable from `commit`, which the owner's repository holds,
+/// and from none of the owner's branches change: see [`broker::Git::unseen`]. `protected` adds
+/// the paths the owner's git config names as programs.
+pub fn unseen(
+    settings: &Settings,
+    caller: &Caller,
+    owner_git_dir: &Path,
+    protected: &[String],
+    commit: &CommitId,
+) -> Result<Vec<String>, Error> {
+    let scratch = Scratch::new(settings, caller)?;
+    let owner = scratch.owner(owner_git_dir);
+    let branches = owner.branches(caller.deadline)?;
+    let git = Git::new(&scratch.base, owner_git_dir).memory(settings.limits.memory);
+    report::protected_changes(git, commit, &branches, protected, caller.deadline)
 }
 
 /// Brings `import.commit` from `bot_dir` to the owner's repository as the bot's namespaced ref
-/// for `import.branch`, after every check. Reports the changed paths that are `protected` (the
-/// paths the owner's git config names as programs), or under one.
+/// for `import.branch`, after every check, and reports its protected changes as [`unseen`] does.
+///
+/// The checks end [`Limits::owner_time`] before the deadline; an import with less time left, or
+/// whose caller left, stops before it writes to the owner's repository.
 pub fn import(
     settings: &Settings,
+    caller: &Caller,
     bot: &BotId,
     bot_dir: &Path,
     owner_git_dir: &Path,
     protected: &[String],
     import: &Import,
 ) -> Result<Imported, Error> {
+    let prefix = namespace_of(bot)?;
     let name = namespaced_ref(bot, &import.branch)?;
-    let scratch = Scratch::new(settings)?;
-    let deadline = Instant::now() + settings.limits.import_time;
-    let owner = Owner {
-        base: &scratch.base,
-        git_dir: owner_git_dir,
-    };
-    let kind = owner.kind(deadline)?;
+    let scratch = Scratch::new(settings, caller)?;
+    let end = caller
+        .deadline
+        .min(Instant::now() + settings.limits.import_time);
+    let checks_end = end
+        .checked_sub(settings.limits.owner_time)
+        .ok_or(Error::Deadline)?;
+    let owner = scratch.owner(owner_git_dir);
+    let kind = owner.kind(checks_end)?;
     if import.commit.as_str().len() != kind.hex_len() {
         return Err(Error::Refused("a commit id of another hash"));
     }
@@ -164,16 +228,22 @@ pub fn import(
         &scratch.path("template"),
         kind,
         &settings.limits,
-        deadline,
+        checks_end,
     )?;
     quarantine.ingest(&bot_dir)?;
-    quarantine.bound()?;
+    let own = quarantine.bound()?;
     quarantine.borrow(&owner.objects())?;
     quarantine.fsck()?;
     quarantine.is_commit(&import.commit)?;
-    let tips = owner.tips(deadline)?;
-    let new_objects = quarantine.connect(&import.commit, &tips)?;
-    let old = owner.read_ref(&name, deadline)?;
+    let tips = owner.tips(checks_end)?;
+    let new_objects = quarantine.connect(&import.commit, &tips, &own)?;
+    let branches = owner.branches(checks_end)?;
+    if !branches.is_empty() && quarantine.has_new_root(&import.commit, &tips)? {
+        return Err(Error::Refused(
+            "a root commit, and the owner's repository has branches",
+        ));
+    }
+    let old = owner.read_ref(&name, checks_end)?;
     if old.as_ref() == Some(&import.commit) {
         return Ok(Imported::default());
     }
@@ -183,34 +253,38 @@ pub fn import(
     {
         return Err(Error::NotFastForward);
     }
-    let touched_protected = touched(&quarantine.changed_paths(&import.commit, &tips)?, protected);
-    if new_objects > 0 {
-        let pack = quarantine.pack(&import.commit, &tips, &scratch.path("transfer"))?;
-        owner.receive(&pack, settings.limits.memory, deadline)?;
+    if owner.namespace(&prefix, &name, checks_end)?.clash {
+        return Err(Error::Refused(
+            "the branch clashes with another of the bot's",
+        ));
     }
-    owner.update_ref(&name, &import.commit, old.as_ref(), kind, deadline)?;
-    Ok(Imported { touched_protected })
-}
-
-/// The `changed` paths that are a `protected` path or below one, compared without ASCII case as
-/// the owner's filesystem may, at most [`MAX_REPORTED_PATHS`].
-fn touched(changed: &[String], protected: &[String]) -> Vec<String> {
-    let below = |path: &str, top: &str| {
-        let top = top.trim_end_matches('/');
-        path.len() >= top.len()
-            && path
-                .get(..top.len())
-                .is_some_and(|p| p.eq_ignore_ascii_case(top))
-            && path
-                .get(top.len()..)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    let touched_protected = quarantine.protected_changes(&import.commit, &branches, protected)?;
+    let staging = if new_objects > 0 {
+        Some(owner.staging()?)
+    } else {
+        None
     };
-    changed
-        .iter()
-        .filter(|path| protected.iter().any(|top| below(path, top)))
-        .take(MAX_REPORTED_PATHS)
-        .cloned()
-        .collect()
+    let pack = staging.as_ref().map(|dir| dir.path().join("incoming.pack"));
+    let count = match &pack {
+        Some(pack) => quarantine.pack(&import.commit, &tips, pack)?,
+        None => 0,
+    };
+    // From here on the owner's repository changes: only with the time kept for it, and only for
+    // a caller still waiting.
+    if caller.cancelled() || Instant::now() >= checks_end {
+        return Err(Error::Deadline);
+    }
+    let mut bytes = 0;
+    if let Some(pack) = pack.filter(|_| count > 0) {
+        bytes = fs::metadata(&pack).map_or(0, |m| m.len());
+        owner.receive(&pack, settings.limits.memory, end)?;
+    }
+    drop(staging);
+    owner.update_ref(&name, &import.commit, old.as_ref(), kind, end)?;
+    Ok(Imported {
+        touched_protected,
+        bytes,
+    })
 }
 
 /// Pushes `publish.commit`, which must still be the bot's imported `publish.branch`, to
@@ -218,44 +292,38 @@ fn touched(changed: &[String], protected: &[String]) -> Vec<String> {
 /// the cleared environment. No force unless `publish.force`.
 pub fn publish(
     settings: &Settings,
+    caller: &Caller,
     bot: &BotId,
     owner_git_dir: &Path,
     env: &[(OsString, OsString)],
     publish: &Publish,
 ) -> Result<Published, Error> {
     let name = namespaced_ref(bot, &publish.branch)?;
-    let scratch = Scratch::new(settings)?;
-    let deadline = Instant::now() + settings.limits.push_time;
-    let owner = Owner {
-        base: &scratch.base,
-        git_dir: owner_git_dir,
-    };
-    match owner.read_ref(&name, deadline)? {
+    let scratch = Scratch::new(settings, caller)?;
+    let end = caller
+        .deadline
+        .min(Instant::now() + settings.limits.push_time);
+    let owner = scratch.owner(owner_git_dir);
+    match owner.read_ref(&name, end)? {
         Some(commit) if commit == publish.commit => {}
         Some(_) => return Err(Error::Moved),
         None => return Err(Error::NoBranch),
     }
-    if !owner.has_remote(&publish.remote, deadline)? {
+    if !owner.has_remote(&publish.remote, end)? {
         return Err(Error::NoRemote);
+    }
+    if caller.cancelled() {
+        return Err(Error::Deadline);
     }
     let force = if publish.force { "+" } else { "" };
     let refspec = format!("{force}{}:refs/heads/{}", publish.commit, publish.target);
-    let output = owner.push(&publish.remote, refspec, env, deadline)?;
+    let output = owner.push(&publish.remote, refspec, env, end)?;
     let mut said = String::from_utf8_lossy(&output.stdout).into_owned();
     said.push_str(&String::from_utf8_lossy(&output.stderr));
     Ok(Published {
         accepted: output.ok(),
-        remote_said: shown(&said),
+        remote_said: broker::git::for_owner(&said, MAX_REMOTE_SAID, true),
     })
-}
-
-/// `text` cut to [`broker::git::MAX_REMOTE_SAID`] characters, each control character but a
-/// newline shown as `?`.
-fn shown(text: &str) -> String {
-    text.chars()
-        .take(broker::git::MAX_REMOTE_SAID)
-        .map(|c| if c.is_control() && c != '\n' { '?' } else { c })
-        .collect()
 }
 
 #[cfg(test)]
@@ -275,7 +343,7 @@ mod tests {
         ] {
             assert_eq!(git_version(odd), None, "{odd:?}");
         }
-        assert!(Some((2, 56)) >= Some(OLDEST_GIT) && Some((2, 55)) < Some(OLDEST_GIT));
+        assert!(Some((2, 43)) >= Some(OLDEST_GIT) && Some((2, 42)) < Some(OLDEST_GIT));
     }
 
     #[test]
@@ -301,23 +369,5 @@ mod tests {
                 "{bad:?}"
             );
         }
-    }
-
-    #[test]
-    fn a_protected_path_or_one_below_it_is_reported() {
-        let changed: Vec<String> = [
-            ".husky/pre-commit",
-            ".HUSKY/x",
-            ".huskyrc",
-            "src/a",
-            "tool.json",
-        ]
-        .map(String::from)
-        .into();
-        let protected = [".husky".to_owned(), "tool.json".to_owned()];
-        assert_eq!(
-            touched(&changed, &protected),
-            [".husky/pre-commit", ".HUSKY/x", "tool.json"]
-        );
     }
 }

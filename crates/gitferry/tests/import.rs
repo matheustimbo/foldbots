@@ -78,7 +78,7 @@ fn a_git_older_than_the_one_measured_is_not_run() {
         &old,
         format!(
             "#!/bin/sh\nfor a; do last=$a; done\n\
-             [ \"$last\" = version ] && {{ echo 'git version 2.43.0'; exit 0; }}\n\
+             [ \"$last\" = version ] && {{ echo 'git version 2.42.4'; exit 0; }}\n\
              echo ran >> '{canary}'\nexit 1\n"
         ),
     )
@@ -87,7 +87,7 @@ fn a_git_older_than_the_one_measured_is_not_run() {
     let mut settings = lab.settings();
     settings.git = old;
     let branch = broker::BranchName::parse("work").expect("branch");
-    let tip = gitferry::ferry::tip(&settings, &lab.bot, &lab.owner_git, &branch);
+    let tip = gitferry::ferry::tip(&settings, &lab.caller(), &lab.bot, &lab.owner_git, &branch);
     assert_eq!(tip, Err(gitferry::Error::OldGit));
     assert!(
         !lab.canary_fired(),
@@ -95,7 +95,8 @@ fn a_git_older_than_the_one_measured_is_not_run() {
     );
     assert_eq!(
         broker::GitError::from(gitferry::Error::OldGit),
-        broker::GitError::Unavailable
+        broker::GitError::OldGit,
+        "the owner sees an old git apart from a place never wired"
     );
 }
 
@@ -111,6 +112,7 @@ fn a_commit_id_of_the_other_hash_is_refused() {
     let before = lab.snapshot();
     let refused = gitferry::ferry::import(
         &lab.settings(),
+        &lab.caller(),
         &node::BotId::new("green"),
         &lab.bot,
         &lab.owner_git,

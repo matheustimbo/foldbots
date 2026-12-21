@@ -105,9 +105,13 @@ fn what_the_remote_says_is_bounded_and_masked() {
         "{}",
         said.len()
     );
-    // Git shows the bell as `^G` itself (`sideband.allowControlCharacters`, git-config(1)); the
-    // escape it lets through for colour, the port masks.
-    assert!(said.contains("BELL^GESC?[31mRED"), "{said}");
+    // Git 2.56 shows the bell as `^G` itself (`sideband.allowControlCharacters`, git-config(1))
+    // and lets the escape through for colour; 2.43 and 2.44 let both through. The port masks
+    // what git lets through.
+    assert!(
+        said.contains("BELL^GESC?[31mRED") || said.contains("BELL?ESC?[31mRED"),
+        "{said}"
+    );
     assert!(!said.chars().any(|c| c.is_control() && c != '\n'));
 }
 
@@ -158,10 +162,9 @@ fn a_remote_that_hangs_meets_the_deadline() {
     );
     lab.limits.push_time = Duration::from_secs(2);
     let started = Instant::now();
-    assert_eq!(
-        lab.publish("work", &commit, "origin", TARGET, false),
-        Err(Error::Deadline)
-    );
+    // A push stopped once it started may have landed: it is never reported as nothing changed.
+    let stopped = lab.publish("work", &commit, "origin", TARGET, false);
+    assert!(matches!(stopped, Err(Error::Failed(_))), "{stopped:?}");
     assert!(
         started.elapsed() < Duration::from_secs(10),
         "{:?}",

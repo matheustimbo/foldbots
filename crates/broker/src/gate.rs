@@ -118,6 +118,8 @@ struct State {
     engine_calls: HashMap<BotId, Arc<Semaphore>>,
     grants: Grants,
     pending: Pending,
+    /// What each bot's free imports brought lately. A reload does not reset it.
+    free_imports: git_calls::FreeImports,
 }
 
 impl State {
