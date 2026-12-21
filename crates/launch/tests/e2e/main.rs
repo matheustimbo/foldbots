@@ -63,6 +63,7 @@ const TESTS: &[(&str, fn())] = &[
         lifecycle::second_start,
     ),
     ("lifecycle_leftover_mount", lifecycle::leftover_mount),
+    ("lifecycle_racing_starts", lifecycle::racing_starts),
     (
         "restart_runs_nothing_of_the_bot",
         lifecycle::restart_runs_nothing_of_the_bot,

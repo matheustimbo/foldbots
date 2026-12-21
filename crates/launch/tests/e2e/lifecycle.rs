@@ -144,6 +144,50 @@ pub fn leftover_mount() {
     assert_nothing_left(&lab);
 }
 
+/// Two starts for the same bot, spawned together so both pass the leftover-mount check before
+/// either mounts. Only the lock tells them apart: exactly one runs its provider, and the other
+/// stops before reading or making anything.
+pub fn racing_starts() {
+    let lab = Lab::new();
+    let out = lab.run_script("exit 0", &[]);
+    assert!(out.status.success(), "the first start: {}", text(&out));
+    let up = |n: usize| lab.project.join(format!(".lab-up-{n}"));
+    let wait = r#"touch "$P/.lab-up-$1"; while [ ! -e "$P/.lab-stop" ]; do sleep 0.1; done"#;
+    for round in 0..5 {
+        let (a, b) = (2 * round, 2 * round + 1);
+        let first = lab.launch(&["-c", wait, "provider", &a.to_string()]);
+        let second = lab.launch(&["-c", wait, "provider", &b.to_string()]);
+        let mut children = [first, second].map(|mut c| c.spawn().expect("a launcher"));
+        let settled = eventually(Duration::from_secs(60), || {
+            children
+                .iter_mut()
+                .zip([a, b])
+                .all(|(c, n)| up(n).exists() || c.try_wait().is_ok_and(|s| s.is_some()))
+        });
+        // Each provider has had its time to start once the other launcher is up.
+        std::thread::sleep(Duration::from_secs(2));
+        let running = [a, b].into_iter().filter(|n| up(*n).exists()).count();
+        fs::write(lab.project.join(".lab-stop"), "").expect("stop");
+        let outs = children.map(|c| finish(c, Duration::from_secs(60)));
+        let _ = fs::remove_file(lab.project.join(".lab-stop"));
+        let refused = outs
+            .iter()
+            .filter(|o| {
+                o.status.code() == Some(125)
+                    && String::from_utf8_lossy(&o.stderr).contains("another launcher runs this bot")
+            })
+            .count();
+        println!("  round {round}: providers up {running}, refused by the lock {refused}");
+        assert!(settled, "round {round}: neither launcher settled");
+        assert_eq!(
+            (running, refused),
+            (1, 1),
+            "round {round}: one provider runs and the lock stops the other"
+        );
+        assert_nothing_left(&lab);
+    }
+}
+
 /// Programs the bot names in its own git directory: in its config, as hooks, and through a
 /// hooks path. The control is what the launcher must never do: run the host's git with that
 /// directory as `GIT_DIR`.
