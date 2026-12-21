@@ -1,0 +1,265 @@
+{
+  "contractVersion": 2,
+  "about": "An approval with a token another client read gets notShown; the client reads the request and approves with the token of its own read: accepted. An answer the ended request never offered gets requestEnded.",
+  "steps": [
+    {
+      "step": "connect"
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "hello-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "hello",
+          "contractVersion": 2
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "hello-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "welcome",
+          "contractVersion": 2,
+          "oldestContractVersion": 2,
+          "clientId": "client_web_1"
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "state-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "readState"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "state-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "stateRead",
+          "position": "300",
+          "space": {
+            "name": "Lume"
+          },
+          "owner": "p_owner",
+          "bots": [
+            {
+              "botId": "bot_bento",
+              "name": "Bento",
+              "role": "Keeps the release green",
+              "look": {
+                "shape": "cat",
+                "color": "peach",
+                "eyes": "sparkle",
+                "mouth": "double",
+                "cheek": "freckles",
+                "temperament": "calm"
+              },
+              "pinned": false,
+              "activity": "awaitingApproval"
+            }
+          ],
+          "channels": [
+            {
+              "channelId": "ch_bento",
+              "name": null,
+              "botIds": [
+                "bot_bento"
+              ],
+              "unread": 0,
+              "readUpTo": "m_1",
+              "lastMessage": {
+                "messageId": "m_1",
+                "author": {
+                  "kind": "person",
+                  "personId": "p_owner"
+                },
+                "sentAt": "2026-12-21T07:40:00Z",
+                "text": "Can you fix the HEIC test?"
+              }
+            }
+          ],
+          "requests": [
+            {
+              "requestId": "req_push",
+              "botId": "bot_bento",
+              "channelId": "ch_bento",
+              "openedAt": "2026-12-21T07:44:00Z",
+              "title": "May I run this command?",
+              "summary": "May I push the HEIC fix?"
+            }
+          ],
+          "away": null
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "answer-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "answerBotRequest",
+          "requestId": "req_push",
+          "reply": {
+            "answer": "approveOnce",
+            "approvalToken": "UmVhZE9uZVBob25lMVJlcVB1c2gx"
+          }
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "answer-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "commandRejected",
+          "reason": "notShown"
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "request-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "readRequest",
+          "requestId": "req_push"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "request-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "requestRead",
+          "request": {
+            "requestId": "req_push",
+            "botId": "bot_bento",
+            "channelId": "ch_bento",
+            "openedAt": "2026-12-21T07:44:00Z",
+            "machine": "torre",
+            "title": "May I run this command?",
+            "summary": "May I push the HEIC fix?",
+            "reason": null,
+            "detail": {
+              "kind": "runCommand",
+              "command": "git push origin fix/heic-tile-stack",
+              "directory": null,
+              "destination": []
+            },
+            "approvals": [
+              "approveOnce"
+            ],
+            "refusals": [
+              "deny"
+            ]
+          },
+          "approvalToken": "UmVhZE9uZVdlYjFSZXFQdXNoMQ"
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "answer-2-7c1e44b09a2d4f63",
+        "command": {
+          "type": "answerBotRequest",
+          "requestId": "req_push",
+          "reply": {
+            "answer": "approveOnce",
+            "approvalToken": "UmVhZE9uZVdlYjFSZXFQdXNoMQ"
+          }
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "301",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "botRequestResolved",
+          "requestId": "req_push",
+          "channelId": "ch_bento",
+          "resolution": {
+            "by": "client",
+            "clientId": "client_web_1",
+            "answer": "approveOnce"
+          }
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "answer-2-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "commandAccepted",
+          "alreadyApplied": false
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "answer-3-7c1e44b09a2d4f63",
+        "command": {
+          "type": "answerBotRequest",
+          "requestId": "req_push",
+          "reply": {
+            "answer": "dismiss"
+          }
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "answer-3-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "commandRejected",
+          "reason": "requestEnded"
+        }
+      }
+    }
+  ],
+  "expected": {
+    "clientId": "client_web_1",
+    "position": "301",
+    "ignored": 0,
+    "stale": [],
+    "bots": {
+      "bot_bento": "awaitingApproval"
+    },
+    "channels": {
+      "ch_bento": {
+        "unread": 0,
+        "readUpTo": "m_1",
+        "lastMessageId": "m_1",
+        "page": null
+      }
+    },
+    "requests": [],
+    "away": null,
+    "commands": {
+      "hello-1-7c1e44b09a2d4f63": "answered",
+      "state-1-7c1e44b09a2d4f63": "answered",
+      "answer-1-7c1e44b09a2d4f63": "rejected notShown",
+      "request-1-7c1e44b09a2d4f63": "answered",
+      "answer-2-7c1e44b09a2d4f63": "accepted",
+      "answer-3-7c1e44b09a2d4f63": "rejected requestEnded"
+    }
+  }
+}

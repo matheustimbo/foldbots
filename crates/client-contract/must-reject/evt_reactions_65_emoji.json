@@ -1,0 +1,278 @@
+{
+  "seq": "1",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "messageAdded",
+    "messageId": "m_1",
+    "channelId": "ch_1",
+    "author": {
+      "kind": "person",
+      "personId": "p_1"
+    },
+    "text": "hi",
+    "attachments": [],
+    "editedAt": null,
+    "reactions": {
+      "r0": {
+        "count": 1,
+        "byMe": false
+      },
+      "r1": {
+        "count": 1,
+        "byMe": false
+      },
+      "r2": {
+        "count": 1,
+        "byMe": false
+      },
+      "r3": {
+        "count": 1,
+        "byMe": false
+      },
+      "r4": {
+        "count": 1,
+        "byMe": false
+      },
+      "r5": {
+        "count": 1,
+        "byMe": false
+      },
+      "r6": {
+        "count": 1,
+        "byMe": false
+      },
+      "r7": {
+        "count": 1,
+        "byMe": false
+      },
+      "r8": {
+        "count": 1,
+        "byMe": false
+      },
+      "r9": {
+        "count": 1,
+        "byMe": false
+      },
+      "r10": {
+        "count": 1,
+        "byMe": false
+      },
+      "r11": {
+        "count": 1,
+        "byMe": false
+      },
+      "r12": {
+        "count": 1,
+        "byMe": false
+      },
+      "r13": {
+        "count": 1,
+        "byMe": false
+      },
+      "r14": {
+        "count": 1,
+        "byMe": false
+      },
+      "r15": {
+        "count": 1,
+        "byMe": false
+      },
+      "r16": {
+        "count": 1,
+        "byMe": false
+      },
+      "r17": {
+        "count": 1,
+        "byMe": false
+      },
+      "r18": {
+        "count": 1,
+        "byMe": false
+      },
+      "r19": {
+        "count": 1,
+        "byMe": false
+      },
+      "r20": {
+        "count": 1,
+        "byMe": false
+      },
+      "r21": {
+        "count": 1,
+        "byMe": false
+      },
+      "r22": {
+        "count": 1,
+        "byMe": false
+      },
+      "r23": {
+        "count": 1,
+        "byMe": false
+      },
+      "r24": {
+        "count": 1,
+        "byMe": false
+      },
+      "r25": {
+        "count": 1,
+        "byMe": false
+      },
+      "r26": {
+        "count": 1,
+        "byMe": false
+      },
+      "r27": {
+        "count": 1,
+        "byMe": false
+      },
+      "r28": {
+        "count": 1,
+        "byMe": false
+      },
+      "r29": {
+        "count": 1,
+        "byMe": false
+      },
+      "r30": {
+        "count": 1,
+        "byMe": false
+      },
+      "r31": {
+        "count": 1,
+        "byMe": false
+      },
+      "r32": {
+        "count": 1,
+        "byMe": false
+      },
+      "r33": {
+        "count": 1,
+        "byMe": false
+      },
+      "r34": {
+        "count": 1,
+        "byMe": false
+      },
+      "r35": {
+        "count": 1,
+        "byMe": false
+      },
+      "r36": {
+        "count": 1,
+        "byMe": false
+      },
+      "r37": {
+        "count": 1,
+        "byMe": false
+      },
+      "r38": {
+        "count": 1,
+        "byMe": false
+      },
+      "r39": {
+        "count": 1,
+        "byMe": false
+      },
+      "r40": {
+        "count": 1,
+        "byMe": false
+      },
+      "r41": {
+        "count": 1,
+        "byMe": false
+      },
+      "r42": {
+        "count": 1,
+        "byMe": false
+      },
+      "r43": {
+        "count": 1,
+        "byMe": false
+      },
+      "r44": {
+        "count": 1,
+        "byMe": false
+      },
+      "r45": {
+        "count": 1,
+        "byMe": false
+      },
+      "r46": {
+        "count": 1,
+        "byMe": false
+      },
+      "r47": {
+        "count": 1,
+        "byMe": false
+      },
+      "r48": {
+        "count": 1,
+        "byMe": false
+      },
+      "r49": {
+        "count": 1,
+        "byMe": false
+      },
+      "r50": {
+        "count": 1,
+        "byMe": false
+      },
+      "r51": {
+        "count": 1,
+        "byMe": false
+      },
+      "r52": {
+        "count": 1,
+        "byMe": false
+      },
+      "r53": {
+        "count": 1,
+        "byMe": false
+      },
+      "r54": {
+        "count": 1,
+        "byMe": false
+      },
+      "r55": {
+        "count": 1,
+        "byMe": false
+      },
+      "r56": {
+        "count": 1,
+        "byMe": false
+      },
+      "r57": {
+        "count": 1,
+        "byMe": false
+      },
+      "r58": {
+        "count": 1,
+        "byMe": false
+      },
+      "r59": {
+        "count": 1,
+        "byMe": false
+      },
+      "r60": {
+        "count": 1,
+        "byMe": false
+      },
+      "r61": {
+        "count": 1,
+        "byMe": false
+      },
+      "r62": {
+        "count": 1,
+        "byMe": false
+      },
+      "r63": {
+        "count": 1,
+        "byMe": false
+      },
+      "r64": {
+        "count": 1,
+        "byMe": false
+      }
+    }
+  }
+}

@@ -1,0 +1,289 @@
+// Replays every recorded sequence with the generated Dart and compares the state a client
+// holds at the end with the one the sequence expects. The client rules of the stream are written
+// on EventEnvelope in crates/client-contract/src/event.rs, on the events and replies they name,
+// and the replayed state on crates/client-contract/src/bin/client-contract/sequences.rs.
+//
+//   dart run tool/replay.dart <sequences-dir>
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:foldbots_client_contract/foldbots_client_contract.dart';
+
+void main(List<String> args) {
+  if (args.length != 1) {
+    stderr.writeln('usage: dart run tool/replay.dart <sequences-dir>');
+    exit(2);
+  }
+  final files =
+      Directory(args.single)
+          .listSync()
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.json'))
+          .toList()
+        ..sort((a, b) => a.path.compareTo(b.path));
+  if (files.isEmpty) {
+    stderr.writeln('FAIL dart: no sequence in ${args.single}');
+    exit(1);
+  }
+  var failed = 0;
+  for (final file in files) {
+    final name = file.uri.pathSegments.last;
+    final sequence =
+        jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+    final got = _canon(replay(sequence['steps'] as List<Object?>));
+    final want = _canon(sequence['expected']);
+    if (got == want) {
+      print('   ok: dart replays $name');
+    } else {
+      failed++;
+      stderr.writeln('FAIL dart $name\n  expected: $want\n  got:      $got');
+    }
+  }
+  if (failed > 0) exit(1);
+}
+
+/// JSON with every object's keys in order, so two values compare as text.
+String _canon(Object? value) => jsonEncode(_sorted(value));
+
+Object? _sorted(Object? value) => switch (value) {
+  Map<String, Object?>() => {
+    for (final key in value.keys.toList()..sort()) key: _sorted(value[key]),
+  },
+  List<Object?>() => value.map(_sorted).toList(),
+  _ => value,
+};
+
+final class _Held {
+  _Held(Message m)
+    : messageId = m.messageId.value,
+      text = m.text,
+      state = m.state.toJson();
+  final String messageId;
+  String text;
+  String state;
+  Map<String, Object?> toJson() => {
+    'messageId': messageId,
+    'text': text,
+    'state': state,
+  };
+}
+
+final class _Channel {
+  _Channel(Channel c)
+    : unread = c.unread,
+      readUpTo = c.readUpTo?.value,
+      lastMessageId = c.lastMessage?.messageId.value;
+  int unread;
+  String? readUpTo;
+  String? lastMessageId;
+
+  /// The history the client holds, oldest first. Null until a page arrives.
+  List<_Held>? page;
+  Map<String, Object?> toJson() => {
+    'unread': unread,
+    'readUpTo': readUpTo,
+    'lastMessageId': lastMessageId,
+    'page': page?.map((m) => m.toJson()).toList(),
+  };
+}
+
+/// The state a client holds after the steps, in the shape of a sequence's `expected`.
+Map<String, Object?> replay(List<Object?> steps) {
+  BigInt? position;
+  var ignored = 0;
+  String? clientId;
+  final stale = <String>{};
+  var bots = <String, String>{};
+  var channels = <String, _Channel>{};
+  var requests = <({String id, String? detail})>[];
+  Map<String, Object?>? away;
+  final commands = <String, String>{};
+  // The `before` of each readMessages sent, by command id, null for the newest page: the newest
+  // page replaces what the client holds; an older one goes in front of its anchor, or is dropped
+  // when the client no longer holds the anchor.
+  final anchors = <String, String?>{};
+
+  // An event that names a bot, channel, or request the client should hold and does not.
+  void lost() => stale.add('state');
+  _Held? message(ChannelId channel, MessageId id) {
+    for (final m in channels[channel.value]?.page ?? const <_Held>[]) {
+      if (m.messageId == id.value) return m;
+    }
+    return null;
+  }
+
+  void end(ChannelId channel, MessageId id, int length, String to) {
+    final m = message(channel, id);
+    if (m == null || m.state != 'writing') return;
+    if (m.text.runes.length == length) {
+      m.state = to;
+    } else {
+      stale.add('page ${channel.value}');
+    }
+  }
+
+  for (final raw in steps) {
+    final step = raw as Map<String, Object?>;
+    switch (step['step']) {
+      case 'send':
+        final envelope = CommandEnvelope.fromText(jsonEncode(step['envelope']));
+        if (envelope.command case ReadMessages(:final before)) {
+          anchors[envelope.commandId.value] = before?.value;
+        }
+        continue;
+      case 'receive':
+        break;
+      default:
+        continue; // connect and disconnect change nothing held
+    }
+    switch (ServiceFrame.fromText(jsonEncode(step['envelope']))) {
+      case ReplyEnvelope(:final commandId, :final reply):
+        var outcome = 'answered';
+        switch (reply) {
+          case Welcome(clientId: final id):
+            clientId = id.value;
+          case StateRead():
+            position = reply.position;
+            stale.clear();
+            bots = {
+              for (final b in reply.bots) b.botId.value: b.activity.toJson(),
+            };
+            channels = {
+              for (final c in reply.channels) c.channelId.value: _Channel(c),
+            };
+            requests = [
+              for (final r in reply.requests)
+                (id: r.requestId.value, detail: null),
+            ];
+            away = switch (reply.away) {
+              null => null,
+              final a => {'since': a.since.value, 'dismissed': a.dismissed},
+            };
+          case MessagesRead(:final channelId, :final messages):
+            final channel = channels[channelId.value];
+            if (channel == null) break;
+            final page = messages.map(_Held.new).toList();
+            final anchor = anchors[commandId.value];
+            if (anchor == null) {
+              channel.page = page;
+              stale.remove('page ${channelId.value}');
+            } else {
+              final held = channel.page;
+              final at = held?.indexWhere((m) => m.messageId == anchor) ?? -1;
+              if (held != null && at >= 0) {
+                channel.page = [...page, ...held.sublist(at)];
+              }
+            }
+          case RequestRead(:final request):
+            final i = requests.indexWhere(
+              (r) => r.id == request.requestId.value,
+            );
+            if (i >= 0) {
+              requests[i] = (
+                id: request.requestId.value,
+                detail: request.detail.toJson()['kind'] as String?,
+              );
+            }
+          case CommandAccepted(:final alreadyApplied):
+            outcome = alreadyApplied ? 'alreadyApplied' : 'accepted';
+          case CommandRejected(:final reason):
+            outcome = 'rejected ${reason.toJson()}';
+          case ReplyUnknown():
+            break; // a reply this build does not know still answers the command
+        }
+        commands[commandId.value] = outcome;
+      case EventEnvelope(:final seq, :final event):
+        if (position case final p? when seq <= p) {
+          ignored++;
+          continue;
+        }
+        position = seq;
+        switch (event) {
+          case MessageCreated(message: final m):
+            final channel = channels[m.channelId.value];
+            if (channel == null) {
+              lost();
+            } else {
+              channel.page
+                ?..removeWhere((h) => h.messageId == m.messageId.value)
+                ..add(_Held(m));
+            }
+          case MessageAppended(
+            :final channelId,
+            :final messageId,
+            :final offset,
+            :final text,
+          ):
+            if (!channels.containsKey(channelId.value)) {
+              lost();
+              break;
+            }
+            final m = message(channelId, messageId);
+            if (m == null || m.state != 'writing') break;
+            final length = m.text.runes.length;
+            if (offset == length) {
+              m.text += text;
+            } else if (offset + text.runes.length > length) {
+              stale.add('page ${channelId.value}');
+            }
+          case MessageFinished(:final channelId, :final messageId, :final length):
+            end(channelId, messageId, length, 'complete');
+          case MessageFailed(:final channelId, :final messageId, :final length):
+            end(channelId, messageId, length, 'failed');
+          case ChannelPreviewChanged(:final channelId, :final preview):
+            final channel = channels[channelId.value];
+            if (channel == null) {
+              lost();
+            } else {
+              channel.lastMessageId = preview.messageId.value;
+            }
+          case UnreadChanged(:final channelId, :final unread, :final readUpTo):
+            final channel = channels[channelId.value];
+            if (channel == null) {
+              lost();
+            } else {
+              channel
+                ..unread = unread
+                ..readUpTo = readUpTo?.value;
+            }
+          case BotChanged(:final bot):
+            bots[bot.botId.value] = bot.activity.toJson();
+          case BotActivityChanged(:final botId, :final activity):
+            if (!bots.containsKey(botId.value)) {
+              lost();
+            } else {
+              bots[botId.value] = activity.toJson();
+            }
+          case BotRequestOpened(:final request):
+            if (!requests.any((r) => r.id == request.requestId.value)) {
+              requests.add((id: request.requestId.value, detail: null));
+            }
+          case BotRequestResolved(:final requestId):
+            final before = requests.length;
+            requests.removeWhere((r) => r.id == requestId.value);
+            if (requests.length == before) lost();
+          case AwayDismissed(:final since):
+            if (away?['since'] == since.value) away!['dismissed'] = true;
+          default:
+            break; // version 1 kinds, and kinds this build does not know
+        }
+    }
+  }
+  return {
+    'clientId': clientId,
+    'position': position?.toString() ?? '',
+    'ignored': ignored,
+    'stale': stale.toList()..sort(),
+    'bots': bots,
+    'channels': {
+      for (final MapEntry(:key, :value) in channels.entries)
+        key: value.toJson(),
+    },
+    'requests': [
+      for (final r in requests) {'requestId': r.id, 'detail': r.detail},
+    ],
+    'away': away,
+    'commands': commands,
+  };
+}

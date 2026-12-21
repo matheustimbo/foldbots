@@ -1,0 +1,22 @@
+{
+  "seq": "116",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "botChanged",
+    "bot": {
+      "botId": "bot_iris",
+      "name": "Íris",
+      "role": "Keeps the release green",
+      "look": {
+        "shape": "x-unknown-shape",
+        "color": "x-unknown-color",
+        "eyes": "x-unknown-eyes",
+        "mouth": "x-unknown-mouth",
+        "cheek": "x-unknown-cheek",
+        "temperament": "x-unknown-temperament"
+      },
+      "pinned": true,
+      "activity": "idle"
+    }
+  }
+}

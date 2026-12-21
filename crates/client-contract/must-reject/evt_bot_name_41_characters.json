@@ -1,0 +1,22 @@
+{
+  "seq": "110",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "botChanged",
+    "bot": {
+      "botId": "bot_iris",
+      "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "role": "Keeps the release green",
+      "look": {
+        "shape": "sprout",
+        "color": "iris",
+        "eyes": "sparkle",
+        "mouth": "smile",
+        "cheek": "dashes",
+        "temperament": "calm"
+      },
+      "pinned": true,
+      "activity": "idle"
+    }
+  }
+}

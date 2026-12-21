@@ -71,11 +71,13 @@ describe("home counters", () => {
     expect(names()).toEqual([expect.stringContaining("Pipa"), expect.stringContaining("Coral")]);
     act(() =>
       service.deliver(
-        decodeEventEnvelope({
-          seq: String(service.seq + 2n),
-          at: "2026-01-01T00:00:00Z",
-          event: { type: "messageAdded", messageId: "m-coral-late-clock", channelId: channelOf(CORAL), author: { kind: "bot", botId: CORAL }, text: "Mais recente", attachments: [], editedAt: null, reactions: {} },
-        }),
+        decodeEventEnvelope(
+          JSON.stringify({
+            seq: String(service.seq + 2n),
+            at: "2026-01-01T00:00:00Z",
+            event: { type: "messageAdded", messageId: "m-coral-late-clock", channelId: channelOf(CORAL), author: { kind: "bot", botId: CORAL }, text: "Mais recente", attachments: [], editedAt: null, reactions: {} },
+          }),
+        ),
       ),
     );
     await vi.waitFor(() => expect(names()).toEqual([expect.stringContaining("Coral"), expect.stringContaining("Pipa")]));
@@ -171,11 +173,13 @@ describe("request card", () => {
 
 describe("conversation", () => {
   const message = (seq: bigint, when: string, id: string, author: unknown, text: string): EventEnvelope =>
-    decodeEventEnvelope({
-      seq: String(seq),
-      at: when,
-      event: { type: "messageAdded", messageId: id, channelId: channelOf(BENTO), author, text, attachments: [], editedAt: null, reactions: {} },
-    });
+    decodeEventEnvelope(
+      JSON.stringify({
+        seq: String(seq),
+        at: when,
+        event: { type: "messageAdded", messageId: id, channelId: channelOf(BENTO), author, text, attachments: [], editedAt: null, reactions: {} },
+      }),
+    );
 
   it("places a message by seq, after the request, though its time is earlier", async () => {
     const { service } = await mount("away", { hash: `#/c/${channelOf(BENTO)}` });

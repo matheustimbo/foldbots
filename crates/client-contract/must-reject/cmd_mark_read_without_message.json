@@ -1,0 +1,7 @@
+{
+  "commandId": "cmd_cmd_mark_read",
+  "command": {
+    "type": "markRead",
+    "channelId": "ch_bento"
+  }
+}

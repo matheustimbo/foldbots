@@ -1,6 +1,9 @@
 //! The fixture set: one envelope per case the wire must carry, as the current contract writes it.
 //! `write` records it under `golden/v<CONTRACT_VERSION>/`.
 
+mod screens;
+
+use client_contract::bounds::{EMOJI_MAX, REACTIONS_MAX};
 use client_contract::*;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -18,14 +21,16 @@ pub enum Case {
     ContentByReference,
     UnknownCommandKind,
     UnknownEventKind,
+    UnknownReplyKind,
     UnknownUnionMember,
     UnknownEnumValue,
     UnknownField,
+    LengthBounds,
 }
 
 impl Case {
     #[cfg(test)]
-    pub const ALL: [Case; 14] = [
+    pub const ALL: [Case; 16] = [
         Case::Absent,
         Case::Null,
         Case::U64AboveSafeInteger,
@@ -37,9 +42,11 @@ impl Case {
         Case::ContentByReference,
         Case::UnknownCommandKind,
         Case::UnknownEventKind,
+        Case::UnknownReplyKind,
         Case::UnknownUnionMember,
         Case::UnknownEnumValue,
         Case::UnknownField,
+        Case::LengthBounds,
     ];
 
     pub fn name(self) -> &'static str {
@@ -55,9 +62,11 @@ impl Case {
             Case::ContentByReference => "contentByReference",
             Case::UnknownCommandKind => "unknownCommandKind",
             Case::UnknownEventKind => "unknownEventKind",
+            Case::UnknownReplyKind => "unknownReplyKind",
             Case::UnknownUnionMember => "unknownUnionMember",
             Case::UnknownEnumValue => "unknownEnumValue",
             Case::UnknownField => "unknownField",
+            Case::LengthBounds => "lengthBounds",
         }
     }
 }
@@ -66,6 +75,17 @@ impl Case {
 pub enum Envelope {
     Command,
     Event,
+    Reply,
+}
+
+impl Envelope {
+    pub fn name(self) -> &'static str {
+        match self {
+            Envelope::Command => "command",
+            Envelope::Event => "event",
+            Envelope::Reply => "reply",
+        }
+    }
 }
 
 pub struct Fixture {
@@ -109,7 +129,7 @@ pub fn all() -> Vec<Fixture> {
             &[],
             Command::RenameBot(RenameBot {
                 bot_id: bot(),
-                name: "Scout".into(),
+                name: text("Scout"),
             }),
         ),
         command(
@@ -122,7 +142,7 @@ pub fn all() -> Vec<Fixture> {
         command(
             "cmd_unknown_decision",
             &[UnknownEnumValue],
-            answer(Decision::Unknown("x-unknown-decision".into())),
+            answer(Decision::Unknown(text("x-unknown-decision"))),
         ),
         event(
             "evt_message_by_person",
@@ -142,11 +162,15 @@ pub fn all() -> Vec<Fixture> {
                 author: Author::Person(PersonAuthor {
                     person_id: PersonId("p_1".into()),
                 }),
-                text: "see attached ✓ \"quoted\"".into(),
-                attachments: vec![attachment("att_a", "image/png", U64_ABOVE_SAFE_INTEGER)],
+                text: text("see attached ✓ \"quoted\""),
+                attachments: list(vec![attachment(
+                    "att_a",
+                    "image/png",
+                    U64_ABOVE_SAFE_INTEGER,
+                )]),
                 reply_to: None,
                 edited_at: None,
-                reactions: BTreeMap::from([
+                reactions: reactions([
                     (
                         "eyes".into(),
                         Reaction {
@@ -172,11 +196,11 @@ pub fn all() -> Vec<Fixture> {
                 message_id: MessageId("m_4".into()),
                 channel_id: channel(),
                 author: Author::Bot(BotAuthor { bot_id: bot() }),
-                text: "".into(),
-                attachments: vec![attachment("att_c", "text/plain", 0)],
+                text: text(""),
+                attachments: list(vec![attachment("att_c", "text/plain", 0)]),
                 reply_to: None,
                 edited_at: None,
-                reactions: BTreeMap::from([
+                reactions: reactions([
                     (
                         "none".into(),
                         Reaction {
@@ -202,11 +226,11 @@ pub fn all() -> Vec<Fixture> {
                 message_id: MessageId("m_2".into()),
                 channel_id: channel(),
                 author: Author::Bot(BotAuthor { bot_id: bot() }),
-                text: "done".into(),
-                attachments: vec![],
+                text: text("done"),
+                attachments: List::default(),
                 reply_to: Some(MessageId("m_1".into())),
                 edited_at: Some(Timestamp("2026-12-19T10:05:00Z".into())),
-                reactions: BTreeMap::new(),
+                reactions: TextMap::default(),
             }),
         ),
         event(
@@ -215,7 +239,7 @@ pub fn all() -> Vec<Fixture> {
             U64_ABOVE_SAFE_INTEGER,
             Event::MessageDelta(MessageDelta {
                 message_id: MessageId("m_2".into()),
-                delta: " more".into(),
+                delta: text(" more"),
             }),
         ),
         event(
@@ -262,7 +286,7 @@ pub fn all() -> Vec<Fixture> {
                 authorization_id: AuthorizationId("auth_1".into()),
                 task_id: TaskId("t_1".into()),
                 bot_id: bot(),
-                summary: "Push branch fix/login to origin".into(),
+                summary: text("Push branch fix/login to origin"),
             }),
         ),
         event(
@@ -291,21 +315,24 @@ pub fn all() -> Vec<Fixture> {
                 author: Author::Unknown(raw(
                     json!({ "kind": "x-unknown-author", "routineId": "r_1" }),
                 )),
-                text: "daily report".into(),
-                attachments: vec![],
+                text: text("daily report"),
+                attachments: List::default(),
                 reply_to: None,
                 edited_at: None,
-                reactions: BTreeMap::new(),
+                reactions: TextMap::default(),
             }),
         ),
         event(
             "evt_unknown_suspend_reason",
             &[UnknownEnumValue],
             14,
-            suspended(SuspendReason::Unknown("x-unknown-reason".into())),
+            suspended(SuspendReason::Unknown(text("x-unknown-reason"))),
         ),
         unknown_fields(),
     ]
+    .into_iter()
+    .chain(screens::all())
+    .collect()
 }
 
 /// A newer service added fields to a known event and to the envelope. Only this fixture is
@@ -317,7 +344,7 @@ fn unknown_fields() -> Fixture {
         15,
         Event::MessageDelta(MessageDelta {
             message_id: MessageId("m_2".into()),
-            delta: "!".into(),
+            delta: text("!"),
         }),
     );
     fixture.json["x-unknown-envelope-field"] = json!("abc");
@@ -325,9 +352,14 @@ fn unknown_fields() -> Fixture {
     fixture
 }
 
-fn command(name: &'static str, cases: &[Case], command: Command) -> Fixture {
+/// The id a client gives a fixture's command: random enough for the service, and readable.
+pub fn command_id(name: &str) -> CommandId {
+    CommandId(format!("{name}-0f3a9c2e7b5d"))
+}
+
+pub fn command(name: &'static str, cases: &[Case], command: Command) -> Fixture {
     let envelope = CommandEnvelope {
-        command_id: CommandId(format!("cmd_{name}")),
+        command_id: command_id(name),
         command,
     };
     Fixture {
@@ -338,7 +370,7 @@ fn command(name: &'static str, cases: &[Case], command: Command) -> Fixture {
     }
 }
 
-fn event(name: &'static str, cases: &[Case], seq: u64, event: Event) -> Fixture {
+pub fn event(name: &'static str, cases: &[Case], seq: u64, event: Event) -> Fixture {
     let envelope = EventEnvelope {
         seq: Uint64(seq),
         at: Timestamp("2026-12-19T10:00:00Z".into()),
@@ -352,12 +384,41 @@ fn event(name: &'static str, cases: &[Case], seq: u64, event: Event) -> Fixture 
     }
 }
 
+pub fn reply(name: &'static str, cases: &[Case], command: &str, reply: Reply) -> Fixture {
+    let envelope = ReplyEnvelope {
+        command_id: command_id(command),
+        at: Timestamp("2026-12-19T10:00:00Z".into()),
+        reply,
+    };
+    Fixture {
+        name,
+        envelope: Envelope::Reply,
+        cases: cases.to_vec(),
+        json: to_json(&envelope),
+    }
+}
+
 fn to_json<T: serde::Serialize>(value: &T) -> Value {
     serde_json::to_value(value)
         .unwrap_or_else(|e| panic!("the contract cannot fail to encode: {e}"))
 }
 
-fn raw(value: Value) -> Map<String, Value> {
+/// Text the fixtures write. Every fixture is within its bounds, so this never fails.
+pub fn text<const N: usize>(s: &str) -> Text<N> {
+    Text::new(s).unwrap_or_else(|e| panic!("{s:?}: {e}"))
+}
+
+pub fn list<T, const N: usize>(items: Vec<T>) -> List<T, N> {
+    List::new(items).unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn reactions<const N: usize>(
+    entries: [(String, Reaction); N],
+) -> TextMap<Reaction, REACTIONS_MAX, EMOJI_MAX> {
+    TextMap::new(BTreeMap::from(entries)).unwrap_or_else(|e| panic!("{e}"))
+}
+
+pub fn raw(value: Value) -> Map<String, Value> {
     match value {
         Value::Object(fields) => fields,
         other => panic!("an unknown member is an object, got {other}"),
@@ -375,16 +436,17 @@ fn bot() -> BotId {
 fn attachment(id: &str, media_type: &str, size: u64) -> AttachmentRef {
     AttachmentRef {
         attachment_id: AttachmentId(id.into()),
-        media_type: media_type.into(),
+        media_type: text(media_type),
         size_bytes: Uint64(size),
-        sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+        sha256: text("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
     }
 }
 
 fn post_message(attachments: Vec<AttachmentRef>) -> Command {
+    let attachments = list(attachments);
     Command::PostMessage(PostMessage {
         channel_id: channel(),
-        text: "hello".into(),
+        text: text("hello"),
         attachments,
     })
 }

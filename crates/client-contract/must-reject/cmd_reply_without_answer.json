@@ -1,0 +1,8 @@
+{
+  "commandId": "cmd_cmd_answer_bot_request_approve_once",
+  "command": {
+    "type": "answerBotRequest",
+    "requestId": "req_run",
+    "reply": {}
+  }
+}

@@ -1,0 +1,1172 @@
+//! Recorded runs of a client against the service, with the state the client must end in.
+//! `write` records each under `sequences/<name>.json`, and TypeScript and Dart replay them
+//! (`packages/client-contract-ts/check/replay.ts`, `packages/client-contract-dart/tool/replay.dart`).
+//!
+//! A run is a list of steps: `connect`, `disconnect`, `send` (a command envelope) and `receive`
+//! (a frame from the service: an event or a reply). Every run keeps the ordering rule of
+//! [`EventEnvelope`], which a test checks.
+//!
+//! The expected state of `reconnect_mid_stream` is written out by hand, from the rules, and
+//! [`replay`] here must reach it too. The other runs take their expected state from [`replay`].
+//! So each of the three replays is checked against a state no replay wrote, and against Rust.
+//!
+//! The replayed state holds what the rules decide:
+//!
+//! - `clientId`: from `welcome`, null before.
+//! - `position`: the last `seq` applied, from `stateRead` and from each event applied.
+//! - `ignored`: events ignored because their `seq` was at or below `position`.
+//! - `stale`: the reads the client owes after it found it lost an event, sorted: `state`, or
+//!   `page <channelId>`. A `stateRead` clears all of them, and a channel's newest page clears
+//!   its own.
+//! - `bots`: each bot's activity, as its wire value.
+//! - `channels`: each channel's unread count, read marker, the id of its `lastMessage`, and the
+//!   history it holds (null until a page arrives, and again after a `stateRead`), each message
+//!   with its text and state. An older page goes in front of its anchor, the `before` it was
+//!   asked with, in place of whatever the client held before it; when the client no longer holds
+//!   the anchor, the page is dropped.
+//! - `requests`: the open requests, oldest first, each with the kind of its detail once a
+//!   `requestRead` brought it, null before.
+//! - `away`: the notice's `since` and whether it is dismissed, or null.
+//! - `commands`: the outcome of each command by its id: `answered` for a read, `accepted`,
+//!   `alreadyApplied`, or `rejected <reason>`. A later reply to a resend replaces it.
+
+use crate::fixtures::{list, text};
+use client_contract::*;
+use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
+
+pub struct Sequence {
+    pub name: &'static str,
+    pub json: Value,
+}
+
+pub fn all() -> Vec<Sequence> {
+    vec![
+        reconnect_mid_stream(),
+        lost_piece(),
+        approve_with_token(),
+        older_page_after_state(),
+    ]
+}
+
+fn ch() -> ChannelId {
+    ChannelId("ch_bento".into())
+}
+
+fn bento() -> BotId {
+    BotId("bot_bento".into())
+}
+
+fn bot_author() -> Author {
+    Author::Bot(BotAuthor { bot_id: bento() })
+}
+
+fn asked() -> Message {
+    Message {
+        command_id: Some(id("post-1")),
+        ..message(
+            "m_1",
+            Author::Person(PersonAuthor {
+                person_id: PersonId("p_owner".into()),
+            }),
+            "Can you fix the HEIC test?",
+            MessageState::Complete,
+        )
+    }
+}
+
+fn writing(body: &str) -> Message {
+    message("m_2", bot_author(), body, MessageState::Writing)
+}
+
+/// A command id as a client draws it: at least 22 characters.
+fn id(name: &str) -> CommandId {
+    CommandId(format!("{name}-7c1e44b09a2d4f63"))
+}
+
+fn bot(id: &str, name: &str, activity: BotActivity) -> Bot {
+    Bot {
+        bot_id: BotId(id.into()),
+        name: text(name),
+        role: text("Keeps the release green"),
+        look: Look {
+            shape: Shape::Cat,
+            color: BotColor::Peach,
+            eyes: Eyes::Sparkle,
+            mouth: Mouth::Double,
+            cheek: Cheek::Freckles,
+            temperament: Temperament::Calm,
+        },
+        pinned: false,
+        activity,
+    }
+}
+
+fn preview(m: &Message) -> MessagePreview {
+    MessagePreview {
+        message_id: m.message_id.clone(),
+        author: m.author.clone(),
+        sent_at: m.sent_at.clone(),
+        text: text(m.text.as_str()),
+    }
+}
+
+struct State {
+    position: u64,
+    bots: Vec<Bot>,
+    unread: u32,
+    last: Message,
+    requests: Vec<RequestSummary>,
+    away: Option<AwayNotice>,
+}
+
+fn state_read(s: State) -> Reply {
+    Reply::StateRead(StateRead {
+        position: Uint64(s.position),
+        space: SpaceProfile { name: text("Lume") },
+        owner: PersonId("p_owner".into()),
+        bots: list(s.bots),
+        channels: list(vec![Channel {
+            channel_id: ch(),
+            name: None,
+            bot_ids: list(vec![bento()]),
+            unread: s.unread,
+            read_up_to: Some(MessageId("m_1".into())),
+            last_message: Some(preview(&s.last)),
+        }]),
+        requests: list(s.requests),
+        away: s.away,
+    })
+}
+
+fn newest_page() -> Command {
+    Command::ReadMessages(ReadMessages {
+        channel_id: ch(),
+        before: None,
+    })
+}
+
+fn page(position: u64, messages: Vec<Message>) -> Reply {
+    Reply::MessagesRead(MessagesRead {
+        position: Uint64(position),
+        channel_id: ch(),
+        messages: list(messages),
+        has_older: false,
+    })
+}
+
+fn appended(offset: u32, piece: &str) -> Event {
+    Event::MessageAppended(MessageAppended {
+        message_id: MessageId("m_2".into()),
+        channel_id: ch(),
+        offset,
+        text: text(piece),
+    })
+}
+
+fn finished(length: u32) -> Event {
+    Event::MessageFinished(MessageFinished {
+        message_id: MessageId("m_2".into()),
+        channel_id: ch(),
+        length,
+    })
+}
+
+fn activity(bot: &str, activity: BotActivity) -> Event {
+    Event::BotActivityChanged(BotActivityChanged {
+        bot_id: BotId(bot.into()),
+        activity,
+    })
+}
+
+fn accepted(already_applied: bool) -> Reply {
+    Reply::CommandAccepted(CommandAccepted { already_applied })
+}
+
+fn rejected(reason: CommandRejection) -> Reply {
+    Reply::CommandRejected(CommandRejected { reason })
+}
+
+fn welcome() -> Reply {
+    Reply::Welcome(Welcome {
+        contract_version: CONTRACT_VERSION,
+        oldest_contract_version: CONTRACT_VERSION,
+        client_id: ClientId("client_web_1".into()),
+    })
+}
+
+fn hello() -> Command {
+    Command::Hello(Hello {
+        contract_version: CONTRACT_VERSION,
+    })
+}
+
+/// Connect, read the state and the newest page, follow; lose the connection while a bot writes a
+/// message; connect again, read again, follow. A piece of the message arrives before the page
+/// that holds it, and one after, on top of it. An answer comes too late, a command meets a busy
+/// service and is sent again, and an event about a bot the client does not hold makes it read
+/// the state a second time on the same connection.
+fn reconnect_mid_stream() -> Sequence {
+    let request = RequestSummary {
+        request_id: BotRequestId("req_run".into()),
+        bot_id: bento(),
+        channel_id: ch(),
+        opened_at: Timestamp("2026-12-21T07:44:00Z".into()),
+        title: text("May I run this command?"),
+        summary: ClaimedSummary("May I push the HEIC fix?".into()),
+    };
+    let away = AwayNotice {
+        since: Timestamp("2026-12-20T23:10:00Z".into()),
+        counts: list(vec![AwayCount {
+            kind: AwayKind::Messages,
+            count: 1,
+        }]),
+        dismissed: false,
+    };
+    let bento_bot = |a| bot("bot_bento", "Bento", a);
+    let steps = vec![
+        step("connect"),
+        send("hello-1", hello()),
+        reply("hello-1", welcome()),
+        send("state-1", Command::ReadState),
+        reply(
+            "state-1",
+            state_read(State {
+                position: 100,
+                bots: vec![bento_bot(BotActivity::Working)],
+                unread: 0,
+                last: asked(),
+                requests: vec![],
+                away: None,
+            }),
+        ),
+        send("page-1", newest_page()),
+        receive(
+            101,
+            Event::MessageCreated(MessageCreated {
+                message: writing("Running"),
+            }),
+        ),
+        // No page yet, so no m_2 to append to: the page will hold this piece.
+        receive(102, appended(7, " the tests")),
+        reply(
+            "page-1",
+            page(102, vec![asked(), writing("Running the tests")]),
+        ),
+        receive(103, activity("bot_bento", BotActivity::Writing)),
+        // On top of the page.
+        receive(104, appended(17, " on ARM")),
+        // The service goes on without this client: 105 appends " 64-bit", 106 opens req_run,
+        // and 107 counts the message as unread.
+        step("disconnect"),
+        step("connect"),
+        send("hello-2", hello()),
+        reply("hello-2", welcome()),
+        send("state-2", Command::ReadState),
+        // The new connection starts a little before where the old one stopped, and sends 104
+        // again. The client applied it already: ignored.
+        receive(104, appended(17, " on ARM")),
+        reply(
+            "state-2",
+            state_read(State {
+                position: 107,
+                bots: vec![bento_bot(BotActivity::AwaitingApproval)],
+                unread: 1,
+                last: asked(),
+                requests: vec![request.clone()],
+                away: Some(away.clone()),
+            }),
+        ),
+        send("page-2", newest_page()),
+        send(
+            "request-1",
+            Command::ReadRequest(ReadRequest {
+                request_id: request.request_id.clone(),
+            }),
+        ),
+        reply(
+            "page-2",
+            page(
+                107,
+                vec![asked(), writing("Running the tests on ARM 64-bit")],
+            ),
+        ),
+        reply(
+            "request-1",
+            request_read(&request, "UmVhZE9uZVdlYjFSZXFSdW4x"),
+        ),
+        receive(108, appended(31, " processors.")),
+        receive(109, finished(43)),
+        receive(
+            110,
+            Event::ChannelPreviewChanged(ChannelPreviewChanged {
+                channel_id: ch(),
+                preview: preview(&message(
+                    "m_2",
+                    bot_author(),
+                    "Running the tests on ARM 64-bit processors.",
+                    MessageState::Complete,
+                )),
+            }),
+        ),
+        // The owner answers here, and another client answered first.
+        send(
+            "answer-1",
+            Command::AnswerBotRequest(AnswerBotRequest {
+                request_id: request.request_id.clone(),
+                reply: approve_once("UmVhZE9uZVdlYjFSZXFSdW4x"),
+            }),
+        ),
+        receive(
+            111,
+            Event::BotRequestResolved(BotRequestResolved {
+                request_id: request.request_id.clone(),
+                channel_id: ch(),
+                resolution: Resolution::Client(ClientAnswer {
+                    client_id: ClientId("client_phone_1".into()),
+                    answer: RequestAnswer::ApproveOnce,
+                }),
+            }),
+        ),
+        reply("answer-1", rejected(CommandRejection::RequestEnded)),
+        // The service is busy, records nothing, and the client sends the same envelope again.
+        send("mark-1", mark_read()),
+        reply("mark-1", rejected(CommandRejection::Busy)),
+        send("mark-1", mark_read()),
+        receive(
+            112,
+            Event::UnreadChanged(UnreadChanged {
+                channel_id: ch(),
+                unread: 0,
+                read_up_to: Some(MessageId("m_2".into())),
+            }),
+        ),
+        reply("mark-1", accepted(false)),
+        send(
+            "away-1",
+            Command::DismissAway(DismissAway {
+                since: away.since.clone(),
+            }),
+        ),
+        receive(
+            113,
+            Event::AwayDismissed(AwayDismissed {
+                since: away.since.clone(),
+            }),
+        ),
+        reply("away-1", accepted(false)),
+        // A bot the client does not hold: it lost an event, and reads the state again.
+        receive(115, activity("bot_lola", BotActivity::Thinking)),
+        send("state-3", Command::ReadState),
+        receive(116, activity("bot_bento", BotActivity::Idle)),
+        reply(
+            "state-3",
+            state_read(State {
+                position: 116,
+                bots: vec![
+                    bento_bot(BotActivity::Idle),
+                    bot("bot_lola", "Lola", BotActivity::Thinking),
+                ],
+                unread: 0,
+                last: message(
+                    "m_2",
+                    bot_author(),
+                    "Running the tests on ARM 64-bit processors.",
+                    MessageState::Complete,
+                ),
+                requests: vec![],
+                away: Some(AwayNotice {
+                    dismissed: true,
+                    ..away
+                }),
+            }),
+        ),
+        receive(117, activity("bot_lola", BotActivity::Done)),
+    ];
+    let expected = json!({
+        "clientId": "client_web_1",
+        "position": "117",
+        "ignored": 1,
+        "stale": [],
+        "bots": { "bot_bento": "idle", "bot_lola": "done" },
+        "channels": {
+            "ch_bento": { "unread": 0, "readUpTo": "m_1", "lastMessageId": "m_2", "page": null },
+        },
+        "requests": [],
+        "away": { "since": "2026-12-20T23:10:00Z", "dismissed": true },
+        "commands": {
+            id("hello-1").0: "answered",
+            id("state-1").0: "answered",
+            id("page-1").0: "answered",
+            id("hello-2").0: "answered",
+            id("state-2").0: "answered",
+            id("page-2").0: "answered",
+            id("request-1").0: "answered",
+            id("answer-1").0: "rejected requestEnded",
+            id("mark-1").0: "accepted",
+            id("away-1").0: "accepted",
+            id("state-3").0: "answered",
+        },
+    });
+    sequence(
+        "reconnect_mid_stream",
+        "Connect, read, follow; lose the connection while a bot writes; connect again, read again, follow. A late answer, a busy retry, and a second state read after a lost event. No hole and no repeat.",
+        steps,
+        Some(expected),
+    )
+}
+
+/// The client holds the newest page while a bot writes, and a piece goes missing: the next one
+/// starts past the end of the text it holds. It reads the page again, ignores a piece it holds
+/// already, and a finish whose length it does not hold, then a second finish.
+fn lost_piece() -> Sequence {
+    let steps = vec![
+        step("connect"),
+        send("hello-1", hello()),
+        reply("hello-1", welcome()),
+        send("state-1", Command::ReadState),
+        reply(
+            "state-1",
+            state_read(State {
+                position: 200,
+                bots: vec![bot("bot_bento", "Bento", BotActivity::Writing)],
+                unread: 0,
+                last: asked(),
+                requests: vec![],
+                away: None,
+            }),
+        ),
+        send("page-1", newest_page()),
+        reply("page-1", page(200, vec![asked(), writing("Running")])),
+        receive(201, appended(7, " the")),
+        // " tests" at 11 was lost; this piece starts at 17.
+        receive(203, appended(17, " on ARM")),
+        send("page-2", newest_page()),
+        receive(204, appended(24, " 64-bit")),
+        reply(
+            "page-2",
+            page(
+                204,
+                vec![asked(), writing("Running the tests on ARM 64-bit")],
+            ),
+        ),
+        // A piece it holds already, then the finish with the length it holds.
+        receive(205, appended(17, " on ARM")),
+        receive(206, finished(31)),
+        receive(207, finished(31)),
+        // A failure after the finish changes nothing.
+        receive(
+            208,
+            Event::MessageFailed(MessageFailed {
+                message_id: MessageId("m_2".into()),
+                channel_id: ch(),
+                length: 31,
+            }),
+        ),
+        send(
+            "unknown-1",
+            Command::Unknown(Map::from_iter([(
+                "type".into(),
+                json!("x-unknown-command"),
+            )])),
+        ),
+        reply("unknown-1", rejected(CommandRejection::UnknownCommand)),
+    ];
+    sequence(
+        "lost_piece",
+        "A piece of a message being written goes missing: the client reads the page again, then ignores a repeated piece and a second finish.",
+        steps,
+        None,
+    )
+}
+
+/// The client reads the request whole, and approves with the token of that read: accepted. Before
+/// that, an approval with a token another client read: `notShown`. After it, an answer the
+/// request never offered, to the request now ended: `requestEnded`, which the service says first.
+fn approve_with_token() -> Sequence {
+    let request = RequestSummary {
+        request_id: BotRequestId("req_push".into()),
+        bot_id: bento(),
+        channel_id: ch(),
+        opened_at: Timestamp("2026-12-21T07:44:00Z".into()),
+        title: text("May I run this command?"),
+        summary: ClaimedSummary("May I push the HEIC fix?".into()),
+    };
+    let answer = |reply| {
+        Command::AnswerBotRequest(AnswerBotRequest {
+            request_id: request.request_id.clone(),
+            reply,
+        })
+    };
+    let steps = vec![
+        step("connect"),
+        send("hello-1", hello()),
+        reply("hello-1", welcome()),
+        send("state-1", Command::ReadState),
+        reply(
+            "state-1",
+            state_read(State {
+                position: 300,
+                bots: vec![bot("bot_bento", "Bento", BotActivity::AwaitingApproval)],
+                unread: 0,
+                last: asked(),
+                requests: vec![request.clone()],
+                away: None,
+            }),
+        ),
+        // A token the service made for another client's read of this request.
+        send(
+            "answer-1",
+            answer(approve_once("UmVhZE9uZVBob25lMVJlcVB1c2gx")),
+        ),
+        reply("answer-1", rejected(CommandRejection::NotShown)),
+        send(
+            "request-1",
+            Command::ReadRequest(ReadRequest {
+                request_id: request.request_id.clone(),
+            }),
+        ),
+        reply(
+            "request-1",
+            request_read(&request, "UmVhZE9uZVdlYjFSZXFQdXNoMQ"),
+        ),
+        send(
+            "answer-2",
+            answer(approve_once("UmVhZE9uZVdlYjFSZXFQdXNoMQ")),
+        ),
+        receive(
+            301,
+            Event::BotRequestResolved(BotRequestResolved {
+                request_id: request.request_id.clone(),
+                channel_id: ch(),
+                resolution: Resolution::Client(ClientAnswer {
+                    client_id: ClientId("client_web_1".into()),
+                    answer: RequestAnswer::ApproveOnce,
+                }),
+            }),
+        ),
+        reply("answer-2", accepted(false)),
+        // The request offered only approveOnce and deny, and it has ended.
+        send("answer-3", answer(RequestReply::Dismiss)),
+        reply("answer-3", rejected(CommandRejection::RequestEnded)),
+    ];
+    let expected = json!({
+        "clientId": "client_web_1",
+        "position": "301",
+        "ignored": 0,
+        "stale": [],
+        "bots": { "bot_bento": "awaitingApproval" },
+        "channels": {
+            "ch_bento": { "unread": 0, "readUpTo": "m_1", "lastMessageId": "m_1", "page": null },
+        },
+        "requests": [],
+        "away": null,
+        "commands": {
+            id("hello-1").0: "answered",
+            id("state-1").0: "answered",
+            id("answer-1").0: "rejected notShown",
+            id("request-1").0: "answered",
+            id("answer-2").0: "accepted",
+            id("answer-3").0: "rejected requestEnded",
+        },
+    });
+    sequence(
+        "approve_with_token",
+        "An approval with a token another client read gets notShown; the client reads the request and approves with the token of its own read: accepted. An answer the ended request never offered gets requestEnded.",
+        steps,
+        Some(expected),
+    )
+}
+
+/// The client holds the newest page and reads an older one. It loses an event and reads the
+/// state, which drops its pages, then the newest page again. The reply to the older read arrives
+/// after that: the client no longer holds its anchor, and drops it. An older read of the page it
+/// holds now goes in front of it.
+fn older_page_after_state() -> Sequence {
+    let older = |position: u64, messages: Vec<Message>| {
+        Reply::MessagesRead(MessagesRead {
+            position: Uint64(position),
+            channel_id: ch(),
+            messages: list(messages),
+            has_older: true,
+        })
+    };
+    let read_before = |anchor: &str| {
+        Command::ReadMessages(ReadMessages {
+            channel_id: ch(),
+            before: Some(MessageId(anchor.into())),
+        })
+    };
+    let earlier = |id: &str, body: &str| message(id, bot_author(), body, MessageState::Complete);
+    let state = |position: u64, bots: Vec<Bot>| {
+        state_read(State {
+            position,
+            bots,
+            unread: 0,
+            last: asked(),
+            requests: vec![],
+            away: None,
+        })
+    };
+    let bento_bot = || bot("bot_bento", "Bento", BotActivity::Idle);
+    let steps = vec![
+        step("connect"),
+        send("hello-1", hello()),
+        reply("hello-1", welcome()),
+        send("state-1", Command::ReadState),
+        reply("state-1", state(400, vec![bento_bot()])),
+        send("page-1", newest_page()),
+        reply(
+            "page-1",
+            page(400, vec![earlier("m_0", "Good morning"), asked()]),
+        ),
+        send("older-1", read_before("m_0")),
+        // A bot the client does not hold: it lost an event, and reads the state again.
+        receive(401, activity("bot_lola", BotActivity::Thinking)),
+        send("state-2", Command::ReadState),
+        reply(
+            "state-2",
+            state(
+                401,
+                vec![bento_bot(), bot("bot_lola", "Lola", BotActivity::Thinking)],
+            ),
+        ),
+        send("page-2", newest_page()),
+        reply("page-2", page(401, vec![asked()])),
+        // The older read's reply arrives last. The client holds m_1 alone, not m_0: it drops it.
+        reply(
+            "older-1",
+            older(401, vec![earlier("m_minus_1", "Yesterday's notes")]),
+        ),
+        // An older read of the page it holds now goes in front of it.
+        send("older-2", read_before("m_1")),
+        reply("older-2", older(401, vec![earlier("m_0", "Good morning")])),
+    ];
+    let held = |id: &str, text: &str| json!({ "messageId": id, "text": text, "state": "complete" });
+    let expected = json!({
+        "clientId": "client_web_1",
+        "position": "401",
+        "ignored": 0,
+        "stale": [],
+        "bots": { "bot_bento": "idle", "bot_lola": "thinking" },
+        "channels": {
+            "ch_bento": {
+                "unread": 0,
+                "readUpTo": "m_1",
+                "lastMessageId": "m_1",
+                "page": [held("m_0", "Good morning"), held("m_1", "Can you fix the HEIC test?")],
+            },
+        },
+        "requests": [],
+        "away": null,
+        "commands": {
+            id("hello-1").0: "answered",
+            id("state-1").0: "answered",
+            id("page-1").0: "answered",
+            id("older-1").0: "answered",
+            id("state-2").0: "answered",
+            id("page-2").0: "answered",
+            id("older-2").0: "answered",
+        },
+    });
+    sequence(
+        "older_page_after_state",
+        "The newest page held, an older page asked, an event lost, the state read again, then the newest page; the older page's reply arrives last and is dropped, its anchor no longer held. An older page of what the client holds now goes in front of it.",
+        steps,
+        Some(expected),
+    )
+}
+
+fn approve_once(token: &str) -> RequestReply {
+    RequestReply::ApproveOnce(OnceApproval {
+        approval_token: ApprovalToken(token.into()),
+    })
+}
+
+/// The whole request a summary stands for: a command to run, approved once or denied.
+fn request_read(request: &RequestSummary, token: &str) -> Reply {
+    Reply::RequestRead(RequestRead {
+        request: BotRequest {
+            request_id: request.request_id.clone(),
+            bot_id: request.bot_id.clone(),
+            channel_id: request.channel_id.clone(),
+            opened_at: request.opened_at.clone(),
+            machine: text("torre"),
+            title: request.title.clone(),
+            summary: request.summary.clone(),
+            reason: None,
+            detail: RequestDetail::RunCommand(RunCommand {
+                command: CommandLine("git push origin fix/heic-tile-stack".into()),
+                directory: None,
+                destination: list(vec![]),
+            }),
+            approvals: list(vec![Approval::ApproveOnce]),
+            refusals: list(vec![Refusal::Deny]),
+        },
+        approval_token: ApprovalToken(token.into()),
+    })
+}
+
+fn mark_read() -> Command {
+    Command::MarkRead(MarkRead {
+        channel_id: ch(),
+        up_to: MessageId("m_2".into()),
+    })
+}
+
+/// A run, with its expected state written out or, when `expected` is `None`, computed by
+/// [`replay`].
+fn sequence(
+    name: &'static str,
+    about: &str,
+    steps: Vec<Value>,
+    expected: Option<Value>,
+) -> Sequence {
+    let expected = expected.unwrap_or_else(|| replay(&steps));
+    Sequence {
+        name,
+        json: json!({
+            "contractVersion": CONTRACT_VERSION,
+            "about": about,
+            "steps": steps,
+            "expected": expected,
+        }),
+    }
+}
+
+fn message(id: &str, author: Author, body: &str, state: MessageState) -> Message {
+    Message {
+        message_id: MessageId(id.into()),
+        channel_id: ch(),
+        author,
+        sent_at: Timestamp("2026-12-21T07:40:00Z".into()),
+        text: text(body),
+        attachments: list(vec![]),
+        reply_to: None,
+        command_id: None,
+        state,
+    }
+}
+
+fn step(kind: &str) -> Value {
+    json!({ "step": kind })
+}
+
+fn send(name: &str, command: Command) -> Value {
+    let envelope = CommandEnvelope {
+        command_id: id(name),
+        command,
+    };
+    json!({ "step": "send", "envelope": envelope })
+}
+
+fn receive(seq: u64, event: Event) -> Value {
+    let envelope = EventEnvelope {
+        seq: Uint64(seq),
+        at: Timestamp("2026-12-21T07:45:00Z".into()),
+        event,
+    };
+    json!({ "step": "receive", "envelope": envelope })
+}
+
+fn reply(name: &str, reply: Reply) -> Value {
+    let envelope = ReplyEnvelope {
+        command_id: id(name),
+        at: Timestamp("2026-12-21T07:45:00Z".into()),
+        reply,
+    };
+    json!({ "step": "receive", "envelope": envelope })
+}
+
+// ---------- the client's rules, in Rust ----------
+
+fn wire<T: serde::Serialize>(value: &T) -> Value {
+    serde_json::to_value(value).unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn held(m: &Message) -> Value {
+    json!({ "messageId": m.message_id.0, "text": m.text.as_str(), "state": wire(&m.state) })
+}
+
+/// The state a client following the rules ends in after `steps`.
+pub fn replay(steps: &[Value]) -> Value {
+    let mut position: Option<u64> = None;
+    let mut ignored = 0u64;
+    let mut client_id = Value::Null;
+    let mut stale = BTreeSet::<String>::new();
+    let mut bots = Map::new();
+    let mut channels = Map::new();
+    let mut requests: Vec<(String, Value)> = vec![];
+    let mut away = Value::Null;
+    let mut commands = Map::new();
+    // The `before` of each readMessages sent, by command id: the newest page replaces the history
+    // the client holds; an older one goes in front of its anchor, or is dropped when the client
+    // no longer holds the anchor.
+    let mut reads = std::collections::BTreeMap::<String, Option<String>>::new();
+
+    for step in steps {
+        let envelope = &step["envelope"];
+        match step["step"].as_str() {
+            Some("send") => {
+                let sent: CommandEnvelope =
+                    serde_json::from_value(envelope.clone()).unwrap_or_else(|e| panic!("{e}"));
+                if let Command::ReadMessages(read) = &sent.command {
+                    reads.insert(sent.command_id.0, read.before.as_ref().map(|m| m.0.clone()));
+                }
+                continue;
+            }
+            Some("receive") => {}
+            _ => continue, // connect and disconnect change nothing held
+        }
+        let frame: ServiceFrame =
+            serde_json::from_value(envelope.clone()).unwrap_or_else(|e| panic!("{e}"));
+        match frame {
+            ServiceFrame::Reply(r) => {
+                let id = r.command_id.0;
+                let outcome = match r.reply {
+                    Reply::Welcome(w) => {
+                        client_id = json!(w.client_id.0);
+                        "answered".to_string()
+                    }
+                    Reply::StateRead(s) => {
+                        position = Some(s.position.0);
+                        stale.clear();
+                        bots = s
+                            .bots
+                            .iter()
+                            .map(|b| (b.bot_id.0.clone(), wire(&b.activity)))
+                            .collect();
+                        channels = s
+                            .channels
+                            .iter()
+                            .map(|c| {
+                                (
+                                    c.channel_id.0.clone(),
+                                    json!({
+                                        "unread": c.unread,
+                                        "readUpTo": c.read_up_to.as_ref().map(|m| &m.0),
+                                        "lastMessageId": c.last_message.as_ref().map(|m| &m.message_id.0),
+                                        "page": null,
+                                    }),
+                                )
+                            })
+                            .collect();
+                        requests = s
+                            .requests
+                            .iter()
+                            .map(|q| (q.request_id.0.clone(), Value::Null))
+                            .collect();
+                        away = s.away.map_or(
+                            Value::Null,
+                            |a| json!({ "since": a.since.0, "dismissed": a.dismissed }),
+                        );
+                        "answered".into()
+                    }
+                    Reply::MessagesRead(p) => {
+                        if let Some(channel) = channels.get_mut(&p.channel_id.0) {
+                            let page: Vec<Value> = p.messages.iter().map(held).collect();
+                            match reads.get(&id).cloned().flatten() {
+                                None => {
+                                    stale.remove(&format!("page {}", p.channel_id.0));
+                                    channel["page"] = Value::Array(page);
+                                }
+                                Some(anchor) => {
+                                    if let Value::Array(held) = &mut channel["page"]
+                                        && let Some(at) =
+                                            held.iter().position(|m| m["messageId"] == anchor)
+                                    {
+                                        held.splice(..at, page);
+                                    }
+                                }
+                            }
+                        }
+                        "answered".into()
+                    }
+                    Reply::RequestRead(read) => {
+                        let kind = wire(&read.request.detail)["kind"].clone();
+                        if let Some((_, detail)) = requests
+                            .iter_mut()
+                            .find(|(q, _)| *q == read.request.request_id.0)
+                        {
+                            *detail = kind;
+                        }
+                        "answered".into()
+                    }
+                    Reply::CommandAccepted(a) if a.already_applied => "alreadyApplied".into(),
+                    Reply::CommandAccepted(_) => "accepted".into(),
+                    Reply::CommandRejected(r) => {
+                        format!("rejected {}", wire(&r.reason).as_str().unwrap_or_default())
+                    }
+                    Reply::Unknown(_) => "answered".into(),
+                };
+                commands.insert(id, json!(outcome));
+            }
+            ServiceFrame::Event(e) => {
+                let seq = e.seq.0;
+                if position.is_some_and(|p| seq <= p) {
+                    ignored += 1;
+                    continue;
+                }
+                position = Some(seq);
+                apply(
+                    e.event,
+                    &mut stale,
+                    &mut bots,
+                    &mut channels,
+                    &mut requests,
+                    &mut away,
+                );
+            }
+        }
+    }
+    json!({
+        "clientId": client_id,
+        "position": position.map_or(String::new(), |p| p.to_string()),
+        "ignored": ignored,
+        "stale": stale,
+        "bots": bots,
+        "channels": channels,
+        "requests": requests.into_iter().map(|(id, detail)| json!({ "requestId": id, "detail": detail })).collect::<Vec<_>>(),
+        "away": away,
+        "commands": commands,
+    })
+}
+
+/// The message a channel's page holds, by id. None when the client holds no page of it.
+fn held_message<'a>(
+    channels: &'a mut Map<String, Value>,
+    channel: &ChannelId,
+    message: &MessageId,
+) -> Option<&'a mut Value> {
+    channels
+        .get_mut(&channel.0)?
+        .get_mut("page")?
+        .as_array_mut()?
+        .iter_mut()
+        .find(|m| m["messageId"] == message.0.as_str())
+}
+
+/// Applies one event that is not a repeat.
+fn apply(
+    event: Event,
+    stale: &mut BTreeSet<String>,
+    bots: &mut Map<String, Value>,
+    channels: &mut Map<String, Value>,
+    requests: &mut Vec<(String, Value)>,
+    away: &mut Value,
+) {
+    // An event that names a bot, channel, or request the client should hold and does not.
+    let lost = |stale: &mut BTreeSet<String>| {
+        stale.insert("state".into());
+    };
+    let lost_piece = |stale: &mut BTreeSet<String>, channel: &ChannelId| {
+        stale.insert(format!("page {}", channel.0));
+    };
+    match event {
+        Event::MessageCreated(MessageCreated { message: m }) => {
+            match channels.get_mut(&m.channel_id.0) {
+                None => lost(stale),
+                Some(channel) => {
+                    if let Value::Array(page) = &mut channel["page"] {
+                        page.retain(|h| h["messageId"] != m.message_id.0.as_str());
+                        page.push(held(&m));
+                    }
+                }
+            }
+        }
+        Event::MessageAppended(a) => {
+            if !channels.contains_key(&a.channel_id.0) {
+                return lost(stale);
+            }
+            let Some(m) = held_message(channels, &a.channel_id, &a.message_id) else {
+                return;
+            };
+            if m["state"] != "writing" {
+                return;
+            }
+            let have = m["text"].as_str().unwrap_or_default().to_string();
+            let length = have.chars().count() as u64;
+            let (offset, piece) = (u64::from(a.offset), a.text.as_str());
+            if offset == length {
+                m["text"] = json!(have + piece);
+            } else if offset + piece.chars().count() as u64 > length {
+                lost_piece(stale, &a.channel_id);
+            }
+        }
+        Event::MessageFinished(MessageFinished {
+            message_id,
+            channel_id,
+            length,
+        }) => end(
+            stale,
+            channels,
+            &channel_id,
+            &message_id,
+            length,
+            "complete",
+        ),
+        Event::MessageFailed(MessageFailed {
+            message_id,
+            channel_id,
+            length,
+        }) => end(stale, channels, &channel_id, &message_id, length, "failed"),
+        Event::ChannelPreviewChanged(changed) => match channels.get_mut(&changed.channel_id.0) {
+            None => lost(stale),
+            Some(channel) => channel["lastMessageId"] = json!(changed.preview.message_id.0),
+        },
+        Event::UnreadChanged(changed) => match channels.get_mut(&changed.channel_id.0) {
+            None => lost(stale),
+            Some(channel) => {
+                channel["unread"] = json!(changed.unread);
+                channel["readUpTo"] = json!(changed.read_up_to.map(|m| m.0));
+            }
+        },
+        Event::BotChanged(changed) => {
+            bots.insert(changed.bot.bot_id.0, wire(&changed.bot.activity));
+        }
+        Event::BotActivityChanged(changed) => match bots.get_mut(&changed.bot_id.0) {
+            None => lost(stale),
+            Some(activity) => *activity = wire(&changed.activity),
+        },
+        Event::BotRequestOpened(opened) => {
+            let id = opened.request.request_id.0;
+            if !requests.iter().any(|(q, _)| *q == id) {
+                requests.push((id, Value::Null));
+            }
+        }
+        Event::BotRequestResolved(resolved) => {
+            let before = requests.len();
+            requests.retain(|(q, _)| *q != resolved.request_id.0);
+            if requests.len() == before {
+                lost(stale);
+            }
+        }
+        Event::AwayDismissed(dismissed) => {
+            if away["since"] == dismissed.since.0.as_str() {
+                away["dismissed"] = json!(true);
+            }
+        }
+        // Version 1 kinds, and kinds this build does not know: nothing the state holds.
+        Event::MessageAdded(_)
+        | Event::MessageDelta(_)
+        | Event::TaskStateChanged(_)
+        | Event::AuthorizationPending(_)
+        | Event::Unknown(_) => {}
+    }
+}
+
+/// A finish or a failure: applies only to a message the client holds while it is `writing`.
+fn end(
+    stale: &mut BTreeSet<String>,
+    channels: &mut Map<String, Value>,
+    channel: &ChannelId,
+    message: &MessageId,
+    length: u32,
+    state: &str,
+) {
+    let Some(m) = held_message(channels, channel, message) else {
+        return;
+    };
+    if m["state"] != "writing" {
+        return;
+    }
+    if m["text"].as_str().unwrap_or_default().chars().count() == length as usize {
+        m["state"] = json!(state);
+    } else {
+        stale.insert(format!("page {}", channel.0));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The hand-written expected state is what the Rust rules reach too.
+    #[test]
+    fn rust_reaches_every_expected_state() {
+        for sequence in all() {
+            let steps = sequence.json["steps"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            assert_eq!(
+                replay(&steps),
+                sequence.json["expected"],
+                "{}",
+                sequence.name
+            );
+        }
+    }
+
+    /// Every run keeps the ordering rule: on one connection, `seq` grows strictly, and every
+    /// event before a reply that carries a `position` is at or below it, every event after it
+    /// above. Every command sent gets exactly one reply, and a reply answers a command sent.
+    #[test]
+    fn every_run_keeps_the_ordering_rule() {
+        for sequence in all() {
+            let name = sequence.name;
+            let mut last_seq: Option<u64> = None;
+            let mut floor: Option<u64> = None;
+            let mut waiting = std::collections::BTreeMap::<String, usize>::new();
+            for step in sequence.json["steps"].as_array().into_iter().flatten() {
+                let envelope = &step["envelope"];
+                match step["step"].as_str() {
+                    Some("connect") => {
+                        (last_seq, floor) = (None, None);
+                        assert!(
+                            waiting.values().all(|n| *n == 0),
+                            "{name}: a command left unanswered"
+                        );
+                    }
+                    Some("disconnect") => waiting.clear(),
+                    Some("send") => {
+                        *waiting
+                            .entry(envelope["commandId"].as_str().unwrap_or_default().into())
+                            .or_default() += 1;
+                    }
+                    Some("receive") => {
+                        match serde_json::from_value::<ServiceFrame>(envelope.clone()) {
+                            Ok(ServiceFrame::Event(e)) => {
+                                let seq = e.seq.0;
+                                assert!(
+                                    last_seq.is_none_or(|l| seq > l),
+                                    "{name}: seq {seq} does not grow"
+                                );
+                                assert!(
+                                    floor.is_none_or(|f| seq > f),
+                                    "{name}: seq {seq} at or below a position before it"
+                                );
+                                last_seq = Some(seq);
+                            }
+                            Ok(ServiceFrame::Reply(r)) => {
+                                let id = r.command_id.0;
+                                let open = waiting.get_mut(&id).filter(|n| **n > 0);
+                                *open.unwrap_or_else(|| {
+                                    panic!("{name}: a reply to {id}, which waits for none")
+                                }) -= 1;
+                                let position = match &r.reply {
+                                    Reply::StateRead(s) => Some(s.position.0),
+                                    Reply::MessagesRead(p) => Some(p.position.0),
+                                    _ => None,
+                                };
+                                if let Some(p) = position {
+                                    assert!(
+                                        last_seq.is_none_or(|l| l <= p),
+                                        "{name}: {id} has position {p}, below an event before it"
+                                    );
+                                    floor = Some(floor.map_or(p, |f| f.max(p)));
+                                }
+                            }
+                            Err(e) => panic!("{name}: {e}"),
+                        }
+                    }
+                    other => panic!("{name}: unknown step {other:?}"),
+                }
+            }
+            assert!(
+                waiting.values().all(|n| *n == 0),
+                "{name}: a command left unanswered"
+            );
+        }
+    }
+}

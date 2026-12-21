@@ -1,26 +1,67 @@
 //! Ids, timestamps, and the unsigned 64-bit integer, as they travel in JSON.
 
+use crate::bounded::fits;
+use crate::bounds::{
+    APPROVAL_TOKEN_MAX, APPROVAL_TOKEN_MIN, COMMAND_LINE_MAX, ID_MAX, NAME_MAX, PATH_MAX,
+    REASON_MAX, SUMMARY_MAX, TIMESTAMP_MAX,
+};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::borrow::Cow;
 
+// An entry is `Name: MAX`, then `; min MIN` for a least length, then `; shape "PATTERN" check` for a
+// shape: the pattern goes into the schema, which TypeScript and Dart test with their own regular
+// expressions, and `check` is the same test written by hand. The differential set holds both.
 macro_rules! branded_strings {
-    ($($(#[$doc:meta])* $name:ident),* $(,)?) => {$(
-        $(#[$doc])*
+    ($($(#[doc = $doc:literal])* $name:ident: $max:expr $(; min $min:expr)? $(; shape $pattern:literal $shape:path)?),* $(,)?) => {$(
+        $(#[doc = $doc])*
         ///
         /// A string on the wire. Its own type in Rust, TypeScript, and Dart, so it cannot be
-        /// passed where another id is expected.
-        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        /// passed where another of these types is expected. Decoding refuses one longer than its
+        /// bound, and one shorter than its least length or off its shape where it has them.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
         #[serde(transparent)]
         pub struct $name(pub String);
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                let s = String::deserialize(d)?;
+                fits(&s, $max).map_err(de::Error::custom)?;
+                $(
+                    let found = s.chars().count();
+                    if found < $min {
+                        return Err(de::Error::custom(format_args!(
+                            "expected at least {} characters, got {found}", $min
+                        )));
+                    }
+                )?
+                $(
+                    if !$shape(&s) {
+                        return Err(de::Error::custom(format_args!(
+                            "expected a string of the shape {}, got {s:?}", $pattern
+                        )));
+                    }
+                )?
+                Ok(Self(s))
+            }
+        }
 
         // Written by hand so the schema keeps the name, which the generators turn into a brand.
         impl JsonSchema for $name {
             fn schema_name() -> Cow<'static, str> {
                 stringify!($name).into()
             }
+            // The doc comment goes into the schema, so TypeScript and Dart carry it too.
             fn json_schema(_: &mut SchemaGenerator) -> Schema {
-                json_schema!({ "type": "string" })
+                let doc: &[&str] = &[$($doc),*];
+                let doc: Vec<&str> = doc.iter().map(|l| l.strip_prefix(' ').unwrap_or(l)).collect();
+                let mut schema = json_schema!({ "type": "string", "maxLength": $max });
+                $(schema.insert("minLength".into(), $min.into());)?
+                $(schema.insert("pattern".into(), $pattern.into());)?
+                if !doc.is_empty() {
+                    schema.insert("description".into(), doc.join("\n").into());
+                }
+                schema
             }
         }
     )*};
@@ -28,23 +69,120 @@ macro_rules! branded_strings {
 
 branded_strings!(
     /// Chosen by the client for each command. A resend carries the same id.
-    CommandId,
+    ///
+    /// The client draws it from a cryptographically secure random source, with at least 122 bits
+    /// of randomness, and writes it in at least 22 characters: a version 4 UUID, or 16 random
+    /// bytes in base64url. The service refuses a shorter one as `invalid`. It remembers the ids
+    /// each client sent for at least 24 hours, apart for each client and never across clients,
+    /// and answers a resend within that time without applying the command again. A command id
+    /// says nothing about who answered a request: [`ClientId`] does.
+    ///
+    /// The least length is the service's check, not a decoder's: version 1 recorded commands
+    /// with shorter ids, which every decoder still reads, so the schema carries no `minLength`
+    /// for it. A decoder that refused them would close the connection where the service answers
+    /// `invalid`.
+    CommandId: ID_MAX,
+    /// One client of the service: a browser or an app, signed in as the owner. The service gives
+    /// each client its own, keeps it across that client's connections, and tells it in `welcome`.
+    /// A resolution names the client that answered by this id.
+    ///
+    /// Two tabs of one browser that share its storage can share one id: the service cannot tell
+    /// them apart, and a resolution that names it names both.
+    ClientId: ID_MAX,
     /// A [Channel](crate#glossary).
-    ChannelId,
+    ChannelId: ID_MAX,
     /// A [Bot](crate#glossary).
-    BotId,
+    BotId: ID_MAX,
     /// A person who uses the service.
-    PersonId,
+    PersonId: ID_MAX,
     /// An [Authorization](crate#glossary).
-    AuthorizationId,
+    AuthorizationId: ID_MAX,
+    /// A [Request](crate#glossary).
+    BotRequestId: ID_MAX,
     /// A message in a channel.
-    MessageId,
+    MessageId: ID_MAX,
     /// A [Task](crate#glossary).
-    TaskId,
+    TaskId: ID_MAX,
     /// Stored content that a message refers to instead of carrying it.
-    AttachmentId,
-    /// An instant in RFC 3339 form, in UTC, as the service writes it.
-    Timestamp,
+    AttachmentId: ID_MAX,
+    /// An instant in RFC 3339 form, in UTC, with one shape: `YYYY-MM-DDTHH:MM:SS`, an optional
+    /// fraction of 1 to 9 digits after a dot, then `Z`, as in `2026-12-19T10:00:00Z` and
+    /// `2026-12-19T10:00:00.250Z`. No offset, not even `+00:00`, no lower case `t` or `z`, and no
+    /// leap second. The shape bounds each field, not the calendar: `2026-02-30` has it.
+    Timestamp: TIMESTAMP_MAX; shape "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?Z$" timestamp,
+    /// Proof that the service sent a request whole to this client: the service makes one for each
+    /// `requestRead` it sends, for that request, that client, and that read, and an answer that
+    /// approves returns it. The client treats it as opaque and never makes one.
+    ///
+    /// It proves the service sent the full request to that client. It does not prove that a
+    /// person read it: what the client shows, and whether the owner looked, the service cannot
+    /// see. Written in the base64url alphabet, without padding.
+    ApprovalToken: APPROVAL_TOKEN_MAX; min APPROVAL_TOKEN_MIN; shape "^[A-Za-z0-9_-]*$" base64url,
+);
+
+/// Whether `s` has the shape of a [`Timestamp`].
+fn timestamp(s: &str) -> bool {
+    let b = s.as_bytes();
+    let digits = |from: usize, to: usize| b[from..to].iter().all(u8::is_ascii_digit);
+    let two = |at: usize| (b[at] - b'0') * 10 + (b[at + 1] - b'0');
+    let shaped = b.len() >= 20
+        && digits(0, 4)
+        && b[4] == b'-'
+        && digits(5, 7)
+        && b[7] == b'-'
+        && digits(8, 10)
+        && b[10] == b'T'
+        && digits(11, 13)
+        && b[13] == b':'
+        && digits(14, 16)
+        && b[16] == b':'
+        && digits(17, 19);
+    shaped
+        && (1..=12).contains(&two(5))
+        && (1..=31).contains(&two(8))
+        && two(11) <= 23
+        && two(14) <= 59
+        && two(17) <= 59
+        && match &b[19..] {
+            [b'Z'] => true,
+            [b'.', fraction @ .., b'Z'] => {
+                (1..=9).contains(&fraction.len()) && fraction.iter().all(u8::is_ascii_digit)
+            }
+            _ => false,
+        }
+}
+
+/// Whether `s` is written in the base64url alphabet: `A-Z`, `a-z`, `0-9`, `-`, `_`.
+fn base64url(s: &str) -> bool {
+    s.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+// What a request shows, by who vouches for it. A bot's words are only what it claims: a client
+// shows them as the bot's, never as the app's own. A fact is what the service itself knows and
+// will act on.
+//
+// What a request says, as a bot claims it or as the service knows it. `BotRequest` says how a
+// client shows them.
+branded_strings!(
+    /// The bot's one line about what it asks, in its own words: what the bot claims, not what the
+    /// app or the service says.
+    ClaimedSummary: SUMMARY_MAX,
+    /// Why the bot says it asks, in its own words.
+    ClaimedReason: REASON_MAX,
+    /// What the bot says an app would do or reach, in its own words.
+    ClaimedAction: SUMMARY_MAX,
+    /// A name the bot gives: an app, a part of a destination. The service does not check it.
+    ClaimedName: NAME_MAX,
+    /// A folder the bot says a command runs in. The service does not check it.
+    ClaimedPath: PATH_MAX,
+    /// A command line exactly as the service will run it, if the owner approves: a fact from the
+    /// service. It holds every Unicode character but U+0000, a line feed included.
+    CommandLine: COMMAND_LINE_MAX,
+    /// A path the service will read or change, if the owner approves: a fact from the service. It
+    /// holds every Unicode character but U+0000. The service denies a request for a path that is not
+    /// Unicode text, which it could not show.
+    FilePath: PATH_MAX,
 );
 
 /// An unsigned 64-bit integer. A decimal string on the wire, because JSON numbers lose

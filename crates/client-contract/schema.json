@@ -2,11 +2,17 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$comment": "Generated from crates/client-contract by `mise run client-contract-gen`. Do not edit.",
   "title": "FoldBots client contract",
-  "x-contract-version": 1,
+  "x-contract-version": 2,
   "x-roots": [
     "CommandEnvelope",
-    "EventEnvelope"
+    "ServiceFrame",
+    "EventEnvelope",
+    "ReplyEnvelope"
   ],
+  "x-frame": {
+    "maxBytes": 2097152,
+    "maxDepth": 32
+  },
   "$defs": {
     "CommandEnvelope": {
       "type": "object",
@@ -22,10 +28,12 @@
         "commandId",
         "command"
       ],
-      "description": "One command from a client.\n\nThe client picks the command id. Sending the same envelope again, after a lost connection or\na timeout, has the effect of sending it once: the service recognizes the id and does not\napply the command a second time."
+      "description": "One command from a client.\n\n- A connection starts with `hello`. The service answers every other command sent before it\n  with `commandRejected` and `helloFirst`.\n- Every command gets exactly one reply on the connection that sent it, a\n  [`ReplyEnvelope`](crate::ReplyEnvelope) with the same `commandId`: the reply its kind names,\n  `commandAccepted`, or `commandRejected`.\n- The client picks the command id (see [`CommandId`]). Sending the same envelope again, after\n  a lost connection or a timeout, has the effect of sending it once: the service recognizes\n  the id and answers `commandAccepted` with `alreadyApplied`, or the read again.\n- A frame the service cannot decode, by the scan or by the types, gets no reply: the service\n  never answers by a command id it read from a frame it refused. It closes the connection,\n  with the reason `undecodableFrame`. The client must not send the same bytes again, on that\n  connection or a later one: they are refused the same way."
     },
     "CommandId": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 64,
+      "description": "Chosen by the client for each command. A resend carries the same id.\n\nThe client draws it from a cryptographically secure random source, with at least 122 bits\nof randomness, and writes it in at least 22 characters: a version 4 UUID, or 16 random\nbytes in base64url. The service refuses a shorter one as `invalid`. It remembers the ids\neach client sent for at least 24 hours, apart for each client and never across clients,\nand answers a resend within that time without applying the command again. A command id\nsays nothing about who answered a request: [`ClientId`] does.\n\nThe least length is the service's check, not a decoder's: version 1 recorded commands\nwith shorter ids, which every decoder still reads, so the schema carries no `minLength`\nfor it. A decoder that refused them would close the connection where the service answers\n`invalid`."
     },
     "Command": {
       "anyOf": [
@@ -69,6 +77,97 @@
           ]
         },
         {
+          "$ref": "#/$defs/ReadMessages",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "readMessages"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/MarkRead",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "markRead"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/AnswerBotRequest",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "answerBotRequest"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/Hello",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "hello"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "readState"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "description": "Read the state of the space. The service answers with `stateRead`. A client sends it\nafter `welcome`, and again whenever it finds it lost an event."
+        },
+        {
+          "$ref": "#/$defs/ReadRequest",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "readRequest"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/DismissAway",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "dismissAway"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "type": "object",
           "additionalProperties": true,
           "description": "A kind this build does not know, sent by a newer client. Keeps every field that arrived.",
@@ -82,16 +181,27 @@
                 "enum": [
                   "postMessage",
                   "answerAuthorization",
-                  "renameBot"
+                  "renameBot",
+                  "readMessages",
+                  "markRead",
+                  "answerBotRequest",
+                  "hello",
+                  "readState",
+                  "readRequest",
+                  "dismissAway"
                 ]
               }
             }
-          }
+          },
+          "x-maxDepth": 16,
+          "x-maxWeight": 40000
         }
       ]
     },
     "ChannelId": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 64,
+      "description": "A [Channel](crate#glossary)."
     },
     "AttachmentRef": {
       "type": "object",
@@ -100,13 +210,15 @@
           "$ref": "#/$defs/AttachmentId"
         },
         "mediaType": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 255
         },
         "sizeBytes": {
           "$ref": "#/$defs/Uint64"
         },
         "sha256": {
           "type": "string",
+          "maxLength": 64,
           "description": "Lowercase hex of the SHA-256 of the content."
         }
       },
@@ -119,7 +231,9 @@
       "description": "Content stored apart from the message that refers to it."
     },
     "AttachmentId": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 64,
+      "description": "Stored content that a message refers to instead of carrying it."
     },
     "Uint64": {
       "type": "string",
@@ -133,13 +247,15 @@
           "$ref": "#/$defs/ChannelId"
         },
         "text": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 16384
         },
         "attachments": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/AttachmentRef"
           },
+          "maxItems": 8,
           "description": "Uploaded beforehand. The message carries only references."
         }
       },
@@ -151,7 +267,9 @@
       "description": "Post a message to a channel, as the person using the client."
     },
     "AuthorizationId": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 64,
+      "description": "An [Authorization](crate#glossary)."
     },
     "Decision": {
       "anyOf": [
@@ -164,7 +282,8 @@
         },
         {
           "type": "string",
-          "description": "A value this build does not know, sent by a newer client."
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
         }
       ]
     },
@@ -182,10 +301,12 @@
         "authorizationId",
         "decision"
       ],
-      "description": "Answer an authorization that a bot is waiting on."
+      "description": "Answer an authorization that a bot is waiting on.\n\nVersion 1. From version 2 a client answers a [`BotRequest`](crate::BotRequest) with\n[`AnswerBotRequest`] instead."
     },
     "BotId": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 64,
+      "description": "A [Bot](crate#glossary)."
     },
     "RenameBot": {
       "type": "object",
@@ -194,7 +315,8 @@
           "$ref": "#/$defs/BotId"
         },
         "name": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 40
         }
       },
       "required": [
@@ -202,6 +324,339 @@
         "name"
       ],
       "description": "Give a bot a new display name."
+    },
+    "MessageId": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "A message in a channel."
+    },
+    "ReadMessages": {
+      "type": "object",
+      "properties": {
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        },
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MessageId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent for the newest page."
+        }
+      },
+      "required": [
+        "channelId"
+      ],
+      "description": "Read a page of a channel's history. The service answers with `messagesRead`.\n\nA page holds at most [`PAGE_MAX`](crate::bounds::PAGE_MAX) messages, oldest first, and ends at the newest message the\nservice holds when it reads. Without `before`, it is the newest page. With `before`, it\nholds the messages just older than that one. A client asks for older history by sending the\noldest message it holds as `before`, until a page says `hasOlder: false`. It drops the reply\nto a read with `before` when it no longer holds that message: see\n[`MessagesRead`](crate::MessagesRead)."
+    },
+    "MarkRead": {
+      "type": "object",
+      "properties": {
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        },
+        "upTo": {
+          "$ref": "#/$defs/MessageId"
+        }
+      },
+      "required": [
+        "channelId",
+        "upTo"
+      ],
+      "description": "Mark a channel read up to a message, and every message before it. The service moves the\nmarker only forward, and sends `unreadChanged` to every client."
+    },
+    "BotRequestId": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "A [Request](crate#glossary)."
+    },
+    "RequestReply": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OnceApproval",
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "approveOnce"
+            }
+          },
+          "required": [
+            "answer"
+          ]
+        },
+        {
+          "$ref": "#/$defs/SessionApproval",
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "approveForSession"
+            }
+          },
+          "required": [
+            "answer"
+          ]
+        },
+        {
+          "$ref": "#/$defs/Replies",
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "reply"
+            }
+          },
+          "required": [
+            "answer"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "deny"
+            }
+          },
+          "required": [
+            "answer"
+          ]
+        },
+        {
+          "$ref": "#/$defs/DenialNote",
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "denyWithNote"
+            }
+          },
+          "required": [
+            "answer"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "cancelTask"
+            }
+          },
+          "required": [
+            "answer"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string",
+              "const": "dismiss"
+            }
+          },
+          "required": [
+            "answer"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "An answer this build does not know, sent by a newer client. The service refuses it.",
+          "required": [
+            "answer"
+          ],
+          "properties": {
+            "answer": {
+              "type": "string",
+              "not": {
+                "enum": [
+                  "approveOnce",
+                  "approveForSession",
+                  "reply",
+                  "deny",
+                  "denyWithNote",
+                  "cancelTask",
+                  "dismiss"
+                ]
+              }
+            }
+          },
+          "x-maxDepth": 8,
+          "x-maxWeight": 4096
+        }
+      ],
+      "description": "What the owner answers to a request, tagged by `answer` with the name of one of the\nrequest's approvals or refusals.\n\nAn answer that approves carries the [`ApprovalToken`] of a `requestRead` this client received\nfor the request; a refusal carries none. The service answers `notShown` to an approval whose\ntoken it did not make for this request and this client."
+    },
+    "ApprovalToken": {
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 22,
+      "pattern": "^[A-Za-z0-9_-]*$",
+      "description": "Proof that the service sent a request whole to this client: the service makes one for each\n`requestRead` it sends, for that request, that client, and that read, and an answer that\napproves returns it. The client treats it as opaque and never makes one.\n\nIt proves the service sent the full request to that client. It does not prove that a\nperson read it: what the client shows, and whether the owner looked, the service cannot\nsee. Written in the base64url alphabet, without padding."
+    },
+    "OnceApproval": {
+      "type": "object",
+      "properties": {
+        "approvalToken": {
+          "$ref": "#/$defs/ApprovalToken"
+        }
+      },
+      "required": [
+        "approvalToken"
+      ],
+      "description": "Allow this once."
+    },
+    "SessionApproval": {
+      "type": "object",
+      "properties": {
+        "approvalToken": {
+          "$ref": "#/$defs/ApprovalToken"
+        }
+      },
+      "required": [
+        "approvalToken"
+      ],
+      "description": "Allow this and the same again until the bot's session ends."
+    },
+    "QuestionReply": {
+      "type": "object",
+      "properties": {
+        "chosen": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "maxItems": 16,
+          "description": "The labels of the options chosen. Empty when none is."
+        },
+        "ownWords": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 4000,
+          "description": "The owner's own words. Absent when they wrote none."
+        }
+      },
+      "required": [
+        "chosen"
+      ]
+    },
+    "Replies": {
+      "type": "object",
+      "properties": {
+        "approvalToken": {
+          "$ref": "#/$defs/ApprovalToken"
+        },
+        "replies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/QuestionReply"
+          },
+          "maxItems": 8
+        }
+      },
+      "required": [
+        "approvalToken",
+        "replies"
+      ],
+      "description": "One reply per question, in the order of the request's questions. Replying approves, so it\ncarries the approval token."
+    },
+    "DenialNote": {
+      "type": "object",
+      "properties": {
+        "note": {
+          "type": "string",
+          "maxLength": 4000
+        }
+      },
+      "required": [
+        "note"
+      ]
+    },
+    "AnswerBotRequest": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/BotRequestId"
+        },
+        "reply": {
+          "$ref": "#/$defs/RequestReply"
+        }
+      },
+      "required": [
+        "requestId",
+        "reply"
+      ],
+      "description": "Answer a request a bot waits on, with one of the answers the request offers.\n\nThe first answer wins, from whichever client or app it comes. The service answers the client\nthat won with `commandAccepted`, and sends `botRequestResolved` to every client, which names\nthe winner by its [`ClientId`](crate::ClientId). Otherwise it answers `commandRejected`, with\nthe first reason that holds, in this order:\n\n1. `requestEnded`: the request no longer waits, whatever the answer, offered or not.\n2. `notOffered`: the request does not offer this answer.\n3. `notShown`: an approval without an [`ApprovalToken`](crate::ApprovalToken) the service made\n   for this request and this client, or of a detail this client's version cannot show.\n\nA client approves only after it read the request with `readRequest`, and returns the token of\nthat read. The token proves the service sent the whole request to this client; it does not\nprove a person read it."
+    },
+    "Hello": {
+      "type": "object",
+      "properties": {
+        "contractVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The contract version the client was built from: its `CONTRACT_VERSION`."
+        }
+      },
+      "required": [
+        "contractVersion"
+      ],
+      "description": "The first command on a connection. The service answers with `welcome`, or with\n`commandRejected` and `unsupportedVersion` and closes the connection."
+    },
+    "ReadRequest": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/BotRequestId"
+        }
+      },
+      "required": [
+        "requestId"
+      ],
+      "description": "Read one open request whole, with what it asks and the answers it takes. The service answers\nwith `requestRead`, or `commandRejected` and `requestEnded` once it no longer waits."
+    },
+    "Timestamp": {
+      "type": "string",
+      "maxLength": 40,
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?Z$",
+      "description": "An instant in RFC 3339 form, in UTC, with one shape: `YYYY-MM-DDTHH:MM:SS`, an optional\nfraction of 1 to 9 digits after a dot, then `Z`, as in `2026-12-19T10:00:00Z` and\n`2026-12-19T10:00:00.250Z`. No offset, not even `+00:00`, no lower case `t` or `z`, and no\nleap second. The shape bounds each field, not the calendar: `2026-02-30` has it."
+    },
+    "DismissAway": {
+      "type": "object",
+      "properties": {
+        "since": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "The `since` of the notice the owner saw."
+        }
+      },
+      "required": [
+        "since"
+      ],
+      "description": "The owner saw the notice of what happened while they were away. The service marks it\ndismissed and sends `awayDismissed` to every client. A notice whose `since` differs is\nalready gone: the service answers `commandAccepted` with `alreadyApplied`."
+    },
+    "ServiceFrame": {
+      "description": "One frame from the service: an event of the space's history, which has a `seq`, or the reply\nto a command, which has a `commandId`. A frame with both or neither is refused.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/EventEnvelope"
+        },
+        {
+          "$ref": "#/$defs/ReplyEnvelope"
+        }
+      ],
+      "x-keys": [
+        "seq",
+        "commandId"
+      ]
     },
     "EventEnvelope": {
       "type": "object",
@@ -221,10 +676,7 @@
         "at",
         "event"
       ],
-      "description": "One event in the stream the service sends to a client.\n\n- `seq` grows strictly within one stream. It can skip numbers. A client that sees a `seq`\n  at or below the last one it applied ignores the event.\n- `at` is when the service recorded the event. Order events by `seq`, never by `at`.\n- A client does not rely on seeing every event. After a reconnect it reads the current state\n  again and then follows the stream."
-    },
-    "Timestamp": {
-      "type": "string"
+      "description": "One event of the space's history, as the service sends it to every connection.\n\n- `seq` is the event's position in the space's history, the same on every connection. It\n  grows strictly on one connection and can skip numbers: an event this connection is not\n  sent still takes a number. A skip alone never means an event was lost.\n- A [`ReplyEnvelope`](crate::ReplyEnvelope) that reads the state or a page carries a\n  `position`. On one connection, every event sent before that reply has a `seq` at or below\n  its `position`, and every event after it a `seq` above. The client ignores an event at or\n  below the last `seq` it applied. `stateRead` sets the last `seq` applied to its `position`.\n  `messagesRead` leaves it: the client already received every event at or below the page's\n  `position` before the page, and every event after the page is above it. So a read, and then\n  the events after it, leave no hole and apply nothing twice.\n- `at` is when the service recorded the event. Order events by `seq`, never by `at`.\n- The one way a client learns it lost an event: an event that cannot apply to what it holds.\n  That is a `messageAppended` whose `offset` is past the end of the text it holds, a\n  `messageFinished` or `messageFailed` whose `length` differs from it, or an event that names\n  a bot, channel, or request the client should hold and does not. For a message in a page the\n  client holds, it reads that channel's newest page again. For anything else, it sends\n  `readState`. A client that does not hold a message ignores events about it.\n- After a lost connection the client connects again, says `hello`, reads the state again,\n  and reads again the history pages it shows. A new connection may start with events the\n  old one delivered: the client keeps the last `seq` it applied across connections, and the\n  same rule ignores them."
     },
     "Event": {
       "anyOf": [
@@ -281,9 +733,152 @@
           ]
         },
         {
+          "$ref": "#/$defs/MessageCreated",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "messageCreated"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/MessageAppended",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "messageAppended"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/MessageFinished",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "messageFinished"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/MessageFailed",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "messageFailed"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/ChannelPreviewChanged",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "channelPreviewChanged"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/UnreadChanged",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "unreadChanged"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/BotChanged",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "botChanged"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/BotActivityChanged",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "botActivityChanged"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/BotRequestOpened",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "botRequestOpened"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/BotRequestResolved",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "botRequestResolved"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/AwayDismissed",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "awayDismissed"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "type": "object",
           "additionalProperties": true,
-          "description": "A kind this build does not know, sent by a newer service. Keeps every field that arrived.",
+          "description": "A kind this build does not know, sent by a newer service. Keeps every field that arrived.\nThe client ignores it.",
           "required": [
             "type"
           ],
@@ -295,16 +890,26 @@
                   "messageAdded",
                   "messageDelta",
                   "taskStateChanged",
-                  "authorizationPending"
+                  "authorizationPending",
+                  "messageCreated",
+                  "messageAppended",
+                  "messageFinished",
+                  "messageFailed",
+                  "channelPreviewChanged",
+                  "unreadChanged",
+                  "botChanged",
+                  "botActivityChanged",
+                  "botRequestOpened",
+                  "botRequestResolved",
+                  "awayDismissed"
                 ]
               }
             }
-          }
+          },
+          "x-maxDepth": 16,
+          "x-maxWeight": 40000
         }
       ]
-    },
-    "MessageId": {
-      "type": "string"
     },
     "Author": {
       "anyOf": [
@@ -351,13 +956,17 @@
                 ]
               }
             }
-          }
+          },
+          "x-maxDepth": 4,
+          "x-maxWeight": 128
         }
       ],
       "description": "Who wrote a message."
     },
     "PersonId": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 64,
+      "description": "A person who uses the service."
     },
     "PersonAuthor": {
       "type": "object",
@@ -411,13 +1020,15 @@
           "$ref": "#/$defs/Author"
         },
         "text": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 16384
         },
         "attachments": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/AttachmentRef"
-          }
+          },
+          "maxItems": 8
         },
         "replyTo": {
           "anyOf": [
@@ -446,6 +1057,10 @@
           "additionalProperties": {
             "$ref": "#/$defs/Reaction"
           },
+          "maxProperties": 64,
+          "propertyNames": {
+            "maxLength": 32
+          },
           "description": "From an emoji to the reactions made with it."
         }
       },
@@ -458,7 +1073,7 @@
         "editedAt",
         "reactions"
       ],
-      "description": "A message was added to a channel."
+      "description": "A message was added to a channel.\n\nVersion 1. From version 2 the service sends [`MessageCreated`], which carries the message's\nown time, its state, and the command that posted it. Nothing from version 2 on edits a message\nor reacts to one: `editedAt` and [`Reaction`] stay only so version 1 frames decode."
     },
     "MessageDelta": {
       "type": "object",
@@ -467,17 +1082,20 @@
           "$ref": "#/$defs/MessageId"
         },
         "delta": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 16384
         }
       },
       "required": [
         "messageId",
         "delta"
       ],
-      "description": "More text for a message that a bot is still writing. Append `delta` to what came before."
+      "description": "More text for a message that a bot is still writing. Append `delta` to what came before.\n\nVersion 1. From version 2 the service sends [`MessageAppended`], which says where the text\ngoes."
     },
     "TaskId": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 64,
+      "description": "A [Task](crate#glossary)."
     },
     "TaskState": {
       "anyOf": [
@@ -549,7 +1167,9 @@
                 ]
               }
             }
-          }
+          },
+          "x-maxDepth": 4,
+          "x-maxWeight": 256
         }
       ]
     },
@@ -569,11 +1189,12 @@
         {
           "type": "string",
           "const": "serverOffline",
-          "description": "The T3 Code server that runs the task cannot be reached."
+          "description": "The engine that runs the task cannot be reached."
         },
         {
           "type": "string",
-          "description": "A value this build does not know, sent by a newer service."
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
         }
       ]
     },
@@ -622,6 +1243,7 @@
         },
         "summary": {
           "type": "string",
+          "maxLength": 200,
           "description": "What the bot wants to do, written for a person to judge."
         }
       },
@@ -631,7 +1253,1763 @@
         "botId",
         "summary"
       ],
-      "description": "A bot waits for an answer to an authorization."
+      "description": "A bot waits for an answer to an authorization.\n\nVersion 1. From version 2 the service sends [`BotRequestOpened`] instead."
+    },
+    "Message": {
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "$ref": "#/$defs/MessageId"
+        },
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        },
+        "author": {
+          "$ref": "#/$defs/Author"
+        },
+        "sentAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When the service took the message in. A message being written has the time it started."
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 16384,
+          "description": "The whole text so far. While the message is `writing`, more arrives in `messageAppended`."
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AttachmentRef"
+          },
+          "maxItems": 8
+        },
+        "replyTo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MessageId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent when the message answers nothing in particular."
+        },
+        "commandId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The `postMessage` command that made this message. Present only on a message the owner\nposted from a client, so the client that sent it can replace its own echo."
+        },
+        "state": {
+          "$ref": "#/$defs/MessageState"
+        }
+      },
+      "required": [
+        "messageId",
+        "channelId",
+        "author",
+        "sentAt",
+        "text",
+        "attachments",
+        "state"
+      ],
+      "description": "A message in a channel.\n\nIts text is plain text. A client shows it as it is and never reads markup in it. This\nversion has no edits, deletions, or reactions."
+    },
+    "MessageState": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "complete"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "writing",
+          "description": "A bot is still writing it."
+        },
+        {
+          "type": "string",
+          "const": "failed",
+          "description": "The bot stopped before it finished. The text is what it wrote until then."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "Whether a message is whole."
+    },
+    "MessageCreated": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "$ref": "#/$defs/Message"
+        }
+      },
+      "required": [
+        "message"
+      ],
+      "description": "A message appeared in a channel. When its state is `writing`, a bot started it: its text\ngrows with `messageAppended`, and `messageFinished` or `messageFailed` ends it. A client that\nholds the channel's newest page adds it there."
+    },
+    "MessageAppended": {
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "$ref": "#/$defs/MessageId"
+        },
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 16384
+        }
+      },
+      "required": [
+        "messageId",
+        "channelId",
+        "offset",
+        "text"
+      ],
+      "description": "More text for a message a bot is writing.\n\n`offset` is where `text` starts in the message, counted in Unicode code points. A client that\nholds the message, while it is `writing`:\n\n- appends `text` when `offset` is the length of the text it holds;\n- ignores the event when `offset` plus the length of `text` is at most that length: it\n  holds the piece already;\n- otherwise lost a piece, and reads the channel's newest page again.\n\nA client that holds the message in another state, or does not hold it, ignores the event."
+    },
+    "MessageFinished": {
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "$ref": "#/$defs/MessageId"
+        },
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        },
+        "length": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "messageId",
+        "channelId",
+        "length"
+      ],
+      "description": "A bot finished writing a message. `length` is the length of its whole text, in Unicode code\npoints. A client that holds the message while it is `writing` marks it `complete` when its\ntext has that length, and otherwise lost a piece and reads the channel's newest page again.\nIt ignores the event in every other case: a second finish, or a finish after a failure."
+    },
+    "MessageFailed": {
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "$ref": "#/$defs/MessageId"
+        },
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        },
+        "length": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "messageId",
+        "channelId",
+        "length"
+      ],
+      "description": "A bot stopped writing a message before it finished. Its text stays as it was, `length` code\npoints long. A client applies it as it applies [`MessageFinished`], and marks the message\n`failed`."
+    },
+    "MessagePreview": {
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "$ref": "#/$defs/MessageId"
+        },
+        "author": {
+          "$ref": "#/$defs/Author"
+        },
+        "sentAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "The first characters of the message's text."
+        }
+      },
+      "required": [
+        "messageId",
+        "author",
+        "sentAt",
+        "text"
+      ],
+      "description": "A channel's newest message that is not being written, cut to its first characters."
+    },
+    "ChannelPreviewChanged": {
+      "type": "object",
+      "properties": {
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        },
+        "preview": {
+          "$ref": "#/$defs/MessagePreview"
+        }
+      },
+      "required": [
+        "channelId",
+        "preview"
+      ],
+      "description": "A channel's newest message that is not being written changed: a message was posted whole, or\na bot finished or stopped writing one. The home screen replaces the channel's `lastMessage`\nwith `preview`, without holding a page of the channel. A message being written never\nshows on the home screen."
+    },
+    "UnreadChanged": {
+      "type": "object",
+      "properties": {
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        },
+        "unread": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "readUpTo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MessageId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Always present. Null when the owner read nothing in the channel."
+        }
+      },
+      "required": [
+        "channelId",
+        "unread",
+        "readUpTo"
+      ],
+      "description": "A channel's unread count or read marker moved."
+    },
+    "Bot": {
+      "type": "object",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "role": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "What the bot is for, in its owner's words."
+        },
+        "look": {
+          "$ref": "#/$defs/Look"
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "The owner pinned it to the top of the home screen."
+        },
+        "activity": {
+          "$ref": "#/$defs/BotActivity"
+        }
+      },
+      "required": [
+        "botId",
+        "name",
+        "role",
+        "look",
+        "pinned",
+        "activity"
+      ],
+      "description": "A [Bot](crate#glossary) as its owner sees it."
+    },
+    "Look": {
+      "type": "object",
+      "properties": {
+        "shape": {
+          "$ref": "#/$defs/Shape"
+        },
+        "color": {
+          "$ref": "#/$defs/BotColor",
+          "description": "The body's colour. Request cards and the bot's name use it too."
+        },
+        "eyes": {
+          "$ref": "#/$defs/Eyes"
+        },
+        "mouth": {
+          "$ref": "#/$defs/Mouth"
+        },
+        "cheek": {
+          "$ref": "#/$defs/Cheek"
+        },
+        "temperament": {
+          "$ref": "#/$defs/Temperament"
+        }
+      },
+      "required": [
+        "shape",
+        "color",
+        "eyes",
+        "mouth",
+        "cheek",
+        "temperament"
+      ],
+      "description": "What a bot's avatar looks like and how it moves. Each part comes from a closed set. The\nclient draws the avatar from these values alone."
+    },
+    "Shape": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "sprout",
+            "cat",
+            "wave",
+            "flame",
+            "clover",
+            "bolt",
+            "curl"
+          ]
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "The outline of the body."
+    },
+    "BotColor": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "iris",
+            "peach",
+            "mint",
+            "sky",
+            "leaf",
+            "sun",
+            "pitanga",
+            "sand",
+            "grape",
+            "ice"
+          ]
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "A bot's colour."
+    },
+    "Eyes": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "sparkle",
+            "moon",
+            "star",
+            "seed"
+          ]
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ]
+    },
+    "Mouth": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "smile",
+            "double",
+            "dot"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "none",
+          "description": "No mouth is drawn."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ]
+    },
+    "Cheek": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "dashes",
+            "freckles",
+            "spot",
+            "heart"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "plain",
+          "description": "No mark is drawn."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ]
+    },
+    "Temperament": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "calm",
+            "shy",
+            "lively",
+            "curious"
+          ]
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "How the avatar moves and reacts to the owner."
+    },
+    "BotActivity": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "idle",
+          "description": "Nothing in progress. The bot is free."
+        },
+        {
+          "type": "string",
+          "const": "thinking",
+          "description": "The model is reasoning before it acts or writes."
+        },
+        {
+          "type": "string",
+          "const": "working",
+          "description": "The bot runs a command, reads, or changes files."
+        },
+        {
+          "type": "string",
+          "const": "writing",
+          "description": "The bot is writing a message."
+        },
+        {
+          "type": "string",
+          "const": "awaitingApproval",
+          "description": "The bot waits for the owner to approve something."
+        },
+        {
+          "type": "string",
+          "const": "asking",
+          "description": "The bot waits for the owner to answer a question."
+        },
+        {
+          "type": "string",
+          "const": "done",
+          "description": "The bot finished what it was asked."
+        },
+        {
+          "type": "string",
+          "const": "paused",
+          "description": "The bot is paused, or the machine it runs on cannot be reached."
+        },
+        {
+          "type": "string",
+          "const": "error",
+          "description": "The last thing the bot tried failed."
+        },
+        {
+          "type": "string",
+          "const": "rateLimited",
+          "description": "The model's usage limit was reached. The bot waits for it to reset, and the owner\nneed not act."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "What a bot is doing now. The avatar shows it. A value this build does not know is shown\nas an activity it cannot name, never as `idle`."
+    },
+    "BotChanged": {
+      "type": "object",
+      "properties": {
+        "bot": {
+          "$ref": "#/$defs/Bot"
+        }
+      },
+      "required": [
+        "bot"
+      ],
+      "description": "A bot was added, or its name, role, look, or pin changed. Replaces what the client held."
+    },
+    "BotActivityChanged": {
+      "type": "object",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "activity": {
+          "$ref": "#/$defs/BotActivity"
+        }
+      },
+      "required": [
+        "botId",
+        "activity"
+      ],
+      "description": "A bot started doing something else."
+    },
+    "RequestSummary": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/BotRequestId"
+        },
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "channelId": {
+          "$ref": "#/$defs/ChannelId",
+          "description": "The channel where the bot asks. The request appears there and in the home list."
+        },
+        "openedAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "The heading, written by the service from the request's kind, never by the bot: \"May I\nrun this command?\""
+        },
+        "summary": {
+          "$ref": "#/$defs/ClaimedSummary",
+          "description": "The bot's one line, shown as the bot's: \"May I push the HEIC fix?\""
+        }
+      },
+      "required": [
+        "requestId",
+        "botId",
+        "channelId",
+        "openedAt",
+        "title",
+        "summary"
+      ],
+      "description": "A [Request](crate#glossary) that waits for its owner, as the home list shows it. The client\nreads the whole request, with what it asks and the answers it takes, with `readRequest`."
+    },
+    "ClaimedSummary": {
+      "type": "string",
+      "maxLength": 200,
+      "description": "The bot's one line about what it asks, in its own words: what the bot claims, not what the\napp or the service says."
+    },
+    "BotRequestOpened": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/RequestSummary"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "description": "A bot asks its owner something and waits. A client reads what the request asks, and the\nanswers it takes, with `readRequest`."
+    },
+    "Resolution": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ClientAnswer",
+          "type": "object",
+          "properties": {
+            "by": {
+              "type": "string",
+              "const": "client"
+            }
+          },
+          "required": [
+            "by"
+          ],
+          "description": "The owner answered from a client. A client whose own id is `clientId` answered it;\nevery other client learns that another one did."
+        },
+        {
+          "$ref": "#/$defs/EngineAnswer",
+          "type": "object",
+          "properties": {
+            "by": {
+              "type": "string",
+              "const": "engine"
+            }
+          },
+          "required": [
+            "by"
+          ],
+          "description": "The owner answered in the engine's own app."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "by": {
+              "type": "string",
+              "const": "expired"
+            }
+          },
+          "required": [
+            "by"
+          ],
+          "description": "Nobody answered in time."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "by": {
+              "type": "string",
+              "const": "withdrawn"
+            }
+          },
+          "required": [
+            "by"
+          ],
+          "description": "The bot no longer needs an answer: its work moved on."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "by": {
+              "type": "string",
+              "const": "taskCancelled"
+            }
+          },
+          "required": [
+            "by"
+          ],
+          "description": "The work the bot asked for was cancelled, by the owner or by the service, before anyone\nanswered."
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "A way this build does not know. Keeps every field that arrived. The request is removed.",
+          "required": [
+            "by"
+          ],
+          "properties": {
+            "by": {
+              "type": "string",
+              "not": {
+                "enum": [
+                  "client",
+                  "engine",
+                  "expired",
+                  "withdrawn",
+                  "taskCancelled"
+                ]
+              }
+            }
+          },
+          "x-maxDepth": 4,
+          "x-maxWeight": 256
+        }
+      ],
+      "description": "Who or what ended a request, tagged by `by`. However it ended, every client removes the\nrequest from every screen, for a way it does not know too."
+    },
+    "ClientId": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "One client of the service: a browser or an app, signed in as the owner. The service gives\neach client its own, keeps it across that client's connections, and tells it in `welcome`.\nA resolution names the client that answered by this id.\n\nTwo tabs of one browser that share its storage can share one id: the service cannot tell\nthem apart, and a resolution that names it names both."
+    },
+    "RequestAnswer": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "approveOnce",
+            "approveForSession",
+            "reply",
+            "deny",
+            "denyWithNote",
+            "cancelTask",
+            "dismiss"
+          ]
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "An answer a request took, by name: one of [`Approval`] or [`Refusal`]."
+    },
+    "ClientAnswer": {
+      "type": "object",
+      "properties": {
+        "clientId": {
+          "$ref": "#/$defs/ClientId"
+        },
+        "answer": {
+          "$ref": "#/$defs/RequestAnswer"
+        }
+      },
+      "required": [
+        "clientId",
+        "answer"
+      ]
+    },
+    "EngineAnswer": {
+      "type": "object",
+      "properties": {
+        "answer": {
+          "$ref": "#/$defs/RequestAnswer"
+        }
+      },
+      "required": [
+        "answer"
+      ]
+    },
+    "BotRequestResolved": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/BotRequestId"
+        },
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        },
+        "resolution": {
+          "$ref": "#/$defs/Resolution"
+        }
+      },
+      "required": [
+        "requestId",
+        "channelId",
+        "resolution"
+      ],
+      "description": "A request no longer waits. Every client removes it, whatever the resolution."
+    },
+    "AwayDismissed": {
+      "type": "object",
+      "properties": {
+        "since": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "since"
+      ],
+      "description": "The owner saw the notice of what happened while they were away. Every client stops showing\nthe notice whose `since` this is."
+    },
+    "ReplyEnvelope": {
+      "type": "object",
+      "properties": {
+        "commandId": {
+          "$ref": "#/$defs/CommandId",
+          "description": "The command this answers."
+        },
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "reply": {
+          "$ref": "#/$defs/Reply"
+        }
+      },
+      "required": [
+        "commandId",
+        "at",
+        "reply"
+      ],
+      "description": "The one reply to a command, sent only to the connection that sent it. It has no `seq`: it is\nnot part of the space's history. See [`EventEnvelope`](crate::EventEnvelope) for how a reply\nthat reads the state or a page sits among the events."
+    },
+    "Reply": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Welcome",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "welcome"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/StateRead",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "stateRead"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/MessagesRead",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "messagesRead"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/RequestRead",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "requestRead"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/CommandAccepted",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "commandAccepted"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/CommandRejected",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "commandRejected"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "A kind this build does not know, sent by a newer service. Keeps every field that arrived.\nThe command it answers is answered, and was not rejected.",
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "not": {
+                "enum": [
+                  "welcome",
+                  "stateRead",
+                  "messagesRead",
+                  "requestRead",
+                  "commandAccepted",
+                  "commandRejected"
+                ]
+              }
+            }
+          },
+          "x-maxDepth": 16,
+          "x-maxWeight": 40000
+        }
+      ]
+    },
+    "Welcome": {
+      "type": "object",
+      "properties": {
+        "contractVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The newest contract version the service speaks. A client older than it gets every new\nkind and value as unknown, and the service answers its commands as that client's version\ndefines them."
+        },
+        "oldestContractVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The oldest contract version the service still serves. A client older than it gets\n`commandRejected` with `unsupportedVersion` instead of `welcome`."
+        },
+        "clientId": {
+          "$ref": "#/$defs/ClientId",
+          "description": "This client's id, assigned by the service and the same on every connection the client\nmakes. `botRequestResolved` names the client that answered by it."
+        }
+      },
+      "required": [
+        "contractVersion",
+        "oldestContractVersion",
+        "clientId"
+      ],
+      "description": "The answer to `hello`."
+    },
+    "SpaceProfile": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 60
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "description": "The [Space](crate#glossary) as its owner sees it."
+    },
+    "Channel": {
+      "type": "object",
+      "properties": {
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 80
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Always present. Null for a channel with one bot, which a client names after that bot."
+        },
+        "botIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BotId"
+          },
+          "maxItems": 8
+        },
+        "unread": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Messages the owner has not read, as the service counts them. A client shows this number\nand never counts on its own."
+        },
+        "readUpTo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MessageId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Always present. The last message the owner read. Null when they read none."
+        },
+        "lastMessage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MessagePreview"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Always present. The newest message that is not being written, as `channelPreviewChanged`\nlast set it. Null in a channel with no such message yet."
+        }
+      },
+      "required": [
+        "channelId",
+        "name",
+        "botIds",
+        "unread",
+        "readUpTo",
+        "lastMessage"
+      ],
+      "description": "A [Channel](crate#glossary) as the home screen lists it."
+    },
+    "AwayNotice": {
+      "type": "object",
+      "properties": {
+        "since": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When the owner was last here. It names the notice."
+        },
+        "counts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AwayCount"
+          },
+          "maxItems": 16,
+          "description": "One count per kind, each kind at most once. A kind with nothing to count is left out."
+        },
+        "dismissed": {
+          "type": "boolean",
+          "description": "The owner saw it, from some client, with `dismissAway`. A client shows a notice only\nwhile it is not dismissed."
+        }
+      },
+      "required": [
+        "since",
+        "counts",
+        "dismissed"
+      ],
+      "description": "What happened while the owner was away, counted by kind."
+    },
+    "AwayCount": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/AwayKind"
+        },
+        "count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "kind",
+        "count"
+      ]
+    },
+    "AwayKind": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "messages",
+          "description": "Messages the bots wrote."
+        },
+        {
+          "type": "string",
+          "const": "requests",
+          "description": "Requests the bots opened."
+        },
+        {
+          "type": "string",
+          "const": "tasksFinished",
+          "description": "Tasks that finished."
+        },
+        {
+          "type": "string",
+          "const": "failures",
+          "description": "Things that failed: a task, a routine, a message."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "What a notice after time away counts."
+    },
+    "StateRead": {
+      "type": "object",
+      "properties": {
+        "position": {
+          "$ref": "#/$defs/Uint64",
+          "description": "The `seq` of the newest event this state holds."
+        },
+        "space": {
+          "$ref": "#/$defs/SpaceProfile"
+        },
+        "owner": {
+          "$ref": "#/$defs/PersonId",
+          "description": "The person signed in on this connection. A message whose author is this person is the\nowner's own."
+        },
+        "bots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Bot"
+          },
+          "maxItems": 50
+        },
+        "channels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Channel"
+          },
+          "maxItems": 100
+        },
+        "requests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RequestSummary"
+          },
+          "maxItems": 50,
+          "description": "Every request still open, oldest first."
+        },
+        "away": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AwayNotice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Always present. What happened while the owner was away. Null when there is nothing to\ntell."
+        }
+      },
+      "required": [
+        "position",
+        "space",
+        "owner",
+        "bots",
+        "channels",
+        "requests",
+        "away"
+      ],
+      "description": "The state of the space as the owner sees it, in answer to `readState`. It holds no message\nhistory: a client reads that in pages with `readMessages`. The client replaces everything it\nholds with it, drops the pages it held, and takes `position` as the last `seq` it applied."
+    },
+    "MessagesRead": {
+      "type": "object",
+      "properties": {
+        "position": {
+          "$ref": "#/$defs/Uint64",
+          "description": "The `seq` of the newest event this page holds. Every event sent before this reply on the\nconnection is at or below it, every event after it above. The client does not take it as\nthe last `seq` applied: only `stateRead` sets that."
+        },
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Message"
+          },
+          "maxItems": 16,
+          "description": "Oldest first."
+        },
+        "hasOlder": {
+          "type": "boolean",
+          "description": "Older messages exist before the first one here."
+        }
+      },
+      "required": [
+        "position",
+        "channelId",
+        "messages",
+        "hasOlder"
+      ],
+      "description": "A page of a channel's history, in answer to `readMessages`. It holds the messages as they are\nat `position`: it replaces what the client held of them, and the events after it apply on\ntop.\n\nThe newest page replaces the history the client holds. An older page, the answer to a read\nwith `before`, goes in front of that message, in place of anything the client held before\nit. A client that no longer holds the `before` message when the reply arrives, because a\n`stateRead` dropped its pages or a newest page replaced them without it, drops the reply."
+    },
+    "BotRequest": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/BotRequestId"
+        },
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        },
+        "openedAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "machine": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "The name of the machine the bot works on, as the service knows it."
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "The heading, written by the service from the kind of `detail`, never by the bot."
+        },
+        "summary": {
+          "$ref": "#/$defs/ClaimedSummary",
+          "description": "The bot's one line, shown as the bot's."
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClaimedReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Always present. Why the bot says it asks, shown as the bot's. Null when it gave no reason."
+        },
+        "detail": {
+          "$ref": "#/$defs/RequestDetail",
+          "description": "What the bot asks, by kind."
+        },
+        "approvals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Approval"
+          },
+          "maxItems": 3,
+          "description": "The answers that let the bot go on, in the order a client shows them. A client offers\nthem only when it knows the kind of `detail` and shows all of it. The service refuses an\napproval from a client whose contract version does not know that kind (`notShown`)."
+        },
+        "refusals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Refusal"
+          },
+          "maxItems": 4,
+          "description": "The answers that stop or skip what the bot asks, in the order a client shows them, after\nthe approvals. A client offers every one it knows, whatever the kind of `detail`."
+        }
+      },
+      "required": [
+        "requestId",
+        "botId",
+        "channelId",
+        "openedAt",
+        "machine",
+        "title",
+        "summary",
+        "reason",
+        "detail",
+        "approvals",
+        "refusals"
+      ],
+      "description": "A [Request](crate#glossary) that waits for its owner, whole.\n\nA request never changes once it is open, and its id is never used again, so an answer always\nanswers the request the owner saw. A bot whose request does not fit the contract's bounds, or\nholds a path that is not Unicode text, has it denied by the service: the service never cuts\nwhat an owner approves. It also denies a question whose options repeat a label.\n\nThe service writes `title` and every fact: a [`CommandLine`] and a [`FilePath`]. The bot\nwrites every claim: the types named `Claimed`, which a client shows as the bot's words. A\nclient shows each fact and claim whole, never cut, with every control character (U+0000 to\nU+001F, U+007F to U+009F), line or paragraph separator (U+2028, U+2029), and bidirectional\nformatting character (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) shown\nescaped, as `\\u{202E}`, so none can hide or reorder what the owner approves."
+    },
+    "ClaimedReason": {
+      "type": "string",
+      "maxLength": 1000,
+      "description": "Why the bot says it asks, in its own words."
+    },
+    "RequestDetail": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RunCommand",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "runCommand"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "$ref": "#/$defs/ReadFiles",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "readFiles"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "$ref": "#/$defs/ChangeFiles",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "changeFiles"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "$ref": "#/$defs/AppPermission",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "appPermission"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "$ref": "#/$defs/AppAccess",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "appAccess"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "$ref": "#/$defs/Questions",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "questions"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "A kind this build does not know. Keeps every field that arrived, and shows none of them.\nA client shows the request's title, summary, and reason, and offers only its refusals:\nnever an approval of what it cannot show.",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "not": {
+                "enum": [
+                  "runCommand",
+                  "readFiles",
+                  "changeFiles",
+                  "appPermission",
+                  "appAccess",
+                  "questions"
+                ]
+              }
+            }
+          },
+          "x-maxDepth": 8,
+          "x-maxWeight": 4096
+        }
+      ],
+      "description": "What a request asks, tagged by `kind`. Each detail is plain data that a client shows as text.\n\nNo version adds a field to a member, required or optional, nested or not: a new need is a new\nmember. A client ignores a field it does not know, so an older client would show the member\nwithout the new field, and the owner could approve what it never showed. A new member reaches\nthat client as unknown, and it offers only refusals. A test holds each member's fields to the\noldest recorded version that has it (`no_version_adds_a_field_to_a_request_detail`)."
+    },
+    "CommandLine": {
+      "type": "string",
+      "maxLength": 32768,
+      "description": "A command line exactly as the service will run it, if the owner approves: a fact from the\nservice. It holds every Unicode character but U+0000, a line feed included."
+    },
+    "ClaimedPath": {
+      "type": "string",
+      "maxLength": 4096,
+      "description": "A folder the bot says a command runs in. The service does not check it."
+    },
+    "ClaimedName": {
+      "type": "string",
+      "maxLength": 80,
+      "description": "A name the bot gives: an app, a part of a destination. The service does not check it."
+    },
+    "RunCommand": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "$ref": "#/$defs/CommandLine",
+          "description": "The command line the service will run: a fact."
+        },
+        "directory": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClaimedPath"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Always present. The folder the bot says it runs in: a claim. Null when the bot did not say."
+        },
+        "destination": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ClaimedName"
+          },
+          "maxItems": 8,
+          "description": "Where the bot says its effect lands, from the nearest part to the farthest: a machine, a\nrepository, a remote. A claim. Empty when the bot named nothing."
+        }
+      },
+      "required": [
+        "command",
+        "directory",
+        "destination"
+      ],
+      "description": "Run a command line."
+    },
+    "FilePath": {
+      "type": "string",
+      "maxLength": 4096,
+      "description": "A path the service will read or change, if the owner approves: a fact from the service. It\nholds every Unicode character but U+0000. The service denies a request for a path that is not\nUnicode text, which it could not show."
+    },
+    "ReadFiles": {
+      "type": "object",
+      "properties": {
+        "paths": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FilePath"
+          },
+          "maxItems": 80,
+          "description": "The paths the service will read: facts."
+        }
+      },
+      "required": [
+        "paths"
+      ],
+      "description": "Read files."
+    },
+    "FileChange": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/FilePath",
+          "description": "A fact."
+        },
+        "added": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Lines added."
+        },
+        "removed": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Lines removed."
+        }
+      },
+      "required": [
+        "path",
+        "added",
+        "removed"
+      ],
+      "description": "One file the service will change, and the size of the change, as the service counts it."
+    },
+    "ChangeFiles": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileChange"
+          },
+          "maxItems": 80
+        }
+      },
+      "required": [
+        "files"
+      ],
+      "description": "Change files."
+    },
+    "ClaimedAction": {
+      "type": "string",
+      "maxLength": 200,
+      "description": "What the bot says an app would do or reach, in its own words."
+    },
+    "AppPermission": {
+      "type": "object",
+      "properties": {
+        "app": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClaimedName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Always present. The app the bot names: a claim. Null when the bot did not say."
+        },
+        "action": {
+          "$ref": "#/$defs/ClaimedAction",
+          "description": "What the bot says it would do: \"Read the state of the services\". A claim."
+        }
+      },
+      "required": [
+        "app",
+        "action"
+      ],
+      "description": "Let an app or a tool the bot uses do something on the owner's behalf."
+    },
+    "AppAccess": {
+      "type": "object",
+      "properties": {
+        "app": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClaimedName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Always present. The app the bot names: a claim. Null when the bot did not say."
+        },
+        "action": {
+          "$ref": "#/$defs/ClaimedAction",
+          "description": "What the bot says it would reach: \"Read the availability alerts\". A claim."
+        }
+      },
+      "required": [
+        "app",
+        "action"
+      ],
+      "description": "Let the bot reach an app the owner connected, or something the app holds."
+    },
+    "Question": {
+      "type": "object",
+      "properties": {
+        "header": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "A short heading."
+        },
+        "prompt": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "The question: \"Which labels do I use?\""
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/QuestionOption"
+          },
+          "maxItems": 16,
+          "description": "The options to choose from. Empty when only the owner's own words answer it."
+        },
+        "multiple": {
+          "type": "boolean",
+          "description": "More than one option can be chosen."
+        },
+        "ownWords": {
+          "type": "boolean",
+          "description": "An answer in the owner's own words is taken."
+        },
+        "required": {
+          "type": "boolean",
+          "description": "The question must be answered. A reply that leaves it empty is refused."
+        }
+      },
+      "required": [
+        "header",
+        "prompt",
+        "options",
+        "multiple",
+        "ownWords",
+        "required"
+      ]
+    },
+    "QuestionOption": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "What the option says, and what a reply names to choose it. Unique within its question:\nthe service denies a request whose question repeats a label."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "More about the option. Empty when there is nothing more."
+        }
+      },
+      "required": [
+        "label",
+        "description"
+      ]
+    },
+    "Questions": {
+      "type": "object",
+      "properties": {
+        "questions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Question"
+          },
+          "maxItems": 8
+        }
+      },
+      "required": [
+        "questions"
+      ],
+      "description": "Questions for the owner, in the bot's words."
+    },
+    "Approval": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "approveOnce",
+          "description": "Allow this once."
+        },
+        {
+          "type": "string",
+          "const": "approveForSession",
+          "description": "Allow this and the same again until the bot's session ends."
+        },
+        {
+          "type": "string",
+          "const": "reply",
+          "description": "Reply to the questions."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "An answer that lets the bot go on with what it asked. A client offers one only after it\nshowed the whole request. A value this build does not know is never offered."
+    },
+    "Refusal": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "deny"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "denyWithNote",
+          "description": "Refuse, with a note the bot reads."
+        },
+        {
+          "type": "string",
+          "const": "cancelTask",
+          "description": "Refuse, and stop the work the bot was doing."
+        },
+        {
+          "type": "string",
+          "const": "dismiss",
+          "description": "Let the questions go unanswered. The bot goes on without them."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "An answer that stops or skips what the bot asked. Safe to offer whatever the request\nasks. A value this build does not know is never offered."
+    },
+    "RequestRead": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/BotRequest"
+        },
+        "approvalToken": {
+          "$ref": "#/$defs/ApprovalToken",
+          "description": "Made by the service for this request, this client, and this read. An answer that approves\nreturns it. A token from each read of the request by this client stays good until the\nrequest ends; one made for another request or another client is not."
+        }
+      },
+      "required": [
+        "request",
+        "approvalToken"
+      ],
+      "description": "An open request, whole, in answer to `readRequest`. A request never changes, so it needs no\nposition: the client holds it until `botRequestResolved`."
+    },
+    "CommandAccepted": {
+      "type": "object",
+      "properties": {
+        "alreadyApplied": {
+          "type": "boolean",
+          "description": "The service had applied a command with this id before: this is a repeat, and nothing\nhappened again."
+        }
+      },
+      "required": [
+        "alreadyApplied"
+      ],
+      "description": "The service applied the command, or had applied it already."
+    },
+    "CommandRejection": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "unknownCommand",
+          "description": "The service does not know the command's kind, or a kind or value inside it."
+        },
+        {
+          "type": "string",
+          "const": "unsupportedVersion",
+          "description": "The client's contract version is older than the oldest the service serves. The\nservice closes the connection."
+        },
+        {
+          "type": "string",
+          "const": "helloFirst",
+          "description": "The connection has not said `hello` yet."
+        },
+        {
+          "type": "string",
+          "const": "notFound",
+          "description": "It names something that does not exist, or that this client cannot see."
+        },
+        {
+          "type": "string",
+          "const": "notOffered",
+          "description": "An answer the request does not offer, to a request that still waits."
+        },
+        {
+          "type": "string",
+          "const": "requestEnded",
+          "description": "The request no longer waits: another client, the engine's app, or time ended it. The\nservice says this first: an answer to an ended request gets `requestEnded`, whether\nthe request offered that answer or not."
+        },
+        {
+          "type": "string",
+          "const": "notShown",
+          "description": "An approval the service cannot tie to the request shown whole to this client: it\ncarries no approval token the service made for this request and this client, or this\nclient's contract version cannot show the request's detail. Said after\n`requestEnded` and `notOffered`."
+        },
+        {
+          "type": "string",
+          "const": "idReused",
+          "description": "This client used the id before, for another command."
+        },
+        {
+          "type": "string",
+          "const": "invalid",
+          "description": "Anything else the command breaks: a command id that is too short, or a reply that\nmisses a required question."
+        },
+        {
+          "type": "string",
+          "const": "busy",
+          "description": "The service cannot take it now, and recorded nothing. Send the same envelope again\nlater, with the same `commandId`. The only reason to retry."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "Why the service did not apply a command. A client treats a reason it does not know as a\nrefusal it must not retry."
+    },
+    "CommandRejected": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/CommandRejection"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "description": "The service did not apply the command, and never will under this id, except when the reason\nis `busy`."
     }
   }
 }

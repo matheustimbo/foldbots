@@ -7,12 +7,35 @@
 import {
   BotId,
   ChannelId,
+  type Approval,
   type Author,
+  type AwayKind,
+  type AwayNotice,
+  type Bot,
+  type BotActivity,
+  type BotColor,
+  type BotRequest,
+  type Channel,
+  type Cheek,
   type CommandEnvelope,
+  type CommandRejection,
   type Decision,
   type EventEnvelope,
+  type Eyes,
+  type Look,
+  type Message,
+  type MessageState,
+  type Mouth,
+  type Refusal,
+  type ReplyEnvelope,
+  type RequestAnswer,
+  type RequestDetail,
+  type RequestReply,
+  type Resolution,
+  type Shape,
   type SuspendReason,
   type TaskState,
+  type Temperament,
 } from "../src/index.ts";
 
 const exhaustive = (value: never): never => {
@@ -30,6 +53,17 @@ export function describeCommand(envelope: CommandEnvelope): string {
       return `answerAuthorization ${decision(command.decision)}`;
     case "renameBot":
       return "renameBot";
+    case "readMessages":
+      return "readMessages";
+    case "markRead":
+      return "markRead";
+    case "answerBotRequest":
+      return `answerBotRequest ${reply(command.reply)}`;
+    case "hello":
+    case "readState":
+    case "readRequest":
+    case "dismissAway":
+      return command.type;
     case "$unknown":
       return unknown(command.raw, "type");
     default:
@@ -48,10 +82,54 @@ export function describeEvent(envelope: EventEnvelope): string {
       return `taskStateChanged ${taskState(event.state)}`;
     case "authorizationPending":
       return "authorizationPending";
+    case "messageCreated":
+      return `messageCreated ${message(event.message)}`;
+    case "messageAppended":
+    case "messageFinished":
+    case "messageFailed":
+    case "unreadChanged":
+    case "botRequestOpened":
+    case "awayDismissed":
+      return event.type;
+    case "channelPreviewChanged":
+      return `channelPreviewChanged ${author(event.preview.author)}`;
+    case "botChanged":
+      return `botChanged ${bot(event.bot)}`;
+    case "botActivityChanged":
+      return `botActivityChanged ${activity(event.activity)}`;
+    case "botRequestResolved":
+      return `botRequestResolved ${resolution(event.resolution)}`;
     case "$unknown":
       return unknown(event.raw, "type");
     default:
       return exhaustive(event);
+  }
+}
+
+export function describeReply(envelope: ReplyEnvelope): string {
+  const reply = envelope.reply;
+  switch (reply.type) {
+    case "welcome":
+    case "commandAccepted":
+      return reply.type;
+    case "stateRead":
+      return [
+        "stateRead",
+        ...reply.bots.map(bot),
+        ...reply.channels.map(channel),
+        ...reply.requests.map(() => "request"),
+        away(reply.away),
+      ].join(" ");
+    case "messagesRead":
+      return ["messagesRead", ...reply.messages.map(message)].join(" ");
+    case "requestRead":
+      return `requestRead ${reply.approvalToken} ${request(reply.request)}`;
+    case "commandRejected":
+      return `commandRejected ${rejection(reply.reason)}`;
+    case "$unknown":
+      return unknown(reply.raw, "type");
+    default:
+      return exhaustive(reply);
   }
 }
 
@@ -79,6 +157,272 @@ function taskState(state: TaskState): string {
       return unknown(state.raw, "state");
     default:
       return exhaustive(state);
+  }
+}
+
+function bot(value: Bot): string {
+  return `bot ${look(value.look)} ${activity(value.activity)}`;
+}
+
+function look(value: Look): string {
+  return [shape(value.shape), color(value.color), eyes(value.eyes), mouth(value.mouth), cheek(value.cheek), temperament(value.temperament)].join(" ");
+}
+
+function shape(value: Shape): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "sprout":
+    case "cat":
+    case "wave":
+    case "flame":
+    case "clover":
+    case "bolt":
+    case "curl":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function color(value: BotColor): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "iris":
+    case "peach":
+    case "mint":
+    case "sky":
+    case "leaf":
+    case "sun":
+    case "pitanga":
+    case "sand":
+    case "grape":
+    case "ice":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function eyes(value: Eyes): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "sparkle":
+    case "moon":
+    case "star":
+    case "seed":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function mouth(value: Mouth): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "smile":
+    case "double":
+    case "dot":
+    case "none":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function cheek(value: Cheek): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "dashes":
+    case "freckles":
+    case "spot":
+    case "heart":
+    case "plain":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function temperament(value: Temperament): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "calm":
+    case "shy":
+    case "lively":
+    case "curious":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function activity(value: BotActivity): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "idle":
+    case "thinking":
+    case "working":
+    case "writing":
+    case "awaitingApproval":
+    case "asking":
+    case "done":
+    case "paused":
+    case "error":
+    case "rateLimited":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function channel(value: Channel): string {
+  return `channel ${value.lastMessage === null ? "-" : author(value.lastMessage.author)}`;
+}
+
+function message(value: Message): string {
+  return `message ${author(value.author)} ${messageState(value.state)}`;
+}
+
+function messageState(value: MessageState): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "writing":
+    case "complete":
+    case "failed":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function request(value: BotRequest): string {
+  return ["request", detail(value.detail), ...value.approvals.map(approval), ...value.refusals.map(refusal)].join(" ");
+}
+
+function approval(value: Approval): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "approveOnce":
+    case "approveForSession":
+    case "reply":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function refusal(value: Refusal): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "deny":
+    case "denyWithNote":
+    case "cancelTask":
+    case "dismiss":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function detail(value: RequestDetail): string {
+  switch (value.kind) {
+    case "runCommand":
+    case "readFiles":
+    case "changeFiles":
+    case "appPermission":
+    case "appAccess":
+    case "questions":
+      return value.kind;
+    case "$unknown":
+      return unknown(value.raw, "kind");
+    default:
+      return exhaustive(value);
+  }
+}
+
+function answer(value: RequestAnswer): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "approveOnce":
+    case "approveForSession":
+    case "deny":
+    case "denyWithNote":
+    case "cancelTask":
+    case "reply":
+    case "dismiss":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function reply(value: RequestReply): string {
+  switch (value.answer) {
+    case "approveOnce":
+    case "approveForSession":
+    case "reply":
+      return `${value.answer} ${value.approvalToken}`;
+    case "deny":
+    case "denyWithNote":
+    case "cancelTask":
+    case "dismiss":
+      return value.answer;
+    case "$unknown":
+      return unknown(value.raw, "answer");
+    default:
+      return exhaustive(value);
+  }
+}
+
+function resolution(value: Resolution): string {
+  switch (value.by) {
+    case "client":
+    case "engine":
+      return `${value.by} ${answer(value.answer)}`;
+    case "expired":
+    case "withdrawn":
+    case "taskCancelled":
+      return value.by;
+    case "$unknown":
+      return unknown(value.raw, "by");
+    default:
+      return exhaustive(value);
+  }
+}
+
+function away(value: AwayNotice | null): string {
+  return value === null ? "away -" : ["away", ...value.counts.map((c) => awayKind(c.kind))].join(" ");
+}
+
+function awayKind(value: AwayKind): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "messages":
+    case "requests":
+    case "tasksFinished":
+    case "failures":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function rejection(value: CommandRejection): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "unknownCommand":
+    case "unsupportedVersion":
+    case "helloFirst":
+    case "notFound":
+    case "notOffered":
+    case "requestEnded":
+    case "notShown":
+    case "idReused":
+    case "invalid":
+    case "busy":
+      return value;
+    default:
+      return exhaustive(value);
   }
 }
 

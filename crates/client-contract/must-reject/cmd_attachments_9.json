@@ -1,0 +1,64 @@
+{
+  "commandId": "cmd_post_message-0f3a9c2e7b5d",
+  "command": {
+    "type": "postMessage",
+    "channelId": "ch_1",
+    "text": "hello",
+    "attachments": [
+      {
+        "attachmentId": "att_0",
+        "mediaType": "image/png",
+        "sizeBytes": "18446744073709551615",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "attachmentId": "att_1",
+        "mediaType": "image/png",
+        "sizeBytes": "18446744073709551615",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "attachmentId": "att_2",
+        "mediaType": "image/png",
+        "sizeBytes": "18446744073709551615",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "attachmentId": "att_3",
+        "mediaType": "image/png",
+        "sizeBytes": "18446744073709551615",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "attachmentId": "att_4",
+        "mediaType": "image/png",
+        "sizeBytes": "18446744073709551615",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "attachmentId": "att_5",
+        "mediaType": "image/png",
+        "sizeBytes": "18446744073709551615",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "attachmentId": "att_6",
+        "mediaType": "image/png",
+        "sizeBytes": "18446744073709551615",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "attachmentId": "att_7",
+        "mediaType": "image/png",
+        "sizeBytes": "18446744073709551615",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "attachmentId": "att_8",
+        "mediaType": "image/png",
+        "sizeBytes": "18446744073709551615",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    ]
+  }
+}
