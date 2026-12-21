@@ -178,6 +178,11 @@ fn quiet_forms_stay_quiet_and_near_misses_are_reported() {
         ("core.excludesfile", ".gitignore"),
         ("core.hookspath", "hooks"),
         ("include.path", "../conf"),
+        ("core.hookspath", "/etc/git/my hooks"),
+        ("submodule.s.update", "!./up.sh"),
+        // A colon after a slash is a local path to git, before one it is ssh
+        // (`round6/exp/url-colon.out`).
+        ("remote.o.url", "./d:x.git"),
     ];
     for (key, value) in near {
         let owner = Owner::new();

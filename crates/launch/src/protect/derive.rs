@@ -123,9 +123,13 @@ impl<'a> Deriver<'a> {
         match verdict {
             Verdict::Quiet => None,
             Verdict::Reported(reason) => Some(reason),
-            Verdict::Outside(path) => match walk(&self.real, &path).end {
-                End::Outside => None,
-                End::Inside(_) | End::Root => Some(Reason::ProjectFile),
+            // Through a link in the project, the end is only as fixed as that link.
+            Verdict::Outside(path) => match walk(&self.real, &path) {
+                walked if !walked.links.is_empty() => Some(Reason::ProjectFile),
+                walked => match walked.end {
+                    End::Outside => None,
+                    End::Inside(_) | End::Root => Some(Reason::ProjectFile),
+                },
             },
         }
     }

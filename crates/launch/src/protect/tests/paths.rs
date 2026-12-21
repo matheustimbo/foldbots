@@ -116,3 +116,30 @@ fn a_hook_that_is_no_regular_file_is_skipped_without_blocking() {
     assert_eq!(protected_paths(&report), ["hooks", "hooks/pre-commit"]);
     assert_eq!(reported_keys(&report), ["core.hookspath"]);
 }
+
+/// An absolute path that ends outside the project but passes through a link inside it is
+/// reported: what it reaches is only as fixed as that link.
+#[test]
+fn a_path_through_a_link_in_the_project_is_reported() {
+    let owner = Owner::new();
+    std::fs::create_dir_all(owner.home.join("hooks")).unwrap();
+    symlink(&owner.home, owner.project.join("out")).unwrap();
+    let through = owner.project.join("out/hooks");
+    owner.git(&["config", "core.hooksPath", through.to_str().unwrap()]);
+    let report = owner.find();
+    assert_eq!(reported_keys(&report), ["core.hookspath"]);
+    assert_eq!(protected_paths(&report), ["out"]);
+}
+
+/// A hook that sources a file reads that file too, one file deep, for what it runs.
+#[test]
+fn a_file_a_hook_sources_is_read_for_what_it_runs() {
+    let owner = Owner::new();
+    owner.file("hooks/pre-commit", "#!/bin/sh\n. ./lib/common.sh\n");
+    owner.file("lib/common.sh", "./tools/deep-check\n");
+    owner.git(&["config", "core.hooksPath", "hooks"]);
+    let report = owner.find();
+    let protected = protected_paths(&report);
+    // `tools` does not exist: the folder that would hold the file is protected.
+    assert!(protected.iter().any(|p| p == "tools"), "{protected:?}");
+}

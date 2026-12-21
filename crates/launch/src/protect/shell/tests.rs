@@ -209,6 +209,8 @@ fn a_git_c_anywhere_in_a_git_line_is_a_setting() {
         .map(|n| (n.key.as_str(), n.value.as_deref()))
         .collect();
     assert_eq!(nested, [("core.fsmonitor", Some("./fsm")), ("x", None)]);
+    let by_path = self::found("/usr/bin/git -c core.pager=./p log");
+    assert_eq!(by_path.nested.len(), 1, "git named by its path");
 }
 
 #[test]

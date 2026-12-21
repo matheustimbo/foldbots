@@ -5,7 +5,8 @@
 //! made of the characters [`plain`] allows with single spaces between words:
 //!
 //! - a path-valued key (not a command line) whose value is one absolute path, or one below the
-//!   owner's home as `~/`, that ends outside the project (the caller walks it);
+//!   owner's home as `~/`, that ends outside the project through no link in it (the caller
+//!   walks it);
 //! - an include of a file that ends outside the project (its settings are still read);
 //! - a hooks folder outside the project;
 //! - a command-valued key whose value is one program and the option words [`INERT`] accepts for
@@ -44,7 +45,7 @@ pub enum Reason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Quiet,
-    /// Quiet when this absolute path ends outside the project.
+    /// Quiet when this absolute path ends outside the project through no link in it.
     Outside(PathBuf),
     Reported(Reason),
 }

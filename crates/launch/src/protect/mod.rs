@@ -5,7 +5,7 @@
 //! reads each setting `keys` names. Each value ends one of two ways (`inert`):
 //! - quiet: the launcher proves it runs nothing from the project. Only a short list of strict
 //!   forms counts as proof: an inert program from a short list, alone or with the option words
-//!   it takes, or a path that ends outside the project;
+//!   it takes, or a path that ends outside the project through no link in it;
 //! - reported: everything else. The report lists it by key and origin, never by value, which
 //!   may hold a secret, with a reason from a closed set: `runs a project file`, `runs a shell
 //!   line`, `program not on the inert list`, `could not be read`.

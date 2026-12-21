@@ -104,16 +104,16 @@
 //!   tree, and commits and branches land in the bot's git directory; the owner's git is byte
 //!   for byte as it was. For a repository, a linked worktree and a folder with no `.git`
 //!   (`history_inside_*`).
-//! - Every value of the owner's git config that names a program, a command line, a hooks folder,
-//!   an include or a URL is reported unless the launcher proves it inert, and the proof is a short
+//! - Every value of the owner's git config that names a program, a command line, a hooks folder, an
+//!   include or a URL is reported unless the launcher proves it inert, and the proof is a short
 //!   list of strict forms read on the raw value ([`protect`]'s `inert`): an inert program from a
-//!   short list, alone or with the option words it takes, or a path that ends outside the
-//!   project. Every reviewer case of three rounds is reported, five of them with the owner's git
-//!   running a canary from a cleared environment, and a generator checks that quiet implies the
-//!   strict form (unit tests in `protect`). End to end: husky 9's real layout is reported
-//!   (`husky_hooks_path_is_protected_and_listed`), reported values stop the start when the
-//!   settings ask (`reported_values_stop_the_start_only_when_asked`), and values reported or
-//!   paths named after the run and not before are listed as changed
+//!   short list, alone or with the option words it takes, or a path that ends outside the project
+//!   through no link in it. Every reviewer case of three rounds is reported, five of them with the
+//!   owner's git running a canary from a cleared environment, and a generator checks that quiet
+//!   implies the strict form (unit tests in `protect`). End to end: husky 9's real layout is
+//!   reported (`husky_hooks_path_is_protected_and_listed`), reported values stop the start when the
+//!   settings ask (`reported_values_stop_the_start_only_when_asked`), and values reported or paths
+//!   named after the run and not before are listed as changed
 //!   (`a_config_changed_during_the_run_is_reported`).
 //! - Named MCP servers never reach the jail: not in the provider's arguments, not in any command
 //!   line it can read (`mcp_servers_are_stripped`). Every `--mcp-config` in the arguments is read,
