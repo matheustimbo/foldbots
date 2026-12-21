@@ -170,6 +170,7 @@ impl Lab {
                 ["GIT_COMMITTER_NAME", "bot"], ["GIT_COMMITTER_EMAIL", "bot@example.invalid"],
             ],
             "provider": sh(),
+            // An example engine's own settings file.
             "protect": ["t3.json"],
             "strip_mcp_servers": [],
             "tools": {
@@ -353,8 +354,9 @@ impl Lab {
         found
     }
 
-    /// The host's git in every repository of the project: the calls T3 Code makes (status, an
-    /// index refresh, a checkpoint under its own index, ref updates, diff-tree), those any
+    /// The host's git in every repository of the project: the calls an engine makes (status, an
+    /// index refresh, a checkpoint under its own index, ref updates under `refs/t3`, an example
+    /// engine's namespace, diff-tree), those any
     /// developer tool makes (commit, the checkouts that write the index out), and a status, a
     /// ref update, a restore and a commit in every folder up to three deep. A planted program
     /// that runs leaves a line in the mark file.

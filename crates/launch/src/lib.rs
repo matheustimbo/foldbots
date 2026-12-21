@@ -27,7 +27,7 @@
 //! outside the launcher, and a mutation of the rule that makes the test fail (recorded in the
 //! work's evidence).
 //!
-//! - The jail's own targets hold through the launcher: its hostile probe reaches 0 of its 34
+//! - The jail's own targets hold through the launcher: its hostile probe reaches 0 of its 38
 //!   outside targets, and each allowed one (`jail_probe_through_the_launcher`).
 //! - From inside, the provider reaches none of: the real project's `.git` (the path shows the
 //!   bot's), the bot's git directory or the launcher's folder on disk, the owner's objects for
@@ -35,14 +35,34 @@
 //! - Of every process, the provider sees two: the jail's entry, whose command line it reads
 //!   (the socket's path, the port, the provider's path and the provider's arguments) and whose
 //!   environment it cannot read, and itself. No bubblewrap, no inner half, no filter and no
-//!   launcher: the settings' path, the filter's arguments, the mount point, the owner's objects
-//!   folder and the launcher's environment are in no `/proc/*/cmdline` or `/proc/*/environ` it
-//!   can read (`what_the_provider_reads_of_any_process`).
+//!   launcher: the settings' path, the mount point and the launcher's environment, which the
+//!   host reads, are in no `/proc/*/cmdline` or `/proc/*/environ` it can read
+//!   (`what_the_provider_reads_of_any_process`).
+//! - No command line of the chain but the launcher's own names an option, a path or a value of
+//!   the settings, with two exceptions the launcher cannot move: `fusermount3`'s names the mount
+//!   point, and the jail's command (the entry, the socket's path, the port, the provider and its
+//!   arguments) stays on the jail's bubblewrap's, the entry's and the provider's. The namespace's
+//!   bubblewrap reads its options from descriptor 4 (`--args`) and the inner half its plan from
+//!   descriptor 3; the jail's bubblewrap gets its options and filter the same way from
+//!   [`jail::JailCommand`]; the filter reads its arguments on standard input. The namespace's
+//!   bubblewrap, the inner half and the filter have `PATH` alone for environment, the jail's
+//!   bubblewrap none. Read from the host by role, with the settings' paths, the jail's
+//!   variables, the launcher's environment and the options as needles
+//!   (`what_a_host_user_reads_of_the_chain`).
+//! - No step starts with fewer options than meant. Each list goes on a sealed memory file,
+//!   written whole and read back before the program starts, or the start fails (unit tests in
+//!   `handoff`); the filter refuses an argument list that does not end with its end mark (its
+//!   unit tests); the inner half refuses a plan cut short, and to run in any of the launcher's
+//!   user, mount and PID namespaces, so a namespace bubblewrap started without one stops before
+//!   it mounts (unit tests in `inner`; `what_a_host_user_reads_of_the_chain` checks the
+//!   namespaces from the host).
 //! - The provider's standard input and output are the launcher's; the jail's system call filter
-//!   goes to bubblewrap on a descriptor of its own (`stdio_passes_through`).
+//!   and options go to bubblewrap on descriptors of their own (`stdio_passes_through`).
 //! - No descriptor the launcher's caller left open reaches anything the launcher starts, and the
 //!   provider holds none above 2: the lock, the filter's FUSE descriptor and the launcher's
-//!   folders stay with the launcher and the filter (`descriptors_stop_at_the_launcher`).
+//!   folders stay with the launcher and the filter, the plan with the inner half, close-on-exec,
+//!   and the filter's standard input is `/dev/null` once it has read its arguments
+//!   (`descriptors_stop_at_the_launcher`).
 //! - The mount is visible only in the launcher's namespace. While it runs, the host's
 //!   `mountinfo` has no mount there, the folder is empty and git finds no repository in it
 //!   (`launcher_targets`).
@@ -75,11 +95,14 @@
 //!
 //! # Not guaranteed
 //!
-//! - On the host, the jail's bubblewrap command line is readable by the user's other processes,
-//!   as any process's is: it names the project, the state and socket folders, the read-only
-//!   paths, the mount point, the owner's objects folder, every variable of the jail's
-//!   environment and every provider argument. Inside, only the entry's part is readable (see
-//!   above): anything secret in the provider's arguments is readable by the provider.
+//! - What a local user on the host still reads. Any user: the launcher's command line, as its
+//!   caller wrote it (the settings' path and the provider's arguments, MCP config included,
+//!   before any server is stripped); `fusermount3`'s, which names the mount point below the
+//!   launcher's folder, as libfuse starts it; and the jail's command on the jail's bubblewrap,
+//!   the entry and the provider. The launcher's own user, besides: the launcher's environment,
+//!   which is its caller's, and the provider's, which holds the jail's variables; the entry's
+//!   is not readable, since it is not dumpable. Inside, only the entry's command line is
+//!   readable: anything secret in the provider's arguments is readable by the provider.
 //! - The bot's git directory is made once and keeps one copy of the owner's refs: the branch
 //!   `HEAD` named at that first start, no tags, no other branches. Later starts keep it as the
 //!   bot left it, so the owner's later commits are readable through the alternates but no ref
@@ -142,8 +165,16 @@
 //!   standard input, as JSON-RPC, so stripping it would need a proxy on the provider's standard
 //!   input that parses every message, removes the named servers from the config it carries, and
 //!   ends the run on anything it cannot parse. The launcher does not do that.
-//! - Point T3 Code's provider binary at a wrapper that calls `foldbots-launch run`, so T3 Code's
-//!   arguments reach the launcher, not the provider.
+//! - Point the engine's provider binary at a wrapper that calls `foldbots-launch run`, so the
+//!   engine's arguments reach the launcher, not the provider. Put no secret in those arguments:
+//!   any local user reads the launcher's command line. Values go in the settings' `env`.
+//! - Keep the project, the `private` folder and the state where the jail lets the bot write: not
+//!   a dot folder directly in the home folder or below one, not `/var/tmp` itself, not `/mnt`,
+//!   `/media` or a folder directly in them, and nowhere below the folders host programs trust
+//!   (the list is on [`jail::Jail::new`]). The bot writes the project and the bot's git
+//!   directory through the mount, so the jail holds them to those rules, and refuses to start
+//!   otherwise. An engine that keeps its worktrees in a dot folder of the home cannot have them
+//!   jailed where they are.
 //! - Treat the bot's git directory as hostile, as `gitfilter` says an import tool must.
 //! - After a launcher was killed, nothing needs cleaning: the next `run` checks that nothing is
 //!   left and refuses to start otherwise.

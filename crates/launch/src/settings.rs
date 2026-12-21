@@ -8,7 +8,7 @@ use serde::Deserialize;
 use crate::owner::{Error, error};
 
 /// What the launcher needs to start one bot. Paths are absolute. Nothing here names an engine:
-/// what is specific to one arrives as a value, such as `t3.json` in `protect`.
+/// what is specific to one arrives as a value, such as its own settings file in `protect`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {

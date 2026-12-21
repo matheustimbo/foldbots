@@ -147,6 +147,7 @@ fn the_owner_config_names_what_is_protected() {
         ),
     )
     .unwrap();
+    // An example engine's own settings file.
     let found = find(&git, &project, &["t3.json".into()]).unwrap();
     assert_eq!(
         paths(&found),

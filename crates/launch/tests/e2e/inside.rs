@@ -110,7 +110,7 @@ done >"$P/.lab-report"
 "#;
 
 /// The owner's `core.hooksPath = .husky/_` makes `.husky/_` read-only inside and puts it in the
-/// list, with the engine's `t3.json`.
+/// list, with `t3.json`, an example engine's own settings file.
 pub fn husky() {
     let control = husky_lab();
     let before = (
@@ -212,9 +212,9 @@ const ARGS: &str = r#"
 } >"$P/.lab-report"
 "#;
 
-/// T3 passes `--mcp-config <JSON>` with its own server and a bearer token. The launcher removes
-/// the named server before the jail starts, so neither the provider nor anything it can read in
-/// the jail holds the token.
+/// An engine passes `--mcp-config <JSON>` with its own server, `t3-code` here as an example
+/// name, and a bearer token. The launcher removes the named server before the jail starts, so
+/// neither the provider nor anything it can read in the jail holds the token.
 pub fn mcp_strip() {
     let token = nonce();
     let config = serde_json::json!({"mcpServers": {
