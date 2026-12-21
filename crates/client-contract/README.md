@@ -10,6 +10,7 @@ The Rust types in `src/` are the source of truth. Everything else is generated f
 | `schema.json` | The JSON Schema, emitted by schemars from the Rust types |
 | `golden/v<N>/` | The fixtures recorded for each contract version, with a `manifest.json` |
 | `must-reject/` | Inputs every language must refuse, written by hand, with a `manifest.json` |
+| `sequences/` | Recorded runs of the stream, each with the state a client holds at its end, written by `write` from `src/bin/client-contract/sequences.rs` |
 | `codegen/schema2code.mjs` | The generator from `schema.json` to TypeScript and Dart. It is a Node script with no dependencies |
 | `../../packages/client-contract-ts` | The generated TypeScript package (`src/index.ts`) and its checks (`check/`) |
 | `../../packages/client-contract-dart` | The generated Dart package (`lib/`) and its checks (`tool/`) |
@@ -30,7 +31,7 @@ mise run client-contract-check  # everything below, in all three languages
 3. **Type-level checks.**
    - Mixed-up ids do not compile in Rust, TypeScript, or Dart. In Dart, each line of `tool/must_not_compile/mixed_ids.dart` marked `// error: <code>` must raise that error.
    - The step adds an event kind and an enum value to a copy of the schema. The exhaustive matches in `check/describe.ts` and `tool/describe.dart` must then stop compiling, and the Rust matches in `label.rs` must refuse a missing arm.
-4. **Round trip and compatibility.** TypeScript and Dart decode and re-encode every fixture of every recorded version. Then `client-contract verify` compares their output with Rust's. It also checks that each language refused every input in `must-reject/`, and prints the counts per language.
+4. **Round trip and compatibility.** TypeScript and Dart decode and re-encode every fixture of every recorded version. Then `client-contract verify` compares their output with Rust's. It also checks that each language refused every input in `must-reject/`, and prints the counts per language. Last, `check/replay.ts` and `tool/replay.dart` replay every sequence in `sequences/` with the rules below and must reach the state it expects.
 
 ## The wire
 
@@ -48,11 +49,13 @@ The rules are on `EventEnvelope` in `src/event.rs`. In short:
 
 - Every connection starts with a `stateRead`: the space, its bots, its channels with their unread counts, the open requests, and the notice after time away. Its `seq` is the position the state reflects. The client replaces what it holds and applies only later events.
 - `stateRead` holds no message history. A client reads it in pages of at most 50 with `readMessages`, newest page first, then older ones with `before`. The service answers with `messagesRead` on that connection only, and the page supersedes what the client held of those messages.
-- After a lost connection the client connects again, which reads the state again, and reads the pages it shows again.
+- After a lost connection the client connects again, which reads the state again, and reads the pages it shows again. An event that arrives with a `seq` at or below the position is ignored, and a delta for a message the client does not hold is dropped, since the next page carries its text.
 - A message a bot writes arrives as `messageCreated` in state `writing`, grows with `messageDelta`, and ends with `messageFinished` or `messageFailed`. A message the owner posted carries the `commandId` of its `postMessage`.
 - The service counts unread messages. A client moves the read marker with `markRead` and shows the count `unreadChanged` carries.
 - A request names the answers it takes. A client sends one by name with `answerBotRequest`. `botRequestResolved` tells every client how it ended, and a client knows the answer was its own by the `commandId`.
 - `commandRejected` tells the connection that sent a command that the service did not apply it.
+
+`sequences/` holds a recorded run of this, which TypeScript and Dart replay: connect, read the state, follow, lose the connection while a bot's message is being written, connect again, read the state and the page again, and follow to the end.
 
 ### Forward compatibility
 
@@ -61,7 +64,7 @@ Every union and every enum is open. A client that meets a kind or a value it doe
 | | Rust | TypeScript | Dart |
 |---|---|---|---|
 | Unknown union member | `Unknown(Map<String, Value>)` | `{ tag: "$unknown", raw }` | `XUnknown(raw)` |
-| Unknown enum value | `Unknown(String)` | `{ raw }` | `XUnknown(raw)` |
+| Unknown enum value | `Unknown(Text<64>)` | `{ raw }` | `XUnknown(raw)` |
 | Unknown field | ignored | ignored | ignored |
 
 This holds on both sides: the service reads commands with the same rules, so an unknown answer or an unknown command kind reaches it as unknown, and it answers with `commandRejected`. A value this build does not know is kept up to 64 code points, and refused past that. An unknown union member keeps whatever object arrived; only the transport bounds its size.

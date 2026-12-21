@@ -2,8 +2,9 @@
 //!
 //! ```text
 //! client-contract write
-//!     Writes schema.json, and records the fixtures under golden/v<CONTRACT_VERSION>/ unless they
-//!     are recorded already. Refuses to change fixtures that are recorded.
+//!     Writes schema.json and sequences/, and records the fixtures under
+//!     golden/v<CONTRACT_VERSION>/ unless they are recorded already. Refuses to change fixtures
+//!     that are recorded.
 //! client-contract verify [--client <lang>=<dir>]...
 //!     Checks every recorded version: the current contract decodes each fixture to the recorded
 //!     kinds and writes back everything it read. Then checks what each client wrote after
@@ -16,6 +17,7 @@
 mod coverage;
 mod fixtures;
 mod label;
+mod sequences;
 
 use client_contract::{CONTRACT_VERSION, CommandEnvelope, EventEnvelope};
 use fixtures::{Case, Envelope};
@@ -81,6 +83,15 @@ pub fn schema_text() -> String {
     pretty(&client_contract::schema())
 }
 
+/// The sequences the current contract writes, by file name. Unlike a golden set they describe
+/// the current rules only, so `write` rewrites them.
+pub fn sequence_files() -> Recording {
+    sequences::all()
+        .into_iter()
+        .map(|s| (format!("{}.json", s.name), pretty(&s.json)))
+        .collect()
+}
+
 /// What the current contract records for its own version.
 pub fn recording() -> Recording {
     let mut manifest = Map::new();
@@ -127,6 +138,14 @@ fn read_recording(dir: &Path) -> Result<Recording, String> {
 
 fn write(crate_dir: &Path) -> Result<(), String> {
     fs::write(crate_dir.join("schema.json"), schema_text()).map_err(|e| e.to_string())?;
+    let sequences = crate_dir.join("sequences");
+    if sequences.exists() {
+        fs::remove_dir_all(&sequences).map_err(|e| e.to_string())?;
+    }
+    fs::create_dir_all(&sequences).map_err(|e| e.to_string())?;
+    for (name, text) in sequence_files() {
+        fs::write(sequences.join(name), text).map_err(|e| e.to_string())?;
+    }
     let dir = crate_dir
         .join("golden")
         .join(format!("v{CONTRACT_VERSION}"));
@@ -436,6 +455,37 @@ mod tests {
             committed == schema_text(),
             "schema.json is stale. {REGENERATE}"
         );
+    }
+
+    #[test]
+    fn the_sequences_are_up_to_date() {
+        let committed = read_recording(&crate_dir().join("sequences")).unwrap_or_default();
+        assert!(
+            committed == sequence_files(),
+            "sequences/ is stale. {REGENERATE}"
+        );
+    }
+
+    /// Every envelope in a sequence is one the current contract reads.
+    #[test]
+    fn every_sequence_step_decodes() {
+        for sequence in sequences::all() {
+            let steps = sequence.json["steps"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            assert!(!steps.is_empty(), "{}", sequence.name);
+            for step in steps {
+                let envelope = match step["step"].as_str() {
+                    Some("send") => "command",
+                    Some("receive") => "event",
+                    Some("connect" | "disconnect") => continue,
+                    other => panic!("{}: unknown step {other:?}", sequence.name),
+                };
+                Decoded::read(envelope, &step["envelope"])
+                    .unwrap_or_else(|e| panic!("{}: {e}", sequence.name));
+            }
+        }
     }
 
     #[test]

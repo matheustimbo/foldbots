@@ -1,0 +1,410 @@
+{
+  "contractVersion": 2,
+  "about": "Connect, read the state, follow; lose the connection while a bot writes; connect again, read again, follow. No hole and no repeat.",
+  "steps": [
+    {
+      "step": "connect"
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "100",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "stateRead",
+          "space": {
+            "name": "Lume"
+          },
+          "bots": [
+            {
+              "botId": "bot_bento",
+              "name": "Bento",
+              "role": "Keeps the release green",
+              "look": {
+                "shape": "cat",
+                "color": "peach",
+                "eyes": "sparkle",
+                "mouth": "double",
+                "cheek": "freckles",
+                "temperament": "calm"
+              },
+              "pinned": false,
+              "activity": "working"
+            }
+          ],
+          "channels": [
+            {
+              "channelId": "ch_bento",
+              "name": null,
+              "botIds": [
+                "bot_bento"
+              ],
+              "unread": 0,
+              "readUpTo": "m_1",
+              "lastMessage": {
+                "messageId": "m_1",
+                "author": {
+                  "kind": "person",
+                  "personId": "p_owner"
+                },
+                "sentAt": "2026-12-21T07:40:00Z",
+                "text": "Can you fix the HEIC test?"
+              }
+            }
+          ],
+          "requests": [],
+          "away": null
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "cmd_read_1",
+        "command": {
+          "type": "readMessages",
+          "channelId": "ch_bento"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "101",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "messagesRead",
+          "commandId": "cmd_read_1",
+          "channelId": "ch_bento",
+          "messages": [
+            {
+              "messageId": "m_1",
+              "channelId": "ch_bento",
+              "author": {
+                "kind": "person",
+                "personId": "p_owner"
+              },
+              "sentAt": "2026-12-21T07:40:00Z",
+              "text": "Can you fix the HEIC test?",
+              "attachments": [],
+              "editedAt": null,
+              "reactions": {},
+              "commandId": "cmd_post_1",
+              "state": "complete"
+            }
+          ],
+          "hasOlder": false
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "102",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "messageCreated",
+          "message": {
+            "messageId": "m_2",
+            "channelId": "ch_bento",
+            "author": {
+              "kind": "bot",
+              "botId": "bot_bento"
+            },
+            "sentAt": "2026-12-21T07:40:00Z",
+            "text": "Running",
+            "attachments": [],
+            "editedAt": null,
+            "reactions": {},
+            "state": "writing"
+          }
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "103",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "botActivityChanged",
+          "botId": "bot_bento",
+          "activity": "writing"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "104",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "messageDelta",
+          "messageId": "m_2",
+          "delta": " the tests"
+        }
+      }
+    },
+    {
+      "step": "disconnect"
+    },
+    {
+      "step": "connect"
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "107",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "stateRead",
+          "space": {
+            "name": "Lume"
+          },
+          "bots": [
+            {
+              "botId": "bot_bento",
+              "name": "Bento",
+              "role": "Keeps the release green",
+              "look": {
+                "shape": "cat",
+                "color": "peach",
+                "eyes": "sparkle",
+                "mouth": "double",
+                "cheek": "freckles",
+                "temperament": "calm"
+              },
+              "pinned": false,
+              "activity": "awaitingApproval"
+            }
+          ],
+          "channels": [
+            {
+              "channelId": "ch_bento",
+              "name": null,
+              "botIds": [
+                "bot_bento"
+              ],
+              "unread": 1,
+              "readUpTo": "m_1",
+              "lastMessage": {
+                "messageId": "m_2",
+                "author": {
+                  "kind": "bot",
+                  "botId": "bot_bento"
+                },
+                "sentAt": "2026-12-21T07:40:00Z",
+                "text": "Running the tests on ARM"
+              }
+            }
+          ],
+          "requests": [
+            {
+              "requestId": "req_run",
+              "botId": "bot_bento",
+              "channelId": "ch_bento",
+              "openedAt": "2026-12-21T07:44:00Z",
+              "machine": "torre",
+              "title": "May I run this command?",
+              "summary": "May I push the HEIC fix?",
+              "reason": null,
+              "detail": {
+                "kind": "runCommand",
+                "command": "git push origin fix/heic-tile-stack",
+                "directory": null,
+                "destination": []
+              },
+              "answers": [
+                "approveOnce",
+                "deny"
+              ]
+            }
+          ],
+          "away": null
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "105",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "messageDelta",
+          "messageId": "m_2",
+          "delta": " on ARM"
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "cmd_read_2",
+        "command": {
+          "type": "readMessages",
+          "channelId": "ch_bento"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "108",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "messageDelta",
+          "messageId": "m_2",
+          "delta": " 64-bit"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "109",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "messagesRead",
+          "commandId": "cmd_read_2",
+          "channelId": "ch_bento",
+          "messages": [
+            {
+              "messageId": "m_1",
+              "channelId": "ch_bento",
+              "author": {
+                "kind": "person",
+                "personId": "p_owner"
+              },
+              "sentAt": "2026-12-21T07:40:00Z",
+              "text": "Can you fix the HEIC test?",
+              "attachments": [],
+              "editedAt": null,
+              "reactions": {},
+              "commandId": "cmd_post_1",
+              "state": "complete"
+            },
+            {
+              "messageId": "m_2",
+              "channelId": "ch_bento",
+              "author": {
+                "kind": "bot",
+                "botId": "bot_bento"
+              },
+              "sentAt": "2026-12-21T07:40:00Z",
+              "text": "Running the tests on ARM 64-bit",
+              "attachments": [],
+              "editedAt": null,
+              "reactions": {},
+              "state": "writing"
+            }
+          ],
+          "hasOlder": false
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "110",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "messageDelta",
+          "messageId": "m_2",
+          "delta": " processors."
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "111",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "messageFinished",
+          "messageId": "m_2",
+          "channelId": "ch_bento"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "112",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "botRequestResolved",
+          "requestId": "req_run",
+          "channelId": "ch_bento",
+          "resolution": {
+            "by": "client",
+            "commandId": "cmd_on_the_phone",
+            "answer": "approveOnce"
+          }
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "cmd_mark_1",
+        "command": {
+          "type": "markRead",
+          "channelId": "ch_bento",
+          "upTo": "m_2"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "113",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "unreadChanged",
+          "channelId": "ch_bento",
+          "unread": 0,
+          "readUpTo": "m_2"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "114",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "botActivityChanged",
+          "botId": "bot_bento",
+          "activity": "idle"
+        }
+      }
+    }
+  ],
+  "expected": {
+    "position": "114",
+    "ignored": 1,
+    "bots": {
+      "bot_bento": "idle"
+    },
+    "channels": {
+      "ch_bento": {
+        "unread": 0,
+        "readUpTo": "m_2",
+        "lastMessageId": "m_2",
+        "page": [
+          {
+            "messageId": "m_1",
+            "text": "Can you fix the HEIC test?",
+            "state": "complete"
+          },
+          {
+            "messageId": "m_2",
+            "text": "Running the tests on ARM 64-bit processors.",
+            "state": "complete"
+          }
+        ]
+      }
+    },
+    "requests": []
+  }
+}
