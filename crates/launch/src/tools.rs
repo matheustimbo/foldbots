@@ -22,16 +22,16 @@
 //! - A tool file of the launcher's own user has one name: a hard link elsewhere, where the bot
 //!   may write, changes the same file. Root's files are not held to it (`e2fsck` and its other
 //!   names in `/usr/bin` are one file), since only root changes them.
-//! - In a user namespace that does not map the host's root, as under `unshare -r` (`0 1000 1`),
-//!   the kernel shows root's files as owned by its overflow user, with those of every other
-//!   unmapped user. The launcher cannot tell root from another unmapped user there, and takes the
-//!   overflow user as root: a caller that runs the launcher in such a namespace trusts every
-//!   unmapped user's files. Whether the host's root is mapped is read from the owner of
-//!   `/proc/sys/kernel/overflowuid`, a file of the host's root the kernel makes, not from
+//! - Root is the id the host's root shows as here, measured, never uid 0 by itself: the owner of
+//!   `/proc/sys/kernel/overflowuid`, a file of the host's root the kernel makes, read only after
+//!   the same open file is found on procfs (its filesystem magic), or the start fails. Not from
 //!   `uid_map`: that file maps ids of the parent namespace, so in a namespace inside another one
 //!   (`1000 0 1` under `0 1000 1`) its outside id 0 is not the host's root (measured: the
-//!   kernel sysctl file shows as 65534 at both depths, a `net` one as the namespace's root).
-//!   Where the host's root shows as any id but the overflow user, the overflow user is never root.
+//!   kernel sysctl file shows as 65534 at both depths, a `net` one as the namespace's root). In
+//!   a user namespace that does not map the host's root, as under `unshare -r` (`0 1000 1`),
+//!   root's files show as the kernel's overflow user, with those of every other unmapped user:
+//!   the launcher cannot tell them apart there, so a caller that runs it in such a namespace
+//!   trusts every unmapped user's files.
 //! - No mount sits at or below a folder the bot writes (the state, the launcher's folder, the
 //!   socket's folder) but the launcher's own mount point, none below the project, and none of
 //!   those folders, the project, a tool nor a tool's folder is on an overlay or FUSE filesystem:
@@ -219,8 +219,9 @@ impl Tools {
             ("git", &self.git),
             ("fusermount", &fusermount),
         ];
+        let root = host_root()?;
         for (what, tool) in tools {
-            trusted_by(info, what, tool, places)?;
+            trusted_by(info, root, what, tool, places)?;
         }
         let tools: Vec<&Path> = tools.iter().map(|(_, tool)| *tool).collect();
         bot.alone(info, &tools)
@@ -298,10 +299,24 @@ fn apart_on_disk(info: &[u8], what: &str, path: &Path, places: &[PathBuf]) -> Re
 
 #[cfg(test)]
 fn trusted(what: &str, tool: &Path, places: &[PathBuf]) -> Result<(), Error> {
-    trusted_by(&crate::mounts::own_mountinfo()?, what, tool, places)
+    trusted_by(
+        &crate::mounts::own_mountinfo()?,
+        host_root()?,
+        what,
+        tool,
+        places,
+    )
 }
 
-fn trusted_by(info: &[u8], what: &str, tool: &Path, places: &[PathBuf]) -> Result<(), Error> {
+/// `tool` against the rules of this module, by a `mountinfo` text, where the host's root shows
+/// as `root`.
+fn trusted_by(
+    info: &[u8],
+    root: u32,
+    what: &str,
+    tool: &Path,
+    places: &[PathBuf],
+) -> Result<(), Error> {
     let real = tool
         .canonicalize()
         .map_err(|e| error!("the tool {what} at {}: {e}", tool.display()))?;
@@ -325,11 +340,10 @@ fn trusted_by(info: &[u8], what: &str, tool: &Path, places: &[PathBuf]) -> Resul
     }
     apart_on_disk(info, &format!("the tool {what}"), tool, places)?;
     let me = rustix::process::geteuid().as_raw();
-    let root = unmapped_root()?;
     for at in tool.ancestors() {
         let meta = std::fs::symlink_metadata(at)
             .map_err(|e| error!("the tool {what}: {}: {e}", at.display()))?;
-        let of_root = meta.uid() == 0 || Some(meta.uid()) == root;
+        let of_root = meta.uid() == root;
         let owner_ok = of_root || meta.uid() == me;
         let sticky_root = meta.is_dir() && of_root && meta.mode() & 0o1000 != 0;
         let others_write = meta.mode() & 0o022 != 0 && !sticky_root;
@@ -352,27 +366,32 @@ fn trusted_by(info: &[u8], what: &str, tool: &Path, places: &[PathBuf]) -> Resul
     Ok(())
 }
 
-/// The user root's files show as here when this process's user namespace does not map the
-/// host's root: the kernel's overflow user. Read from the owner of a kernel sysctl file, which
-/// belongs to the host's root at any namespace depth.
-fn unmapped_root() -> Result<Option<u32>, Error> {
-    const ROOTS: &str = "/proc/sys/kernel/overflowuid";
-    let overflow =
-        std::fs::read_to_string(ROOTS).map_err(|e| error!("cannot read {ROOTS}: {e}"))?;
-    let overflow = overflow
-        .trim()
-        .parse()
-        .map_err(|_| error!("the overflow user {overflow:?} is not a number"))?;
-    let owner = std::fs::metadata(ROOTS)
-        .map_err(|e| error!("cannot read {ROOTS}: {e}"))?
-        .uid();
-    Ok(overflow_is_root(owner, overflow).then_some(overflow))
+/// The kernel file whose owner is the host's root, at any namespace depth.
+const ROOT_FILE: &str = "/proc/sys/kernel/overflowuid";
+
+/// The id the host's root shows as here: 0 on the host, the kernel's overflow user in a user
+/// namespace that does not map it.
+fn host_root() -> Result<u32, Error> {
+    root_shown_by(Path::new(ROOT_FILE))
 }
 
-/// Whether the overflow user stands for root, given the id a file of the host's root shows as
-/// here: only when that id is the overflow user, root being unmapped.
-fn overflow_is_root(root_shows_as: u32, overflow: u32) -> bool {
-    root_shows_as == overflow
+/// The owner of `file`, which must be on procfs: one open file is checked and read, so the file
+/// judged is the file whose owner is taken. A file anywhere else names no one.
+fn root_shown_by(file: &Path) -> Result<u32, Error> {
+    let opened =
+        std::fs::File::open(file).map_err(|e| error!("cannot read {}: {e}", file.display()))?;
+    let fs = rustix::fs::fstatfs(&opened)
+        .map_err(|e| error!("cannot read the filesystem of {}: {e}", file.display()))?;
+    if fs.f_type != rustix::fs::PROC_SUPER_MAGIC {
+        return Err(error!(
+            "{} is not on procfs, so it does not tell who the host's root is",
+            file.display()
+        ));
+    }
+    let meta = opened
+        .metadata()
+        .map_err(|e| error!("cannot read {}: {e}", file.display()))?;
+    Ok(meta.uid())
 }
 
 #[cfg(test)]

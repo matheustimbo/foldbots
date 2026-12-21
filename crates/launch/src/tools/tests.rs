@@ -4,8 +4,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::{
-    Tools, Writes, check_path, check_path_in, default_path, joined, overflow_is_root, trusted,
-    trusted_by,
+    Tools, Writes, check_path, check_path_in, default_path, host_root, joined, root_shown_by,
+    trusted, trusted_by,
 };
 
 fn mode(path: &Path, mode: u32) {
@@ -171,15 +171,22 @@ fn a_tool_bound_from_a_folder_the_bot_writes_is_refused() {
     let places = std::slice::from_ref(&project);
     trusted_by(
         info(&root.join("elsewhere")).as_bytes(),
+        0,
         "git",
         &tool,
         places,
     )
     .expect("the control, bound from elsewhere");
-    let error =
-        trusted_by(info(&project.join("sub")).as_bytes(), "git", &tool, places).unwrap_err();
+    let error = trusted_by(
+        info(&project.join("sub")).as_bytes(),
+        0,
+        "git",
+        &tool,
+        places,
+    )
+    .unwrap_err();
     assert!(error.0.contains("on disk"), "{error}");
-    let error = trusted_by(b"", "git", &tool, places).unwrap_err();
+    let error = trusted_by(b"", 0, "git", &tool, places).unwrap_err();
     assert!(error.0.contains("no mount"), "{error}");
 }
 
@@ -310,27 +317,35 @@ fn a_layered_tool_file_or_project_is_refused() {
     assert!(error.0.contains("/lab/project"), "{error}");
 }
 
-/// The overflow user stands for root only where the host's root is not mapped into this
-/// namespace, read from the id a kernel file of the host's root shows as
-/// (`round7/exp/sysctl-owner.out`): 0 on the host, 65534 under `unshare -r` (`0 1000 1`) and
-/// under a namespace inside it (`1000 0 1`), whose `uid_map` names the parent's root, not the
-/// host's. A single `1000 0 1` maps the host's root to 1000; making one needs root, not measured.
+/// Root is the id a file of the host's root shows as here, never uid 0 by itself: where the
+/// host's root shows as the overflow user, as under `unshare -r` (`round7/exp/sysctl-owner.out`),
+/// a file of uid 0 here belongs to whoever namespace 0 maps to, another user.
 #[test]
-fn the_overflow_user_is_root_only_where_root_is_unmapped() {
-    assert!(!overflow_is_root(0, 65534), "the host");
-    assert!(
-        overflow_is_root(65534, 65534),
-        "unshare -r, and one inside it"
-    );
-    assert!(
-        !overflow_is_root(1000, 65534),
-        "the host's root mapped to 1000"
-    );
-    assert!(overflow_is_root(4242, 4242), "another overflow user");
+fn root_is_the_id_the_host_root_shows_as_never_0_by_itself() {
+    let tool = Path::new("/usr/bin/git");
+    trusted_by(b"", 0, "git", tool, &[]).expect("the control: root's tool where root shows as 0");
+    let error = trusted_by(b"", 65534, "git", tool, &[]).unwrap_err();
+    assert!(error.0.contains("belongs to another user"), "{error}");
 }
 
 /// On the host these tests run on, root is mapped and shows as 0.
 #[test]
-fn on_the_host_root_is_mapped() {
-    assert_eq!(super::unmapped_root().unwrap(), None);
+fn on_the_host_root_shows_as_0() {
+    assert_eq!(host_root().unwrap(), 0);
+}
+
+/// The file that names root is read only from procfs: a file elsewhere, owned by this user, is
+/// refused, whatever it holds.
+#[test]
+fn the_root_file_is_trusted_only_on_procfs() {
+    let lab = tempfile::tempdir().unwrap();
+    let fake = lab.path().join("overflowuid");
+    std::fs::write(&fake, "65534\n").unwrap();
+    let error = root_shown_by(&fake).unwrap_err();
+    assert!(error.0.contains("not on procfs"), "{error}");
+    assert_eq!(
+        root_shown_by(Path::new("/proc/sys/kernel/overflowuid")).unwrap(),
+        0,
+        "the control"
+    );
 }
