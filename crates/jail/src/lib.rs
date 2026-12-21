@@ -20,14 +20,16 @@
 //!   `127.0.0.1` or another address, a UDP port, and a socket in the host's abstract namespace
 //!   are out of reach (`tcp-loopback`, `tcp-other-address`, `udp-loopback`, `abstract-socket`).
 //! - **No other files.** The jail sees the system folders in [`SYSTEM`] read-only, those that
-//!   are symlinks into `/usr` on the host recreated as the same symlinks (`usr-writable`); a
-//!   fresh `/proc`; its own `/dev`, without the host's `/dev/shm` (`dev-shm`); a private `/tmp`
-//!   (`host-tmp`); the project and the state folder read-write (`own-project-write`,
-//!   `own-state-write`); the socket folder read-only; and the [`Spec::read_only`] paths
-//!   read-only. Nothing else of the host, so nothing of the home folder that the spec does not
-//!   name: no other project, no file beside the project, no credential, no host socket file
-//!   (`read-*`, `write-sibling`, `home-*`, `unix-socket`). Read-only stays read-only
-//!   (`readonly-write`, `socket-dir-write`).
+//!   are symlinks on the host recreated as symlinks to the canonical path they lead to
+//!   (`usr-writable`); a fresh `/proc`; its own `/dev`, without the host's `/dev/shm`
+//!   (`dev-shm`); a private `/tmp` (`host-tmp`); the project and the state folder read-write
+//!   (`own-project-write`, `own-state-write`); the socket folder read-only; and the
+//!   [`Spec::read_only`] paths read-only. Nothing else of the host, so nothing of the home
+//!   folder that the spec does not name: no other project, no file beside the project, no
+//!   credential, no host socket file (`read-*`, `write-sibling`, `home-*`, `unix-socket`).
+//!   Read-only stays read-only (`readonly-write`, `socket-dir-write`). A system symlink that
+//!   leads nowhere is left out; [`Jail::new`] refuses a `/usr` that is not a folder of its own
+//!   and a system symlink that leads outside the system folders the jail binds.
 //! - **No other processes, and no bubblewrap process.** Host processes are invisible and cannot
 //!   be signalled (`processes`, `signal`). The entry is the jail's first process
 //!   (`--as-pid-1`), so no bubblewrap process inside shows bubblewrap's argument list or the

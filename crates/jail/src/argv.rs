@@ -265,7 +265,8 @@ mod tests {
         assert!(has(&ops, "--tmpfs", &[OsStr::new("/tmp")]));
     }
 
-    /// What the host has at each system path: a folder, a symlink and its target, or nothing.
+    /// What the host has at each system path: a folder, a symlink and the canonical path it
+    /// leads to, or nothing.
     fn host_system() -> Vec<(&'static str, Option<PathBuf>)> {
         SYSTEM
             .iter()
@@ -274,14 +275,14 @@ mod tests {
                 let link = meta
                     .file_type()
                     .is_symlink()
-                    .then(|| std::fs::read_link(path).expect("a symlink's target"));
+                    .then(|| std::fs::canonicalize(path).expect("where the symlink leads"));
                 Some((*path, link))
             })
             .collect()
     }
 
     #[test]
-    fn the_system_folders_are_read_only_and_its_symlinks_into_usr_stay_symlinks() {
+    fn the_system_folders_are_read_only_and_its_symlinks_stay_symlinks() {
         let ops = ops(&fixture());
         let mut links = 0;
         for (path, link) in host_system() {
