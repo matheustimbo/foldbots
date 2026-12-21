@@ -1,7 +1,7 @@
 // What a long conversation costs, counted rather than timed: the live faces' engines, their entries
 // in the animation loop, their visibility observers and their reaction listeners stay as many
 // whatever the length of the log, and a piece of a message renders the last message again, no other.
-import { BotId, ChannelId, MessageId, PersonId, Timestamp, type Message } from "@foldbots/client-contract";
+import { ApprovalToken, BotId, BotRequestId, ChannelId, ClaimedSummary, FilePath, MessageId, PersonId, Timestamp, type BotRequest, type Message } from "@foldbots/client-contract";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // The package does not export its engine; its prototype is where every face's frame is computed.
@@ -24,7 +24,7 @@ const page = vi.hoisted(() => {
     }
     disconnect() {}
   } as unknown as typeof IntersectionObserver;
-  return { observed, said: [] as string[] };
+  return { observed, said: [] as string[], exact: [] as string[] };
 });
 
 // Every text a message shows goes through Said: what it renders is what was rendered again.
@@ -35,6 +35,10 @@ vi.mock("./text.tsx", async (importOriginal) => {
     Said: (props: Parameters<typeof real.Said>[0]) => {
       if (typeof props.children === "string") page.said.push(props.children);
       return real.Said(props);
+    },
+    Exact: (props: Parameters<typeof real.Exact>[0]) => {
+      page.exact.push(props.children);
+      return real.Exact(props);
     },
   };
 });
@@ -88,7 +92,7 @@ afterEach(() => {
 /** A client never started: the log only reads the state it is given. */
 const idle = new FoldClient({ connect: () => new Promise(() => {}) });
 
-function show(state: ClientState) {
+function show(state: ClientState, wide = false) {
   const reactions = botReactions();
   let listening = 0;
   const subscribe = reactions.subscribe.bind(reactions);
@@ -103,7 +107,7 @@ function show(state: ClientState) {
   const view = (s: ClientState) => (
     <ClientContext value={idle}>
       <BotReactionsContext value={reactions}>
-        <Conversation state={s} channelId={DM} wide={false} onBack={() => {}} />
+        <Conversation state={s} channelId={DM} wide={wide} onBack={() => {}} />
       </BotReactionsContext>
     </ClientContext>
   );
@@ -137,6 +141,22 @@ describe("a long conversation", () => {
     page.said.length = 0;
     update(withPiece(state, " e mais"));
     expect(page.said.filter((text) => text.startsWith("linha "))).toEqual(["linha 59 e mais"]);
+  });
+
+  it("goes over a request's paths once per read, not once per piece of a message", () => {
+    const paths = Array.from({ length: 80 }, (_, i) => FilePath(`${i}/${"p".repeat(4000)}`));
+    const requestId = BotRequestId("request-1");
+    const summary = { requestId, botId: NILO, channelId: DM, openedAt: Timestamp("2026-12-21T10:00:00Z"), title: "Posso ler?", summary: ClaimedSummary("Posso?") };
+    const request: BotRequest = { ...summary, machine: "torre", reason: null, detail: { kind: "readFiles", paths }, approvals: ["approveOnce"], refusals: ["deny"] };
+    const read = (state: ClientState, token: string): ClientState => ({ ...state, details: new Map([[requestId, { request: { ...request }, approvalToken: ApprovalToken(token) }]]) });
+    let state = read({ ...withMessages(3), requests: [summary] }, "token-of-the-first-read-1");
+    page.exact.length = 0;
+    const { update } = show(state, true);
+    expect(page.exact).toHaveLength(80);
+    for (let i = 0; i < 20; i++) update((state = withPiece(state, " e mais")));
+    expect(page.exact).toHaveLength(80);
+    update(read(state, "token-of-the-second-read-2"));
+    expect(page.exact).toHaveLength(160);
   });
 
   it("follows its end, and leaves the owner where they scrolled", () => {

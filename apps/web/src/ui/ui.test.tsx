@@ -22,13 +22,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ACCESS, APP, BENTO, CORAL, FILES, IRIS, LABELS, MUSGO, NEW_KIND, PENDING, PIPA, READ, TEAM, TOME, VEGA, channelOf, request, scenario, type ScenarioName } from "../../mock/scenario.ts";
 import { MockService, OWNER, PAGE, THIS_CLIENT, type MockSeed } from "../../mock/service.ts";
 import { FoldClient } from "../core/client.ts";
-import { TEXT_MAX } from "../core/model.ts";
+import { ENDED_HELD, TEXT_MAX } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
 import { App } from "./App.tsx";
 import { ClientContext } from "./client-context.ts";
 import { ANNOUNCE_QUIET_MS, TYPING_QUIET_MS } from "./Conversation.tsx";
 import { BotReactionsContext, botReactions } from "./reactions.ts";
-import { displayName, inFull, isolate } from "./text.tsx";
+import { displayName, exactly, inFull, isolate } from "./text.tsx";
 
 const clients: FoldClient[] = [];
 afterEach(() => {
@@ -86,11 +86,22 @@ async function mount(name: ScenarioName, { wide = false, at, seed = (s) => s, be
 const waitingSection = () => screen.getByRole("region", { name: "Esperam você" });
 const recentNames = () => within(screen.getByRole("region", { name: "Recentes" })).getAllByRole("button").map((b) => b.textContent);
 const card = (summary: RegExp | string = /Posso enviar a correção de HEIC\?/) => screen.getByRole("region", { name: summary });
+/** Waits until everything there was on screen, so an approval is offered: a frame after it is drawn. */
+const offered = async (within_: HTMLElement) => {
+  await vi.waitFor(() => expect(within_.querySelector(".answers .button-primary:disabled")).toBeNull());
+};
+/** Clicks an approval as soon as it is offered. */
+const approveIn = async (where: HTMLElement) => {
+  const button = await within(where).findByRole("button", { name: "Aprovar" });
+  await offered(where);
+  fireEvent.click(button);
+};
 /** Opens the phone's sheet for the one request on screen, with the whole of it read. */
 async function openSheet(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("button", { name: "Ver respostas" }));
   const sheet = screen.getByRole("dialog");
   await within(sheet).findByRole("group", { name: /, inteiro$/ });
+  await offered(sheet);
   return sheet;
 }
 
@@ -151,7 +162,7 @@ describe("home", () => {
   it("keeps counting a request the owner answered until the service says it ended", async () => {
     const { service } = await mount("away", { wide: true });
     service.loseNextReply();
-    fireEvent.click(await within(card()).findByRole("button", { name: "Aprovar" }));
+    await approveIn(card());
     expect(within(waitingSection()).getByText("1 pedido")).toBeTruthy();
     expect(within(waitingSection()).getByText("Enviando sua resposta…")).toBeTruthy();
     await vi.waitFor(() => expect(screen.queryByRole("region", { name: "Esperam você" })).toBeNull(), { timeout: 3000 });
@@ -204,29 +215,123 @@ describe("a request", () => {
     expect(service.received("readRequest")).toHaveLength(2);
   });
 
-  it("keeps the approvals off until the owner reached the end of a request longer than its room", async () => {
-    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(300);
-    await mount("away", { wide: true });
+  describe("offers an approval only after all of it was on screen", () => {
+    /**
+     * Lays a request out as a browser would: a log 300 px tall that shows `outer` px less of the
+     * request's room at its top, the room itself `room` px tall, and in it each line 100 px tall.
+     */
+    function layOut(at: { outer: number; inner: number; room: number }) {
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function height(this: HTMLElement) {
+        return this.matches("[role=log]") ? 300 : this.matches(".request-detail") ? at.room : 0;
+      });
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function rect(this: Element) {
+        const box = this.closest(".request-detail");
+        if (this.matches("[role=log]")) return { top: 0, bottom: 300, width: 500, height: 300 } as DOMRect;
+        if (box === null) return { top: 0, bottom: 0, width: 0, height: 0 } as DOMRect;
+        if (this === box) return { top: -at.outer, bottom: at.room - at.outer, width: 500, height: at.room } as DOMRect;
+        const lines = [...box.querySelectorAll("*")].filter((el) => el.childElementCount === 0);
+        const top = lines.indexOf(this) * 100 - at.inner - at.outer;
+        return { top, bottom: top + 100, width: 500, height: 100 } as DOMRect;
+      });
+      const style = document.createElement("style");
+      style.textContent = "[role=log], .request-detail { overflow-y: auto }";
+      document.body.append(style);
+      return () => [...document.querySelectorAll(".request-detail *")].filter((el) => el.childElementCount === 0).length * 100;
+    }
+    const button = (name = "Aprovar") => within(card()).findByRole<HTMLButtonElement>("button", { name });
+    const frame = () => act(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const scrolled = async () => {
+      fireEvent.scroll(within(card()).getByRole("group", { name: /, inteiro$/ }));
+      await frame();
+    };
+
+    it("in its own room, whatever is refused meanwhile", async () => {
+      const at = { outer: 0, inner: 0, room: 300 };
+      const length = layOut(at);
+      await mount("away", { wide: true });
+      const approve = await button();
+      const session = await button("Aprovar nesta sessão");
+      await frame();
+      expect([approve.disabled, session.disabled]).toEqual([true, true]);
+      expect((await button("Negar")).disabled).toBe(false);
+      expect(within(card()).getByText(t.request.readToEnd)).toBeTruthy();
+      const end = length() - at.room;
+      at.inner = end; // the end, with the middle never shown
+      await scrolled();
+      expect(approve.disabled).toBe(true);
+      for (at.inner = 0; at.inner < end; at.inner += 250) await scrolled();
+      expect([approve.disabled, session.disabled]).toEqual([false, false]);
+      expect(within(card()).queryByText(t.request.readToEnd)).toBeNull();
+    });
+
+    it("and not cut by the conversation around it", async () => {
+      const at = { outer: 100, inner: 0, room: 0 };
+      const length = layOut(at);
+      await mount("away", { wide: true });
+      const approve = await button();
+      at.room = length(); // it needs no scroll of its own, but its start is above the log
+      for (at.outer = at.room - 300; at.outer > 0; at.outer -= 100) {
+        await scrolled();
+        expect(approve.disabled).toBe(true);
+      }
+      at.outer = 0;
+      await scrolled();
+      expect(approve.disabled).toBe(false);
+    });
+
+    it("since it was last read: another read starts over", async () => {
+      const at = { outer: 0, inner: 0, room: 300 };
+      const length = layOut(at);
+      const { service, client } = await mount("away", { wide: true, before: (s) => s.refuseNext("notShown", "answerBotRequest") });
+      const approve = await button();
+      const readAll = async () => {
+        for (at.inner = 0; at.inner <= length() - at.room; at.inner += 100) await scrolled();
+      };
+      await readAll();
+      expect(approve.disabled).toBe(false);
+      fireEvent.click(approve);
+      await within(card()).findByText(/leia o pedido de novo/);
+      await vi.waitFor(() => expect(client.getState().details.has(PENDING)).toBe(true));
+      await frame();
+      expect(service.received("readRequest")).toHaveLength(2);
+      expect((await button()).disabled).toBe(true);
+      await readAll();
+      expect((await button()).disabled).toBe(false);
+    });
+  });
+
+  it("says why it cannot be approved while disconnected, and takes a refusal", async () => {
+    const { service } = await mount("away", { wide: true });
     const approve = await within(card()).findByRole<HTMLButtonElement>("button", { name: "Aprovar" });
-    const session = within(card()).getByRole<HTMLButtonElement>("button", { name: "Aprovar nesta sessão" });
-    expect([approve.disabled, session.disabled]).toEqual([true, true]);
-    expect(within(card()).getByRole<HTMLButtonElement>("button", { name: "Negar" }).disabled).toBe(false);
-    expect(within(card()).getByText(t.request.readToEnd)).toBeTruthy();
-    const detail = within(card()).getByRole("group", { name: /, inteiro$/ });
-    detail.scrollTop = 400;
-    fireEvent.scroll(detail);
+    await vi.waitFor(() => expect(approve.disabled).toBe(false));
+    act(() => {
+      service.refuseConnections(true);
+      service.dropConnections();
+    });
     expect(approve.disabled).toBe(true);
-    detail.scrollTop = 700;
-    fireEvent.scroll(detail);
-    expect([approve.disabled, session.disabled]).toEqual([false, false]);
-    expect(within(card()).queryByText(t.request.readToEnd)).toBeNull();
+    expect(document.getElementById(approve.getAttribute("aria-describedby") ?? "")?.textContent).toBe("Sem conexão. Para aprovar, o pedido precisa ser lido de novo quando ela voltar.");
+    fireEvent.click(within(card()).getByRole("button", { name: "Negar" }));
+    expect(within(card()).getByText("Enviando sua resposta…")).toBeTruthy();
+  });
+
+  it("does not approve the next request with the second click of a double click", async () => {
+    const { service } = await mount("pair", { wide: true });
+    const approve = () => screen.findAllByRole<HTMLButtonElement>("button", { name: "Aprovar" });
+    await vi.waitFor(async () => expect((await approve()).map((b) => b.disabled)).toEqual([false, false]));
+    fireEvent.click((await approve())[0] ?? document.body);
+    await screen.findByText("Você aprovou");
+    const [next] = await approve();
+    if (next === undefined) throw new Error("the second request is gone");
+    fireEvent.click(next);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(service.received("answerBotRequest").map((c) => c.requestId)).toEqual([PENDING]);
+    expect(screen.getAllByText("Você aprovou")).toHaveLength(1);
   });
 
   it("takes the approvals back while a request read before a reconnect is not read again", async () => {
     const { service } = await mount("away", { wide: true });
     const approve = () => within(card()).findByRole<HTMLButtonElement>("button", { name: "Aprovar" });
-    expect((await approve()).disabled).toBe(false);
+    await vi.waitFor(async () => expect((await approve()).disabled).toBe(false));
     act(() => {
       service.refuseNext("invalid", "readRequest");
       service.dropConnections();
@@ -297,9 +402,17 @@ describe("a request", () => {
     expect(service.received("answerBotRequest")[0]?.reply).toEqual({ answer: "denyWithNote", note: "Espere o CI" });
   });
 
+  it("shows a bot's questions under the bot's name, as its words", async () => {
+    await mount("requests", { wide: true, at: channelOf(CORAL) });
+    const says = await screen.findByRole("group", { name: t.request.says(isolate("Coral")) });
+    expect(within(says).getAllByRole("group").map((q) => q.querySelector("legend")?.textContent)).toEqual(["RótulosQuais rótulos eu uso nas issues novas?", "ResumoDeixo um resumo em cada issue?"]);
+    expect(within(says).getByRole("checkbox", { name: /triagem/ })).toBeTruthy();
+  });
+
   it("asks the bot's questions as fields, and sends one reply for each", async () => {
     const { service, user } = await mount("requests", { wide: true, at: channelOf(CORAL) });
     const send = await screen.findByRole("button", { name: "Enviar resposta" });
+    await offered(document.body);
     expect(screen.queryByText(t.request.answerToEnd)).toBeNull();
     await user.click(send);
     // The first must be answered: it says so and takes the focus. The second may stay empty.
@@ -379,7 +492,7 @@ describe("an answer the service rejects", () => {
         for (let i = 0; i < (reason === "busy" ? 5 : 1); i++) s.refuseNext(refusal, "answerBotRequest");
       },
     });
-    fireEvent.click(await within(card()).findByRole("button", { name: "Aprovar" }));
+    await approveIn(card());
     // `unsupportedVersion` also ends the connection; the sentence stays.
     await within(card()).findByText(`Sua resposta não foi aceita. ${sentence}`, {}, { timeout: 3000 });
     expect(within(card()).queryByRole("button", { name: "Negar" }) !== null).toBe(again);
@@ -394,6 +507,7 @@ describe("an answer the service rejects", () => {
   it("keeps what the owner filled in", async () => {
     const { user } = await mount("requests", { wide: true, at: channelOf(CORAL), before: (s) => s.refuseNext("invalid", "answerBotRequest") });
     await user.click(await screen.findByRole("checkbox", { name: /triagem/ }));
+    await offered(document.body);
     await user.click(screen.getByRole("button", { name: "Enviar resposta" }));
     await within(screen.getByRole("log")).findByText(/^Sua resposta não foi aceita/);
     expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /triagem/ }).checked).toBe(true);
@@ -432,6 +546,22 @@ describe("how a request ends", () => {
     expect(within(sheet).queryByRole("button", { name: "Aprovar" })).toBeNull();
     await user.click(within(sheet).getAllByRole("button", { name: "Fechar" }).at(-1) ?? sheet);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("says so in the open sheet even when the request left the list of ended ones", async () => {
+    const { service, user } = await mount("away", { at: channelOf(BENTO) });
+    const sheet = await openSheet(user);
+    const [ask] = scenario("away").requests as [BotRequest];
+    act(() => {
+      service.resolve(PENDING, { by: "expired" });
+      for (let i = 0; i < ENDED_HELD; i++) {
+        service.ask({ ...ask, requestId: BotRequestId(`request-later-${i}`) });
+        service.resolve(BotRequestId(`request-later-${i}`), { by: "expired" });
+      }
+    });
+    await within(sheet).findByText("Este pedido já terminou");
+    expect(within(sheet).queryByText(t.request.loading)).toBeNull();
+    expect(within(sheet).queryByRole("button", { name: "Aprovar" })).toBeNull();
   });
 
   it("says a request ended while the owner was offline", async () => {
@@ -529,6 +659,22 @@ describe("conversation", () => {
     expect(document.querySelector("[aria-live=polite]")?.textContent).toBe("");
   });
 
+  it("reads a new request out at once, however many messages keep coming", async () => {
+    const { service } = await mount("ordinary", { at: DM });
+    await screen.findByText(/Estou de olho no CI/);
+    const [ask] = scenario("away").requests as [BotRequest];
+    const chatter = setInterval(() => act(() => void service.post(DM, bento, "Mais uma.")), ANNOUNCE_QUIET_MS / 5);
+    try {
+      await screen.findAllByText("Mais uma.");
+      act(() => service.ask(ask));
+      await vi.waitFor(() => expect(document.querySelector("[aria-live=polite]")?.textContent).toMatch(/^Bento pede sua resposta/), { timeout: 2 * ANNOUNCE_QUIET_MS });
+    } finally {
+      clearInterval(chatter);
+    }
+    // The message that came meanwhile is still read, when they stop.
+    await vi.waitFor(() => expect(document.querySelector("[aria-live=polite]")?.textContent).toBe("Bento: Mais uma."), { timeout: ANNOUNCE_QUIET_MS + 1000 });
+  });
+
   it("says a message stopped before its end, and keeps what was written", async () => {
     await mount("requests", { at: channelOf(VEGA) });
     const text = await screen.findByText("Medi a tela inicial três vezes. A média ficou em");
@@ -601,7 +747,7 @@ describe("conversation", () => {
       vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function rect(this: HTMLElement) {
         const at = [...document.querySelectorAll("[data-message]")].indexOf(this);
         const top = at < 0 ? 0 : at * 100 - scrolled();
-        return { top, bottom: at < 0 ? 250 : top + 100 } as DOMRect;
+        return { top, bottom: at < 0 ? 250 : top + 100, width: 0, height: at < 0 ? 0 : 100 } as DOMRect;
       });
     }
 
@@ -634,6 +780,20 @@ describe("conversation", () => {
       expect(rows.at(-1)).toBe("m-half");
       expect(service.received("markRead")[0]?.upTo).toBe(rows.at(-2));
       spy.mockRestore();
+    });
+
+    it("nothing behind the open sheet, and what is there once it closes", async () => {
+      layOut(() => 0);
+      const { service, user } = await mount("away", { at: DM, seed: (s) => ({ ...s, channels: s.channels.map((c) => ({ ...c, unread: 0 })) }) });
+      await screen.findByText(/Os 212 testes passaram/);
+      await openSheet(user);
+      act(() => void service.post(DM, bento, "Atrás da folha"));
+      await screen.findByText("Atrás da folha");
+      fireEvent.scroll(screen.getByRole("log", { hidden: true }));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(service.received("markRead")).toEqual([]);
+      await user.keyboard("{Escape}");
+      await vi.waitFor(() => expect(service.received("markRead")).toHaveLength(1));
     });
 
     it("no conversation that is not open", async () => {
@@ -789,7 +949,7 @@ describe("bot faces", () => {
     const { service, played } = await mount("away", { wide: true });
     act(() => void service.post(channelOf(CORAL), { kind: "bot", botId: CORAL }, "Pronto."));
     await vi.waitFor(() => expect(played).toHaveBeenCalledWith(CORAL, "hasNews"));
-    fireEvent.click(await within(card()).findByRole("button", { name: "Aprovar" }));
+    await approveIn(card());
     await vi.waitFor(() => expect(played).toHaveBeenCalledWith(BENTO, "approved"));
     expect(played.mock.calls.filter(([, reaction]) => reaction === "approved")).toHaveLength(1);
   });
@@ -808,6 +968,41 @@ describe("text a bot chooses", () => {
     const asked = [...range(0x00, 0x1f), ...range(0x7f, 0x9f), 0x2028, 0x2029, 0x061c, 0x200e, 0x200f, ...range(0x202a, 0x202e), ...range(0x2066, 0x2069)];
     for (const point of asked) expect(inFull(`a${String.fromCodePoint(point)}b`)).toBe(`a\\u{${point.toString(16).toUpperCase()}}b`);
     expect(inFull("ação 👩\u200D💻 日本")).toBe("ação 👩\u200D💻 日本");
+  });
+
+  // Written from the characters' own names, not from the table the app uses.
+  const BLANKS = [0x034f, 0x115f, 0x1160, 0x17b4, 0x180b, 0x2800, 0x3164, 0xfe0f, 0xffa0, 0x13441, 0x13442, 0x16fe4, 0x1d159, 0xe0100, 0xe01ef];
+
+  it("lets no blank character into a name, a command, a path or a line of a request", () => {
+    for (const point of BLANKS) {
+      const blank = String.fromCodePoint(point);
+      const written = `\\u{${point.toString(16).toUpperCase()}}`;
+      expect(displayName(`Bento${blank}`), written).toBe("Bento");
+      expect(inFull(`a${blank}b`)).toBe(`a${written}b`);
+      expect(exactly(`rm${blank}-rf`)).toBe(`rm${written}-rf`);
+    }
+  });
+
+  it("writes out in a command every character Unicode says a reader may not see", () => {
+    let count = 0;
+    for (let point = 0; point <= 0x10ffff; point++) {
+      const c = String.fromCodePoint(point);
+      if (!/[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Zs}]/u.test(c) || c === " ") continue;
+      count++;
+      if (exactly(c) === c) expect.fail(`U+${point.toString(16)} shows raw`);
+    }
+    expect(count).toBeGreaterThan(4000);
+  });
+
+  it("keeps an emoji whole in prose, and writes out its joiners in a command", () => {
+    for (const emoji of ["👩\u200D💻", "❤\uFE0F", "👩\u200D❤\uFE0F\u200D👨", "1\uFE0F\u20E3", "👍🏽", "🇧🇷"]) {
+      expect(inFull(`oi ${emoji} oi`)).toBe(`oi ${emoji} oi`);
+      expect(displayName(`Pipa ${emoji}`)).toBe(`Pipa ${emoji}`);
+    }
+    expect(inFull("a\u200Db 👩\u200D x\uFE0F")).toBe("a\\u{200D}b 👩\\u{200D} x\\u{FE0F}");
+    expect(exactly("cat 👩\u200D💻.txt")).toBe("cat 👩\\u{200D}💻.txt");
+    expect(inFull("a\u00A0b 日本\u3000語")).toBe("a\u00A0b 日本\u3000語");
+    expect(exactly("a\u00A0b")).toBe("a\\u{A0}b");
   });
 
   it("names a bot whose name holds nothing visible, and isolates the rest", async () => {

@@ -60,8 +60,11 @@ export function Conversation({ state, channelId, wide, onBack }: { state: Client
   // Requests stay at the end, with the owner's answer, until the service says they ended.
   const requests = state.requests.filter((r) => r.channelId === channelId);
   const outgoing = outgoingTexts(state, channelId);
-  const unread = channel?.unread ?? 0;
-  const { ref: logRef, onScroll, toEnd } = useLog(messages, unread > 0, {
+  const sheetBot = sheetFor && botById(state, sheetFor.botId);
+  const sheetOpen = sheetBot !== null && sheetBot !== undefined && !wide;
+  // Nothing behind the open sheet is seen.
+  const toSee = (channel?.unread ?? 0) > 0 && !sheetOpen;
+  const { ref: logRef, onScroll, toEnd } = useLog(messages, toSee, {
     onOlder: () => {
       if (history?.hasOlder && !state.pageRefusals.has(channelId)) client.readOlder(channelId);
     },
@@ -76,7 +79,6 @@ export function Conversation({ state, channelId, wide, onBack }: { state: Client
   const ended = state.ended.filter((e) => e.request.channelId === channelId);
   const endedAfter = (messageId: MessageId | null) =>
     ended.filter((e) => e.after === messageId).map((e) => <EndedLine key={e.request.requestId} ended={e} state={state} />);
-  const sheetBot = sheetFor && botById(state, sheetFor.botId);
 
   return (
     <section className="conversation" aria-label={t.conversation.messages(name)}>
@@ -168,7 +170,7 @@ export function Conversation({ state, channelId, wide, onBack }: { state: Client
         }}
       />
 
-      {sheetFor && sheetBot && !wide && <RequestSheet key={sheetFor.requestId} bot={sheetBot} request={sheetFor} state={state} onClose={() => setSheetFor(null)} />}
+      {sheetFor && sheetOpen && <RequestSheet key={sheetFor.requestId} bot={sheetBot} request={sheetFor} state={state} onClose={() => setSheetFor(null)} />}
     </section>
   );
 }
@@ -176,9 +178,10 @@ export function Conversation({ state, channelId, wide, onBack }: { state: Client
 /**
  * Where the owner is in the log. At the end, it follows what arrives. Anywhere else, the first
  * message on screen keeps its place whatever is added above or below it. And the newest whole
- * message on screen, in a page the owner can see, is the one they read up to.
+ * message on screen, in a page the owner can see, is the one they read up to. `toSee`: there are
+ * unread messages, and nothing covers the log.
  */
-function useLog(messages: readonly Message[], unread: boolean, on: { onOlder: () => void; onSeen: (messageId: MessageId) => void }) {
+function useLog(messages: readonly Message[], toSee: boolean, on: { onOlder: () => void; onSeen: (messageId: MessageId) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
   const place = useRef<{ id: string; top: number } | null>(null);
@@ -191,7 +194,7 @@ function useLog(messages: readonly Message[], unread: boolean, on: { onOlder: ()
   };
   const see = () => {
     const log = ref.current;
-    if (log === null || !unread || document.visibilityState !== "visible") return;
+    if (log === null || !toSee || document.visibilityState !== "visible") return;
     const end = log.getBoundingClientRect().bottom;
     const seen = rows(log).findLast((row) => row.dataset.writing === undefined && row.getBoundingClientRect().bottom <= end + 1);
     if (seen?.dataset.message !== undefined) on.onSeen(seen.dataset.message as MessageId);
@@ -214,7 +217,7 @@ function useLog(messages: readonly Message[], unread: boolean, on: { onOlder: ()
   useEffect(() => {
     latest.current = see;
   });
-  useEffect(() => latest.current(), [messages, unread]);
+  useEffect(() => latest.current(), [messages, toSee]);
   useEffect(() => {
     const visible = () => latest.current();
     document.addEventListener("visibilitychange", visible);
@@ -238,9 +241,9 @@ function useLog(messages: readonly Message[], unread: boolean, on: { onOlder: ()
 }
 
 /**
- * What the live region says, and whether a message is still being written. The newest message that
- * is not the owner's, and the newest request, are read out once each, when whole and after
- * `ANNOUNCE_QUIET_MS` with nothing newer. What was there when the history first arrived is never
+ * What the live region says, and whether a message is still being written. The newest request is
+ * read out at once. The newest message that is not the owner's is read out when whole and after
+ * `ANNOUNCE_QUIET_MS` with nothing newer. Each once. What was there when the history first arrived is never
  * read out. `last` is null until then.
  */
 function useAnnouncement(state: ClientState, last: Message | undefined | null, requests: readonly RequestSummary[]): { text: string; busy: boolean } {
@@ -252,13 +255,15 @@ function useAnnouncement(state: ClientState, last: Message | undefined | null, r
   const newMessage = done !== null && words !== null && !busy && last?.messageId !== done.message;
   const known = done?.requests.split(" ") ?? [];
   const asked = done === null ? undefined : requests.findLast((r) => !known.includes(r.requestId));
+  const asking = asked !== undefined;
   const text = asked ? askedAloud(state, asked) : newMessage ? words : null;
-  const message = newMessage ? last?.messageId : done?.message;
+  // A request goes before the newest message, which is still to be read out after it.
+  const message = newMessage && !asking ? last?.messageId : done?.message;
   useEffect(() => {
     if (text === null) return;
-    const timer = setTimeout(() => setDone({ message, requests: open, text }), ANNOUNCE_QUIET_MS);
+    const timer = setTimeout(() => setDone({ message, requests: open, text }), asking ? 0 : ANNOUNCE_QUIET_MS);
     return () => clearTimeout(timer);
-  }, [text, message, open]);
+  }, [text, message, open, asking]);
   return { text: done?.text ?? "", busy };
 }
 

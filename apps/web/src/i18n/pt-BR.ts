@@ -100,8 +100,10 @@ export const ptBR = {
     notRead: (reason: string) => `O pedido inteiro não veio. ${reason}`,
     retry: "Tentar de novo",
     detail: (name: string) => `O que ${name} pede, inteiro`,
-    readToEnd: "Vá até o fim do pedido para poder aprovar.",
-    answerToEnd: "Vá até o fim do pedido para poder responder.",
+    readToEnd: "Veja o pedido inteiro, do começo ao fim, para poder aprovar.",
+    answerToEnd: "Veja o pedido inteiro, do começo ao fim, para poder responder.",
+    offline: "Sem conexão. Para aprovar, o pedido precisa ser lido de novo quando ela voltar.",
+    offlineReply: "Sem conexão. Para responder, o pedido precisa ser lido de novo quando ela voltar.",
     command: "Comando que vai rodar",
     reads: (n: number) => count(n, "arquivo que vai ser lido", "arquivos que vão ser lidos"),
     changes: (n: number) => count(n, "arquivo que vai mudar", "arquivos que vão mudar"),
@@ -143,6 +145,8 @@ export const ptBR = {
     taskCancelled: "A tarefa foi cancelada",
     unknown: "O pedido terminou de um jeito que esta versão não conhece",
     missed: "O pedido terminou enquanto você estava sem conexão",
+    /** Too many ended after it for this client to remember how. */
+    forgotten: "Este pedido já terminou",
   },
   refusal: {
     unknownCommand: "O serviço não conhece essa ação.",

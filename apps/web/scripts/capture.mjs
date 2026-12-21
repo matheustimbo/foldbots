@@ -2,13 +2,14 @@
 // The visual check: serves the mock build, captures every screen and state at 390 x 844 and
 // 1440 x 900, measures the layout against the tokens, and walks it by keyboard. Then the text bots
 // choose: an unbroken run, a very long request, an override, at 390 px, at 200% zoom, and with a
-// large default font.
+// large default font. Then the approval lock at many window sizes (approval-lock.mjs).
 // Usage: pnpm build:mock && node scripts/capture.mjs <out dir> [chromium path]
 // Writes PNGs and measures.json to <out dir>. Never writes inside the repository.
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
+import { approvalLock, readWhole } from "./approval-lock.mjs";
 
 const [out, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
 if (!out) throw new Error("usage: capture.mjs <out dir> [chromium path]");
@@ -88,9 +89,6 @@ try {
       return bad;
     });
   const expectNoOverflow = async (p, label) => checks.push({ label: `${label}: no chosen text leaves its box`, actual: await overflows(p), expected: [] });
-
-  /** Scrolls a request's detail to its end, which an approval waits for. */
-  const readToEnd = (p) => p.locator(".request-detail").evaluate((el) => (el.scrollTop = el.scrollHeight));
 
   // Phone
   const phone = await page(390, 844);
@@ -252,7 +250,7 @@ try {
 
   await desk.goto(`${base}?scenario=requests#/c/channel-bot-coral`);
   await desk.getByRole("log").getByRole("button", { name: "Enviar resposta" }).waitFor();
-  await readToEnd(desk);
+  await readWhole(desk);
   await desk.getByRole("log").getByRole("button", { name: "Enviar resposta" }).click();
   await desk.getByText("Falta responder esta pergunta.").waitFor();
   await shot(desk, "requests-desktop-question-missing");
@@ -301,7 +299,7 @@ try {
   const summary = await hostile.locator(".sheet .request-detail").evaluate((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }));
   checks.push({ label: "sheet: the unbroken request wraps, no sideways scroll", actual: summary.scrollWidth <= summary.clientWidth, expected: true });
   await expectNoOverflow(hostile, "hostile sheet 390");
-  await readToEnd(hostile);
+  await readWhole(hostile);
   await hostileSheet.getByRole("button", { name: "Aprovar", exact: true }).click();
   // A window short enough for the conversation to scroll.
   await hostile.getByRole("dialog").waitFor({ state: "detached" });
@@ -395,6 +393,9 @@ try {
   await shot(large, "large-font-03-sheet");
   await expectNoOverflow(large, "large-font sheet");
   await large.context().close();
+
+  // Last, and alone: it opens several windows at once.
+  checks.push(...(await approvalLock(page, base)));
 } finally {
   await browser.close();
   process.kill(-server.pid, "SIGTERM");

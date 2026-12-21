@@ -2,7 +2,7 @@
 // what the bot says of itself stands under the bot's name. Nothing is cut, and every character
 // that could hide or reorder the rest is written out.
 import type { BotRequest } from "@foldbots/client-contract";
-import { useId, type ReactNode } from "react";
+import { memo, useId, type ReactNode } from "react";
 import { t } from "../i18n/index.ts";
 import { Icon } from "./Icon.tsx";
 import { QuestionFields, type Draft } from "./Questions.tsx";
@@ -15,7 +15,8 @@ export interface QuestionDrafts {
   readonly onChange: (index: number, draft: Draft) => void;
 }
 
-export function RequestDetailView({ request, botName, questions }: { request: BotRequest; botName: string; questions: QuestionDrafts }) {
+/** Drawn once per read, and when the owner fills in an answer: a request can hold 80 paths, and a bot that writes renders its card 20 times a second. */
+export const RequestDetailView = memo(function RequestDetailView({ request, botName, questions }: { request: BotRequest; botName: string; questions: QuestionDrafts }) {
   const { detail, reason } = request;
   const { claims } = t.request;
   const why = reason !== null && ([claims.reason, <Said key="reason">{inFull(reason)}</Said>] as const);
@@ -97,7 +98,7 @@ export function RequestDetailView({ request, botName, questions }: { request: Bo
       );
     case "questions":
       return (
-        <>
+        <Claims botName={botName} rows={[why]}>
           {detail.questions.map((question, i) => (
             <QuestionFields
               key={i}
@@ -107,8 +108,7 @@ export function RequestDetailView({ request, botName, questions }: { request: Bo
               onChange={(draft) => questions.onChange(i, draft)}
             />
           ))}
-          <Claims botName={botName} rows={[why]} />
-        </>
+        </Claims>
       );
     case "$unknown":
       return (
@@ -118,7 +118,7 @@ export function RequestDetailView({ request, botName, questions }: { request: Bo
         </>
       );
   }
-}
+});
 
 /** What the service knows it will run or touch. */
 function Facts({ heading, children }: { heading: string; children: ReactNode }) {
@@ -133,24 +133,27 @@ function Facts({ heading, children }: { heading: string; children: ReactNode }) 
   );
 }
 
-/** What only the bot says. */
-function Claims({ botName, rows }: { botName: string; rows: readonly (readonly [string, ReactNode] | false)[] }) {
+/** What only the bot says. `children` come before the rows. */
+function Claims({ botName, rows, children }: { botName: string; rows: readonly (readonly [string, ReactNode] | false)[]; children?: ReactNode }) {
   const id = useId();
   const said = rows.filter((row) => row !== false);
-  if (said.length === 0) return null;
+  if (said.length === 0 && children === undefined) return null;
   return (
     <div role="group" aria-labelledby={id} className="claims">
       <p id={id} className="claims-by fb-text-request-kind wraps">
         {t.request.says(isolate(botName))}
       </p>
-      <dl className="fb-text-preview">
-        {said.map(([label, value]) => (
-          <div key={label}>
-            <dt className="fb-text-small muted">{label}</dt>
-            <dd>{value}</dd>
-          </div>
-        ))}
-      </dl>
+      {children}
+      {said.length > 0 && (
+        <dl className="fb-text-preview">
+          {said.map(([label, value]) => (
+            <div key={label}>
+              <dt className="fb-text-small muted">{label}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
     </div>
   );
 }

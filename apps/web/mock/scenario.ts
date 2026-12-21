@@ -25,9 +25,9 @@ import { OWNER, type MockSeed } from "./service.ts";
  * `away`: the return after time away, with one request waiting. `ordinary`: a day with nothing
  * waiting. `requests`: a request of each kind, one of a kind this build does not know, a long
  * history, a message that failed, and a channel with two bots. `hostile`: bots that choose
- * hostile text.
+ * hostile text. `pair`: one bot with two requests, one above the other.
  */
-export const scenarioNames = ["away", "ordinary", "requests", "hostile"] as const;
+export const scenarioNames = ["away", "ordinary", "requests", "hostile", "pair"] as const;
 export type ScenarioName = (typeof scenarioNames)[number];
 
 export const BENTO = BotId("bot-bento");
@@ -40,6 +40,7 @@ export const TOME = BotId("bot-tome");
 export const channelOf = (botId: BotId) => ChannelId(`channel-${botId}`);
 export const TEAM = ChannelId("channel-team");
 export const PENDING = BotRequestId("request-heic-push");
+export const SECOND = BotRequestId("request-tags-push");
 
 const look = (shape: Look["shape"], color: Look["color"], eyes: Look["eyes"], mouth: Look["mouth"], cheek: Look["cheek"], temperament: Look["temperament"]): Look => ({
   shape,
@@ -108,6 +109,11 @@ export function scenario(name: ScenarioName, now: Date = new Date()): MockSeed {
       return everyRequest(at);
     case "hostile":
       return hostile(at);
+    case "pair": {
+      const seed = returnHome(true, at);
+      const second = request(SECOND, BENTO, at(3), { kind: "runCommand", command: CommandLine("git push --tags"), directory: null, destination: [] }, { summary: ClaimedSummary("Posso enviar as tags?") });
+      return { ...seed, requests: [...seed.requests, second] };
+    }
   }
 }
 

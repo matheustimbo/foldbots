@@ -1,8 +1,8 @@
 // A bot's request in the bot's own voice (card A, "Fala do bot"): the balloon takes the bot's
 // colour, and its tip points at the bot. The heading is the service's; the line under it is the
 // bot's, shown as the bot's. An approval is offered only under the whole of what it approves.
-import type { Bot, BotRequestId, Look, RequestSummary } from "@foldbots/client-contract";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import type { Bot, BotRequestId, Look, Question, RequestSummary } from "@foldbots/client-contract";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { Choice } from "../core/client.ts";
 import { channelById, offeredAnswers, type Approving, type ClientState, type EndedRequest, type Refusing, type RequestDetailRead } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
@@ -12,6 +12,7 @@ import { colorOf } from "./face.ts";
 import { Icon } from "./Icon.tsx";
 import { NOTE_MAX, emptyDraft, repliesOf, unanswered, type Draft } from "./Questions.tsx";
 import { RequestDetailView } from "./RequestDetail.tsx";
+import { useSeenWhole } from "./seen.ts";
 import { Said, displayName, inFull, isolate } from "./text.tsx";
 import { clockTime, shortTime } from "./time.ts";
 import { endedText, refusalText } from "./words.ts";
@@ -197,10 +198,20 @@ function AnswerStatus({ state, requestId }: { state: ClientState; requestId: Bot
   );
 }
 
+const noQuestions: readonly Question[] = [];
+
+/** What an approval still waits for. */
+function waitingFor(state: ClientState, requestId: BotRequestId, asks: boolean): string {
+  if (state.status !== "live") return asks ? t.request.offlineReply : t.request.offline;
+  if (state.details.has(requestId)) return asks ? t.request.answerToEnd : t.request.readToEnd;
+  const refusal = state.requestRefusals.get(requestId);
+  return refusal === undefined ? t.request.loading : t.request.notRead(refusalText(refusal));
+}
+
 /**
  * The whole request, read from the service while this is on screen, and under it the answers it
  * takes. The detail scrolls in its own region, before the answers in reading and keyboard order;
- * an approval stays off until the owner reached its end. `lead` comes first, and scrolls with it.
+ * an approval stays off until all of it was on screen since this read. `lead` comes first, and scrolls with it.
  */
 function Ask({ request, bot, state, lead, onAnswered }: { request: RequestSummary; bot: Bot; state: ClientState; lead?: ReactNode; onAnswered?: () => void }) {
   const client = useClient();
@@ -213,18 +224,13 @@ function Ask({ request, bot, state, lead, onAnswered }: { request: RequestSummar
   const answer = state.answers.get(requestId);
 
   const region = useRef<HTMLDivElement>(null);
-  const [seen, setSeen] = useState<RequestDetailRead | null>(null);
+  const seenWhole = useSeenWhole(region, fresh);
   const [drafts, setDrafts] = useState<readonly Draft[]>([]);
   const [tried, setTried] = useState(false);
-  const look = () => {
-    const el = region.current;
-    if (el !== null && fresh !== undefined && el.scrollHeight - el.scrollTop - el.clientHeight <= 1) setSeen(fresh);
-  };
-  // A short request is whole on screen at once. Read again, it is a new read, with a token of its own.
-  useLayoutEffect(look, [fresh]);
 
-  const questions = read?.request.detail.kind === "questions" ? read.request.detail.questions : [];
-  const missing = tried ? unanswered(questions, drafts) : [];
+  const questions = read?.request.detail.kind === "questions" ? read.request.detail.questions : noQuestions;
+  const fill = useCallback((index: number, draft: Draft) => setDrafts((all) => questions.map((_, i) => (i === index ? draft : (all[i] ?? emptyDraft)))), [questions]);
+  const fields = useMemo(() => ({ drafts, missing: tried ? unanswered(questions, drafts) : [], onChange: fill }), [questions, drafts, tried, fill]);
 
   const choose = (choice: Exclude<Approving | Refusing, "denyWithNote">) => {
     let made: Choice;
@@ -264,21 +270,17 @@ function Ask({ request, bot, state, lead, onAnswered }: { request: RequestSummar
   const open = answer === undefined || (answer.status === "failed" && answer.refusal !== "requestEnded" && answer.refusal !== "notFound");
   return (
     <>
-      <div ref={region} className="request-detail" role="group" tabIndex={0} aria-label={t.request.detail(bot.name)} onScroll={look}>
+      <div ref={region} className="request-detail" role="group" tabIndex={0} aria-label={t.request.detail(bot.name)}>
         {lead}
-        <RequestDetailView
-          request={read.request}
-          botName={bot.name}
-          questions={{ drafts, missing, onChange: (index, draft) => setDrafts((all) => questions.map((_, i) => (i === index ? draft : (all[i] ?? emptyDraft)))) }}
-        />
+        <RequestDetailView request={read.request} botName={bot.name} questions={fields} />
       </div>
       <AnswerStatus state={state} requestId={requestId} />
       {open && (
         <Answers
           read={read}
           botName={bot.name}
-          ready={fresh !== undefined && seen === fresh}
-          waiting={fresh === undefined ? (refusal === undefined ? t.request.loading : t.request.notRead(refusalText(refusal))) : questions.length > 0 ? t.request.answerToEnd : t.request.readToEnd}
+          ready={seenWhole}
+          waiting={waitingFor(state, requestId, questions.length > 0)}
           onChoose={choose}
           onNote={(note) => {
             if (client.answer(requestId, { answer: "denyWithNote", note })) onAnswered?.();
@@ -394,6 +396,7 @@ export function RequestSheet({ bot, request, state, onClose }: { bot: Bot; reque
     return () => dialog.close();
   }, []);
   const ended = state.ended.find((e) => e.request.requestId === request.requestId);
+  const open = state.requests.some((r) => r.requestId === request.requestId);
   return (
     <dialog
       ref={ref}
@@ -421,11 +424,11 @@ export function RequestSheet({ bot, request, state, onClose }: { bot: Bot; reque
           </button>
         </header>
         <Title request={request} id={titleId} sheet />
-        {ended !== undefined ? (
+        {ended !== undefined || !open ? (
           <>
             <Summary request={request} bot={bot} />
             <p className="fb-text-status support" role="status">
-              {endedText(ended, state.clientId)}
+              {ended === undefined ? t.ended.forgotten : endedText(ended, state.clientId)}
             </p>
             <button type="button" className="button button-secondary fb-text-button" onClick={onClose}>
               {t.request.close}
