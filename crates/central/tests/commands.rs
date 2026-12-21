@@ -278,8 +278,14 @@ async fn an_owner_ahead_of_a_bot_by_too_much_hears_busy() {
 
 #[tokio::test]
 async fn pages_walk_back_through_the_whole_history_without_a_hole() {
+    // A last page that is short, and one that is full with nothing older.
+    for count in [2 * bounds::PAGE_MAX + 3, 2 * bounds::PAGE_MAX] {
+        walk_back(count).await;
+    }
+}
+
+async fn walk_back(count: usize) {
     let mut seed = seed();
-    let count = 2 * bounds::PAGE_MAX + 3;
     seed.channels[0].history = (0..count)
         .map(|n| a_message(&format!("m_{n}"), None, &format!("{n}")))
         .collect();
@@ -289,6 +295,7 @@ async fn pages_walk_back_through_the_whole_history_without_a_hole() {
     let mut before = None;
     loop {
         let page = client.page("ch_bento", before.as_ref()).await;
+        assert!(!page.messages.is_empty(), "an empty page was promised");
         let texts = page.messages.iter().map(|m| m.text.as_str().to_owned());
         seen.splice(..0, texts);
         before = page.messages.first().map(|m| m.message_id.clone());

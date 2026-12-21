@@ -418,18 +418,19 @@ async fn what_waits_for_all_connections_is_bounded_and_the_slowest_goes_first() 
 #[tokio::test]
 async fn a_client_behind_on_its_replies_hears_busy_before_it_is_cut() {
     let world = limited(fast_bots(Limits {
-        busy_past_bytes: 1,
+        // Far more than a state, and far less than one page of what follows.
+        busy_past_bytes: 64 << 10,
         frames_per_second: 10_000,
         ..Limits::default()
     }))
     .await;
-    let mut quiet = world.client("quiet").await;
     for n in 0..16 {
         let name = format!("m{n}");
         let text = "\u{1}".repeat(bounds::MESSAGE_TEXT_MAX);
         world.wrote(&name, 0, &text).await;
         world.finished(&name).await;
     }
+    let mut quiet = world.client("quiet").await;
     let mut greedy = world.client("greedy").await;
     let pages: Vec<_> = (0..400)
         .map(|_| {

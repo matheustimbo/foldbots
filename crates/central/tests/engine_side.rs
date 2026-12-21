@@ -627,20 +627,21 @@ async fn an_engine_that_is_down_or_hangs_gets_every_delivery_later_in_order() {
 #[tokio::test]
 async fn a_bot_that_floods_is_slowed_to_its_rate_and_loses_nothing() {
     let limits = Limits {
-        reports_per_second: 100,
+        reports_per_second: 10,
         ..Limits::default()
     };
     let world = World::with(seed(), limits, Timing::default()).await;
     let mut client = world.client("web").await;
     let started = tokio::time::Instant::now();
-    for n in 0..150u64 {
+    for n in 0..30u64 {
         world.wrote("flood", n, "x").await;
     }
-    // One second's worth at once, the next 50 at 100 per second.
-    assert!(started.elapsed() >= Duration::from_millis(480));
+    // One second's worth at once, the next 20 at 10 per second. Without the rate, 30 commits
+    // take a small part of that.
+    assert!(started.elapsed() >= Duration::from_millis(1_950));
     world.finished("flood").await;
     let message = last_message(&mut client).await;
-    assert_eq!(message.text.as_str(), "x".repeat(150));
+    assert_eq!(message.text.as_str(), "x".repeat(30));
 }
 
 #[tokio::test]
@@ -672,4 +673,42 @@ async fn a_flood_of_reports_delays_a_command_by_at_most_one_of_them() {
     }
     let after = client.state().await.position.0 - base;
     assert!(after > 8, "the flood never came: {after} events");
+}
+
+#[tokio::test]
+async fn a_flood_of_one_bot_delays_another_bot_by_at_most_one_report() {
+    let world = World::new().await;
+    let mut client = world.client("web").await;
+    world.gate.freeze();
+    let mut reports = tokio::task::JoinSet::new();
+    let mut send = |bot: BotId, activity: BotActivity| {
+        let engine = world.reports();
+        reports.spawn(async move { engine.report(&bot, Report::Activity(activity)).await });
+    };
+    for n in 0..64 {
+        send(
+            bento(),
+            [BotActivity::Thinking, BotActivity::Working][n % 2].clone(),
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    send(lola(), BotActivity::Working);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    world.gate.thaw();
+    let mut before = 0;
+    loop {
+        let changed = |e: &Event| match e {
+            Event::BotActivityChanged(c) => Some(c.bot_id.clone()),
+            _ => None,
+        };
+        if client.event(changed).await == lola() {
+            break;
+        }
+        before += 1;
+    }
+    // The one the core held when it froze, and one turn of the other bot's lane.
+    assert!(before <= 2, "{before} reports of the other bot went first");
+    while let Some(taken) = reports.join_next().await {
+        taken.expect("joined").expect("taken");
+    }
 }
