@@ -59,22 +59,23 @@
 //!   `keyring-exchange`). `/proc/keys` and `/proc/key-users` are covered with `/dev/null` on a
 //!   `nodev` mount, so opening them fails with `EACCES` and neither the names of the keys it
 //!   could see nor the owner's key counts show (`key-list`, `key-users`). The fscrypt ioctl has
-//!   no probe target: this machine's filesystems are btrfs, which answers `ENOTTY` either way;
-//!   the unit tests and a call on a descriptor that is not open, `EBADF` without the filter and
-//!   `ENOTTY` with it, show the filter answers first.
+//!   no probe target: this machine's filesystems are btrfs, which answers `ENOTTY` either way.
+//!   The unit tests, and a call by hand on a descriptor that is not open, `EBADF` without the
+//!   filter and `ENOTTY` with it, show the filter answers before the kernel looks.
 //!
 //!   One way to a key stays open, by description, not by serial: fscrypt v1. On a filesystem
 //!   with encryption on (ext4 or f2fs with the feature, UBIFS, Ceph), the bot can give an empty
 //!   folder it owns a v1 policy naming any descriptor, without privilege, and the kernel then
 //!   looks up the `logon` key `fscrypt:<descriptor>` in the jail's keyrings, the launcher's
-//!   session keyring among them, to encrypt the folder's files. The bot can use such a key that
+//!   session keyring among them, to encrypt the folder's files; it does the same when the bot
+//!   opens a file in a bound folder already encrypted with v1. The bot can use such a key that
 //!   way, and tell whether it exists, but never read it. Untested: this machine has no such
 //!   filesystem. Every other key lookup in the kernel's source (7.3.6) the jail cannot start: it
 //!   comes from mounting a filesystem (Ceph, CIFS, NFS, AFS, eCryptfs, UBIFS, and the DNS
 //!   resolver they call), from a device or root's own setup (dm-crypt, dm-verity, NVMe,
 //!   integrity, crash dumps), from the TLS handshake's netlink family, which needs
-//!   `CAP_NET_ADMIN`, or from a privileged BPF program. `socketpair` of the refused families
-//!   makes no descriptor: both answer `EOPNOTSUPP`.
+//!   `CAP_NET_ADMIN`, or from a privileged BPF program. `socketpair` makes no socket of the
+//!   refused families: neither has pairs (`sock_no_socketpair`), and both fail (measured).
 //! - **No further user namespace** (`userns`), so the bot cannot unmount or remount its way
 //!   around a read-only bind.
 //! - **Only the named environment** (`env-secret`), checked in its own environment and in every
@@ -167,7 +168,8 @@
 //!   earlier run, can change in between can change what is bound. A socket that appears in a
 //!   bound path later, or deeper than its top level, accepts connections from inside: a mount,
 //!   read-only or not, does not stop `connect`. A socket the bot leaves at the top of its project
-//!   or state folder stops the next [`Jail::new`] until someone removes it.
+//!   or state folder stops the next [`Jail::new`] until someone removes it; a link there that
+//!   does not resolve does not.
 //! - **`--die-with-parent` follows the thread.** It is the parent death signal, which fires when
 //!   the thread that started bubblewrap ends, not only its process.
 //! - **The entry has no deadline.** A connection keeps its slot until both of its directions
@@ -178,8 +180,8 @@
 //!   page dates none of `--as-pid-1`, `--seccomp`, `--disable-userns`, `--unshare-cgroup` and
 //!   `--hostname`, so the probe fails first, saying which, when `bwrap --help` does not list
 //!   one of them or `--args`. Bubblewrap 0.12.0 fixed symlinks followed out of the sandbox
-//!   during setup (GHSA-pxhw-h44j-8pfx); an older one is safe only with that fix backported. Not with a setuid bubblewrap, not on
-//!   aarch64, and not on macOS or Windows.
+//!   during setup (GHSA-pxhw-h44j-8pfx); an older one is safe only with that fix backported.
+//!   Not with a setuid bubblewrap, not on aarch64, and not on macOS or Windows.
 //!
 //! # What the caller must do
 //!
