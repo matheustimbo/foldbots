@@ -7,7 +7,7 @@ use crate::ids::{
 };
 use crate::model::{
     AssetUrl, AttachmentKind, CommandReceipt, Project, ProviderInstance, SearchResult, Settings,
-    ThreadProjection, ThreadStreamItem, UploadUrl,
+    ThreadOnly, ThreadProjection, ThreadStreamItem, UploadUrl,
 };
 use crate::requests::{
     Answer, ApprovalDecision, FreeText, PendingRequest, PendingRequests, RequestStreamItem,
@@ -112,6 +112,28 @@ impl GetThreadProjection {
 impl Rpc for GetThreadProjection {
     const TAG: &'static str = "orchestration.getThreadProjection";
     type Response = ThreadProjection;
+}
+
+/// The thread's summary alone: its project and title, with none of its messages.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetThreadSummary {
+    thread_id: ThreadId,
+    fields: [&'static str; 0],
+}
+
+impl GetThreadSummary {
+    pub fn new(thread_id: ThreadId) -> Self {
+        Self {
+            thread_id,
+            fields: [],
+        }
+    }
+}
+
+impl Rpc for GetThreadSummary {
+    const TAG: &'static str = "orchestration.getThreadProjection";
+    type Response = ThreadOnly;
 }
 
 /// The requests a thread waits on, each with what it asks.

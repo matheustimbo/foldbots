@@ -1,0 +1,299 @@
+//! The node's policy file: per bot, which projects it may reach, what it may do there, and how
+//! many threads it may launch.
+//!
+//! ```json
+//! {
+//!   "format": 1,
+//!   "revision": 7,
+//!   "bots": {
+//!     "green": {
+//!       "launch_budget": 2,
+//!       "projects": { "p-green": ["read", "launch"], "p-common": ["read"] }
+//!     }
+//!   }
+//! }
+//! ```
+//!
+//! A project whose access list is empty reads as if it were not named: the bot does not reach it.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::OpenOptions;
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::sync::Arc;
+
+use node::BotId;
+use rustix::fs::OFlags;
+use rustix::io::Errno;
+use serde::Deserialize;
+
+use crate::engine::ProjectId;
+
+/// The one file format this broker reads.
+pub const POLICY_FORMAT: u64 = 1;
+/// A policy file over this many bytes is not read.
+pub const MAX_POLICY_FILE: u64 = 1024 * 1024;
+
+/// What a bot may do in one project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Access {
+    /// List the project's threads and read them.
+    Read,
+    /// Start threads in the project, within the bot's launch budget.
+    Launch,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    format: u64,
+    revision: u64,
+    bots: BTreeMap<String, BotFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BotFile {
+    launch_budget: u32,
+    projects: BTreeMap<ProjectId, BTreeSet<Access>>,
+}
+
+/// A parsed policy. Only [`Policy::parse`] makes one, so a policy in hand is a valid one.
+#[derive(Clone, Debug)]
+pub struct Policy {
+    revision: u64,
+    /// The file's bytes, at most [`MAX_POLICY_FILE`], so a changed file that kept its revision is
+    /// told apart exactly, with no hash whose algorithm could change.
+    bytes: Arc<[u8]>,
+    bots: HashMap<BotId, BotPolicy>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct BotPolicy {
+    pub(crate) launch_budget: u32,
+    pub(crate) projects: BTreeMap<ProjectId, BTreeSet<Access>>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PolicyError {
+    #[error("cannot read the policy file: {0}")]
+    Read(std::io::ErrorKind),
+    #[error("the policy file is not a regular file")]
+    NotAFile,
+    #[error("the policy file is over {MAX_POLICY_FILE} bytes")]
+    TooLarge,
+    #[error("the policy file is not valid: {0}")]
+    Invalid(String),
+    #[error("the policy file has format {0}, and this broker reads only format {POLICY_FORMAT}")]
+    Format(u64),
+    #[error("the policy file has revision {offered}, older than revision {seen} already loaded")]
+    Rollback { offered: u64, seen: u64 },
+    #[error("the policy file changed and kept revision {revision}: a change needs a new revision")]
+    SameRevision { revision: u64 },
+}
+
+impl Policy {
+    pub fn parse(bytes: &[u8]) -> Result<Self, PolicyError> {
+        let file: File =
+            serde_json::from_slice(bytes).map_err(|e| PolicyError::Invalid(e.to_string()))?;
+        if file.format != POLICY_FORMAT {
+            return Err(PolicyError::Format(file.format));
+        }
+        let mut bots = HashMap::new();
+        for (name, bot) in file.bots {
+            if name.is_empty() {
+                return Err(PolicyError::Invalid("a bot with an empty name".into()));
+            }
+            // A project with an empty access list reads as no entry, so emptying a list revokes
+            // the project like removing it does.
+            let projects = bot
+                .projects
+                .into_iter()
+                .filter(|(_, granted)| !granted.is_empty())
+                .collect();
+            bots.insert(
+                BotId::new(name),
+                BotPolicy {
+                    launch_budget: bot.launch_budget,
+                    projects,
+                },
+            );
+        }
+        Ok(Self {
+            revision: file.revision,
+            bytes: bytes.into(),
+            bots,
+        })
+    }
+
+    /// Reads and parses the file at `path`: a regular file, not a symlink, of at most
+    /// [`MAX_POLICY_FILE`] bytes.
+    pub fn read(path: &Path) -> Result<Self, PolicyError> {
+        // `O_NOFOLLOW` refuses a symlink at the path. `O_NONBLOCK` keeps a FIFO from blocking the
+        // open and `O_NOCTTY` a terminal from becoming this process's; neither changes how a
+        // regular file reads. The checks below read the open file, so the file checked is the
+        // file read.
+        let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(flags.bits() as i32)
+            .open(path)
+            .map_err(|e| match Errno::from_io_error(&e) {
+                Some(Errno::LOOP) => PolicyError::NotAFile,
+                _ => PolicyError::Read(e.kind()),
+            })?;
+        let meta = file.metadata().map_err(|e| PolicyError::Read(e.kind()))?;
+        if !meta.is_file() {
+            return Err(PolicyError::NotAFile);
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_POLICY_FILE + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| PolicyError::Read(e.kind()))?;
+        if bytes.len() as u64 > MAX_POLICY_FILE {
+            return Err(PolicyError::TooLarge);
+        }
+        Self::parse(&bytes)
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The bytes the policy was parsed from.
+    pub(crate) fn bytes(&self) -> &Arc<[u8]> {
+        &self.bytes
+    }
+
+    pub(crate) fn bot(&self, bot: &BotId) -> Option<&BotPolicy> {
+        self.bots.get(bot)
+    }
+
+    /// Whether `bot` has any access to `project`. An authorization lives only as long as this
+    /// holds.
+    pub(crate) fn reaches(&self, bot: &BotId, project: &ProjectId) -> bool {
+        self.bot(bot)
+            .is_some_and(|p| p.projects.contains_key(project))
+    }
+}
+
+impl BotPolicy {
+    pub(crate) fn may(&self, project: &ProjectId, access: Access) -> bool {
+        self.projects
+            .get(project)
+            .is_some_and(|granted| granted.contains(&access))
+    }
+
+    pub(crate) fn readable(&self) -> impl Iterator<Item = &ProjectId> {
+        self.projects
+            .iter()
+            .filter(|(_, granted)| granted.contains(&Access::Read))
+            .map(|(project, _)| project)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> Result<Policy, PolicyError> {
+        Policy::parse(text.as_bytes())
+    }
+
+    #[test]
+    fn a_policy_names_projects_and_what_each_bot_may_do_there() {
+        let policy = parse(
+            r#"{"format":1,"revision":3,"bots":{"green":{"launch_budget":2,
+                "projects":{"p-green":["read","launch"],"p-common":["read"]}}}}"#,
+        )
+        .expect("valid");
+        let green = policy.bot(&BotId::new("green")).expect("green");
+        let common = ProjectId::parse("p-common").expect("id");
+        assert!(green.may(&common, Access::Read));
+        assert!(!green.may(&common, Access::Launch));
+        assert_eq!(green.launch_budget, 2);
+        assert_eq!(policy.revision(), 3);
+        assert!(policy.bot(&BotId::new("blue")).is_none());
+    }
+
+    #[test]
+    fn anything_unexpected_makes_the_whole_file_invalid() {
+        for text in [
+            "",
+            "{",
+            r#"{"format":2,"revision":1,"bots":{}}"#,
+            r#"{"format":1,"bots":{}}"#,
+            r#"{"format":1,"revision":1,"bots":{},"extra":1}"#,
+            r#"{"format":1,"revision":1,"bots":{"g":{"launch_budget":1,"projects":{},"x":1}}}"#,
+            r#"{"format":1,"revision":1,"bots":{"g":{"launch_budget":-1,"projects":{}}}}"#,
+            r#"{"format":1,"revision":1,"bots":{"g":{"launch_budget":1,"projects":{"../p":["read"]}}}}"#,
+            r#"{"format":1,"revision":1,"bots":{"g":{"launch_budget":1,"projects":{"p":["write"]}}}}"#,
+            r#"{"format":1,"revision":1,"bots":{"":{"launch_budget":1,"projects":{}}}}"#,
+            r#"{"format":1,"revision":1,"revision":2,"bots":{}}"#,
+            r#"{"format":1,"revision":1,"bots":{"g":{"launch_budget":1,"launch_budget":2,"projects":{}}}}"#,
+            r#"{"format":1,"revision":1,"bots":{"g":{"launch_budget":1,"projects":{"-p":["read"]}}}}"#,
+        ] {
+            assert!(parse(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_repeated_bot_or_project_reads_as_its_last_entry() {
+        let policy = parse(
+            r#"{"format":1,"revision":1,"bots":{
+                "g":{"launch_budget":5,"projects":{"p":["launch"]}},
+                "g":{"launch_budget":1,"projects":{"p":["launch"],"p":["read"]}}}}"#,
+        )
+        .expect("valid");
+        let green = policy.bot(&BotId::new("g")).expect("g");
+        let p = ProjectId::parse("p").expect("id");
+        assert_eq!(green.launch_budget, 1);
+        assert!(green.may(&p, Access::Read) && !green.may(&p, Access::Launch));
+    }
+
+    /// Reads in a thread, so a read that blocks fails the test instead of hanging it.
+    fn read_soon(path: &Path) -> Result<Policy, PolicyError> {
+        let path = path.to_owned();
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(Policy::read(&path)));
+        result
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the read returns")
+    }
+
+    #[test]
+    fn only_a_regular_file_within_the_bound_is_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let valid = r#"{"format":1,"revision":1,"bots":{}}"#;
+        let file = dir.path().join("policy.json");
+        std::fs::write(&file, valid).expect("write");
+        assert!(read_soon(&file).is_ok());
+
+        let link = dir.path().join("link.json");
+        std::os::unix::fs::symlink(&file, &link).expect("symlink");
+        assert!(matches!(read_soon(&link), Err(PolicyError::NotAFile)));
+
+        let fifo = dir.path().join("fifo.json");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o600),
+            0,
+        )
+        .expect("mkfifo");
+        assert!(matches!(read_soon(&fifo), Err(PolicyError::NotAFile)));
+
+        assert!(matches!(read_soon(dir.path()), Err(PolicyError::NotAFile)));
+
+        let mut padded = valid.as_bytes().to_vec();
+        padded.resize(usize::try_from(MAX_POLICY_FILE).expect("fits"), b' ');
+        std::fs::write(&file, &padded).expect("write");
+        assert!(read_soon(&file).is_ok(), "a file of exactly the bound");
+        padded.push(b' ');
+        std::fs::write(&file, &padded).expect("write");
+        assert!(matches!(read_soon(&file), Err(PolicyError::TooLarge)));
+    }
+}

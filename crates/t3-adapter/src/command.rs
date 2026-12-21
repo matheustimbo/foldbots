@@ -76,6 +76,8 @@ pub struct MessageDispatch {
 pub enum DispatchMode {
     /// Store the message and prepare its run without starting it.
     DeferStart,
+    /// Store the message and start its run.
+    StartImmediately,
 }
 
 #[cfg(test)]

@@ -280,3 +280,22 @@ apart from one it never made.
   change what it asks under the same item id. The adapter keeps one record per request id, the
   last it saw, and one item per item id, the last it saw, also when one snapshot lists either
   twice; a change to either raises the request again with what it now asks. (unit tests)
+
+## The broker's engine
+
+Checked against stable 0.1.17 only (`engine_contract` in `tests/contract.rs`).
+
+- `t3 thread list --project=<id> --json` prints an array whose entries name the thread
+  `threadId` (not `id`), with `projectId` and `title` among many other fields, and lists only
+  the project's threads. `--project=<id>` and `--project <id>` read the same. A project id T3 Code
+  does not have exits 1. (`a_listing_has_the_shape_the_engine_reads`)
+- `orchestration.getThreadProjection` with `fields: []` answers the thread's summary, its
+  `projectId` among it, and every list field empty, `messages` too. An unknown field name fails
+  with a `Die` cause listing the known ones. (`locating_answers_the_project_and_no_message`)
+- For a thread it does not have, with any `fields` and any id text, it fails with one `Fail`
+  cause: `OrchestrationV2GetThreadProjectionError`, caused by `OrchestratorProjectionError`,
+  caused by `ProjectionStoreThreadNotFoundError`. (`a_missing_thread_is_not_found`)
+- A launch's `thread.create` and `message.dispatch` with `start_immediately` both succeed in a
+  lab with no provider; the thread holds the prompt as its user message. The run it starts has
+  no provider binary to run, so nothing past the stored message is checked.
+  (`a_launch_creates_the_thread_and_its_first_message`)

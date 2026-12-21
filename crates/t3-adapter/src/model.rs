@@ -144,6 +144,12 @@ pub struct ThreadProjection {
     pub messages: Vec<Message>,
 }
 
+/// A thread projection read for its summary alone.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ThreadOnly {
+    pub thread: ThreadSummary,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadSummary {

@@ -1,0 +1,38 @@
+[package]
+name = "broker"
+version = "0.0.0"
+description = "The broker: what a bot may ask the engine to do"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Every dependency here is already in the workspace's lock file.
+[dependencies]
+bytes = "1.12.2"
+http = "1.6.0"
+http-body-util = "0.1.5"
+# The `Body` trait, for the event stream that carries keep-alives.
+hyper = "1.13.1"
+# The exit: `ToolsEndpoint` and `BotId`.
+node = { path = "../node" }
+# Opening the policy file without following a symlink or blocking on a FIFO, as the node's
+# credential reader does. Already in the workspace through `node`.
+rustix = { version = "1.1.6", features = ["fs"] }
+# The policy file and MCP's JSON-RPC.
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["sync", "time"] }
+# Authorization ids that cannot be guessed.
+uuid = { version = "1.29.3", features = ["v4"] }
+
+[dev-dependencies]
+hyper = { version = "1.13.1", features = ["client", "http1"] }
+hyper-util = { version = "0.1.22", features = ["tokio"] }
+tempfile = "3.27.0"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "time", "test-util"] }

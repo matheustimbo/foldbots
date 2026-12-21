@@ -116,6 +116,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "broker"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "node",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1583,7 +1602,11 @@ dependencies = [
 name = "t3-adapter"
 version = "0.0.0"
 dependencies = [
+ "broker",
+ "bytes",
  "futures-util",
+ "http",
+ "node",
  "reqwest",
  "rustix",
  "serde",
