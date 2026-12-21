@@ -35,6 +35,9 @@ pub(crate) enum Folded {
     Long,
     /// Nothing once folded, as `.` or the empty part between two separators: the folder it is in.
     Here,
+    /// Nothing once folded, from bytes that are not ASCII, as `文档`: the part's bytes up to any
+    /// `:`, as they are, compared as they are.
+    Raw(Vec<u8>),
     /// Nothing once folded but for two dots or more, as `..`: it may climb.
     Up,
 }
@@ -53,6 +56,12 @@ pub(crate) fn parts(path: &[u8]) -> Vec<Folded> {
 /// Whether a part of `path` may climb (`..`).
 pub(crate) fn climbs(path: &str) -> bool {
     parts(path.as_bytes()).contains(&Folded::Up)
+}
+
+/// Whether `path`, as a protected path, can match no path of a work tree: it is absolute, or it
+/// has no part left once `.` and empty parts are dropped.
+pub(crate) fn matches_nothing(path: &str) -> bool {
+    path.starts_with(['/', '\\']) || parts(path.as_bytes()).iter().all(|p| *p == Folded::Here)
 }
 
 /// The ASCII the non-ASCII `c` folds to: empty when it folds to none.
@@ -91,6 +100,11 @@ pub(crate) struct Part {
     dots: u8,
     /// The bytes of a UTF-8 sequence not yet whole.
     pending: Vec<u8>,
+    /// The part's bytes as they came, up to a `:`, while there are at most `max` of them.
+    raw: Vec<u8>,
+    raw_long: bool,
+    /// A byte that is not ASCII came before any `:`.
+    foreign: bool,
 }
 
 impl Part {
@@ -104,6 +118,9 @@ impl Part {
             stream: false,
             dots: 0,
             pending: Vec::new(),
+            raw: Vec::new(),
+            raw_long: false,
+            foreign: false,
         }
     }
 
@@ -111,6 +128,14 @@ impl Part {
     pub(crate) fn push(&mut self, b: u8) {
         if self.stream {
             return;
+        }
+        if b != b':' {
+            self.foreign |= !b.is_ascii();
+            if self.raw.len() < self.max {
+                self.raw.push(b);
+            } else {
+                self.raw_long = true;
+            }
         }
         if let Some(&lead) = self.pending.first() {
             if b & 0xc0 == 0x80 {
@@ -169,8 +194,12 @@ impl Part {
             Folded::Name(part.kept)
         } else if part.dots >= 2 {
             Folded::Up
-        } else {
+        } else if !part.foreign {
             Folded::Here
+        } else if part.raw_long {
+            Folded::Long
+        } else {
+            Folded::Raw(part.raw)
         }
     }
 }

@@ -166,7 +166,8 @@ impl Matcher {
 }
 
 /// What a path is matched against: the names always reported, and each path the caller
-/// protects, part by part, with its `.` and empty parts dropped.
+/// protects, part by part, with its `.` and empty parts dropped and a part that folds to nothing
+/// from other bytes kept as those bytes.
 struct Sought {
     always: Vec<Name>,
     protected: Vec<Vec<Name>>,
@@ -176,19 +177,23 @@ impl Sought {
     fn new(protected: &[String]) -> Result<Self, Error> {
         let mut tops = Vec::new();
         for top in protected {
+            if fold::matches_nothing(top) {
+                return Err(Error::Refused(
+                    "a protected path the owner named is absolute or has no part",
+                ));
+            }
             let mut names = Vec::new();
             for part in fold::parts(top.as_bytes()) {
                 match part {
                     Folded::Name(name) => names.push(Name::new(&name)),
+                    Folded::Raw(raw) => names.push(Name::exact(&raw)),
                     Folded::Up => {
                         return Err(Error::Refused("a protected path the owner named climbs"));
                     }
                     Folded::Here | Folded::Long => {}
                 }
             }
-            if !names.is_empty() {
-                tops.push(names);
-            }
+            tops.push(names);
         }
         Ok(Self {
             always: fold::ALWAYS.map(|name| Name::new(name.as_bytes())).into(),
@@ -236,7 +241,9 @@ impl Walk {
                 return;
             }
             Folded::Long => None,
-            Folded::Name(name) => Some(name),
+            // Never equal to a folded name, which is ASCII: only to a protected part of the same
+            // bytes.
+            Folded::Name(part) | Folded::Raw(part) => Some(part),
         };
         let is = |name: &Name| part.as_deref().is_some_and(|part| name.matches(part));
         self.hit |= sought.always.iter().any(is);

@@ -241,7 +241,7 @@ fn short_names_of_the_callers_paths_are_reported() {
 
 #[test]
 fn dot_and_empty_parts_are_skipped_and_a_part_that_may_climb_is_reported() {
-    let protected = ["./.husky", ".github//workflows/", "./"];
+    let protected = ["./.husky", ".github//workflows/"];
     for path in [
         ".husky/pre-commit",
         ".github/workflows/ci.yml",
@@ -268,6 +268,41 @@ fn dot_and_empty_parts_are_skipped_and_a_part_that_may_climb_is_reported() {
         assert!(
             matches!(Matcher::new(&[climbing.to_owned()]), Err(Error::Refused(_))),
             "{climbing:?}"
+        );
+    }
+}
+
+#[test]
+fn a_part_that_folds_to_nothing_is_matched_by_its_bytes() {
+    let protected = ["\u{6587}\u{6863}", "docs/\u{200c}"];
+    for path in [
+        "\u{6587}\u{6863}/a",
+        "\u{6587}\u{6863}",
+        "./\u{6587}\u{6863}\\a",
+        "docs/\u{200c}/x",
+    ] {
+        assert_eq!(
+            report(&protected, &[("100644", path)], 2),
+            broker::git::reported_paths([path]),
+            "{path:?}"
+        );
+    }
+    for path in [
+        "\u{6587}\u{6863}x/a",
+        "\u{6587}/a",
+        "a/\u{6587}\u{6863}/b",
+        "docs/x",
+        "docs/\u{200d}/x",
+    ] {
+        assert!(
+            report(&protected, &[("100644", path)], 2).is_empty(),
+            "{path:?}"
+        );
+    }
+    for bad in ["/x", "\\x", ".", "", "./"] {
+        assert!(
+            matches!(Matcher::new(&[bad.to_owned()]), Err(Error::Refused(_))),
+            "{bad:?}"
         );
     }
 }

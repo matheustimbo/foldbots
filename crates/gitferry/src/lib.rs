@@ -13,8 +13,9 @@
 //! - [`Settings::path`] names folders no bot writes: git and what it starts are found there.
 //! - [`Ferry::new`] is given the broker's deadline for a git call (`broker::Timing::git_deadline`,
 //!   six minutes by default) and refuses one that leaves an import less than
-//!   [`limits::CHECKS_MARGIN`] before [`Limits::owner_time`], and a [`Place::protected`] path with
-//!   a part that climbs (`..`).
+//!   [`limits::CHECKS_MARGIN`] before [`Limits::owner_time`], and a [`Place::protected`] path that
+//!   could match no path: one with a part that climbs (`..`), one that is absolute (`/` or `\`
+//!   first), and one with no part once its `.` and empty parts are dropped (`.`, `./`, empty).
 //! - [`Place::push_env`] is how the caller hands a push what the owner's setup needs, such as the
 //!   variable that reaches an SSH agent or names a credential helper's socket. Nothing else of the
 //!   caller's environment reaches git. The suite pushes only to a local bare repository: a push
@@ -98,14 +99,16 @@
 //! fullwidth letters their ASCII ones), and is dropped when they make none (U+200C, U+FEFF);
 //! then everything from its first `:` on is dropped, and it is taken in ASCII lower case without
 //! trailing dots and spaces. The table comes from the Unicode Character Database 16.0
-//! (`fold/table.py`). A `.` or empty part is skipped. A path is reported when such a part is
+//! (`fold/table.py`). A `.` or empty part is skipped. A part that folds to nothing from bytes
+//! that are not ASCII (`文档`, U+200C alone) is not skipped: it is its bytes up to any `:`, as they
+//! are, which equal no folded name. A path is reported when such a part is
 //! `.gitattributes`, `.gitmodules` or `.lfsconfig`, or could be an NTFS short name of one
 //! (`gitatt~1`, `gi7d29~1`, `lfscon~1`, `~1234567`), at any depth; when its parts begin with the
 //! parts of a path the caller names as protected, read the same way, each part also matched by
 //! what could be its short name (`HUSKY~1`, `HU5E3A~2`, `TOOL~1.JSO`); when a part may climb
 //! (`..`, also after a `\`); or when it is a new or changed symlink or a gitlink. A protected
-//! path the caller names is read the same way, its `.` and empty parts dropped; one with a part
-//! that climbs is refused. Still out: a platform whose folding differs from Unicode's tables, as
+//! path the caller names is read the same way, its `.` and empty parts dropped, so `文档` reports
+//! `文档/a` and no other path; one that could match no path is refused (see above). Still out: a platform whose folding differs from Unicode's tables, as
 //! one on a later Unicode version that maps more code points to ASCII than 16.0 does.
 //! What is shown of a path is bounded (its first and last 1024 bytes here, then
 //! [`broker::git::reported_paths`]: its start and its last part), and the list ends with `…` past

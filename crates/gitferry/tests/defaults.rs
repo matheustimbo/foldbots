@@ -70,6 +70,36 @@ fn a_protected_path_that_climbs_is_refused_when_the_port_is_built() {
 }
 
 #[test]
+fn a_protected_path_that_can_match_nothing_is_refused_when_the_port_is_built() {
+    let lab = Lab::new();
+    let place = |protected: &str| {
+        let place = gitferry::Place {
+            bot_git_dir: lab.bot.clone(),
+            owner_git_dir: lab.owner_git.clone(),
+            protected: vec![".husky".into(), protected.into()],
+            push_env: Vec::new(),
+        };
+        let site = broker::ProjectId::parse("site").expect("project");
+        HashMap::from([((node::BotId::new("green"), site), place)])
+    };
+    let deadline = Duration::from_secs(120);
+    // Absolute, or nothing left once `.` and empty parts are dropped.
+    for bad in ["/.husky", "\\.husky", "/", ".", "", "./", ".//."] {
+        let built = Ferry::new(lab.settings(), place(bad), deadline);
+        assert!(
+            matches!(&built, Err(gitferry::Unfit::MatchesNothing { path }) if path == bad),
+            "{bad:?}"
+        );
+    }
+    for plain in ["\u{6587}\u{6863}", "docs/\u{200c}", "a/./b"] {
+        assert!(
+            Ferry::new(lab.settings(), place(plain), deadline).is_ok(),
+            "{plain:?}"
+        );
+    }
+}
+
+#[test]
 fn an_import_time_not_above_the_owners_window_is_refused_and_no_sum_overflows() {
     let lab = Lab::new();
     let deadline = Duration::from_secs(3600);

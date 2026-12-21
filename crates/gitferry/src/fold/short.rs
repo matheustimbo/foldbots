@@ -90,6 +90,14 @@ impl Name {
         }
     }
 
+    /// The part `raw` as it is, with no short name: a part that folds to nothing.
+    pub(crate) fn exact(raw: &[u8]) -> Self {
+        Self {
+            long: raw.to_vec(),
+            stems: Vec::new(),
+        }
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.long.len()
     }

@@ -85,12 +85,17 @@ pub enum Unfit {
     /// tree, and every report would be refused.
     #[error("the protected path {path:?} has a part that climbs (..)")]
     Climbs { path: String },
+    /// A place's protected path is absolute, or has no part once its `.` and empty parts are
+    /// dropped (`.`, `/`): it names no path of the work tree, and would match none.
+    #[error("the protected path {path:?} is absolute or has no part")]
+    MatchesNothing { path: String },
 }
 
 impl Ferry {
     /// The port, for a broker whose deadline for a git call is `call_deadline`
     /// (`broker::Timing::git_deadline`). A deadline that does not exceed the owner's window by
-    /// [`crate::limits::CHECKS_MARGIN`] is refused, and so is a protected path that climbs.
+    /// [`crate::limits::CHECKS_MARGIN`] is refused, and so is a protected path that climbs or
+    /// matches nothing ([`Unfit::MatchesNothing`]).
     pub fn new(
         settings: Settings,
         places: HashMap<(BotId, ProjectId), Place>,
@@ -112,12 +117,13 @@ impl Ferry {
                 needed,
             });
         }
-        if let Some(path) = places
-            .values()
-            .flat_map(|place| &place.protected)
-            .find(|path| crate::fold::climbs(path))
-        {
-            return Err(Unfit::Climbs { path: path.clone() });
+        for path in places.values().flat_map(|place| &place.protected) {
+            if crate::fold::climbs(path) {
+                return Err(Unfit::Climbs { path: path.clone() });
+            }
+            if crate::fold::matches_nothing(path) {
+                return Err(Unfit::MatchesNothing { path: path.clone() });
+            }
         }
         Ok(Self {
             settings: Arc::new(settings),

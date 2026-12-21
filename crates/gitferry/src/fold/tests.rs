@@ -113,9 +113,18 @@ fn every_ascii_letter_is_reached_from_its_look_alikes() {
 #[test]
 fn dots_and_empty_parts_are_told_apart_from_names() {
     let fold = |text: &str| fold(text.as_bytes(), 64);
-    for here in ["", ".", " ", ". ", "\u{200c}", ":x"] {
+    for here in ["", ".", " ", ". ", ":x", ":\u{200c}"] {
         assert_eq!(fold(here), Folded::Here, "{here:?}");
     }
+    // Nothing once folded, from bytes that are not ASCII: the bytes, up to a `:`.
+    for (raw, bytes) in [
+        ("\u{200c}", "\u{200c}"),
+        ("\u{6587}\u{6863}", "\u{6587}\u{6863}"),
+        (". \u{3b1}:x", ". \u{3b1}"),
+    ] {
+        assert_eq!(fold(raw), Folded::Raw(bytes.as_bytes().to_vec()), "{raw:?}");
+    }
+    assert_eq!(fold(&"\u{3b1}".repeat(40)), Folded::Long);
     for up in ["..", "...", ". .", "..:x", "\u{ff0e}\u{ff0e}", ".\u{200c}."] {
         assert_eq!(fold(up), Folded::Up, "{up:?}");
     }
