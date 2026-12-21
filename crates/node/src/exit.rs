@@ -150,7 +150,9 @@ struct Shared<T> {
     policy: Arc<ModelPolicy>,
     /// One permit, held from before a model call's body waits for the process's judging budget
     /// until its judgment ends: the exit's one place in that queue.
-    judging: Arc<Semaphore>,
+    turn: Arc<Semaphore>,
+    /// The process's [`JUDGING`]. Unit tests give an exit a budget of its own.
+    judging: &'static Judging,
     tools: T,
 }
 
@@ -158,6 +160,14 @@ impl Exit {
     /// Binds the socket and starts serving. Call it inside a Tokio runtime with I/O and time
     /// enabled. Outside any runtime it fails with [`ExitError::NoRuntime`] and changes nothing.
     pub fn open<T: ToolsEndpoint>(config: ExitConfig, tools: T) -> Result<Self, ExitError> {
+        Self::open_judged_by(config, tools, &JUDGING)
+    }
+
+    fn open_judged_by<T: ToolsEndpoint>(
+        config: ExitConfig,
+        tools: T,
+        judging: &'static Judging,
+    ) -> Result<Self, ExitError> {
         tokio::runtime::Handle::try_current().map_err(|_| ExitError::NoRuntime)?;
         // The limits and the client first: both can fail on the configuration, and then no
         // socket is left behind.
@@ -173,7 +183,8 @@ impl Exit {
             client,
             budget: Arc::new(Semaphore::new(limits.body_budget)),
             policy: Arc::new(config.policy),
-            judging: Arc::new(Semaphore::new(1)),
+            turn: Arc::new(Semaphore::new(1)),
+            judging,
             tools,
         });
         Ok(Self {
@@ -342,8 +353,19 @@ fn without_trailers(frame: Frame<Bytes>) -> Frame<Bytes> {
     }
 }
 
-/// What every exit of the process may hold at once for judging, one permit per byte.
-static JUDGING: Semaphore = Semaphore::const_new(JUDGING_BUDGET);
+/// What exits may hold at once for judging, one permit per byte, served in the order asked.
+struct Judging {
+    budget: Semaphore,
+    #[cfg(test)]
+    probe: probe::Probe,
+}
+
+/// The one judging budget of the process, shared by every exit it runs.
+static JUDGING: Judging = Judging {
+    budget: Semaphore::const_new(JUDGING_BUDGET),
+    #[cfg(test)]
+    probe: probe::Probe::open(),
+};
 
 /// Judges a model call's body on the blocking pool, and gives the bytes to send: the body itself
 /// when it is the compact JSON of what was judged, or else that JSON, which takes over the
@@ -359,23 +381,32 @@ async fn judged<T>(
     shared: &Shared<T>,
     held: Held,
 ) -> Result<Result<Bytes, Refusal>, Response<ExitBody>> {
+    let judging = shared.judging;
+    #[cfg(test)]
+    let _arrived = judging.probe.arrive();
     // The semaphore is never closed.
-    let Ok(turn) = shared.judging.clone().acquire_owned().await else {
+    let Ok(turn) = shared.turn.clone().acquire_owned().await else {
         return Err(status(StatusCode::SERVICE_UNAVAILABLE));
     };
+    #[cfg(test)]
+    let place = judging.probe.place(&shared.bot);
     // At most `judge::cost(MAX_MODEL_BODY)`, which a test keeps within the budget and a u32.
     let cost = u32::try_from(judge::cost(held.bytes.len())).unwrap_or(u32::MAX);
-    let reserved = match timeout(BUDGET_WAIT, JUDGING.acquire_many(cost)).await {
+    let reserved = match timeout(BUDGET_WAIT, judging.budget.acquire_many(cost)).await {
         Ok(Ok(reserved)) => reserved,
         _ => return Err(status(StatusCode::SERVICE_UNAVAILABLE)),
     };
     let policy = shared.policy.clone();
-    let judging = tokio::task::spawn_blocking(move || {
+    let task = tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let judgment = judging.probe.judgment();
         let verdict = judge::body(&policy, &held.bytes);
+        #[cfg(test)]
+        drop((judgment, place));
         drop((reserved, turn));
         (held, verdict)
     });
-    let (held, written) = match judging.await {
+    let (held, written) = match task.await {
         Ok(judged) => judged,
         Err(_) => return Err(status(StatusCode::INTERNAL_SERVER_ERROR)),
     };
@@ -513,3 +544,8 @@ fn status(code: StatusCode) -> Response<ExitBody> {
     *response.status_mut() = code;
     response
 }
+
+#[cfg(test)]
+mod probe;
+#[cfg(test)]
+mod tests;

@@ -131,7 +131,9 @@
 //!   time and holds one place in the budget's queue, which serves in order, so another bot's
 //!   call waits for at most one judgment of each exit ahead of it. The place is held until the
 //!   judgment ends, even when the bot hangs up meanwhile. A body written anew longer than
-//!   [`MAX_MODEL_BODY`] gets 413 and goes nowhere.
+//!   [`MAX_MODEL_BODY`] gets 413 and goes nowhere. The budget is a constant of the process,
+//!   not one of an exit's [`Limits`]: it bounds every exit together, which a value set per exit
+//!   cannot do.
 //! - **Deadlines.** A request head must arrive within [`HEADER_READ_TIMEOUT`], and the same
 //!   timer closes a kept-alive connection that idles that long, both without an answer. A body
 //!   must arrive within [`BODY_READ_TIMEOUT`] once its read starts. An upstream silent for

@@ -1,5 +1,6 @@
 //! Judging a model call's body is work on the CPU. It must not hold the threads that serve every
-//! bot's connections, and one bot's bodies must not hold another's turn.
+//! bot's connections. That one bot's bodies do not hold another's turn is counted, not timed, by
+//! the unit tests in `src/exit/tests.rs`.
 
 mod support;
 
@@ -147,86 +148,4 @@ async fn victim_latency() {
         "hostile bodies judged meanwhile: {}",
         judged.load(std::sync::atomic::Ordering::Relaxed)
     );
-}
-
-/// Another bot's large call, judged while `hostile` keeps sixteen large bodies in flight on
-/// separate connections, each closed `hang_up` after it is written, or never. Returns how long a
-/// judgment takes alone and how long the other bot's call took.
-async fn beside_a_flood(hang_up: Option<Duration>) -> (Duration, Duration) {
-    let lab = Lab::new();
-    let upstream = FakeUpstream::ok().await;
-    let tools = Tools::default();
-    let body = heavy(8 << 20);
-    let limits = node::Limits {
-        body_budget: 20 * body.len(),
-        ..node::Limits::default()
-    };
-    let hostile = lab.exit_with("hostile", &upstream.origin, &tools, limits);
-    let victim = lab.exit("victim", &upstream.origin, &tools);
-
-    let call = |exit: &node::Exit| {
-        let (socket, body) = (exit.socket().to_owned(), body.clone());
-        async move {
-            let start = Instant::now();
-            let answer = within_for(
-                "a large call",
-                Duration::from_secs(60),
-                send(&socket, post("/v1/messages", body)),
-            )
-            .await;
-            assert_eq!(answer.status(), http::StatusCode::FORBIDDEN);
-            start.elapsed()
-        }
-    };
-    let one = call(&victim).await;
-
-    let mut wire = format!(
-        "POST /v1/messages HTTP/1.1\r\nhost: x\r\ncontent-length: {}\r\n\r\n",
-        body.len()
-    )
-    .into_bytes();
-    wire.extend_from_slice(&body);
-    let wire = std::sync::Arc::new(wire);
-    let mut flood = Vec::new();
-    for i in 0..16u32 {
-        let (socket, wire) = (hostile.socket().to_owned(), wire.clone());
-        flood.push(tokio::spawn(async move {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            let mut stream = tokio::net::UnixStream::connect(&socket)
-                .await
-                .expect("connect");
-            stream.write_all(&wire).await.expect("write");
-            match hang_up {
-                // One after another, so each is dropped while its judgment may run.
-                Some(step) => tokio::time::sleep(step * (i + 1)).await,
-                None => {
-                    let mut answer = [0u8; 64];
-                    let _ = stream.read(&mut answer).await;
-                }
-            }
-        }));
-    }
-    tokio::time::sleep(one).await;
-    let waited = call(&victim).await;
-    for flood in flood {
-        flood.abort();
-    }
-    eprintln!("hang up {hang_up:?}: one judgment {one:?}, the other bot's call {waited:?}");
-    (one, waited)
-}
-
-/// A bot with many large calls in flight holds one place in the process's judging queue, so
-/// another bot's large call waits for at most one of its judgments.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_bot_with_many_calls_holds_one_place_in_the_judging_queue() {
-    let (one, waited) = beside_a_flood(None).await;
-    assert!(waited < one * 2, "waited {waited:?}, one judgment {one:?}");
-}
-
-/// The same when the bot hangs up on each call while it is judged: the judgment keeps the
-/// bot's place until it ends.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_bot_that_hangs_up_mid_judgment_holds_one_place_in_the_judging_queue() {
-    let (one, waited) = beside_a_flood(Some(Duration::from_millis(15))).await;
-    assert!(waited < one * 2, "waited {waited:?}, one judgment {one:?}");
 }

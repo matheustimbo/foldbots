@@ -51,6 +51,10 @@ pub const MAX_UPSTREAM_SILENCE: Duration = Duration::from_secs(24 * 60 * 60);
 /// and the budget serves its queue in order, so a bot with many large calls holds one place in
 /// the queue, not many: another bot's call waits for at most one judgment per other exit ahead
 /// of it. A judgment that waits past [`BUDGET_WAIT`] gets 503.
+///
+/// It is a constant of the process, not one of [`Limits`]: it bounds what every exit holds
+/// together, so there must be one number per process. A value set per exit would bound each
+/// exit alone, and a host that opens more exits would hold more.
 pub const JUDGING_BUDGET: usize = 256 * 1024 * 1024;
 
 /// How long a connection may take to send a request head: 5 minutes. When it fires, hyper closes
