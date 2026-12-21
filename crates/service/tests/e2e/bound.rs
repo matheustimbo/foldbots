@@ -43,6 +43,7 @@ impl Lab {
         ));
         private(&root);
         private(&root.join("run"));
+        private(&root.join("run/blue"));
         let file = |name: &str, mode: u32| {
             fs::write(root.join(name), "lab-key-not-a-credential\n").unwrap();
             fs::set_permissions(root.join(name), PermissionsExt::from_mode(mode)).unwrap();
@@ -183,6 +184,17 @@ pub fn binds_are_judged_on_disk() {
     check(
         "green's project folder as the run folder",
         Some(("green-project/sub", "run")),
+        &|got| got.starts_with("stopped:") && got.contains("run"),
+    );
+    // A folder in green's project shown below the run folder, where blue's files would go.
+    check(
+        "control: a folder from elsewhere as blue's run folder",
+        Some(("elsewhere/sub", "run/blue")),
+        &|got| got == both,
+    );
+    check(
+        "green's project folder as blue's run folder",
+        Some(("green-project/sub", "run/blue")),
         &|got| got.starts_with("stopped:") && got.contains("run"),
     );
     assert!(wrong.is_empty(), "{wrong:#?}");

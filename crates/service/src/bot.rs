@@ -147,7 +147,9 @@ fn settings<E: Provision>(bot: &BotConfig, engine: &E) -> Result<Value, String> 
     let ProviderKind::ClaudeCode = bot.provider;
     if let ToolServerChannel::Other(how) = engine.tool_server_channel() {
         return Err(format!(
-            "the engine hands its tool servers to the provider {how}, where the launcher cannot              strip them: their token would reach the bot, so no bot runs confined with this              engine"
+            "the engine hands its tool servers to the provider {how}, where the launcher cannot \
+             strip them: their token would reach the bot, so no bot runs confined with this \
+             engine"
         ));
     }
     let servers = engine.tool_servers();

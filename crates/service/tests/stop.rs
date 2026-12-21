@@ -40,6 +40,14 @@ fn sigterm_while_the_engine_never_answers_stops_the_start() {
     let signalled = Instant::now();
     rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::TERM)
         .unwrap();
+    // A start that does not honour the signal never ends: fail rather than wait on it.
+    while !service.is_finished() {
+        assert!(
+            signalled.elapsed() < Duration::from_secs(10),
+            "the start did not stop on SIGTERM"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let (code, _) = service.join().unwrap();
     let took = signalled.elapsed();
     assert_eq!(code, ExitCode::from(143));
