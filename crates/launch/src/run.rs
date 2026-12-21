@@ -48,6 +48,36 @@ pub fn prepare(settings: &Settings) -> Result<Prepared, Error> {
     Ok(Prepared { owner })
 }
 
+/// Everything [`run`] checks of the settings before it starts a process of the bot's, for a
+/// caller that wants to know a launch would fail before one is asked for. It makes what [`prepare`]
+/// makes, the bot's git directory among it, starts nothing of the bot's and mounts nothing. A
+/// launcher may be running for the bot meanwhile: what it made is kept.
+pub fn check(settings: &Settings) -> Result<(), Error> {
+    plan(settings, &[]).map(drop)
+}
+
+/// Prepares the launch and says all the inner half will run, the jail's arguments among it.
+fn plan(settings: &Settings, args: &[String]) -> Result<Plan, Error> {
+    let private = settings.private();
+    let args =
+        crate::mcp::strip_servers(args, &settings.strip_mcp_servers).map_err(|e| error!("{e}"))?;
+    let prepared = prepare(settings)?;
+    let jail = jail(settings, &prepared, &args)?;
+    Ok(Plan {
+        mount: private.mount(),
+        daemon: daemon_args(settings)?,
+        path: settings
+            .search_path()
+            .into_string()
+            .map_err(|p| error!("the search path {p:?} is not UTF-8"))?,
+        fusermount: settings.tools.fusermount(&settings.path)?,
+        label: settings.label.clone(),
+        bwrap: settings.tools.bwrap.clone(),
+        jail: text(jail.args())?,
+        launcher_namespaces: inner::namespaces()?,
+    })
+}
+
 /// Runs the bot's provider with `args` and returns the status to exit with.
 pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
     let private = settings.private();
@@ -70,23 +100,7 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
             private.mount().display()
         ));
     }
-    let args =
-        crate::mcp::strip_servers(args, &settings.strip_mcp_servers).map_err(|e| error!("{e}"))?;
-    let prepared = prepare(settings)?;
-    let jail = jail(settings, &prepared, &args)?;
-    let plan = Plan {
-        mount: private.mount(),
-        daemon: daemon_args(settings)?,
-        path: settings
-            .search_path()
-            .into_string()
-            .map_err(|p| error!("the search path {p:?} is not UTF-8"))?,
-        fusermount: settings.tools.fusermount(&settings.path)?,
-        label: settings.label.clone(),
-        bwrap: settings.tools.bwrap.clone(),
-        jail: text(jail.args())?,
-        launcher_namespaces: inner::namespaces()?,
-    };
+    let plan = plan(settings, args)?;
     let plan_json = serde_json::to_vec(&plan).map_err(|e| error!("the plan: {e}"))?;
     let status = run_namespace(settings, &plan_json)?;
     confirm_unmounted(settings)?;

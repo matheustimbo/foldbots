@@ -81,11 +81,17 @@ fn holders_in(proc: &Path, path: &Path) -> Result<Vec<u32>, Error> {
 /// `mountinfo` names the filesystem once and the subvolume in each mount's root.
 /// A path no mount of the text holds is an error, never "apart".
 pub fn one_inside_the_other(info: &[u8], a: &Path, b: &Path) -> Result<bool, Error> {
+    Ok(at_or_below(info, a, b)? || at_or_below(info, b, a)?)
+}
+
+/// Whether `a` is `b` or sits below it on disk, by a `mountinfo` text: [`one_inside_the_other`]
+/// in one direction only. A path no mount of the text holds is an error.
+pub fn at_or_below(info: &[u8], a: &Path, b: &Path) -> Result<bool, Error> {
     let found = |path: &Path| {
         on_disk(info, path).ok_or_else(|| error!("no mount in mountinfo holds {}", path.display()))
     };
     let ((fs_a, at_a), (fs_b, at_b)) = (found(a)?, found(b)?);
-    Ok(fs_a == fs_b && (at_a.starts_with(&at_b) || at_b.starts_with(&at_a)))
+    Ok(fs_a == fs_b && at_a.starts_with(&at_b))
 }
 
 /// [`one_inside_the_other`] by this process's own mount namespace. A `mountinfo` that cannot be
@@ -279,6 +285,17 @@ mod tests {
         assert!(has_mount(INFO, Path::new("/proc")));
         assert!(!has_mount(INFO, Path::new("/tmp/a\\040b/mnt")));
         assert!(!has_mount(INFO, Path::new("/tmp")));
+    }
+
+    /// One direction only: a path at or below another on disk, never above it.
+    #[test]
+    fn at_or_below_is_one_way() {
+        let at = |a: &str, b: &str| super::at_or_below(DISK, Path::new(a), Path::new(b)).unwrap();
+        assert!(at("/tmp/private/git", "/home/u/project"), "below a bind");
+        assert!(at("/home/u/project/sub", "/tmp/private"), "the bind itself");
+        assert!(!at("/home/u", "/tmp/private"), "above it");
+        assert!(!at("/home/u/other", "/home/u/project"), "beside it");
+        assert!(super::at_or_below(b"", Path::new("/a"), Path::new("/b")).is_err());
     }
 
     #[test]

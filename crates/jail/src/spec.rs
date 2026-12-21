@@ -226,16 +226,7 @@ impl Jail {
         if !spec.program.is_absolute() {
             return Err(JailError::RelativeProgram(spec.program.clone()));
         }
-        let mut names: Vec<&str> = Vec::new();
-        for (name, value) in &spec.env {
-            if name.is_empty() || name.contains(['=', '\0']) || names.contains(&name.as_str()) {
-                return Err(JailError::BadEnvName(name.clone()));
-            }
-            if has_nul(value) {
-                return Err(JailError::Nul(format!("the value of {name}")));
-            }
-            names.push(name);
-        }
+        check_env(&spec.env)?;
         if has_nul(spec.program.as_os_str()) {
             return Err(JailError::Nul("the program".into()));
         }
@@ -245,6 +236,23 @@ impl Jail {
         let system = system::read()?;
         Ok(Jail { spec, system })
     }
+}
+
+/// The environment's rule, as [`Jail::new`] applies it: each name not empty, without `=` or a
+/// NUL, and given once; no value with a NUL. Callers that write a jail's environment ahead of
+/// time judge it with this same rule.
+pub fn check_env(env: &[(String, OsString)]) -> Result<(), JailError> {
+    let mut names: Vec<&str> = Vec::new();
+    for (name, value) in env {
+        if name.is_empty() || name.contains(['=', '\0']) || names.contains(&name.as_str()) {
+            return Err(JailError::BadEnvName(name.clone()));
+        }
+        if has_nul(value) {
+            return Err(JailError::Nul(format!("the value of {name}")));
+        }
+        names.push(name);
+    }
+    Ok(())
 }
 
 /// What a read-only path is called in errors, and how [`ProjectSource::hides`] knows one.

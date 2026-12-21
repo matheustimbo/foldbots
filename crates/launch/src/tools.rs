@@ -221,6 +221,12 @@ impl Tools {
         ];
         let root = host_root()?;
         for (what, tool) in tools {
+            if tool.is_dir() {
+                return Err(error!(
+                    "the tool {what} at {} is a folder, not a program",
+                    tool.display()
+                ));
+            }
             trusted_by(info, root, what, tool, places)?;
         }
         let tools: Vec<&Path> = tools.iter().map(|(_, tool)| *tool).collect();
