@@ -329,10 +329,10 @@ mod tests {
         let error = Settings::load(&file).unwrap_err();
         assert!(error.0.contains("which the bot writes"), "{error}");
         json["tools"]["git"] = serde_json::json!("/usr/bin/git");
-        json["path"] = serde_json::json!([root.join("project")]);
+        json["path"] = serde_json::json!([root.join("project"), "/usr/bin"]);
         std::fs::write(&file, json.to_string()).unwrap();
         let error = Settings::load(&file).unwrap_err();
-        assert!(error.0.contains("search path"), "{error}");
+        assert!(error.0.contains("at or below one of"), "{error}");
     }
 
     #[test]
