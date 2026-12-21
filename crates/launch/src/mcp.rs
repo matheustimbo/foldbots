@@ -46,12 +46,17 @@ impl std::error::Error for McpError {}
 ///
 /// The provider is assumed to read `--mcp-config` as a variadic option: a value follows the
 /// flag as the next arguments up to one that starts with `-`, or comes in one argument as
-/// `--mcp-config=VALUE`, which bare arguments after it extend the same way. Each must be a JSON object; its `mcpServers` object loses the named keys and the
-/// rest is passed on. A flag with no value after it stops the start, as does a value that is not
-/// such an object. Options end at `--`: what follows is the provider's operands, passed as they
-/// are, a `--mcp-config` among them included. The flag and the server names match by their
-/// exact bytes. With nothing to strip, the arguments pass unchanged and unread. A provider that
-/// reads its options another way (one value per flag, or options after `--`) is not covered.
+/// `--mcp-config=VALUE`, which bare arguments after it extend the same way. Each must be a JSON
+/// object; its `mcpServers` object loses the named keys and the rest is passed on. A flag with
+/// no value after it stops the start, as does a value that is not such an object.
+///
+/// Every occurrence of the flag is read so, wherever it stands: after `--`, or as what looks
+/// like another option's value. The launcher does not know which options of the provider take
+/// a value, and a `--` can be one (`--prompt -- --mcp-config {...}` passed a server through
+/// when scanning stopped at `--`). The price: a legitimate argument that is literally
+/// `--mcp-config`, such as a prompt, stops the start unless inline JSON config follows it.
+/// The flag and the server names match by their exact bytes. With nothing to strip, the
+/// arguments pass unchanged and unread.
 pub fn strip_servers(args: &[String], strip: &[String]) -> Result<Vec<String>, McpError> {
     if strip.is_empty() {
         return Ok(args.to_vec());
@@ -66,10 +71,6 @@ pub fn strip_servers(args: &[String], strip: &[String]) -> Result<Vec<String>, M
         let bare = !arg.starts_with('-');
         if let Some(flag) = owed.filter(|_| !(in_values && bare)) {
             return Err(McpError::NoValue(flag));
-        }
-        if arg == "--" {
-            out.extend(args.iter().skip(at).cloned());
-            return Ok(out);
         }
         if arg == FLAG {
             owed = Some(at);
@@ -205,19 +206,30 @@ mod tests {
         );
     }
 
-    /// After `--` every argument is the provider's operand: none is the flag or its value, and
-    /// all pass as they are. A flag right before `--` still has no value.
+    /// Every occurrence of the flag is parsed, `--` or not: a reviewer passed a server through
+    /// as `--prompt -- --mcp-config {...}`, where `--` was the prompt's value.
     #[test]
-    fn scanning_stops_at_the_end_of_options() {
-        let out = strip(&["--mcp-config", BOTH, "--", "--mcp-config", "not json"]);
-        assert_eq!(servers(&out[1]), ["own"]);
-        assert_eq!(out[2..], args(&["--", "--mcp-config", "not json"]));
-        let out = strip(&["--", "--mcp-config", BOTH]);
-        assert_eq!(out, args(&["--", "--mcp-config", BOTH]));
+    fn every_flag_is_parsed_after_the_end_of_options_too() {
+        let out = strip(&["--prompt", "--", "--mcp-config", BOTH]);
+        assert_eq!(out[..3], args(&["--prompt", "--", "--mcp-config"]));
+        assert_eq!(servers(&out[3]), ["own"]);
+        assert!(!out[3].contains("secret-token"));
+        let refused = |items: &[&str]| strip_servers(&args(items), &args(&["engine"]));
         assert_eq!(
-            strip_servers(&args(&["--mcp-config", "--", BOTH]), &args(&["engine"])),
+            refused(&["--mcp-config", BOTH, "--", "--mcp-config", "not json"]),
+            Err(McpError::NotInline(4))
+        );
+        assert_eq!(
+            refused(&["--", "--mcp-config"]),
+            Err(McpError::NoValue(1)),
+            "a prompt that is the flag's name stops the start"
+        );
+        assert_eq!(
+            refused(&["--mcp-config", "--", BOTH]),
             Err(McpError::NoValue(0))
         );
+        let out = strip(&["--mcp-config", BOTH, "--", "x"]);
+        assert_eq!(out[2..], args(&["--", "x"]), "an operand after -- passes");
     }
 
     #[test]
