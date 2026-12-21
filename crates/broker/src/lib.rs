@@ -64,7 +64,12 @@
 //! - **One refusal each.** A refused tool call, whatever the reason, gets one result with
 //!   `isError` and the text `refused`, framed as JSON or as an event stream by what the client
 //!   accepts and nothing else. A message the wire does not serve gets [`wire::REFUSED`] with
-//!   400. `GET` and `DELETE` get 405, as the MCP spec asks.
+//!   400. `GET` and `DELETE` get 405, as the MCP spec asks. On an event stream, a refusal that
+//!   came after a wait follows the keep-alive comment lines sent while it waited, one per
+//!   [`Timing::keep_alive`], and the event itself is the same. Their count tells the bot about
+//!   how long it waited, which its own clock tells it too: a refusal decided after an engine
+//!   call, such as a deadline, reads apart from one decided at once only by that time, in either
+//!   framing.
 //! - **The log is shape only.** [`Broker::decisions`] holds, per call, the bot, what it asked
 //!   for and the verdict with its reason. A tool call is logged even when it is dropped at an
 //!   await; one dropped before it first ran changed nothing and leaves no line. Per bot, the log
