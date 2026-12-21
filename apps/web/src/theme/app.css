@@ -26,7 +26,9 @@ body {
 h1,
 h2,
 h3,
-p {
+p,
+dl,
+dd {
   margin: 0;
 }
 
@@ -37,7 +39,8 @@ ul {
 }
 
 button,
-input {
+input,
+textarea {
   font: inherit;
   color: inherit;
 }
@@ -68,6 +71,15 @@ button {
   white-space: nowrap;
 }
 
+/* What scrolls holds its hidden text too: placed outside, that text makes the page scroll. */
+.desktop-list,
+.phone .home,
+.log,
+.request-detail,
+.sheet-body {
+  position: relative;
+}
+
 /* Text a bot or the service chose: its own direction, isolated from the app's text around it, and
    it wraps anywhere rather than overflow its box. */
 .said {
@@ -78,6 +90,15 @@ button {
 
 /* The app's sentence around an isolated name. */
 .wraps {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+/* A command or a path: every character in its stored order, left to right, and none folded away. */
+.exact {
+  direction: ltr;
+  unicode-bidi: isolate-override;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
   min-width: 0;
 }
@@ -107,6 +128,10 @@ button {
 
 .danger {
   color: var(--fb-color-danger);
+}
+
+.success {
+  color: var(--fb-color-success);
 }
 
 .icon {
@@ -147,6 +172,18 @@ button {
   text-align: center;
 }
 
+.banner-button {
+  margin-left: 12px;
+  min-height: 24px;
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+.splash .banner-button {
+  margin: 16px 0 0;
+  min-height: 44px;
+}
+
 .phone,
 .phone-screen {
   height: 100%;
@@ -155,6 +192,7 @@ button {
 .desktop {
   display: grid;
   grid-template-columns: var(--fb-size-desktop-list) minmax(0, 1fr) var(--fb-size-desktop-panel);
+  grid-template-rows: minmax(0, 1fr); /* each column scrolls inside the window, however long */
   height: 100%;
 }
 
@@ -206,15 +244,27 @@ button {
 
 .away {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 4px 10px;
   min-height: 46px;
   margin-top: 8px;
-  padding: 8px var(--fb-size-list-margin);
+  padding: 2px 4px 2px var(--fb-size-list-margin);
   border: var(--fb-size-border) solid var(--fb-color-divider);
   border-radius: var(--fb-radius-button);
   background: var(--fb-color-surface);
+}
+
+.away-text {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+  padding: 6px 0;
+}
+
+.away .icon-button {
+  color: var(--fb-color-text-support);
 }
 
 .away-icon {
@@ -235,6 +285,10 @@ button {
   width: 100%;
   padding: 4px 0;
   border-radius: var(--fb-radius-button);
+}
+
+.pinned-bot:disabled {
+  cursor: default;
 }
 
 /* On a screen narrower than three avatars (200% zoom), each shrinks to its column. */
@@ -352,6 +406,18 @@ button {
   background: var(--fb-color-field);
 }
 
+/* A channel with a name of its own, where a bot's row has its face. */
+.channel-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--fb-avatar-list);
+  height: var(--fb-avatar-list);
+  border-radius: 42%;
+  background: var(--fb-color-field);
+  color: var(--fb-color-text-support);
+}
+
 .recent-row-text {
   display: flex;
   flex-direction: column;
@@ -452,11 +518,27 @@ button {
 .log {
   flex: 1;
   overflow: auto;
+  overflow-anchor: none; /* useLog keeps the place */
   padding: 8px var(--fb-size-list-margin) 24px;
 }
 
 .desktop .log {
   padding: 16px 36px 24px;
+}
+
+.log-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 12px;
+  padding: 8px 0;
+}
+
+.log-link {
+  min-height: 32px;
+  color: var(--fb-color-text-support);
+  text-decoration: underline;
 }
 
 .day-divider {
@@ -487,6 +569,19 @@ button {
 
 .message-content {
   min-width: 0;
+}
+
+/* A message keeps the lines its author wrote. */
+.message-text {
+  white-space: pre-wrap;
+}
+
+.message-stopped {
+  margin-top: 6px;
+}
+
+.bot-name {
+  color: var(--bot);
 }
 
 .message-head {
@@ -542,6 +637,34 @@ button {
   margin-top: 32px;
 }
 
+.request-from {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* The parts are separate elements, so a name cannot pass for two of them. */
+.request-where,
+.destination {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.request-where > * + *::before,
+.destination > * + *::before {
+  content: "\B7";
+  margin: 0 8px;
+}
+
+.request-ended {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px 10px;
+  margin-top: 24px;
+  text-align: center;
+}
+
 .request-card-header {
   display: flex;
   align-items: center;
@@ -573,28 +696,191 @@ button {
   color: var(--bot);
 }
 
-.request-actions-inline {
+.asked {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--fb-size-button-gap);
-  margin-top: 20px;
+  flex-direction: column;
+  gap: 8px;
 }
 
-.request-actions-inline .button {
-  padding: 0 36px;
+/* The bot's own words, under its name in its colour. */
+.claims-by {
+  color: var(--bot);
+}
+
+/* The whole of a request. Longer than its room, it scrolls here, by touch or keyboard, above the answers. */
+.request-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-height: 360px;
+  margin-top: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--fb-radius-command);
+}
+
+.facts,
+.claims,
+.claims dl {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fact-box {
+  display: block;
+  padding: 12px var(--fb-size-request-command-margin);
+  border-radius: var(--fb-radius-command);
+  background: var(--fb-color-background);
+}
+
+.files {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.file {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.file .icon {
+  color: var(--fb-color-text-muted);
+}
+
+.file-lines {
+  flex: none;
+  margin-left: auto;
+}
+
+.destination .exact {
+  color: var(--bot);
+}
+
+.question {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.question legend {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  margin-bottom: 4px;
+  padding: 0;
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 10px 14px;
+  border: var(--fb-size-border) solid var(--fb-color-border-strong);
+  border-radius: var(--fb-radius-option);
+  background: var(--fb-color-surface);
+  cursor: pointer;
+}
+
+.option-on {
+  border-color: var(--fb-color-accent);
+  background: var(--fb-color-selected);
+}
+
+.option input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--fb-color-accent);
+}
+
+.option:focus-within {
+  outline: 2px solid var(--fb-color-accent);
+  outline-offset: -2px;
+}
+
+.option input:focus-visible {
+  outline: none;
+}
+
+.option-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.own-words {
+  width: 100%;
+  min-height: 48px;
+  max-height: 30vh;
+  padding: 13px 14px;
+  border: var(--fb-size-border) solid var(--fb-color-border-strong);
+  border-radius: var(--fb-radius-option);
+  background: var(--fb-color-surface);
+  field-sizing: content;
+  resize: none;
+}
+
+.own-words::placeholder {
+  color: var(--fb-color-text-muted);
+}
+
+.note {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* The answers, in the service's order. */
+.answers {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--fb-size-button-gap);
+}
+
+.answer-link {
+  min-height: 44px;
+  padding: 0 12px;
+  color: var(--fb-color-text-support);
+}
+
+.answer-link.danger {
+  color: var(--fb-color-danger);
 }
 
 .answer-status {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
   margin-top: 16px;
   color: var(--bot);
 }
 
+.answer-status.danger {
+  color: var(--fb-color-danger);
+}
+
 .answer-status .button {
+  margin-top: 12px;
   padding: 0 24px;
+}
+
+.request-card-balloon > .answers,
+.request-card-balloon > .note,
+.request-card-balloon > p {
+  margin-top: 16px;
+}
+
+.request-card-balloon .button {
+  padding: 4px 20px;
 }
 
 .button {
@@ -614,10 +900,20 @@ button {
   color: var(--fb-color-on-accent);
 }
 
+.button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
 .button-secondary {
   border: var(--fb-size-border) solid var(--fb-color-border-strong);
   background: var(--fb-color-field);
   color: var(--fb-color-text);
+}
+
+.composer-note {
+  flex: none;
+  padding: 8px 24px 0;
 }
 
 .composer {
@@ -679,12 +975,14 @@ button {
 }
 
 /* Header, request, answers. A request too long for the screen scrolls in its own region, so the
-   whole of it can be read and the answers stay in view below it. */
+   whole of it can be read and the answers stay in view below it. With text so large that not even
+   that fits, the sheet scrolls as well. */
 .sheet-body {
   display: flex;
   flex-direction: column;
   gap: 20px;
   max-height: 100dvh;
+  overflow-y: auto;
   padding: 12px var(--fb-size-sheet-margin) 32px;
   border-radius: var(--fb-radius-sheet) var(--fb-radius-sheet) 0 0;
   background: var(--fb-color-surface);
@@ -705,9 +1003,7 @@ button {
   background: var(--fb-color-border-strong);
 }
 
-.sheet-handle,
-.sheet-header,
-.sheet-actions {
+.sheet-body > * {
   flex: none;
 }
 
@@ -717,18 +1013,30 @@ button {
   gap: 12px;
 }
 
-.sheet-summary {
+/* In the sheet the detail gives way: the answers stay in view under it. */
+.sheet .request-detail {
   flex: 0 1 auto;
-  min-height: 3lh;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  border-radius: var(--fb-radius-button);
+  min-height: 4lh;
+  max-height: none;
+  margin-top: 0;
 }
 
-.sheet-actions {
-  display: flex;
-  flex-direction: column;
-  gap: var(--fb-size-button-gap);
+.sheet .answer-status {
+  margin-top: 0;
+}
+
+.sheet .answers > .button {
+  flex: 1 1 auto;
+}
+
+.sheet .answers > .button-primary {
+  flex-basis: 100%;
+  min-height: var(--fb-size-primary-button);
+}
+
+.sheet .answers > .answer-link {
+  flex: 1 1 auto;
+  text-align: center;
 }
 
 /* The desktop's bot panel */
@@ -743,6 +1051,21 @@ button {
   border-left: var(--fb-size-border) solid var(--fb-color-divider);
   background: var(--fb-color-sidebar);
   text-align: center;
+}
+
+.panel-bots {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  margin-top: 16px;
+  text-align: left;
+}
+
+.panel-bots li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
 }
 
 .bot-panel h2 {

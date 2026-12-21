@@ -25,8 +25,8 @@ export default tseslint.config(
     languageOptions: { globals: globals.node },
   },
   {
-    // Its page.evaluate callbacks run in the browser.
-    files: ["scripts/capture.mjs"],
+    // Their page.evaluate callbacks run in the browser.
+    files: ["scripts/capture.mjs", "scripts/approval-lock.mjs"],
     languageOptions: { globals: { ...globals.node, ...globals.browser } },
   },
 );

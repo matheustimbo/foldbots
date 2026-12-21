@@ -1,17 +1,15 @@
-// The development entry of the mock. `?scenario=ordinary` picks the ordinary return home,
-// `?scenario=hostile` the bots that choose hostile text; the default is the return after time
-// away. `?refuse=<reason>` makes the service refuse the owner's first command with that reason.
-import type { CommandRefusal } from "../src/core/gaps.ts";
+// The development entry of the mock. `?scenario=<name>` picks one of scenario.ts; the default is
+// the return after time away. `?refuse=<reason>` makes the service reject the owner's first
+// message or answer with that reason.
+import { decodeCommandRejection } from "@foldbots/client-contract";
 import type { Transport } from "../src/core/transport.ts";
-import { hostileScenario, scenario } from "./scenario.ts";
+import { scenario, scenarioNames } from "./scenario.ts";
 import { MockService } from "./service.ts";
 
-const refusals: readonly CommandRefusal[] = ["alreadyResolved", "notFound", "invalid", "notAllowed", "busy"];
-
 export function mockTransport(params: URLSearchParams): Transport {
-  const name = params.get("scenario");
-  const service = new MockService(name === "hostile" ? hostileScenario() : scenario(name === "ordinary" ? "ordinary" : "away"));
-  const refuse = refusals.find((r) => r === params.get("refuse"));
-  if (refuse !== undefined) service.refuseNext(refuse);
+  const service = new MockService(scenario(scenarioNames.find((n) => n === params.get("scenario")) ?? "away"));
+  const refuse = params.get("refuse");
+  // A busy service stays busy past the client's own tries.
+  if (refuse !== null) for (let i = 0; i < (refuse === "busy" ? 5 : 1); i++) service.refuseNext(decodeCommandRejection(refuse));
   return service.transport;
 }

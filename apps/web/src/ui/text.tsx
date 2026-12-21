@@ -1,24 +1,38 @@
 // Text a bot or the service chooses, made safe to place in the app's own layout.
-import type { ElementType, HTMLAttributes, Ref } from "react";
-import type { BotProfile } from "../core/gaps.ts";
-import type { ClientState } from "../core/state.ts";
-
-const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-/** Controls, format characters (bidi overrides and isolates, zero widths, soft hyphen), line and paragraph separators. */
-const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+import type { ElementType, HTMLAttributes, ReactNode, Ref } from "react";
+import type { Bot, Channel } from "@foldbots/client-contract";
+import type { ClientState } from "../core/model.ts";
+import { INVISIBLE } from "./invisible.ts";
 
 /**
- * A name as the app shows it: one line, with no control or invisible character, so a name cannot
- * reorder the app's sentence around it, hide part of itself, or pass for another name with an
- * invisible difference. An emoji keeps the joiners inside it. Empty when nothing visible is left.
+ * An emoji as Unicode recommends it, whose joiners and variation selectors are part of the picture,
+ * or a character a reader may not see. Spaces of other widths are ordinary in prose.
  */
-export function displayName(name: string): string {
-  let out = "";
-  for (const { segment } of segmenter.segment(name)) {
-    out += /\p{Extended_Pictographic}/u.test(segment) ? segment : segment.replace(INVISIBLE, " ");
-  }
-  return out.replace(/\s+/gu, " ").trim();
-}
+const EMOJI_OR_HIDDEN = new RegExp(`(\\p{RGI_Emoji})|(?!\\p{Zs})[${INVISIBLE}]`, "gv");
+const HIDDEN_OR_SPACE = new RegExp(`[${INVISIBLE}]`, "gv");
+
+const written = (c: string) => `\\u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`;
+
+/**
+ * A name as the app shows it: one line, with no character a reader may not see, so a name cannot
+ * reorder the app's sentence around it or hide part of itself. Two names that differ only in such
+ * characters show the same, as two equal names do. An emoji keeps the joiners inside it. Empty
+ * when nothing visible is left.
+ */
+export const displayName = (name: string): string =>
+  name
+    .replace(EMOJI_OR_HIDDEN, (_, emoji?: string) => emoji ?? " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+
+/**
+ * What a request says, whole, as the contract asks: each character that could hide or reorder
+ * the rest is written out, as `\u{202E}`. Only what is inside an emoji stays as it is.
+ */
+export const inFull = (text: string): string => text.replace(EMOJI_OR_HIDDEN, (c, emoji?: string) => emoji ?? written(c));
+
+/** A command or a path: every character a reader may not see is written out, in an emoji too, and any space but the common one. */
+export const exactly = (text: string): string => text.replace(HIDDEN_OR_SPACE, written);
 
 /**
  * Wraps a name placed inside one of the app's sentences (a visible string or an attribute) in a
@@ -31,18 +45,34 @@ export const isolate = (text: string): string => `\u2068${text}\u2069`;
  * keeps what the service sent; the views see only this.
  */
 export function forDisplay(state: ClientState, unnamed: string): ClientState {
-  const clean = (bot: BotProfile): BotProfile => ({ ...bot, name: displayName(bot.name) || unnamed, role: displayName(bot.role) });
-  return { ...state, space: state.space && { name: displayName(state.space.name) }, bots: state.bots.map(clean) };
+  const cleanBot = (bot: Bot): Bot => ({ ...bot, name: displayName(bot.name) || unnamed, role: displayName(bot.role) });
+  const cleanChannel = (channel: Channel): Channel => ({ ...channel, name: channel.name === null ? null : displayName(channel.name) });
+  return {
+    ...state,
+    space: state.space && { name: displayName(state.space.name) },
+    bots: state.bots.map(cleanBot),
+    channels: state.channels.map(cleanChannel),
+  };
 }
+
+type SaidProps = { as?: ElementType; className?: string; ref?: Ref<HTMLElement> } & HTMLAttributes<HTMLElement>;
 
 /**
  * An element that holds text a bot or the service chose: its direction comes from its own
  * content, it is isolated from the text around it, and it wraps anywhere rather than overflow.
  */
-export function Said({
-  as: Tag = "span",
-  className,
-  ...rest
-}: { as?: ElementType; className?: string; ref?: Ref<HTMLElement> } & HTMLAttributes<HTMLElement>) {
+export function Said({ as: Tag = "span", className, ...rest }: SaidProps) {
   return <Tag dir="auto" className={className === undefined ? "said" : `said ${className}`} {...rest} />;
+}
+
+/**
+ * A command or a path as the machine takes it: every character in the order it is stored, left to
+ * right, in the fixed-width font.
+ */
+export function Exact({ children }: { children: string }): ReactNode {
+  return (
+    <code dir="ltr" className="exact fb-text-command">
+      {exactly(children)}
+    </code>
+  );
 }

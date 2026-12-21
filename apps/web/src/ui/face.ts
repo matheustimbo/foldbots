@@ -1,55 +1,15 @@
-// What a bot's face is made of: its look, and the state its activity shows.
-import type { BotId } from "@foldbots/client-contract";
-import { cheeks, eyeStyles, mouths, shapes, temperaments, type FoldieLook, type FoldieState } from "@foldbots/foldies/description";
-import type { BotActivity, BotColor } from "../core/gaps.ts";
+// What a bot's face is made of: the look the contract sends, and the state its activity shows.
+import type { BotActivity, Look } from "@foldbots/client-contract";
+import type { FoldieLook, FoldieState } from "@foldbots/foldies/description";
 
-/** FNV-1a, then a final mix so that every bit of the id reaches the low bits the parts are cut from. */
-function hash(text: string): number {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
-  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
-  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
-  return (h ^ (h >>> 16)) >>> 0;
-}
+type KnownActivity = Extract<BotActivity, string>;
 
-const looks = new Map<string, FoldieLook>();
-
-/**
- * SEAM: contract v2 sends each bot's whole look and replaces this guess, which keeps the bot's
- * colour and picks the other parts from its id, so two bots differ and one bot never changes.
- * Computed once per bot and colour; the same object after that. The guess cuts the id's hash by
- * the package's part lists, in their order and the order of their entries: reordering, adding to
- * or removing from any of them gives every bot a different face.
- */
-export function lookOf(botId: BotId, color: BotColor): FoldieLook {
-  const key = `${botId} ${color}`;
-  let look = looks.get(key);
-  if (look === undefined) looks.set(key, (look = guessLook(botId, color)));
-  return look;
-}
-
-function guessLook(botId: BotId, color: BotColor): FoldieLook {
-  let n = hash(botId);
-  const pick = <T>(parts: readonly T[]): T => {
-    const part = parts[n % parts.length] as T;
-    n = Math.floor(n / parts.length);
-    return part;
-  };
-  return {
-    version: 1,
-    paint: color,
-    shape: pick(shapes),
-    eyes: pick(eyeStyles),
-    mouth: pick(mouths),
-    cheek: pick(cheeks),
-    temperament: pick(temperaments),
-  };
-}
-
-/** The face each activity shows. The package's `thinking` and `writing` have no activity here, so no face shows them. */
-export const faceOf: Record<BotActivity, FoldieState> = {
+/** The face of each activity. An activity added to the contract does not compile until it has one. */
+const faces: Record<KnownActivity, FoldieState> = {
   idle: "idle",
+  thinking: "thinking",
   working: "working",
+  writing: "writing",
   awaitingApproval: "awaitingApproval",
   asking: "asking",
   done: "done",
@@ -57,3 +17,34 @@ export const faceOf: Record<BotActivity, FoldieState> = {
   error: "error",
   rateLimited: "rateLimited",
 };
+
+/** An activity this build cannot name is still an activity: the bot works, it is never idle. */
+export const faceOf = (activity: BotActivity): FoldieState => (typeof activity === "string" ? faces[activity] : "working");
+
+const known = <T extends string>(part: T | { readonly raw: string }, plain: T): T => (typeof part === "string" ? part : plain);
+
+const looks = new WeakMap<Look, FoldieLook>();
+
+/**
+ * A look as the package draws it. A part this build does not know shows as the plainest one it
+ * has, the same for every bot, and never one picked for the bot. The same object for the same look.
+ */
+export function lookOf(look: Look): FoldieLook {
+  let drawn = looks.get(look);
+  if (drawn === undefined) {
+    drawn = {
+      version: 1,
+      shape: known(look.shape, "sprout"),
+      paint: colorOf(look),
+      eyes: known(look.eyes, "seed"),
+      mouth: known(look.mouth, "none"),
+      cheek: known(look.cheek, "plain"),
+      temperament: known(look.temperament, "calm"),
+    };
+    looks.set(look, drawn);
+  }
+  return drawn;
+}
+
+/** The bot's colour, on its face, its name, and its requests. */
+export const colorOf = (look: Look): FoldieLook["paint"] => known(look.color, "sand");
