@@ -64,16 +64,16 @@ fn sigterm_while_a_bots_git_never_returns_ends_the_service() {
 fn sigterm_while_a_file_never_answers_ends_the_service() {
     let _signals = SIGNALS.lock().unwrap_or_else(PoisonError::into_inner);
     let lab = Lab::new();
-    let a = lab.bot("a");
-    let fifo = lab.silent_file(&a);
+    let mut a = lab.bot("a");
+    let fifo = lab.silent_file(&mut a);
     lab.config(&lab.file(vec![a], "http://127.0.0.1:9"));
-    // The exit opens right before the checks; the FIFO is reached a moment later.
+    // The checks read the FIFO a moment after git, which makes it, has ended.
     let reached = || {
-        let open = lab.socket("a").exists();
-        if open {
+        let made = fifo.exists();
+        if made {
             std::thread::sleep(Duration::from_millis(500));
         }
-        open
+        made
     };
     let (code, _) = stopped_once(&lab, LabEngine::default(), reached, || release(&fifo));
     assert_eq!(code, ExitCode::from(143));

@@ -334,27 +334,30 @@ impl Lab {
         self.root.join("run").join(bot).join("provider")
     }
 
-    /// Makes `bot`'s project a repository with one commit, and `bot`'s git a stand-in that starts
-    /// a child in its own group and never returns, as [`hung`] finds them.
-    pub fn hanging_git(&self, bot: &mut Value) {
+    /// Makes `bot`'s project a repository with one commit, and `bot`'s git the shell `script`.
+    fn stand_in_git(&self, bot: &mut Value, script: &str) {
         let project = PathBuf::from(bot["launch"]["project"].as_str().unwrap());
         self.repository(&project);
         let tools = self.root.join("tools");
         private(&tools);
-        let git = tools.join("hanging-git");
-        std::fs::write(
-            &git,
-            format!(
-                "#!/bin/sh\n/usr/bin/sleep 600 &\necho $$ $! > '{}'\nwait\n",
-                self.root.join("hung").display()
-            ),
-        )
-        .unwrap();
+        let git = tools.join("stand-in-git");
+        std::fs::write(&git, format!("#!/bin/sh\n{script}")).unwrap();
         std::fs::set_permissions(&git, PermissionsExt::from_mode(0o700)).unwrap();
         bot["launch"]["tools"]["git"] = json!(git);
     }
 
-    /// The stand-in git of [`Lab::hanging_git`] and its child, once both run.
+    /// Gives `bot` a git that starts a child in its own group and never returns, as [`Lab::hung`]
+    /// finds them.
+    pub fn hanging_git(&self, bot: &mut Value) {
+        let pids = self.root.join("hung");
+        let script = format!(
+            "/usr/bin/sleep 600 &\necho $$ $! > '{}'\nwait\n",
+            pids.display()
+        );
+        self.stand_in_git(bot, &script);
+    }
+
+    /// The git of [`Lab::hanging_git`] and its child, once both run.
     pub fn hung(&self) -> Option<Vec<i32>> {
         let text = std::fs::read_to_string(self.root.join("hung")).ok()?;
         text.ends_with('\n').then(|| {
@@ -364,18 +367,17 @@ impl Lab {
         })
     }
 
-    /// Makes `bot`'s project a repository whose list of borrowed object stores is a FIFO nobody
-    /// writes: a file the launcher's checks read themselves, which never answers.
-    pub fn silent_file(&self, bot: &Value) -> PathBuf {
+    /// Gives `bot` a repository whose list of borrowed object stores turns, once git has answered,
+    /// into a FIFO nobody writes. The checks read that file themselves, with no git in between, so
+    /// no process can be killed to end the wait. Returns the FIFO.
+    pub fn silent_file(&self, bot: &mut Value) -> PathBuf {
         let project = PathBuf::from(bot["launch"]["project"].as_str().unwrap());
-        self.repository(&project);
         let fifo = project.join(".git/objects/info/alternates");
-        let made = std::process::Command::new("/usr/bin/mkfifo")
-            .env_clear()
-            .arg(&fifo)
-            .status()
-            .unwrap();
-        assert!(made.success());
+        let script = format!(
+            "/usr/bin/git \"$@\" || exit\n/usr/bin/mkfifo '{}'\n",
+            fifo.display()
+        );
+        self.stand_in_git(bot, &script);
         fifo
     }
 

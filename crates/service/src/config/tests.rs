@@ -416,6 +416,8 @@ fn a_place_that_cannot_be_compared_refuses_the_whole_file() {
         ("/launch/state", Value::Null),
         ("/launch/project", json!(7)),
         ("/launch/private", json!("b-private")),
+        // There, below the folder the tests run in.
+        ("/launch/private", json!("src")),
         ("/launch/read_only", json!("/usr")),
         ("/launch/read_only", json!([7])),
         ("/launch/state", json!(lab.root.join("dangling"))),

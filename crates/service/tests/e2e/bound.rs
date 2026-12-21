@@ -220,6 +220,9 @@ pub fn binds_are_judged_on_disk() {
     };
     let (green_blue, blue_green) = (nested(0, 1), nested(1, 0));
     let shared: &[&str] = &["share a place"];
+    std::os::unix::fs::symlink(lab.at("y"), lab.at("via")).unwrap();
+    let mut linked = green_blue.clone();
+    linked["bots"][1]["launch"]["state"] = json!(lab.at("via/q/inner"));
     let mut unmade = plain.clone();
     unmade["bots"][1]["socket_dir"] = json!(lab.at("exits/blue"));
     let mut made = plain.clone();
@@ -318,6 +321,19 @@ pub fn binds_are_judged_on_disk() {
         (
             "green's state below a bind of a folder in blue's project",
             &blue_green,
+            &[Bind("x/p/sub", "y/q")],
+            Stopped(shared),
+        ),
+        // The same through a link, which refuses blue: its state is compared where the link leads.
+        (
+            "control: a state through a link, below a bind from elsewhere",
+            &linked,
+            &[Bind("elsewhere/sub", "y/q")],
+            Refused(&["blue"], &["named as it resolves"]),
+        ),
+        (
+            "blue's state through a link, below a bind of a folder in green's project",
+            &linked,
             &[Bind("x/p/sub", "y/q")],
             Stopped(shared),
         ),

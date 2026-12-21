@@ -984,7 +984,11 @@ async fn a_bot_whose_git_never_returns_is_refused_and_the_next_runs() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bot_whose_repository_never_answers_is_refused_and_the_next_runs() {
     let lab = Lab::new();
-    let a = lab.bot("a");
-    let fifo = lab.silent_file(&a);
-    refused_at_the_limit(&lab, a, || release(&fifo)).await;
+    let mut a = lab.bot("a");
+    let fifo = lab.silent_file(&mut a);
+    refused_at_the_limit(&lab, a, || {
+        assert!(fifo.exists(), "control: git answered");
+        release(&fifo);
+    })
+    .await;
 }
