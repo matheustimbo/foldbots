@@ -198,27 +198,29 @@ async fn run(
     let mut group = Group::spawn(command.stdout(Stdio::piped()).stderr(Stdio::piped()), slot)?;
     let (stdout, stderr) = group.pipes();
     let finished = tokio::time::timeout(timeout, async {
-        tokio::join!(
-            group.exited(),
+        tokio::try_join!(
+            async {
+                group.exited().await;
+                Ok(())
+            },
             read_bounded(stdout, MAX_CLI_OUTPUT),
             read_bounded(stderr, MAX_CLI_STDERR)
         )
     })
     .await;
     match finished {
-        Ok(((), stdout, stderr)) => {
+        Ok(Ok(((), stdout, stderr))) => {
             let status = group.reap().await?;
-            let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::FileTooLarge,
-                    "the output is over its bound",
-                ));
-            };
             Ok(Some(Output {
                 status,
                 stdout,
                 stderr,
             }))
+        }
+        // Output past its bound, or a pipe that failed: the command goes now.
+        Ok(Err(error)) => {
+            group.stop().await;
+            Err(error)
         }
         Err(_) => {
             group.stop().await;
@@ -227,20 +229,23 @@ async fn run(
     }
 }
 
-/// Reads a pipe to its end, keeping at most `max` bytes. `None` when it held more: the rest is
-/// read and dropped, so the command does not block on a full pipe.
-async fn read_bounded(pipe: Option<impl AsyncRead + Unpin>, max: usize) -> Option<Vec<u8>> {
+/// Reads a pipe to its end. Past `max` bytes it fails at once, keeping nothing, so the caller
+/// can stop the command instead of reading on.
+async fn read_bounded(
+    pipe: Option<impl AsyncRead + Unpin>,
+    max: usize,
+) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    let Some(pipe) = pipe else {
-        return Some(bytes);
-    };
-    let mut pipe = pipe.take(max as u64 + 1);
-    let _ = pipe.read_to_end(&mut bytes).await;
-    if bytes.len() <= max {
-        return Some(bytes);
+    if let Some(pipe) = pipe {
+        pipe.take(max as u64 + 1).read_to_end(&mut bytes).await?;
     }
-    let _ = tokio::io::copy(&mut pipe.into_inner(), &mut tokio::io::sink()).await;
-    None
+    if bytes.len() > max {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            "the output is over its bound",
+        ));
+    }
+    Ok(bytes)
 }
 
 /// The process group of one command, from its spawn to its leader's reaping. The leader is reaped
@@ -474,6 +479,47 @@ mod tests {
             dir.path().join("TERM_FILE").exists(),
             "the wrapper got no SIGTERM"
         );
+    }
+
+    #[tokio::test]
+    async fn standard_error_past_its_bound_fails_the_command() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let cli = stand_in(
+            dir.path(),
+            "/usr/bin/head -c \"$STDERR_BYTES\" /dev/zero >&2\necho out\n",
+        );
+        for (bytes, fits) in [(MAX_CLI_STDERR, true), (MAX_CLI_STDERR + 1, false)] {
+            let cli = cli.clone().var("STDERR_BYTES", bytes.to_string());
+            let result = cli.stdout("listing", &["x"], Slot::untracked()).await;
+            assert_eq!(result.is_ok(), fits, "{bytes}: {result:?}");
+        }
+    }
+
+    /// A command past its output bound is stopped at once, not left to run to its timeout while
+    /// the rest of its output is read and dropped.
+    #[tokio::test]
+    async fn output_past_its_bound_stops_the_command_at_once() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let over = MAX_CLI_STDERR + 1;
+        let cli = stand_in(
+            dir.path(),
+            &format!(
+                "echo $$ > \"$PID_FILE\"\n/usr/bin/head -c {over} /dev/zero >&2\n\
+                 exec /usr/bin/sleep 300\n"
+            ),
+        )
+        .with_timeout(Duration::from_secs(6));
+        let started = std::time::Instant::now();
+        let result = cli.stdout("listing", &["x"], Slot::untracked()).await;
+        let took = started.elapsed();
+        let pid = written(dir.path(), "PID_FILE").await;
+        let survived = outlived(&pid).await;
+        assert!(
+            matches!(result, Err(T3Error::Cli { ref detail, .. }) if detail != "timed out"),
+            "{result:?}"
+        );
+        assert!(took < Duration::from_secs(4), "stopped after {took:?}");
+        assert!(!survived, "the command {pid} outlived its overflow");
     }
 
     /// A leader that exits while a descendant in a session of its own holds its output open stays
