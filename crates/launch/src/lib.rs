@@ -251,7 +251,10 @@
 //!   - any other program with arguments that are plain words, `--option=value`, `name=value`, or
 //!     short options with no `/` or `.` after the dash.
 //!
-//!   Lines inside lines (`sh -c`, a `git -c` command) are read four deep. What a resolved line
+//!   Lines inside lines (`sh -c`, a `git -c` command) are read four deep. A command of any
+//!   other form leaves the value unresolved, and the commands after it are still read, for
+//!   more protection, never less (husky's `h` sources a file it computes, then puts
+//!   `node_modules/.bin` first in `PATH`, and `node_modules` is protected). What a resolved line
 //!   names is protected whether or not it exists: its program words but absolute ones, its
 //!   plain arguments, option values, assignment parts, redirection files and sourced files; for
 //!   `core.hooksPath`, its hook files, walked like any path, and what they source, one file

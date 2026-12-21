@@ -41,7 +41,7 @@ pub fn unresolved_values_stop_the_start_only_when_asked() {
     assert_eq!(
         report["unresolved"],
         serde_json::json!([{"key": "alias.x", "origin": "file:.git/config",
-            "reason": "a variable whose value is not known"}])
+            "reason": "a builtin the reader does not model"}])
     );
     assert!(!report.to_string().contains("LAB_UNKNOWN"), "{report}");
 }
@@ -54,10 +54,7 @@ pub fn a_config_changed_during_the_run_is_reported() {
     let mut child = lab.launch(&["-c", WAIT]).spawn().expect("the launcher");
     wait_for_file(&lab.project.join(".lab-up"), &mut child);
     lab.git_ok(&lab.project, &["config", "core.pager", "./new-pager"]);
-    lab.git_ok(
-        &lab.project,
-        &["config", "alias.later", "!./later $LAB_NEW"],
-    );
+    lab.git_ok(&lab.project, &["config", "alias.later", "!eval ./later"]);
     fs::write(lab.project.join(".lab-stop"), "").expect("stop");
     let out = finish(child, Duration::from_secs(60));
     assert!(out.status.success(), "{}", text(&out));
@@ -73,7 +70,7 @@ pub fn a_config_changed_during_the_run_is_reported() {
     assert_eq!(
         report["changed_unresolved"],
         serde_json::json!([{"key": "alias.later", "origin": "file:.git/config",
-            "reason": "a variable whose value is not known"}])
+            "reason": "a builtin the reader does not model"}])
     );
     let listed = report["protected"].to_string();
     assert!(

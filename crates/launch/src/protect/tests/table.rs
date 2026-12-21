@@ -22,7 +22,21 @@ const CASES: &[Case] = &[
         false,
     ),
     Case("alias.x", "!command eval './evil arg'", &[], true),
-    Case("alias.x", "!command cd .. && ./project/evil", &[], true),
+    Case(
+        "alias.x",
+        "!command cd .. && ./project/evil",
+        &["project"],
+        true,
+    ),
+    // What follows a command the reader does not model is still protected, the value
+    // unresolved: husky's `h` sources a file it computes, then puts `node_modules/.bin` first
+    // in PATH.
+    Case(
+        "alias.x",
+        "!i=\"${X:-$HOME}/init.sh\"\n[ -f \"$i\" ] && . \"$i\"\nexport PATH=\"node_modules/.bin:$PATH\"\nsh -e \"$i\"",
+        &["node_modules", "sh"],
+        true,
+    ),
     Case(
         "alias.x",
         "!/usr/bin/git -c 'core.fsmonitor=./evil arg' status",
@@ -63,11 +77,11 @@ const CASES: &[Case] = &[
     ),
     // Measured here (`round5/exp/shell-facts.out`): with `PATH` unset, or an empty entry in it,
     // bash looks in the current folder.
-    Case("alias.x", "!unset PATH; evil", &[], true),
+    Case("alias.x", "!unset PATH; evil", &["evil"], true),
     Case("alias.x", "!PATH=:/usr/bin evil", &["evil"], true),
-    Case("alias.x", "!cd; ./x", &[], true),
-    Case("alias.x", "!cd && ./x", &[], true),
-    Case("alias.x", "!hash -p ./tool ls; ls", &[], true),
+    Case("alias.x", "!cd; ./x", &["x"], true),
+    Case("alias.x", "!cd && ./x", &["x"], true),
+    Case("alias.x", "!hash -p ./tool ls; ls", &["ls"], true),
     Case("alias.x", "!echo x | xargs ./tool", &["xargs"], true),
     Case(
         "alias.x",

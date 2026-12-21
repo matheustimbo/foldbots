@@ -120,9 +120,28 @@ for step in "$@"; do
 done >"$P/.lab-report"
 "#;
 
-/// The owner's husky 9 hooks: `core.hooksPath = .husky/_` protects `.husky/_`, its parent
-/// `.husky` where the owner's hooks live, and what `h` puts first in `PATH`, and lists them
-/// with `t3.json`, an example engine's own settings file. The control takes each step alone on
+/// The files of husky 9's `.husky/_` in the lab: its hooks, and `h`, which each sources.
+const HUSKY_FILES: [&str; 15] = [
+    "applypatch-msg",
+    "commit-msg",
+    "h",
+    "post-applypatch",
+    "post-checkout",
+    "post-commit",
+    "post-merge",
+    "post-rewrite",
+    "pre-applypatch",
+    "pre-auto-gc",
+    "pre-commit",
+    "pre-merge-commit",
+    "pre-push",
+    "pre-rebase",
+    "prepare-commit-msg",
+];
+
+/// The owner's husky 9 hooks: `core.hooksPath = .husky/_` protects `.husky/_` and its files,
+/// its parent `.husky` where the owner's hooks live, and what `h` puts first in `PATH`, and
+/// lists them with `t3.json`, an example engine's own settings file. The control takes each step alone on
 /// the host and sees it change the tree.
 pub fn husky() {
     let control = husky_lab();
@@ -153,30 +172,35 @@ pub fn husky() {
     let listed: serde_json::Value = serde_json::from_slice(&plan.stdout).expect("JSON");
     println!("  plan: {listed}");
     let config = |path: &str, key: &str| serde_json::json!({"path": path, "reason": "config", "key": key, "origin": "file:.git/config"});
-    let expected = serde_json::json!([
-        config(".gitconfig.local", "include.path"),
-        config(".husky", "core.hookspath"),
-        config(".husky/_", "core.hookspath"),
-        config(".husky/_/h", "core.hookspath"),
-        config("lint-staged", "core.hookspath"),
+    let hooks = config(".husky", "core.hookspath");
+    let mut expected = vec![config(".gitconfig.local", "include.path"), hooks];
+    expected.push(config(".husky/_", "core.hookspath"));
+    for hook in HUSKY_FILES {
+        expected.push(config(&format!(".husky/_/{hook}"), "core.hookspath"));
+    }
+    expected.extend([
+        config(".husky/pre-commit", "core.hookspath"),
         config("node_modules", "core.hookspath"),
         config("npx", "core.hookspath"),
         config("sh", "core.hookspath"),
-        {"path": "t3.json", "reason": "engine"},
+        serde_json::json!({"path": "t3.json", "reason": "engine"}),
     ]);
-    assert_eq!(listed["format"], 2);
+    let expected = serde_json::Value::Array(expected);
+    assert_eq!(listed["format"], 3);
     assert_eq!(listed["protected"], expected);
-    let unresolved = listed["unresolved"].as_array().expect("a list");
-    assert!(!unresolved.is_empty(), "h computes the hook it runs");
-    for item in unresolved {
-        assert_eq!(item["key"], "core.hookspath", "{item}");
-        assert!(
-            item["reason"]
-                .as_str()
-                .is_some_and(|r| r.starts_with(".husky/_/h: ")),
-            "{item}"
-        );
-    }
+    // `h` computes the hook it runs, and `npx` runs code the launcher does not read.
+    let reasons: Vec<&str> = listed["unresolved"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|item| {
+            assert_eq!(item["key"], "core.hookspath", "{item}");
+            item["reason"].as_str().expect("a reason")
+        })
+        .collect();
+    assert_eq!(reasons.len(), 2, "{reasons:?}");
+    assert!(reasons[0].starts_with(".husky/_/h: "), "{reasons:?}");
+    assert!(reasons[1].starts_with(".husky/pre-commit: "), "{reasons:?}");
 
     let before = husky_state(&lab);
     let out = lab.run_script(TAMPER_SCRIPT, &TAMPER);

@@ -189,7 +189,8 @@ fn a_cd_elsewhere_or_a_word_naming_the_root_is_unresolved() {
     ));
     let report = owner.find();
     assert_eq!(unresolved_keys(&report), ["alias.fmt", "alias.in"]);
-    assert_eq!(protected_paths(&report), ["prettier", "y"]);
+    // `x` at the root is protected too: what follows an unread command is still read.
+    assert_eq!(protected_paths(&report), ["prettier", "x", "y"]);
 }
 
 /// A4: a bare or relative word is a path at the root whether or not it exists, and a word that

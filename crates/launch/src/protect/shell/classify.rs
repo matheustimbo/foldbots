@@ -142,9 +142,9 @@ pub(super) fn classify(tokens: &[Token], cx: &Context, found: &mut Found) {
                 continue;
             }
             Token::Control => {
-                if command(&words, cx, found, std::mem::replace(&mut first, false)).is_break() {
-                    return;
-                }
+                // A command the reader does not model leaves the value unresolved; what follows
+                // is still read, since each path it names is protected for more, never less.
+                let _ = command(&words, cx, found, std::mem::replace(&mut first, false));
                 words.clear();
                 continue;
             }
