@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -47,6 +47,22 @@ fn a_failed_write_is_an_error() {
     let file = memfd();
     fcntl_add_seals(&file, SealFlags::WRITE).expect("no writes");
     assert!(fill(file, b"--unshare-user\0").is_err());
+}
+
+/// A write that succeeds whole can still leave a file that holds something else: here the file
+/// already held more than the list, so the list would reach bubblewrap with a tail after it.
+/// Only the read-back sees that; the write and the seals both succeed.
+#[test]
+fn a_file_that_holds_more_than_was_written_is_an_error() {
+    let mut file = memfd();
+    file.write_all(b"--unshare-user\0--bind\0/\0/\0")
+        .expect("a tail");
+    file.rewind().expect("rewind");
+    let error = fill(file, b"--unshare-user\0").expect_err("a tail after the list");
+    assert!(
+        error.to_string().contains("reached the memory file"),
+        "{error}"
+    );
 }
 
 #[test]

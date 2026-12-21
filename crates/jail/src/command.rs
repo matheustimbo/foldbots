@@ -190,7 +190,7 @@ pub(crate) fn arity(option: &str) -> Option<usize> {
 mod tests {
     use std::ffi::OsString;
     use std::fs::File;
-    use std::io::{Read, Write};
+    use std::io::{Read, Seek, Write};
     use std::path::PathBuf;
 
     use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
@@ -226,6 +226,21 @@ mod tests {
         let failed = memfd();
         fcntl_add_seals(&failed, SealFlags::WRITE).expect("no writes");
         assert!(fill(failed, b"--unshare-user\0").is_err());
+    }
+
+    /// A whole write into a file that already held more leaves a tail after the options; only
+    /// the read-back sees it.
+    #[test]
+    fn a_file_that_holds_more_than_was_written_is_an_error() {
+        let mut file = memfd();
+        file.write_all(b"--unshare-user\0--bind\0/\0/\0")
+            .expect("a tail");
+        file.rewind().expect("rewind");
+        let error = fill(file, b"--unshare-user\0").expect_err("a tail after the options");
+        assert!(
+            error.to_string().contains("reached the memory file"),
+            "{error}"
+        );
     }
     use crate::test_support::Scratch;
 
