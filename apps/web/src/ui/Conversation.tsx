@@ -1,5 +1,5 @@
 // One bot's channel: every stretch's messages as one scroll, the requests in place, and the field.
-import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type SubmitEvent } from "react";
+import { memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type SubmitEvent } from "react";
 import type { BotId, ChannelId, CommandId, Timestamp } from "@foldbots/client-contract";
 import { composerEdit, emptyComposer, isLongPaste, isThanks } from "@foldbots/foldies";
 import { retryable, type BotProfile, type TimedAuthorization, type TimedMessage } from "../core/gaps.ts";
@@ -227,7 +227,19 @@ function DayDivider({ at }: { at: Timestamp }) {
   );
 }
 
-function Message({ writer, timed }: { writer: Writer; timed: TimedMessage }) {
+/** Two writers draw the same: the owner, the same label, or the same bot as it shows. */
+function sameWriter(a: Writer, b: Writer): boolean {
+  if (a.kind === "bot" && b.kind === "bot") {
+    return a.bot.botId === b.bot.botId && a.bot.name === b.bot.name && a.bot.color === b.bot.color && a.bot.activity === b.bot.activity;
+  }
+  if (a.kind === "other" && b.kind === "other") return a.label === b.label;
+  return a.kind === b.kind;
+}
+
+/** A delta replaces only its own message, so the rest of the log skips rendering. */
+const Message = memo(MessageView, (a, b) => a.timed === b.timed && sameWriter(a.writer, b.writer));
+
+function MessageView({ writer, timed }: { writer: Writer; timed: TimedMessage }) {
   const { message, at } = timed;
   if (writer.kind === "owner") {
     return (
@@ -241,7 +253,7 @@ function Message({ writer, timed }: { writer: Writer; timed: TimedMessage }) {
   return (
     <article className="message message-bot">
       {writer.kind === "bot" ? (
-        <Avatar botId={writer.bot.botId} name={writer.bot.name} color={writer.bot.color} activity={writer.bot.activity} size={36} />
+        <Avatar botId={writer.bot.botId} name={writer.bot.name} color={writer.bot.color} activity={writer.bot.activity} size={36} still />
       ) : (
         <span className="author-unknown" aria-hidden="true">
           ?

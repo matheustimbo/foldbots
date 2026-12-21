@@ -12,11 +12,21 @@ function hash(text: string): number {
   return (h ^ (h >>> 16)) >>> 0;
 }
 
+const looks = new Map<string, FoldieLook>();
+
 /**
  * SEAM: contract v2 sends each bot's whole look and replaces this guess, which keeps the bot's
  * colour and picks the other parts from its id, so two bots differ and one bot never changes.
+ * Computed once per bot and colour; the same object after that.
  */
 export function lookOf(botId: BotId, color: BotColor): FoldieLook {
+  const key = `${botId} ${color}`;
+  let look = looks.get(key);
+  if (look === undefined) looks.set(key, (look = guessLook(botId, color)));
+  return look;
+}
+
+function guessLook(botId: BotId, color: BotColor): FoldieLook {
   let n = hash(botId);
   const pick = <T>(parts: readonly T[]): T => {
     const part = parts[n % parts.length] as T;
