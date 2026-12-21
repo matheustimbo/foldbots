@@ -118,7 +118,9 @@ fn a_blob_the_bot_holds_itself_goes_though_the_owner_has_it_unreachable() {
 #[test]
 fn a_history_with_a_root_of_its_own() {
     let lab = Lab::new();
-    let tree = lab.tree_with(&[("a", b"a\n")]);
+    // Every object is the bot's own, so only the rule on roots can refuse it.
+    let blob = lab.blob(b"a\n");
+    let tree = lab.tree(&[("100644", "blob", &blob, "a")]);
     let root = lab.commit(&tree, &[], "unrelated");
     lab.set_branch("work", &root);
     let before = lab.snapshot();
@@ -134,8 +136,14 @@ fn a_history_with_a_root_of_its_own() {
     lab.assert_untouched(&before);
     // Control: an owner with no branch takes it.
     lab.owner_git(&["update-ref", "-d", "refs/heads/main"]);
+    lab.set_branch("work", &root);
     lab.import("work", false)
         .expect("import into an owner with no branch");
+    // With no branch, nothing of the owner's is there for the bot: the merge names the owner's
+    // commit, which the bot does not hold.
+    lab.set_branch("work", &merge);
+    let result = lab.import("work", true);
+    assert!(matches!(result, Err(Error::Refused(_))), "{result:?}");
 }
 
 #[test]

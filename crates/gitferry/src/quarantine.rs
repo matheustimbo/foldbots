@@ -217,17 +217,22 @@ impl<'a> Quarantine<'a> {
         }
     }
 
-    /// The objects reachable from `commit` and from none of `tips`, checked to exist and to be
-    /// the quarantine's `own`: an object the owner holds and no ref of the owner's reaches is not
-    /// taken, so whether the owner holds one cannot change the outcome. Their number. This walk is
-    /// also where `core.maxTreeDepth` bites, as `fsck --no-full` with no refs walks no tree.
+    /// The objects reachable from `commit` and from none of `base` (the owner's branches and the
+    /// bot's own namespace), checked to exist and to be the quarantine's `own`: an object of the
+    /// owner's that no ref of `base` reaches is not taken, whatever else reaches it, so whether
+    /// the owner holds one cannot change the outcome. Their number.
+    ///
+    /// `rev-list` takes as reached from `base` the tips themselves and the trees of the commits
+    /// where the walk meets `base`, not every older object: a bot that names an older blob of
+    /// the owner's must bring it too. This walk is also where `core.maxTreeDepth` bites, as
+    /// `fsck --no-full` with no refs walks no tree.
     pub(crate) fn connect(
         &self,
         commit: &CommitId,
-        tips: &[String],
+        base: &[String],
         own: &HashSet<Vec<u8>>,
     ) -> Result<usize, Error> {
-        let mut input = revisions(commit, tips);
+        let mut input = revisions(commit, base);
         let output = self
             .git()
             .args(["rev-list", "--objects", "--no-object-names", "--stdin"])
@@ -245,7 +250,7 @@ impl<'a> Quarantine<'a> {
             .collect();
         if needed.iter().any(|id| !own.contains(*id)) {
             return Err(Error::Refused(
-                "the commit needs an object neither the bot holds nor the owner's refs reach",
+                "the commit needs an object neither the bot holds nor the owner's branches or the bot's namespace reach",
             ));
         }
         Ok(needed.len())

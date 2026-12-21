@@ -79,20 +79,21 @@ impl Owner<'_> {
         self.git_dir.join("objects")
     }
 
-    /// The object each of the owner's refs names, each once: history the owner has.
-    pub(crate) fn tips(&self, deadline: Instant) -> Result<Vec<String>, Error> {
-        self.names_under(None, "%(objectname)", deadline)
+    /// The object each of the owner's branches (`refs/heads/`) and each ref under `namespace`
+    /// (the bot's own, ending in `/`) names, each once: the history an import may rest on.
+    pub(crate) fn base(&self, namespace: &str, deadline: Instant) -> Result<Vec<String>, Error> {
+        self.names_under(&["refs/heads/", namespace], "%(objectname)", deadline)
     }
 
     /// The commit each of the owner's branches (`refs/heads/`) names, each once: what a report
     /// compares against.
     pub(crate) fn branches(&self, deadline: Instant) -> Result<Vec<String>, Error> {
-        self.names_under(Some("refs/heads/"), "%(objectname)", deadline)
+        self.names_under(&["refs/heads/"], "%(objectname)", deadline)
     }
 
     fn names_under(
         &self,
-        prefix: Option<&str>,
+        prefixes: &[&str],
         format: &str,
         deadline: Instant,
     ) -> Result<Vec<String>, Error> {
@@ -100,7 +101,7 @@ impl Owner<'_> {
             .git()
             .arg("for-each-ref")
             .arg(format!("--format={format}"))
-            .args(prefix)
+            .args(prefixes)
             .run(None, deadline)?;
         let output = Self::checked(output, "the owner's refs")?;
         let mut names: Vec<String> = String::from_utf8_lossy(&output.stdout)
@@ -120,7 +121,7 @@ impl Owner<'_> {
         name: &str,
         deadline: Instant,
     ) -> Result<Namespace, Error> {
-        let refs = self.names_under(Some(prefix), "%(refname)", deadline)?;
+        let refs = self.names_under(&[prefix], "%(refname)", deadline)?;
         let under = |a: &str, b: &str| a.strip_prefix(b).is_some_and(|r| r.starts_with('/'));
         Ok(Namespace {
             refs: refs.len(),

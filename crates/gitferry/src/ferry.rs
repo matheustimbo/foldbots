@@ -235,10 +235,10 @@ pub fn import(
     quarantine.borrow(&owner.objects())?;
     quarantine.fsck()?;
     quarantine.is_commit(&import.commit)?;
-    let tips = owner.tips(checks_end)?;
-    let new_objects = quarantine.connect(&import.commit, &tips, &own)?;
+    let base = owner.base(&prefix, checks_end)?;
+    let new_objects = quarantine.connect(&import.commit, &base, &own)?;
     let branches = owner.branches(checks_end)?;
-    if !branches.is_empty() && quarantine.has_new_root(&import.commit, &tips)? {
+    if !branches.is_empty() && quarantine.has_new_root(&import.commit, &base)? {
         return Err(Error::Refused(
             "a root commit, and the owner's repository has branches",
         ));
@@ -269,7 +269,7 @@ pub fn import(
     };
     let pack = staging.as_ref().map(|dir| dir.path().join("incoming.pack"));
     let count = match &pack {
-        Some(pack) => quarantine.pack(&import.commit, &tips, pack)?,
+        Some(pack) => quarantine.pack(&import.commit, &base, pack)?,
         None => 0,
     };
     // From here on the owner's repository changes: only with the time kept for it, and only for

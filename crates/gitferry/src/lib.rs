@@ -65,9 +65,15 @@
 //!   `info` ones are about refs or a tag's form (`badTagName`, `missingTaggerEntry`) or a file mode
 //!   git reads as the nearest valid one (`badFilemode`). No form was found that fsck misses, so
 //!   this crate adds no name check of its own.
-//! - `git rev-list --objects` from the branch's commit to the owner's refs: every object it needs
-//!   is one the bot brought or one a ref of the owner's reaches. An object the owner holds that no
-//!   ref reaches, which the bot may name to learn of it or bring it into a branch, is refused.
+//! - `git rev-list --objects` from the branch's commit to the import's base: the owner's branches
+//!   (`refs/heads/`) and the bot's own namespace (`refs/foldbots/<bot>/`), nothing else. Every
+//!   object it needs is one the bot brought. An object of the owner's that only a stash, a tag, a
+//!   remote-tracking ref, a note, another bot's namespace or nothing at all reaches, which the bot
+//!   may name to learn of it or to carry it into a branch it can publish, is refused unless the
+//!   bot brings it. The base goes to git on standard input, one line per ref, after the listing
+//!   of the refs, bounded by [`Limits::output`] (16 MiB: about 400,000 refs with SHA-1 ids).
+//!   An owner on a detached `HEAD` with no branch has an empty base but for the bot's namespace:
+//!   the bot must bring every object.
 //! - A root commit is refused while the owner has a branch: a bot's history grows from the owner's.
 //! - The namespaced ref is moved only forward unless the import is forced, and a branch whose ref
 //!   would clash with another of the bot's (`a` and `a/b`) is refused.
