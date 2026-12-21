@@ -1,0 +1,93 @@
+// A bot's questions as fields: the options it gave, and the owner's own words where it takes them.
+import type { Question, QuestionReply } from "@foldbots/client-contract";
+import { useId } from "react";
+import { t } from "../i18n/index.ts";
+import { Said, inFull } from "./text.tsx";
+
+/** What the owner has filled in for one question. */
+export interface Draft {
+  /** Labels of the options chosen, in the order the question lists them. */
+  readonly chosen: readonly string[];
+  readonly ownWords: string;
+}
+
+export const emptyDraft: Draft = { chosen: [], ownWords: "" };
+/** The contract's bound for the owner's words, in code points. The field counts UTF-16 units, which are never fewer. */
+export const NOTE_MAX = 4_000;
+
+const isEmpty = (draft: Draft) => draft.chosen.length === 0 && draft.ownWords.trim() === "";
+
+/** The questions that must be answered and are not. */
+export const unanswered = (questions: readonly Question[], drafts: readonly Draft[]): number[] =>
+  questions.flatMap((q, i) => (q.required && isEmpty(drafts[i] ?? emptyDraft) ? [i] : []));
+
+/** One reply per question, in order. */
+export const repliesOf = (questions: readonly Question[], drafts: readonly Draft[]): QuestionReply[] =>
+  questions.map((_, i) => {
+    const { chosen, ownWords } = drafts[i] ?? emptyDraft;
+    return { chosen, ...(ownWords.trim() === "" ? {} : { ownWords: ownWords.trim() }) };
+  });
+
+export function QuestionFields({
+  question,
+  draft = emptyDraft,
+  missing,
+  onChange,
+}: {
+  question: Question;
+  draft: Draft | undefined;
+  missing: boolean;
+  onChange: (draft: Draft) => void;
+}) {
+  const id = useId();
+  const { header, prompt, options, multiple, ownWords, required } = question;
+  const toggle = (label: string, on: boolean) => {
+    const wanted = (l: string) => (l === label ? on : multiple && draft.chosen.includes(l));
+    onChange({ ...draft, chosen: options.map((o) => o.label).filter(wanted) });
+  };
+  const hints = [options.length > 0 && (multiple ? t.request.many : t.request.one), !required && t.request.optional].filter((h) => h !== false);
+  return (
+    <fieldset className="question" aria-describedby={missing ? `${id}-hint ${id}-missing` : `${id}-hint`}>
+      <legend>
+        <Said className="fb-text-small muted">{inFull(header)}</Said>
+        <Said className="fb-text-body">{inFull(prompt)}</Said>
+      </legend>
+      <p id={`${id}-hint`} className="fb-text-small support">
+        {hints.join(". ")}
+      </p>
+      {options.map(({ label, description }) => {
+        const on = draft.chosen.includes(label);
+        return (
+          <label key={label} className={on ? "option option-on" : "option"}>
+            <input type={multiple ? "checkbox" : "radio"} name={id} checked={on} onChange={(e) => toggle(label, e.target.checked)} />
+            <span className="option-text">
+              <Said className="fb-text-body">{inFull(label)}</Said>
+              {description !== "" && <Said className="fb-text-support support">{inFull(description)}</Said>}
+            </span>
+          </label>
+        );
+      })}
+      {!multiple && !required && draft.chosen.length > 0 && (
+        <button type="button" className="link fb-text-small" onClick={() => onChange({ ...draft, chosen: [] })}>
+          {t.request.clear}
+        </button>
+      )}
+      {ownWords && (
+        <textarea
+          className="own-words fb-text-preview"
+          rows={1}
+          maxLength={NOTE_MAX}
+          aria-label={t.request.ownWordsLabel(inFull(prompt))}
+          placeholder={t.request.ownWords}
+          value={draft.ownWords}
+          onChange={(e) => onChange({ ...draft, ownWords: e.target.value })}
+        />
+      )}
+      {missing && (
+        <p id={`${id}-missing`} className="fb-text-small danger" role="alert">
+          {t.request.mustAnswer}
+        </p>
+      )}
+    </fieldset>
+  );
+}

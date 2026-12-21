@@ -2,9 +2,9 @@
 // the bot's panel side by side. The open conversation lives in the URL hash (#/c/<channel id>).
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { ChannelId } from "@foldbots/client-contract";
-import { botById, pendingAuthorizations, type ClientState } from "../core/state.ts";
+import type { ClientState } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
-import { BotPanel } from "./BotPanel.tsx";
+import { ChannelPanel } from "./BotPanel.tsx";
 import { useClientState } from "./client-context.ts";
 import { Conversation } from "./Conversation.tsx";
 import { Home } from "./Home.tsx";
@@ -41,12 +41,30 @@ const go = (channelId: ChannelId | null) => {
   window.location.hash = channelId === null ? "/" : `/c/${encodeURIComponent(channelId)}`;
 };
 
-/** On a desktop with no conversation chosen: the first bot that waits for the owner, else the latest. */
-function defaultChannel(state: ClientState): ChannelId | null {
-  const waiting = pendingAuthorizations(state)[0];
-  const channel = waiting ? state.channels.find((c) => c.botId === waiting.pending.botId) : state.channels[0];
-  return channel?.channelId ?? null;
+/** On a desktop with no conversation chosen: the first request that waits for the owner, else the newest message. */
+const defaultChannel = (state: ClientState): ChannelId | null => state.requests[0]?.channelId ?? state.recent[0] ?? null;
+
+function Splash({ text, reload = false }: { text: string; reload?: boolean }) {
+  return (
+    <main className="splash">
+      <div>
+        <p className="fb-text-status support" role="status">
+          {text}
+        </p>
+        {reload && <Reload />}
+      </div>
+    </main>
+  );
 }
+
+const Reload = () => (
+  <button type="button" className="banner-button fb-text-support" onClick={() => window.location.reload()}>
+    {t.app.reload}
+  </button>
+);
+
+/** An installation that does not say where its service is. */
+export const NoAddress = () => <Splash text={t.app.noAddress} />;
 
 export function App() {
   const raw = useClientState();
@@ -56,19 +74,15 @@ export function App() {
   const route = useRoute();
 
   if (state.space === null) {
-    return (
-      <main className="splash">
-        <p className="fb-text-status support" role="status">
-          {state.status === "offline" ? t.app.unreachable : t.app.connecting}
-        </p>
-      </main>
-    );
+    if (state.status === "outdated") return <Splash text={t.app.outdated} reload />;
+    return <Splash text={state.status === "offline" ? t.app.unreachable : t.app.connecting} />;
   }
 
   const banner = state.status !== "live" && (
-    <p className="connection-banner fb-text-support" role="status">
-      {t.app.reconnecting}
-    </p>
+    <div className="connection-banner fb-text-support">
+      <span role="status">{state.status === "outdated" ? t.app.outdated : t.app.reconnecting}</span>
+      {state.status === "outdated" && <Reload />}
+    </div>
   );
   const known = route !== null && state.channels.some((c) => c.channelId === route) ? route : null;
 
@@ -91,7 +105,6 @@ export function App() {
 
   const open = known ?? defaultChannel(state);
   const channel = state.channels.find((c) => c.channelId === open);
-  const bot = channel && botById(state, channel.botId);
   return (
     <div className="desktop">
       {banner}
@@ -101,7 +114,7 @@ export function App() {
       <main className="desktop-conversation">
         {open !== null && <Conversation key={open} state={state} channelId={open} wide onBack={() => go(null)} />}
       </main>
-      {bot && <BotPanel state={state} bot={bot} />}
+      {channel && <ChannelPanel state={state} channel={channel} />}
     </div>
   );
 }

@@ -2,13 +2,14 @@
 // The visual check: serves the mock build, captures every screen and state at 390 x 844 and
 // 1440 x 900, measures the layout against the tokens, and walks it by keyboard. Then the text bots
 // choose: an unbroken run, a very long request, an override, at 390 px, at 200% zoom, and with a
-// large default font.
+// large default font. Then the approval lock at many window sizes (approval-lock.mjs).
 // Usage: pnpm build:mock && node scripts/capture.mjs <out dir> [chromium path]
 // Writes PNGs and measures.json to <out dir>. Never writes inside the repository.
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
+import { approvalLock, readWhole } from "./approval-lock.mjs";
 
 const [out, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
 if (!out) throw new Error("usage: capture.mjs <out dir> [chromium path]");
@@ -44,6 +45,7 @@ try {
       colorScheme: "dark",
       ...options,
     });
+    context.setDefaultTimeout(8000); // everything is local: a longer wait is a failure
     return context.newPage();
   };
   const shot = async (p, name) => {
@@ -78,6 +80,12 @@ try {
       }
       const page = document.documentElement.scrollWidth;
       if (page > window.innerWidth) bad.push(`the page is ${page} px wide in ${window.innerWidth} px`);
+      // The columns, the log, and the sheet scroll; the page and the dialog never do.
+      for (const still of [document.documentElement, ...document.querySelectorAll("dialog")]) {
+        if (still.scrollHeight > still.clientHeight + 1) bad.push(`${still.tagName} scrolls: ${still.scrollHeight} px in ${still.clientHeight} px`);
+      }
+      const end = document.querySelector("[role=log]");
+      if (end && end.scrollHeight - end.scrollTop - end.clientHeight > 32) bad.push("the log does not open at its end");
       return bad;
     });
   const expectNoOverflow = async (p, label) => checks.push({ label: `${label}: no chosen text leaves its box`, actual: await overflows(p), expected: [] });
@@ -148,12 +156,12 @@ try {
   checks.push({ label: "Escape closes the sheet (real dialog)", actual: await dialog.count(), expected: 0 });
 
   await phone.getByRole("button", { name: "Ver respostas" }).click();
-  await phone.getByRole("dialog").getByRole("button", { name: "Aprovar" }).click();
+  await phone.getByRole("dialog").getByRole("button", { name: "Aprovar", exact: true }).click();
   await phone.getByText("Você aprovou").waitFor();
   checks.push({
     label: "focus after answering from the sheet",
-    actual: await phone.evaluate(() => document.activeElement?.className),
-    expected: "request-card",
+    actual: await phone.evaluate(() => document.activeElement?.classList[0]),
+    expected: "request-ended",
   });
   await phone.getByText(/^Obrigado\. Enviei/).waitFor();
   await phone.waitForTimeout(150);
@@ -182,7 +190,7 @@ try {
   expectEqual("panel avatar", (await box(desk, ".bot-panel .avatar")).width, tokens.avatar.panel);
   checks.push({ label: "open conversation's card outlined in lime", actual: await style(desk, ".request-row-balloon[aria-current]", "outlineColor"), expected: "rgb(180, 240, 106)" });
 
-  await desk.getByRole("region", { name: "Posso enviar a correção de HEIC?" }).getByRole("button", { name: "Negar" }).click();
+  await desk.getByRole("region", { name: /Posso enviar a correção de HEIC\?/ }).getByRole("button", { name: "Negar", exact: true }).click();
   await desk.getByRole("log").getByText("Você negou").waitFor();
   await desk.getByRole("log").getByText(/^Tudo bem, não envio\. A correção fica no branch até você decidir\.$/).waitFor();
   await shot(desk, "desktop-02-denied-streamed");
@@ -194,6 +202,65 @@ try {
   await desk.goto(`${base}?scenario=ordinary`);
   await desk.getByRole("heading", { level: 1, name: "Bento" }).waitFor();
   await shot(desk, "desktop-04-ordinary");
+
+  // Every kind of request, a channel with two bots, and a message that stopped.
+  const kinds = [
+    ["bento", "command", "Aprovar"],
+    ["pipa", "change-files", "Aprovar"],
+    ["vega", "read-files", "Aprovar"],
+    ["iris", "app-permission", "Aprovar"],
+    ["musgo", "app-access", "Aprovar"],
+    ["coral", "questions", "Enviar resposta"],
+    ["tome", "unknown-kind", "Negar"],
+  ];
+  const ask = await page(390, 844);
+  await ask.goto(`${base}?scenario=requests`);
+  await ask.getByText("Esperam você").waitFor();
+  await shot(ask, "requests-00-home");
+  await expectNoOverflow(ask, "requests home 390");
+  for (const [bot, kind, answer] of kinds) {
+    await ask.goto(`${base}?scenario=requests#/c/channel-bot-${bot}`);
+    await ask.getByRole("button", { name: "Ver respostas" }).click();
+    await ask.getByRole("dialog").getByRole("button", { name: answer, exact: true }).waitFor();
+    await ask.waitForTimeout(300);
+    await shot(ask, `requests-phone-${kind}`);
+    await expectNoOverflow(ask, `${kind} sheet 390`);
+    checks.push({
+      label: `${kind}: every answer stays in view on a phone`,
+      actual: await ask.locator(".sheet .answers button").evaluateAll((all) => all.every((b) => b.getBoundingClientRect().bottom <= window.innerHeight)),
+      expected: true,
+    });
+    await desk.goto(`${base}?scenario=requests#/c/channel-bot-${bot}`);
+    await desk.getByRole("log").getByRole("button", { name: answer, exact: true }).waitFor();
+    await shot(desk, `requests-desktop-${kind}`);
+    await expectNoOverflow(desk, `${kind} card 1440`);
+  }
+  checks.push({
+    label: "an unknown kind offers no approval",
+    actual: await ask.locator(".sheet .answers button").allTextContents(),
+    expected: ["Negar", "Negar com um recado", "Cancelar a tarefa"],
+  });
+  await ask.getByRole("button", { name: "Negar com um recado" }).click();
+  await ask.getByRole("textbox", { name: /^Recado para/ }).fill("Me explica antes o que isso faz.");
+  await shot(ask, "requests-phone-note");
+  await ask.goto(`${base}?scenario=requests#/c/channel-team`);
+  await ask.getByText("Vou combinar com a Pipa.").waitFor();
+  await shot(ask, "requests-phone-channel");
+  await ask.context().close();
+
+  await desk.goto(`${base}?scenario=requests#/c/channel-bot-coral`);
+  await desk.getByRole("log").getByRole("button", { name: "Enviar resposta" }).waitFor();
+  await readWhole(desk);
+  await desk.getByRole("log").getByRole("button", { name: "Enviar resposta" }).click();
+  await desk.getByText("Falta responder esta pergunta.").waitFor();
+  await shot(desk, "requests-desktop-question-missing");
+  await desk.goto(`${base}?scenario=requests#/c/channel-team`);
+  await desk.getByText("Vou combinar com a Pipa.").waitFor();
+  await shot(desk, "requests-desktop-channel");
+  await desk.goto(`${base}?scenario=requests&refuse=notShown#/c/channel-bot-bento`);
+  await desk.getByRole("log").getByRole("button", { name: "Aprovar", exact: true }).click();
+  await desk.getByRole("log").getByText(/^Sua resposta não foi aceita/).waitFor();
+  await shot(desk, "requests-desktop-refused-answer");
 
   // Reduced motion: the sheet does not slide.
   const still = await page(390, 844, { reducedMotion: "reduce" });
@@ -229,10 +296,14 @@ try {
   await hostileSheet.waitFor();
   await hostile.waitForTimeout(300);
   await shot(hostile, "hostile-03-sheet-unbroken");
-  const summary = await hostile.locator(".sheet-summary").evaluate((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }));
+  const summary = await hostile.locator(".sheet .request-detail").evaluate((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }));
   checks.push({ label: "sheet: the unbroken request wraps, no sideways scroll", actual: summary.scrollWidth <= summary.clientWidth, expected: true });
   await expectNoOverflow(hostile, "hostile sheet 390");
-  await hostileSheet.getByRole("button", { name: "Aprovar" }).click();
+  await readWhole(hostile);
+  await hostileSheet.getByRole("button", { name: "Aprovar", exact: true }).click();
+  // A window short enough for the conversation to scroll.
+  await hostile.getByRole("dialog").waitFor({ state: "detached" });
+  await hostile.setViewportSize({ width: 390, height: 480 });
   await hostile.getByRole("log").evaluate((log) => (log.scrollTop = 0));
   await hostile.getByText(/^Obrigado\. Enviei a correção e abri o PR\. Estou de olho no CI\.$/).waitFor({ state: "attached" });
   checks.push({ label: "scrolled up, a streamed reply leaves the owner where they are", actual: await hostile.getByRole("log").evaluate((log) => log.scrollTop), expected: 0 });
@@ -251,23 +322,24 @@ try {
     expected: true,
   });
 
+  await hostile.setViewportSize({ width: 390, height: 844 });
   // The very long request in the sheet: the whole of it scrolls above the answers, which stay in view.
   await hostile.goto(`${base}?scenario=hostile#/c/channel-bot-coral`);
   await hostile.getByRole("button", { name: "Ver respostas" }).click();
   await hostile.getByRole("dialog").waitFor();
   await hostile.waitForTimeout(300);
   await shot(hostile, "hostile-04-sheet-long");
-  const long = await hostile.locator(".sheet-summary").evaluate((el) => ({ scrolls: el.scrollHeight > el.clientHeight, style: getComputedStyle(el).overflowY }));
+  const long = await hostile.locator(".sheet .request-detail").evaluate((el) => ({ scrolls: el.scrollHeight > el.clientHeight, style: getComputedStyle(el).overflowY }));
   checks.push({ label: "sheet: a very long request scrolls in its own region", actual: `${long.scrolls} ${long.style}`, expected: "true auto" });
   const approveLong = await box(hostile, ".sheet .button-primary");
   const denyLong = await box(hostile, ".sheet .button-secondary");
   checks.push({ label: "sheet: the answers stay in view below a very long request", actual: denyLong.y + denyLong.height <= 844 && approveLong.y > 0, expected: true });
-  await hostile.locator(".sheet-summary").focus();
+  await hostile.locator(".sheet .request-detail").focus();
   await hostile.keyboard.press("End");
   await hostile.waitForTimeout(100);
   checks.push({
     label: "sheet: the keyboard reaches the end of the request",
-    actual: await hostile.locator(".sheet-summary").evaluate((el) => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1),
+    actual: await hostile.locator(".sheet .request-detail").evaluate((el) => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1),
     expected: true,
   });
   await shot(hostile, "hostile-05-sheet-long-end");
@@ -321,6 +393,9 @@ try {
   await shot(large, "large-font-03-sheet");
   await expectNoOverflow(large, "large-font sheet");
   await large.context().close();
+
+  // Last, and alone: it opens several windows at once.
+  checks.push(...(await approvalLock(page, base)));
 } finally {
   await browser.close();
   process.kill(-server.pid, "SIGTERM");

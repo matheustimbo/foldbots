@@ -1,10 +1,9 @@
 // The face moves only as the package moves it: still under reduced motion, no frame while the tab
 // is hidden. The package's own loop runs here on a hand-driven animation frame.
-import { BotId } from "@foldbots/client-contract";
+import { BotId, type Bot, type BotActivity } from "@foldbots/client-contract";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BotActivity } from "../core/gaps.ts";
 import userEvent from "@testing-library/user-event";
 import { BENTO, channelOf, scenario } from "../../mock/scenario.ts";
 import { MockService } from "../../mock/service.ts";
@@ -17,6 +16,14 @@ import { BotReactionsContext, botReactions } from "./reactions.ts";
 
 const NILO = BotId("bot-nilo");
 const LOLA = BotId("bot-lola");
+const nilo: Bot = {
+  botId: NILO,
+  name: "Nilo",
+  role: "",
+  look: { shape: "cat", color: "peach", eyes: "sparkle", mouth: "double", cheek: "freckles", temperament: "calm" },
+  pinned: false,
+  activity: "working",
+};
 
 let reduce = false;
 let visibility: DocumentVisibilityState = "visible";
@@ -58,11 +65,11 @@ function runFrames(count: number) {
   }
 }
 
-function face(activity: BotActivity = "working", botId = NILO) {
+function face(activity: BotActivity = "working") {
   const reactions = botReactions();
   const { container } = render(
     <BotReactionsContext value={reactions}>
-      <Avatar botId={botId} name="Nilo" color="peach" activity={activity} size={48} />
+      <Avatar bot={{ ...nilo, activity }} size={48} />
     </BotReactionsContext>,
   );
   const svg = container.querySelector("svg");
@@ -72,7 +79,7 @@ function face(activity: BotActivity = "working", botId = NILO) {
 
 describe("a bot's face", () => {
   it("is the package's face in the state of the bot's activity, hidden beside the bot's name", () => {
-    for (const activity of ["idle", "working", "awaitingApproval", "asking", "done", "paused", "error", "rateLimited"] satisfies BotActivity[]) {
+    for (const activity of ["idle", "thinking", "working", "writing", "awaitingApproval", "asking", "done", "paused", "error", "rateLimited"] satisfies BotActivity[]) {
       const { svg } = face(activity);
       expect(svg.getAttribute("data-state")).toBe(activity);
       expect(svg.getAttribute("width")).toBe("48");
@@ -113,7 +120,7 @@ describe("a bot's face", () => {
       renders++;
       return (
         <div data-frame={frame}>
-          <Avatar botId={NILO} name="Nilo" color="peach" activity="working" size={48} />
+          <Avatar bot={nilo} size={48} />
         </div>
       );
     }
@@ -182,7 +189,7 @@ describe("the app around every face", () => {
         <div className="sheet-body">
           <div className="calm">
             <div className="moving" style={{ transition: "transform 1s" }}>
-              <Avatar botId={NILO} name="Nilo" color="peach" activity="working" size={48} />
+              <Avatar bot={nilo} size={48} />
             </div>
           </div>
         </div>,
