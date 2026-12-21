@@ -15,6 +15,10 @@ pub enum McpError {
     NotInline(usize),
     /// A `--mcp-config` value is a JSON object whose `mcpServers` is not an object.
     BadServers(usize),
+    /// A `--mcp-config` flag with no value after it: the last argument, or one followed by `--`
+    /// or another option. What the provider would take as its value is not the launcher's to
+    /// guess.
+    NoValue(usize),
 }
 
 impl fmt::Display for McpError {
@@ -28,6 +32,10 @@ impl fmt::Display for McpError {
                 f,
                 "the provider's argument {at} is a {FLAG} value whose mcpServers is not an object"
             ),
+            McpError::NoValue(at) => write!(
+                f,
+                "the provider's argument {at} is {FLAG} with no value after it, so the servers to remove cannot be found"
+            ),
         }
     }
 }
@@ -37,34 +45,45 @@ impl std::error::Error for McpError {}
 /// Returns `args` with every server named in `strip` removed from each `--mcp-config` value.
 ///
 /// A value follows `--mcp-config` as the next arguments up to one that starts with `-`, as a
-/// variadic option takes them, or comes in one argument as `--mcp-config=VALUE`. Each must be a
-/// JSON object; its `mcpServers` object loses the named keys and the rest is passed on. With
-/// nothing to strip, the arguments pass unchanged and unread.
+/// variadic option takes them, or comes in one argument as `--mcp-config=VALUE`, which bare
+/// arguments after it extend the same way. Each must be a JSON object; its `mcpServers` object
+/// loses the named keys and the rest is passed on. A flag with no value after it stops the start,
+/// as does a value that is not such an object. The flag and the server names match by their exact
+/// bytes. With nothing to strip, the arguments pass unchanged and unread.
 pub fn strip_servers(args: &[String], strip: &[String]) -> Result<Vec<String>, McpError> {
     if strip.is_empty() {
         return Ok(args.to_vec());
     }
     let mut out = Vec::with_capacity(args.len());
+    // After the flag or its `=` form: bare arguments are values.
     let mut in_values = false;
+    // After the bare flag, until its first value: where that flag is.
+    let mut owed: Option<usize> = None;
     for (at, arg) in args.iter().enumerate() {
+        let value = arg.strip_prefix(&format!("{FLAG}="));
+        let bare = !arg.starts_with('-');
+        if let Some(flag) = owed.filter(|_| !(in_values && bare)) {
+            return Err(McpError::NoValue(flag));
+        }
         if arg == FLAG {
+            owed = Some(at);
             in_values = true;
             out.push(arg.clone());
-            continue;
-        }
-        if let Some(value) = arg.strip_prefix(&format!("{FLAG}=")) {
-            in_values = false;
+        } else if let Some(value) = value {
+            in_values = true;
             out.push(format!("{FLAG}={}", strip_one(value, strip, at)?));
-            continue;
-        }
-        if in_values && !arg.starts_with('-') {
+        } else if in_values && bare {
+            owed = None;
             out.push(strip_one(arg, strip, at)?);
-            continue;
+        } else {
+            in_values = false;
+            out.push(arg.clone());
         }
-        in_values = false;
-        out.push(arg.clone());
     }
-    Ok(out)
+    match owed {
+        Some(flag) => Err(McpError::NoValue(flag)),
+        None => Ok(out),
+    }
 }
 
 fn strip_one(value: &str, strip: &[String], at: usize) -> Result<String, McpError> {
@@ -146,6 +165,38 @@ mod tests {
         )
         .expect_err("servers not an object");
         assert_eq!(error, McpError::BadServers(1));
+    }
+
+    /// A flag whose value the launcher did not parse never passes: at the end, before `--` or
+    /// another option, or followed by bare values after its `=` form that are not config.
+    #[test]
+    fn a_flag_without_a_value_the_launcher_parsed_stops_the_start() {
+        let refused = |items: &[&str]| strip_servers(&args(items), &args(&["engine"]));
+        assert_eq!(refused(&["-p", "--mcp-config"]), Err(McpError::NoValue(1)));
+        assert_eq!(
+            refused(&["--mcp-config", "--", BOTH]),
+            Err(McpError::NoValue(0))
+        );
+        assert_eq!(
+            refused(&["--mcp-config", "--strict", BOTH]),
+            Err(McpError::NoValue(0))
+        );
+        assert_eq!(
+            refused(&["--mcp-config", BOTH, "--mcp-config"]),
+            Err(McpError::NoValue(2))
+        );
+        let out = strip(&[&format!("--mcp-config={BOTH}"), BOTH, "--x"]);
+        assert_eq!(servers(&out[1]), ["own"], "a bare value after the = form");
+        assert_eq!(out[2], "--x");
+        assert_eq!(
+            refused(&[&format!("--mcp-config={BOTH}"), "hello"]),
+            Err(McpError::NotInline(1))
+        );
+        assert_eq!(
+            refused(&["--MCP-CONFIG", BOTH]).expect("not the flag"),
+            args(&["--MCP-CONFIG", BOTH]),
+            "names match by their exact bytes"
+        );
     }
 
     #[test]

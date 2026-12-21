@@ -263,7 +263,26 @@ pub fn mcp_strip() {
         serde_json::json!({"mcpServers": {"other": {"command": "other-server"}}})
     );
 
-    // A config the launcher cannot read, such as a file path, stops it before anything starts.
-    let out = lab.run_script(ARGS, &["--mcp-config", "/nonexistent/config.json"]);
-    assert_eq!(out.status.code(), Some(125), "{}", text(&out));
+    // A config the launcher cannot read, such as a file path, or a flag with no value it
+    // parsed, stops it before anything starts.
+    for (given, said) in [
+        (
+            ["--mcp-config", "/nonexistent/config.json"],
+            "is a --mcp-config value that is not an inline JSON object",
+        ),
+        (
+            ["--mcp-config", "--"],
+            "is --mcp-config with no value after it",
+        ),
+    ] {
+        let _ = fs::remove_file(lab.report());
+        let out = lab.run_script(ARGS, &given);
+        assert_eq!(out.status.code(), Some(125), "{}", text(&out));
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(said),
+            "{}",
+            text(&out)
+        );
+        assert!(!lab.report().exists(), "the provider ran: {given:?}");
+    }
 }
