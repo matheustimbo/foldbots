@@ -285,8 +285,8 @@ fn a_pack_another_import_is_moving_in_is_waited_for() {
 }
 
 /// Run by [`a_filesystem_that_takes_no_noreplace_rename_is_refused`] with `renameat2` answered
-/// `EINVAL`, as on a filesystem that lacks `RENAME_NOREPLACE`, in the folder
-/// `FOLDBOTS_NOREPLACE_PROBE` names.
+/// `EINVAL`, as on a filesystem that lacks `RENAME_NOREPLACE`, or `0`, as on one that takes the
+/// call and replaces the file, in the folder `FOLDBOTS_NOREPLACE_PROBE` names.
 #[test]
 #[ignore = "run under a seccomp filter by a_filesystem_that_takes_no_noreplace_rename_is_refused"]
 fn noreplace_probe() {
@@ -304,12 +304,13 @@ fn noreplace_probe() {
     std::fs::write(objects.join("../probe-ran"), "").expect("mark");
 }
 
-/// A seccomp filter on x86_64 that answers `renameat2` with `EINVAL` and lets every other call
-/// through, installed by Python's `prctl` before it runs the program its arguments name.
+/// A seccomp filter on x86_64 that answers `renameat2` with the errno its first argument names
+/// (`0`: success, the call not made) and lets every other call through, installed by Python's
+/// `prctl` before it runs the program its other arguments name.
 const NO_RENAMEAT2: &str = r#"
 import ctypes, os, struct, sys
 ins = [(0x20, 0, 0, 4), (0x15, 0, 3, 0xC000003E), (0x20, 0, 0, 0), (0x15, 0, 1, 316),
-       (0x06, 0, 0, 0x00050000 | 22), (0x06, 0, 0, 0x7FFF0000)]
+       (0x06, 0, 0, 0x00050000 | int(sys.argv[1])), (0x06, 0, 0, 0x7FFF0000)]
 code = b"".join(struct.pack("HBBI", *i) for i in ins)
 buf = ctypes.create_string_buffer(code, len(code))
 class Prog(ctypes.Structure):
@@ -318,7 +319,7 @@ prog = Prog(len(ins), ctypes.addressof(buf))
 libc = ctypes.CDLL(None, use_errno=True)
 if libc.prctl(38, 1, 0, 0, 0) or libc.prctl(22, 2, ctypes.byref(prog), 0, 0):
     sys.exit("seccomp: errno %d" % ctypes.get_errno())
-os.execv(sys.argv[1], sys.argv[1:])
+os.execv(sys.argv[2], sys.argv[2:])
 "#;
 
 #[test]
@@ -328,25 +329,29 @@ fn a_filesystem_that_takes_no_noreplace_rename_is_refused() {
     // Control: where the rename is refused as it should be, a staging folder is made.
     drop(Staging::new(&objects, Shared::Umask).expect("staging"));
     let exe = std::env::current_exe().expect("exe");
-    let out = std::process::Command::new("python3")
-        .args(["-I", "-c", NO_RENAMEAT2])
-        .arg(&exe)
-        .args([
-            "--exact",
-            "store::tests::noreplace_probe",
-            "--ignored",
-            "--quiet",
-        ])
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("FOLDBOTS_NOREPLACE_PROBE", dir.path())
-        .output()
-        .expect("python3, which this test needs: install it (apt-get install python3)");
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(dir.path().join("probe-ran").exists(), "the probe ran");
+    for errno in ["22", "0"] {
+        let ran = dir.path().join("probe-ran");
+        let _ = std::fs::remove_file(&ran);
+        let out = std::process::Command::new("python3")
+            .args(["-I", "-c", NO_RENAMEAT2, errno])
+            .arg(&exe)
+            .args([
+                "--exact",
+                "store::tests::noreplace_probe",
+                "--ignored",
+                "--quiet",
+            ])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("FOLDBOTS_NOREPLACE_PROBE", dir.path())
+            .output()
+            .expect("python3, which this test needs: install it (apt-get install python3)");
+        assert!(
+            out.status.success(),
+            "errno {errno}: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(ran.exists(), "the probe ran with errno {errno}");
+    }
 }
