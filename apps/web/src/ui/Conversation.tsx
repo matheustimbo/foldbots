@@ -1,12 +1,14 @@
 // One bot's channel: every stretch's messages as one scroll, the requests in place, and the field.
-import { useEffect, useId, useLayoutEffect, useRef, useState, type SubmitEvent } from "react";
-import type { ChannelId, CommandId, Timestamp } from "@foldbots/client-contract";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type SubmitEvent } from "react";
+import type { BotId, ChannelId, CommandId, Timestamp } from "@foldbots/client-contract";
+import { composerEdit, emptyComposer, isLongPaste, isThanks } from "@foldbots/foldies";
 import { retryable, type BotProfile, type TimedAuthorization, type TimedMessage } from "../core/gaps.ts";
 import { botById, bySeq, pendingAuthorizations, type ClientState, type Outgoing } from "../core/state.ts";
 import { t } from "../i18n/index.ts";
 import { Avatar } from "./Avatar.tsx";
 import { useClient } from "./client-context.ts";
 import { Icon } from "./Icon.tsx";
+import { BotReactionsContext } from "./reactions.ts";
 import { RequestCard, RequestSheet } from "./Request.tsx";
 import { Said, isolate } from "./text.tsx";
 import { clockTime, dayLabel } from "./time.ts";
@@ -95,7 +97,7 @@ export function Conversation({
             <Icon name="arrowLeft" />
           </button>
         )}
-        <Avatar name={bot.name} color={bot.color} activity={bot.activity} size={48} />
+        <Avatar botId={bot.botId} name={bot.name} color={bot.color} activity={bot.activity} size={48} />
         <span className="conversation-title">
           <Said as="h1" ref={titleRef} tabIndex={-1} className="fb-text-header-name">
             {bot.name}
@@ -153,6 +155,7 @@ export function Conversation({
       </div>
 
       <Composer
+        botId={bot.botId}
         botName={bot.name}
         onSend={(text) => {
           // The owner's own message brings them to the end.
@@ -238,9 +241,9 @@ function Message({ writer, timed }: { writer: Writer; timed: TimedMessage }) {
   return (
     <article className="message message-bot">
       {writer.kind === "bot" ? (
-        <Avatar name={writer.bot.name} color={writer.bot.color} activity={writer.bot.activity} size={36} />
+        <Avatar botId={writer.bot.botId} name={writer.bot.name} color={writer.bot.color} activity={writer.bot.activity} size={36} />
       ) : (
-        <span className="avatar avatar-unknown" aria-hidden="true">
+        <span className="author-unknown" aria-hidden="true">
           ?
         </span>
       )}
@@ -298,14 +301,31 @@ function OutgoingMessage({
   );
 }
 
-function Composer({ botName, onSend }: { botName: string; onSend: (text: string) => void }) {
+/** The field. What the owner types plays on the bot's faces: the package says what it means. */
+function Composer({ botId, botName, onSend }: { botId: BotId; botName: string; onSend: (text: string) => void }) {
+  const reactions = useContext(BotReactionsContext);
   const [text, setText] = useState("");
+  const memory = useRef(emptyComposer);
   const id = useId();
+  const typing = text !== "";
+  useEffect(() => {
+    if (!typing) return;
+    reactions.hold(botId, "typing", true);
+    return () => reactions.hold(botId, "typing", false);
+  }, [reactions, botId, typing]);
+  const edit = (next: string) => {
+    const { reactions: played, memory: kept } = composerEdit(memory.current, next);
+    memory.current = kept;
+    for (const reaction of played) reactions.play(botId, reaction);
+    setText(next);
+  };
   const submit = (e: SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     const trimmed = text.trim();
     if (trimmed === "") return;
     onSend(trimmed);
+    reactions.play(botId, isThanks(trimmed) ? "thanked" : "received");
+    memory.current = emptyComposer;
     setText("");
   };
   return (
@@ -318,7 +338,10 @@ function Composer({ botName, onSend }: { botName: string; onSend: (text: string)
         className="fb-text-preview"
         placeholder={t.conversation.placeholder(isolate(botName))}
         value={text}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => edit(e.target.value)}
+        onPaste={(e) => {
+          if (isLongPaste(e.clipboardData.getData("text"))) reactions.play(botId, "pastedLong");
+        }}
         autoComplete="off"
       />
       <button type="submit" className="send" aria-label={t.conversation.send} disabled={text.trim() === ""}>

@@ -1,11 +1,13 @@
-// SEAM: a placeholder for the bot's face. packages/foldies builds the real one (body, face, fold
-// and the eight activity signs). Replace this component's body with it and keep these props: the
-// box is the same, so no layout moves.
-import type { CSSProperties } from "react";
+// A bot's face. It always sits beside the bot's visible name, so assistive technology skips it.
+import type { BotId } from "@foldbots/client-contract";
+import { Foldie, type FoldieHandle } from "@foldbots/foldies";
+import { useCallback, useContext, useRef, useSyncExternalStore, type CSSProperties } from "react";
 import type { BotActivity, BotColor } from "../core/gaps.ts";
-import { initialOf } from "./text.tsx";
+import { faceOf, lookOf } from "./face.ts";
+import { BotReactionsContext } from "./reactions.ts";
 
 export interface AvatarProps {
+  readonly botId: BotId;
   readonly name: string;
   readonly color: BotColor;
   readonly activity: BotActivity;
@@ -13,26 +15,26 @@ export interface AvatarProps {
   readonly size: number;
 }
 
-const foldColor: Record<BotActivity, string> = {
-  idle: "var(--fb-color-cream)",
-  working: "var(--fb-color-cream)",
-  awaitingApproval: "var(--fb-color-accent)",
-  asking: "var(--fb-color-accent)",
-  done: "var(--fb-color-success)",
-  paused: "var(--fb-color-text-muted)",
-  error: "var(--fb-color-danger)",
-  rateLimited: "var(--fb-color-cream)",
-};
-
-export function Avatar({ name, color, activity, size }: AvatarProps) {
-  const style = {
-    "--avatar-size": `${size}px`,
-    "--avatar-body": activity === "paused" ? "var(--fb-color-paused)" : `var(--fb-bot-${color})`,
-    "--avatar-fold": foldColor[activity],
-  } as CSSProperties;
+export function Avatar({ botId, name, color, activity, size }: AvatarProps) {
+  const reactions = useContext(BotReactionsContext);
+  const face = useRef<FoldieHandle>(null);
+  const subscribe = useCallback(
+    (changed: () => void) => reactions.subscribe(botId, { react: (reaction) => face.current?.react(reaction), changed }),
+    [reactions, botId],
+  );
+  const held = useSyncExternalStore(subscribe, () => reactions.held(botId));
   return (
-    <span className="avatar" style={style} data-activity={activity} aria-hidden="true">
-      <span className="avatar-initial">{initialOf(name)}</span>
-    </span>
+    <Foldie
+      ref={face}
+      className="avatar"
+      style={{ "--avatar-size": `${size}px` } as CSSProperties}
+      look={lookOf(botId, color)}
+      state={faceOf[activity]}
+      name={name}
+      size={size}
+      modifiers={held}
+      decorative
+      gestures="tap"
+    />
   );
 }

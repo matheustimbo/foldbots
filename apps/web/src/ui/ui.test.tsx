@@ -9,6 +9,7 @@ import { t } from "../i18n/index.ts";
 import { App } from "./App.tsx";
 import { ClientContext } from "./client-context.ts";
 import { STREAM_QUIET_MS } from "./Conversation.tsx";
+import { BotReactionsContext, botReactions } from "./reactions.ts";
 import { displayName, isolate } from "./text.tsx";
 
 afterEach(() => {
@@ -18,7 +19,7 @@ afterEach(() => {
 
 function setWidth(wide: boolean) {
   vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: wide,
+    matches: query.includes("min-width") && wide,
     media: query,
     addEventListener: () => {},
     removeEventListener: () => {},
@@ -32,13 +33,18 @@ async function mount(name: "away" | "ordinary", { wide = false, hash = "" } = {}
   let n = 0;
   const client = new FoldClient(service.transport, { newCommandId: () => CommandId(`command-${++n}`) });
   client.start();
+  const reactions = botReactions();
+  const played = vi.spyOn(reactions, "play");
+  const held = vi.spyOn(reactions, "hold");
   render(
     <ClientContext value={client}>
-      <App />
+      <BotReactionsContext value={reactions}>
+        <App />
+      </BotReactionsContext>
     </ClientContext>,
   );
   await screen.findAllByRole("heading", { level: 1 });
-  return { service, client };
+  return { service, client, played, held };
 }
 
 describe("home counters", () => {
@@ -225,6 +231,83 @@ describe("conversation", () => {
     expect(screen.queryByRole("button", { name: "Tentar de novo" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Descartar" }));
     expect(screen.queryByText("Texto recusado")).toBeNull();
+  });
+});
+
+describe("bot faces", () => {
+  const faceIn = (element: HTMLElement) => element.querySelector("svg[data-state]");
+
+  it("draws each bot in the state of its activity, hidden beside its name", async () => {
+    await mount("away");
+    expect(faceIn(screen.getByRole("button", { name: "Abrir conversa com Bento" }))?.getAttribute("data-state")).toBe("awaitingApproval");
+    expect(faceIn(screen.getByRole("button", { name: "Abrir conversa com Coral" }))?.getAttribute("data-state")).toBe("working");
+    expect(faceIn(screen.getByRole("button", { name: "Abrir conversa com Pipa" }))?.getAttribute("data-state")).toBe("error");
+    for (const face of document.querySelectorAll(".home svg[data-state]")) expect(face.getAttribute("aria-hidden")).toBe("true");
+    expect(screen.queryAllByRole("img")).toEqual([]);
+  });
+
+  it("puts the bots at work in one strip above the search, who waits for the owner first, named as one group", async () => {
+    await mount("away");
+    const strip = screen.getByRole("group", { name: "Bots em atividade: Bento, Espera sua aprovação; Coral, Trabalhando" });
+    expect([...strip.querySelectorAll("svg")].map((face) => face.getAttribute("data-state"))).toEqual(["awaitingApproval", "working"]);
+    expect(strip.closest(".activity-strip")?.textContent).toBe(t.home.activity.waits(isolate("Bento")));
+    expect(strip.closest(".activity-strip")?.nextElementSibling?.classList.contains("search")).toBe(true);
+  });
+
+  it("shows no strip when no bot is at work", async () => {
+    await mount("ordinary");
+    expect(screen.queryByRole("group")).toBeNull();
+    expect(document.querySelector(".activity-strip")).toBeNull();
+  });
+
+  it("names who works when nobody waits", () => {
+    expect(t.home.activity.work(["Nilo"])).toBe("Nilo trabalha…");
+    expect(t.home.activity.work(["Nilo", "Lola"])).toBe("Nilo e Lola trabalham…");
+    expect(t.home.activity.work(["Nilo", "Lola", "Trevo", "Pipa"])).toBe("4 trabalham…");
+  });
+
+  it("follows what the owner types to the bot", async () => {
+    const user = userEvent.setup();
+    const { played, held } = await mount("away", { hash: `#/c/${channelOf(BENTO)}` });
+    const field = screen.getByRole("textbox", { name: "Mensagem para Bento" });
+    await user.type(field, "ENVIA AGORA");
+    expect(held).toHaveBeenLastCalledWith(BENTO, "typing", true);
+    expect(played.mock.calls.filter(([, reaction]) => reaction === "allCaps")).toEqual([[BENTO, "allCaps"]]);
+    await user.clear(field);
+    expect(played).toHaveBeenLastCalledWith(BENTO, "erasedAll");
+    expect(held).toHaveBeenLastCalledWith(BENTO, "typing", false);
+    await user.click(field);
+    await user.paste("x".repeat(181));
+    expect(played).toHaveBeenLastCalledWith(BENTO, "pastedLong");
+    await user.clear(field);
+    await user.type(field, "Valeu!{Enter}");
+    expect(played).toHaveBeenLastCalledWith(BENTO, "thanked");
+    await user.type(field, "Pode seguir{Enter}");
+    expect(played).toHaveBeenLastCalledWith(BENTO, "received");
+    expect(held).toHaveBeenLastCalledWith(BENTO, "typing", false);
+  });
+
+  it("drops the owner's typing when the conversation closes", async () => {
+    const user = userEvent.setup();
+    const { held } = await mount("away", { hash: `#/c/${channelOf(BENTO)}` });
+    await user.type(screen.getByRole("textbox", { name: "Mensagem para Bento" }), "rascunho");
+    act(() => {
+      window.location.hash = "/";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    await screen.findByRole("region", { name: "Recentes" });
+    expect(held).toHaveBeenLastCalledWith(BENTO, "typing", false);
+  });
+
+  it("reacts to a message from the bot and to an answer the service accepted", async () => {
+    const { service, client, played } = await mount("away");
+    act(() => void service.emit({ type: "messageAdded", messageId: MessageId("m-coral-news"), channelId: channelOf(CORAL), author: { kind: "bot", botId: CORAL }, text: "Pronto.", attachments: [], editedAt: null, reactions: {} }));
+    await vi.waitFor(() => expect(played).toHaveBeenCalledWith(CORAL, "hasNews"));
+    act(() => {
+      client.answer(PENDING, "approve");
+    });
+    await vi.waitFor(() => expect(played).toHaveBeenCalledWith(BENTO, "approved"));
+    expect(played.mock.calls.filter(([, reaction]) => reaction === "approved")).toHaveLength(1);
   });
 });
 

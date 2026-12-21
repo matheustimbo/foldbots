@@ -5,6 +5,7 @@ import type { ChannelId } from "@foldbots/client-contract";
 import type { BotProfile } from "../core/gaps.ts";
 import { bySeq, channelOfBot, lastMessage, pendingAuthorizations, unreadTotal, type ClientState } from "../core/state.ts";
 import { t } from "../i18n/index.ts";
+import { ActivityStrip } from "./ActivityStrip.tsx";
 import { Avatar } from "./Avatar.tsx";
 import { Icon } from "./Icon.tsx";
 import { RequestRow, UnreadBadge } from "./Request.tsx";
@@ -72,7 +73,7 @@ export function Home({
               return (
                 <li key={bot.botId}>
                   <button type="button" className="pinned-bot" onClick={() => open(bot)} aria-label={t.home.open(bot.name)}>
-                    <Avatar name={bot.name} color={bot.color} activity={bot.activity} size={wide ? 78 : 102} />
+                    <Avatar botId={bot.botId} name={bot.name} color={bot.color} activity={bot.activity} size={wide ? 78 : 102} />
                     <span className="pinned-name">
                       <Said className="fb-text-pinned-name">{bot.name}</Said>
                       <UnreadBadge count={channel?.unread ?? 0} />
@@ -130,7 +131,7 @@ export function Home({
                   aria-current={wide && channel?.channelId === openChannel ? "page" : undefined}
                   onClick={() => open(bot)}
                 >
-                  <Avatar name={bot.name} color={bot.color} activity={bot.activity} size={48} />
+                  <Avatar botId={bot.botId} name={bot.name} color={bot.color} activity={bot.activity} size={48} />
                   <span className="recent-row-text">
                     <span className="recent-row-top">
                       <Said className="fb-text-row-name">{bot.name}</Said>
@@ -151,6 +152,8 @@ export function Home({
       )}
 
       {bots.length === 0 && query !== "" && <p className="fb-text-support support empty">{t.home.noMatch(isolate(query))}</p>}
+
+      <ActivityStrip state={state} />
 
       <div className="search">
         <label htmlFor={searchId} className="visually-hidden">

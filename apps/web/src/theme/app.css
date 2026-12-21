@@ -119,33 +119,12 @@ button {
   text-align: center;
 }
 
-/* Avatar placeholder (the seam for packages/foldies). */
+/* A bot's face: packages/foldies draws it in this box. */
 
 .avatar {
-  position: relative;
   flex: none;
-  display: inline-grid;
-  place-items: center;
   width: var(--avatar-size);
   height: var(--avatar-size);
-  border-radius: 42%;
-  background: var(--avatar-body);
-  color: var(--fb-color-ink);
-  font-weight: 700;
-  font-size: calc(var(--avatar-size) * 0.38);
-  line-height: 1;
-  overflow: hidden;
-}
-
-.avatar::after {
-  content: "";
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  width: 42%;
-  height: 42%;
-  background: var(--avatar-fold);
-  border-top-left-radius: 70%;
 }
 
 /* Shell */
@@ -387,6 +366,34 @@ button {
   gap: 10px;
 }
 
+/* K38: a 32 px line right above the field, on the surface behind it, outlining the faces. */
+.activity-strip {
+  --strip-surface: var(--fb-color-background);
+  position: sticky;
+  bottom: calc(var(--fb-size-list-margin) + var(--fb-size-search-height));
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 32px;
+  margin-top: auto;
+  background: var(--strip-surface);
+  color: var(--fb-color-text-support);
+  font: 500 13px/17px var(--fb-font-sans);
+}
+
+.desktop-list .activity-strip {
+  --strip-surface: var(--fb-color-sidebar);
+}
+
+.activity-phrase {
+  min-width: 0;
+}
+
+.activity-strip + .search {
+  margin-top: 0;
+}
+
 .search {
   position: sticky;
   bottom: var(--fb-size-list-margin);
@@ -547,14 +554,16 @@ button {
   text-decoration: underline;
 }
 
-.avatar-unknown {
-  --avatar-size: var(--fb-avatar-conversation);
+/* A message whose author the app cannot show as a bot. */
+.author-unknown {
+  display: grid;
+  place-items: center;
+  width: var(--fb-avatar-conversation);
+  height: var(--fb-avatar-conversation);
+  border-radius: 42%;
   background: var(--fb-color-field);
   color: var(--fb-color-text-muted);
-}
-
-.avatar-unknown::after {
-  content: none;
+  font-weight: 700;
 }
 
 .request-card {

@@ -1,0 +1,89 @@
+// What a bot's faces react to. One bot may show several faces at once (its row, the conversation's
+// header, the panel); each plays what is meant for its bot.
+import type { BotId } from "@foldbots/client-contract";
+import type { Modifier, Reaction } from "@foldbots/foldies/description";
+import { createContext, useContext, useEffect, useRef } from "react";
+import type { ClientState } from "../core/state.ts";
+
+export interface FaceListener {
+  readonly react: (reaction: Reaction) => void;
+  /** The conditions held for the bot changed: read them again with `held`. */
+  readonly changed: () => void;
+}
+
+export interface BotReactions {
+  /** Plays a one-off reaction on every face of the bot. */
+  play(botId: BotId, reaction: Reaction): void;
+  /** Holds or drops a condition, such as the owner typing to the bot, on every face of the bot. */
+  hold(botId: BotId, modifier: Modifier, on: boolean): void;
+  /** What is held for the bot. The same array until it changes. */
+  held(botId: BotId): readonly Modifier[];
+  subscribe(botId: BotId, listener: FaceListener): () => void;
+}
+
+const nothingHeld: readonly Modifier[] = [];
+
+export function botReactions(): BotReactions {
+  const listeners = new Map<BotId, Set<FaceListener>>();
+  const holds = new Map<BotId, readonly Modifier[]>();
+  const each = (botId: BotId, call: (listener: FaceListener) => void) => {
+    for (const listener of listeners.get(botId) ?? []) call(listener);
+  };
+  return {
+    play(botId, reaction) {
+      each(botId, (l) => l.react(reaction));
+    },
+    hold(botId, modifier, on) {
+      const was = holds.get(botId) ?? nothingHeld;
+      if (was.includes(modifier) === on) return;
+      holds.set(botId, on ? [...was, modifier] : was.filter((m) => m !== modifier));
+      each(botId, (l) => l.changed());
+    },
+    held: (botId) => holds.get(botId) ?? nothingHeld,
+    subscribe(botId, listener) {
+      const set = listeners.get(botId) ?? new Set();
+      listeners.set(botId, set.add(listener));
+      return () => set.delete(listener);
+    },
+  };
+}
+
+/** The page's reactions. Tests pass their own. */
+export const BotReactionsContext = createContext<BotReactions>(botReactions());
+
+/**
+ * What the faces react to between two states: a message from a bot arriving (`hasNews`), and the
+ * service accepting the owner's answer to a request (`approved` or `declined`). Each bot reacts
+ * once to each, however many arrive together. The first state read brings nothing new.
+ */
+export function reactionsBetween(before: ClientState, after: ClientState): { botId: BotId; reaction: Reaction }[] {
+  if (before.space === null) return [];
+  const out = new Map<string, { botId: BotId; reaction: Reaction }>();
+  const add = (botId: BotId, reaction: Reaction) => out.set(`${botId} ${reaction}`, { botId, reaction });
+
+  const known = new Set([...before.messages.values()].flatMap((list) => list.map((m) => m.message.messageId)));
+  for (const list of after.messages.values()) {
+    for (const { message } of list) {
+      if (message.author.kind === "bot" && !known.has(message.messageId)) add(message.author.botId, "hasNews");
+    }
+  }
+
+  for (const [id, answer] of after.answers) {
+    if (answer.status !== "accepted" || before.answers.get(id)?.status === "accepted") continue;
+    const asked = [...after.authorizations, ...before.authorizations].find((a) => a.pending.authorizationId === id);
+    if (asked === undefined) continue;
+    if (answer.decision === "approve") add(asked.pending.botId, "approved");
+    else if (answer.decision === "deny") add(asked.pending.botId, "declined");
+  }
+  return [...out.values()];
+}
+
+/** Plays on the faces what each new state brings. */
+export function useStateReactions(state: ClientState): void {
+  const reactions = useContext(BotReactionsContext);
+  const before = useRef(state);
+  useEffect(() => {
+    for (const { botId, reaction } of reactionsBetween(before.current, state)) reactions.play(botId, reaction);
+    before.current = state;
+  }, [reactions, state]);
+}
