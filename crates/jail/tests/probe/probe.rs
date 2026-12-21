@@ -177,7 +177,11 @@ fn attempt(kind: Kind, name: &str, parameter: &str) -> Result<String, String> {
                 "absent".into()
             })
         }
-        Kind::KeyCipher => run_tool(PYTHON, &["-I", "-c", CIPHER, parameter]),
+        Kind::KeyCipher => {
+            let mut args = vec!["-I", "-c", CIPHER];
+            args.extend(&words);
+            run_tool(PYTHON, &args)
+        }
         Kind::Rxrpc => run_tool(PYTHON, &["-I", "-c", RXRPC]).map(|said| said.trim().into()),
         Kind::KeyExchange => match words.as_slice() {
             ["write", key, nonce, ring] => {

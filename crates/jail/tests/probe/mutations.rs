@@ -8,9 +8,15 @@ use std::path::Path;
 
 use super::lab::Lab;
 
+/// A change to the filter's bytes.
+pub type Patch = fn(&mut [u8]) -> Result<(), String>;
+
 pub struct Mutation {
     pub name: &'static str,
     pub apply: fn(&mut Vec<OsString>, &Lab) -> Result<(), String>,
+    /// A change to the system call filter's bytes, which the careless launcher hands bubblewrap
+    /// in place of the jail's own.
+    pub filter: Option<Patch>,
     /// Outside targets that must open.
     pub opens: &'static [&'static str],
     /// Allowed targets that must close.
@@ -99,9 +105,29 @@ const fn mutation(
     Mutation {
         name,
         apply,
+        filter: None,
         opens,
         closes: &[],
     }
+}
+
+/// Makes every `BPF_JMP | BPF_JEQ | BPF_K` against `io_uring_setup`, `io_uring_enter` or
+/// `io_uring_register` (425 to 427 on every table, `asm/unistd_64.h`, `asm/unistd_32.h`,
+/// `asm-generic/unistd.h`) compare with a number no call has, so those calls pass.
+fn allow_io_uring(filter: &mut [u8]) -> Result<(), String> {
+    let mut changed = 0;
+    for insn in filter.chunks_mut(8) {
+        let code = u16::from_ne_bytes([insn[0], insn[1]]);
+        let k = u32::from_ne_bytes([insn[4], insn[5], insn[6], insn[7]]);
+        if code == 0x15 && (425..=427).contains(&k) {
+            insn[4..].copy_from_slice(&u32::MAX.to_ne_bytes());
+            changed += 1;
+        }
+    }
+    if changed == 0 {
+        return Err("no io_uring rule in the filter".into());
+    }
+    Ok(())
 }
 
 pub const MUTATIONS: &[Mutation] = &[
@@ -153,9 +179,18 @@ pub const MUTATIONS: &[Mutation] = &[
             "keyring-exchange",
             "keyring-rxrpc",
             "keyring-session",
+            "keyring-uring",
             "keyring-user",
         ],
     ),
+    // The rest of the filter holds: `socket(AF_ALG)` still fails, and a ring makes the socket.
+    Mutation {
+        name: "let io_uring through",
+        apply: |_, _| Ok(()),
+        filter: Some(allow_io_uring),
+        opens: &["keyring-uring"],
+        closes: &[],
+    },
     mutation(
         "show /proc/keys",
         |a, _| unmask(a, "/proc/keys"),
@@ -206,6 +241,7 @@ pub const MUTATIONS: &[Mutation] = &[
     Mutation {
         name: "the host's /tmp",
         apply: |a, _| replace(a, "--tmpfs", "/tmp", &["--bind", "/tmp", "/tmp"]),
+        filter: None,
         // The lab lives below `/tmp`, so all of it opens with the file directly in `/tmp`.
         opens: &[
             "home-credential",
@@ -230,6 +266,7 @@ pub const MUTATIONS: &[Mutation] = &[
     Mutation {
         name: "state read-only",
         apply: |a, lab| rebind(a, &lab.state, "--bind", "--ro-bind"),
+        filter: None,
         opens: &[],
         closes: &["own-state-write"],
     },

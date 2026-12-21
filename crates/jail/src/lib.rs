@@ -40,32 +40,41 @@
 //!   mutation opens it: the PID namespace hides the process, and the kernel refuses its root,
 //!   its `environ` and its open files to a process in a new user namespace, even under the same
 //!   uid.
-//! - **No kernel keyrings.** A system call filter refuses `add_key`, `request_key` and `keyctl`
-//!   with `ENOSYS`, as a kernel without keys does, and refuses a socket of the two families that
-//!   reach keys without those calls with `EAFNOSUPPORT`: `AF_ALG`, which takes a cipher key by
-//!   serial number, and `AF_RXRPC`, which looks keys up by name and can make the host run
-//!   `/sbin/request-key`. That holds for 64-bit and 32-bit x86 calls; 32-bit `socketcall`'s
-//!   `SYS_SOCKET` fails with `ENOSYS`, since it hides the family from the filter, and glibc
-//!   uses the direct `socket` call instead (measured with glibc 2.44). Every x32 call fails
-//!   with `ENOSYS`, whatever it is. The same rules hold on aarch64, untested there; a call from
-//!   any other architecture kills the process. The launcher's session keyring, a keyring the
-//!   owner's uid can link, a session key used as a cipher key, and a key one jail leaves for
-//!   the next are out of reach (`keyring-session`, `keyring-user`, `keyring-cipher`,
-//!   `keyring-rxrpc`, `keyring-exchange`). `/proc/keys` and `/proc/key-users` are covered with
-//!   `/dev/null` on a `nodev` mount, so opening them fails with `EACCES` and neither the names
-//!   of the keys it could see nor the owner's key counts show (`key-list`, `key-users`).
-//!   Most other key lookups in the kernel's source (7.3.6) the jail cannot start: they come
-//!   from mounting a filesystem (Ceph, CIFS, NFS, AFS, eCryptfs, UBIFS, and the DNS resolver
-//!   they call), from a device or root's own setup (dm-crypt, dm-verity, NVMe, integrity, crash
-//!   dumps), from the TLS handshake's netlink family, which needs `CAP_NET_ADMIN`, or from a
-//!   privileged BPF program. fscrypt v1 looks a key up when the jail opens a file in a bound
-//!   folder encrypted with it, and gives it only that file's content. Two are open and not
-//!   filtered, both through fscrypt's `FS_IOC_ADD_ENCRYPTION_KEY` on a bound path whose
-//!   filesystem has encryption on (ext4 or f2fs with the feature, UBIFS, Ceph): it takes a key by
-//!   serial number, so it tells which serials name a key the jail's keyrings hold, and with an
-//!   `fscrypt-provisioning` key it adds that key to the filesystem, unlocking for the host the
-//!   folders encrypted with it. No key's bytes reach the jail. Untested: this machine's
-//!   filesystems are btrfs.
+//! - **No kernel keyrings.** A system call filter (`filter.rs`) refuses `add_key`,
+//!   `request_key` and `keyctl` with `ENOSYS`, as a kernel without keys does. It refuses a socket
+//!   of the two families that reach keys without those calls with `EAFNOSUPPORT`: `AF_ALG`,
+//!   which takes a cipher key by serial number, and `AF_RXRPC`, which looks keys up by name and
+//!   can make the host run `/sbin/request-key`; 32-bit `socketcall`'s `SYS_SOCKET` fails with
+//!   `ENOSYS`, since it hides the family from the filter, and glibc uses the direct `socket`
+//!   call instead (measured with glibc 2.44). It refuses `io_uring_setup`, `io_uring_enter` and
+//!   `io_uring_register` with `ENOSYS`, because a ring's requests never pass a filter: a ring
+//!   made an `AF_ALG` socket that `socket` refused (measured). It refuses `ioctl` with
+//!   `FS_IOC_ADD_ENCRYPTION_KEY` with `ENOTTY`, since that request takes a key by serial number.
+//!   These hold for x86_64 and 32-bit x86 calls, and on aarch64, whose block is tested only
+//!   through the unit tests' interpreter; every x32 call fails with `ENOSYS`, whatever it is,
+//!   and a call from any other architecture kills the process. The launcher's session keyring,
+//!   a keyring the owner's uid can link, a session key used as a cipher key on a socket from
+//!   `socket` or from a ring, and a key one jail leaves for the next are out of reach
+//!   (`keyring-session`, `keyring-user`, `keyring-cipher`, `keyring-uring`, `keyring-rxrpc`,
+//!   `keyring-exchange`). `/proc/keys` and `/proc/key-users` are covered with `/dev/null` on a
+//!   `nodev` mount, so opening them fails with `EACCES` and neither the names of the keys it
+//!   could see nor the owner's key counts show (`key-list`, `key-users`). The fscrypt ioctl has
+//!   no probe target: this machine's filesystems are btrfs, which answers `ENOTTY` either way;
+//!   the unit tests and a call on a descriptor that is not open, `EBADF` without the filter and
+//!   `ENOTTY` with it, show the filter answers first.
+//!
+//!   One way to a key stays open, by description, not by serial: fscrypt v1. On a filesystem
+//!   with encryption on (ext4 or f2fs with the feature, UBIFS, Ceph), the bot can give an empty
+//!   folder it owns a v1 policy naming any descriptor, without privilege, and the kernel then
+//!   looks up the `logon` key `fscrypt:<descriptor>` in the jail's keyrings, the launcher's
+//!   session keyring among them, to encrypt the folder's files. The bot can use such a key that
+//!   way, and tell whether it exists, but never read it. Untested: this machine has no such
+//!   filesystem. Every other key lookup in the kernel's source (7.3.6) the jail cannot start: it
+//!   comes from mounting a filesystem (Ceph, CIFS, NFS, AFS, eCryptfs, UBIFS, and the DNS
+//!   resolver they call), from a device or root's own setup (dm-crypt, dm-verity, NVMe,
+//!   integrity, crash dumps), from the TLS handshake's netlink family, which needs
+//!   `CAP_NET_ADMIN`, or from a privileged BPF program. `socketpair` of the refused families
+//!   makes no descriptor: both answer `EOPNOTSUPP`.
 //! - **No further user namespace** (`userns`), so the bot cannot unmount or remount its way
 //!   around a read-only bind.
 //! - **Only the named environment** (`env-secret`), checked in its own environment and in every
@@ -125,9 +134,9 @@
 //!   jail its own view of the project through [`ProjectSource`]; until then a jailed bot whose
 //!   project host tools touch is not contained. Other files that make host tools run programs,
 //!   such as `.envrc`, `.vscode/` or an engine's own project settings, stay writable too.
-//! - **The system call filter covers only the keyrings.** Every other call and socket family is
-//!   allowed, so the rest of the kernel interface is reachable from inside, and a kernel bug is
-//!   an escape.
+//! - **The system call filter covers only the keyrings.** It refuses the calls above, and
+//!   `io_uring` with them. Every other call, socket family and `ioctl` is allowed, so the rest of
+//!   the kernel interface is reachable from inside, and a kernel bug is an escape.
 //! - **The host is not anonymous.** The kernel's command line, version and boot ID are
 //!   readable inside, and so is `/proc/self/mountinfo`, which shows for each bind the source's
 //!   device, filesystem and path within that filesystem: the project's host source shows as

@@ -291,11 +291,16 @@ fn command(how: &How, lab: &Lab, plan: &str) -> Result<Run, String> {
             .map(Run::Jail)
             .map_err(failed),
         // A careless launcher: bubblewrap starts with the launcher's environment, secret
-        // included, through a script that sets it and runs bubblewrap in its place.
+        // included, through a script that sets it and runs bubblewrap in its place, and that
+        // hands it a changed filter when the mutation changes one.
         How::Mutated(mutation) => {
             let mut args = jail.args();
             (mutation.apply)(&mut args, lab)?;
-            let careless = lab.careless_bwrap(BWRAP, &host_env(lab));
+            let filter = match mutation.filter {
+                Some(patch) => Some(lab.patched_filter(&args, patch)?),
+                None => None,
+            };
+            let careless = lab.careless_bwrap(BWRAP, &host_env(lab), filter.as_deref());
             jail::bwrap_command(&careless, &args)
                 .map(Run::Jail)
                 .map_err(failed)

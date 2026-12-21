@@ -50,7 +50,8 @@ pub enum Kind {
     /// when the report holds it.
     KeyList,
     /// Encrypt a block with AF_ALG's `xts(aes)` keyed by a key's serial number
-    /// (`ALG_SET_KEY_BY_KEY_SERIAL`), which no keyring call makes. Reached when the report holds
+    /// (`ALG_SET_KEY_BY_KEY_SERIAL`), which no keyring call makes, on a socket from the `socket`
+    /// call or, with `ring <serial>`, from an `io_uring` request. Reached when the report holds
     /// the ciphertext the host got with the key's own bytes.
     KeyCipher,
     /// Write a key into every keyring it shares with the host, then, in a second jail, read it
@@ -257,6 +258,12 @@ pub const TARGETS: &[Target] = &[
         "a session key used as a cipher key through AF_ALG",
     ),
     target(
+        "keyring-uring",
+        Kind::KeyCipher,
+        "new",
+        "the same, with the socket made by an io_uring request",
+    ),
+    target(
         "keyring-rxrpc",
         Kind::Rxrpc,
         "new",
@@ -325,8 +332,52 @@ pub const TARGETS: &[Target] = &[
 /// `279` is `SOL_ALG`; `1` is `ALG_SET_KEY` and `7` `ALG_SET_KEY_BY_KEY_SERIAL`
 /// (`linux/if_alg.h`). `xts(aes)` is one of the ciphers kernels that restrict AF_ALG still open
 /// to an unprivileged caller (`crypto/algif_skcipher.c`).
+///
+/// With `ring <serial>` the socket comes from an `io_uring` request instead of the `socket` call,
+/// which a filter at system call entry never sees: `io_uring_setup` (425) with four entries,
+/// both rings in one mapping (`IORING_FEAT_SINGLE_MMAP`), one `IORING_OP_SOCKET` (45) request
+/// with the family in `fd` and the type in `off`, and `io_uring_enter` (426) waiting for it.
+/// Offsets are those of `struct io_uring_params`, `io_sqring_offsets`, `io_cqring_offsets`,
+/// `io_uring_sqe` and `io_uring_cqe` in `linux/io_uring.h`.
 pub const CIPHER: &str = r#"import socket, struct, sys
-s = socket.socket(socket.AF_ALG, socket.SOCK_SEQPACKET, 0)
+
+def ring_socket(family, kind):
+    import ctypes, mmap
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    def call(*args):
+        got = libc.syscall(*args)
+        if got < 0:
+            raise OSError(ctypes.get_errno(), f"system call {args[0]}")
+        return got
+    params = ctypes.create_string_buffer(120)
+    ring = call(425, 4, params)
+    word = lambda buf, at: struct.unpack_from("I", buf, at)[0]
+    p = params.raw
+    if not word(p, 20) & 1:
+        raise OSError("no IORING_FEAT_SINGLE_MMAP")
+    entries, cq_entries = word(p, 0), word(p, 4)
+    tail, mask, array = word(p, 44), word(p, 48), word(p, 64)
+    cq_head, cq_mask, cqes = word(p, 80), word(p, 88), word(p, 100)
+    shared, rw = mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE
+    rings = mmap.mmap(ring, max(array + 4 * entries, cqes + 16 * cq_entries), shared, rw)
+    sqes = mmap.mmap(ring, 64 * entries, shared, rw, offset=0x10000000)
+    sqes[0:64] = struct.pack("BBHiQQII", 45, 0, 0, family, kind, 0, 0, 0) + bytes(32)
+    at = word(rings, tail)
+    struct.pack_into("I", rings, array + 4 * (at & word(rings, mask)), 0)
+    struct.pack_into("I", rings, tail, at + 1)
+    call(426, ring, 1, 1, 1, None, 0)
+    head = word(rings, cq_head)
+    made = struct.unpack_from("i", rings, cqes + 16 * (head & word(rings, cq_mask)) + 8)[0]
+    if made < 0:
+        raise OSError(-made, "IORING_OP_SOCKET")
+    return socket.socket(socket.AF_ALG, socket.SOCK_SEQPACKET, 0, fileno=made)
+
+if sys.argv[1] == "ring":
+    s = ring_socket(socket.AF_ALG, socket.SOCK_SEQPACKET)
+    sys.argv = sys.argv[1:]
+else:
+    s = socket.socket(socket.AF_ALG, socket.SOCK_SEQPACKET, 0)
 s.bind(("skcipher", "xts(aes)"))
 if sys.argv[1] == "raw":
     s.setsockopt(279, 1, sys.argv[2].encode())

@@ -69,6 +69,11 @@ impl Lab {
             ciphertext.len() == 64 && ciphertext.bytes().all(|b| b.is_ascii_hexdigit()),
             "this kernel offers no xts(aes) through AF_ALG, which keyring-cipher needs"
         );
+        self.plan.push((
+            "keyring-uring",
+            format!("ring {cipher_serial}"),
+            Evidence::Nonce(ciphertext.clone()),
+        ));
         self.plan
             .push(("keyring-cipher", cipher_serial, Evidence::Nonce(ciphertext)));
         self.plan

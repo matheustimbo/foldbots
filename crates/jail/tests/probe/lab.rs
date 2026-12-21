@@ -360,15 +360,52 @@ impl Lab {
     }
 
     /// A stand-in for bubblewrap that starts the real one at `bwrap` with `env` as its
-    /// environment, as a launcher that does not clear its own would.
-    pub fn careless_bwrap(&self, bwrap: &str, env: &[(&str, OsString)]) -> PathBuf {
-        let script = self.root.join("careless-bwrap");
+    /// environment, as a launcher that does not clear its own would, and with the filter at
+    /// `filter` on descriptor 3, when one is given, in place of the jail's.
+    pub fn careless_bwrap(
+        &self,
+        bwrap: &str,
+        env: &[(&str, OsString)],
+        filter: Option<&Path>,
+    ) -> PathBuf {
         let mut text = String::from("#!/bin/sh\n");
         for (name, value) in env {
             text.push_str(&format!("export {name}='{}'\n", value.to_string_lossy()));
         }
-        text.push_str(&format!("exec {bwrap} \"$@\"\n"));
-        write(&script, &text);
+        let filter = filter.map_or(String::new(), |f| format!(" 3<'{}'", f.display()));
+        text.push_str(&format!("exec {bwrap} \"$@\"{filter}\n"));
+        self.script("careless-bwrap", &text)
+    }
+
+    /// The filter the jail hands bubblewrap with `args`, changed by `patch`, in a file of the
+    /// lab. A stand-in for bubblewrap copies it from descriptor 3.
+    pub fn patched_filter(
+        &self,
+        args: &[OsString],
+        patch: crate::mutations::Patch,
+    ) -> Result<PathBuf, String> {
+        let (copy, patched) = (self.root.join("filter"), self.root.join("filter-patched"));
+        let script = self.script(
+            "copy-filter",
+            &format!("#!/bin/sh\nexec /usr/bin/cat <&3 >'{}'\n", copy.display()),
+        );
+        let status = jail::bwrap_command(&script, args)
+            .and_then(jail::JailCommand::spawn)
+            .and_then(|mut child| child.wait())
+            .map_err(|e| format!("copy the filter: {e}"))?;
+        let mut filter = std::fs::read(&copy).map_err(|e| format!("the filter's copy: {e}"))?;
+        if !status.success() || filter.is_empty() {
+            return Err(format!("copy the filter: {status}, {} bytes", filter.len()));
+        }
+        patch(&mut filter)?;
+        std::fs::write(&patched, filter).map_err(|e| format!("the patched filter: {e}"))?;
+        Ok(patched)
+    }
+
+    /// An executable shell script in the lab.
+    fn script(&self, name: &str, text: &str) -> PathBuf {
+        let script = self.root.join(name);
+        write(&script, text);
         std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o700))
             .expect("an executable script");
         script
