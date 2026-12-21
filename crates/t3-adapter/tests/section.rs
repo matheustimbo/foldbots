@@ -156,4 +156,9 @@ fn a_session_file_holds_one_token_on_one_line() {
         file(&path, &text, 0o600);
         assert_eq!(session(&path).is_ok(), ok, "{} bytes", text.len());
     }
+    // Read again at each start: a mode opened since the check is refused there too.
+    for mode in [0o640, 0o604, 0o644] {
+        file(&path, "token\n", mode);
+        assert!(session(&path).is_err(), "mode {mode:o}");
+    }
 }
