@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 
 use broker::{ProviderStart, Provision, ToolServerChannel};
 use node::{
-    Credential, Exit, ExitConfig, Limits, SOCKET_NAME, ToolsEndpoint, Upstream, UpstreamAuth,
+    Credential, Exit, ExitConfig, Limits, ModelPolicy, SOCKET_NAME, ToolsEndpoint, Upstream,
+    UpstreamAuth,
 };
 use serde_json::{Value, json};
 
@@ -92,6 +93,8 @@ pub fn exit_config(
         dir: bot.socket_dir.clone(),
         upstream,
         limits: Limits::default(),
+        // The default opens no server tool. A per-bot model policy is not configurable yet.
+        policy: ModelPolicy::default(),
     })
 }
 

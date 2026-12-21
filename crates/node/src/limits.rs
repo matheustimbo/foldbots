@@ -42,6 +42,21 @@ pub const UPSTREAM_SILENCE: Duration = Duration::from_secs(10 * 60);
 /// ahead cannot overflow the clock it is added to.
 pub const MAX_UPSTREAM_SILENCE: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// Bytes that every exit of the process together may hold at once for judging model calls:
+/// 256 MiB, one budget for the whole process, not per exit. A judgment reserves what it may hold
+/// besides the body before it starts: its tree, the copied strings, and the body written anew.
+/// For a body at [`MAX_MODEL_BODY`] that is 104 MiB, so two of the largest are judged at once
+/// with room beside them for small ones, which reserve little. Judging runs on Tokio's blocking
+/// pool, never on the threads that serve connections. Each exit queues one judgment at a time,
+/// and the budget serves its queue in order, so a bot with many large calls holds one place in
+/// the queue, not many: another bot's call waits for at most one judgment per other exit ahead
+/// of it. A judgment that waits past [`BUDGET_WAIT`] gets 503.
+///
+/// It is a constant of the process, not one of [`Limits`]: it bounds what every exit holds
+/// together, so there must be one number per process. A value set per exit would bound each
+/// exit alone, and a host that opens more exits would hold more.
+pub const JUDGING_BUDGET: usize = 256 * 1024 * 1024;
+
 /// How long a connection may take to send a request head: 5 minutes. When it fires, hyper closes
 /// the connection without an answer. hyper runs the same timer while a kept-alive connection
 /// waits for its next request, so it is also the idle timeout. A client sees that close and opens a new connection for its

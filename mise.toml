@@ -6,6 +6,10 @@ rust = { version = "1.100.1", components = "rustfmt,clippy" }
 [task_templates.client-contract-tools]
 tools = { node = "26.13.1", dart = "3.14.0", "npm:typescript" = "7.1.2" } # Dart: the SDK in Flutter 3.50.1
 
+# The web app's tools. Only the tasks that extend this template install them.
+[task_templates.web-tools]
+tools = { node = "26.13.1", pnpm = "12.21.0" }
+
 [tasks.check]
 description = "Format check, lint, unit tests, and the generated Unicode tables when a python3 with Unicode 16.0 is there"
 run = [
@@ -56,3 +60,37 @@ run = "scripts/client-contract-gen.sh"
 extends = "client-contract-tools"
 description = "Client contract: generator tests, up to date, type-level checks, round trip and compatibility in TypeScript and Dart"
 run = "scripts/client-contract-check.sh"
+
+[tasks.web-check]
+extends = "web-tools"
+description = "Web app: token generator tests, unit and component tests, production build with tsc and eslint, and no mock in the build. Kept out of check, which needs Rust alone"
+run = "scripts/web-check.sh"
+
+[tasks.web-capture]
+extends = "web-tools"
+description = "Web app: the visual check in headless Chromium at 390 x 844 and 1440 x 900. Usage: mise run web-capture <out dir> [chromium path]"
+run = "pnpm --filter @foldbots/web build:mock && cd apps/web && node scripts/capture.mjs"
+
+[tasks.foldies]
+extends = "web-tools"
+description = "Foldies: install from the lockfile, type check, unit tests, and the gallery build"
+dir = "packages/foldies"
+run = ["pnpm install --frozen-lockfile", "pnpm run check"]
+
+[tasks.foldies-gallery]
+extends = "web-tools"
+description = "Foldies: the gallery of every part, colour, temperament, state and size, on 127.0.0.1:5199"
+dir = "packages/foldies"
+run = ["pnpm install --frozen-lockfile", "pnpm run gallery"]
+
+[tasks.foldies-capture]
+extends = "web-tools"
+description = "Foldies: screenshots of every state per temperament at three sizes, and reduced motion. Needs FOLDIES_CHROMIUM; pass the output folder"
+dir = "packages/foldies"
+run = "node check/capture.mjs"
+
+[tasks.foldies-frames]
+extends = "web-tools"
+description = "Foldies: frame times with 50 avatars at 1x, 4x and 6x CPU, off screen and hidden. Needs FOLDIES_CHROMIUM; pass the output folder"
+dir = "packages/foldies"
+run = "node check/frames.mjs"

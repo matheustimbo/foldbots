@@ -1,0 +1,37 @@
+{
+  "name": "@foldbots/foldies",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The Foldies: FoldBots' animated bot avatars, as React components",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./description": "./src/description.ts"
+  },
+  "sideEffects": false,
+  "scripts": {
+    "data": "node tools/data.mjs",
+    "fixtures": "node tools/fixtures.mjs",
+    "gallery": "vite",
+    "build:gallery": "vite build",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json",
+    "check": "node tools/data.mjs --check && node tools/fixtures.mjs --check && tsc -p tsconfig.json && vitest run && vite build && node check/weigh.mjs"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "ajv": "8.20.0",
+    "jsdom": "31.3.0",
+    "playwright-core": "1.66.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "7.1.2",
+    "vite": "8.4.4",
+    "vitest": "5.1.2"
+  }
+}
