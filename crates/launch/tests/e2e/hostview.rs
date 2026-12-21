@@ -1,6 +1,6 @@
 //! What a local user on the host reads of the launcher's chain while a bot runs: the command line
 //! and the environment of every process, judged against the paths and values the launcher
-//! handles. The user here is the launcher's own, who can read the environment of every process
+//! handles, and whether the inner half runs in namespaces of its own. The user here is the launcher's own, who can read the environment of every process
 //! of the chain that is not set-user-ID; another user reads command lines only.
 
 use std::fs;
@@ -76,6 +76,14 @@ pub fn what_a_host_user_reads_of_the_chain() {
     wait_for_file(&lab.project.join(".lab-up"), &mut child);
     let processes = chain(child.id());
     let report = seen(&processes, &values);
+    let namespaces = |role: Role| -> Vec<Option<std::path::PathBuf>> {
+        let pid = processes.iter().find(|p| p.role == role).map(|p| p.pid);
+        ["user", "mnt", "pid"]
+            .iter()
+            .map(|kind| pid.and_then(|pid| fs::read_link(format!("/proc/{pid}/ns/{kind}")).ok()))
+            .collect()
+    };
+    let (launcher_ns, inner_ns) = (namespaces(Role::Launcher), namespaces(Role::InnerHalf));
     fs::write(lab.project.join(".lab-stop"), "").expect("stop");
     let out = finish(child, Duration::from_secs(60));
     assert!(out.status.success(), "{}", text(&out));
@@ -113,6 +121,18 @@ pub fn what_a_host_user_reads_of_the_chain() {
             if !environ_allows(s.role).contains(&name) {
                 wrong.push(format!("{:?} shows {name} in its environment", s.role));
             }
+        }
+    }
+    for (kind, (launcher, inner)) in ["user", "mnt", "pid"]
+        .iter()
+        .zip(launcher_ns.iter().zip(&inner_ns))
+    {
+        let apart = launcher.is_some() && inner.is_some() && launcher != inner;
+        println!("  the inner half's own {kind} namespace: {apart}");
+        if !apart {
+            wrong.push(format!(
+                "the inner half is not in a {kind} namespace of its own"
+            ));
         }
     }
     for role in ROLES {
