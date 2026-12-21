@@ -62,15 +62,24 @@ pub fn a_config_changed_during_the_run_is_reported() {
         serde_json::from_slice(&fs::read(lab.private.join("protected.json")).expect("the report"))
             .expect("JSON");
     println!("  changed: {}", report["changed"]);
+    // The alias's words are protected too, a best effort: each word that may be a path.
+    let config = |path: &str, key: &str| {
+        serde_json::json!({"path": path, "reason": "config",
+        "key": key, "origin": "file:.git/config"})
+    };
     assert_eq!(
         report["changed"],
-        serde_json::json!([{"path": "new-pager", "reason": "config", "key": "core.pager",
-            "origin": "file:.git/config"}])
+        serde_json::json!([
+            config("eval", "alias.later"),
+            config("later", "alias.later"),
+            config("new-pager", "core.pager")
+        ])
     );
     assert_eq!(
         report["changed_reported"],
         serde_json::json!([
-            {"key": "alias.later", "origin": "file:.git/config", "reason": "runs a shell line"},
+            {"key": "alias.later", "origin": "file:.git/config",
+                "reason": "program not on the inert list"},
             {"key": "core.pager", "origin": "file:.git/config", "reason": "runs a project file"}
         ])
     );

@@ -185,9 +185,13 @@ pub fn husky() {
         config("sh", "core.hookspath"),
         serde_json::json!({"path": "t3.json", "reason": "engine"}),
     ]);
-    let expected = serde_json::Value::Array(expected);
     assert_eq!(listed["format"], 4);
-    assert_eq!(listed["protected"], expected);
+    // Best effort, widened: every word of husky's scripts that may be a path is protected too
+    // (`echo`'s words, `[`'s operands), so the list holds these and more.
+    let protected = listed["protected"].as_array().expect("a list");
+    for path in &expected {
+        assert!(protected.contains(path), "{path} is not protected");
+    }
     // A hooks folder and an included file in the project are reported, whatever they run.
     assert_eq!(
         listed["reported"],
@@ -215,7 +219,10 @@ pub fn husky() {
     let written: serde_json::Value =
         serde_json::from_slice(&fs::read(lab.private.join("protected.json")).expect("the report"))
             .expect("JSON");
-    assert_eq!(written["protected"], expected, "the launcher's own list");
+    assert_eq!(
+        written["protected"], listed["protected"],
+        "the launcher's own list"
+    );
     assert_eq!(
         written["changed"],
         serde_json::json!([]),

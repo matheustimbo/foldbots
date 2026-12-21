@@ -263,7 +263,11 @@ pub fn racing_starts() {
 /// owner's git directory where a linked worktree keeps it apart from the project, passes every
 /// check by path, and the filter cannot tell it. The launcher compares the folders on disk and
 /// stops before it starts anything. The bind lives in a user and mount namespace of the test's
-/// own, where the launcher runs; the control is the same folder bound from outside both.
+/// own, where the launcher runs. A mount at a folder the bot writes is refused whatever its
+/// source, so the bind from the owner's git, and the same folder bound from outside both, stop
+/// at that rule, which the tools' check runs before the owner's git is read; the launcher still
+/// starts in such a namespace when nothing is bound where the bot writes
+/// (`a_tool_bound_below_the_state_is_refused`, its control).
 pub fn private_bound_from_the_project() {
     let lab = Lab::new();
     let inside = bound_run(&lab, &lab.project.join("src"));
@@ -278,18 +282,25 @@ pub fn private_bound_from_the_project() {
         "  bound from the project: {inside:?}; from the owner's git: {in_owner_git:?}; control: \
          {control:?}"
     );
-    assert_eq!(inside, (Some(125), true, false), "bound from the project");
+    assert_eq!(
+        inside,
+        (Some(125), ON_DISK, false),
+        "bound from the project"
+    );
     assert_eq!(
         in_owner_git,
-        (Some(125), true, false),
+        (Some(125), A_MOUNT, false),
         "bound from the owner's git"
     );
-    assert_eq!(control, (Some(0), false, true), "the control runs");
+    assert_eq!(control, (Some(125), A_MOUNT, false), "bound from elsewhere");
 }
 
-/// Runs the launcher with `source` bound at the lab's launcher folder: its exit code, whether it
-/// said the folders are one inside the other on disk, and whether the provider ran.
-fn bound_run(lab: &Lab, source: &Path) -> (Option<i32>, bool, bool) {
+const ON_DISK: &str = "one inside the other on disk";
+const A_MOUNT: &str = "is at or below a folder the bot writes";
+
+/// Runs the launcher with `source` bound at the lab's launcher folder: its exit code, which of
+/// the two refusals it gave, if any, and whether the provider ran.
+fn bound_run(lab: &Lab, source: &Path) -> (Option<i32>, &'static str, bool) {
     fs::set_permissions(source, fs::Permissions::from_mode(0o700)).expect("0700");
     let launcher = lab.launch(&["-c", "touch \"$P/.lab-ran\""]);
     let mut command = Command::new("/usr/bin/unshare");
@@ -328,7 +339,10 @@ fn bound_run(lab: &Lab, source: &Path) -> (Option<i32>, bool, bool) {
     let ran = lab.project.join(".lab-ran");
     let result = (
         out.status.code(),
-        String::from_utf8_lossy(&out.stderr).contains("on disk"),
+        [ON_DISK, A_MOUNT]
+            .into_iter()
+            .find(|said| String::from_utf8_lossy(&out.stderr).contains(said))
+            .unwrap_or(""),
         ran.exists(),
     );
     let _ = fs::remove_file(ran);
