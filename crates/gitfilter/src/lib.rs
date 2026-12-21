@@ -257,7 +257,8 @@
 //!   namespace, or bind it there and keep the host path where no work-tree symlink that a host
 //!   tool follows can reach. Through the mount the bot's git directory has its `HEAD`.
 //! - Keep the daemon's arguments, which name both backing folders, unreadable from the sandbox:
-//!   run the sandbox in its own PID namespace.
+//!   run the sandbox in its own PID namespace. Any local user reads a command line, so pass them
+//!   on the daemon's standard input instead ([`ARGS_ON_STDIN`]).
 //! - Keep the bot's git directory at start within [`limits::WALK_ENTRIES`] entries and
 //!   [`limits::PATH_DEPTH`] folders, or the start refuses it.
 //! - Once the bot has had access, never run git with the bot's git directory as `GIT_DIR`, inside
@@ -295,6 +296,16 @@ mod mount;
 mod ops;
 pub mod policy;
 mod table;
+
+/// The daemon's one argument when it reads the others from its standard input, off its command
+/// line, where any local user reads them: each followed by a NUL, the last one [`ARGS_END`]. It
+/// reads its standard input to the end, then puts `/dev/null` in its place, so nothing it starts
+/// gets it.
+pub const ARGS_ON_STDIN: &str = "--args-on-stdin";
+
+/// The last argument on standard input. A list without it was cut short, and the daemon refuses
+/// to start rather than run with fewer `--protect` paths than its caller named.
+pub const ARGS_END: &str = "--end";
 
 pub use backing::STORED_HEAD;
 pub use fuse::Fuse;

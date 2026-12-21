@@ -1,5 +1,6 @@
 //! `foldbots-gitfilter --project DIR --bot-git DIR --mount DIR [--protect PATH]...
-//! [--entry-ttl SECS] [--attr-ttl SECS]`
+//! [--entry-ttl SECS] [--attr-ttl SECS]`, or `foldbots-gitfilter --args-on-stdin` with the same
+//! arguments on standard input ([`gitfilter::ARGS_ON_STDIN`]).
 //!
 //! Serves the project at the mount point through the filter, with the bot's git directory as its
 //! `.git`. Prints `ready <mount point>` once the mount is live, runs until SIGTERM, SIGINT or
@@ -8,8 +9,9 @@
 //! ends within [`gitfilter::limits::STOP_DEADLINE`] even while a process holds the mount. Any
 //! failure exits 1 with one plain line on stderr.
 
-use std::ffi::OsString;
-use std::io::Write;
+use std::ffi::{OsStr, OsString};
+use std::io::{Read, Write};
+use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -18,6 +20,7 @@ use std::time::Duration;
 
 use gitfilter::limits::STOP_DEADLINE;
 use gitfilter::policy::ProjectPath;
+use gitfilter::{ARGS_END, ARGS_ON_STDIN};
 use gitfilter::{Settings, mount};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
@@ -43,7 +46,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
-    let mut settings = parse(std::env::args_os().skip(1))?;
+    let mut settings = parse(arguments()?.into_iter())?;
     let mut signals = Signals::new([SIGTERM, SIGINT, SIGHUP])
         .map_err(|err| format!("cannot watch signals: {err}"))?;
     // The owner's umask, read once. The daemon itself keeps none, and takes the owner's from
@@ -89,6 +92,38 @@ fn run() -> Result<(), String> {
     session
         .run()
         .map_err(|err| format!("the filesystem stopped: {err}"))
+}
+
+/// The daemon's arguments: its command line's, or with [`ARGS_ON_STDIN`] alone there, those on
+/// its standard input, which is `/dev/null` once they are read.
+fn arguments() -> Result<Vec<OsString>, String> {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if args != [OsStr::new(ARGS_ON_STDIN)] {
+        return Ok(args);
+    }
+    let mut list = Vec::new();
+    std::io::stdin()
+        .lock()
+        .read_to_end(&mut list)
+        .map_err(|err| format!("cannot read the arguments on standard input: {err}"))?;
+    let null = std::fs::File::open("/dev/null").map_err(|err| format!("/dev/null: {err}"))?;
+    rustix::stdio::dup2_stdin(&null)
+        .map_err(|err| format!("cannot put /dev/null on standard input: {err}"))?;
+    from_list(&list)
+}
+
+/// The arguments in `list`, each followed by a NUL, the last one [`ARGS_END`].
+fn from_list(list: &[u8]) -> Result<Vec<OsString>, String> {
+    let cut = || format!("the arguments on standard input do not end with {ARGS_END}: cut short");
+    let body = list.strip_suffix(&[0]).ok_or_else(cut)?;
+    let mut args: Vec<OsString> = body
+        .split(|byte| *byte == 0)
+        .map(|arg| OsString::from_vec(arg.to_vec()))
+        .collect();
+    if args.pop().as_deref() != Some(OsStr::new(ARGS_END)) {
+        return Err(cut());
+    }
+    Ok(args)
 }
 
 const USAGE: &str = "usage: foldbots-gitfilter --project DIR --bot-git DIR --mount DIR [--protect PATH]... [--entry-ttl SECS] [--attr-ttl SECS]";
@@ -151,4 +186,28 @@ fn seconds(value: &OsString) -> Result<Duration, String> {
                 value.to_string_lossy()
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::from_list;
+
+    #[test]
+    fn arguments_on_standard_input_end_with_the_end_mark_or_are_refused() {
+        let whole = b"--project\0/p\0--protect\0t.json\0--end\0";
+        assert_eq!(
+            from_list(whole).expect("whole"),
+            ["--project", "/p", "--protect", "t.json"].map(OsString::from)
+        );
+        for at in 0..whole.len() {
+            assert!(from_list(&whole[..at]).is_err(), "cut at {at}");
+        }
+        assert_eq!(from_list(b"--end\0").expect("none"), Vec::<OsString>::new());
+        assert!(
+            from_list(b"--project\0--end\0/p\0").is_err(),
+            "end mark not last"
+        );
+    }
 }
