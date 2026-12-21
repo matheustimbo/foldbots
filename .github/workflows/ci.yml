@@ -142,6 +142,17 @@ jobs:
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
+      # tmpfs takes casefold only from Linux 6.13. An ext4 image with casefold works on any runner
+      # kernel, and the casefold probe runs there when this variable names it (as in the gitfilter
+      # job).
+      - name: Prepare a casefold folder
+        run: |
+          truncate -s 64M "$RUNNER_TEMP/casefold.img"
+          mkfs.ext4 -q -O casefold "$RUNNER_TEMP/casefold.img"
+          sudo mkdir -p /mnt/casefold
+          sudo mount -o loop "$RUNNER_TEMP/casefold.img" /mnt/casefold
+          sudo chown "$(id -u):$(id -g)" /mnt/casefold
+          echo "FOLDBOTS_GITFERRY_CASEFOLD=/mnt/casefold" >> "$GITHUB_ENV"
       # The suite fails, not falls back, when the git it runs is not the matrix's, and the mount
       # tests fail, not skip, where no namespace can be made (on hosted runners, where the step
       # above allows them).

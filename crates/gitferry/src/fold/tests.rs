@@ -179,16 +179,60 @@ fn casefold_probe() {
     );
 }
 
+/// Names a folder on a casefold filesystem the host prepared, such as CI's ext4 image made with
+/// `mkfs.ext4 -O casefold`, which any kernel mounts: the probe then runs there, with no namespace.
+const CASEFOLD: &str = "FOLDBOTS_GITFERRY_CASEFOLD";
+
 #[test]
 fn a_casefold_filesystem_opens_no_name_the_fold_reads_otherwise() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let prepared = std::env::var_os(CASEFOLD).filter(|dir| !dir.is_empty());
+    let dir = match &prepared {
+        Some(prepared) => tempfile::tempdir_in(prepared).expect(CASEFOLD),
+        None => tempfile::tempdir().expect("tempdir"),
+    };
     std::fs::create_dir(dir.path().join("cf")).expect("mkdir");
-    // tmpfs takes `casefold` from Linux 6.13; a folder ignores case once it has the flag.
-    let script = "mount -t tmpfs -o casefold lab \"$1/cf\" 2>&1 || exit 77\n\
-                  mkdir \"$1/cf/f\" && chattr +F \"$1/cf/f\" || exit 77\n\
-                  FOLDBOTS_CASEFOLD_PROBE=\"$1/cf/f\" exec \"$2\" --exact \
-                  fold::tests::casefold_probe --ignored --quiet --nocapture";
-    if crate::mounts::in_namespace("FOLDBOTS_CASEFOLD_DIR", dir.path(), script) {
-        assert!(dir.path().join("probe-ran").exists(), "the probe ran");
-    }
+    let Some(prepared) = prepared else {
+        // tmpfs takes `casefold` from Linux 6.13; a folder ignores case once it has the flag.
+        let script = "mount -t tmpfs -o casefold lab \"$1/cf\" || exit 77\n\
+                      mkdir \"$1/cf/f\" && chattr +F \"$1/cf/f\" || exit 77\n\
+                      FOLDBOTS_CASEFOLD_PROBE=\"$1/cf/f\" exec \"$2\" --exact \
+                      fold::tests::casefold_probe --ignored --quiet --nocapture";
+        if crate::mounts::in_namespace("FOLDBOTS_CASEFOLD_DIR", dir.path(), script) {
+            assert!(dir.path().join("probe-ran").exists(), "the probe ran");
+        }
+        return;
+    };
+    let probe = dir.path().join("cf/f");
+    std::fs::create_dir(&probe).expect("mkdir");
+    let chattr = std::process::Command::new("chattr")
+        .arg("+F")
+        .arg(&probe)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .expect("chattr");
+    assert!(
+        chattr.status.success(),
+        "{CASEFOLD}={prepared:?} must be on a filesystem made with casefold: chattr said {}",
+        String::from_utf8_lossy(&chattr.stderr).trim()
+    );
+    let out = std::process::Command::new(std::env::current_exe().expect("exe"))
+        .args([
+            "--exact",
+            "fold::tests::casefold_probe",
+            "--ignored",
+            "--quiet",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env("FOLDBOTS_CASEFOLD_PROBE", &probe)
+        .output()
+        .expect("probe");
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(dir.path().join("probe-ran").exists(), "the probe ran");
 }
