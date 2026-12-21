@@ -12,8 +12,11 @@ pub enum Error {
     /// Nothing of the owner's changed.
     #[error("refused: {0}")]
     Refused(&'static str),
+    /// Nothing of the owner's changed.
     #[error("not a fast-forward")]
     NotFastForward,
+    /// The namespaced ref did not move: it no longer held what the import read. The owner's store
+    /// may hold the import's objects, unreachable, if they were received before the update lost.
     #[error("the ref moved")]
     Moved,
     #[error("no such remote")]
@@ -23,7 +26,8 @@ pub enum Error {
     #[error("git is older than the oldest this tool runs")]
     OldGit,
     /// The deadline passed, or the caller stopped waiting, before the work wrote to the owner's
-    /// repository or the remote: nothing changed.
+    /// repository or the remote: nothing changed. Past the first write an import that runs out
+    /// of time is [`Error::Failed`].
     #[error("a deadline passed before anything changed")]
     Deadline,
     /// A step failed that should not: the text is git's, for the owner, never the bot. It may

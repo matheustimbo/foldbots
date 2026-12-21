@@ -37,8 +37,11 @@
 //!   ref does not.
 //! - `free_import_bytes_per_day` (default [`DEFAULT_FREE_IMPORT_BYTES_PER_DAY`]): the bytes the
 //!   owner's repository may receive from the bot's free imports in the last 24 hours, counted in
-//!   hourly steps. Once spent, the next free import waits. The import that crosses the budget still
-//!   goes through, so the bytes received can pass it by one import's bound.
+//!   hourly steps. Bytes count when the port moves them into the owner's store, whatever the
+//!   import does next and whether or not the bot still waits for it. Once spent, the next free
+//!   import waits. The import that crosses the budget still goes through, so the bytes received
+//!   can pass it by one import's bound. The count lives in the broker's memory: a restart of the
+//!   broker starts every bot's 24 hours empty.
 //!
 //! Imports that run at the same time each see the namespace as it was before them, so up to
 //! [`crate::MAX_ENGINE_CALLS_PER_BOT`] refs can be added past `max_refs`.

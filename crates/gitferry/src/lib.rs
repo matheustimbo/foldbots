@@ -105,7 +105,14 @@
 //! The new objects are packed in the quarantine (none, and nothing reaches the owner's store, when
 //! the owner holds them all), staged in a folder of the owner's object store and indexed there,
 //! then moved into `objects/pack` by rename. `refs/foldbots/<bot>/<branch>` is set by
-//! compare-and-swap on its old value, never through a symbolic ref. The checks end
+//! compare-and-swap on its old value, never through a symbolic ref. The ref is read again just
+//! before the receive, so a pack is not written for an update that can no longer succeed; the
+//! pack's bytes go to the broker's [`broker::Charge`] once it is in the store, whatever follows.
+//! A race lost after the receive (`Moved`) leaves the pack: this crate does not remove a pack
+//! from a live store, where another import or the owner's own git may already rely on its
+//! objects; git's own `gc` and `prune` drop what no ref reaches, and the bytes were charged.
+//! Once something was written, an import that fails, a deadline included, is `Failed`, never
+//! an outcome that says nothing changed. The checks end
 //! [`Limits::owner_time`] before the deadline; an import with less left, or whose caller left,
 //! ends before the owner's repository changes. A git that writes there is asked to end
 //! (`SIGTERM`) at the deadline, so it removes its locks, and killed [`limits::GRACE`] later.

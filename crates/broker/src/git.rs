@@ -13,6 +13,7 @@
 
 use std::fmt;
 use std::future::Future;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use node::BotId;
@@ -201,8 +202,32 @@ pub struct Imported {
     /// The protected paths the imported commits change that the owner's branches do not have, as
     /// [`reported_paths`] shows them: see [`Git::unseen`].
     pub touched_protected: Vec<String>,
-    /// The bytes the owner's repository received: none when it held every object already.
-    pub bytes: u64,
+}
+
+/// Told the bytes an import wrote to the owner's store, once they are there: by the code that
+/// moves them in, whatever the import's outcome and whether or not its call is still awaited.
+#[derive(Clone)]
+pub struct Charge(Arc<dyn Fn(u64) + Send + Sync>);
+
+impl Charge {
+    pub fn new(landed: impl Fn(u64) + Send + Sync + 'static) -> Self {
+        Self(Arc::new(landed))
+    }
+
+    /// A charge that counts nothing: for an import no budget pays.
+    pub fn nothing() -> Self {
+        Self::new(|_| {})
+    }
+
+    pub fn landed(&self, bytes: u64) {
+        (self.0)(bytes);
+    }
+}
+
+impl fmt::Debug for Charge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Charge")
+    }
 }
 
 /// The bot's namespace in the owner's repository, as an import would find it.
@@ -223,10 +248,12 @@ pub struct Published {
     pub remote_said: String,
 }
 
-/// Why a git call did not go through. Every kind but [`GitError::Failed`] left the owner's
-/// repository and the remote as they were. [`GitError::Moved`] and [`GitError::NotFastForward`]
-/// can also come after the owner's store received the objects of an import: those objects are
-/// then unreachable, as after any fetch that was not kept, and no ref names them.
+/// Why a git call did not go through. Each kind but [`GitError::Moved`] and [`GitError::Failed`]
+/// left the owner's repository and the remote as they were. [`GitError::Moved`] left every ref
+/// and the remote as they were, but may come after the owner's store received the objects of an
+/// import: those objects are then unreachable, as after any fetch that was not kept, no ref names
+/// them, and their bytes were charged. [`GitError::Failed`] may have changed anything: an import
+/// that fails after its objects reached the owner's store, a deadline included, is one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum GitError {
     /// No git work is wired for this bot and project.
@@ -236,7 +263,8 @@ pub enum GitError {
     /// newer one.
     #[error("git is too old")]
     OldGit,
-    /// The deadline passed before the work reached the owner's repository or the remote.
+    /// The deadline passed, or the call was dropped, before the work reached the owner's
+    /// repository or the remote.
     #[error("the deadline passed before anything changed")]
     Deadline,
     /// The bot has no such branch, or no imported one by that name.
@@ -309,12 +337,15 @@ pub trait Git: Send + Sync + 'static {
         slot: Slot,
     ) -> impl Future<Output = Result<Vec<String>, GitError>> + Send;
 
-    /// Carries out an import the broker allowed, with exactly its commit.
+    /// Carries out an import the broker allowed, with exactly its commit. The bytes it writes to
+    /// the owner's store go to `charge` as they land, also when the call was dropped meanwhile
+    /// or the import then fails.
     fn import(
         &self,
         bot: &BotId,
         project: &ProjectId,
         import: &Import,
+        charge: Charge,
         deadline: Instant,
         slot: Slot,
     ) -> impl Future<Output = Result<Imported, GitError>> + Send;
@@ -384,6 +415,7 @@ impl Git for NoGit {
         _: &BotId,
         _: &ProjectId,
         _: &Import,
+        _: Charge,
         _: Instant,
         _: Slot,
     ) -> Result<Imported, GitError> {

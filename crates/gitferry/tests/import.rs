@@ -115,6 +115,7 @@ fn a_commit_id_of_the_other_hash_is_refused() {
         &lab.owner_git,
         &[],
         &import,
+        &broker::Charge::nothing(),
     );
     assert_eq!(
         refused,

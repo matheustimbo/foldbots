@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use node::BotId;
@@ -12,8 +13,8 @@ use tokio::time::{Instant, timeout_at};
 use super::{Broker, Entry};
 use crate::engine::{Engine, ProjectId, Slot};
 use crate::git::{
-    CommitId, Git, GitAction, GitError, Import, MAX_REMOTE_SAID, Namespace, PORT_GRACE, Publish,
-    for_owner, reported_paths,
+    Charge, CommitId, Git, GitAction, GitError, Import, MAX_REMOTE_SAID, Namespace, PORT_GRACE,
+    Publish, for_owner, reported_paths,
 };
 use crate::grant::Granted;
 use crate::log::{Detail, Reason, Verdict};
@@ -155,25 +156,28 @@ impl<E: Engine, G: Git> Broker<E, G> {
         entry.verdict = Verdict::Unknown(Reason::Dropped);
         let (verdict, detail, answer) = match &action {
             GitAction::Import(import) => {
-                match port(deadline, git.import(bot, project, import, until, slot)).await {
-                    Ok(imported) => {
-                        if free {
-                            self.lock()
-                                .free_imports
-                                .add(bot, Instant::now(), imported.bytes);
-                        }
-                        (
-                            Verdict::Allowed,
-                            Some(Detail::Imported {
-                                touched_protected: reported_paths(&imported.touched_protected),
-                            }),
-                            Some(json!({
-                                "status": "imported",
-                                "branch": import.branch,
-                                "commit": import.commit,
-                            })),
-                        )
-                    }
+                let charge = if free {
+                    self.charge(bot)
+                } else {
+                    Charge::nothing()
+                };
+                match port(
+                    deadline,
+                    git.import(bot, project, import, charge, until, slot),
+                )
+                .await
+                {
+                    Ok(imported) => (
+                        Verdict::Allowed,
+                        Some(Detail::Imported {
+                            touched_protected: reported_paths(&imported.touched_protected),
+                        }),
+                        Some(json!({
+                            "status": "imported",
+                            "branch": import.branch,
+                            "commit": import.commit,
+                        })),
+                    ),
                     Err(reason) => (outcome(reason), None, None),
                 }
             }
@@ -202,6 +206,21 @@ impl<E: Engine, G: Git> Broker<E, G> {
         entry.verdict = verdict;
         entry.detail = detail;
         answer
+    }
+
+    /// What counts the bytes a free import of `bot`'s writes to the owner's store against its
+    /// budget, when they land: also after the call was dropped, or when the import then fails.
+    fn charge(&self, bot: &BotId) -> Charge {
+        let broker = Arc::downgrade(&self.0);
+        let bot = bot.clone();
+        Charge::new(move |bytes| {
+            if let Some(inner) = broker.upgrade() {
+                Broker(inner)
+                    .lock()
+                    .free_imports
+                    .add(&bot, Instant::now(), bytes);
+            }
+        })
     }
 
     /// Whether the bot's rule, as the policy is now, may let `action` through without a grant.

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
 use broker::{
-    BranchName, CommitId, Git, GitError, Import, Imported, Namespace, ProjectId, Publish,
+    BranchName, Charge, CommitId, Git, GitError, Import, Imported, Namespace, ProjectId, Publish,
     Published, Slot,
 };
 use node::BotId;
@@ -261,6 +261,7 @@ impl Git for FakeGit {
         bot: &BotId,
         project: &ProjectId,
         import: &Import,
+        charge: Charge,
         deadline: Instant,
         _: Slot,
     ) -> Result<Imported, GitError> {
@@ -274,12 +275,15 @@ impl Git for FakeGit {
         world
             .imports
             .push((bot.clone(), project.clone(), import.clone()));
+        // The pack lands before anything that can still fail.
+        if world.bytes > 0 {
+            charge.landed(world.bytes);
+        }
         if let Some(error) = world.fail {
             return Err(error);
         }
         Ok(Imported {
             touched_protected: world.touched.clone(),
-            bytes: world.bytes,
         })
     }
 

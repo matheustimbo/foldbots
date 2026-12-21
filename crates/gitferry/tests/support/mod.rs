@@ -11,11 +11,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use broker::{BranchName, CommitId, Import, Imported, Publish, Published, RemoteName};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use broker::{BranchName, Charge, CommitId, Import, Imported, Publish, Published, RemoteName};
 use gitferry::{Caller, Error, Limits, Settings, ferry};
 use node::BotId;
 
 mod hostile;
+pub mod wired;
 
 /// The name `HEAD` has on disk in the bot's git directory, at every depth (`gitfilter`'s
 /// `STORED_HEAD`, not depended on here).
@@ -37,6 +41,8 @@ pub struct Lab {
     /// The git the tool runs: [`Lab::git`] unless a test wraps it.
     pub tool_git: PathBuf,
     pub limits: Limits,
+    /// The bytes the lab's imports charged, as the owner's store received them.
+    pub charged: Arc<AtomicU64>,
 }
 
 /// The git the lab and the tool run: the one `FOLDBOTS_GITFERRY_GIT` names by absolute path, else
@@ -83,6 +89,7 @@ impl Lab {
                 push_time: Duration::from_secs(30),
                 ..Limits::DEFAULT
             },
+            charged: Arc::default(),
             root,
             _dir: dir,
         };
@@ -401,6 +408,7 @@ impl Lab {
             commit,
             force,
         };
+        let charged = self.charged.clone();
         ferry::import(
             &self.settings(),
             caller,
@@ -409,6 +417,9 @@ impl Lab {
             &self.owner_git,
             &[".husky".to_owned()],
             &import,
+            &Charge::new(move |bytes| {
+                charged.fetch_add(bytes, Ordering::SeqCst);
+            }),
         )
     }
 
@@ -497,6 +508,11 @@ impl Lab {
         self.run(&self.owner, &["cat-file", "-e", id], None)
             .status
             .success()
+    }
+
+    /// The bytes the lab's imports charged so far.
+    pub fn charged(&self) -> u64 {
+        self.charged.load(Ordering::SeqCst)
     }
 
     /// The scratch folder the tool works in holds nothing once an operation ends.

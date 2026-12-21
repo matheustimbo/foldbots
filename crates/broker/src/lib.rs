@@ -161,8 +161,8 @@ pub use gate::{
     MAX_WAIT, MIN_WAIT, Timing,
 };
 pub use git::{
-    BranchName, CommitId, Git, GitAction, GitError, Import, Imported, InvalidName, Namespace,
-    NoGit, Publish, Published, RemoteName,
+    BranchName, Charge, CommitId, Git, GitAction, GitError, Import, Imported, InvalidName,
+    Namespace, NoGit, Publish, Published, RemoteName,
 };
 pub use grant::{AuthorizationId, MAX_PENDING_AUTHORIZATIONS};
 pub use log::{

@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use broker::{CommitId, RemoteName};
+use broker::{Charge, CommitId, RemoteName};
 
 use crate::botdir::HashKind;
 use crate::error::Error;
@@ -182,8 +182,16 @@ impl Owner<'_> {
 
     /// Checks the pack at `pack`, inside a [`Owner::staging`] folder, with the owner's `git
     /// index-pack --strict`, every object and link, then moves it into the owner's `objects/pack`,
-    /// its index last, so git sees it whole or not at all. A pack git refuses is a refusal.
-    pub(crate) fn receive(&self, pack: &Path, memory: u64, deadline: Instant) -> Result<(), Error> {
+    /// its index last, so git sees it whole or not at all, and tells `charge` its bytes. A pack
+    /// git refuses is a refusal. Whether it wrote to the owner's store.
+    pub(crate) fn receive(
+        &self,
+        pack: &Path,
+        memory: u64,
+        charge: &Charge,
+        deadline: Instant,
+    ) -> Result<bool, Error> {
+        let bytes = std::fs::metadata(pack).map_or(0, |m| m.len());
         let promoted: Vec<String> = FSCK_ERRORS.iter().map(|id| format!("{id}=error")).collect();
         let output = self
             .git()
@@ -216,7 +224,8 @@ impl Owner<'_> {
             }
             moved.push(to);
         }
-        Ok(())
+        charge.landed(bytes);
+        Ok(true)
     }
 
     /// Sets `name` to `new` if it still holds `old` (`None`: if it does not exist), never through

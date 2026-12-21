@@ -129,10 +129,8 @@ fn a_receive_past_the_deadline_leaves_nothing_in_the_store() {
     stays_untouched(&lab, &before, &store);
 }
 
-#[test]
-fn an_update_past_the_deadline_that_ignores_the_ask_leaves_no_lock_and_no_ref() {
-    let mut lab = Lab::new();
-    lab.bot_commit("work", &[("a", b"a\n")]);
+/// A wrapped git whose `update-ref` ignores the ask to end and is killed before it starts.
+fn stalled_update(lab: &mut Lab) {
     lab.wrap_git(
         "case \" $* \" in *\" update-ref \"*) trap '' TERM; sleep 20 & wait; sleep 20 ;; esac",
     );
@@ -140,11 +138,59 @@ fn an_update_past_the_deadline_that_ignores_the_ask_leaves_no_lock_and_no_ref() 
         owner_time: Duration::from_secs(3),
         ..lab.limits
     };
+}
+
+#[test]
+fn an_update_past_the_deadline_after_the_store_received_is_not_nothing_changed() {
+    let mut lab = Lab::new();
+    lab.bot_commit("work", &[("a", b"a\n")]);
+    stalled_update(&mut lab);
+    let store = lab.owner_store_files();
+    let caller = Caller::until(Instant::now() + Duration::from_secs(5));
+    let result = lab.import_with("green", "work", false, &caller);
+    assert!(matches!(result, Err(Error::Failed(_))), "{result:?}");
+    assert_ne!(lab.owner_store_files(), store, "the pack is in the store");
+    assert!(lab.charged() > 0);
+    assert!(lab.owner_locks().is_empty(), "{:?}", lab.owner_locks());
+    assert_eq!(lab.imported("work"), None);
+}
+
+#[test]
+fn an_update_past_the_deadline_with_nothing_received_changed_nothing() {
+    let mut lab = Lab::new();
+    // The owner's own commit: the store holds every object, so nothing is received.
+    let side = lab.owner_git(&["commit-tree", "-m", "side", "main^{tree}", "-p", "main"]);
+    lab.owner_git(&["update-ref", "refs/heads/side", &side]);
+    lab.set_branch("work", &side);
+    stalled_update(&mut lab);
+    let store = lab.owner_store_files();
     let caller = Caller::until(Instant::now() + Duration::from_secs(5));
     let result = lab.import_with("green", "work", false, &caller);
     assert!(matches!(result, Err(Error::Deadline)), "{result:?}");
-    assert!(lab.owner_locks().is_empty(), "{:?}", lab.owner_locks());
+    assert_eq!(lab.owner_store_files(), store);
     assert_eq!(lab.imported("work"), None);
+}
+
+#[test]
+fn a_ref_moved_before_the_receive_gets_no_pack_written() {
+    let mut lab = Lab::new();
+    lab.bot_commit("work", &[("a", b"a\n")]);
+    let main = lab.owner_git(&["rev-parse", "main"]);
+    // Another import of the bot's sets the ref while this one packs its objects.
+    lab.wrap_git(&format!(
+        "case \" $* \" in *\" pack-objects \"*) GIT_DIR='{}' '{}' update-ref refs/foldbots/green/work {main} ;; esac",
+        lab.owner_git.display(),
+        lab.git.display()
+    ));
+    let store = lab.owner_store_files();
+    let result = lab.import("work", false);
+    assert_eq!(result, Err(Error::Moved));
+    assert_eq!(
+        lab.owner_store_files(),
+        store,
+        "no pack for an update that cannot succeed"
+    );
+    assert_eq!(lab.charged(), 0);
 }
 
 #[test]
@@ -174,8 +220,8 @@ fn an_import_with_no_new_object_adds_nothing_to_the_store() {
     lab.owner_git(&["update-ref", "refs/heads/side", &side]);
     lab.set_branch("work", &side);
     let store = lab.owner_store_files();
-    let imported = lab.import("work", false).expect("import");
-    assert_eq!(imported.bytes, 0);
+    lab.import("work", false).expect("import");
+    assert_eq!(lab.charged(), 0);
     assert_eq!(lab.owner_store_files(), store);
     assert_eq!(lab.imported("work").as_deref(), Some(side.as_str()));
 }

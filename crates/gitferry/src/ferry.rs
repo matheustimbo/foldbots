@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use broker::git::{MAX_REMOTE_SAID, plain_bot_name};
-use broker::{BranchName, CommitId, Import, Imported, Namespace, Publish, Published};
+use broker::{BranchName, Charge, CommitId, Import, Imported, Namespace, Publish, Published};
 use node::BotId;
 
 use crate::botdir::BotDir;
@@ -197,7 +197,9 @@ pub fn unseen(
 /// for `import.branch`, after every check, and reports its protected changes as [`unseen`] does.
 ///
 /// The checks end [`Limits::owner_time`] before the deadline; an import with less time left, or
-/// whose caller left, stops before it writes to the owner's repository.
+/// whose caller left, stops before it writes to the owner's repository. The bytes of a pack that
+/// moves into the owner's store go to `charge` once it is there, whatever follows.
+#[allow(clippy::too_many_arguments)]
 pub fn import(
     settings: &Settings,
     caller: &Caller,
@@ -206,6 +208,7 @@ pub fn import(
     owner_git_dir: &Path,
     protected: &[String],
     import: &Import,
+    charge: &Charge,
 ) -> Result<Imported, Error> {
     let prefix = namespace_of(bot)?;
     let name = namespaced_ref(bot, &import.branch)?;
@@ -246,10 +249,7 @@ pub fn import(
     let touched_protected = quarantine.protected_changes(&import.commit, &branches, protected)?;
     let old = owner.read_ref(&name, checks_end)?;
     if old.as_ref() == Some(&import.commit) {
-        return Ok(Imported {
-            touched_protected,
-            bytes: 0,
-        });
+        return Ok(Imported { touched_protected });
     }
     if let Some(old) = &old
         && !import.force
@@ -272,22 +272,31 @@ pub fn import(
         Some(pack) => quarantine.pack(&import.commit, &base, pack)?,
         None => 0,
     };
-    // From here on the owner's repository changes: only with the time kept for it, and only for
-    // a caller still waiting.
+    // From here on the owner's repository changes: only with the time kept for it, only for a
+    // caller still waiting, and only while the ref still holds what the checks read, so a pack
+    // is not written for an update that cannot succeed.
     if caller.cancelled() || Instant::now() >= checks_end {
         return Err(Error::Deadline);
     }
-    let mut bytes = 0;
-    if let Some(pack) = pack.filter(|_| count > 0) {
-        bytes = fs::metadata(&pack).map_or(0, |m| m.len());
-        owner.receive(&pack, settings.limits.memory, end)?;
+    if owner.read_ref(&name, end)? != old {
+        return Err(Error::Moved);
     }
+    let written = match pack.filter(|_| count > 0) {
+        Some(pack) => owner.receive(&pack, settings.limits.memory, charge, end)?,
+        None => false,
+    };
     drop(staging);
-    owner.update_ref(&name, &import.commit, old.as_ref(), kind, end)?;
-    Ok(Imported {
-        touched_protected,
-        bytes,
-    })
+    owner
+        .update_ref(&name, &import.commit, old.as_ref(), kind, end)
+        .map_err(|error| match error {
+            // Each says the ref did not move, and allows for objects left in the store.
+            Error::Moved | Error::Failed(_) => error,
+            error if written => Error::Failed(format!(
+                "{error}, after the objects reached the owner's store, where they stay unreachable"
+            )),
+            error => error,
+        })?;
+    Ok(Imported { touched_protected })
 }
 
 /// Pushes `publish.commit`, which must still be the bot's imported `publish.branch`, to

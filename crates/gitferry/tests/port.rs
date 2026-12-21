@@ -5,7 +5,9 @@ mod support;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use broker::{BranchName, CommitId, Git, GitError, Import, ProjectId, Publish, RemoteName, Slot};
+use broker::{
+    BranchName, Charge, CommitId, Git, GitError, Import, ProjectId, Publish, RemoteName, Slot,
+};
 use gitferry::{Ferry, Place};
 use node::BotId;
 use support::Lab;
@@ -50,7 +52,14 @@ async fn an_import_and_a_publish_through_the_port() {
         force: false,
     };
     let imported = ferry
-        .import(&bot, &project, &import, soon(), Slot::untracked())
+        .import(
+            &bot,
+            &project,
+            &import,
+            Charge::nothing(),
+            soon(),
+            Slot::untracked(),
+        )
         .await
         .expect("import");
     assert_eq!(
@@ -129,6 +138,7 @@ async fn a_bot_or_project_with_no_place_is_unavailable() {
             &BotId::new("green"),
             &project("site"),
             &import,
+            Charge::nothing(),
             soon(),
             Slot::untracked(),
         )
@@ -148,7 +158,14 @@ async fn a_call_the_broker_dropped_lands_nothing_later() {
         force: false,
     };
     let (bot, project) = (BotId::new("green"), project("site"));
-    let call = ferry.import(&bot, &project, &import, soon(), Slot::untracked());
+    let call = ferry.import(
+        &bot,
+        &project,
+        &import,
+        Charge::nothing(),
+        soon(),
+        Slot::untracked(),
+    );
     // The broker stops waiting while the checks run: the call's future is dropped.
     assert!(
         tokio::time::timeout(Duration::from_millis(500), call)

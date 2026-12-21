@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use broker::{
-    BranchName, CommitId, Git, GitError, Import, Imported, Namespace, ProjectId, Publish,
+    BranchName, Charge, CommitId, Git, GitError, Import, Imported, Namespace, ProjectId, Publish,
     Published, Slot,
 };
 use node::BotId;
@@ -228,6 +228,7 @@ impl Git for Ferry {
         bot: &BotId,
         project: &ProjectId,
         import: &Import,
+        charge: Charge,
         deadline: Instant,
         slot: Slot,
     ) -> Result<Imported, GitError> {
@@ -246,6 +247,7 @@ impl Git for Ferry {
                     &place.owner_git_dir,
                     &place.protected,
                     &import,
+                    &charge,
                 )
             },
         )
