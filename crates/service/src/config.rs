@@ -35,10 +35,14 @@
 //!   - `env`: here, by name against [`crate::OWNER_VARIABLES`], and by the jail's own rule
 //!     ([`jail::check_env`]) with a bound on each value and no line break.
 //!   - `inside`, `provider`: paths inside the jail, spelled plainly here
-//!     ([`jail::lexically_normal`]); the jail judges the rest at each start.
+//!     ([`jail::lexically_normal`]); the jail judges the rest.
 //!   - `path`: the launcher's own rule ([`launch::tools::check_path`]), here.
-//!   - `protect`, `label`: the launcher, when the service loads the settings it wrote, before
-//!     the bot registers; `label` also here, no NUL and no line break.
+//!   - `protect`: the launcher.
+//!   - `label`: here, no NUL and no line break.
+//!
+//!   The launcher and the jail judge the settings whole twice: before the bot registers, when the
+//!   service runs their checks on the file it wrote ([`launch::run::check`]), and at each start
+//!   of the provider.
 //! - `engine` is the engine's own section, which the engine reads with its own rules, its paths
 //!   through [`Owner::check`].
 //!
