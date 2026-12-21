@@ -21,16 +21,22 @@ const NAMED_BEFORE_THE_RULE: [&str; 9] = [
     "gitfilter/tests/support/mod.rs",
 ];
 
-/// Whether `line` holds `t3` as a word, in any case: `T3 Code`, `t3-adapter` and `` `t3` `` do,
-/// `ut3` and `t30` do not.
+/// Whether `line` names the engine: `t3`, the `t` in any case, where a word or a part of an
+/// identifier starts, and not followed by a lowercase letter.
+///
+/// - It starts a word or a part: at the start of the line, after a byte that is not an ASCII
+///   letter or digit, or after `_`. So `t3_adapter`, `T3CODE_HOME` and `my_t3` match, and `at3`
+///   and `ft3d` do not.
+/// - It ends where the next byte is not a lowercase ASCII letter, or at the end. So `T3Engine`,
+///   `T3Code`, `t3.json` and `t30` match, and `t3x` does not.
 fn names_the_engine(line: &str) -> bool {
     let bytes = line.as_bytes();
-    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let starts = |i: usize| i == 0 || bytes[i - 1] == b'_' || !bytes[i - 1].is_ascii_alphanumeric();
     (0..bytes.len().saturating_sub(1)).any(|i| {
         bytes[i].eq_ignore_ascii_case(&b't')
             && bytes[i + 1] == b'3'
-            && (i == 0 || !word(bytes[i - 1]))
-            && bytes.get(i + 2).is_none_or(|b| !word(*b))
+            && starts(i)
+            && bytes.get(i + 2).is_none_or(|b| !b.is_ascii_lowercase())
     })
 }
 
@@ -55,11 +61,29 @@ fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn the_word_test_finds_the_engine_and_nothing_else() {
-    for named in ["T3 Code", "t3", "`t3`", "t3-adapter", "a T3, b", "(t3)"] {
+fn the_rule_finds_the_engine_and_nothing_else() {
+    for named in [
+        "t3",
+        "T3 Code",
+        "`t3`",
+        "t3-adapter",
+        "a T3, b",
+        "(t3)",
+        "t3_adapter",
+        "use t3_adapter::engine;",
+        "T3Engine",
+        "T3Code",
+        "T3CODE_HOME",
+        "t3.json",
+        "my_t3",
+        "t3::",
+        "t30",
+    ] {
         assert!(names_the_engine(named), "{named}");
     }
-    for plain in ["ut3", "t30", "t_3", "t3x", "at3b", "3", "t"] {
+    for plain in [
+        "at3", "ft3d", "ut3", "t_3", "t3x", "at3b", "3", "t", "", "MyT3",
+    ] {
         assert!(!names_the_engine(plain), "{plain}");
     }
 }
@@ -74,6 +98,15 @@ fn no_neutral_crate_names_the_engine() {
         sources(&crates.join(name), &mut files);
     }
     assert!(!files.is_empty());
+    // A stale entry would let a file of that name name the engine again unseen.
+    let missing: Vec<&str> = NAMED_BEFORE_THE_RULE
+        .into_iter()
+        .filter(|path| !crates.join(path).is_file())
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "on the list but missing, drop them: {missing:?}"
+    );
     // This file names what it looks for.
     let this = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/neutral.rs");
     let mut naming = Vec::new();
