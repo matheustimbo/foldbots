@@ -18,10 +18,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::OpenOptions;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::sync::Arc;
 
 use node::BotId;
 use rustix::fs::OFlags;
@@ -64,8 +64,9 @@ struct BotFile {
 #[derive(Clone, Debug)]
 pub struct Policy {
     revision: u64,
-    /// A hash of the file's bytes, so a changed file that kept its revision is told apart.
-    digest: u64,
+    /// The file's bytes, at most [`MAX_POLICY_FILE`], so a changed file that kept its revision is
+    /// told apart exactly, with no hash whose algorithm could change.
+    bytes: Arc<[u8]>,
     bots: HashMap<BotId, BotPolicy>,
 }
 
@@ -120,11 +121,9 @@ impl Policy {
                 },
             );
         }
-        let mut digest = DefaultHasher::new();
-        bytes.hash(&mut digest);
         Ok(Self {
             revision: file.revision,
-            digest: digest.finish(),
+            bytes: bytes.into(),
             bots,
         })
     }
@@ -163,8 +162,9 @@ impl Policy {
         self.revision
     }
 
-    pub(crate) fn digest(&self) -> u64 {
-        self.digest
+    /// The bytes the policy was parsed from.
+    pub(crate) fn bytes(&self) -> &Arc<[u8]> {
+        &self.bytes
     }
 
     pub(crate) fn bot(&self, bot: &BotId) -> Option<&BotPolicy> {

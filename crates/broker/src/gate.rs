@@ -106,9 +106,9 @@ pub(crate) struct Inner<E> {
 struct State {
     /// `None` refuses everything.
     policy: Option<Policy>,
-    /// The highest revision ever loaded and its file's digest, so an older file, or a changed
-    /// one that kept its revision, is never taken.
-    seen: Option<(u64, u64)>,
+    /// The highest revision ever loaded and its file's bytes, so an older file, or a changed one
+    /// that kept its revision, is never taken.
+    seen: Option<(u64, Arc<[u8]>)>,
     /// Launches each bot spent since the broker started. A reload does not refill them.
     launched: HashMap<BotId, u32>,
     /// Each bot's engine calls running now, up to [`MAX_ENGINE_CALLS_PER_BOT`].
@@ -204,13 +204,13 @@ impl<E: Engine> Broker<E> {
         };
         let read = read();
         let mut state = self.lock();
-        let read = read.and_then(|policy| match state.seen {
-            Some((seen, _)) if policy.revision() < seen => Err(PolicyError::Rollback {
+        let read = read.and_then(|policy| match &state.seen {
+            Some((seen, _)) if policy.revision() < *seen => Err(PolicyError::Rollback {
                 offered: policy.revision(),
-                seen,
+                seen: *seen,
             }),
-            Some((seen, digest)) if policy.revision() == seen && policy.digest() != digest => {
-                Err(PolicyError::SameRevision { revision: seen })
+            Some((seen, bytes)) if policy.revision() == *seen && policy.bytes() != bytes => {
+                Err(PolicyError::SameRevision { revision: *seen })
             }
             _ => Ok(policy),
         });
@@ -220,7 +220,7 @@ impl<E: Engine> Broker<E> {
                 state
                     .grants
                     .keep_reachable(|bot, project| policy.reaches(bot, project));
-                state.seen = Some((revision, policy.digest()));
+                state.seen = Some((revision, policy.bytes().clone()));
                 state.policy = Some(policy);
                 Ok(revision)
             }
