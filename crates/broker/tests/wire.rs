@@ -64,7 +64,9 @@ async fn a_provider_can_initialize_list_and_call() {
             "project_list",
             "thread_list",
             "thread_read",
-            "thread_launch"
+            "thread_launch",
+            "git_import",
+            "git_publish"
         ]
     );
 

@@ -50,9 +50,19 @@
 //!   `launch` and outside the budget. Another bot, another project or other values are refused
 //!   and leave it pending. Used, it is gone. A reload whose policy takes away the bot's access
 //!   to the project voids it for good, as does a reload that fails.
+//! - **A bot's commits reach the owner only by its rule or a grant.** `git_import` and
+//!   `git_publish` go to the [`Git`] port, never to the engine. The broker first asks the port
+//!   which commit the request is about, then decides under the policy as it is then: an
+//!   authorization the bot passes must name exactly this bot, project, commit, target and force
+//!   flag, and is spent; without one, the bot's git rule ([`GitMode`]) lets the request through
+//!   or answers that it waits for the owner, recording a [`PendingRequest`] that
+//!   [`Broker::pending`] lists and [`Broker::authorize_git`] answers. Only then does the port
+//!   carry out that action with that commit. Nothing forced goes through without a grant. A bot
+//!   names a branch, a remote by name and a target branch, each in this crate's own grammar;
+//!   never a ref, a URL, or a path.
 //! - **One bot cannot take the engine from the others.** A bot may have
-//!   [`MAX_ENGINE_CALLS_PER_BOT`] engine calls running at once; a call over that is refused at
-//!   once, before it spends budget or an authorization. A call holds its [`Slot`] until the
+//!   [`MAX_ENGINE_CALLS_PER_BOT`] engine or git calls running at once; a call over that is
+//!   refused at once, before it spends budget or an authorization. A call holds its [`Slot`] until the
 //!   engine's work for it has ended, also when the broker dropped the call first, so the bound
 //!   counts what the engine is doing. Four lets a model's parallel tool calls through, where its
 //!   exit allows 32 connections.
@@ -122,11 +132,15 @@
 //!   file and not a symlink. Give every change a new revision, a restored backup too.
 //! - Give an [`Engine`] whose launches run inside the launching bot's confinement.
 //! - Hand an [`AuthorizationId`] only to the bot it was made for.
+//! - Give a [`Git`] port whose work for a bot runs only on that bot's own git directory and
+//!   namespace, and keeps what a remote says out of the bot's sight.
 
 pub mod engine;
 pub mod gate;
+pub mod git;
 mod grant;
 pub mod log;
+mod pending;
 pub mod policy;
 pub mod tools;
 pub mod wire;
@@ -138,10 +152,16 @@ pub use engine::{
 pub use gate::{
     AuthorizeError, Broker, InvalidTiming, MAX_ENGINE_CALLS_PER_BOT, MAX_WAIT, MIN_WAIT, Timing,
 };
+pub use git::{
+    BranchName, CommitId, Git, GitAction, GitError, Import, Imported, InvalidName, NoGit, Publish,
+    Published, RemoteName,
+};
 pub use grant::{AuthorizationId, MAX_PENDING_AUTHORIZATIONS};
 pub use log::{
-    Asked, DECISIONS_KEPT_PER_BOT, Decision, LAUNCHES_KEPT_PER_BOT, Operation, Reason, Verdict,
+    Asked, DECISIONS_KEPT_PER_BOT, Decision, Detail, LAUNCHES_KEPT_PER_BOT, Operation, Reason,
+    Verdict,
 };
 /// The identity an exit gives its bot, which the engine port names too.
 pub use node::BotId;
-pub use policy::{MAX_POLICY_FILE, POLICY_FORMAT, PolicyError};
+pub use pending::{MAX_PENDING_PER_BOT, PendingRequest};
+pub use policy::{GitMode, MAX_POLICY_FILE, POLICY_FORMAT, PolicyError};

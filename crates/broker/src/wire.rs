@@ -24,6 +24,7 @@ use tokio::time::{Instant, Interval, MissedTickBehavior, interval_at};
 
 use crate::engine::Engine;
 use crate::gate::Broker;
+use crate::git::Git;
 use crate::log::{Asked, Reason, Verdict};
 use crate::tools::{self, Unparsed};
 
@@ -73,7 +74,7 @@ struct CallParams {
     _meta: Option<Value>,
 }
 
-impl<E: Engine> ToolsEndpoint for Broker<E> {
+impl<E: Engine, G: Git> ToolsEndpoint for Broker<E, G> {
     fn call(
         &self,
         bot: &BotId,
@@ -85,7 +86,7 @@ impl<E: Engine> ToolsEndpoint for Broker<E> {
     }
 }
 
-impl<E: Engine> Broker<E> {
+impl<E: Engine, G: Git> Broker<E, G> {
     async fn answer(&self, bot: BotId, request: Request<Bytes>) -> Response<ExitBody> {
         let (parts, bytes) = request.into_parts();
         if parts.method != Method::POST {

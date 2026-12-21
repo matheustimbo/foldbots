@@ -12,10 +12,12 @@ use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
 use crate::engine::{Engine, Launch, ProjectId, Slot, ThreadId};
-use crate::grant::{AuthorizationId, Grants};
-use crate::log::{Asked, Decision, DecisionLog, Reason, Verdict};
+use crate::git::{Git, GitAction, NoGit};
+use crate::grant::{AuthorizationId, Granted, Grants};
+use crate::log::{Asked, Decision, DecisionLog, Detail, Reason, Verdict};
+use crate::pending::{Pending, PendingRequest};
 use crate::policy::{Access, Policy, PolicyError};
-use crate::tools::Call;
+use crate::tools::{Call, GitCall};
 
 /// A listing passes on at most this many threads.
 pub const MAX_LISTED: usize = 200;
@@ -81,17 +83,19 @@ impl Default for Timing {
 }
 
 /// The broker. Clones share one policy, one set of budgets, one set of authorizations and one
-/// log, so one broker serves every exit of a node.
-pub struct Broker<E>(pub(crate) Arc<Inner<E>>);
+/// log, so one broker serves every exit of a node. `G` is the git port; a broker opened without
+/// one refuses every git call.
+pub struct Broker<E, G = NoGit>(pub(crate) Arc<Inner<E, G>>);
 
-impl<E> Clone for Broker<E> {
+impl<E, G> Clone for Broker<E, G> {
     fn clone(&self) -> Self {
         Self(self.0.clone())
     }
 }
 
-pub(crate) struct Inner<E> {
+pub(crate) struct Inner<E, G> {
     engine: E,
+    git: G,
     path: PathBuf,
     pub(crate) timing: Timing,
     /// Held for a whole reload, read included, so reloads run one at a time and each installs
@@ -113,6 +117,7 @@ struct State {
     /// Each bot's engine calls running now, up to [`MAX_ENGINE_CALLS_PER_BOT`].
     engine_calls: HashMap<BotId, Arc<Semaphore>>,
     grants: Grants,
+    pending: Pending,
 }
 
 impl State {
@@ -146,20 +151,34 @@ enum Plan {
     List(Vec<ProjectId>),
     Read(ThreadId),
     Launch(Launch),
+    Git(GitCall),
 }
 
 impl<E: Engine> Broker<E> {
     /// A broker that reads its policy from `path` now and on each [`Broker::reload`]. Without a
     /// valid policy it refuses every call; the second value says why there is none. A `timing`
-    /// field outside its range is refused.
+    /// field outside its range is refused. It has no git port: every git call is refused.
     pub fn open(
         path: impl Into<PathBuf>,
         engine: E,
         timing: Timing,
     ) -> Result<(Self, Result<u64, PolicyError>), InvalidTiming> {
+        Self::open_with_git(path, engine, NoGit, timing)
+    }
+}
+
+impl<E: Engine, G: Git> Broker<E, G> {
+    /// [`Broker::open`] with `git` behind the git tools.
+    pub fn open_with_git(
+        path: impl Into<PathBuf>,
+        engine: E,
+        git: G,
+        timing: Timing,
+    ) -> Result<(Self, Result<u64, PolicyError>), InvalidTiming> {
         timing.check()?;
         let broker = Self(Arc::new(Inner {
             engine,
+            git,
             path: path.into(),
             timing,
             reloading: Mutex::default(),
@@ -219,6 +238,9 @@ impl<E: Engine> Broker<E> {
                 state
                     .grants
                     .keep_reachable(|bot, project| policy.reaches(bot, project));
+                state
+                    .pending
+                    .keep_reachable(|bot, project| policy.reaches(bot, project));
                 state.seen = Some((revision, policy.bytes().clone()));
                 state.policy = Some(policy);
                 Ok(revision)
@@ -226,6 +248,7 @@ impl<E: Engine> Broker<E> {
             Err(error) => {
                 state.policy = None;
                 state.grants.keep_reachable(|_, _| false);
+                state.pending.keep_reachable(|_, _| false);
                 Err(error)
             }
         }
@@ -240,11 +263,50 @@ impl<E: Engine> Broker<E> {
         launch: Launch,
         valid_for: Duration,
     ) -> Result<AuthorizationId, AuthorizeError> {
+        self.grant(bot, Granted::Launch(launch), valid_for)
+    }
+
+    /// The owner allows `bot` one git `action` in `project`, with exactly its commit, target and
+    /// force flag, until `valid_for` passes, under the same terms as [`Broker::authorize`]. A
+    /// waiting request for exactly that action is answered and leaves [`Broker::pending`].
+    pub fn authorize_git(
+        &self,
+        bot: &BotId,
+        project: ProjectId,
+        action: GitAction,
+        valid_for: Duration,
+    ) -> Result<AuthorizationId, AuthorizeError> {
+        let request = PendingRequest {
+            bot: bot.clone(),
+            project: project.clone(),
+            action: action.clone(),
+        };
+        let id = self.grant(bot, Granted::Git { project, action }, valid_for)?;
+        self.lock().pending.remove(&request);
+        Ok(id)
+    }
+
+    /// The git requests waiting for the owner, oldest first: at most
+    /// [`crate::MAX_PENDING_PER_BOT`] per bot, each kept once however often it was asked.
+    pub fn pending(&self) -> Vec<PendingRequest> {
+        self.lock().pending.list()
+    }
+
+    fn grant(
+        &self,
+        bot: &BotId,
+        what: Granted,
+        valid_for: Duration,
+    ) -> Result<AuthorizationId, AuthorizeError> {
         let mut state = self.lock();
+        let project = match &what {
+            Granted::Launch(launch) => &launch.project,
+            Granted::Git { project, .. } => project,
+        };
         let reaches = state
             .policy
             .as_ref()
-            .is_some_and(|policy| policy.reaches(bot, &launch.project));
+            .is_some_and(|policy| policy.reaches(bot, project));
         if !reaches {
             return Err(AuthorizeError::NoAccess);
         }
@@ -256,7 +318,7 @@ impl<E: Engine> Broker<E> {
             .ok_or(AuthorizeError::TooLong)?;
         state
             .grants
-            .issue(bot.clone(), launch, until)
+            .issue(bot.clone(), what, until)
             .ok_or(AuthorizeError::Full)
     }
 
@@ -283,6 +345,7 @@ impl<E: Engine> Broker<E> {
             bot,
             asked: Asked::Tool(call.operation()),
             verdict: Verdict::Refused(Reason::Dropped),
+            detail: None,
         };
         // Everything that decides runs here, under the lock, before the first await, so two calls
         // racing for one budget or one authorization cannot both pass.
@@ -317,6 +380,7 @@ impl<E: Engine> Broker<E> {
                     Err(reason) => (Verdict::Unknown(reason), None),
                 }
             }
+            Plan::Git(call) => return self.git(bot, call, slot, &mut entry).await,
         };
         entry.verdict = verdict;
         value
@@ -382,6 +446,14 @@ impl<E: Engine> Broker<E> {
                 Ok(Plan::List(mine.readable().cloned().collect()))
             }
             Call::ReadThread { thread } => Ok(Plan::Read(thread)),
+            // The rule is checked once the commit is known: a grant names it.
+            Call::Git(call) => {
+                if mine.projects.contains_key(&call.project) {
+                    Ok(Plan::Git(call))
+                } else {
+                    Err(Reason::OutOfScope)
+                }
+            }
             Call::Launch {
                 launch,
                 authorization,
@@ -390,7 +462,10 @@ impl<E: Engine> Broker<E> {
                 // voided when the access goes.
                 match authorization {
                     Some(id) => {
-                        if !state.grants.consume(&id, bot, &launch) {
+                        if !state
+                            .grants
+                            .consume(&id, bot, &Granted::Launch(launch.clone()))
+                        {
                             return Err(Reason::Authorization);
                         }
                     }
@@ -431,15 +506,18 @@ struct Entry<'a> {
     bot: &'a BotId,
     asked: Asked,
     verdict: Verdict,
+    detail: Option<Detail>,
 }
 
 impl Drop for Entry<'_> {
     fn drop(&mut self) {
-        self.log.record(self.bot, self.asked, self.verdict);
+        self.log
+            .record_with(self.bot, self.asked, self.verdict, self.detail.take());
     }
 }
 
 mod engine_calls;
+mod git_calls;
 use engine_calls::bounded;
 #[cfg(test)]
 mod tests;

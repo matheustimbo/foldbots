@@ -15,6 +15,19 @@
 //! ```
 //!
 //! A project whose access list is empty reads as if it were not named: the bot does not reach it.
+//!
+//! A bot may also have a `git` rule, which says which of its imports and publishes go through
+//! without the owner's grant (see [`GitMode`]):
+//!
+//! ```json
+//! "git": { "mode": "own_branches", "prefix": "foldbots/green/", "remotes": ["origin"] }
+//! ```
+//!
+//! `mode` is `approve` (the default when `git` is absent), `approve_push` or `own_branches`;
+//! `prefix` (default `foldbots/<bot>/`) and `remotes` (default none) are read only with
+//! `own_branches`, and given with another mode make the file invalid. The field came within
+//! format 1: a file without it reads as before, but a broker older than the field refuses a file
+//! that has it, as it refuses any unknown field.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::OpenOptions;
@@ -29,6 +42,11 @@ use rustix::io::Errno;
 use serde::Deserialize;
 
 use crate::engine::ProjectId;
+
+mod git_rule;
+use git_rule::GitFile;
+pub use git_rule::GitMode;
+pub(crate) use git_rule::GitRule;
 
 /// The one file format this broker reads.
 pub const POLICY_FORMAT: u64 = 1;
@@ -58,6 +76,8 @@ struct File {
 struct BotFile {
     launch_budget: u32,
     projects: BTreeMap<ProjectId, BTreeSet<Access>>,
+    #[serde(default)]
+    git: Option<GitFile>,
 }
 
 /// A parsed policy. Only [`Policy::parse`] makes one, so a policy in hand is a valid one.
@@ -74,6 +94,7 @@ pub struct Policy {
 pub(crate) struct BotPolicy {
     pub(crate) launch_budget: u32,
     pub(crate) projects: BTreeMap<ProjectId, BTreeSet<Access>>,
+    pub(crate) git: GitRule,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -113,11 +134,13 @@ impl Policy {
                 .into_iter()
                 .filter(|(_, granted)| !granted.is_empty())
                 .collect();
+            let git = GitRule::parse(&name, bot.git)?;
             bots.insert(
                 BotId::new(name),
                 BotPolicy {
                     launch_budget: bot.launch_budget,
                     projects,
+                    git,
                 },
             );
         }
