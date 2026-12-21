@@ -127,9 +127,9 @@ done >"$P/.lab-report"
 "#;
 
 /// The settings' `protect` paths, an engine's file `t3.json` and its folder `.engine`, stay as
-/// they were, and those that do not exist are not made: the filter refuses every step, whatever the owner's git config says, which the
-/// launcher does not read for it. The control takes each step on the host and sees it change
-/// the tree; inside, a path no setting protects is written.
+/// they were, and those that do not exist are not made: the filter refuses every step, whatever
+/// the owner's git config says, which the launcher does not read for it. The control takes each
+/// step on the host and sees it change the tree; inside, a path no setting protects is written.
 pub fn engine_files_stay_read_only() {
     let control = engine_lab();
     let mut before = engine_state(&control);

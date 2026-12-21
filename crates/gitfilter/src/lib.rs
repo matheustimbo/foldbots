@@ -22,8 +22,9 @@
 //!   the folder included, or add the entry that makes a folder one (see below);
 //! - move a folder that holds, at any depth, a `.git` entry or a repository;
 //! - move or link anything between the project and the bot's git directory (`EXDEV`);
-//! - change, replace or remove a path the caller protected (the launcher passes `t3.json`) or
-//!   anything below it, or remove, move or replace a folder above one;
+//! - change, replace or remove a path the caller protected (the launcher passes its settings'
+//!   `protect` entries, such as an engine's `t3.json`) or anything below it, or remove, move or
+//!   replace a folder above one;
 //! - create a FIFO or a device node anywhere, a set-user-ID file, or a set-group-ID file that is
 //!   not a folder; every mode it sets loses the owner's umask, read once at start;
 //! - change the mode of either root.
@@ -205,7 +206,9 @@
 //! `git config --show-origin --list --includes` in the project. It cannot find what a shell
 //! string goes on to run. So a project whose owner config runs code from the work tree is
 //! safe only if the owner's own git commands there run with those hooks and drivers off, or if
-//! the launcher refuses the project. That choice belongs to the launcher.
+//! the launcher refuses the project. That choice belongs to the launcher. In the MVP, `launch`
+//! does neither: it reads no git config, protects only its settings' `protect` paths, and names
+//! this as its known gap ("Known gap: the owner's git runs what the bot wrote" in its docs).
 //!
 //! Also open:
 //!
@@ -270,6 +273,7 @@
 //!   Measured with git 2.56.1: with `GIT_DIR` set to a folder that holds no `HEAD`, git reads its
 //!   `config` and runs an alias or a pager it names.
 //! - Protect every work-tree path the owner's git config names, found as above (`--protect`).
+//!   `launch` does not in the MVP: its known gap.
 //! - Refuse to start when a protected path, a folder above one or anything below a protected
 //!   folder is a symbolic link, or a protected regular file has a second hard link.
 //!

@@ -96,8 +96,10 @@
 //!   (`launcher_targets`).
 //! - Every gitfilter route, a crafted index and a link to the bot's git directory, tried by the
 //!   provider inside, change nothing git takes as a repository, and the host's git then runs
-//!   nothing in the project, in folders up to three deep, or through links (`route_*`,
-//!   `crafted_index`, `bot_git_reached_through_a_symlink`).
+//!   nothing those routes planted, in the project, in folders up to three deep, or through
+//!   links (`route_*`, `crafted_index`, `bot_git_reached_through_a_symlink`). This covers the
+//!   filter's routes only: a program the owner's own config names in the work tree is the known
+//!   gap below.
 //! - Inside, the owner's history reads through the alternates, the copied index matches the work
 //!   tree, and commits and branches land in the bot's git directory; the owner's git is byte
 //!   for byte as it was. For a repository, a linked worktree and a folder with no `.git`
@@ -138,7 +140,9 @@
 //! - The launcher runs no tool the bot can change: a tool whose folder is a bind mount of a
 //!   project folder, a tool of the launcher's user with a second name in the project, a mount at
 //!   or below a folder the bot writes, and such a folder on an overlay, are refused before the
-//!   provider starts, so the launcher's own git after the run runs nothing the bot wrote
+//!   provider starts, so no program the launcher runs outside the jail (its git, which reads
+//!   the owner's repository at every start, the namespace's bubblewrap, the filter, the jail's
+//!   entry and `fusermount3`) is one the bot wrote during an earlier run
 //!   (`a_tool_bound_from_the_project_is_refused`, `a_tool_hard_linked_into_the_project_is_refused`,
 //!   `a_tool_bound_below_the_state_is_refused`, `a_tool_under_an_overlay_of_the_state_is_refused`;
 //!   the rules are in [`tools`]).
@@ -244,9 +248,10 @@
 //!
 //! - Write the settings with absolute paths, one `private` folder per bot, mode `0700`, owned by
 //!   the user the launcher runs as, apart from every folder the jail shows.
-//! - Keep the state, the private folder, the socket folder and the tools' folders off overlay
-//!   and FUSE filesystems, with no mount below them: the launcher refuses such a start, so it
-//!   does not run in a container whose root is an overlay.
+//! - Keep the project, the state, the private folder, the socket folder, each tool file and the
+//!   tools' folders off overlay and FUSE filesystems, with no mount below the project and none
+//!   at or below the folders the bot writes but the launcher's own mount point: the launcher
+//!   refuses such a start, so it does not run in a container whose root is an overlay.
 //! - Decide with the owner, before a bot works in a project, whether the owner's git there runs
 //!   files from the work tree (the known gap): the launcher neither checks nor warns. Either
 //!   let the bot in with the owner's consent, run the owner's git there with hooks and drivers

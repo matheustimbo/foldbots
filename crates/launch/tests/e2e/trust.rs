@@ -1,9 +1,9 @@
 //! The launcher's own tools where the bot could change them: one reached through a bind mount of
 //! a project folder, one with a second name in the project, one whose folder is bound below the
 //! bot's state, and one whose folder is the upper layer of an overlay over the state. Each run's
-//! provider rewrites the bot's copy to leave a canary on the host, which the launcher's git would
-//! run when it reads the owner's config again after the run. Each is refused before the provider
-//! starts; the controls run with the tool apart.
+//! provider rewrites the bot's copy to leave a canary on the host, which the launcher would run
+//! outside the jail as its git when it reads the owner's repository at the next start. Each is
+//! refused before the provider starts; the controls run with the tool apart.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
