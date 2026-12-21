@@ -211,10 +211,14 @@
 //!
 //! - Git's own checks: the filter relies on host git refusing a tree with a `.git` entry and on
 //!   `.gitmodules` update commands being ignored.
-//! - Hard links the owner made, between the work tree and a `.git`, to a protected file, or into
-//!   a repository-shaped folder: a change is judged only under the names the daemon knows for the
-//!   file, the ones the bot reached it by, so the bot can write such a file through its work-tree
-//!   name.
+//! - Links the owner made. The policy judges a change by the path the bot names and the daemon
+//!   follows no link, but the kernel resolves symbolic links inside the mount: a symbolic link
+//!   at a protected path, at a folder above one or below a protected folder leads the bot's
+//!   write to its target, judged by the target's own path. A file with a second hard link (to a
+//!   protected file, between the work tree and a `.git`, or into a repository-shaped folder) is
+//!   judged only under the names the bot reached it by, so the bot can write it through another
+//!   name. The bot cannot make such a link where it is protected; the launcher refuses a start
+//!   where one is at, above or below a protected path (see what the launcher must do).
 //! - A folder the kernel forgot before a child of it that has another live link: the child's path
 //!   through that folder cannot be told, and changes to the child answer `ESTALE` until it is
 //!   looked up again.
@@ -266,6 +270,8 @@
 //!   Measured with git 2.56.1: with `GIT_DIR` set to a folder that holds no `HEAD`, git reads its
 //!   `config` and runs an alias or a pager it names.
 //! - Protect every work-tree path the owner's git config names, found as above (`--protect`).
+//! - Refuse to start when a protected path, a folder above one or anything below a protected
+//!   folder is a symbolic link, or a protected regular file has a second hard link.
 //!
 //! # What an import tool must assume
 //!

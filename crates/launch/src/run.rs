@@ -27,9 +27,10 @@ pub struct Prepared {
     pub owner: Option<owner::Owner>,
 }
 
-/// Reads the owner's repository and makes the bot's git directory and the mount point. Runs
-/// nothing the bot has touched.
+/// Checks the `protect` paths for links ([`crate::protected`]), reads the owner's repository and
+/// makes the bot's git directory and the mount point. Runs nothing the bot has touched.
 pub fn prepare(settings: &Settings) -> Result<Prepared, Error> {
+    crate::protected::check(&settings.project, &settings.protect)?;
     let git = settings.git();
     let owner = owner::read(&git, &settings.project)?;
     let private = settings.private();

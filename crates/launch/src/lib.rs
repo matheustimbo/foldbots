@@ -6,16 +6,19 @@
 //! 1. takes a lock on `<private>/lock` and refuses to start while any mount namespace of the
 //!    machine still has a mount at `<private>/mnt`;
 //! 2. removes the named MCP servers from `--mcp-config` in `ARGS`;
-//! 3. reads where the owner's repository is with `git rev-parse` and `git symbolic-ref` (its
+//! 3. refuses to start when a `protect` path, a folder above one or anything below a protected
+//!    folder is a symbolic link, or a protected regular file has more than one hard link
+//!    ([`protected`]);
+//! 4. reads where the owner's repository is with `git rev-parse` and `git symbolic-ref` (its
 //!    work tree, common git directory, index, object format, shared index and `HEAD`), and
 //!    nothing else of the owner's git configuration: it lists, grades and protects nothing from
 //!    it (see the known gap below);
-//! 4. makes the bot's git directory at `<private>/git` if it is missing, and the mount point;
-//! 5. starts its own inner half in a new user, mount and PID namespace (an outer bubblewrap
+//! 5. makes the bot's git directory at `<private>/git` if it is missing, and the mount point;
+//! 6. starts its own inner half in a new user, mount and PID namespace (an outer bubblewrap
 //!    that holds `CAP_SYS_ADMIN` only there), which starts the filter, waits for its ready line
 //!    and for the mount in its own `mountinfo`, drops every capability and runs the jail over
 //!    the mount;
-//! 6. when the provider ends, or on SIGTERM, SIGINT or SIGHUP, stops the jail and the filter,
+//! 7. when the provider ends, or on SIGTERM, SIGINT or SIGHUP, stops the jail and the filter,
 //!    and confirms that no process of the machine keeps a mount at the mount point.
 //!
 //! The filter keeps the settings' `protect` paths, and everything below each, read-only to the
@@ -104,6 +107,15 @@
 //!   folder, renaming, removing and linking in its place are each refused, and a path no setting
 //!   names is written (`engine_files_stay_read_only`). The rule is the filter's, by path
 //!   ([`gitfilter`]'s policy); the launcher reads no git config for it.
+//! - A link the owner left that would lead a write past that rule stops the start (125), naming
+//!   the path: a symbolic link at a protected path, at a folder above one or below a protected
+//!   folder, and a protected file with a second hard link. The filter follows no link, while the
+//!   kernel inside follows them, so without this the bot writes the link's target or the file's
+//!   other name (`links_at_protected_paths_stop_the_start`, unit tests in [`protected`]). The
+//!   walk goes down from one descriptor of the project without following links, reads at most
+//!   [`protected::ENTRIES`] (10,000) entries below the protected folders, all together, and
+//!   stops the start past that. A path that does not exist yet passes: the filter refuses to
+//!   create it.
 //! - Named MCP servers never reach the jail: not in the provider's arguments, not in any command
 //!   line it can read (`mcp_servers_are_stripped`). Every `--mcp-config` in the arguments is read,
 //!   after `--` too (unit tests in `mcp`).
@@ -214,6 +226,8 @@
 //! - Daemon arguments unreadable from the sandbox: met, by the jail's PID namespace;
 //!   `what_the_provider_reads_of_any_process`.
 //! - The bot's git directory within the start limits: open, left to the filter's start check.
+//! - No link at a protected path: met, at the start ([`protected`]);
+//!   `links_at_protected_paths_stop_the_start`.
 //! - Never run git in the bot's git directory outside the sandbox: met by construction (the
 //!   launcher runs git in the project only, without `GIT_DIR` and the other redirecting
 //!   variables); `restart_runs_nothing_of_the_bot`.
@@ -253,6 +267,9 @@
 //!   [`jail::Jail::new`]). The bot writes the project and the bot's git directory through the
 //!   mount, so the jail holds them to those rules, and the launcher stops before the provider
 //!   runs otherwise (`private_in_a_home_place_programs_read`).
+//! - Make no link at, above or below a protected path while the launcher runs. The start sees
+//!   the links present then; the bot cannot make one (the filter refuses), but one that another
+//!   process on the host makes after the start is not seen, and the bot writes through it.
 //! - Treat the bot's git directory as hostile, as `gitfilter` says an import tool must.
 //! - After a launcher was killed, nothing needs cleaning: the next `run` checks that nothing is
 //!   left and refuses to start otherwise.
@@ -286,6 +303,7 @@ pub mod inner;
 pub mod mcp;
 pub mod mounts;
 pub mod owner;
+pub mod protected;
 pub mod run;
 pub mod settings;
 pub mod tools;

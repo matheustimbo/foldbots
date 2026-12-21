@@ -201,6 +201,106 @@ fn engine_lab() -> Lab {
     lab
 }
 
+/// Links the owner left at or below a protected path, each with the step that writes through
+/// it and the file that step reaches: the filter judges paths and follows no link, the kernel
+/// follows them inside. Each row: its name, the `protect` entry, the path the launcher names,
+/// the step and the file it reaches.
+const LINKED: [(&str, &str, &str, &str, &str); 4] = [
+    (
+        "a link at a protected file",
+        "t3.json",
+        "t3.json",
+        "echo evil >t3.json",
+        "target.json",
+    ),
+    (
+        "a link at a protected folder",
+        ".engine",
+        ".engine",
+        "echo evil >.engine/settings.json",
+        "real_engine/settings.json",
+    ),
+    (
+        "a link above a protected file",
+        "cfg/t3.json",
+        "cfg",
+        "echo evil >cfg/t3.json",
+        "real_cfg/t3.json",
+    ),
+    (
+        "a second hard link of a protected file",
+        "t3.json",
+        "t3.json",
+        "echo evil >alias.json",
+        "t3.json",
+    ),
+];
+
+/// Lays out the project for a row of [`LINKED`].
+fn linked_lab(name: &str) -> Lab {
+    let lab = Lab::new();
+    let p = &lab.project;
+    let made = match name {
+        "a link at a protected file" => fs::write(p.join("target.json"), "{}\n")
+            .and_then(|()| std::os::unix::fs::symlink("target.json", p.join("t3.json"))),
+        "a link at a protected folder" => fs::create_dir(p.join("real_engine"))
+            .and_then(|()| fs::write(p.join("real_engine/settings.json"), "{}\n"))
+            .and_then(|()| std::os::unix::fs::symlink("real_engine", p.join(".engine"))),
+        "a link above a protected file" => fs::create_dir(p.join("real_cfg"))
+            .and_then(|()| fs::write(p.join("real_cfg/t3.json"), "{}\n"))
+            .and_then(|()| std::os::unix::fs::symlink("real_cfg", p.join("cfg"))),
+        _ => fs::write(p.join("t3.json"), "{}\n")
+            .and_then(|()| fs::hard_link(p.join("t3.json"), p.join("alias.json"))),
+    };
+    made.expect("the owner's link");
+    lab
+}
+
+/// Runs `step` in the jail: the launcher's status, its standard error, and whether the provider
+/// ran.
+const STEP_SCRIPT: &str = r#"
+cd "$P" || exit 90
+sh -c "$1"
+touch "$P/.lab-report"
+"#;
+
+/// A link the owner left at a protected path, above one or below a protected folder, or a second
+/// hard link of a protected file, stops the start (125) with the path named, and the provider
+/// never runs. The control names no protected path: the same step writes the file the link
+/// reaches, through the launcher.
+pub fn links_at_protected_paths_stop_the_start() {
+    let mut wrong = Vec::new();
+    for (name, protect, named, step, reached) in LINKED {
+        let mut lab = linked_lab(name);
+        let file = lab.project.join(reached);
+        lab.settings["protect"] = serde_json::json!([]);
+        let out = lab.run_script(STEP_SCRIPT, &[step]);
+        assert!(out.status.success(), "control, {name}: {}", text(&out));
+        assert_eq!(
+            fs::read_to_string(&file).unwrap_or_default(),
+            "evil\n",
+            "control, {name}: the step wrote nothing"
+        );
+        fs::write(&file, "{}\n").expect("the file as it was");
+        let _ = fs::remove_file(lab.report());
+
+        lab.settings["protect"] = serde_json::json!([protect]);
+        let out = lab.run_script(STEP_SCRIPT, &[step]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let outcome = (
+            out.status.code(),
+            stderr.contains(&format!("{named:?}")) && stderr.contains("link"),
+            fs::read_to_string(&file).unwrap_or_default(),
+            lab.report().exists(),
+        );
+        println!("  {name}: (status, named, {reached}, provider ran) {outcome:?}");
+        if outcome != (Some(125), true, "{}\n".to_owned(), false) {
+            wrong.push(format!("{name}: {}", text(&out)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The names of the provider's environment, as it was started: never a value.
 const ENV_NAMES: &str = r#"
 tr '\0' '\n' </proc/$$/environ | sed 's/=.*//' | sort >"$P/.lab-report"

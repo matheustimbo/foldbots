@@ -44,7 +44,10 @@ pub struct Settings {
     pub provider: PathBuf,
     /// Project paths the bot may not change, relative to the project: an engine's own settings.
     /// The filter keeps each, and everything below it, read-only to the bot. Each is a plain
-    /// relative path, with no empty, `.` or `..` part, or the settings are refused.
+    /// relative path, with no empty, `.` or `..` part, or the settings are refused. The filter
+    /// judges paths and follows no link, so the start stops when one of them, a folder above
+    /// one or anything below a protected folder is a symbolic link, or a protected regular file
+    /// has more than one hard link ([`crate::protected`]). A path that does not exist passes.
     #[serde(default)]
     pub protect: Vec<String>,
     /// MCP servers to remove from the provider's `--mcp-config` arguments before it starts.

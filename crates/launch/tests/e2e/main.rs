@@ -46,6 +46,10 @@ const TESTS: &[(&str, fn())] = &[
         "engine_files_stay_read_only",
         inside::engine_files_stay_read_only,
     ),
+    (
+        "links_at_protected_paths_stop_the_start",
+        inside::links_at_protected_paths_stop_the_start,
+    ),
     ("provider_environment", inside::provider_environment),
     ("mcp_servers_are_stripped", inside::mcp_strip),
     ("stdio_passes_through", chain::stdio_passes_through),
