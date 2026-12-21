@@ -446,6 +446,27 @@ mod tests {
     }
 
     #[test]
+    fn a_lock_on_the_ref_or_on_the_reftable_list_is_seen() {
+        let repo = repo();
+        let owner = Owner {
+            base: &repo.base,
+            git_dir: &repo.git_dir,
+        };
+        let name = "refs/foldbots/green/work";
+        assert!(!owner.locked(name));
+        // The files the git on this machine locks for a held update, one per ref format
+        // (exp3/lock-files-2.56.1.log), made here by hand so a git older than reftable runs it.
+        for lock in ["refs/foldbots/green/work.lock", "reftable/tables.list.lock"] {
+            let path = repo.git_dir.join(lock);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(&path, "").expect("lock");
+            assert!(owner.locked(name), "{lock}");
+            std::fs::remove_file(&path).expect("rm");
+            assert!(!owner.locked(name), "{lock}");
+        }
+    }
+
+    #[test]
     fn the_ref_moves_only_from_the_value_it_was_read_at() {
         let repo = repo();
         let owner = Owner {

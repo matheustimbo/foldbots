@@ -184,3 +184,17 @@ fn a_pack_of_the_same_name_already_in_the_store_is_left_as_it_was() {
     lab.import("work", false).expect("import");
     assert_eq!(lab.imported("work").as_deref(), Some(commit.as_str()));
 }
+
+#[test]
+fn the_last_value_of_the_setting_counts() {
+    // As git reads several values (exp3/config-valueless-2.56.1.log: `all` then `umask` gave
+    // what `umask` gives).
+    let lab = Lab::new();
+    set_shared(&lab.owner_git, Some("0600"));
+    set_shared(&lab.owner_git, Some("all"));
+    lab.bot_commit("work", &[("a", b"a\n")]);
+    let before = lab.owner_store_files();
+    lab.import("work", false).expect("import");
+    let modes = new_pack_modes(&lab.owner_git, &before);
+    assert!(modes.values().all(|m| *m == 0o444), "{modes:?}");
+}
