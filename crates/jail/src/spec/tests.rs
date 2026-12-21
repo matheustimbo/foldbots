@@ -416,3 +416,93 @@ fn debug_names_the_variables_and_hides_their_values() {
         assert!(!shown.contains(value), "Debug shows an environment value");
     }
 }
+
+/// A folder below `/var/tmp`, removed on drop.
+struct VarTmp(PathBuf);
+
+impl VarTmp {
+    fn new(name: &str) -> VarTmp {
+        let path = PathBuf::from(format!("/var/tmp/jail-unit-{}-{name}", std::process::id()));
+        std::fs::create_dir(&path).expect("a folder below /var/tmp");
+        VarTmp(path)
+    }
+}
+
+impl Drop for VarTmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn var_tmp_itself_is_refused_and_a_folder_below_it_is_not() {
+    let scratch = Scratch::new();
+    let var_tmp = std::fs::canonicalize("/var/tmp").expect("exists on Linux");
+    type Set = fn(&mut Spec, PathBuf);
+    let cases: [(&str, Set); 3] = [
+        ("project source", |s, p| project_at(s, p)),
+        ("state", |s, p| s.state = p),
+        ("read-only path", |s, p| s.read_only = vec![p.into()]),
+    ];
+    for (what, set) in cases {
+        let error = check(&scratch, |s| set(s, var_tmp.clone())).expect_err("/var/tmp");
+        assert!(
+            matches!(error, JailError::Shared { what: w, .. } if w == what),
+            "{what}: {error}"
+        );
+    }
+    let below = VarTmp::new("state");
+    check(&scratch, |s| s.state = below.0.clone()).expect("below /var/tmp");
+}
+
+#[test]
+fn a_writable_dot_folder_in_the_home_folder_is_refused() {
+    let scratch = Scratch::new();
+    for path in ["home/.config/bot", "home/.ssh", "home/.local/share/bot"] {
+        let path = scratch.dir(path);
+        let error = check(&scratch, |s| s.state = path.clone()).expect_err("dot folder");
+        assert!(
+            matches!(error, JailError::Trusted { what: "state", .. }),
+            "{}: {error}",
+            path.display()
+        );
+        let error = check(&scratch, |s| project_at(s, path.clone())).expect_err("dot folder");
+        assert!(matches!(error, JailError::Trusted { .. }), "{error}");
+        check(&scratch, |s| s.read_only = vec![path.clone().into()]).expect("read-only is fine");
+    }
+    let nested = scratch.dir("home/work/.cache");
+    check(&scratch, |s| s.state = nested).expect("a dot folder deeper than the home's own");
+}
+
+#[test]
+fn a_symlink_to_a_socket_in_a_read_only_folder_is_refused() {
+    let scratch = Scratch::new();
+    let tools = scratch.dir("tools");
+    let service = scratch.dir("service");
+    let socket = service.join("service.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).expect("a socket");
+    std::os::unix::fs::symlink(&socket, tools.join("link.sock")).expect("a symlink");
+    let error =
+        check(&scratch, |s| s.read_only = vec![tools.clone().into()]).expect_err("linked socket");
+    assert!(matches!(error, JailError::HoldsSocket { .. }), "{error}");
+    std::fs::remove_file(tools.join("link.sock")).expect("remove the link");
+    std::os::unix::fs::symlink(scratch.path("nowhere"), tools.join("dangling")).expect("a link");
+    check(&scratch, |s| s.read_only = vec![tools.clone().into()]).expect("a dangling link is fine");
+}
+
+#[test]
+fn a_socket_at_the_top_of_the_project_or_the_state_is_refused() {
+    let scratch = Scratch::new();
+    for (folder, what) in [("project", "project source"), ("state", "state")] {
+        let socket = scratch.dir(folder).join("host.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).expect("a socket");
+        let error = check(&scratch, |_| {}).expect_err("a socket");
+        assert!(
+            matches!(error, JailError::HoldsSocket { what: w, .. } if w == what),
+            "{folder}: {error}"
+        );
+        drop(listener);
+        std::fs::remove_file(&socket).expect("remove the socket");
+    }
+    check(&scratch, |_| {}).expect("no socket left");
+}

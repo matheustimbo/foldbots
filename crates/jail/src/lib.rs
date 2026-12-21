@@ -70,13 +70,16 @@
 //!   form byte for byte (a symlink, `.` or `..` anywhere, a doubled or trailing slash), a path
 //!   that is not a folder where a folder is needed, `/`, the home folder or a folder above it,
 //!   a path on, above or below a folder the jail mounts itself (below `/tmp` is the exception:
-//!   the jail's binds there come after its private `/tmp`), two named paths one inside the
-//!   other, a writable host folder in or below a system folder the host's programs trust
-//!   (`/etc`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/opt`, `/var` but for
-//!   `/var/tmp`, `/run`, `/sys`, `/proc`, `/dev`, `/boot`, `/root`, `/srv`), a read-only path
-//!   that is a socket or holds one at its top level, a relative program, a bad or repeated variable
+//!   the jail's binds there come after its private `/tmp`), `/var/tmp` itself, two named paths
+//!   one inside the other, a writable host folder that host programs trust (the list is on
+//!   [`Jail::new`]: the system and configuration folders and those below them, `/mnt`, `/media`
+//!   and each folder directly in them, and the home folder's own dot folders and what is below
+//!   them), a project source, state folder or read-only path that is a socket or holds one at
+//!   its top level, through a symlink or not, a relative program, a bad or repeated variable
 //!   name, and a NUL byte anywhere. These have no probe target: they are checks before
-//!   bubblewrap runs, proved by the crate's unit tests.
+//!   bubblewrap runs, proved by the crate's unit tests. The trusted list is a deny list, so it
+//!   misses what it does not name: the caller chooses the project, and the jail refuses the
+//!   places every host trusts.
 //!
 //! The entry listens on `127.0.0.1` inside the jail, IPv4 only, starts the provider with the
 //! port in [`PORT_ENV`], relays each connection's bytes to a new connection on the exit's
@@ -116,8 +119,9 @@
 //! - **The paths are checked once.** [`Jail::new`] checks each path when it runs; bubblewrap
 //!   resolves them again when it starts. A path component that someone else, or the bot in an
 //!   earlier run, can change in between can change what is bound. A socket that appears in a
-//!   read-only path later, or deeper than its top level, accepts connections from inside: a
-//!   read-only mount does not stop `connect`.
+//!   bound path later, or deeper than its top level, accepts connections from inside: a mount,
+//!   read-only or not, does not stop `connect`. A socket the bot leaves at the top of its project
+//!   or state folder stops the next [`Jail::new`] until someone removes it.
 //! - **`--die-with-parent` follows the thread.** It is the parent death signal, which fires when
 //!   the thread that started bubblewrap ends, not only its process.
 //! - **The entry has no deadline.** A connection keeps its slot until both of its directions
@@ -147,8 +151,8 @@
 //!   settings, such as a base URL on `127.0.0.1` in [`Spec::env`]; a fixed port is free inside
 //!   the jail.
 //! - Keep every component of each named path out of the bot's reach and other users', so the
-//!   paths bubblewrap binds are the paths [`Jail::new`] checked, and put no socket in a
-//!   read-only path while a jail runs.
+//!   paths bubblewrap binds are the paths [`Jail::new`] checked, and put no socket in a bound
+//!   path while a jail runs.
 //! - Show no read-only folder from below the project's host source: [`Jail::new`] refuses it,
 //!   since a plain folder project shows it writable. [`ReadOnlyAt`] says what a project source
 //!   that allows it must hold.

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use crate::error::JailError;
 use crate::paths::{
-    Bound, apart, canonical, folder, has_nul, lexically_normal, no_socket, outside_home_and_system,
-    untrusted,
+    Bound, apart, canonical, folder, has_nul, lexically_normal, no_socket, not_shared,
+    outside_home_and_system, untrusted,
 };
 use crate::system::{self, SystemMount};
 
@@ -118,9 +118,14 @@ impl Jail {
     /// it is named; the project's source, the state and the socket folder must be folders. On the
     /// host and inside alike, no bound path may be `/`, `home` or a folder above it, may sit on,
     /// above or below a system folder, `/proc` or `/dev`, or may sit on or below another bound
-    /// path. A host folder bound read-write may not be, or sit below, a folder that host programs
-    /// trust: `/etc`, `/usr`, `/opt`, `/var` (but `/var/tmp`), `/run`, `/srv`, `/root`, `/boot`
-    /// and the system folders.
+    /// path. No host path may be `/var/tmp` itself. A host folder bound read-write may not be, or
+    /// sit below, a folder that host programs trust: `/etc`, `/usr`, `/bin`, `/sbin`, `/lib`,
+    /// `/lib32`, `/lib64`, `/libx32`, `/opt`, `/var` (but below `/var/tmp`), `/run`, `/sys`,
+    /// `/proc`, `/dev`, `/boot`, `/efi`, `/root`, `/srv`, `/nix` and `/snap`; nor be `/mnt`,
+    /// `/media` or a folder directly in either; nor be a dot folder directly in `home`, such as
+    /// `~/.ssh` or `~/.config`, or sit below one. There is no exception to these. The project's
+    /// source, the state and each read-only path may not be a socket or hold one at their top
+    /// level, directly or through a symlink.
     pub fn new(spec: Spec, home: &Path) -> Result<Jail, JailError> {
         let home = canonical(home, "home")?;
         folder(spec.project.source.path(), "project source")?;
@@ -136,10 +141,14 @@ impl Jail {
             outside_home_and_system(bound, &home)?;
         }
         for bound in &host {
-            untrusted(bound)?;
+            not_shared(bound)?;
+            untrusted(bound, &home)?;
         }
         apart(&host, |_, _| false)?;
         apart(&inside, |_, _| false)?;
+        // The socket folder holds the exit's socket: it is there to be reached.
+        no_socket(spec.project.source.path(), "project source")?;
+        no_socket(&spec.state, "state")?;
         for path in &spec.read_only {
             no_socket(&path.source, "read-only path")?;
         }
