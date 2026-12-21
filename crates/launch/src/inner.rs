@@ -375,7 +375,10 @@ pub fn eventually(deadline: Instant, mut check: impl FnMut() -> bool) -> bool {
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 
-    use super::{Plan, jail_command, namespaces};
+    use std::process::Command;
+    use std::sync::atomic::{AtomicI32, AtomicU32};
+
+    use super::{Ended, Plan, jail_command, namespaces, run_jail};
 
     fn plan(launcher_namespaces: Vec<String>, jail: &[&str]) -> Plan {
         Plan {
@@ -471,6 +474,59 @@ mod tests {
         for line in expected {
             assert!(lines.contains(&line), "missing: {line}");
         }
+    }
+
+    /// Right before the jail starts, the filter must still run and the mount point must hold
+    /// its mount. A stand-in bubblewrap records whether it ran; the control runs it directly.
+    #[test]
+    fn the_jail_starts_only_over_a_live_filters_mount() {
+        let lab = tempfile::tempdir().expect("a folder");
+        let ran = lab.path().join("ran");
+        let bwrap = lab.path().join("bwrap");
+        std::fs::write(&bwrap, format!("#!/bin/sh\ntouch {}\n", ran.display())).expect("a script");
+        std::fs::set_permissions(&bwrap, std::fs::Permissions::from_mode(0o755)).expect("0755");
+        let mut plan = plan(Vec::new(), &["--", "/entry"]);
+        plan.bwrap = bwrap;
+        plan.mount = lab.path().join("mnt");
+        std::fs::create_dir(&plan.mount).expect("the mount point");
+        let (stop, jail_pid) = (AtomicI32::new(0), AtomicU32::new(0));
+
+        let mut ended = Command::new("/usr/bin/true").spawn().expect("a filter");
+        ended.wait().expect("it ends");
+        let end = run_jail(&plan, &mut ended, &stop, &jail_pid).expect("an end");
+        assert!(matches!(end, Ended::FilterDied), "a filter that ended");
+        assert!(!ran.exists(), "the jail started after the filter ended");
+
+        let mut live = Command::new("/usr/bin/sleep")
+            .arg("30")
+            .spawn()
+            .expect("a filter");
+        let refused = run_jail(&plan, &mut live, &stop, &jail_pid);
+        let _ = live.kill();
+        let _ = live.wait();
+        let error = refused
+            .err()
+            .expect("a mount point without the filter's mount");
+        assert!(
+            error.0.contains("does not hold the filter's mount"),
+            "{error}"
+        );
+        assert!(!ran.exists(), "the jail started over a plain folder");
+
+        let mut tries = 0;
+        // Another test's fork can hold the script open for writing until it execs.
+        let mut control = loop {
+            match jail_command(&plan).expect("the command").spawn() {
+                Ok(child) => break child,
+                Err(e) => {
+                    tries += 1;
+                    assert!(e.raw_os_error() == Some(26) && tries < 100, "{e}");
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+        };
+        control.wait().expect("the stand-in");
+        assert!(ran.exists(), "control: the stand-in bubblewrap did not run");
     }
 
     #[test]
