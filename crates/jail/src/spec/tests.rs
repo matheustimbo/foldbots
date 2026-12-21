@@ -519,3 +519,20 @@ fn a_socket_at_the_top_of_the_project_or_the_state_is_refused() {
     }
     check(&scratch, |_| {}).expect("no socket left");
 }
+
+#[test]
+fn a_link_that_does_not_resolve_at_the_top_of_the_project_or_the_state_is_no_socket() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let locked = scratch.dir("locked");
+    for folder in ["project", "state"] {
+        let top = scratch.dir(folder);
+        // A loop, and a link into a folder this process cannot search.
+        std::os::unix::fs::symlink(top.join("loop"), top.join("loop")).expect("a loop");
+        std::os::unix::fs::symlink(locked.join("inside"), top.join("locked")).expect("a link");
+    }
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("lock");
+    let made = check(&scratch, |_| {});
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("unlock");
+    made.expect("links that lead nowhere hold no socket");
+}

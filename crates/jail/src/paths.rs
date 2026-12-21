@@ -247,8 +247,10 @@ pub(crate) fn apart(
 }
 
 /// A bind does not stop `connect()`, read-only or not, so a bound folder may not be a socket or
-/// hold one at its top level, through a symlink or not. A symlink that leads nowhere holds none.
-/// Deeper, or later, is the caller's to keep out.
+/// hold one at its top level, through a symlink or not. A symlink that does not resolve from
+/// here, because it leads nowhere, loops, or passes through a folder this process cannot
+/// search, is no socket, so a bot cannot stop its own next start by leaving one. Deeper, or
+/// later, is the caller's to keep out.
 pub(crate) fn no_socket(path: &Path, what: &'static str) -> Result<(), JailError> {
     let unreadable = |path: &Path| {
         let path = path.to_path_buf();
@@ -267,7 +269,8 @@ pub(crate) fn no_socket(path: &Path, what: &'static str) -> Result<(), JailError
     if kind.is_dir() {
         for entry in std::fs::read_dir(path).map_err(unreadable(path))? {
             let entry = entry.map_err(unreadable(path))?.path();
-            match std::fs::metadata(&entry) {
+            let found = std::fs::metadata(&entry).or_else(|_| std::fs::symlink_metadata(&entry));
+            match found {
                 Ok(meta) if meta.file_type().is_socket() => return Err(holds(&entry)),
                 Ok(_) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
