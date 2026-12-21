@@ -376,7 +376,8 @@ static JUDGING: Judging = Judging {
 /// The judgment first takes its exit's turn, then reserves its [`judge::cost`] from the
 /// process's [`JUDGING_BUDGET`], waiting at most [`BUDGET_WAIT`]. Both are held until the
 /// judgment ends, even when the bot hangs up meanwhile, so an exit never has two judgments
-/// running or queued for the budget.
+/// running or queued for the budget. A body written anew replaces the bot's bytes before the
+/// judgment ends, so after it only one of the two is held.
 async fn judged<T>(
     shared: &Shared<T>,
     held: Held,
@@ -400,44 +401,48 @@ async fn judged<T>(
     let task = tokio::task::spawn_blocking(move || {
         #[cfg(test)]
         let judgment = judging.probe.judgment();
-        let verdict = judge::body(&policy, &held.bytes);
+        // The bot's bytes go before the judgment's share of the budget does, so they are never
+        // held beside the bytes written anew outside it.
+        let judged = match judge::body(&policy, &held.bytes) {
+            Ok(None) => Ok(held),
+            Ok(Some(written)) => {
+                let Held { bytes, reservation } = held;
+                drop(bytes);
+                Ok(Held {
+                    bytes: written,
+                    reservation,
+                })
+            }
+            Err(stop) => {
+                drop(held);
+                Err(stop)
+            }
+        };
         #[cfg(test)]
         drop((judgment, place));
         drop((reserved, turn));
-        (held, verdict)
+        judged
     });
-    let (held, written) = match task.await {
-        Ok(judged) => judged,
+    let mut held = match task.await {
+        Ok(Ok(held)) => held,
+        Ok(Err(Stop::Refused(refusal))) => return Ok(Err(refusal)),
+        Ok(Err(Stop::TooLarge)) => return Err(status(StatusCode::PAYLOAD_TOO_LARGE)),
         Err(_) => return Err(status(StatusCode::INTERNAL_SERVER_ERROR)),
     };
-    let written = match written {
-        Ok(None) => return Ok(Ok(held.into_bytes())),
-        Ok(Some(written)) => written,
-        Err(Stop::Refused(refusal)) => return Ok(Err(refusal)),
-        Err(Stop::TooLarge) => return Err(status(StatusCode::PAYLOAD_TOO_LARGE)),
-    };
-    let Held {
-        bytes,
-        mut reservation,
-    } = held;
-    drop(bytes);
-    let have = reservation.num_permits();
-    if written.len() < have {
-        drop(reservation.split(have - written.len()));
-    } else if written.len() > have {
-        let more = u32::try_from(written.len() - have)
+    // The reservation is the bot's body's length; bytes written anew may differ from it.
+    let (len, have) = (held.bytes.len(), held.reservation.num_permits());
+    if len < have {
+        drop(held.reservation.split(have - len));
+    } else if len > have {
+        let more = u32::try_from(len - have)
             .ok()
             .and_then(|more| shared.budget.clone().try_acquire_many_owned(more).ok());
         match more {
-            Some(more) => reservation.merge(more),
+            Some(more) => held.reservation.merge(more),
             None => return Err(status(StatusCode::SERVICE_UNAVAILABLE)),
         }
     }
-    Ok(Ok(Held {
-        bytes: written,
-        reservation,
-    }
-    .into_bytes()))
+    Ok(Ok(held.into_bytes()))
 }
 
 /// Reads the bot's whole body, up to `cap` bytes, into memory held once. A failure is the
