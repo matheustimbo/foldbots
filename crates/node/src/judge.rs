@@ -310,9 +310,6 @@ pub(crate) fn headers(
 /// of what was judged, or `None` when the body is those bytes already.
 pub(crate) fn body(policy: &ModelPolicy, bytes: &[u8]) -> Result<Option<Vec<u8>>, Refusal> {
     let value = json::parse(bytes)?;
-    if !matches!(value, Json::Object(_)) {
-        return Err(Refusal::Shape { place: "body" });
-    }
     let mut judge = Judge {
         policy,
         declared: HashSet::new(),
