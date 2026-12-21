@@ -54,12 +54,18 @@
 //!   `keyring-rxrpc`, `keyring-exchange`). `/proc/keys` and `/proc/key-users` are covered with
 //!   `/dev/null` on a `nodev` mount, so opening them fails with `EACCES` and neither the names
 //!   of the keys it could see nor the owner's key counts show (`key-list`, `key-users`).
-//!   The other key lookups in the kernel's source (7.3.6) are left alone, since the jail cannot
-//!   start them: they come from mounting a filesystem (Ceph, CIFS, NFS, AFS, eCryptfs, UBIFS,
-//!   and the DNS resolver they call), from a device or root's own setup (dm-crypt, dm-verity,
-//!   NVMe, integrity, crash dumps), from the TLS handshake's netlink family, which needs
-//!   `CAP_NET_ADMIN`, or from a privileged BPF program. fscrypt v1 looks a key up when the jail
-//!   opens a file in a bound folder encrypted with it, and gives it only that file's content.
+//!   Most other key lookups in the kernel's source (7.3.6) the jail cannot start: they come
+//!   from mounting a filesystem (Ceph, CIFS, NFS, AFS, eCryptfs, UBIFS, and the DNS resolver
+//!   they call), from a device or root's own setup (dm-crypt, dm-verity, NVMe, integrity, crash
+//!   dumps), from the TLS handshake's netlink family, which needs `CAP_NET_ADMIN`, or from a
+//!   privileged BPF program. fscrypt v1 looks a key up when the jail opens a file in a bound
+//!   folder encrypted with it, and gives it only that file's content. Two are open and not
+//!   filtered, both through fscrypt's `FS_IOC_ADD_ENCRYPTION_KEY` on a bound path whose
+//!   filesystem has encryption on (ext4 or f2fs with the feature, UBIFS, Ceph): it takes a key by
+//!   serial number, so it tells which serials name a key the jail's keyrings hold, and with an
+//!   `fscrypt-provisioning` key it adds that key to the filesystem, unlocking for the host the
+//!   folders encrypted with it. No key's bytes reach the jail. Untested: this machine's
+//!   filesystems are btrfs.
 //! - **No further user namespace** (`userns`), so the bot cannot unmount or remount its way
 //!   around a read-only bind.
 //! - **Only the named environment** (`env-secret`), checked in its own environment and in every
