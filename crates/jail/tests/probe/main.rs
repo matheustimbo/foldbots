@@ -18,7 +18,6 @@ mod tty;
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -66,7 +65,9 @@ fn main() {
 }
 
 /// Runs the rest in a new anonymous session keyring, so the lab's keys never touch the owner's
-/// keyrings and go with the lab's last process.
+/// keyrings and go with the lab's last process. The rest runs in a child, which is never a
+/// process group leader, so it can start a session of its own for the lab's terminal even when
+/// this test was started as one, as a shell starts a command. This process exits with its status.
 fn in_lab_keyring(args: &[OsString]) -> Result<(), String> {
     tools()?;
     if std::env::var(IN_LAB_KEYRING).as_deref() == Ok("1") {
@@ -85,8 +86,10 @@ fn in_lab_keyring(args: &[OsString]) -> Result<(), String> {
             command.env(name, value);
         }
     }
-    let error = command.exec();
-    Err(format!("cannot start a lab session keyring: {error}"))
+    let status = command
+        .status()
+        .map_err(|e| format!("cannot start a lab session keyring: {e}"))?;
+    std::process::exit(status.code().unwrap_or(1))
 }
 
 /// Fails, never skips, when a tool the lab needs is missing, and says how to get it.
@@ -109,7 +112,42 @@ fn tools() -> Result<(), String> {
             ));
         }
     }
-    Ok(())
+    bubblewrap_options()
+}
+
+/// Options the jail uses whose first bubblewrap release nobody could date from its man page, and
+/// `--args`. They are in 0.9.0's source, the version CI's Ubuntu 24.04 had when this was written.
+const DATED_BY_HELP: [&str; 6] = [
+    "--as-pid-1",
+    "--seccomp",
+    "--disable-userns",
+    "--unshare-cgroup",
+    "--hostname",
+    "--args",
+];
+
+/// Fails when this host's bubblewrap does not list one of [`DATED_BY_HELP`] in its `--help`.
+fn bubblewrap_options() -> Result<(), String> {
+    let help = Command::new(BWRAP)
+        .arg("--help")
+        .env_clear()
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("{BWRAP} --help: {e}"))?;
+    let help = String::from_utf8_lossy(&help.stdout);
+    let missing: Vec<&str> = DATED_BY_HELP
+        .into_iter()
+        .filter(|option| !help.split_whitespace().any(|word| word == *option))
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{BWRAP} --help does not list {missing:?}, which the jail needs: this bubblewrap is \
+             too old or not bubblewrap. 0.9.0 has them all."
+        ))
+    }
 }
 
 /// Fails, never skips, when this host cannot make the lab's namespaces, and says why.
