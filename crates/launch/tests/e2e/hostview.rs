@@ -25,17 +25,20 @@ fn cmdline_allows(role: Role) -> &'static [&'static str] {
 }
 
 /// The needles each role may show in its environment: the launcher has its caller's, the entry
-/// and the provider the jail's, and every other process `PATH` alone, or nothing.
+/// and the provider the jail's, the namespace's bubblewrap, the inner half and the filter the
+/// settings' label, and every process the settings' search path, or nothing.
 fn environ_allows(role: Role) -> &'static [&'static str] {
     match role {
         Role::Launcher => &["launcher-env", "home"],
         Role::Entry | Role::Provider => &["jail-env-value", "project", "state"],
+        Role::NamespaceBwrap | Role::InnerHalf | Role::Filter | Role::FuseHelper => &["label"],
         _ => &[],
     }
 }
 
 /// Where each needle must show, so a reader that finds nothing proves nothing.
-const CONTROLS: [(Role, &str, bool); 5] = [
+const CONTROLS: [(Role, &str, bool); 6] = [
+    (Role::Filter, "label", false),
     (Role::Launcher, "settings", true),
     (Role::FuseHelper, "private", true),
     (Role::JailBwrap, "socket", true),
@@ -48,6 +51,8 @@ pub fn what_a_host_user_reads_of_the_chain() {
     let named = nonce();
     lab.add_env("LAB_NAMED", &named);
     let secret = nonce();
+    let label = format!("{}/label-{}", lab.root.display(), nonce());
+    lab.settings["label"] = serde_json::json!(label);
     let path = |p: &std::path::Path| p.display().to_string();
     let needles: Vec<(&str, String)> = vec![
         ("settings", path(&lab.settings_file)),
@@ -59,6 +64,7 @@ pub fn what_a_host_user_reads_of_the_chain() {
         ("socket", path(&lab.exit)),
         ("jail-env-value", named),
         ("launcher-env", secret.clone()),
+        ("label", label),
         ("option:--setenv", "--setenv".into()),
         ("option:--bind", "--bind".into()),
         ("option:--unshare", "--unshare".into()),

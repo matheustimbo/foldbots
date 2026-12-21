@@ -91,7 +91,7 @@ fn the_options_and_the_plan_go_on_descriptors_and_only_the_program_on_the_comman
         &options,
         &program,
         plan,
-        "/usr/bin:/bin".as_ref(),
+        &[("PATH", "/usr/bin:/bin".as_ref())],
     )
     .expect("a command");
     let status = outer.spawn().expect("start").wait().expect("wait");
@@ -113,6 +113,7 @@ fn the_options_and_the_plan_go_on_descriptors_and_only_the_program_on_the_comman
 fn no_options_or_no_program_is_refused() {
     let program: Vec<OsString> = vec!["/usr/bin/launcher".into()];
     let bwrap = Path::new("/usr/bin/bwrap");
-    assert!(Outer::new(bwrap, &[], &program, b"{}", "/usr/bin".as_ref()).is_err());
-    assert!(Outer::new(bwrap, &["--unshare-user"], &[], b"{}", "/usr/bin".as_ref()).is_err());
+    let env = [("PATH", "/usr/bin".as_ref())];
+    assert!(Outer::new(bwrap, &[], &program, b"{}", &env).is_err());
+    assert!(Outer::new(bwrap, &["--unshare-user"], &[], b"{}", &env).is_err());
 }

@@ -18,6 +18,7 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use crate::handoff::{self, PLAN_FD};
 use crate::mounts::mounted_here;
 use crate::owner::{Error, error};
+use crate::settings::LABEL_ENV;
 
 /// How long the filter may take to say it is ready and to show in `mountinfo`.
 pub const READY_DEADLINE: Duration = Duration::from_secs(30);
@@ -32,8 +33,13 @@ pub struct Plan {
     pub mount: PathBuf,
     /// The filter's program and arguments.
     pub daemon: Vec<String>,
-    /// `PATH` for the filter, which finds `fusermount3` there.
+    /// `PATH` for the filter: the settings' search path, never the caller's.
     pub path: String,
+    /// The FUSE mount helper, by its absolute path, which the filter runs as `FUSERMOUNT_PATH`
+    /// instead of searching `PATH` for it.
+    pub fusermount: PathBuf,
+    /// The settings' label, carried in the filter's environment.
+    pub label: Option<String>,
     pub bwrap: PathBuf,
     /// Bubblewrap's arguments for the jail.
     pub jail: Vec<String>,
@@ -158,10 +164,16 @@ fn start_filter(plan: &Plan, stop: &AtomicI32) -> Result<Child, Error> {
     let list = handoff::nul_list(&list)
         .and_then(|list| handoff::sealed("foldbots-filter-args", &list))
         .map_err(|e| error!("the filter's arguments: {e}"))?;
-    let mut daemon = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .arg(gitfilter::ARGS_ON_STDIN)
         .env_clear()
         .env("PATH", &plan.path)
+        .env("FUSERMOUNT_PATH", &plan.fusermount);
+    if let Some(label) = &plan.label {
+        command.env(LABEL_ENV, label);
+    }
+    let mut daemon = command
         .stdin(std::fs::File::from(list))
         .stdout(Stdio::piped())
         .spawn()
@@ -299,6 +311,8 @@ pub fn eventually(deadline: Instant, mut check: impl FnMut() -> bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::{Plan, jail_command, namespaces};
 
     fn plan(launcher_namespaces: Vec<String>, jail: &[&str]) -> Plan {
@@ -306,6 +320,8 @@ mod tests {
             mount: "/lab/private/mnt".into(),
             daemon: vec!["/usr/bin/foldbots-gitfilter".into()],
             path: "/usr/bin".into(),
+            fusermount: "/usr/bin/fusermount3".into(),
+            label: None,
             bwrap: "/usr/bin/bwrap".into(),
             jail: jail.iter().map(|a| (*a).to_owned()).collect(),
             launcher_namespaces,
@@ -339,6 +355,57 @@ mod tests {
         Plan::parse(&whole).expect("whole");
         for at in 0..whole.len() {
             assert!(Plan::parse(&whole[..at]).is_err(), "cut at {at}");
+        }
+    }
+
+    /// The filter's whole environment: the plan's search path, the mount helper by its path, so
+    /// the filter never searches for it, and the label. A stand-in filter records it and ends
+    /// without a ready line, which the start reports.
+    #[test]
+    fn the_filter_gets_the_search_path_the_mount_helper_and_the_label_alone() {
+        let lab = tempfile::tempdir().expect("a folder");
+        let recorder = lab.path().join("filter");
+        let out = lab.path().join("env");
+        std::fs::write(
+            &recorder,
+            format!(
+                "#!/bin/sh
+/usr/bin/env >{}
+",
+                out.display()
+            ),
+        )
+        .expect("a script");
+        std::fs::set_permissions(&recorder, std::fs::Permissions::from_mode(0o755)).expect("0755");
+        let mut plan = plan(Vec::new(), &[]);
+        plan.daemon = vec![recorder.display().to_string()];
+        plan.label = Some("lab-label".into());
+        let stop = std::sync::atomic::AtomicI32::new(0);
+        let mut tries = 0;
+        // Another test's fork can hold the script open for writing until it execs.
+        while let Err(e) = super::start_filter(&plan, &stop) {
+            if !e.0.contains("Text file busy") {
+                break;
+            }
+            tries += 1;
+            assert!(tries < 100, "{e}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let env = std::fs::read_to_string(&out).expect("the filter's environment");
+        let expected = [
+            "FOLDBOTS_LAUNCH_LABEL=lab-label",
+            "FUSERMOUNT_PATH=/usr/bin/fusermount3",
+            "PATH=/usr/bin",
+        ];
+        let lines: Vec<&str> = env
+            .lines()
+            .filter(|l| !["PWD=", "SHLVL=", "_="].iter().any(|p| l.starts_with(p)))
+            .collect();
+        // Only counts leave the test: the caller's environment is not the lab's to print.
+        let others = lines.iter().filter(|l| !expected.contains(l)).count();
+        assert_eq!(others, 0, "{others} variables beyond the expected ones");
+        for line in expected {
+            assert!(lines.contains(&line), "missing: {line}");
         }
     }
 

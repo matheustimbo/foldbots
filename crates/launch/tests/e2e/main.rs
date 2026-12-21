@@ -64,6 +64,10 @@ const TESTS: &[(&str, fn())] = &[
         "a_callers_git_variables_change_nothing",
         hostgit::a_callers_git_variables_change_nothing,
     ),
+    (
+        "a_planted_mount_helper_never_runs",
+        hostgit::a_planted_mount_helper_never_runs,
+    ),
     ("bot_git_reached_through_a_symlink", routes::botgit_link),
     ("crafted_index", routes::index),
     ("lifecycle_provider_exits", lifecycle::provider_exits),

@@ -132,3 +132,47 @@ pub fn a_callers_git_variables_change_nothing() {
         );
     }
 }
+
+/// A `fusermount3` planted in the project, first in the launcher's caller's `PATH`, as a
+/// reviewer did: the filter used to find it there and run it with `CAP_SYS_ADMIN` in the
+/// launcher's namespace. The chain's search path is the settings', and the filter runs the one
+/// the launcher named. The planted one calls the real one, so a start that ran it still mounts.
+pub fn a_planted_mount_helper_never_runs() {
+    let lab = Lab::new();
+    let bin = lab.project.join("bin");
+    fs::create_dir(&bin).expect("a folder in the project");
+    let planted = bin.join("fusermount3");
+    fs::write(
+        &planted,
+        format!(
+            "#!/bin/sh\nprintf 'fusermount3\\t%s\\thost\\n' \"$*\" >>\"{}\"\nexec /usr/bin/fusermount3 \"$@\"\n",
+            lab.mark.display()
+        ),
+    )
+    .expect("a planted helper");
+    fs::set_permissions(&planted, fs::Permissions::from_mode(0o755)).expect("0755");
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    lab.write_settings();
+    let mut command = lab.launch(&["-c", "exit 0"]);
+    command.env("PATH", &path);
+    let out = crate::lab::finish(
+        command.spawn().expect("the launcher"),
+        std::time::Duration::from_secs(120),
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let fired = fs::read_to_string(&lab.mark).unwrap_or_default();
+    assert!(fired.is_empty(), "the planted helper ran: {fired}");
+    assert_nothing_left(&lab);
+
+    let control = Command::new("/bin/sh")
+        .args(["-c", "command -v fusermount3"])
+        .env_clear()
+        .env("PATH", &path)
+        .output()
+        .expect("the control");
+    assert_eq!(
+        String::from_utf8_lossy(&control.stdout).trim(),
+        planted.display().to_string(),
+        "control: that PATH finds the planted helper first"
+    );
+}

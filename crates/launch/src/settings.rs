@@ -6,9 +6,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::owner::{Error, Git, error};
-
-/// The search path the owner's git runs with.
-pub const DEFAULT_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+pub use crate::tools::Tools;
+use crate::tools::{check_path, default_path, joined};
 
 /// What the launcher needs to start one bot. Paths are absolute. Nothing here names an engine:
 /// what is specific to one arrives as a value, such as its own settings file in `protect`.
@@ -47,19 +46,21 @@ pub struct Settings {
     /// MCP servers to remove from the provider's `--mcp-config` arguments before it starts.
     #[serde(default)]
     pub strip_mcp_servers: Vec<String>,
+    /// The search path of the owner's git, the namespace's bubblewrap, the inner half and the
+    /// filter: absolute folders at or below the system's ([`jail::SYSTEM`]). The caller's own
+    /// `PATH` reaches none of them. `/usr/local/bin`, `/usr/bin` and `/bin` when absent.
+    #[serde(default = "default_path")]
+    pub path: Vec<PathBuf>,
+    /// A value the namespace's bubblewrap, the inner half and the filter carry in their
+    /// environment as [`LABEL_ENV`], so the caller can find them from the host. Every user of
+    /// the host who can read their environment reads it: put no secret in it.
+    #[serde(default)]
+    pub label: Option<String>,
     pub tools: Tools,
 }
 
-/// The programs the launcher runs, by absolute paths only root can change.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Tools {
-    pub bwrap: PathBuf,
-    pub gitfilter: PathBuf,
-    /// The jail's entry program, bound read-only into the jail.
-    pub entry: PathBuf,
-    pub git: PathBuf,
-}
+/// The variable that carries [`Settings::label`].
+pub const LABEL_ENV: &str = "FOLDBOTS_LAUNCH_LABEL";
 
 impl Settings {
     pub fn load(path: &Path) -> Result<Settings, Error> {
@@ -81,8 +82,13 @@ impl Settings {
         Git {
             program: self.tools.git.clone(),
             home: self.home.clone(),
-            path: DEFAULT_PATH.into(),
+            path: self.search_path(),
         }
+    }
+
+    /// [`Settings::path`] as a `PATH` value.
+    pub fn search_path(&self) -> std::ffi::OsString {
+        joined(&self.path)
     }
 
     pub fn private(&self) -> Private<'_> {
@@ -90,7 +96,8 @@ impl Settings {
     }
 
     /// Paths absolute, the launcher's folder private to this user and apart from every folder
-    /// the jail shows or the bot writes.
+    /// the jail shows or the bot writes, and the tools and the search path as [`crate::tools`]
+    /// says.
     fn check(&self) -> Result<(), Error> {
         let tools = [
             &self.tools.bwrap,
@@ -144,6 +151,7 @@ impl Settings {
         let shown = [self.project.as_path(), self.state.as_path(), socket_dir]
             .into_iter()
             .chain(self.read_only.iter().map(PathBuf::as_path));
+        let mut places = vec![private.clone()];
         for path in shown {
             let path = canonical(path)?;
             if path.starts_with(&private) || private.starts_with(&path) {
@@ -154,8 +162,10 @@ impl Settings {
                 ));
             }
             apart_on_disk(&private, &path)?;
+            places.push(path);
         }
-        Ok(())
+        check_path(&self.path)?;
+        self.tools.check(&self.path, &places)
     }
 }
 
@@ -226,7 +236,7 @@ mod tests {
             "socket": dir.join("exit/sock"),
             "home": dir.join("home"),
             "provider": "/usr/bin/true",
-            "tools": {"bwrap": "/usr/bin/bwrap", "gitfilter": "/x/gf", "entry": "/x/entry", "git": "/usr/bin/git"}
+            "tools": {"bwrap": "/usr/bin/bwrap", "gitfilter": "/usr/bin/true", "entry": "/usr/bin/true", "git": "/usr/bin/git"}
         });
         let file = dir.join("settings.json");
         std::fs::write(&file, settings.to_string()).unwrap();
@@ -272,6 +282,57 @@ mod tests {
         assert!(error.0.contains("one inside the other"), "{error}");
         let file = write(&root, &root.join("private"), &root.join("private"));
         assert!(Settings::load(&file).is_err());
+    }
+
+    /// The launcher's folder named through a link is refused: every later check compares paths
+    /// as they resolve.
+    #[test]
+    fn a_launcher_folder_not_named_as_it_resolves_is_refused() {
+        let (_lab, root) = lab();
+        std::os::unix::fs::symlink(&root, root.join("alias")).unwrap();
+        let file = write(&root, &root.join("alias/private"), &root.join("state"));
+        let error = Settings::load(&file).unwrap_err();
+        assert!(error.0.contains("named as it resolves"), "{error}");
+    }
+
+    /// The launcher's folder below a read-only path is refused like one below the project: the
+    /// jail would show the bot's git directory and the mount point.
+    #[test]
+    fn a_launcher_folder_inside_a_read_only_path_is_refused() {
+        let (_lab, root) = lab();
+        let shown = root.join("shown");
+        let private = shown.join("private");
+        std::fs::create_dir_all(&private).unwrap();
+        std::fs::set_permissions(&private, PermissionsExt::from_mode(0o700)).unwrap();
+        let file = write(&root, &private, &root.join("state"));
+        Settings::load(&file).expect("the control, with no read-only path");
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        json["read_only"] = serde_json::json!([shown]);
+        std::fs::write(&file, json.to_string()).unwrap();
+        let error = Settings::load(&file).unwrap_err();
+        assert!(error.0.contains("one inside the other"), "{error}");
+    }
+
+    /// A tool the bot could replace, or a search path outside the system's folders, is refused
+    /// when the settings load; the rules themselves are tested in `tools`.
+    #[test]
+    fn tools_and_the_search_path_are_checked_on_load() {
+        let (_lab, root) = lab();
+        let file = write(&root, &root.join("private"), &root.join("state"));
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let planted = root.join("project/git");
+        std::fs::write(&planted, "").unwrap();
+        json["tools"]["git"] = serde_json::json!(planted);
+        std::fs::write(&file, json.to_string()).unwrap();
+        let error = Settings::load(&file).unwrap_err();
+        assert!(error.0.contains("which the bot writes"), "{error}");
+        json["tools"]["git"] = serde_json::json!("/usr/bin/git");
+        json["path"] = serde_json::json!([root.join("project")]);
+        std::fs::write(&file, json.to_string()).unwrap();
+        let error = Settings::load(&file).unwrap_err();
+        assert!(error.0.contains("search path"), "{error}");
     }
 
     #[test]

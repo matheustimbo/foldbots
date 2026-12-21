@@ -45,7 +45,8 @@
 //!   bubblewrap reads its options from descriptor 4 (`--args`) and the inner half its plan from
 //!   descriptor 3; the jail's bubblewrap gets its options and filter the same way from
 //!   [`jail::JailCommand`]; the filter reads its arguments on standard input. The namespace's
-//!   bubblewrap, the inner half and the filter have `PATH` alone for environment, the jail's
+//!   bubblewrap, the inner half and the filter have for environment the settings' search path
+//!   and label, and the filter the mount helper's path, never the caller's; the jail's
 //!   bubblewrap none. Read from the host by role, with the settings' paths, the jail's
 //!   variables, the launcher's environment and the options as needles
 //!   (`what_a_host_user_reads_of_the_chain`).
@@ -200,6 +201,7 @@ pub mod owner;
 pub mod protect;
 pub mod run;
 pub mod settings;
+pub mod tools;
 
 /// The paths the filter would protect in the settings' project, and why, as JSON. Changes
 /// nothing.

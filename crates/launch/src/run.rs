@@ -18,7 +18,7 @@ use crate::inner::{self, Plan, eventually, exit_code};
 use crate::mounts::holders;
 use crate::owner::{self, Error, error};
 use crate::protect::{self, Protected};
-use crate::settings::Settings;
+use crate::settings::{LABEL_ENV, Settings};
 
 /// How long a stop may take before everything left in the namespace is killed.
 const STOP_GRACE: Duration = Duration::from_secs(30);
@@ -84,7 +84,12 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
     let plan = Plan {
         mount: private.mount(),
         daemon: daemon_args(settings, &prepared.protected)?,
-        path: std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".into()),
+        path: settings
+            .search_path()
+            .into_string()
+            .map_err(|p| error!("the search path {p:?} is not UTF-8"))?,
+        fusermount: settings.tools.fusermount(&settings.path)?,
+        label: settings.label.clone(),
         bwrap: settings.tools.bwrap.clone(),
         jail: text(jail.args())?,
         launcher_namespaces: inner::namespaces()?,
@@ -136,10 +141,9 @@ fn jail(settings: &Settings, prepared: &Prepared, args: &[String]) -> Result<Jai
         .cloned()
         .map(ReadOnlyAt::from)
         .collect();
-    // The jail shows the system's folders itself, and refuses to bind a path below one.
-    let shown = settings.read_only.iter().map(PathBuf::as_path);
-    let in_system = jail::SYSTEM.iter().map(Path::new);
-    if !shown.chain(in_system).any(|p| entry.starts_with(p)) {
+    // The jail shows the system's folders itself, and refuses to bind a path below one. The
+    // settings keep the entry out of every read-only path.
+    if !jail::SYSTEM.iter().any(|p| entry.starts_with(p)) {
         read_only.push(entry.clone().into());
     }
     if let Some(owner) = &prepared.owner {
@@ -204,13 +208,17 @@ const NAMESPACE: &[&str] = &[
 /// [`STOP_GRACE`] the namespace is killed whole.
 fn run_namespace(settings: &Settings, plan: &[u8]) -> Result<i32, Error> {
     let me = std::env::current_exe().map_err(|e| error!("this program's own path: {e}"))?;
-    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+    let path = settings.search_path();
+    let mut env = vec![("PATH", path.as_os_str())];
+    if let Some(label) = &settings.label {
+        env.push((LABEL_ENV, label.as_ref()));
+    }
     let outer = Outer::new(
         &settings.tools.bwrap,
         NAMESPACE,
         &[me.clone().into_os_string(), "inner".into()],
         plan,
-        &path,
+        &env,
     )
     .map_err(|e| error!("the namespace's command: {e}"))?;
     let mut outer = outer

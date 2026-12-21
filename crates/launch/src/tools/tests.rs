@@ -1,0 +1,123 @@
+#![allow(clippy::unwrap_used)]
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use super::{Tools, check_path, default_path, joined, trusted};
+
+fn mode(path: &Path, mode: u32) {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// A program file in a fresh folder of its own, both closed to other users.
+fn program(dir: &Path, name: &str) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    mode(dir, 0o700);
+    let file = dir.join(name);
+    std::fs::write(&file, "#!/bin/sh\n").unwrap();
+    mode(&file, 0o755);
+    file
+}
+
+#[test]
+fn the_search_path_holds_system_folders_only() {
+    check_path(&default_path()).expect("the default");
+    assert_eq!(joined(&default_path()), "/usr/local/bin:/usr/bin:/bin");
+    for bad in [
+        &["bin"][..],
+        &["/usr/bin", "."],
+        &["/home/u/bin"],
+        &["/usr/../home/u"],
+        &["/usr/bin:/home/u"],
+        &["/tmp/lab/bin"],
+        &[],
+    ] {
+        let path: Vec<PathBuf> = bad.iter().map(PathBuf::from).collect();
+        assert!(check_path(&path).is_err(), "{bad:?}");
+    }
+}
+
+fn tools(fusermount: Option<&str>) -> Tools {
+    Tools {
+        bwrap: "/usr/bin/bwrap".into(),
+        gitfilter: "/usr/bin/true".into(),
+        entry: "/usr/bin/true".into(),
+        git: "/usr/bin/git".into(),
+        fusermount: fusermount.map(PathBuf::from),
+    }
+}
+
+/// `fusermount3` comes from the settings or the search path, and only from below the system's
+/// folders: one in a folder the caller's `PATH` or the project could name never runs.
+#[test]
+fn the_mount_helper_is_found_below_the_system_folders_only() {
+    let found = tools(None).fusermount(&default_path()).unwrap();
+    assert!(
+        found.is_absolute() && found.ends_with("fusermount3"),
+        "{found:?}"
+    );
+    let named = tools(found.to_str()).fusermount(&[]).unwrap();
+    assert_eq!(named, found);
+    assert!(
+        tools(None)
+            .fusermount(&[PathBuf::from("/usr/share")])
+            .is_err()
+    );
+    let lab = tempfile::tempdir().unwrap();
+    let planted = program(&lab.path().join("bin"), "fusermount3");
+    assert!(tools(planted.to_str()).fusermount(&[]).is_err());
+}
+
+/// The rules on where a tool lives, each with a control that passes: a folder of root's with the
+/// sticky bit, such as the temporary folder this lab lives in, is no objection.
+#[test]
+fn a_tool_lives_apart_from_the_bot_and_out_of_other_users_reach() {
+    let lab = tempfile::tempdir().unwrap();
+    let root = lab.path().canonicalize().unwrap();
+    mode(&root, 0o700);
+    let tool = program(&root.join("tools"), "filter");
+    let project = root.join("project");
+    std::fs::create_dir(&project).unwrap();
+    trusted("filter", &tool, std::slice::from_ref(&project)).expect("the control");
+
+    let link = root.join("tools/link");
+    std::os::unix::fs::symlink(&tool, &link).unwrap();
+    let error = trusted("filter", &link, &[]).unwrap_err();
+    assert!(error.0.contains("named as it resolves"), "{error}");
+
+    let inside = program(&project.join("bin"), "filter");
+    let error = trusted("filter", &inside, std::slice::from_ref(&project)).unwrap_err();
+    assert!(error.0.contains("in, below or above"), "{error}");
+
+    mode(&tool, 0o775);
+    let error = trusted("filter", &tool, &[]).unwrap_err();
+    assert!(error.0.contains("others can write"), "{error}");
+    mode(&tool, 0o755);
+    mode(&root.join("tools"), 0o777);
+    let error = trusted("filter", &tool, &[]).unwrap_err();
+    assert!(error.0.contains("others can write"), "{error}");
+    mode(&root.join("tools"), 0o700);
+
+    let temporary = std::env::temp_dir().canonicalize().unwrap();
+    assert!(
+        root.starts_with(&temporary),
+        "the lab lives in the temporary folder"
+    );
+    trusted("filter", &tool, &[]).expect("a sticky folder of root's above it");
+}
+
+#[test]
+fn every_tool_is_checked_with_the_mount_helper() {
+    let lab = tempfile::tempdir().unwrap();
+    let root = lab.path().canonicalize().unwrap();
+    tools(None)
+        .check(&default_path(), std::slice::from_ref(&root))
+        .expect("the system's tools");
+    let mut planted = tools(None);
+    planted.git = program(&root.join("project"), "git");
+    assert!(
+        planted
+            .check(&default_path(), &[root.join("project")])
+            .is_err()
+    );
+}

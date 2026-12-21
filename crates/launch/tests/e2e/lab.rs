@@ -173,6 +173,9 @@ impl Lab {
             // An example engine's own settings file.
             "protect": ["t3.json"],
             "strip_mcp_servers": [],
+            // The chain's processes carry it in their environment, so the leftover checks find
+            // them: their command lines name no folder of the lab.
+            "label": self.root,
             "tools": {
                 "bwrap": BWRAP,
                 "gitfilter": tool("FOLDBOTS_GITFILTER_BIN"),
@@ -456,9 +459,9 @@ pub fn eventually(limit: Duration, mut check: impl FnMut() -> bool) -> bool {
     }
 }
 
-/// The caller's `PATH` with a folder of `lab` first, which need not exist. The launcher hands
-/// `PATH` on to its namespace's bubblewrap, its inner half and the filter, whose command lines
-/// name no folder of the lab: their environment then does, so the leftover checks find them.
+/// The caller's `PATH` with a folder of `lab` first, which need not exist, so the leftover checks
+/// find the launcher by its environment. The launcher's chain gets the settings' search path and
+/// label instead.
 pub fn marked_path(lab: &Path) -> String {
     let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
     format!("{}:{path}", lab.join("tmp/no-such-bin").display())

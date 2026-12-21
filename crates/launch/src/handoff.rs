@@ -62,7 +62,7 @@ pub fn nul_list<S: AsRef<OsStr>>(args: &[S]) -> io::Result<Vec<u8>> {
 }
 
 /// Bubblewrap at `bwrap` with `options` on [`ARGS_FD`] and `plan` on [`PLAN_FD`] for `program`,
-/// the one thing on its command line. Its environment is `PATH` alone, and it starts in a
+/// the one thing on its command line. Its environment is `env` alone, and it starts in a
 /// process group of its own.
 ///
 /// [`Outer::spawn`] takes it by value: bubblewrap reads its options once, and started again it
@@ -77,7 +77,7 @@ impl Outer {
         options: &[&str],
         program: &[OsString],
         plan: &[u8],
-        path: &OsStr,
+        env: &[(&str, &OsStr)],
     ) -> io::Result<Outer> {
         if options.is_empty() || program.is_empty() {
             return Err(io::Error::new(
@@ -93,7 +93,7 @@ impl Outer {
             .arg("--")
             .args(program)
             .env_clear()
-            .env("PATH", path)
+            .envs(env.iter().copied())
             .fd_mappings(vec![
                 FdMapping {
                     parent_fd: sealed("foldbots-plan", plan)?,
