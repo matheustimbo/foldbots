@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod husky;
+mod paths;
 
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};

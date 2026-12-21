@@ -82,7 +82,10 @@ fn a_hook_folder_not_named_underscore_protects_itself_alone() {
     owner.file("hooks/pre-push", "#!/usr/bin/env node\nrequire('./x')\n");
     owner.git(&["config", "core.hooksPath", "hooks"]);
     let report = owner.find();
-    assert_eq!(protected_paths(&report), ["hooks", "scripts"]);
+    assert_eq!(
+        protected_paths(&report),
+        ["hooks", "hooks/pre-commit", "hooks/pre-push", "scripts"]
+    );
     assert_eq!(report.unresolved.len(), 1, "{:?}", report.unresolved);
     assert_eq!(
         report.unresolved[0].reason,

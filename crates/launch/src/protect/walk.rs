@@ -4,7 +4,8 @@
 //!
 //! Every link met inside the project is named: the bot could point it elsewhere. A part that
 //! does not exist ends the walk there, and that part is the end: the bot could make it a link,
-//! so it is protected before it exists.
+//! so it is protected before it exists. Paths stay bytes here: a name that is not UTF-8 is
+//! still named, and the caller decides what to do with it.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -17,7 +18,7 @@ const MAX_LINKS: usize = 40;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum End {
     /// Inside the project, outside its `.git`: this path, relative to the root.
-    Inside(String),
+    Inside(PathBuf),
     /// The project root itself.
     Root,
     /// Outside the project, in its `.git`, or past too many links.
@@ -27,8 +28,10 @@ pub enum End {
 #[derive(Debug)]
 pub struct Walked {
     /// The links met inside the project, relative to the root, in the order met.
-    pub links: Vec<String>,
+    pub links: Vec<PathBuf>,
     pub end: End,
+    /// Where the walk ended, absolute, every link followed.
+    pub resolved: PathBuf,
 }
 
 /// Walks `path`, absolute, against the project at `root`, which must be canonical.
@@ -47,6 +50,7 @@ pub fn walk(root: &Path, path: &Path) -> Walked {
             return Walked {
                 links,
                 end: end(root, &next),
+                resolved: next,
             };
         };
         if !meta.file_type().is_symlink() {
@@ -65,6 +69,7 @@ pub fn walk(root: &Path, path: &Path) -> Walked {
                 return Walked {
                     links,
                     end: End::Outside,
+                    resolved: next,
                 };
             }
         };
@@ -78,6 +83,7 @@ pub fn walk(root: &Path, path: &Path) -> Walked {
     Walked {
         links,
         end: end(root, &at),
+        resolved: at,
     }
 }
 
@@ -101,10 +107,7 @@ fn end(root: &Path, path: &Path) -> End {
     if first.is_some_and(|c| c.as_os_str().eq_ignore_ascii_case(".git")) {
         return End::Outside;
     }
-    match rel.to_str() {
-        Some(text) => End::Inside(text.to_owned()),
-        None => End::Outside,
-    }
+    End::Inside(rel.to_path_buf())
 }
 
 #[cfg(test)]

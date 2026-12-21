@@ -1,0 +1,101 @@
+//! Paths the config reaches through links: a hook file that is a link, names that are not
+//! UTF-8, and a hook that is no regular file.
+
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::symlink;
+
+use super::{Owner, protected_paths, unresolved_keys};
+
+fn bytes(name: &[u8]) -> &OsStr {
+    OsStr::from_bytes(name)
+}
+
+/// A hook file that links out of the hooks folder protects the link and its target: the bot
+/// would otherwise rewrite `scripts/pre-commit.sh`, which a commit runs.
+#[test]
+fn a_hook_file_that_is_a_link_protects_its_target() {
+    let owner = Owner::new();
+    owner.file("scripts/pre-commit.sh", "#!/bin/sh\n./scripts/check\n");
+    owner.file("hooks/.keep", "");
+    symlink(
+        "../scripts/pre-commit.sh",
+        owner.project.join("hooks/pre-commit"),
+    )
+    .unwrap();
+    owner.git(&["config", "core.hooksPath", "hooks"]);
+    let report = owner.find();
+    assert_eq!(
+        protected_paths(&report),
+        [
+            "hooks",
+            "hooks/pre-commit",
+            "scripts/check",
+            "scripts/pre-commit.sh"
+        ]
+    );
+    assert!(report.unresolved.is_empty(), "{:?}", report.unresolved);
+}
+
+/// A link whose name is not UTF-8 is never dropped: the folder that holds it is protected, and
+/// the value is unresolved, since the filter takes UTF-8 paths only.
+#[test]
+fn a_link_named_in_bytes_that_are_not_utf8_protects_its_folder() {
+    let owner = Owner::new();
+    std::fs::create_dir_all(owner.project.join("real-hooks")).unwrap();
+    std::fs::create_dir_all(owner.project.join("sub")).unwrap();
+    symlink(
+        "../real-hooks",
+        owner.project.join("sub").join(bytes(b"\xff")),
+    )
+    .unwrap();
+    symlink(bytes(b"sub/\xff"), owner.project.join("hooks")).unwrap();
+    owner.git(&["config", "core.hooksPath", "hooks"]);
+    let report = owner.find();
+    assert_eq!(protected_paths(&report), ["hooks", "real-hooks", "sub"]);
+    assert_eq!(unresolved_keys(&report), ["core.hookspath"]);
+}
+
+/// A link whose target is not UTF-8 never ends outside: here the target sits at the project
+/// root, which cannot be protected, so the value is unresolved and the link protected.
+#[test]
+fn a_link_target_that_is_not_utf8_is_unresolved() {
+    let owner = Owner::new();
+    symlink(bytes(b"\xffdir/run"), owner.project.join("tool")).unwrap();
+    owner.config("[filter \"x\"]\n\tclean = ./tool %f\n");
+    let report = owner.find();
+    assert_eq!(protected_paths(&report), ["tool"]);
+    assert_eq!(unresolved_keys(&report), ["filter.x.clean"]);
+}
+
+/// A hook that is a FIFO is unresolved, and reading it does not wait for a writer.
+#[test]
+fn a_hook_that_is_no_regular_file_is_unresolved_without_blocking() {
+    let owner = Owner::new();
+    std::fs::create_dir_all(owner.project.join("hooks")).unwrap();
+    let fifo = owner.project.join("hooks/pre-commit");
+    let made = std::process::Command::new("/usr/bin/mkfifo")
+        .env_clear()
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    owner.git(&["config", "core.hooksPath", "hooks"]);
+    let (done, wait) = std::sync::mpsc::channel();
+    let finder = std::thread::spawn(move || {
+        let report = owner.find();
+        done.send(()).unwrap();
+        (owner, report)
+    });
+    if wait
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .is_err()
+    {
+        // Unblock the reader so the test ends, then fail.
+        let _ = std::fs::OpenOptions::new().write(true).open(&fifo);
+        panic!("reading a FIFO hook blocked");
+    }
+    let (_owner, report) = finder.join().unwrap();
+    assert_eq!(protected_paths(&report), ["hooks", "hooks/pre-commit"]);
+    assert_eq!(unresolved_keys(&report), ["core.hookspath"]);
+}

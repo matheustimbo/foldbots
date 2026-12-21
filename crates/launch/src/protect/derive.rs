@@ -121,12 +121,12 @@ impl<'a> Deriver<'a> {
     /// that names the project folder itself stops the start: the bot cannot be kept from it.
     fn path(&mut self, entry: &Entry, path: &Path, hooks: bool) -> Result<(), Error> {
         let walked = walk(&self.real, path);
-        for link in walked.links {
+        for link in &walked.links {
             self.protect(entry, link)?;
         }
         match walked.end {
             End::Inside(rel) => {
-                self.protect(entry, rel.clone())?;
+                self.protect(entry, &rel)?;
                 if hooks && self.real.join(&rel).is_dir() {
                     self.hook_folder(entry, &rel)?;
                 }
@@ -161,10 +161,10 @@ impl<'a> Deriver<'a> {
 
     /// A path a shell line names. Its end is protected, but for a `cd`, which must go to the
     /// project root, where git runs the line: anywhere else, the line's relative paths are not
-    /// known. Returns why the line is unresolved, if it is.
+    /// known. Returns the file a `.` reads, or why the line is unresolved.
     fn named(&mut self, entry: &Entry, named: &Named) -> Result<Option<PathBuf>, String> {
         let walked = walk(&self.real, &named.path);
-        for link in walked.links {
+        for link in &walked.links {
             self.protect(entry, link).map_err(|e| e.0)?;
         }
         match (walked.end, named.role) {
@@ -173,24 +173,29 @@ impl<'a> Deriver<'a> {
             (End::Root, _) => Err("a word that names the project folder itself".into()),
             (End::Outside, _) => Ok(None),
             (End::Inside(rel), role) => {
-                self.protect(entry, rel.clone()).map_err(|e| e.0)?;
-                Ok((role == Role::Sourced).then(|| self.real.join(rel)))
+                self.protect(entry, &rel).map_err(|e| e.0)?;
+                Ok((role == Role::Sourced).then_some(walked.resolved))
             }
         }
     }
 
     /// The hook files of a protected hooks folder, and for husky's `_`, its parent's.
-    fn hook_folder(&mut self, entry: &Entry, rel: &str) -> Result<(), Error> {
+    fn hook_folder(&mut self, entry: &Entry, rel: &Path) -> Result<(), Error> {
         let mut folders = vec![self.real.join(rel)];
-        if let Some(parent) = Path::new(rel).parent().filter(|_| rel.ends_with("/_")) {
-            let parent = parent.to_string_lossy().into_owned();
-            self.protect(entry, parent.clone())?;
-            folders.push(self.real.join(parent));
-        } else if rel == "_" {
-            self.unresolve(
+        let husky = rel.file_name() == Some(OsStr::new("_"));
+        match rel
+            .parent()
+            .filter(|parent| husky && !parent.as_os_str().is_empty())
+        {
+            Some(parent) => {
+                self.protect(entry, parent)?;
+                folders.push(self.real.join(parent));
+            }
+            None if husky => self.unresolve(
                 entry,
                 "a husky folder whose parent is the project root".into(),
-            );
+            ),
+            None => {}
         }
         for folder in folders {
             for file in hooks::files(&folder) {
@@ -200,17 +205,28 @@ impl<'a> Deriver<'a> {
         Ok(())
     }
 
-    /// Reads one hook file, and once, a file it sources.
+    /// One hook file, or once, a file a hook sources: walked like any path, so a hook that is
+    /// a link protects where it leads, then read for what it runs.
     fn hook_file(&mut self, entry: &Entry, folder: &Path, file: &Path, hook: bool) {
-        if !self.read.insert(file.to_path_buf()) {
-            return;
-        }
         let name = file
             .strip_prefix(&self.real)
             .unwrap_or(file)
             .display()
             .to_string();
-        let text = match hooks::shell_text(file) {
+        let walked = walk(&self.real, file);
+        let ends = match &walked.end {
+            End::Inside(rel) => Some(rel.as_path()),
+            _ => None,
+        };
+        for rel in walked.links.iter().map(PathBuf::as_path).chain(ends) {
+            if let Err(e) = self.protect(entry, rel) {
+                self.unresolve(entry, format!("{name}: {e}"));
+            }
+        }
+        if !self.read.insert(walked.resolved.clone()) {
+            return;
+        }
+        let text = match hooks::shell_text(&walked.resolved) {
             Ok(text) => text,
             Err(reason) => return self.unresolve(entry, format!("{name}: {reason}")),
         };
@@ -238,9 +254,23 @@ impl<'a> Deriver<'a> {
         }
     }
 
-    fn protect(&mut self, entry: &Entry, rel: String) -> Result<(), Error> {
+    /// Protects `rel`. The filter takes UTF-8 paths, so a path with a name that is not UTF-8 is
+    /// protected at the folder above that name, and the value is unresolved; a name right at
+    /// the project root leaves nothing to protect.
+    fn protect(&mut self, entry: &Entry, rel: &Path) -> Result<(), Error> {
+        let mut kept = PathBuf::new();
+        for part in rel.components() {
+            if part.as_os_str().to_str().is_none() {
+                self.unresolve(entry, "a path with a name that is not UTF-8".into());
+                break;
+            }
+            kept.push(part);
+        }
+        let Some(text) = kept.to_str().filter(|text| !text.is_empty()) else {
+            return Ok(());
+        };
         self.protected.insert(Protected {
-            path: checked(&rel)?,
+            path: checked(text)?,
             why: Why::Config {
                 key: entry.key.clone(),
                 origin: entry.origin.clone(),

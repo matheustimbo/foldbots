@@ -10,7 +10,10 @@
 //! `node_modules/.bin` first in `PATH`. So when the folder's last part is `_`, its parent is
 //! protected and read too.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
+
+use rustix::fs::{FileType, Mode, OFlags};
 
 /// githooks(5), "HOOKS", git 2.56.1.
 pub const NAMES: [&str; 28] = [
@@ -49,22 +52,34 @@ const MAX_LEN: u64 = 1 << 20;
 
 const SHELLS: [&str; 5] = ["sh", "bash", "dash", "zsh", "ksh"];
 
-/// The hook files in `folder`.
+/// The hook files in `folder`: every hook name there, whatever it is.
 pub fn files(folder: &Path) -> Vec<PathBuf> {
     NAMES
         .iter()
         .map(|name| folder.join(name))
-        .filter(|path| path.is_file())
+        .filter(|path| std::fs::symlink_metadata(path).is_ok())
         .collect()
 }
 
-/// A file's text, when a shell runs it; otherwise why it is not read.
+/// A file's text, when a shell runs it; otherwise why it is not read. Only a regular file is
+/// read, opened without waiting (a FIFO never blocks the launcher), and no more of it than
+/// [`MAX_LEN`].
 pub fn shell_text(path: &Path) -> Result<String, &'static str> {
-    let meta = std::fs::metadata(path).map_err(|_| "a file that cannot be read")?;
-    if meta.len() > MAX_LEN {
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let fd =
+        rustix::fs::open(path, flags, Mode::empty()).map_err(|_| "a file that cannot be read")?;
+    let stat = rustix::fs::fstat(&fd).map_err(|_| "a file that cannot be read")?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return Err("a hook that is no regular file");
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::from(fd)
+        .take(MAX_LEN + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "a file that cannot be read")?;
+    if bytes.len() as u64 > MAX_LEN {
         return Err("a file larger than the launcher reads");
     }
-    let bytes = std::fs::read(path).map_err(|_| "a file that cannot be read")?;
     let text = String::from_utf8(bytes).map_err(|_| "a file that is not text")?;
     let Some(line) = text.lines().next().and_then(|l| l.strip_prefix("#!")) else {
         return Ok(text);
