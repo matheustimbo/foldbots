@@ -2,7 +2,9 @@
 //! exits or is killed, the launcher is stopped or killed, or a second launcher starts.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -11,8 +13,8 @@ use rustix::process::Signal;
 
 use crate::escape::{host_filter, stop_host_filter};
 use crate::lab::{
-    Lab, assert_nothing_left, eventually, finish, kill_group, nonce, processes_naming, sh, signal,
-    text, wait_for_file,
+    Lab, Shape, assert_nothing_left, eventually, finish, kill_group, nonce, processes_naming, sh,
+    signal, text, wait_for_file,
 };
 
 const WAIT: &str = r#"touch "$P/.lab-up"; while [ ! -e "$P/.lab-stop" ]; do sleep 0.1; done"#;
@@ -186,6 +188,82 @@ pub fn racing_starts() {
         );
         assert_nothing_left(&lab);
     }
+}
+
+/// A launcher's folder that is a bind mount of a folder inside the project, or inside the
+/// owner's git directory where a linked worktree keeps it apart from the project, passes every
+/// check by path, and the filter cannot tell it. The launcher compares the folders on disk and
+/// stops before it starts anything. The bind lives in a user and mount namespace of the test's
+/// own, where the launcher runs; the control is the same folder bound from outside both.
+pub fn private_bound_from_the_project() {
+    let lab = Lab::new();
+    let inside = bound_run(&lab, &lab.project.join("src"));
+    let elsewhere = lab.root.join("tmp/elsewhere");
+    fs::create_dir(&elsewhere).expect("a folder outside the project");
+    let control = bound_run(&lab, &elsewhere);
+    let linked = Lab::with(Shape::LinkedWorktree);
+    let owner_git = linked.main.join(".git/lab-private");
+    fs::create_dir(&owner_git).expect("a folder in the owner's git directory");
+    let in_owner_git = bound_run(&linked, &owner_git);
+    println!(
+        "  bound from the project: {inside:?}; from the owner's git: {in_owner_git:?}; control: \
+         {control:?}"
+    );
+    assert_eq!(inside, (Some(125), true, false), "bound from the project");
+    assert_eq!(
+        in_owner_git,
+        (Some(125), true, false),
+        "bound from the owner's git"
+    );
+    assert_eq!(control, (Some(0), false, true), "the control runs");
+}
+
+/// Runs the launcher with `source` bound at the lab's launcher folder: its exit code, whether it
+/// said the folders are one inside the other on disk, and whether the provider ran.
+fn bound_run(lab: &Lab, source: &Path) -> (Option<i32>, bool, bool) {
+    fs::set_permissions(source, fs::Permissions::from_mode(0o700)).expect("0700");
+    let launcher = lab.launch(&["-c", "touch \"$P/.lab-ran\""]);
+    let mut command = Command::new("/usr/bin/unshare");
+    command
+        .args(["--user", "--map-root-user", "--mount", "/bin/sh", "-c"])
+        // Back to this user's own uid in a namespace below, as bubblewrap needs, with the bind
+        // in sight.
+        .arg(
+            r#"mount --bind "$1" "$2" || exit 90; u=$3 g=$4; shift 4
+            exec /usr/bin/unshare --user --map-user="$u" --map-group="$g" -- "$@""#,
+        )
+        .arg("bind")
+        .arg(source)
+        .arg(&lab.private)
+        .arg(rustix::process::getuid().as_raw().to_string())
+        .arg(rustix::process::getgid().as_raw().to_string())
+        .arg(launcher.get_program())
+        .args(launcher.get_args())
+        .env_clear()
+        .envs(launcher.get_envs().filter_map(|(k, v)| Some((k, v?))))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    let out = finish(
+        command.spawn().expect("the launcher"),
+        Duration::from_secs(60),
+    );
+    // The namespace, and the mount in it, end with the launcher.
+    let root = lab.root.to_string_lossy().into_owned();
+    assert!(
+        eventually(Duration::from_secs(20), || processes_naming(&root)
+            .is_empty()),
+        "a process of the lab outlived the launcher"
+    );
+    let ran = lab.project.join(".lab-ran");
+    let result = (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr).contains("on disk"),
+        ran.exists(),
+    );
+    let _ = fs::remove_file(ran);
+    result
 }
 
 /// Programs the bot names in its own git directory: in its config, as hooks, and through a

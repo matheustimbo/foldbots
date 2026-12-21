@@ -38,8 +38,11 @@ pub fn prepare(settings: &Settings) -> Result<Prepared, Error> {
         env: Vec::new(),
     };
     let owner = owner::read(&git, &settings.project)?;
-    let protected = protect::find(&git, &settings.project, &settings.protect)?;
     let private = settings.private();
+    if let Some(owner) = &owner {
+        crate::settings::apart_on_disk(private.root(), &owner.common_dir)?;
+    }
+    let protected = protect::find(&git, &settings.project, &settings.protect)?;
     let report = serde_json::json!({ "protected": protected }).to_string();
     let partial = private.report().with_extension("partial");
     std::fs::write(&partial, report + "\n")

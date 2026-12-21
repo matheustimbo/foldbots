@@ -141,9 +141,25 @@ impl Settings {
                     path.display()
                 ));
             }
+            apart_on_disk(&private, &path)?;
         }
         Ok(())
     }
+}
+
+/// The launcher's folder and `other` are apart on disk too, not only by path: a bind mount can
+/// show a folder inside the project as the launcher's folder, which the filter's own start
+/// checks cannot tell.
+pub fn apart_on_disk(private: &Path, other: &Path) -> Result<(), Error> {
+    if crate::mounts::one_inside_the_other_here(private, other) {
+        return Err(error!(
+            "the launcher's folder {} and {} are one inside the other on disk: one of them is a \
+             bind mount of a folder of the other",
+            private.display(),
+            other.display()
+        ));
+    }
+    Ok(())
 }
 
 fn canonical(path: &Path) -> Result<PathBuf, Error> {

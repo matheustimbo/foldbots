@@ -65,6 +65,10 @@ const TESTS: &[(&str, fn())] = &[
     ("lifecycle_leftover_mount", lifecycle::leftover_mount),
     ("lifecycle_racing_starts", lifecycle::racing_starts),
     (
+        "private_bound_from_the_project",
+        lifecycle::private_bound_from_the_project,
+    ),
+    (
         "restart_runs_nothing_of_the_bot",
         lifecycle::restart_runs_nothing_of_the_bot,
     ),
