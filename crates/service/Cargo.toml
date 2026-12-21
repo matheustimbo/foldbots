@@ -27,8 +27,19 @@ serde_json = "1.0.157"
 # The exits run on it; `signal` stops them on SIGTERM and SIGINT and reloads the policy on SIGHUP.
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
 
+# The end-to-end suite needs bubblewrap, FUSE and unprivileged user namespaces, so it runs only
+# when asked: `mise run node`.
+[[test]]
+name = "e2e"
+path = "tests/e2e/main.rs"
+harness = false
+
 [dev-dependencies]
 tempfile = "3.27.0"
+# The jail's probe lab, reused as the launcher's suite reuses it: its pseudo-terminal, its
+# canary, and `jail::PORT_ENV` for the providers inside.
+jail = { path = "../jail" }
+rustix = { version = "1.1.6", features = ["fs", "process", "pty", "termios"] }
 # A bot's side of an exit, in the tests.
 bytes = "1.12.2"
 http = "1.6.0"
