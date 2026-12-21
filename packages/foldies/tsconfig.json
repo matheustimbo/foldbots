@@ -19,5 +19,5 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": ["src", "test", "gallery"]
+  "include": ["src", "test", "gallery", "tools"]
 }

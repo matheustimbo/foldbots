@@ -1,0 +1,443 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Foldies engine fixtures",
+  "description": "Scripted input and the engine's recorded frames. A second implementation plays each case's script and must match every frame: numeric values within tolerance, everything else exactly.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["about", "stepMs", "decimals", "tolerance", "cases"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "about": {
+      "type": "string"
+    },
+    "stepMs": {
+      "description": "Every tick advances this many ms; dt is stepMs / 1000 s.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "decimals": {
+      "description": "Numeric values are rounded to this many decimals.",
+      "type": "integer"
+    },
+    "tolerance": {
+      "description": "The largest difference in a numeric value that still matches, in the channel's unit.",
+      "type": "number"
+    },
+    "cases": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/case"
+      },
+      "minItems": 1
+    }
+  },
+  "$defs": {
+    "state": {
+      "type": "string",
+      "description": "A key of states in motion.json."
+    },
+    "temperament": {
+      "type": "string",
+      "description": "A key of temperaments in motion.json."
+    },
+    "event": {
+      "description": "One input, applied before the tick at `at` ms, in the order listed.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["at", "do", "state"],
+          "properties": {
+            "at": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "do": {
+              "const": "setState"
+            },
+            "state": {
+              "$ref": "#/$defs/state"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["at", "do", "name"],
+          "properties": {
+            "at": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "do": {
+              "const": "react"
+            },
+            "name": {
+              "type": "string",
+              "description": "A key of reactions in motion.json."
+            },
+            "amp": {
+              "type": "number"
+            },
+            "force": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["at", "do"],
+          "properties": {
+            "at": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "do": {
+              "const": "tap"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["at", "do", "name", "on"],
+          "properties": {
+            "at": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "do": {
+              "const": "hold"
+            },
+            "name": {
+              "type": "string",
+              "description": "A key of modifiers in motion.json."
+            },
+            "on": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["at", "do", "offset"],
+          "properties": {
+            "at": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "do": {
+              "const": "drag"
+            },
+            "offset": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["dx", "dy"],
+                  "properties": {
+                    "dx": {
+                      "type": "number"
+                    },
+                    "dy": {
+                      "type": "number"
+                    }
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["at", "do", "lean"],
+          "properties": {
+            "at": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "do": {
+              "const": "fingerLean"
+            },
+            "lean": {
+              "type": "number"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["at", "do", "amount", "direction"],
+          "properties": {
+            "at": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "do": {
+              "const": "scroll"
+            },
+            "amount": {
+              "type": "number"
+            },
+            "direction": {
+              "type": "number"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["at", "do", "target"],
+          "properties": {
+            "at": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "do": {
+              "const": "target"
+            },
+            "target": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["dx", "dy"],
+                  "properties": {
+                    "dx": {
+                      "type": "number"
+                    },
+                    "dy": {
+                      "type": "number"
+                    }
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["at", "do", "reduced"],
+          "properties": {
+            "at": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "do": {
+              "const": "reduced"
+            },
+            "reduced": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["at", "do", "size"],
+          "properties": {
+            "at": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "do": {
+              "const": "size"
+            },
+            "size": {
+              "type": "number"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["at", "do", "temperament"],
+          "properties": {
+            "at": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "do": {
+              "const": "temperament"
+            },
+            "temperament": {
+              "$ref": "#/$defs/temperament"
+            }
+          }
+        }
+      ]
+    },
+    "case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "about",
+        "state",
+        "temperament",
+        "size",
+        "reduced",
+        "seed",
+        "until",
+        "every",
+        "events",
+        "frames"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "about": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/state"
+        },
+        "temperament": {
+          "$ref": "#/$defs/temperament"
+        },
+        "size": {
+          "description": "The avatar's size in px.",
+          "type": "number"
+        },
+        "reduced": {
+          "description": "Reduced motion at the start.",
+          "type": "boolean"
+        },
+        "seed": {
+          "description": "The mulberry32 seed of the engine's random draws.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "until": {
+          "description": "The last tick in ms. Ticks run at 0, stepMs, 2 stepMs, ... up to it.",
+          "type": "integer"
+        },
+        "every": {
+          "description": "A frame is recorded every this many ticks, from the tick at 0.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/event"
+          }
+        },
+        "frames": {
+          "description": "One column per field; element i of an array column belongs to tick t[i]. A column with one value throughout is written once, as that value.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "t",
+            "eyes",
+            "mouthDot",
+            "foldColor",
+            "sign",
+            "foldClose",
+            "small",
+            "reactions",
+            "channels"
+          ],
+          "properties": {
+            "t": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
+            },
+            "eyes": {
+              "oneOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "description": "One of eyeShapes in motion.json."
+                  }
+                },
+                {
+                  "type": "string",
+                  "description": "One of eyeShapes in motion.json."
+                }
+              ]
+            },
+            "mouthDot": {
+              "oneOf": [{"type": "array", "items": {"type": "boolean"}}, {"type": "boolean"}]
+            },
+            "foldColor": {
+              "oneOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "description": "A key of foldColors in geometry.json."
+                  }
+                },
+                {
+                  "type": "string",
+                  "description": "A key of foldColors in geometry.json."
+                }
+              ]
+            },
+            "sign": {
+              "oneOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "oneOf": [
+                      {
+                        "type": "string",
+                        "description": "A key of signs in geometry.json."
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "string",
+                  "description": "A key of signs in geometry.json."
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "foldClose": {
+              "oneOf": [{"type": "array", "items": {"type": "number"}}, {"type": "number"}]
+            },
+            "small": {
+              "oneOf": [{"type": "array", "items": {"type": "boolean"}}, {"type": "boolean"}]
+            },
+            "reactions": {
+              "description": "How many reactions play after the tick, the state's entry included.",
+              "oneOf": [{"type": "array", "items": {"type": "integer"}}, {"type": "integer"}]
+            },
+            "channels": {
+              "type": "object",
+              "additionalProperties": {
+                "oneOf": [{"type": "array", "items": {"type": "number"}}, {"type": "number"}]
+              },
+              "description": "Every channel of motion.json, in its unit.",
+              "minProperties": 1
+            }
+          }
+        }
+      }
+    }
+  }
+}

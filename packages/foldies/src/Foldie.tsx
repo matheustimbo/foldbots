@@ -20,6 +20,7 @@ import type { FoldieState, Modifier, Reaction } from './motion/types.ts';
 import { createPainter, firstPaint, FoldieSkeleton, type Painter } from './paint.tsx';
 import { defaultScheduler, systemReducedMotion, type Animated, type Point, type Scheduler } from './scheduler.ts';
 import { boundedName } from './names.ts';
+import { hash, seeded } from './random.ts';
 import { stateOrFallback } from './state.ts';
 import { ptBR, type FoldieStrings } from './strings.pt-BR.ts';
 
@@ -67,16 +68,6 @@ export const FoldieSchedulerContext = createContext<Scheduler | null>(null);
 const attentionRange = 700;
 
 let instances = 0;
-function seeded(seed: number): () => number {
-  let a = seed | 0;
-  return () => {
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-const hash = (s: string): number => [...s].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619), 2166136261);
 
 const elastic = (px: number, size: number): number => {
   const units = (Math.abs(px) / size) * 100;
