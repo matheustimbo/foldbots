@@ -7,7 +7,7 @@
 //!    machine still has a mount at `<private>/mnt`;
 //! 2. removes the named MCP servers from `--mcp-config` in `ARGS`;
 //! 3. refuses to start when a `protect` path, a folder above one or anything below a protected
-//!    folder is a symbolic link, or a protected regular file has more than one hard link
+//!    folder is a symbolic link, or a protected file that is not a folder has more than one hard link
 //!    ([`protected`]);
 //! 4. reads where the owner's repository is with `git rev-parse` and `git symbolic-ref` (its
 //!    work tree, common git directory, index, object format, shared index and `HEAD`), and
@@ -141,8 +141,8 @@
 //!   project folder, a tool of the launcher's user with a second name in the project, a mount at
 //!   or below a folder the bot writes, and such a folder on an overlay, are refused before the
 //!   provider starts, so no program the launcher runs outside the jail (its git, which reads
-//!   the owner's repository at every start, the namespace's bubblewrap, the filter, the jail's
-//!   entry and `fusermount3`) is one the bot wrote during an earlier run
+//!   the owner's repository at every start, the namespace's bubblewrap, the filter and
+//!   `fusermount3`), and not the jail's entry either, is one the bot wrote during an earlier run
 //!   (`a_tool_bound_from_the_project_is_refused`, `a_tool_hard_linked_into_the_project_is_refused`,
 //!   `a_tool_bound_below_the_state_is_refused`, `a_tool_under_an_overlay_of_the_state_is_refused`;
 //!   the rules are in [`tools`]).

@@ -275,7 +275,7 @@
 //! - Protect every work-tree path the owner's git config names, found as above (`--protect`).
 //!   `launch` does not in the MVP: its known gap.
 //! - Refuse to start when a protected path, a folder above one or anything below a protected
-//!   folder is a symbolic link, or a protected regular file has a second hard link.
+//!   folder is a symbolic link, or a protected file that is not a folder has a second hard link.
 //!
 //! # What an import tool must assume
 //!

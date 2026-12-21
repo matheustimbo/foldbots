@@ -28,7 +28,7 @@ pub const ENTRIES: usize = 10_000;
 pub const DEPTH: usize = gitfilter::limits::PATH_DEPTH;
 
 /// Stops the start when a `protect` path of `project`, a folder on its way, or anything below a
-/// protected folder is a symbolic link, or a regular file there has more than one hard link.
+/// protected folder is a symbolic link, or a file there that is not a folder has more than one hard link.
 pub fn check(project: &Path, protect: &[String]) -> Result<(), Error> {
     let root = openat(
         CWD,
@@ -136,7 +136,9 @@ fn node<P: rustix::path::Arg>(
                  filter judges the path and the kernel follows the link, so the bot would write \
                  what it leads to. Replace the link with what it leads to, or protect that"
         )),
-        FileType::RegularFile if stat.st_nlink > 1 => Err(error!(
+        // Any file that is not a folder: a second name of a FIFO or a device also lets the bot
+        // change its times through that name.
+        kind if kind != FileType::Directory && stat.st_nlink > 1 => Err(error!(
             "protect names {path:?}, and {shown:?} in the project is a file with {} hard \
                  links: the bot would write it through another name. Give it one name",
             stat.st_nlink
@@ -268,6 +270,28 @@ mod tests {
         let error = refused(p, &[".engine"]);
         assert!(
             error.contains("\".engine/settings.json\" in the project is a file with 2 hard links"),
+            "{error}"
+        );
+    }
+
+    /// A second name counts for a file that is not a regular one too: the bot could change a
+    /// protected FIFO's times through the other name.
+    #[test]
+    fn a_protected_fifo_with_a_second_hard_link_stops_the_start() {
+        let lab = tempfile::tempdir().unwrap();
+        let p = lab.path();
+        let made = std::process::Command::new("mkfifo")
+            .arg(p.join("t3.json"))
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .status()
+            .unwrap();
+        assert!(made.success());
+        check(p, &["t3.json".to_owned()]).unwrap();
+        fs::hard_link(p.join("t3.json"), p.join("alias.fifo")).unwrap();
+        let error = refused(p, &["t3.json"]);
+        assert!(
+            error.contains("\"t3.json\" in the project is a file with 2 hard links"),
             "{error}"
         );
     }
