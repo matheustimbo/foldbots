@@ -23,6 +23,7 @@ use tokio::net::UnixStream;
 use tokio::sync::oneshot;
 
 mod git;
+pub mod git_rules;
 #[allow(unused_imports)]
 pub use git::{FakeGit, commit};
 
