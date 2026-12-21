@@ -1,0 +1,213 @@
+//! When an import stops: a caller that leaves or a deadline met in the checks leaves the owner's
+//! repository as it was, and stays so once the call has returned; the time the owner's side
+//! needs is kept for it; a git that writes to the owner's repository is asked to end before it is
+//! killed; and the owner's store receives nothing it does not need.
+
+mod support;
+
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use gitferry::{Caller, Error, Limits};
+use support::Lab;
+
+/// A wrapped git that sleeps `seconds` first when its arguments hold `word`.
+fn slow_at(lab: &mut Lab, word: &str, seconds: u32) {
+    lab.wrap_git(&format!(
+        "case \" $* \" in *\" {word} \"*) sleep {seconds} ;; esac"
+    ));
+}
+
+/// Asserts the owner's folder and store are as `before` and `store` were, now and a while later.
+fn stays_untouched(
+    lab: &Lab,
+    before: &std::collections::BTreeMap<String, Vec<u8>>,
+    store: &[String],
+) {
+    lab.assert_untouched(before);
+    assert_eq!(lab.owner_store_files(), store);
+    std::thread::sleep(Duration::from_secs(3));
+    lab.assert_untouched(before);
+    assert_eq!(lab.owner_store_files(), store, "something landed later");
+    assert_eq!(lab.imported("work"), None);
+}
+
+#[test]
+fn a_caller_that_leaves_during_the_checks_gets_nothing_landed() {
+    let mut lab = Lab::new();
+    lab.bot_commit("work", &[("a", b"a\n")]);
+    slow_at(&mut lab, "fsck", 5);
+    let before = lab.snapshot();
+    let store = lab.owner_store_files();
+    let caller = lab.caller();
+    let flag = caller.cancel.clone();
+    let leaving = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        flag.store(true, Ordering::SeqCst);
+    });
+    let started = Instant::now();
+    let result = lab.import_with("green", "work", false, &caller);
+    leaving.join().expect("thread");
+    assert!(matches!(result, Err(Error::Deadline)), "{result:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "the check was not stopped"
+    );
+    stays_untouched(&lab, &before, &store);
+}
+
+#[test]
+fn a_deadline_met_during_the_checks_gets_nothing_landed() {
+    let mut lab = Lab::new();
+    lab.bot_commit("work", &[("a", b"a\n")]);
+    slow_at(&mut lab, "fsck", 8);
+    lab.limits = Limits {
+        owner_time: Duration::from_secs(1),
+        ..lab.limits
+    };
+    let before = lab.snapshot();
+    let store = lab.owner_store_files();
+    let caller = Caller::until(Instant::now() + Duration::from_secs(3));
+    let result = lab.import_with("green", "work", false, &caller);
+    assert!(matches!(result, Err(Error::Deadline)), "{result:?}");
+    stays_untouched(&lab, &before, &store);
+}
+
+#[test]
+fn too_little_time_for_the_owners_side_stops_before_it() {
+    let lab = Lab::new();
+    lab.bot_commit("work", &[("a", b"a\n")]);
+    let before = lab.snapshot();
+    let store = lab.owner_store_files();
+    // The default keeps 30 s for the owner's side: a call with 10 s never reaches it.
+    let caller = Caller::until(Instant::now() + Duration::from_secs(10));
+    let result = lab.import_with("green", "work", false, &caller);
+    assert!(matches!(result, Err(Error::Deadline)), "{result:?}");
+    lab.assert_untouched(&before);
+    assert_eq!(lab.owner_store_files(), store);
+    // Control: with time for both, it lands.
+    lab.import("work", false).expect("import");
+}
+
+#[test]
+fn the_owners_store_refusing_the_objects_is_a_refusal_that_leaves_nothing() {
+    let mut lab = Lab::new();
+    lab.bot_commit("work", &[("a", b"a\n")]);
+    lab.wrap_git("case \" $* \" in *\" index-pack \"*) exit 1 ;; esac");
+    let before = lab.snapshot();
+    let store = lab.owner_store_files();
+    let result = lab.import("work", false);
+    assert!(matches!(result, Err(Error::Refused(_))), "{result:?}");
+    lab.assert_untouched(&before);
+    assert_eq!(lab.owner_store_files(), store);
+}
+
+#[test]
+fn a_receive_past_the_deadline_leaves_nothing_in_the_store() {
+    let mut lab = Lab::new();
+    lab.bot_commit("work", &[("a", b"a\n")]);
+    // The receive is stopped at the deadline: asked to end, then killed.
+    lab.wrap_git(
+        "case \" $* \" in *\" index-pack \"*) trap '' TERM; sleep 20 & wait; sleep 20 ;; esac",
+    );
+    lab.limits = Limits {
+        owner_time: Duration::from_secs(3),
+        ..lab.limits
+    };
+    let before = lab.snapshot();
+    let store = lab.owner_store_files();
+    let started = Instant::now();
+    let caller = Caller::until(started + Duration::from_secs(5));
+    let result = lab.import_with("green", "work", false, &caller);
+    let took = started.elapsed();
+    assert!(matches!(result, Err(Error::Deadline)), "{result:?}");
+    assert!(
+        took >= Duration::from_secs(7) && took < Duration::from_secs(12),
+        "asked to end at the deadline, killed after the grace: {took:?}"
+    );
+    assert!(lab.owner_locks().is_empty(), "{:?}", lab.owner_locks());
+    stays_untouched(&lab, &before, &store);
+}
+
+#[test]
+fn an_update_past_the_deadline_that_ignores_the_ask_leaves_no_lock_and_no_ref() {
+    let mut lab = Lab::new();
+    lab.bot_commit("work", &[("a", b"a\n")]);
+    lab.wrap_git(
+        "case \" $* \" in *\" update-ref \"*) trap '' TERM; sleep 20 & wait; sleep 20 ;; esac",
+    );
+    lab.limits = Limits {
+        owner_time: Duration::from_secs(3),
+        ..lab.limits
+    };
+    let caller = Caller::until(Instant::now() + Duration::from_secs(5));
+    let result = lab.import_with("green", "work", false, &caller);
+    assert!(matches!(result, Err(Error::Deadline)), "{result:?}");
+    assert!(lab.owner_locks().is_empty(), "{:?}", lab.owner_locks());
+    assert_eq!(lab.imported("work"), None);
+}
+
+#[test]
+fn an_update_that_ends_when_asked_is_waited_for() {
+    let mut lab = Lab::new();
+    let commit = lab.bot_commit("work", &[("a", b"a\n")]);
+    // Git asked to end finishes its update first: the answer is what it did.
+    lab.wrap_git(
+        "case \" $* \" in *\" update-ref \"*) trap 'exec \"$0.real\" \"$@\"' TERM; sleep 20 & wait ;; esac",
+    );
+    std::os::unix::fs::symlink(&lab.git, lab.root.join("bin/wrapped-git.real")).expect("link");
+    lab.limits = Limits {
+        owner_time: Duration::from_secs(3),
+        ..lab.limits
+    };
+    let caller = Caller::until(Instant::now() + Duration::from_secs(5));
+    let result = lab.import_with("green", "work", false, &caller);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(lab.imported("work").as_deref(), Some(commit.as_str()));
+}
+
+#[test]
+fn an_import_with_no_new_object_adds_nothing_to_the_store() {
+    let lab = Lab::new();
+    // The owner's own commit, which the bot names as its branch.
+    let side = lab.owner_git(&["commit-tree", "-m", "side", "main^{tree}", "-p", "main"]);
+    lab.owner_git(&["update-ref", "refs/heads/side", &side]);
+    lab.set_branch("work", &side);
+    let store = lab.owner_store_files();
+    let imported = lab.import("work", false).expect("import");
+    assert_eq!(imported.bytes, 0);
+    assert_eq!(lab.owner_store_files(), store);
+    assert_eq!(lab.imported("work").as_deref(), Some(side.as_str()));
+}
+
+#[test]
+fn a_pack_whose_header_claims_too_many_objects_is_refused_before_git_reads_it() {
+    let mut lab = Lab::new();
+    lab.bot_commit("work", &[("a", b"a\n")]);
+    lab.pack_bot();
+    let pack = std::fs::read_dir(lab.bot.join("objects/pack"))
+        .expect("packs")
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "pack"))
+        .expect("a pack");
+    let log = lab.root.join("git-calls");
+    lab.wrap_git(&format!("echo \"$*\" >> '{}'", log.display()));
+    // Control: the pack as git wrote it goes through git's reading of it.
+    lab.import("work", false).expect("import");
+    let calls = std::fs::read_to_string(&log).expect("log");
+    assert!(calls.contains("unpack-objects"), "control: {calls}");
+    std::fs::remove_file(&log).expect("rm");
+    lab.owner_git(&["update-ref", "-d", "refs/foldbots/green/work"]);
+    let mut bytes = std::fs::read(&pack).expect("pack");
+    bytes[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
+    let mut permissions = std::fs::metadata(&pack).expect("meta").permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o644);
+    std::fs::set_permissions(&pack, permissions).expect("chmod");
+    std::fs::write(&pack, bytes).expect("write");
+    let result = lab.import("work", false);
+    assert!(matches!(result, Err(Error::Refused(_))), "{result:?}");
+    let calls = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(!calls.contains("unpack-objects"), "{calls}");
+    assert!(!calls.contains("index-pack"), "{calls}");
+}
