@@ -89,7 +89,10 @@
 //!   Never an argument, a message, or a credential, and no name the bot chose but one kind: a
 //!   git call's [`Detail`], for the owner, holds the paths the bot's commits change that the
 //!   owner should see, and what a remote said. Each is bounded ([`git::MAX_REPORTED_CHARS`],
-//!   [`git::MAX_REMOTE_SAID`]) and shows no control character or bidirectional mark.
+//!   [`git::MAX_REMOTE_SAID`]) and shows every control, separator, bidirectional or invisible
+//!   character as `?`, but one: what a remote said keeps its line breaks (`\n`), on purpose, so
+//!   the owner reads it as the remote wrote it. A path cut to its bound shows its start and its
+//!   last part.
 //!
 //! # What it does not guarantee
 //!

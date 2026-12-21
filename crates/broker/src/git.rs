@@ -20,6 +20,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::{ProjectId, Slot};
 
+mod shown;
+
+pub use shown::{
+    MAX_REMOTE_SAID, MAX_REPORTED_CHARS, MAX_REPORTED_PATH, MAX_REPORTED_PATHS, for_owner,
+    reported_paths,
+};
+
 /// The most bytes a branch name may have.
 pub const MAX_BRANCH_LEN: usize = 200;
 /// The most `/`-separated parts a branch name may have.
@@ -214,79 +221,6 @@ pub struct Published {
     /// Whether the remote took the push. A refusal changed nothing.
     pub accepted: bool,
     pub remote_said: String,
-}
-
-/// The most paths a report holds.
-pub const MAX_REPORTED_PATHS: usize = 100;
-/// The most characters of one reported path.
-pub const MAX_REPORTED_PATH: usize = 256;
-/// The most characters of one report, its paths together.
-pub const MAX_REPORTED_CHARS: usize = 4096;
-/// The most characters of a remote's answer kept.
-pub const MAX_REMOTE_SAID: usize = 2000;
-
-/// What marks a text cut short.
-const CUT: char = '\u{2026}';
-
-/// Whether `c` is a character a log line must not carry as itself: a control character, or one
-/// that changes how the text around it reads without showing (bidirectional marks and isolates,
-/// zero-width characters, the byte order mark).
-fn hidden(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{00ad}'
-                | '\u{061c}'
-                | '\u{180e}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{206f}'
-                | '\u{feff}'
-                | '\u{fff9}'..='\u{fffb}'
-        )
-}
-
-/// `text` as the owner's log shows it: at most `max` characters, the last a `…` when it was cut,
-/// each [hidden](hidden) character shown as `?`, a newline kept only when `newlines`.
-pub fn for_owner(text: &str, max: usize, newlines: bool) -> String {
-    let mut shown: String = text
-        .chars()
-        .take(max.saturating_add(1))
-        .map(|c| {
-            if hidden(c) && !(newlines && c == '\n') {
-                '?'
-            } else {
-                c
-            }
-        })
-        .collect();
-    if shown.chars().count() > max {
-        shown = shown.chars().take(max.saturating_sub(1)).collect();
-        shown.push(CUT);
-    }
-    shown
-}
-
-/// Paths as a report shows them: each through [`for_owner`] at [`MAX_REPORTED_PATH`] characters,
-/// no newline, at most [`MAX_REPORTED_PATHS`] of them and [`MAX_REPORTED_CHARS`] together. A report
-/// that had more ends with the path `…`.
-pub fn reported_paths<S: AsRef<str>>(paths: impl IntoIterator<Item = S>) -> Vec<String> {
-    let mut shown = Vec::new();
-    let mut room = MAX_REPORTED_CHARS;
-    let mut paths = paths.into_iter().peekable();
-    while let Some(path) = paths.next() {
-        let path = for_owner(path.as_ref(), MAX_REPORTED_PATH, false);
-        let len = path.chars().count();
-        let last = shown.len() == MAX_REPORTED_PATHS - 1 && paths.peek().is_some();
-        if last || len >= room {
-            shown.push(CUT.to_string());
-            return shown;
-        }
-        room -= len;
-        shown.push(path);
-    }
-    shown
 }
 
 /// Why a git call did not go through. Every kind but [`GitError::Failed`] left the owner's
@@ -512,36 +446,6 @@ mod tests {
         ] {
             assert!(!plain_bot_name(bad), "{bad:?}");
         }
-    }
-
-    #[test]
-    fn what_reaches_the_owners_log_shows_no_hidden_character_and_is_bounded() {
-        assert_eq!(
-            for_owner("a\u{1b}[31mb\nc\u{202e}d\u{200b}e", 100, false),
-            "a?[31mb?c?d?e"
-        );
-        assert_eq!(for_owner("a\nb\r", 100, true), "a\nb?");
-        assert_eq!(for_owner("abcdef", 4, false), "abc\u{2026}");
-        assert_eq!(for_owner("abcd", 4, false), "abcd");
-        let long = "x".repeat(40_000);
-        let paths = reported_paths([long.as_str(), "ok\u{2066}"]);
-        assert_eq!(paths.len(), 2);
-        assert_eq!(paths[0].chars().count(), MAX_REPORTED_PATH);
-        assert_eq!(paths[1], "ok?");
-        let many: Vec<String> = (0..1000).map(|i| format!("{i:0>200}")).collect();
-        let shown = reported_paths(&many);
-        let total: usize = shown.iter().map(|p| p.chars().count()).sum();
-        assert!(total <= MAX_REPORTED_CHARS && shown.len() <= MAX_REPORTED_PATHS);
-        assert_eq!(shown.last().map(String::as_str), Some("\u{2026}"));
-        let few: Vec<String> = (0..MAX_REPORTED_PATHS * 2).map(|i| i.to_string()).collect();
-        let shown = reported_paths(&few);
-        assert_eq!(shown.len(), MAX_REPORTED_PATHS);
-        assert_eq!(shown.last().map(String::as_str), Some("\u{2026}"));
-        assert_eq!(reported_paths(&few[..3]), ["0", "1", "2"]);
-        assert_eq!(
-            reported_paths(&few[..MAX_REPORTED_PATHS]),
-            few[..MAX_REPORTED_PATHS]
-        );
     }
 
     #[test]
