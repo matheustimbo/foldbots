@@ -17,7 +17,7 @@ use bytes::Bytes;
 use http::{Request, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper_util::rt::TokioIo;
-use node::{BotId, Exit, ExitConfig, Limits, Upstream, UpstreamAuth};
+use node::{BotId, Exit, ExitConfig, Limits, ModelPolicy, Upstream, UpstreamAuth};
 use serde_json::{Value, json};
 use tokio::net::UnixStream;
 use tokio::sync::oneshot;
@@ -433,6 +433,7 @@ impl Lab {
             upstream: Upstream::new("http://127.0.0.1:9", UpstreamAuth::BotSupplied)
                 .expect("upstream"),
             limits: Limits::default(),
+            policy: ModelPolicy::default(),
         };
         let exit = Exit::open(config, self.broker.clone()).expect("open exit");
         let socket = exit.socket().to_path_buf();

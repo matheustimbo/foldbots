@@ -18,8 +18,8 @@ use hyper::body::{Frame, Incoming};
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use node::{
-    BotId, Credential, CredentialKind, Exit, ExitBody, ExitConfig, Limits, ToolsEndpoint, Upstream,
-    UpstreamAuth, body,
+    BotId, Credential, CredentialKind, Exit, ExitBody, ExitConfig, Limits, ModelPolicy,
+    ToolsEndpoint, Upstream, UpstreamAuth, body,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UnixStream};
@@ -122,11 +122,28 @@ impl Lab {
             dir: self.path(&format!("{bot}-egress")),
             upstream: Upstream::new(origin, auth).expect("upstream"),
             limits: Limits::default(),
+            policy: ModelPolicy::default(),
         }
     }
 
     pub fn exit(&self, bot: &str, origin: &str, tools: &Tools) -> Exit {
         self.exit_with(bot, origin, tools, Limits::default())
+    }
+
+    /// An exit whose bot's model calls may do what `policy` opens.
+    pub fn exit_with_policy(
+        &self,
+        bot: &str,
+        origin: &str,
+        tools: &Tools,
+        policy: ModelPolicy,
+    ) -> Exit {
+        let auth = UpstreamAuth::HostCredential(self.credential(CredentialKind::ApiKey));
+        let config = ExitConfig {
+            policy,
+            ..self.config(bot, origin, auth)
+        };
+        Exit::open(config, tools.clone()).expect("open exit")
     }
 
     pub fn exit_with(&self, bot: &str, origin: &str, tools: &Tools, limits: Limits) -> Exit {
@@ -406,6 +423,15 @@ pub async fn send(socket: &Path, request: Request<Full<Bytes>>) -> Response<Inco
     within("response head", sender.send_request(request))
         .await
         .expect("send request")
+}
+
+/// A model-call body of exactly `len` bytes that the default rule lets through as it is: one
+/// long model name. `len` is at least 12.
+pub fn json_of_len(len: usize) -> Vec<u8> {
+    let mut body = br#"{"model":""#.to_vec();
+    body.extend(std::iter::repeat_n(b'x', len - 12));
+    body.extend_from_slice(br#""}"#);
+    body
 }
 
 pub fn post(target: &str, body: impl Into<Bytes>) -> Request<Full<Bytes>> {
