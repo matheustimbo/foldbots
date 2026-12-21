@@ -1,4 +1,5 @@
-//! The hook files of the owner's hooks folder, read for the files they source or run.
+//! The hook files of the owner's hooks folders: listed, one entry per hook git would run, and,
+//! in a folder inside the project, read for the files they source or run.
 //!
 //! Git runs a hook by its githooks(5) name from `core.hooksPath`, and runs a hook file with no
 //! `#!` line through `sh` (measured: such a hook ran, `exp/a-facts.out`). Every hook file's text
@@ -16,7 +17,12 @@ use std::path::{Path, PathBuf};
 
 use rustix::fs::{FileType, Mode, OFlags};
 
-/// githooks(5), "HOOKS", git 2.56.1.
+use super::derive::digest;
+use super::grade::{Level, Reason};
+use super::{Folder, Judged, What};
+
+/// githooks(5), "HOOKS", git 2.56.1 (`round7/man/githooks.txt`): every name git runs a hook
+/// by, the `p4-*` ones git-p4 runs among them.
 pub const NAMES: [&str; 28] = [
     "applypatch-msg",
     "pre-applypatch",
@@ -63,6 +69,11 @@ pub fn files(folder: &Path) -> Vec<PathBuf> {
 /// A file's text, or why it is not read. Only a regular file is read, opened without waiting
 /// (a FIFO never blocks the launcher), and no more of it than [`MAX_LEN`].
 pub fn shell_text(path: &Path) -> Result<String, &'static str> {
+    String::from_utf8(bytes(path)?).map_err(|_| "a file that is not text")
+}
+
+/// A regular file's bytes, read as [`shell_text`] reads them.
+fn bytes(path: &Path) -> Result<Vec<u8>, &'static str> {
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
     let fd =
         rustix::fs::open(path, flags, Mode::empty()).map_err(|_| "a file that cannot be read")?;
@@ -78,5 +89,65 @@ pub fn shell_text(path: &Path) -> Result<String, &'static str> {
     if bytes.len() as u64 > MAX_LEN {
         return Err("a file larger than the launcher reads");
     }
-    String::from_utf8(bytes).map_err(|_| "a file that is not text")
+    Ok(bytes)
+}
+
+/// The list's entries for one hooks folder: one `warn` entry per hook file, by name, whatever
+/// it is (git skips a hook that is not executable, with a hint: listed anyway); for a configured
+/// folder that runs no hook, one `info` entry: missing, not a folder (`/dev/null`), empty of
+/// hooks, or `None`, an empty `core.hooksPath`. A default folder with no hook has no entry. The digest is of the hook's bytes, so a hook rewritten
+/// during a run is listed as changed.
+pub fn listed(folder: Option<&Path>, kind: Folder) -> Vec<Judged> {
+    let files = folder
+        .filter(|folder| std::fs::metadata(folder).is_ok_and(|m| m.is_dir()))
+        .map(files)
+        .unwrap_or_default();
+    if files.is_empty() && kind == Folder::Default {
+        return Vec::new();
+    }
+    if files.is_empty() {
+        return vec![Judged {
+            what: What::Hook {
+                hook: None,
+                folder: kind,
+            },
+            digest: 0,
+            level: Level::Info,
+        }];
+    }
+    files
+        .iter()
+        .filter_map(|file| {
+            let name = file.file_name()?.to_str()?.to_owned();
+            let digest = match bytes(file) {
+                Ok(bytes) => digest(&bytes),
+                Err(why) => digest(why.as_bytes()),
+            };
+            Some(Judged {
+                what: What::Hook {
+                    hook: Some(name),
+                    folder: kind,
+                },
+                digest,
+                level: Level::Warn {
+                    reason: Reason::Hook,
+                },
+            })
+        })
+        .collect()
+}
+
+/// The entry for a configured folder whose path the launcher cannot read (`%(prefix)/`, a
+/// `~user` this system does not name).
+pub fn unreadable(kind: Folder) -> Judged {
+    Judged {
+        what: What::Hook {
+            hook: None,
+            folder: kind,
+        },
+        digest: 0,
+        level: Level::Warn {
+            reason: Reason::Unreadable,
+        },
+    }
 }

@@ -284,5 +284,25 @@ pub fn kind(key: &str) -> Option<Found> {
         .map(|Key(_, _, _, kind, data)| Found { kind: *kind, data })
 }
 
+/// One key of each row, as `git config --list` prints it: `s` for a subsection, `v` for any
+/// variable.
+#[cfg(test)]
+pub fn examples() -> Vec<(String, Kind)> {
+    KEYS.iter()
+        .map(|Key(section, sub, variable, kind, _)| {
+            let variable = match *variable {
+                "*" => "v",
+                v => v,
+            };
+            let key = match sub {
+                Sub::No => format!("{section}.{variable}"),
+                Sub::Any | Sub::Either => format!("{section}.s.{variable}"),
+                Sub::Prefix(prefix) => format!("{section}.{prefix}s.{variable}"),
+            };
+            (key, *kind)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests;

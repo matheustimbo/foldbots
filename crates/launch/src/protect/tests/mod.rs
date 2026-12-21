@@ -2,7 +2,9 @@
 
 mod husky;
 mod landing;
+mod listed;
 mod paths;
+mod property;
 mod table;
 
 use std::os::unix::fs::symlink;
@@ -10,9 +12,37 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::{
-    Entry, Judged, Protected, Reason, Report, Reported, Why, find, is_bool, parse, pathname, paths,
+    Ask, Entry, Folder, Judged, Level, Listed, Protected, Reason, Report, What, Why, is_bool,
+    parse, pathname, paths,
 };
-use crate::owner::tests::lab_git;
+use crate::owner::{Error, Git, tests::lab_git};
+
+/// [`super::find`] with no place the bot writes besides the project.
+pub fn find(
+    git: &Git,
+    project: &Path,
+    engine: &[String],
+    inert: &[String],
+) -> Result<Report, Error> {
+    let ask = Ask {
+        engine,
+        inert,
+        bot: &[],
+    };
+    super::find(git, project, &ask)
+}
+
+fn warn(reason: Reason) -> Level {
+    Level::Warn { reason }
+}
+
+/// The config entry of `key`, if the list has one.
+pub fn level_of(report: &Report, key: &str) -> Option<Level> {
+    report.listed.iter().find_map(|l| match &l.what {
+        What::Config { key: k, .. } if k.eq_ignore_ascii_case(key) => Some(l.level),
+        _ => None,
+    })
+}
 
 fn entry(origin: &str, key: &str, value: &str) -> Entry {
     Entry {
@@ -88,8 +118,16 @@ fn protected_paths(report: &Report) -> Vec<String> {
     paths(&report.protected)
 }
 
-fn reported_keys(report: &Report) -> Vec<&str> {
-    let mut keys: Vec<&str> = report.reported.iter().map(|u| u.key.as_str()).collect();
+/// The config keys graded `warn`, once each.
+fn warned_keys(report: &Report) -> Vec<&str> {
+    let mut keys: Vec<&str> = report
+        .listed
+        .iter()
+        .filter_map(|l| match (&l.what, l.level) {
+            (What::Config { key, .. }, Level::Warn { .. }) => Some(key.as_str()),
+            _ => None,
+        })
+        .collect();
     keys.dedup();
     keys
 }
@@ -142,32 +180,44 @@ fn a_boolean_runs_nothing_and_anything_else_is_a_command() {
     assert_eq!(protected_paths(&owner.find()), ["pg"]);
 }
 
-/// A1: each value is quiet or reported, by key and origin, never by value.
+/// A1: each value is listed by key and origin, never by value, with its grade.
 #[test]
-fn each_value_is_quiet_or_reported_by_key_and_origin() {
+fn each_value_is_listed_by_key_and_origin_with_its_grade() {
     let owner = Owner::new();
     owner.config(
         "[core]\n\tpager = ./pager --x\n\teditor = /usr/bin/vi\n[alias]\n\tx = !./run $SECRET_LAB\n",
     );
     let report = owner.find();
     assert_eq!(protected_paths(&report), ["pager", "run"]);
-    let reported = |key: &str, reason| Reported {
-        key: key.into(),
-        origin: "file:.git/config".into(),
-        reason,
+    let listed = |key: &str, level| Listed {
+        what: What::Config {
+            key: key.into(),
+            origin: "file:.git/config".into(),
+        },
+        level,
     };
     assert_eq!(
-        report.reported,
+        report.listed,
         [
-            reported("alias.x", Reason::ShellLine),
-            reported("core.pager", Reason::ProjectFile),
+            listed("alias.x", warn(Reason::ShellLine)),
+            listed("core.editor", Level::Info),
+            listed("core.pager", warn(Reason::ProjectFile)),
         ]
     );
-    let json = report.json(None).unwrap();
-    assert!(!json.contains("SECRET_LAB"), "{json}");
-    assert!(!json.contains("\"value\""), "{json}");
-    assert!(json.contains("\"format\":4"), "{json}");
-    assert!(json.contains("\"reason\":\"runs a shell line\""), "{json}");
+    let json: serde_json::Value = serde_json::from_str(&report.json(None).unwrap()).unwrap();
+    assert!(!json.to_string().contains("SECRET_LAB"), "{json}");
+    assert!(!json.to_string().contains("\"value\""), "{json}");
+    assert_eq!(json["format"], 5);
+    assert_eq!(
+        json["listed"],
+        serde_json::json!([
+            {"key": "alias.x", "origin": "file:.git/config", "level": "warn",
+                "reason": "runs a shell line"},
+            {"key": "core.editor", "origin": "file:.git/config", "level": "info"},
+            {"key": "core.pager", "origin": "file:.git/config", "level": "warn",
+                "reason": "runs a project file"},
+        ])
+    );
 }
 
 /// A2: git reads a `!` only as a value's first character (an alias with a space before its
@@ -194,10 +244,7 @@ fn a_word_naming_the_root_protects_the_rest() {
         "\tfmt = !prettier --write .\n",
     ));
     let report = owner.find();
-    assert_eq!(
-        reported_keys(&report),
-        ["alias.fmt", "alias.in", "alias.top"]
-    );
+    assert_eq!(warned_keys(&report), ["alias.fmt", "alias.in", "alias.top"]);
     assert_eq!(
         protected_paths(&report),
         ["cd", "prettier", "sub", "x", "y"]
@@ -222,7 +269,7 @@ fn words_name_files_and_folders_that_exist_or_not() {
         ["%f", "bin", "myeditor", "mypager", "tool", "tools"]
     );
     assert_eq!(
-        reported_keys(&report),
+        warned_keys(&report),
         ["alias.p", "core.editor", "core.pager", "filter.x.clean"]
     );
 }
@@ -294,25 +341,30 @@ fn the_surveyed_keys_name_what_they_run() {
             "smtp"
         ]
     );
-    // Not reported: the SMTP host and the tool names, which run nothing of their own.
+    // Every key of the table is listed, the SMTP host and the tool names too: `warn`, since no
+    // class grades them `info`.
     assert_eq!(
-        reported_keys(&report),
+        warned_keys(&report),
         [
             "browser.ff.path",
             "credential.helper",
             "credential.https://e.invalid.helper",
             "credential.https://f.invalid.helper",
             "gpg.program",
+            "help.browser",
             "lfs.customtransfer.t.path",
             "lfs.extension.e.clean",
             "man.k.cmd",
+            "man.viewer",
             "remote.origin.url",
             "sendemail.sendmailcmd",
+            "sendemail.smtpserver",
             "sendemail.work.smtpserver",
             "submodule.s.url",
             "svn.authorsprog",
             "tar.lab.command",
-            "url.ext::x.insteadof"
+            "url.ext::x.insteadof",
+            "web.browser"
         ]
     );
 }
@@ -364,7 +416,8 @@ fn included_and_global_config_is_read() {
 }
 
 /// A9: the report after a run names the paths the config names now and did not before, and
-/// each value reported now that was not: new, quiet before, or with other bytes.
+/// each entry listed now that was not with the same bytes and as good a grade: new, other
+/// bytes, or worse.
 #[test]
 fn a_recheck_reports_what_changed() {
     let config = |path: &str| Protected {
@@ -374,33 +427,38 @@ fn a_recheck_reports_what_changed() {
             origin: "file:.git/config".into(),
         },
     };
-    let judged = |key: &str, digest, reported: bool| Judged {
-        key: key.into(),
-        origin: "file:.git/config".into(),
+    let judged = |key: &str, digest, level| Judged {
+        what: What::Config {
+            key: key.into(),
+            origin: "file:.git/config".into(),
+        },
         digest,
-        reason: reported.then_some(Reason::ShellLine),
+        level,
     };
     let report = |protected, judged: Vec<Judged>| Report {
         protected,
-        reported: super::reported(judged.iter()),
+        listed: super::listed(judged.iter()),
         judged,
     };
+    let shell = warn(Reason::ShellLine);
     let before = report(
         vec![config("a")],
         vec![
-            judged("alias.old", 1, true),
-            judged("core.pager", 2, false),
-            judged("alias.same", 3, true),
+            judged("alias.old", 1, shell),
+            judged("core.pager", 2, Level::Info),
+            judged("alias.same", 3, shell),
+            judged("alias.better", 7, shell),
         ],
     );
     let after = report(
         vec![config("a"), config("b")],
         vec![
-            judged("alias.old", 1, true),
-            judged("core.pager", 2, true),
-            judged("alias.same", 4, true),
-            judged("alias.new", 5, true),
-            judged("alias.quiet", 6, false),
+            judged("alias.old", 1, shell),
+            judged("core.pager", 2, shell),
+            judged("alias.same", 4, shell),
+            judged("alias.new", 5, shell),
+            judged("alias.info", 6, Level::Info),
+            judged("alias.better", 7, Level::Info),
         ],
     );
     let json: serde_json::Value =
@@ -409,13 +467,18 @@ fn a_recheck_reports_what_changed() {
         json["changed"],
         serde_json::json!([{"path": "b", "reason": "config", "key": "core.pager", "origin": "file:.git/config"}])
     );
-    let item = |key: &str| serde_json::json!({"key": key, "origin": "file:.git/config", "reason": "runs a shell line"});
+    let item = |key: &str| serde_json::json!({"key": key, "origin": "file:.git/config", "level": "warn", "reason": "runs a shell line"});
     assert_eq!(
-        json["changed_reported"],
-        serde_json::json!([item("alias.new"), item("alias.same"), item("core.pager")]),
-        "new, other bytes, and quiet before"
+        json["changed_listed"],
+        serde_json::json!([
+            {"key": "alias.info", "origin": "file:.git/config", "level": "info"},
+            item("alias.new"),
+            item("alias.same"),
+            item("core.pager")
+        ]),
+        "new, other bytes, and info before; not the same, nor one graded better"
     );
-    assert_eq!(json["format"], 4);
+    assert_eq!(json["format"], 5);
     assert_eq!(json["protected"].as_array().map(Vec::len), Some(1));
     assert!(!json.to_string().contains("digest"), "{json}");
     let failed: serde_json::Value = serde_json::from_str(
@@ -428,7 +491,7 @@ fn a_recheck_reports_what_changed() {
     assert!(!before.json(None).unwrap().contains("changed"));
 }
 
-/// The same key, origin and reason with other bytes is a change: the digest is of the value.
+/// The same key, origin and grade with other bytes is a change: the digest is of the value.
 #[test]
 fn a_value_whose_bytes_change_is_reported_as_changed() {
     let owner = Owner::new();
@@ -439,12 +502,12 @@ fn a_value_whose_bytes_change_is_reported_as_changed() {
         serde_json::from_str(&before.json(Some(&Ok(owner.find()))).unwrap()).unwrap();
     assert_eq!(json["changed"], serde_json::json!([]));
     assert_eq!(
-        json["changed_reported"],
-        serde_json::json!([{"key": "alias.x", "origin": "file:.git/config", "reason": "runs a shell line"}])
+        json["changed_listed"],
+        serde_json::json!([{"key": "alias.x", "origin": "file:.git/config", "level": "warn", "reason": "runs a shell line"}])
     );
     let same: serde_json::Value =
         serde_json::from_str(&before.json(Some(&Ok(before.clone()))).unwrap()).unwrap();
-    assert_eq!(same["changed_reported"], serde_json::json!([]));
+    assert_eq!(same["changed_listed"], serde_json::json!([]));
 }
 
 #[test]

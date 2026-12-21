@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 
-use super::{Owner, protected_paths, reported_keys};
+use super::{Owner, protected_paths, warned_keys};
 
 fn bytes(name: &[u8]) -> &OsStr {
     OsStr::from_bytes(name)
@@ -34,7 +34,7 @@ fn a_hook_file_that_is_a_link_protects_its_target() {
             "scripts/pre-commit.sh"
         ]
     );
-    assert_eq!(reported_keys(&report), ["core.hookspath"]);
+    assert_eq!(warned_keys(&report), ["core.hookspath"]);
 }
 
 /// A link whose name is not UTF-8 is never dropped: the folder that holds it is protected, and
@@ -53,7 +53,7 @@ fn a_link_named_in_bytes_that_are_not_utf8_protects_its_folder() {
     owner.git(&["config", "core.hooksPath", "hooks"]);
     let report = owner.find();
     assert_eq!(protected_paths(&report), ["hooks", "real-hooks", "sub"]);
-    assert_eq!(reported_keys(&report), ["core.hookspath"]);
+    assert_eq!(warned_keys(&report), ["core.hookspath"]);
 }
 
 /// A link whose target is not UTF-8 never ends outside: here the target sits at the project
@@ -65,7 +65,7 @@ fn a_link_target_that_is_not_utf8_is_reported() {
     owner.config("[filter \"x\"]\n\tclean = ./tool %f\n");
     let report = owner.find();
     assert_eq!(protected_paths(&report), ["%f", "tool"]);
-    assert_eq!(reported_keys(&report), ["filter.x.clean"]);
+    assert_eq!(warned_keys(&report), ["filter.x.clean"]);
 }
 
 /// A hook longer than the launcher reads is not read in part; one line shorter, it is read. The
@@ -82,7 +82,7 @@ fn a_hook_past_the_reading_limit_is_not_read() {
         protected_paths(&report),
         ["hooks", "hooks/pre-commit", "hooks/pre-push", "y"]
     );
-    assert_eq!(reported_keys(&report), ["core.hookspath"]);
+    assert_eq!(warned_keys(&report), ["core.hookspath"]);
 }
 
 /// A hook that is a FIFO is not read, and reading it does not wait for a writer.
@@ -114,7 +114,7 @@ fn a_hook_that_is_no_regular_file_is_skipped_without_blocking() {
     }
     let (_owner, report) = finder.join().unwrap();
     assert_eq!(protected_paths(&report), ["hooks", "hooks/pre-commit"]);
-    assert_eq!(reported_keys(&report), ["core.hookspath"]);
+    assert_eq!(warned_keys(&report), ["core.hookspath"]);
 }
 
 /// An absolute path that ends outside the project but passes through a link inside it is
@@ -127,7 +127,7 @@ fn a_path_through_a_link_in_the_project_is_reported() {
     let through = owner.project.join("out/hooks");
     owner.git(&["config", "core.hooksPath", through.to_str().unwrap()]);
     let report = owner.find();
-    assert_eq!(reported_keys(&report), ["core.hookspath"]);
+    assert_eq!(warned_keys(&report), ["core.hookspath"]);
     assert_eq!(protected_paths(&report), ["out"]);
 }
 

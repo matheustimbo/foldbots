@@ -12,7 +12,7 @@
 //! `.husky/_` alone leaves writable: `the_hook_a_commit_runs_is_the_parents` shows a commit
 //! running it.
 
-use super::{Owner, protected_paths};
+use super::{Owner, protected_paths, warned_keys};
 
 /// `.husky/_/h`, husky 9.1's `husky` script.
 pub const H: &str = include_str!("../../../tests/fixtures/husky9/h");
@@ -63,13 +63,10 @@ fn a_husky_folder_protects_its_parent_and_what_its_hooks_run() {
     for expected in [".husky", ".husky/_", "node_modules"] {
         assert!(paths.iter().any(|p| p == expected), "{expected}: {paths:?}");
     }
+    assert_eq!(warned_keys(&report), ["core.hookspath"]);
     assert_eq!(
-        report.reported,
-        [super::Reported {
-            key: "core.hookspath".into(),
-            origin: "file:.git/config".into(),
-            reason: super::Reason::ProjectFile,
-        }]
+        super::level_of(&report, "core.hookspath"),
+        Some(super::warn(super::Reason::ProjectFile))
     );
 }
 
@@ -94,7 +91,7 @@ fn a_hook_folder_not_named_underscore_protects_itself_alone() {
         ]
     );
     assert_eq!(
-        report.reported.iter().map(|r| r.reason).collect::<Vec<_>>(),
-        [super::Reason::ProjectFile]
+        super::level_of(&report, "core.hookspath"),
+        Some(super::warn(super::Reason::ProjectFile))
     );
 }

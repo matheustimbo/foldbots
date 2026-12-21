@@ -1,5 +1,5 @@
-//! One config value at a time: whether the owner is told about it (`inert`), and the paths it
-//! names, protected as a best effort whatever the verdict.
+//! One config value at a time: its grade (`grade`), and the paths it names, protected as a best
+//! effort whatever the grade; then the hooks git would run.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -9,12 +9,12 @@ use std::sync::OnceLock;
 
 use gitfilter::policy::ProjectPath;
 
+use super::grade::{Grader, Level, Reason};
 use super::hooks;
-use super::inert::{self, Reason, Verdict};
 use super::keys::{self, Kind};
 use super::shell::{self, Context, Named, Role};
 use super::walk::{End, walk};
-use super::{Entry, Judged, Protected, Why};
+use super::{Entry, Folder, Judged, Protected, What, Why};
 use crate::owner::{Error, error};
 
 /// What the owner's config makes the launcher protect, as it is read.
@@ -24,8 +24,11 @@ pub struct Deriver<'a> {
     /// The same root with every link resolved.
     real: PathBuf,
     home: &'a Path,
-    /// The owner's own inert programs.
+    /// The owner's own pagers and editors.
     inert: &'a [String],
+    /// The folders the bot writes, as they resolve.
+    bot: &'a [PathBuf],
+    builtins: &'a BTreeSet<String>,
     pub protected: BTreeSet<Protected>,
     pub judged: Vec<Judged>,
     /// Something the current value names could not be protected.
@@ -37,7 +40,13 @@ pub struct Deriver<'a> {
 }
 
 impl<'a> Deriver<'a> {
-    pub fn new(root: &'a Path, home: &'a Path, inert: &'a [String]) -> Result<Deriver<'a>, Error> {
+    pub fn new(
+        root: &'a Path,
+        home: &'a Path,
+        inert: &'a [String],
+        bot: &'a [PathBuf],
+        builtins: &'a BTreeSet<String>,
+    ) -> Result<Deriver<'a>, Error> {
         let real = root
             .canonicalize()
             .map_err(|e| error!("cannot resolve {}: {e}", root.display()))?;
@@ -46,6 +55,8 @@ impl<'a> Deriver<'a> {
             real,
             home,
             inert,
+            bot,
+            builtins,
             protected: BTreeSet::new(),
             judged: Vec::new(),
             failed: false,
@@ -67,71 +78,79 @@ impl<'a> Deriver<'a> {
         std::mem::take(&mut self.includes)
     }
 
-    /// One entry: its verdict, then the paths it names. A value whose paths could not all be
-    /// protected is reported even when its form is quiet.
+    fn grader(&self) -> Grader<'_> {
+        Grader {
+            root: self.root,
+            real: &self.real,
+            home: self.home,
+            bot: self.bot,
+            inert: self.inert,
+            builtins: self.builtins,
+        }
+    }
+
+    /// One entry: its grade, then the paths it names. An empty value, a key with no value and
+    /// a boolean where the key takes one run nothing and are not listed. A value whose paths
+    /// could not all be protected is graded `warn` whatever its form.
     pub fn entry(&mut self, entry: &Entry) -> Result<(), Error> {
         let (Some(found), Some(value)) = (keys::kind(&entry.key), entry.value.as_deref()) else {
             return Ok(());
         };
+        if value.is_empty() || (found.kind == Kind::CommandOrBool && is_bool(value)) {
+            return Ok(());
+        }
         self.failed = false;
-        let verdict = self.verdict(entry, found.kind, value);
+        let base = match found.kind {
+            Kind::Include => including_folder(self.root, &entry.origin),
+            _ => self.root.to_path_buf(),
+        };
+        let level = self.grader().grade(&entry.key, found.kind, value, &base);
         self.value(entry, &entry.key, Some(value), 0)?;
-        let reason = match verdict {
-            Some(reason) => Some(reason),
-            None => self.failed.then_some(Reason::Unreadable),
+        let level = match self.failed {
+            true => level.max(Level::Warn {
+                reason: Reason::Unreadable,
+            }),
+            false => level,
         };
         self.judged.push(Judged {
-            key: entry.key.clone(),
-            origin: entry.origin.clone(),
-            digest: digest(value),
-            reason,
+            what: What::Config {
+                key: entry.key.clone(),
+                origin: entry.origin.clone(),
+            },
+            digest: digest(value.as_bytes()),
+            level,
         });
         Ok(())
     }
 
-    /// Why the owner is told about `value`, or `None` when it is quiet (`inert`).
-    fn verdict(&self, entry: &Entry, kind: Kind, value: &str) -> Option<Reason> {
-        let verdict = match kind {
-            Kind::Path | Kind::Hooks | Kind::Include if !inert::path(value) => {
-                Verdict::Reported(Reason::Unreadable)
-            }
-            Kind::Path | Kind::Hooks | Kind::Include => match pathname(value, self.home) {
-                Ok(Some(path)) if kind == Kind::Include => {
-                    Verdict::Outside(including_folder(self.root, &entry.origin).join(path))
-                }
-                Ok(Some(path)) => Verdict::Outside(self.root.join(path)),
-                Ok(None) => Verdict::Quiet,
-                Err(_) => Verdict::Reported(Reason::Unreadable),
-            },
-            Kind::Program => inert::program(value, self.inert),
-            Kind::SmtpServer if value.starts_with('/') => inert::program(value, self.inert),
-            Kind::Command => inert::command(value, self.inert),
-            Kind::CommandOrBool if !is_bool(value) => inert::command(value, self.inert),
-            Kind::BangCommand => match value.strip_prefix('!') {
-                Some(line) => inert::command(line, self.inert),
-                None => Verdict::Quiet,
-            },
-            Kind::Alias => inert::alias(value, self.inert),
-            Kind::Credential => inert::credential(value, self.inert),
-            Kind::Url => inert::url(value),
-            Kind::UrlBase => match keys::parts(&entry.key).and_then(|p| p.subsection) {
-                Some(base) => inert::url(base),
-                None => Verdict::Reported(Reason::Unreadable),
-            },
-            Kind::Helper | Kind::Arguments => Verdict::Reported(Reason::NotInert),
-            Kind::SmtpServer | Kind::Tool | Kind::CommandOrBool => Verdict::Quiet,
+    /// The hooks git would run: every hook file in each folder a `core.hooksPath` value names,
+    /// and in `default` unless the last value the config sets (`active`) names a folder. An
+    /// empty `core.hooksPath` runs no hook (measured, `round7/exp/empty-hookspath.out`).
+    pub fn hooks(&mut self, values: &[String], active: Option<&str>, default: Option<PathBuf>) {
+        let mut folders = BTreeSet::new();
+        for value in values {
+            let folder = match pathname(value, self.home) {
+                Ok(Some(path)) => Some(Some(self.root.join(path))),
+                Ok(None) if value.is_empty() => Some(None),
+                Ok(None) => continue,
+                Err(_) => None,
+            };
+            folders.insert(folder);
+        }
+        for folder in folders {
+            let judged = match folder {
+                Some(path) => hooks::listed(path.as_deref(), Folder::Configured),
+                None => vec![hooks::unreadable(Folder::Configured)],
+            };
+            self.judged.extend(judged);
+        }
+        let default_runs = match active {
+            None => true,
+            Some(value) => !value.is_empty() && matches!(pathname(value, self.home), Ok(None)),
         };
-        match verdict {
-            Verdict::Quiet => None,
-            Verdict::Reported(reason) => Some(reason),
-            // Through a link in the project, the end is only as fixed as that link.
-            Verdict::Outside(path) => match walk(&self.real, &path) {
-                walked if !walked.links.is_empty() => Some(Reason::ProjectFile),
-                walked => match walked.end {
-                    End::Outside => None,
-                    End::Inside(_) | End::Root => Some(Reason::ProjectFile),
-                },
-            },
+        if let Some(default) = default.filter(|_| default_runs) {
+            self.judged
+                .extend(hooks::listed(Some(&default), Folder::Default));
         }
     }
 
@@ -407,7 +426,7 @@ pub fn is_bool(value: &str) -> bool {
 
 /// A value's bytes as a digest, in memory only: the same random key for every read of this
 /// process, so a run's two reads compare and no one can aim a value at a known digest.
-fn digest(value: &str) -> u64 {
+pub fn digest(value: &[u8]) -> u64 {
     static KEY: OnceLock<RandomState> = OnceLock::new();
     KEY.get_or_init(RandomState::new).hash_one(value)
 }

@@ -56,13 +56,14 @@ pub struct Settings {
     /// the host who can read their environment reads it: put no secret in it.
     #[serde(default)]
     pub label: Option<String>,
-    /// Refuse to run while any value of the owner's git config is reported: one the launcher
-    /// cannot prove runs nothing from the project (`protect`). Off by default; `plan` and
-    /// `protected.json` report them either way.
+    /// Refuse to start while any entry of the list (`protect`) is graded `warn`: a value of the
+    /// owner's git config, or a hook, that is not one of the short list of forms graded `info`.
+    /// Off by default; `plan` and `protected.json` list every entry either way.
     #[serde(default)]
-    pub refuse_reported: bool,
-    /// Programs the owner adds to the launcher's inert list, by name: a config value that runs
-    /// one of them alone, with no option word, is not reported. A name holds no `/`.
+    pub refuse_warn: bool,
+    /// Pagers and editors the owner adds to the `info` grade, by name: a `core.pager`,
+    /// `pager.<cmd>`, `core.editor` or `sequence.editor` that runs one of them alone, with no
+    /// option word, is graded `info`. It extends no other class. A name holds no `/`.
     #[serde(default)]
     pub inert_programs: Vec<String>,
     pub tools: Tools,
@@ -102,6 +103,30 @@ impl Settings {
 
     pub fn private(&self) -> Private<'_> {
         Private(&self.private)
+    }
+
+    /// The folders the bot writes besides the project, as they resolve: the launcher's folder,
+    /// the state and the socket's folder.
+    pub fn bot_places(&self) -> Result<Vec<PathBuf>, Error> {
+        let socket_dir = self
+            .socket
+            .parent()
+            .ok_or_else(|| error!("the socket {} has no folder", self.socket.display()))?;
+        [self.private.as_path(), &self.state, socket_dir]
+            .into_iter()
+            .map(canonical)
+            .collect()
+    }
+
+    /// What the owner's config lists and makes the launcher protect ([`crate::protect::find`]).
+    pub fn find(&self) -> Result<crate::protect::Report, Error> {
+        let bot = self.bot_places()?;
+        let ask = crate::protect::Ask {
+            engine: &self.protect,
+            inert: &self.inert_programs,
+            bot: &bot,
+        };
+        crate::protect::find(&self.git(), &self.project, &ask)
     }
 
     /// Paths absolute, the launcher's folder private to this user and apart from every folder
@@ -184,11 +209,7 @@ impl Settings {
         }
         check_path(&self.path)?;
         let bot = crate::tools::Writes {
-            places: vec![
-                private.clone(),
-                canonical(&self.state)?,
-                canonical(socket_dir)?,
-            ],
+            places: self.bot_places()?,
             project: canonical(&self.project)?,
             own: private.join("mnt"),
         };

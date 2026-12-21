@@ -1,10 +1,10 @@
-//! Every reviewer case of the three rounds: each value is reported, never quiet, and where the
-//! reader finds the file the line runs, that file (or a folder above it) is protected. Protection
-//! is a best effort; the report is the guarantee.
+//! Every reviewer case of the earlier rounds: each value is listed `warn`, and where the reader
+//! finds the file the line runs, that file (or a folder above it) is protected. Protection is a
+//! best effort; the list is the guarantee.
 
 use std::path::Path;
 
-use super::{Owner, protected_paths};
+use super::{Level, Owner, level_of, protected_paths};
 
 /// A config key, its value, and paths the reader finds (each, or a folder above it, protected).
 struct Case(&'static str, &'static str, &'static [&'static str]);
@@ -115,19 +115,15 @@ const CASES: &[Case] = &[
 ];
 
 #[test]
-fn every_reviewer_case_is_reported() {
+fn every_reviewer_case_is_listed_warn() {
     let mut wrong = Vec::new();
     for Case(key, value, found) in CASES {
         let owner = Owner::new();
         owner.git(&["config", key, value]);
         let report = owner.find();
         let protected = protected_paths(&report);
-        if !report
-            .reported
-            .iter()
-            .any(|r| r.key.eq_ignore_ascii_case(key))
-        {
-            wrong.push(format!("{key} = {value}: not reported: {report:?}"));
+        if !matches!(level_of(&report, key), Some(Level::Warn { .. })) {
+            wrong.push(format!("{key} = {value}: not listed warn: {report:?}"));
         }
         for path in *found {
             let covered = protected.iter().any(|p| Path::new(path).starts_with(p));
@@ -141,29 +137,38 @@ fn every_reviewer_case_is_reported() {
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
 
-/// Each quiet form through the whole derivation, and its near misses reported.
+/// Each `info` form through the whole derivation, listed once with `info`; its near misses
+/// listed `warn`.
 #[test]
-fn quiet_forms_stay_quiet_and_near_misses_are_reported() {
+fn info_forms_are_listed_info_and_near_misses_warn() {
     let owner = Owner::new();
-    let quiet = [
+    let info = [
         ("core.pager", "less -FRX"),
         ("core.editor", "vi"),
-        ("core.editor", "/usr/bin/vim"),
+        ("sequence.editor", "/usr/bin/nvim"),
         ("credential.helper", "cache --timeout=3600"),
-        ("credential.helper", ""),
         ("gpg.program", "gpg"),
         ("alias.lg", "log --oneline --graph"),
         ("core.excludesfile", "~/.gitignore"),
         ("core.attributesfile", "/etc/gitattributes"),
         ("core.hookspath", "/etc/git/hooks"),
         ("remote.origin.url", "https://example.invalid/r.git"),
-        ("core.fsmonitor", "true"),
     ];
-    for (key, value) in quiet {
-        owner.git(&["config", "--add", key, value]);
+    for (key, value) in info {
+        owner.git(&["config", key, value]);
     }
+    owner.git(&["config", "core.fsmonitor", "true"]);
+    owner.git(&["config", "credential.https://e.invalid.helper", ""]);
     let report = owner.find();
-    assert_eq!(report.reported, [], "quiet forms: {report:?}");
+    let configs: Vec<_> = report
+        .listed
+        .iter()
+        .filter(|l| matches!(l.what, super::What::Config { .. }))
+        .collect();
+    assert_eq!(configs.len(), info.len(), "{report:?}");
+    for (key, _) in info {
+        assert_eq!(level_of(&report, key), Some(Level::Info), "{key}");
+    }
 
     let near = [
         ("core.pager", "less ./x"),
@@ -178,7 +183,6 @@ fn quiet_forms_stay_quiet_and_near_misses_are_reported() {
         ("core.excludesfile", ".gitignore"),
         ("core.hookspath", "hooks"),
         ("include.path", "../conf"),
-        ("core.hookspath", "/etc/git/my hooks"),
         ("submodule.s.update", "!./up.sh"),
         // A colon after a slash is a local path to git, before one it is ssh
         // (`round6/exp/url-colon.out`).
@@ -187,21 +191,30 @@ fn quiet_forms_stay_quiet_and_near_misses_are_reported() {
     for (key, value) in near {
         let owner = Owner::new();
         owner.git(&["config", key, value]);
-        assert_eq!(owner.find().reported.len(), 1, "{key} = {value}");
+        assert!(
+            matches!(level_of(&owner.find(), key), Some(Level::Warn { .. })),
+            "{key} = {value}"
+        );
     }
 }
 
-/// An owner's own inert program, from the settings: alone it is quiet, with a word it is not.
+/// An owner's own pager or editor, from the settings: alone it is `info`, with a word it is not.
 #[test]
-fn the_owners_list_extends_the_inert_programs() {
+fn the_owners_list_extends_the_info_editors() {
     let owner = Owner::new();
     owner.git(&["config", "core.editor", "nano"]);
     let git = crate::owner::tests::lab_git(&owner.home);
     let extra = ["nano".to_owned()];
     let found = super::find(&git, &owner.project, &[], &extra).unwrap();
-    assert_eq!(found.reported, []);
-    assert_eq!(owner.find().reported.len(), 1, "not on the list by default");
+    assert_eq!(level_of(&found, "core.editor"), Some(Level::Info));
+    assert!(matches!(
+        level_of(&owner.find(), "core.editor"),
+        Some(Level::Warn { .. })
+    ));
     owner.git(&["config", "core.editor", "nano -R"]);
     let found = super::find(&git, &owner.project, &[], &extra).unwrap();
-    assert_eq!(found.reported.len(), 1, "an option word");
+    assert!(matches!(
+        level_of(&found, "core.editor"),
+        Some(Level::Warn { .. })
+    ));
 }

@@ -325,13 +325,7 @@ pub mod tools;
 /// The paths the filter would protect in the settings' project, and why, as JSON. Changes
 /// nothing.
 pub fn plan(settings: &settings::Settings) -> Result<String, owner::Error> {
-    let git = settings.git();
-    owner::read(&git, &settings.project)?;
-    let report = protect::find(
-        &git,
-        &settings.project,
-        &settings.protect,
-        &settings.inert_programs,
-    )?;
+    owner::read(&settings.git(), &settings.project)?;
+    let report = settings.find()?;
     report.json(None)
 }

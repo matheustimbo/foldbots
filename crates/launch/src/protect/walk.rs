@@ -32,6 +32,8 @@ pub struct Walked {
     pub end: End,
     /// Where the walk ended, absolute, every link followed.
     pub resolved: PathBuf,
+    /// Every path the walk looked at, in order: each folder it passed, each link it read.
+    pub visited: Vec<PathBuf>,
 }
 
 /// Walks `path`, absolute, against the project at `root`, which must be canonical.
@@ -40,17 +42,20 @@ pub fn walk(root: &Path, path: &Path) -> Walked {
     let mut at = PathBuf::from("/");
     let mut links = Vec::new();
     let mut followed = 0;
+    let mut visited = Vec::new();
     while let Some(part) = pending.pop_front() {
         if part == ".." {
             at.pop();
             continue;
         }
         let next = at.join(&part);
+        visited.push(next.clone());
         let Ok(meta) = std::fs::symlink_metadata(&next) else {
             return Walked {
                 links,
                 end: end(root, &next),
                 resolved: next,
+                visited,
             };
         };
         if !meta.file_type().is_symlink() {
@@ -70,6 +75,7 @@ pub fn walk(root: &Path, path: &Path) -> Walked {
                     links,
                     end: End::Outside,
                     resolved: next,
+                    visited,
                 };
             }
         };
@@ -84,6 +90,7 @@ pub fn walk(root: &Path, path: &Path) -> Walked {
         links,
         end: end(root, &at),
         resolved: at,
+        visited,
     }
 }
 
