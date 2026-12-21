@@ -10,12 +10,13 @@ Code, comments, commit messages, and docs in this repository are in English.
 mise run check      # cargo fmt --check, cargo clippy -D warnings, unit tests
 mise run fetch-t3   # download and verify the pinned stable T3 Code into .cache/t3/
 mise run contract   # contract tests against every binary in T3_BINS
+mise run jail       # the sandbox against a hostile probe, with and without the jail
 mise run client-contract-gen    # regenerate schema.json, fixtures, and the TypeScript and Dart packages
 mise run client-contract-check  # client contract: generator tests, up to date, type checks, round trip
 mise run gitfilter  # mount tests of crates/gitfilter: every known route through a real FUSE mount
 ```
 
-Run `mise run check` before every commit. Run `mise run contract` before every push that touches `crates/t3-adapter`. CI runs the contract suite on every pull request and push to `main`, against the pinned stable binary only. The installed `t3` is checked only by your local run. Run `mise run client-contract-check` before every push that touches `crates/client-contract` or `packages/`. Run `mise run gitfilter` before every commit that touches `crates/gitfilter`. It needs `/dev/fuse`, a set-user-ID `fusermount3` 3.15 or newer, and unprivileged user namespaces unless `FOLDBOTS_GITFILTER_CASEFOLD` names a folder on a casefold filesystem, and fails with the fix when one is missing.
+Run `mise run check` before every commit. Run `mise run contract` before every push that touches `crates/t3-adapter`. CI runs the contract suite on every pull request and push to `main`, against the pinned stable binary only. The installed `t3` is checked only by your local run. Run `mise run client-contract-check` before every push that touches `crates/client-contract` or `packages/`. Run `mise run gitfilter` before every commit that touches `crates/gitfilter`. It needs `/dev/fuse`, a set-user-ID `fusermount3` 3.15 or newer, and unprivileged user namespaces unless `FOLDBOTS_GITFILTER_CASEFOLD` names a folder on a casefold filesystem, and fails with the fix when one is missing. Run `mise run jail` before every push that touches `crates/jail`; it needs bubblewrap and unprivileged user namespaces, and fails with the reason when the host has neither.
 
 `mise run contract` tests the T3 Code API. The client contract is a different thing: the wire between this project's service and its clients. Its rules are in `crates/client-contract/README.md`. Never edit generated files or recorded fixtures by hand.
 
@@ -35,6 +36,7 @@ Contract tests start real T3 Code servers. These rules have no exception.
 Changes under these paths need a full independent review before push. The list grows as the crates appear.
 
 - Confinement launchers and anything that builds a sandbox command line
+- `crates/jail`: the bubblewrap jail that confines a bot's provider process, its entry, and the hostile probe that tests it
 - `crates/gitfilter`: the FUSE filter that gives a bot its own git directory and keeps it from making the host's git run a program
 - The broker: policy checks, identity, single-use grants
 - The coordinator: leases, fences, the effect ledger
