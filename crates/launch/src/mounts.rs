@@ -98,29 +98,71 @@ fn one_inside_the_other_by(info: &Path, a: &Path, b: &Path) -> Result<bool, Erro
     one_inside_the_other(&read_info(info)?, a, b)
 }
 
-/// The filesystem `path` lives on, as `mountinfo`'s `major:minor`, and its path from that
-/// filesystem's root: the mount whose mount point holds it most closely (the last one listed
-/// when several share a mount point, since a later mount hides an earlier one), its root, and
-/// the rest of the path below the mount point.
-fn on_disk(info: &[u8], path: &Path) -> Option<(Vec<u8>, PathBuf)> {
-    let mut best: Option<(PathBuf, Vec<u8>, PathBuf)> = None;
-    for line in info.split(|b| *b == b'\n') {
+/// One line of a `mountinfo` text: the filesystem as `major:minor`, the folder of it the mount
+/// shows, the mount point and the filesystem type.
+struct Mount {
+    device: Vec<u8>,
+    root: PathBuf,
+    point: PathBuf,
+    kind: Vec<u8>,
+}
+
+fn mounts(info: &[u8]) -> impl Iterator<Item = Mount> + '_ {
+    info.split(|b| *b == b'\n').filter_map(|line| {
         let mut fields = line.split(|b| *b == b' ').skip(2);
-        let (Some(device), Some(root), Some(point)) = (fields.next(), fields.next(), fields.next())
-        else {
-            continue;
-        };
-        let point = PathBuf::from(unescape(point));
+        let device = fields.next()?.to_vec();
+        let root = PathBuf::from(unescape(fields.next()?));
+        let point = PathBuf::from(unescape(fields.next()?));
+        fields.find(|f| *f == b"-")?;
+        let kind = fields.next()?.to_vec();
+        Some(Mount {
+            device,
+            root,
+            point,
+            kind,
+        })
+    })
+}
+
+/// The mount that holds `path`: the one whose mount point holds it most closely, the last one
+/// listed when several share a mount point, since a later mount hides an earlier one.
+fn holder(info: &[u8], path: &Path) -> Option<Mount> {
+    let mut best: Option<Mount> = None;
+    for mount in mounts(info) {
         let closer = best
             .as_ref()
-            .is_none_or(|(held, _, _)| point.components().count() >= held.components().count());
-        if path.starts_with(&point) && closer {
-            best = Some((point, device.to_vec(), PathBuf::from(unescape(root))));
+            .is_none_or(|held| mount.point.components().count() >= held.point.components().count());
+        if path.starts_with(&mount.point) && closer {
+            best = Some(mount);
         }
     }
-    let (point, device, root) = best?;
-    let rest = path.strip_prefix(&point).ok()?;
-    Some((device, root.join(rest)))
+    best
+}
+
+/// The filesystem `path` lives on, as `mountinfo`'s `major:minor`, and its path from that
+/// filesystem's root: the root of the mount that holds it, and the rest of the path below the
+/// mount point.
+fn on_disk(info: &[u8], path: &Path) -> Option<(Vec<u8>, PathBuf)> {
+    let mount = holder(info, path)?;
+    let rest = path.strip_prefix(&mount.point).ok()?;
+    Some((mount.device, mount.root.join(rest)))
+}
+
+/// The mount points a `mountinfo` text lists at `place` or below it.
+pub fn points_within(info: &[u8], place: &Path) -> Vec<PathBuf> {
+    mounts(info)
+        .map(|mount| mount.point)
+        .filter(|point| point.starts_with(place))
+        .collect()
+}
+
+/// The type of the filesystem that holds `path` when it is an overlay or FUSE: one whose files
+/// another folder, or a program, supplies.
+pub fn layered(info: &[u8], path: &Path) -> Option<String> {
+    let kind = holder(info, path)?.kind;
+    let layered =
+        kind == b"overlay" || kind == b"fuse" || kind.starts_with(b"fuse.") || kind == b"fuseblk";
+    layered.then(|| String::from_utf8_lossy(&kind).into_owned())
 }
 
 /// Whether a `mountinfo` text lists a mount whose mount point is `path`.
@@ -272,6 +314,32 @@ mod tests {
         let none = Path::new("/proc/self/no-such-mountinfo");
         assert!(super::one_inside_the_other_by(none, a, b).is_err());
         assert!(super::one_inside_the_other_here(a, b).is_ok());
+    }
+
+    /// A mount below a folder is found, and the type of the filesystem that holds a path.
+    #[test]
+    fn mounts_below_a_folder_and_layered_filesystems_are_found() {
+        let info = b"26 1 0:30 /@home /home rw - btrfs /dev/x rw\n\
+            40 26 0:30 /@home/u/tools /home/u/state/sub rw - btrfs /dev/x rw\n\
+            41 26 0:60 / /home/u/over rw - overlay overlay rw,lowerdir=/l\n\
+            42 26 0:61 / /home/u/sshfs rw - fuse.sshfs host: rw\n\
+            43 26 0:62 / /home/u/plain rw - fuse /dev/fuse rw\n";
+        assert_eq!(
+            super::points_within(info, Path::new("/home/u/state")),
+            [Path::new("/home/u/state/sub")]
+        );
+        assert!(super::points_within(info, Path::new("/home/u/project")).is_empty());
+        assert_eq!(
+            super::points_within(info, Path::new("/home/u/over")),
+            [Path::new("/home/u/over")],
+            "a mount at the folder itself"
+        );
+        let layered = |p: &str| super::layered(info, Path::new(p));
+        assert_eq!(layered("/home/u/over/x").as_deref(), Some("overlay"));
+        assert_eq!(layered("/home/u/sshfs").as_deref(), Some("fuse.sshfs"));
+        assert_eq!(layered("/home/u/plain/x").as_deref(), Some("fuse"));
+        assert_eq!(layered("/home/u/state/sub/x"), None);
+        assert_eq!(layered("/home/u"), None);
     }
 
     #[test]

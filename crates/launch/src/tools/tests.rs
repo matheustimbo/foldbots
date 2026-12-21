@@ -3,7 +3,10 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use super::{Tools, check_path, check_path_in, default_path, joined, trusted, trusted_by};
+use super::{
+    Tools, Writes, check_path, check_path_in, default_path, joined, overflow_may_be_root, trusted,
+    trusted_by,
+};
 
 fn mode(path: &Path, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
@@ -111,13 +114,13 @@ fn every_tool_is_checked_with_the_mount_helper() {
     let lab = tempfile::tempdir().unwrap();
     let root = lab.path().canonicalize().unwrap();
     tools(None)
-        .check(&default_path(), std::slice::from_ref(&root))
+        .check(&default_path(), std::slice::from_ref(&root), &writes(&root))
         .expect("the system's tools");
     let mut planted = tools(None);
     planted.git = program(&root.join("project"), "git");
     assert!(
         planted
-            .check(&default_path(), &[root.join("project")])
+            .check(&default_path(), &[root.join("project")], &writes(&root))
             .is_err()
     );
 }
@@ -198,14 +201,24 @@ fn a_search_path_folder_bound_from_the_project_is_refused() {
     };
     let places = std::slice::from_ref(&project);
     let error = tools(None)
-        .check_by(info(&project.join("bin")).as_bytes(), &path, places)
+        .check_by(
+            info(&project.join("bin")).as_bytes(),
+            &path,
+            places,
+            &writes(&project),
+        )
         .unwrap_err();
     assert!(
         error.0.contains("the search path's folder") && error.0.contains("on disk"),
         "{error}"
     );
     tools(None)
-        .check_by(info(Path::new("/elsewhere")).as_bytes(), &path, places)
+        .check_by(
+            info(Path::new("/elsewhere")).as_bytes(),
+            &path,
+            places,
+            &writes(&project),
+        )
         .expect("the control, bound from elsewhere");
 }
 
@@ -234,4 +247,61 @@ fn the_search_path_is_tested_as_it_resolves() {
     assert!(error.0.contains("resolves to"), "{error}");
     let error = check_path_in(&[system.join("out/sub")], &systems).unwrap_err();
     assert!(error.0.contains("resolves to"), "{error}");
+}
+
+fn writes(root: &Path) -> Writes {
+    Writes {
+        places: vec![root.join("state"), root.join("private")],
+        project: root.join("project"),
+        own: root.join("private/mnt"),
+    }
+}
+
+/// A mount at or below a place the bot writes, or below the project, is refused, but the
+/// launcher's own mount point; so is a place or a tool's folder on an overlay or FUSE.
+#[test]
+fn a_mount_where_the_bot_writes_or_a_layered_folder_is_refused() {
+    let root = Path::new("/lab");
+    let bot = writes(root);
+    let line = |point: &str, kind: &str| format!("9 1 0:9 / {point} rw - {kind} x rw\n");
+    let base = line("/", "btrfs");
+    let alone = |extra: &str, folders: &[&str]| {
+        let info = format!("{base}{extra}");
+        let folders: Vec<&Path> = folders.iter().map(Path::new).collect();
+        bot.alone(info.as_bytes(), &folders)
+    };
+    alone("", &["/usr/bin"]).expect("nothing mounted there");
+    alone(&line("/lab/private/mnt", "fuse.foldbots-gitfilter"), &[]).expect("the launcher's own");
+    alone(&line("/lab/project", "btrfs"), &[]).expect("the project itself a mount");
+    for (point, kind) in [
+        ("/lab/state/sub", "btrfs"),
+        ("/lab/state", "tmpfs"),
+        ("/lab/private/git", "btrfs"),
+        ("/lab/project/sub", "btrfs"),
+    ] {
+        let error = alone(&line(point, kind), &[]).unwrap_err();
+        assert!(error.0.contains("at or below"), "{point}: {error}");
+    }
+    let error = alone(&line("/lab", "overlay"), &[]).unwrap_err();
+    assert!(error.0.contains("overlay"), "{error}");
+    let error = alone(&line("/opt/tools", "fuse.sshfs"), &["/opt/tools"]).unwrap_err();
+    assert!(error.0.contains("fuse.sshfs"), "{error}");
+}
+
+/// The overflow user stands for root only where root is not mapped: with root mapped, root's
+/// files show as root's and the overflow user is another user, whose files are not trusted.
+#[test]
+fn the_overflow_user_is_root_only_where_root_is_unmapped() {
+    assert!(!overflow_may_be_root("         0          0 4294967295\n"));
+    assert!(!overflow_may_be_root("0 0 1\n1000 1000 1\n"), "root mapped");
+    assert!(
+        !overflow_may_be_root("0 1000 1\n"),
+        "root inside is this user"
+    );
+    assert!(
+        overflow_may_be_root("1000 0 1\n"),
+        "the tests' nested namespace"
+    );
+    assert!(overflow_may_be_root("1000 1000 1\n"));
+    assert!(overflow_may_be_root(""));
 }

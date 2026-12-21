@@ -22,10 +22,17 @@
 //! - A tool file of the launcher's own user has one name: a hard link elsewhere, where the bot
 //!   may write, changes the same file. Root's files are not held to it (`e2fsck` and its other
 //!   names in `/usr/bin` are one file), since only root changes them.
-//! - In a user namespace other than the host's, the kernel shows the files of every user the
-//!   namespace does not map, root's among them, as owned by its overflow user. The launcher
-//!   cannot tell root from another unmapped user there, and takes the overflow user as root.
-//!   A caller that runs the launcher in such a namespace trusts every unmapped user's files.
+//! - In a user namespace that does not map its user 0, the kernel shows the files of every user
+//!   the namespace does not map, root's among them, as owned by its overflow user. The launcher
+//!   cannot tell root from another unmapped user there, and takes the overflow user as root: a
+//!   caller that runs the launcher in such a namespace trusts every unmapped user's files. Where
+//!   user 0 is mapped, the overflow user is never root.
+//! - No mount sits at or below a folder the bot writes (the state, the launcher's folder, the
+//!   socket's folder) but the launcher's own mount point, none below the project, and none of
+//!   those folders nor a tool's folder is on an overlay or FUSE filesystem: the jail binds each
+//!   such folder with what is mounted below it, so a bind or an overlay layer there shows a host
+//!   folder, a tool's among them, where the bot writes. A host whose root is an overlay, such as
+//!   a container's, cannot run the launcher.
 
 use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt;
@@ -178,13 +185,20 @@ impl Tools {
     }
 
     /// Every tool, the mount helper resolved from `path`, against the rules of this module.
-    /// `places` are the folders the bot writes or the jail shows, as they resolve.
-    pub fn check(&self, path: &[PathBuf], places: &[PathBuf]) -> Result<(), Error> {
-        self.check_by(&crate::mounts::own_mountinfo()?, path, places)
+    /// `places` are the folders the bot writes or the jail shows, as they resolve; `bot` says
+    /// which of them the bot writes.
+    pub fn check(&self, path: &[PathBuf], places: &[PathBuf], bot: &Writes) -> Result<(), Error> {
+        self.check_by(&crate::mounts::own_mountinfo()?, path, places, bot)
     }
 
     /// [`Tools::check`] by a `mountinfo` text.
-    fn check_by(&self, info: &[u8], path: &[PathBuf], places: &[PathBuf]) -> Result<(), Error> {
+    fn check_by(
+        &self,
+        info: &[u8],
+        path: &[PathBuf],
+        places: &[PathBuf],
+        bot: &Writes,
+    ) -> Result<(), Error> {
         for folder in path {
             apart_on_disk(info, "the search path's folder", &resolved(folder), places)?;
         }
@@ -198,6 +212,54 @@ impl Tools {
         ];
         for (what, tool) in tools {
             trusted_by(info, what, tool, places)?;
+        }
+        let folders: Vec<&Path> = tools.iter().filter_map(|(_, tool)| tool.parent()).collect();
+        bot.alone(info, &folders)
+    }
+}
+
+/// The folders the bot writes, as they resolve: the state, the launcher's folder and the
+/// socket's folder, which the jail or the filter shows with whatever is mounted below them, and
+/// the project, through the filter.
+pub struct Writes {
+    pub places: Vec<PathBuf>,
+    pub project: PathBuf,
+    /// The launcher's own mount point, below its folder.
+    pub own: PathBuf,
+}
+
+impl Writes {
+    /// No mount at or below a place the bot writes but the launcher's own, none below the
+    /// project, and neither those places nor a tool's folder on an overlay or FUSE: a bind or a
+    /// layer there can show a folder of the host, a tool's among them, where the bot writes, and
+    /// the jail binds each place with what is below it.
+    fn alone(&self, info: &[u8], folders: &[&Path]) -> Result<(), Error> {
+        let below_project = crate::mounts::points_within(info, &self.project)
+            .into_iter()
+            .filter(|point| *point != self.project);
+        let within = self
+            .places
+            .iter()
+            .flat_map(|place| crate::mounts::points_within(info, place))
+            .chain(below_project)
+            .find(|point| *point != self.own);
+        if let Some(point) = within {
+            return Err(error!(
+                "a mount at {} is at or below a folder the bot writes: it can show a folder of \
+                 the host there",
+                point.display()
+            ));
+        }
+        let places = self.places.iter().map(PathBuf::as_path);
+        for folder in places.chain(folders.iter().copied()) {
+            if let Some(kind) = crate::mounts::layered(info, folder) {
+                return Err(error!(
+                    "{} is on a {kind} filesystem, whose files another folder or a program \
+                     supplies: the launcher does not run with one at or below a folder the bot \
+                     writes or a tool's folder",
+                    folder.display()
+                ));
+            }
         }
         Ok(())
     }
@@ -276,14 +338,11 @@ fn trusted_by(info: &[u8], what: &str, tool: &Path, places: &[PathBuf]) -> Resul
 }
 
 /// The user root's files show as here when this process's user namespace does not map root:
-/// the kernel's overflow user, in any namespace but the host's, whose `uid_map` maps every user
-/// to itself.
+/// the kernel's overflow user.
 fn unmapped_root() -> Result<Option<u32>, Error> {
     let read =
         |file: &str| std::fs::read_to_string(file).map_err(|e| error!("cannot read {file}: {e}"));
-    let map = read("/proc/self/uid_map")?;
-    let host = map.split_whitespace().collect::<Vec<_>>() == ["0", "0", "4294967295"];
-    if host {
+    if !overflow_may_be_root(&read("/proc/self/uid_map")?) {
         return Ok(None);
     }
     let overflow = read("/proc/sys/kernel/overflowuid")?;
@@ -292,6 +351,19 @@ fn unmapped_root() -> Result<Option<u32>, Error> {
         .parse()
         .map(Some)
         .map_err(|_| error!("the overflow user {overflow:?} is not a number"))
+}
+
+/// Whether root's files can show as the overflow user under this `uid_map`: only when no line
+/// maps the user 0 of this namespace. Where it is mapped, root's files show under a mapped id
+/// and the overflow user stands for other users alone.
+fn overflow_may_be_root(map: &str) -> bool {
+    !map.lines().any(|line| {
+        let numbers: Vec<u64> = line
+            .split_whitespace()
+            .filter_map(|n| n.parse().ok())
+            .collect();
+        matches!(numbers.as_slice(), [0, _, count] if *count > 0)
+    })
 }
 
 #[cfg(test)]

@@ -183,7 +183,16 @@ impl Settings {
             places.push(path);
         }
         check_path(&self.path)?;
-        self.tools.check(&self.path, &places)
+        let bot = crate::tools::Writes {
+            places: vec![
+                private.clone(),
+                canonical(&self.state)?,
+                canonical(socket_dir)?,
+            ],
+            project: canonical(&self.project)?,
+            own: private.join("mnt"),
+        };
+        self.tools.check(&self.path, &places, &bot)
     }
 }
 

@@ -127,6 +127,14 @@ const TESTS: &[(&str, fn())] = &[
         "a_tool_hard_linked_into_the_project_is_refused",
         trust::a_tool_hard_linked_into_the_project_is_refused,
     ),
+    (
+        "a_tool_bound_below_the_state_is_refused",
+        trust::a_tool_bound_below_the_state_is_refused,
+    ),
+    (
+        "a_tool_under_an_overlay_of_the_state_is_refused",
+        trust::a_tool_under_an_overlay_of_the_state_is_refused,
+    ),
 ];
 
 fn main() {

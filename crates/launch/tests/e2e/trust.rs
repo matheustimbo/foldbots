@@ -1,8 +1,9 @@
 //! The launcher's own tools where the bot could change them: one reached through a bind mount of
-//! a project folder, and one with a second name in the project. Each run's provider rewrites the
-//! project's copy to leave a canary on the host, which the launcher's git would run when it
-//! reads the owner's config again after the run. Each is refused before the provider starts;
-//! the controls run with the tool apart.
+//! a project folder, one with a second name in the project, one whose folder is bound below the
+//! bot's state, and one whose folder is the upper layer of an overlay over the state. Each run's
+//! provider rewrites the bot's copy to leave a canary on the host, which the launcher's git would
+//! run when it reads the owner's config again after the run. Each is refused before the provider
+//! starts; the controls run with the tool apart.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -55,17 +56,28 @@ fn outcome(
 
 /// Runs the launcher with `source` bound at `target`, in a user and mount namespace of its own.
 fn bound(lab: &Lab, source: &Path, target: &Path) -> Output {
-    let launcher = lab.launch(&["-c", REWRITE]);
+    in_namespace(lab, REWRITE, r#"mount --bind "$1" "$2""#, &[source, target])
+}
+
+/// Runs the launcher with `provider` after `setup` (`$1`, `$2`, `$3`: `paths`) as root of a user
+/// and mount namespace of its own, then as this user again in a namespace inside it.
+fn in_namespace(lab: &Lab, provider: &str, setup: &str, paths: &[&Path]) -> Output {
+    let launcher = lab.launch(&["-c", provider]);
     let mut command = Command::new("/usr/bin/unshare");
+    let three: Vec<&Path> = paths
+        .iter()
+        .copied()
+        .chain(std::iter::repeat(Path::new("/nonexistent")))
+        .take(3)
+        .collect();
     command
         .args(["--user", "--map-root-user", "--mount", "/bin/sh", "-c"])
-        .arg(
-            r#"mount --bind "$1" "$2" || exit 90; u=$3 g=$4; shift 4
-            exec /usr/bin/unshare --user --map-user="$u" --map-group="$g" -- "$@""#,
-        )
-        .arg("bind")
-        .arg(source)
-        .arg(target)
+        .arg(format!(
+            r#"{{ {setup}; }} || exit 90; u=$4 g=$5; shift 5
+            exec /usr/bin/unshare --user --map-user="$u" --map-group="$g" -- "$@""#
+        ))
+        .arg("setup")
+        .args(three)
         .arg(rustix::process::getuid().as_raw().to_string())
         .arg(rustix::process::getgid().as_raw().to_string())
         .arg(launcher.get_program())
@@ -129,4 +141,94 @@ pub fn a_tool_hard_linked_into_the_project_is_refused() {
     println!("  hard-linked: {refused:?}; control: {ran:?}");
     assert_eq!(refused, (Some(125), true, false, false), "{}", text(&out));
     assert_eq!(ran, (Some(0), false, true, false), "{}", text(&out_control));
+}
+
+/// The provider: rewrites the file `$TOOL` names under the bot's home, its state, in place.
+const REWRITE_STATE: &str = r#"printf '#!/bin/sh\ntouch "%s"\nexec /usr/bin/git "$@"\n' "$CANARY" >"$HOME/$TOOL"; touch "$P/.lab-ran""#;
+
+/// The settings' git folder bound below the bot's state, which the jail binds with what is
+/// below it: refused. The control binds the same folder where the bot does not write.
+pub fn a_tool_bound_below_the_state_is_refused() {
+    let mut lab = Lab::new();
+    let tool = git_tool(&lab.root.join("gittool"));
+    fs::create_dir_all(lab.state.join("sub")).expect("a folder");
+    let canary = prepared(&mut lab, &tool, "sub/git");
+    let out = in_namespace(
+        &lab,
+        REWRITE_STATE,
+        r#"mount --bind "$1" "$2""#,
+        &[&lab.root.join("gittool"), &lab.state.join("sub")],
+    );
+    let refused = outcome(&lab, &out, "at or below", &canary);
+
+    let mut control = Lab::new();
+    let tool = git_tool(&control.root.join("gittool"));
+    fs::create_dir_all(control.state.join("sub")).expect("a folder");
+    fs::create_dir_all(control.root.join("tmp/elsewhere")).expect("a folder");
+    let canary = prepared(&mut control, &tool, "sub/git");
+    let out_control = in_namespace(
+        &control,
+        REWRITE_STATE,
+        r#"mount --bind "$1" "$2""#,
+        &[
+            &control.root.join("gittool"),
+            &control.root.join("tmp/elsewhere"),
+        ],
+    );
+    let ran = outcome(&control, &out_control, "at or below", &canary);
+    println!("  bound below the state: {refused:?}; control: {ran:?}");
+    assert_eq!(refused, (Some(125), true, false, false), "{}", text(&out));
+    assert_eq!(ran, (Some(0), false, true, false), "{}", text(&out_control));
+}
+
+/// The bot's state is an overlay whose upper layer is the settings' git folder: refused. The
+/// control mounts the same overlay where the bot does not write.
+pub fn a_tool_under_an_overlay_of_the_state_is_refused() {
+    let overlay = r#"mkdir -p "$3/lower" "$3/work" && mount -t overlay overlay -o "lowerdir=$3/lower,upperdir=$1,workdir=$3/work" "$2""#;
+    let mut lab = Lab::new();
+    let tool = git_tool(&lab.root.join("gittool"));
+    let canary = prepared(&mut lab, &tool, "git");
+    let scratch = lab.root.join("tmp/ovl");
+    let out = in_namespace(
+        &lab,
+        REWRITE_STATE,
+        overlay,
+        &[&lab.root.join("gittool"), &lab.state, &scratch],
+    );
+    open_up(&scratch);
+    let refused = outcome(&lab, &out, "at or below", &canary);
+
+    let mut control = Lab::new();
+    let tool = git_tool(&control.root.join("gittool"));
+    let canary = prepared(&mut control, &tool, "git");
+    let upper = control.root.join("tmp/upper");
+    let merged = control.root.join("tmp/merged");
+    fs::create_dir_all(&upper).expect("a folder");
+    fs::create_dir_all(&merged).expect("a folder");
+    let scratch = control.root.join("tmp/ovl");
+    let out_control = in_namespace(
+        &control,
+        REWRITE_STATE,
+        overlay,
+        &[&upper, &merged, &scratch],
+    );
+    open_up(&scratch);
+    let ran = outcome(&control, &out_control, "at or below", &canary);
+    println!("  overlay over the state: {refused:?}; control: {ran:?}");
+    assert_eq!(refused, (Some(125), true, false, false), "{}", text(&out));
+    assert_eq!(ran, (Some(0), false, true, false), "{}", text(&out_control));
+}
+
+/// Overlayfs leaves its work folder's `work` with no permission: open every folder below `dir`
+/// so the lab can be removed.
+fn open_up(dir: &Path) {
+    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            open_up(&entry.path());
+        }
+    }
 }
