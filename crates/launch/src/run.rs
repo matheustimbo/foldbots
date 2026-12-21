@@ -4,8 +4,8 @@
 use std::fs::{DirBuilder, File};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use jail::{Jail, Project, ProjectSource, ReadOnlyAt, Spec, View};
@@ -232,7 +232,8 @@ const NAMESPACE: &[&str] = &[
 /// `CAP_SYS_ADMIN` only inside it, and waits for it. Bubblewrap's options and the plan go on
 /// descriptors of their own, so its command line and the inner half's name only this program.
 /// A stop signal goes to the inner half, which stops the jail and the filter; past
-/// [`STOP_GRACE`] the namespace is killed whole.
+/// [`STOP_GRACE`] the namespace is killed whole. The thread that forwards signals ends here,
+/// with any kill still pending.
 fn run_namespace(settings: &Settings, plan: &[u8]) -> Result<i32, Error> {
     let me = std::env::current_exe().map_err(|e| error!("this program's own path: {e}"))?;
     let path = settings.search_path();
@@ -253,43 +254,73 @@ fn run_namespace(settings: &Settings, plan: &[u8]) -> Result<i32, Error> {
         .map_err(|e| error!("cannot start {}: {e}", settings.tools.bwrap.display()))?;
     let group = Pid::from_raw(outer.id() as i32).ok_or_else(|| error!("no process ID"))?;
     let signalled = Arc::new(AtomicI32::new(0));
-    forward_signals(Arc::clone(&signalled), group, me)?;
-    let status = outer
-        .wait()
-        .map_err(|e| error!("wait for the namespace: {e}"))?;
+    let forwarder = Forwarder::start(Arc::clone(&signalled), group, me)?;
+    let status = outer.wait();
+    forwarder.stop();
+    let status = status.map_err(|e| error!("wait for the namespace: {e}"))?;
     match signalled.load(Ordering::SeqCst) {
         0 => Ok(exit_code(status)),
         signal => Ok(128 + signal),
     }
 }
 
-fn forward_signals(signalled: Arc<AtomicI32>, group: Pid, me: PathBuf) -> Result<(), Error> {
-    let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP])
-        .map_err(|e| error!("cannot watch signals: {e}"))?;
-    std::thread::Builder::new()
-        .name("signals".into())
-        .spawn(move || {
-            for signal in signals.forever() {
-                let first = signalled.swap(signal, Ordering::SeqCst) == 0;
-                match inner_pid(&me, group) {
-                    Some(inner) => {
-                        let _ = kill_process(inner, Signal::TERM);
-                    }
-                    None => {
-                        let _ = kill_process_group(group, Signal::KILL);
-                    }
-                }
-                if first {
-                    std::thread::spawn(move || {
-                        std::thread::sleep(STOP_GRACE);
-                        let _ = kill_process_group(group, Signal::KILL);
-                    });
-                }
-            }
-        })
-        .map(|_| ())
-        .map_err(|e| error!("cannot start the signal thread: {e}"))
+/// The thread that forwards stop signals to the namespace, until [`Forwarder::stop`].
+struct Forwarder {
+    handle: signal_hook::iterator::Handle,
+    thread: std::thread::JoinHandle<()>,
+    /// Dropped on stop: a kill still waiting out [`STOP_GRACE`] then kills nothing, since the
+    /// group's ID may name other processes once the namespace has ended.
+    running: mpsc::Sender<()>,
 }
+
+impl Forwarder {
+    fn start(signalled: Arc<AtomicI32>, group: Pid, me: PathBuf) -> Result<Forwarder, Error> {
+        let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP])
+            .map_err(|e| error!("cannot watch signals: {e}"))?;
+        let handle = signals.handle();
+        let (running, ended) = mpsc::channel::<()>();
+        let mut ended = Some(ended);
+        let thread = std::thread::Builder::new()
+            .name(SIGNAL_THREAD.into())
+            .spawn(move || {
+                for signal in signals.forever() {
+                    signalled.store(signal, Ordering::SeqCst);
+                    match inner_pid(&me, group) {
+                        Some(inner) => {
+                            let _ = kill_process(inner, Signal::TERM);
+                        }
+                        None => {
+                            let _ = kill_process_group(group, Signal::KILL);
+                        }
+                    }
+                    if let Some(ended) = ended.take() {
+                        std::thread::spawn(move || {
+                            let waited = ended.recv_timeout(STOP_GRACE);
+                            if waited == Err(mpsc::RecvTimeoutError::Timeout) {
+                                let _ = kill_process_group(group, Signal::KILL);
+                            }
+                        });
+                    }
+                }
+            })
+            .map_err(|e| error!("cannot start the signal thread: {e}"))?;
+        Ok(Forwarder {
+            handle,
+            thread,
+            running,
+        })
+    }
+
+    /// Ends the thread and any kill still pending, and unregisters its handlers.
+    fn stop(self) {
+        drop(self.running);
+        self.handle.close();
+        let _ = self.thread.join();
+    }
+}
+
+/// The name of the thread that forwards signals.
+const SIGNAL_THREAD: &str = "launch-signals";
 
 /// The inner half's host process ID: the process of the namespace's group that runs this
 /// program as `inner`. The namespace has its own `/proc`, so the inner half cannot tell it.
@@ -350,8 +381,55 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
-    use super::{Prepared, jail};
+    use std::os::unix::process::CommandExt;
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicI32;
+
+    use rustix::process::Pid;
+
+    use super::{Forwarder, Prepared, SIGNAL_THREAD, jail};
     use crate::settings::Settings;
+
+    fn threads_named(name: &str) -> usize {
+        std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .flatten()
+            .filter(|t| {
+                std::fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c.trim() == name)
+            })
+            .count()
+    }
+
+    /// `run` called as a library returns with its signal thread ended, so it leaves no thread
+    /// behind that would forward a later signal to a namespace that is gone.
+    #[test]
+    fn the_signal_thread_ends_when_the_run_does() {
+        let mut group = Command::new("/usr/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = Pid::from_raw(group.id() as i32).unwrap();
+        let forwarder = Forwarder::start(
+            Arc::new(AtomicI32::new(0)),
+            pid,
+            PathBuf::from("/nonexistent"),
+        )
+        .unwrap();
+        // A thread takes its name once it runs.
+        let named = crate::inner::eventually(
+            std::time::Instant::now() + std::time::Duration::from_secs(5),
+            || threads_named(SIGNAL_THREAD) == 1,
+        );
+        assert!(named, "control: the thread runs");
+        forwarder.stop();
+        let left = threads_named(SIGNAL_THREAD);
+        let _ = group.kill();
+        let _ = group.wait();
+        assert_eq!(left, 0, "the signal thread outlived the run");
+    }
 
     /// Settings for a lab at `root` whose jail entry is `entry`.
     fn settings(root: &Path, entry: &Path) -> Settings {
