@@ -217,26 +217,27 @@ describe("a request", () => {
 
   describe("offers an approval only after all of it was on screen", () => {
     /**
-     * Lays a request out as a browser would: a log 300 px tall that shows `outer` px less of the
-     * request's room at its top, the room itself `room` px tall, and in it each line 100 px tall.
+     * Lays a request out as a browser would: a log 300 px tall, 100 px down the window, that shows
+     * `outer` px less of the request's room at its top, the room itself `room` px tall, and in it
+     * each line `line` px tall.
      */
-    function layOut(at: { outer: number; inner: number; room: number }) {
+    function layOut(at: { outer: number; inner: number; room: number }, line = 100) {
       vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function height(this: HTMLElement) {
         return this.matches("[role=log]") ? 300 : this.matches(".request-detail") ? at.room : 0;
       });
       vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function rect(this: Element) {
         const box = this.closest(".request-detail");
-        if (this.matches("[role=log]")) return { top: 0, bottom: 300, width: 500, height: 300 } as DOMRect;
+        if (this.matches("[role=log]")) return { top: 100, bottom: 400, width: 500, height: 300 } as DOMRect;
         if (box === null) return { top: 0, bottom: 0, width: 0, height: 0 } as DOMRect;
-        if (this === box) return { top: -at.outer, bottom: at.room - at.outer, width: 500, height: at.room } as DOMRect;
+        if (this === box) return { top: 100 - at.outer, bottom: 100 + at.room - at.outer, width: 500, height: at.room } as DOMRect;
         const lines = [...box.querySelectorAll("*")].filter((el) => el.childElementCount === 0);
-        const top = lines.indexOf(this) * 100 - at.inner - at.outer;
-        return { top, bottom: top + 100, width: 500, height: 100 } as DOMRect;
+        const top = 100 + lines.indexOf(this) * line - at.inner - at.outer;
+        return { top, bottom: top + line, width: 500, height: line } as DOMRect;
       });
       const style = document.createElement("style");
       style.textContent = "[role=log], .request-detail { overflow-y: auto }";
       document.body.append(style);
-      return () => [...document.querySelectorAll(".request-detail *")].filter((el) => el.childElementCount === 0).length * 100;
+      return () => [...document.querySelectorAll(".request-detail *")].filter((el) => el.childElementCount === 0).length * line;
     }
     const button = (name = "Aprovar") => within(card()).findByRole<HTMLButtonElement>("button", { name });
     const frame = () => act(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -262,6 +263,18 @@ describe("a request", () => {
       for (at.inner = 0; at.inner < end; at.inner += 250) await scrolled();
       expect([approve.disabled, session.disabled]).toEqual([false, false]);
       expect(within(card()).queryByText(t.request.readToEnd)).toBeNull();
+    });
+
+    it("also the middle of a line taller than its room", async () => {
+      const at = { outer: 0, inner: 100, room: 300 };
+      const length = layOut(at, 400);
+      await mount("away", { wide: true });
+      const approve = await button();
+      // Every line's end, and no line's first 100 px.
+      for (at.inner = 100; at.inner < length(); at.inner += 400) await scrolled();
+      expect(approve.disabled).toBe(true);
+      for (at.inner = 0; at.inner < length(); at.inner += 400) await scrolled();
+      expect(approve.disabled).toBe(false);
     });
 
     it("and not cut by the conversation around it", async () => {
@@ -667,7 +680,7 @@ describe("conversation", () => {
     try {
       await screen.findAllByText("Mais uma.");
       act(() => service.ask(ask));
-      await vi.waitFor(() => expect(document.querySelector("[aria-live=polite]")?.textContent).toMatch(/^Bento pede sua resposta/), { timeout: 2 * ANNOUNCE_QUIET_MS });
+      await vi.waitFor(() => expect(document.querySelector("[aria-live=polite]")?.textContent).toMatch(/^Bento pede sua resposta/), { timeout: 0.7 * ANNOUNCE_QUIET_MS });
     } finally {
       clearInterval(chatter);
     }

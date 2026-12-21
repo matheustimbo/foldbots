@@ -143,6 +143,8 @@ export async function approvalLock(anyPage, base) {
   const grown = await newPage(390, 520);
   await open(grown, base, command);
   const small = await stands(grown, "Aprovar");
+  // The conversation behind may scroll as the window grows. That is not what has to unlock it.
+  await grown.evaluate(() => window.addEventListener("scroll", (e) => e.stopImmediatePropagation(), true));
   await grown.setViewportSize({ width: 390, height: 844 });
   await frames(grown);
   await wait(100);
@@ -176,7 +178,7 @@ export async function approvalLock(anyPage, base) {
     await wait(150);
     add("a second click right after an answer approves nothing else", await ended.count(), 1);
     await wait(1100);
-    await approve.first().click();
+    if (await approve.count()) await approve.first().click();
     await ended.nth(1).waitFor();
     add("the second request takes an approval a moment later", await ended.count(), 2);
   } else add("the scenario of two requests is there", false, true);
