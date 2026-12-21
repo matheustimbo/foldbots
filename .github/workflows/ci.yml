@@ -28,9 +28,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # The Unicode tables against their generator, with a Python that embeds their Unicode
       # version. Required here: without that Python the step fails, where `mise run check` alone
-      # would only say it skipped.
+      # would only say it skipped. The script runs directly: a nested `mise run` rebuilds PATH from
+      # mise.toml and loses this Python.
       - name: Generated Unicode tables are up to date
-        run: mise exec python@3.14 -- mise run unicode-tables
+        run: mise exec python@3.14 -- scripts/unicode-tables.sh
         env:
           FOLDBOTS_UNICODE_TABLES_REQUIRED: "1"
       - run: mise run check
