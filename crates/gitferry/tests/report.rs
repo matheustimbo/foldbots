@@ -237,3 +237,21 @@ fn the_owners_replace_refs_do_not_hide_a_change() {
     let shown = lab.owner_git(&["log", "--format=", "--raw", &commit, &format!("^{main}")]);
     assert!(!shown.contains(".husky"), "control: {shown}");
 }
+
+#[test]
+fn a_namespace_listing_past_the_bound_is_an_error() {
+    // Cut, the listing would count fewer refs than the bot has, and a budget on refs would pass.
+    let mut lab = Lab::new();
+    let main = lab.owner_git(&["rev-parse", "main"]);
+    for n in 0..20 {
+        let branch = format!("b{n}");
+        commit_on(&lab, &branch, &main, &[("a", format!("{n}\n").as_bytes())]);
+        lab.import(&branch, false).expect("import");
+    }
+    assert_eq!(lab.namespace("b0").expect("namespace").refs, 20);
+    lab.limits = Limits {
+        output: 200,
+        ..lab.limits
+    };
+    assert!(matches!(lab.namespace("b0"), Err(Error::Refused(_))));
+}

@@ -211,3 +211,27 @@ fn a_pack_whose_header_claims_too_many_objects_is_refused_before_git_reads_it() 
     assert!(!calls.contains("unpack-objects"), "{calls}");
     assert!(!calls.contains("index-pack"), "{calls}");
 }
+
+#[test]
+fn a_caller_that_leaves_while_the_ref_is_written_does_not_stop_it() {
+    let mut lab = Lab::new();
+    let commit = lab.bot_commit("work", &[("a", b"a\n")]);
+    let mark = lab.root.join("updating");
+    lab.wrap_git(&format!(
+        "case \" $* \" in *\" update-ref \"*) touch '{}'; sleep 2 ;; esac",
+        mark.display()
+    ));
+    let caller = lab.caller();
+    let flag = caller.cancel.clone();
+    let watched = mark.clone();
+    let leaving = std::thread::spawn(move || {
+        while !watched.exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        flag.store(true, Ordering::SeqCst);
+    });
+    let result = lab.import_with("green", "work", false, &caller);
+    leaving.join().expect("thread");
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(lab.imported("work").as_deref(), Some(commit.as_str()));
+}
