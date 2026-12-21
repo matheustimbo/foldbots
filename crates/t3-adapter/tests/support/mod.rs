@@ -229,6 +229,9 @@ pub struct Lab {
     scripted_installed: bool,
     /// Every provider status check the lab made, in order.
     status_checks: Mutex<Vec<StatusCheck>>,
+    /// Provider instances whose binary is a stand-in the test itself wrote, of shell builtins
+    /// and the lab's tools: allowed to resolve, like the scripted one.
+    stand_in_instances: Mutex<Vec<String>>,
 }
 
 /// One provider status check: what T3 Code listed once it settled, and the instances the guard
@@ -291,6 +294,7 @@ impl Lab {
             guard_test,
             scripted_installed: false,
             status_checks: Mutex::new(Vec::new()),
+            stand_in_instances: Mutex::new(Vec::new()),
         };
         lab.prepare();
         lab.serve().await;
@@ -394,10 +398,12 @@ impl Lab {
         let instance = ProviderInstance {
             driver: "codex".into(),
             enabled: true,
-            config: ProviderInstanceConfig {
+            config: Some(ProviderInstanceConfig {
                 binary_path: Some(self.scripted_dir().join("codex")),
                 home_path: Some(self.scripted_dir().join("home")),
-            },
+                ..ProviderInstanceConfig::default()
+            }),
+            extra: serde_json::Map::new(),
         };
         let patch = SettingsPatch {
             provider_instances: Some(BTreeMap::from([(
@@ -415,7 +421,21 @@ impl Lab {
 
     /// Whether this provider is the lab's own scripted one, the only one allowed to resolve.
     fn is_scripted(&self, provider: &ProviderStatus) -> bool {
-        self.scripted.is_some() && provider.instance_id == SCRIPTED_INSTANCE
+        (self.scripted.is_some() && provider.instance_id == SCRIPTED_INSTANCE)
+            || self
+                .stand_in_instances
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .any(|id| provider.instance_id == id.as_str())
+    }
+
+    /// Lets the provider instance `id`, whose binary is a stand-in the test wrote, resolve.
+    pub fn allow_stand_in_instance(&self, id: &str) {
+        self.stand_in_instances
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(id.to_owned());
     }
 
     pub fn dir(&self) -> &Path {

@@ -193,7 +193,7 @@ impl World {
                 "state": lab.state,
                 "home": lab.home,
                 "read_only": [lab.tools, this_exe()],
-                "env": [["PATH", "/usr/bin"], ["HOME", lab.state], ["LAB_NAMED", lab.named]],
+                "env": [["HOME", lab.state]],
                 "provider": self.provider,
                 "label": format!("{}{}", lab_prefix(), bot.name),
                 "tools": {

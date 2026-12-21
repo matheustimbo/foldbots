@@ -298,7 +298,7 @@ async fn a_launch_creates_the_thread_and_its_first_message() {
 async fn registering_a_bot_writes_its_instance_and_keeps_the_owners() {
     use broker::{ProviderStart, Provision};
     use t3_adapter::ids::ProviderInstanceId;
-    use t3_adapter::model::{ProviderInstance, ProviderInstanceConfig};
+    use t3_adapter::model::ProviderInstance;
     use t3_adapter::rpc::{GetSettings, SettingsPatch, UpdateSettings};
     each_binary(|bin| async move {
         let lab = Lab::start(&bin).await;
@@ -310,11 +310,14 @@ async fn registering_a_bot_writes_its_instance_and_keeps_the_owners() {
             ])
             .await;
         let owners = ProviderInstanceId::new("claudeAgent_owner");
-        let owner_instance = ProviderInstance {
-            driver: "claudeAgent".into(),
-            enabled: true,
-            config: ProviderInstanceConfig::default(),
-        };
+        // Fields the adapter does not model, at both levels, as T3 Code 0.1.17 names them.
+        let owner_instance: ProviderInstance = serde_json::from_value(serde_json::json!({
+            "driver": "claudeAgent",
+            "enabled": true,
+            "displayName": "The owner's Claude",
+            "config": { "customModels": ["lab-model-a", "lab-model-b"] },
+        }))
+        .expect("an instance");
         let patch = SettingsPatch {
             provider_instances: Some(BTreeMap::from([(owners.clone(), owner_instance.clone())])),
         };
@@ -354,7 +357,7 @@ async fn registering_a_bot_writes_its_instance_and_keeps_the_owners() {
         assert_sent!(ours.driver.as_str(), "claudeAgent", "the bot's driver");
         assert_sent!(ours.enabled, true, "the bot's instance is on");
         assert_sent!(
-            ours.config.binary_path.as_ref(),
+            ours.config.as_ref().and_then(|c| c.binary_path.as_ref()),
             Some(&program),
             "the bot's binary"
         );
@@ -368,7 +371,205 @@ async fn registering_a_bot_writes_its_instance_and_keeps_the_owners() {
             vec![t3_adapter::engine::TOOL_SERVER.to_owned()],
             "the tool server"
         );
+
+        let listed = engine.registered().await.expect("the registrations");
+        assert_sent!(
+            listed,
+            vec![(
+                BotId::new("green"),
+                ProviderStart {
+                    program: program.clone()
+                }
+            )],
+            "the registrations"
+        );
+        engine
+            .unregister(&BotId::new("green"))
+            .await
+            .expect("withdrawn");
+        let read = admin
+            .call(GetSettings {})
+            .await
+            .expect("server.getSettings");
+        assert_sent!(
+            read.provider_instances
+                .get(&t3_adapter::engine::instance_for(&BotId::new("green"))),
+            None,
+            "the bot's instance after its withdrawal"
+        );
+        assert_sent!(
+            read.provider_instances.get(&owners),
+            Some(&owner_instance),
+            "the owner's instance after a withdrawal"
+        );
+        assert_sent!(
+            engine.registered().await.expect("the registrations"),
+            Vec::new(),
+            "the registrations after the withdrawal"
+        );
         lab.finish().await;
     })
     .await;
+}
+
+/// The tool servers T3 Code hands a bot's provider, observed. A stand-in for the provider,
+/// registered as a bot's program, notes its arguments and its standard input, and answers T3
+/// Code's `initialize` control request so the turn goes on. Every server named in a
+/// `--mcp-config` argument or in a `mcp_set_servers` request on standard input must be one the
+/// engine says to strip, and the engine must say how T3 Code hands them: in an argument only
+/// when nothing came on standard input. Header values are compared, never shown.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn the_tool_servers_t3_code_hands_a_bots_provider_are_the_ones_named() {
+    use broker::{ProviderStart, Provision, ToolServerChannel};
+    use t3_adapter::command::ModelSelection;
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let client = lab
+            .client(&[
+                Scope::OrchestrationRead,
+                Scope::OrchestrationOperate,
+                Scope::SettingsWrite,
+                Scope::ProvidersManage,
+            ])
+            .await;
+        let seen = lab.dir().join("stand-in");
+        std::fs::create_dir_all(&seen).expect("a folder");
+        let program = seen.join("provider");
+        // `--version` answers as a provider would. Any other start notes its arguments, each
+        // ending in a NUL, answers the first line of its input (T3 Code's `initialize`) with a
+        // success, and notes all its input for 15 s, in files named by its process id. Shell
+        // builtins and absolute paths only: T3 Code chooses the provider's search path.
+        let script = format!(
+            "#!/bin/sh\n\
+             for a in \"$@\"; do [ \"$a\" = --version ] && {{ echo '2.1.347 (Claude Code)'; exit 0; }}; done\n\
+             for a in \"$@\"; do printf '%s\\0' \"$a\"; done > '{d}/argv.$$'\n\
+             IFS= read -r first; printf '%s\\n' \"$first\" > '{d}/stdin.$$'\n\
+             id=$(printf '%s' \"$first\" | /usr/bin/sed -n 's/.*\"request_id\":\"\\([^\"]*\\)\".*/\\1/p')\n\
+             printf '{{\"type\":\"control_response\",\"response\":{{\"subtype\":\"success\",\"request_id\":\"%s\",\"response\":{{\"commands\":[],\"models\":[]}}}}}}\\n' \"$id\"\n\
+             /usr/bin/cat <&0 >> '{d}/stdin.$$' & sleep 15; kill $! 2>/dev/null\n\
+             : > '{d}/done.$$'\nexit 1\n",
+            d = seen.display()
+        );
+        std::fs::write(&program, script).expect("the stand-in");
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .expect("its mode");
+        let green = BotId::new("green");
+        let selection = ModelSelection {
+            instance_id: t3_adapter::engine::instance_for(&green),
+            model: "claude-opus-5-5".into(),
+        };
+        lab.allow_stand_in_instance(selection.instance_id.as_str());
+        let engine = T3Engine::new(client, lab.cli(), HashMap::from([(green.clone(), selection)]));
+        engine
+            .register(&green, &ProviderStart { program: program.clone() })
+            .await
+            .expect("register");
+        let operator = lab.operator().await;
+        let (project, _) = project_and_thread(&lab, &operator).await;
+        let launch = Launch {
+            project: port_project(&project),
+            title: Some("Observed".into()),
+            prompt: "Say ok.".into(),
+        };
+        let launched = engine.launch(&green, &launch, Slot::untracked()).await;
+        let done = |seen: &std::path::Path| {
+            std::fs::read_dir(seen)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("done."))
+                .map(|e| e.file_name().to_string_lossy()["done.".len()..].to_owned())
+                .collect::<Vec<_>>()
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        while done(&seen).is_empty() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+        let pids = done(&seen);
+        assert!(
+            !pids.is_empty(),
+            "T3 Code started no turn of the bot's provider (launch {})",
+            if launched.is_ok() { "accepted" } else { "refused" }
+        );
+        let mut in_argument = Vec::new();
+        let mut on_stdin = Vec::new();
+        let mut secrets = Vec::new();
+        let mut stdin_all = Vec::new();
+        for pid in &pids {
+            let argv: Vec<String> = std::fs::read(seen.join(format!("argv.{pid}")))
+                .unwrap_or_default()
+                .split(|b| *b == 0)
+                .filter(|a| !a.is_empty())
+                .map(|a| String::from_utf8_lossy(a).into_owned())
+                .collect();
+            let mut configs = Vec::new();
+            for (at, arg) in argv.iter().enumerate() {
+                if let Some(value) = arg.strip_prefix("--mcp-config=") {
+                    configs.push(value.to_owned());
+                } else if arg == "--mcp-config" {
+                    configs.extend(argv[at + 1..].iter().take_while(|a| !a.starts_with('-')).cloned());
+                }
+            }
+            for config in configs {
+                let value: serde_json::Value =
+                    serde_json::from_str(&config).expect("--mcp-config is inline JSON");
+                for (name, server) in value["mcpServers"].as_object().expect("mcpServers") {
+                    in_argument.push(name.clone());
+                    secrets.extend(header_values(server));
+                }
+            }
+            let stdin = std::fs::read(seen.join(format!("stdin.{pid}"))).unwrap_or_default();
+            for line in stdin.split(|b| *b == b'\n') {
+                let Ok(message) = serde_json::from_slice::<serde_json::Value>(line) else {
+                    continue;
+                };
+                if message["request"]["subtype"] == "mcp_set_servers" {
+                    for (name, server) in message["request"]["servers"].as_object().expect("servers") {
+                        on_stdin.push(name.clone());
+                        secrets.extend(header_values(server));
+                    }
+                }
+            }
+            stdin_all.extend(stdin);
+        }
+        let strip = engine.tool_servers();
+        let channel = engine.tool_server_channel();
+        println!(
+            "observed: {} turn starts; servers in --mcp-config {in_argument:?}; servers in a \
+             mcp_set_servers request on standard input {on_stdin:?}; {} header values among \
+             them; the engine says {channel:?}",
+            pids.len(),
+            secrets.len()
+        );
+        assert!(
+            in_argument.iter().chain(&on_stdin).all(|n| strip.contains(n)),
+            "T3 Code handed {in_argument:?} and {on_stdin:?}, the engine strips {strip:?}"
+        );
+        assert!(
+            on_stdin.is_empty() == (channel == ToolServerChannel::Argument),
+            "standard input carried {on_stdin:?}, and the engine says {channel:?}"
+        );
+        if !on_stdin.is_empty() {
+            assert!(
+                secrets.iter().any(|s| stdin_all.windows(s.len()).any(|w| w == s.as_bytes())),
+                "a server came on standard input with no header value"
+            );
+        }
+        lab.finish().await;
+    })
+    .await;
+}
+
+/// The string values of a server's `headers`.
+fn header_values(server: &serde_json::Value) -> Vec<String> {
+    server["headers"]
+        .as_object()
+        .map(|h| {
+            h.values()
+                .filter_map(|v| v.as_str())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }

@@ -123,7 +123,9 @@ where
 /// The lab engine: threads `t-<x>` in project `p-<x>`, `t-nowhere` missing, and every call and
 /// registration recorded.
 pub fn engine(record: Record) -> SocketAddr {
-    serve(record, |seen| {
+    let held: Arc<Mutex<std::collections::BTreeMap<String, String>>> = Arc::default();
+    serve(record, move |seen| {
+        let mut held = held.lock().unwrap_or_else(PoisonError::into_inner);
         let call: Value =
             serde_json::from_str(seen["body"].as_str().unwrap_or_default()).unwrap_or_default();
         let arg = call["arg"].as_str().unwrap_or_default().to_owned();
@@ -141,6 +143,15 @@ pub fn engine(record: Record) -> SocketAddr {
                 "launched-by-{}",
                 call["bot"].as_str().unwrap_or_default()
             )),
+            "register" => {
+                held.insert(call["bot"].as_str().unwrap_or_default().to_owned(), arg);
+                json!(true)
+            }
+            "unregister" => {
+                held.remove(call["bot"].as_str().unwrap_or_default());
+                json!(true)
+            }
+            "registered" => json!(held.iter().collect::<Vec<_>>()),
             _ => json!(true),
         };
         json!({"status": 200, "body": body.to_string()})
@@ -315,10 +326,33 @@ impl Provision for RemoteEngine {
         vec![LAB_TOOL_SERVER.to_owned()]
     }
 
+    fn tool_server_channel(&self) -> broker::ToolServerChannel {
+        broker::ToolServerChannel::Argument
+    }
+
+    fn descriptors_per_call(&self) -> usize {
+        // One loopback connection per call.
+        1
+    }
+
     async fn register(&self, bot: &BotId, start: &ProviderStart) -> Result<(), EngineError> {
         self.call("register", Some(bot), &start.program.to_string_lossy())
             .await
             .map(|_| ())
+    }
+
+    async fn registered(&self) -> Result<Vec<(BotId, ProviderStart)>, EngineError> {
+        let held: Vec<(String, PathBuf)> =
+            serde_json::from_value(self.call("registered", None, "").await?)
+                .map_err(|_| EngineError)?;
+        Ok(held
+            .into_iter()
+            .map(|(bot, program)| (BotId::new(bot), ProviderStart { program }))
+            .collect())
+    }
+
+    async fn unregister(&self, bot: &BotId) -> Result<(), EngineError> {
+        self.call("unregister", Some(bot), "").await.map(|_| ())
     }
 }
 

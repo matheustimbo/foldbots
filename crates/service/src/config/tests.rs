@@ -17,6 +17,11 @@ impl Lab {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         private(&root.join("run"));
+        std::fs::write(root.join("key"), "lab-key-not-a-credential\n").unwrap();
+        std::fs::set_permissions(root.join("key"), PermissionsExt::from_mode(0o600)).unwrap();
+        std::fs::write(root.join("policy.json"), "{}").unwrap();
+        std::fs::set_permissions(root.join("policy.json"), PermissionsExt::from_mode(0o644))
+            .unwrap();
         Lab { _dir: dir, root }
     }
 
@@ -186,7 +191,7 @@ fn the_run_folder_is_private_and_named_as_it_resolves() {
     std::os::unix::fs::symlink(lab.root.join("run"), lab.root.join("alias")).unwrap();
     let mut file = good.clone();
     file["run"] = json!(lab.root.join("alias"));
-    assert!(error(lab.load(&file)).contains("folder this user owns"));
+    assert!(error(lab.load(&file)).contains("named as it resolves"));
 }
 
 #[test]
@@ -277,7 +282,10 @@ fn two_bots_never_share_their_own_places() {
             "/launch/state",
             "/launch/project",
         ] {
-            for spelled in [place.clone(), via(place)] {
+            for (spelled, expected) in [
+                (place.clone(), "bots a and b share a place"),
+                (via(place), "must be named as it resolves"),
+            ] {
                 let mut b = lab.bot("b");
                 *b.pointer_mut(into).unwrap() = spelled.clone();
                 let loaded = lab.load(&lab.file(vec![a.clone(), b]));
@@ -285,7 +293,7 @@ fn two_bots_never_share_their_own_places() {
                     .map(|c| format!("loaded, refused {:?}", c.refused))
                     .unwrap_or_else(|e| e.0);
                 assert!(
-                    said.contains("bots a and b share a place"),
+                    said.contains(expected),
                     "{name} as {into} {spelled}: {said}"
                 );
                 cases += 1;
@@ -306,10 +314,11 @@ fn two_bots_never_share_their_own_places() {
     assert_eq!(cases, 30);
 }
 
-/// Two bots may work in one project, and read one install of their provider; a project inside
-/// another bot's project, or another bot's read-only path in a place a bot writes, is refused.
+/// Two bots never share a project, nor one inside the other; two read-only paths may meet,
+/// such as one install of the provider; another bot's read-only path on a place a bot writes is
+/// refused.
 #[test]
-fn projects_are_one_or_apart_and_read_only_paths_may_meet() {
+fn projects_are_apart_and_read_only_paths_may_meet() {
     let lab = Lab::new();
     let a = lab.bot("a");
     let shared = lab.root.join("install");
@@ -317,10 +326,12 @@ fn projects_are_one_or_apart_and_read_only_paths_may_meet() {
     let mut a2 = a.clone();
     a2["launch"]["read_only"] = json!([shared]);
     let mut b = lab.bot("b");
-    b["launch"]["project"] = a["launch"]["project"].clone();
     b["launch"]["read_only"] = json!([shared]);
-    lab.load(&lab.file(vec![a2, b]))
-        .expect("one project, one install");
+    lab.load(&lab.file(vec![a2, b])).expect("one install");
+
+    let mut b = lab.bot("b");
+    b["launch"]["project"] = a["launch"]["project"].clone();
+    assert!(error(lab.load(&lab.file(vec![a.clone(), b]))).contains("share a place"));
 
     let inner = Path::new(a["launch"]["project"].as_str().unwrap()).join("sub");
     std::fs::create_dir(&inner).unwrap();
@@ -339,7 +350,194 @@ fn the_run_folder_is_apart_from_every_bot() {
     let mut b = lab.bot("b");
     b["launch"]["read_only"] = json!([lab.root.join("run")]);
     assert!(error(lab.load(&lab.file(vec![lab.bot("a"), b]))).contains("run"));
+    let held = lab.root.join("b-state/run");
+    private(&held);
+    let mut file = lab.file(vec![lab.bot("b")]);
+    file["run"] = json!(held);
+    assert!(error(lab.load(&file)).contains("run"));
+}
+
+/// A copy of `/usr/bin/true` at `path`, a program of this user's with one name.
+fn program(path: &Path) -> PathBuf {
+    std::fs::copy("/usr/bin/true", path).unwrap();
+    std::fs::set_permissions(path, PermissionsExt::from_mode(0o700)).unwrap();
+    path.to_owned()
+}
+
+/// A folder of this user's that anyone can write, without the sticky bit.
+fn open_folder(path: &Path) -> PathBuf {
+    std::fs::create_dir_all(path).unwrap();
+    std::fs::set_permissions(path, PermissionsExt::from_mode(0o777)).unwrap();
+    path.to_owned()
+}
+
+/// The launcher in a bot's project, which the bot writes, stops the node; the same program in a
+/// folder of the owner's loads.
+#[test]
+fn a_launcher_inside_a_bots_project_stops_the_node() {
+    let lab = Lab::new();
+    let tools = lab.root.join("tools");
+    private(&tools);
+    let mut file = lab.file(vec![lab.bot("a"), lab.bot("b")]);
+    file["launcher"] = json!(program(&tools.join("launcher")));
+    lab.load(&file).expect("the control");
+    file["launcher"] = json!(program(&lab.root.join("b-project/launcher")));
+    let said = error(lab.load(&file));
+    assert!(
+        said.contains("launcher") && said.contains("b-project"),
+        "{said}"
+    );
+}
+
+/// A launcher below a folder anyone can write stops the node: another user can replace it.
+#[test]
+fn a_launcher_under_a_world_writable_folder_stops_the_node() {
+    let lab = Lab::new();
+    let open = open_folder(&lab.root.join("open"));
+    let mut file = lab.file(vec![lab.bot("a")]);
+    file["launcher"] = json!(program(&open.join("launcher")));
+    let said = error(lab.load(&file));
+    assert!(said.contains("others can write"), "{said}");
+}
+
+/// The run folder below a folder anyone can write stops the node.
+#[test]
+fn a_run_folder_under_a_world_writable_folder_stops_the_node() {
+    let lab = Lab::new();
+    let open = open_folder(&lab.root.join("open"));
+    private(&open.join("run"));
+    let mut file = lab.file(vec![lab.bot("a")]);
+    file["run"] = json!(open.join("run"));
+    let said = error(lab.load(&file));
+    assert!(
+        said.contains("run") && said.contains("others can write"),
+        "{said}"
+    );
+}
+
+/// Bot a's git in bot b's project, or its entry in b's state, refuses a alone; b runs.
+#[test]
+fn a_tool_in_another_bots_place_refuses_that_bot() {
+    let lab = Lab::new();
+    for (tool, place) in [("git", "b-project"), ("entry", "b-state")] {
+        let b = lab.bot("b");
+        let mut a = lab.bot("a");
+        a["launch"]["tools"][tool] = json!(program(&lab.root.join(place).join(tool)));
+        let config = lab.load(&lab.file(vec![a, b])).unwrap();
+        let ids: Vec<&str> = config.bots.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(ids, ["b"], "{tool} in {place}: {:?}", config.refused);
+        let reason = &config.refused[0].reason;
+        assert!(
+            config.refused[0].bot == "a" && reason.contains(tool) && reason.contains(place),
+            "{reason}"
+        );
+    }
+}
+
+/// The credential in a folder a bot reads stops the node.
+#[test]
+fn a_credential_under_a_bots_read_only_path_stops_the_node() {
+    let lab = Lab::new();
+    let shown = lab.root.join("shown");
+    private(&shown);
+    std::fs::copy(lab.root.join("key"), shown.join("key")).unwrap();
+    let mut file = lab.file(vec![lab.bot("a")]);
+    file["upstream"]["credential"] = json!(shown.join("key"));
+    lab.load(&file).expect("the control, shown to no bot");
     let mut b = lab.bot("b");
-    b["launch"]["state"] = json!(lab.root);
-    assert!(error(lab.load(&lab.file(vec![b]))).contains("one inside the other"));
+    b["launch"]["read_only"] = json!([shown]);
+    file["bots"] = json!([lab.bot("a"), b]);
+    let said = error(lab.load(&file));
+    assert!(
+        said.contains("credential") && said.contains("shown"),
+        "{said}"
+    );
+}
+
+/// The policy writable by others, in a bot's project, or below a bot's read-only path stops the
+/// node.
+#[test]
+fn a_policy_others_write_or_a_bot_reaches_stops_the_node() {
+    let lab = Lab::new();
+    let policy = lab.root.join("policy.json");
+    let mut file = lab.file(vec![lab.bot("a"), lab.bot("b")]);
+    std::fs::set_permissions(&policy, PermissionsExt::from_mode(0o666)).unwrap();
+    assert!(error(lab.load(&file)).contains("others can write"));
+    std::fs::set_permissions(&policy, PermissionsExt::from_mode(0o640)).unwrap();
+    lab.load(&file).expect("the control");
+    std::fs::set_permissions(&policy, PermissionsExt::from_mode(0o755)).unwrap();
+    assert!(error(lab.load(&file)).contains("at most mode 0644"));
+
+    let planted = lab.root.join("b-project/policy.json");
+    std::fs::write(&planted, "{}").unwrap();
+    std::fs::set_permissions(&planted, PermissionsExt::from_mode(0o644)).unwrap();
+    file["policy"] = json!(planted);
+    assert!(error(lab.load(&file)).contains("b-project"));
+
+    let shown = lab.root.join("shown");
+    private(&shown);
+    std::fs::write(shown.join("policy.json"), "{}").unwrap();
+    std::fs::set_permissions(shown.join("policy.json"), PermissionsExt::from_mode(0o644)).unwrap();
+    file["policy"] = json!(shown.join("policy.json"));
+    lab.load(&file).expect("the control, shown to no bot");
+    let mut b = lab.bot("b");
+    b["launch"]["read_only"] = json!([shown]);
+    file["bots"] = json!([lab.bot("a"), b]);
+    assert!(error(lab.load(&file)).contains("shown"));
+}
+
+/// The configuration file in a place a bot writes stops the node.
+#[test]
+fn the_configuration_inside_a_bots_place_stops_the_node() {
+    let lab = Lab::new();
+    let file = lab.file(vec![lab.bot("a")]);
+    let path = lab.root.join("a-state/node.json");
+    std::fs::write(&path, file.to_string()).unwrap();
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o600)).unwrap();
+    let said = error(Config::load(&path));
+    assert!(
+        said.contains("configuration") && said.contains("a-state"),
+        "{said}"
+    );
+}
+
+/// A place named through a link is refused: the probe's link from a's state to a's project,
+/// which a can later point at b's project.
+#[test]
+fn a_bots_places_are_named_as_they_resolve() {
+    let lab = Lab::new();
+    let mut a = lab.bot("a");
+    let link = lab.root.join("a-state/proj-link");
+    std::os::unix::fs::symlink(lab.root.join("a-project"), &link).unwrap();
+    a["launch"]["project"] = json!(link);
+    let config = lab.load(&lab.file(vec![a, lab.bot("b")])).unwrap();
+    assert_eq!(config.bots.len(), 1, "{:?}", config.refused);
+    assert!(
+        config.refused[0].reason.contains("named as it resolves"),
+        "{:?}",
+        config.refused
+    );
+}
+
+/// One bot's places are apart from each other: its project inside its own state is refused.
+/// Two of its read-only paths may meet.
+#[test]
+fn a_bots_own_places_are_apart_but_read_only_paths_may_meet() {
+    let lab = Lab::new();
+    let mut a = lab.bot("a");
+    let install = lab.root.join("install");
+    std::fs::create_dir_all(install.join("bin")).unwrap();
+    a["launch"]["read_only"] = json!([install, install.join("bin")]);
+    lab.load(&lab.file(vec![a.clone()]))
+        .expect("read-only paths meet");
+    let inner = lab.root.join("a-state/proj");
+    std::fs::create_dir(&inner).unwrap();
+    a["launch"]["project"] = json!(inner);
+    let config = lab.load(&lab.file(vec![a])).unwrap();
+    assert!(config.bots.is_empty());
+    assert!(
+        config.refused[0].reason.contains("one inside the other"),
+        "{:?}",
+        config.refused
+    );
 }

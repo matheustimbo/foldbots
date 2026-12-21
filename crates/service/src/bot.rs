@@ -8,7 +8,7 @@ use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use broker::{ProviderStart, Provision};
+use broker::{ProviderStart, Provision, ToolServerChannel};
 use node::{
     Credential, Exit, ExitConfig, Limits, SOCKET_NAME, ToolsEndpoint, Upstream, UpstreamAuth,
 };
@@ -20,12 +20,38 @@ use crate::config::{BotConfig, Config, ProviderKind};
 /// network namespace, so one fixed port serves them all.
 pub const PROVIDER_PORT: u16 = 9480;
 
-/// The variables the service gives the provider. The owner's settings may not set them.
-pub const PROVIDER_VARIABLES: [&str; 4] = [
+/// The variables the service gives the provider itself. Never the owner's to set.
+pub const SERVICE_VARIABLES: [&str; 4] = [
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_API_KEY",
-    "ANTHROPIC_AUTH_TOKEN",
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "PATH",
+];
+
+/// The only variables a bot's `launch.env` may name. A list of what is refused cannot be
+/// complete: a provider reads variables that move its model calls (`*_BASE_URL`, proxies, the
+/// cloud switches), add headers, load code (`NODE_OPTIONS`, `LD_PRELOAD`), trust another
+/// certificate or read its settings from elsewhere, and new ones come with each release. So only
+/// these pass, each read for the locale, the terminal, the time zone, the home folder (the real
+/// provider's turn ran with one in its state) or the model's name. `ANTHROPIC_MODEL` chooses a
+/// model by name in the request's body; it moves no call, which goes to `ANTHROPIC_BASE_URL`, the
+/// service's, whatever it names.
+pub const OWNER_VARIABLES: [&str; 15] = [
+    "HOME",
+    "LANG",
+    "LANGUAGE",
+    "LC_ALL",
+    "LC_COLLATE",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "LC_MONETARY",
+    "LC_NUMERIC",
+    "LC_TIME",
+    "TERM",
+    "COLORTERM",
+    "NO_COLOR",
+    "TZ",
+    "ANTHROPIC_MODEL",
 ];
 
 /// What the provider sends as its key. Not a credential: the exit removes it and sets the host's.
@@ -42,18 +68,24 @@ pub struct Running {
     pub exit: Exit,
 }
 
+/// The program the engine runs for `id`, in this node's `run`.
+pub fn program(run: &Path, id: &str) -> PathBuf {
+    run.join(id).join(PROGRAM)
+}
+
 /// Every [`ExitConfig`] the service makes is made here.
-pub fn exit_config(bot: &BotConfig, config: &Config) -> Result<ExitConfig, String> {
-    let credential =
-        Credential::from_file(&config.upstream.credential, config.upstream.kind.into())
-            .map_err(|e| format!("the credential: {e}"))?;
+pub fn exit_config(
+    bot: &BotConfig,
+    config: &Config,
+    credential: Credential,
+) -> Result<ExitConfig, String> {
     let mut upstream = Upstream::new(
         &config.upstream.origin,
         UpstreamAuth::HostCredential(credential),
     )
     .map_err(|e| format!("the upstream: {e}"))?;
     if let Some(root) = &config.upstream.extra_root {
-        upstream = upstream.with_extra_root(root);
+        upstream = upstream.with_extra_root(root.path());
     }
     Ok(ExitConfig {
         bot: bot.id.clone(),
@@ -63,36 +95,45 @@ pub fn exit_config(bot: &BotConfig, config: &Config) -> Result<ExitConfig, Strin
     })
 }
 
-/// Starts one bot, or says why it does not run. On failure nothing of it is left that the engine
-/// could start.
+/// The credential, read once for every bot of one start.
+pub fn credential(config: &Config) -> Result<Credential, String> {
+    Credential::from_file(
+        config.upstream.credential.path(),
+        config.upstream.kind.into(),
+    )
+    .map_err(|e| format!("the credential: {e}"))
+}
+
+/// Starts one bot in `folder`, its own in `run` ([`folder`]), or says why it does not run. The
+/// caller clears what a failure leaves ([`clear`]).
 pub async fn start<T: ToolsEndpoint, E: Provision>(
     bot: &BotConfig,
+    folder: &Path,
     config: &Config,
+    credential: Credential,
     tools: T,
     engine: &E,
 ) -> Result<Running, String> {
-    let folder = folder(&config.run, bot.id.as_str())?;
     let program = folder.join(PROGRAM);
     // A program left by an earlier run goes first: until the registration below, the engine has
-    // nothing of this run's to start.
+    // nothing of this run's to start, and nothing of an earlier one's.
     remove(&program)?;
     let settings = settings(bot, engine)?;
     let settings_path = folder.join(SETTINGS);
-    write(&folder, SETTINGS, settings.to_string().as_bytes(), 0o600)?;
+    write(folder, SETTINGS, settings.to_string().as_bytes(), 0o600)?;
     // The exit first: the launcher's checks resolve the socket's folder, which the exit makes.
     // Dropped on any failure below, it takes its socket with it.
-    let exit =
-        Exit::open(exit_config(bot, config)?, tools).map_err(|e| format!("the exit: {e}"))?;
+    let exit = Exit::open(exit_config(bot, config, credential)?, tools)
+        .map_err(|e| format!("the exit: {e}"))?;
     launch::settings::Settings::load(&settings_path).map_err(|e| e.to_string())?;
     write(
-        &folder,
+        folder,
         PROGRAM,
-        wrapper(&config.launcher, &settings_path).as_bytes(),
+        wrapper(config.launcher.path(), &settings_path).as_bytes(),
         0o700,
     )?;
     let start = ProviderStart { program };
     if engine.register(&bot.id, &start).await.is_err() {
-        let _ = remove(&start.program);
         return Err("the engine refused to register its provider".into());
     }
     Ok(Running {
@@ -101,23 +142,25 @@ pub async fn start<T: ToolsEndpoint, E: Provision>(
     })
 }
 
-/// The bot's launcher settings: the owner's, with what the service owns added.
+/// The bot's launcher settings: the owner's, with its checked tools and what the service owns.
 fn settings<E: Provision>(bot: &BotConfig, engine: &E) -> Result<Value, String> {
     let ProviderKind::ClaudeCode = bot.provider;
-    let mut launch = bot.launch.clone();
-    let mut env: Vec<Value> = match launch.remove("env") {
-        None => Vec::new(),
-        Some(Value::Array(env)) => env,
-        Some(_) => return Err("launch.env is not a list of [name, value] pairs".into()),
-    };
-    for pair in &env {
-        let name = pair.get(0).and_then(Value::as_str).unwrap_or_default();
-        if PROVIDER_VARIABLES.contains(&name) {
-            return Err(format!(
-                "launch.env sets {name}, which the service sets for the provider"
-            ));
-        }
+    if let ToolServerChannel::Other(how) = engine.tool_server_channel() {
+        return Err(format!(
+            "the engine hands its tool servers to the provider {how}, where the launcher cannot              strip them: their token would reach the bot, so no bot runs confined with this              engine"
+        ));
     }
+    let servers = engine.tool_servers();
+    if servers.is_empty() {
+        return Err(
+            "the engine names no tool server to keep from the provider: a confined provider \
+             runs only where the engine says which of its servers to strip"
+                .into(),
+        );
+    }
+    let mut launch = bot.launch.clone();
+    let mut env = owner_variables(launch.remove("env"))?;
+    let path = launch::tools::DEFAULT_PATH.join(":");
     env.extend([
         json!([
             "ANTHROPIC_BASE_URL",
@@ -125,12 +168,63 @@ fn settings<E: Provision>(bot: &BotConfig, engine: &E) -> Result<Value, String> 
         ]),
         json!(["ANTHROPIC_API_KEY", PLACEHOLDER_KEY]),
         json!(["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"]),
+        json!(["PATH", path]),
     ]);
+    let tools: serde_json::Map<String, Value> = bot
+        .tools
+        .iter()
+        .map(|(name, path)| ((*name).to_owned(), json!(path.path())))
+        .collect();
+    launch.insert("tools".into(), Value::Object(tools));
     launch.insert("env".into(), Value::Array(env));
     launch.insert("socket".into(), json!(bot.socket_dir.join(SOCKET_NAME)));
     launch.insert("port".into(), json!(PROVIDER_PORT));
-    launch.insert("strip_mcp_servers".into(), json!(engine.tool_servers()));
+    launch.insert("strip_mcp_servers".into(), json!(servers));
     Ok(Value::Object(launch))
+}
+
+/// The owner's `launch.env`: `[name, value]` pairs of strings, each name in
+/// [`OWNER_VARIABLES`].
+fn owner_variables(env: Option<Value>) -> Result<Vec<Value>, String> {
+    let pairs = match env {
+        None => return Ok(Vec::new()),
+        Some(Value::Array(pairs)) => pairs,
+        Some(_) => return Err("launch.env is not a list of [name, value] pairs".into()),
+    };
+    for pair in &pairs {
+        let Some([name, value]) = pair.as_array().map(Vec::as_slice) else {
+            return Err("launch.env holds an entry that is not a [name, value] pair".into());
+        };
+        let Some(name) = name.as_str() else {
+            return Err(format!(
+                "launch.env names a variable that is not a string: {name}"
+            ));
+        };
+        if name.contains(['=', '\0']) {
+            return Err(format!(
+                "launch.env names {:?}, which holds '=' or a NUL",
+                name.escape_debug().to_string()
+            ));
+        }
+        if !value.is_string() {
+            return Err(format!(
+                "launch.env gives {name} a value that is not a string"
+            ));
+        }
+        if SERVICE_VARIABLES.contains(&name) {
+            return Err(format!(
+                "launch.env sets {name}, which the service sets for the provider"
+            ));
+        }
+        if !OWNER_VARIABLES.contains(&name) {
+            return Err(format!(
+                "launch.env sets {name}, which is not among the variables a bot's provider may \
+                 be given: {}",
+                OWNER_VARIABLES.join(", ")
+            ));
+        }
+    }
+    Ok(pairs)
 }
 
 /// `exec`s the launcher with the settings and every argument the engine gave, each quoted for
@@ -145,8 +239,9 @@ fn wrapper(launcher: &Path, settings: &Path) -> String {
 }
 
 /// The bot's folder in `run`: made private if missing; refused if it is not a folder of this
-/// user's, or holds anything the service does not write, which is the owner's and stays.
-fn folder(run: &Path, id: &str) -> Result<PathBuf, String> {
+/// user's, or holds anything but the service's own files, each a regular file of this user's
+/// with one name. What is refused is the owner's and stays as it is.
+pub fn folder(run: &Path, id: &str) -> Result<PathBuf, String> {
     let folder = run.join(id);
     match DirBuilder::new().mode(0o700).create(&folder) {
         Ok(()) => {}
@@ -166,7 +261,8 @@ fn folder(run: &Path, id: &str) -> Result<PathBuf, String> {
     let entries = std::fs::read_dir(&folder).map_err(|e| e.to_string())?;
     for entry in entries {
         let name = entry.map_err(|e| e.to_string())?.file_name();
-        if !OWN_FILES.iter().any(|own| name == *own) {
+        let path = folder.join(&name);
+        if !OWN_FILES.iter().any(|own| name == *own) || !own_file(&path) {
             return Err(format!(
                 "{} holds {}, which the service did not make; move it away",
                 folder.display(),
@@ -175,6 +271,27 @@ fn folder(run: &Path, id: &str) -> Result<PathBuf, String> {
         }
     }
     Ok(folder)
+}
+
+/// Removes the service's own files from a bot's folder in `run`: each name the service writes
+/// that is a regular file of this user's with one name. Anything else stays. The folder stays.
+pub fn clear(folder: &Path) -> Result<(), String> {
+    for name in OWN_FILES {
+        let path = folder.join(name);
+        if own_file(&path) {
+            remove(&path)?;
+        }
+    }
+    Ok(())
+}
+
+/// A regular file of this user's with one name, not followed through a link.
+fn own_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| {
+        meta.file_type().is_file()
+            && meta.nlink() == 1
+            && meta.uid() == rustix::process::geteuid().as_raw()
+    })
 }
 
 /// Writes `name` in `folder` whole, under a new name first, then in its place.

@@ -133,7 +133,7 @@ async fn a_bot_whose_exit_cannot_open_runs_nothing_and_the_other_runs() {
     assert_eq!(node.refused().len(), 1, "{:?}", node.refused());
     assert_eq!(node.refused()[0].bot, "b");
     assert!(!engine.registered().contains_key("b"));
-    assert!(!lab.root.join("run/b/provider").exists());
+    assert!(!lab.program("b").exists());
     assert_eq!(
         std::fs::read_to_string(lab.socket("b")).unwrap(),
         "a file of the owner's"
@@ -155,18 +155,18 @@ async fn a_bot_whose_launcher_settings_are_refused_runs_nothing() {
     let lab = Lab::new();
     let engine = LabEngine::default();
     let mut b = lab.bot("b");
-    b["launch"]["tools"]["git"] = json!(lab.root.join("b-project/git"));
-    std::fs::write(lab.root.join("b-project/git"), "").unwrap();
+    b["launch"]["protect"] = json!(["../engine.json"]);
     let node = start(&lab, engine.clone(), vec![lab.bot("a"), b]).await;
     assert_eq!(node.refused()[0].bot, "b");
     assert!(
-        node.refused()[0].reason.contains("which the bot writes"),
+        node.refused()[0].reason.contains("not a plain path"),
         "{:?}",
         node.refused()
     );
     assert!(!lab.socket("b").exists());
     assert!(!engine.registered().contains_key("b"));
-    assert!(!lab.root.join("run/b/provider").exists());
+    assert!(!lab.program("b").exists());
+    assert!(!lab.root.join("run/b/launch.json").exists());
     drop(node);
 }
 
@@ -181,7 +181,7 @@ async fn a_registration_the_engine_refuses_closes_that_bots_exit() {
     let node = start(&lab, engine.clone(), vec![lab.bot("a"), lab.bot("b")]).await;
     assert_eq!(node.refused()[0].bot, "b");
     assert!(!lab.socket("b").exists());
-    assert!(!lab.root.join("run/b/provider").exists());
+    assert!(!lab.program("b").exists());
     assert!(lab.socket("a").exists());
     drop(node);
 }
@@ -190,7 +190,7 @@ async fn a_registration_the_engine_refuses_closes_that_bots_exit() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_providers_service_variables_are_not_the_owners_to_set() {
     let lab = Lab::new();
-    for name in service::PROVIDER_VARIABLES {
+    for name in service::SERVICE_VARIABLES {
         let mut b = lab.bot("b");
         b["launch"]["env"] = json!([[name, "http://example.invalid"]]);
         let node = start(&lab, LabEngine::default(), vec![b]).await;
@@ -202,6 +202,297 @@ async fn the_providers_service_variables_are_not_the_owners_to_set() {
         );
         drop(node);
     }
+}
+
+/// `launch.env` names only the variables of the allow-list: each that moves the provider's
+/// calls, adds to them, loads code, trusts another certificate or reads settings from elsewhere
+/// is refused by name, and so is a name that is not a string or holds `=` or a NUL. The
+/// allow-list itself passes.
+#[tokio::test(flavor = "multi_thread")]
+async fn launch_env_names_only_allowed_variables() {
+    let lab = Lab::new();
+    let mut refused = vec![
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+        "ANTHROPIC_BEDROCK_BASE_URL",
+        "ANTHROPIC_VERTEX_BASE_URL",
+        "ANTHROPIC_FOUNDRY_BASE_URL",
+        "ANTHROPIC_FOUNDRY_API_KEY",
+        "ANTHROPIC_CUSTOM_HEADERS",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CONFIG_DIR",
+        "NODE_OPTIONS",
+        "NODE_EXTRA_CA_CERTS",
+        "SSL_CERT_FILE",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "SOMETHING_NEW",
+    ];
+    let proxies: Vec<String> = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]
+        .iter()
+        .flat_map(|p| [(*p).to_owned(), p.to_lowercase()])
+        .collect();
+    refused.extend(proxies.iter().map(String::as_str));
+    let mut cases: Vec<(Value, String)> = refused
+        .iter()
+        .map(|name| (json!([[name, "x"]]), (*name).to_owned()))
+        .collect();
+    cases.extend([
+        (json!([[7, "x"]]), "not a string".to_owned()),
+        (json!([["A=B", "x"]]), "'='".to_owned()),
+        (json!([["A\0B", "x"]]), "NUL".to_owned()),
+        (json!([["TZ", 7]]), "not a string".to_owned()),
+        (json!([["TZ"]]), "not a [name, value] pair".to_owned()),
+    ]);
+    for (env, said) in cases {
+        let mut b = lab.bot("b");
+        b["launch"]["env"] = env.clone();
+        let node = start(&lab, LabEngine::default(), vec![b]).await;
+        assert!(
+            node.refused().len() == 1 && node.refused()[0].reason.contains(&said),
+            "{env}: {:?}",
+            node.refused()
+        );
+        drop(node);
+    }
+    let mut b = lab.bot("b");
+    let allowed: Vec<Value> = service::OWNER_VARIABLES
+        .iter()
+        .map(|name| json!([name, "x"]))
+        .collect();
+    b["launch"]["env"] = json!(allowed);
+    let node = start(&lab, LabEngine::default(), vec![b]).await;
+    assert!(node.refused().is_empty(), "{:?}", node.refused());
+    drop(node);
+}
+
+/// An engine that names no tool server to strip runs no bot.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_that_names_no_tool_server_runs_no_bot() {
+    let lab = Lab::new();
+    let engine = LabEngine {
+        servers: Some(Vec::new()),
+        ..LabEngine::default()
+    };
+    let node = start(&lab, engine.clone(), vec![lab.bot("a")]).await;
+    assert!(
+        node.refused()[0].reason.contains("names no tool server"),
+        "{:?}",
+        node.refused()
+    );
+    assert!(node.serving().is_empty());
+    assert!(!engine.registered().contains_key("a"));
+    drop(node);
+}
+
+/// An engine that hands its tool servers some way other than the argument the launcher strips
+/// runs no bot, and the refusal says how it hands them.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_that_hands_its_tool_servers_another_way_runs_no_bot() {
+    let lab = Lab::new();
+    let engine = LabEngine {
+        channel: Some(broker::ToolServerChannel::Other("on standard input".into())),
+        ..LabEngine::default()
+    };
+    let node = start(&lab, engine.clone(), vec![lab.bot("a")]).await;
+    assert!(
+        node.refused()[0].reason.contains("on standard input"),
+        "{:?}",
+        node.refused()
+    );
+    assert!(node.serving().is_empty());
+    assert!(!engine.registered().contains_key("a"));
+    assert!(!lab.program("a").exists());
+    drop(node);
+}
+
+/// A link, a file with another name, or a folder named like one of the service's own files is
+/// the owner's: the bot is refused, and the entry and what it leads to stay as they were.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_entry_named_like_the_services_own_that_is_not_its_file_is_left() {
+    let lab = Lab::new();
+    let owners = lab.root.join("owners-notes");
+    std::fs::write(&owners, "the owner's").unwrap();
+    type Plant = fn(&std::path::Path, &std::path::Path);
+    let plants: [(&str, Plant); 3] = [
+        ("a link", |entry, owners| {
+            std::os::unix::fs::symlink(owners, entry).unwrap()
+        }),
+        ("a second name", |entry, owners| {
+            std::fs::hard_link(owners, entry).unwrap()
+        }),
+        ("a folder", |entry, _| std::fs::create_dir(entry).unwrap()),
+    ];
+    for name in ["provider", "launch.json"] {
+        for (what, plant) in plants {
+            let folder = lab.root.join("run/b");
+            let _ = std::fs::remove_dir_all(&folder);
+            private(&folder);
+            let entry = folder.join(name);
+            plant(&entry, &owners);
+            let node = start(&lab, LabEngine::default(), vec![lab.bot("a"), lab.bot("b")]).await;
+            assert!(
+                node.refused()
+                    .iter()
+                    .any(|r| r.bot == "b" && r.reason.contains(name)),
+                "{what} at {name}: {:?}",
+                node.refused()
+            );
+            assert!(
+                std::fs::symlink_metadata(&entry).is_ok(),
+                "{what} at {name} went"
+            );
+            assert_eq!(std::fs::read_to_string(&owners).unwrap(), "the owner's");
+            drop(node);
+        }
+    }
+}
+
+/// A bot that does not run now leaves nothing to start: its files from an earlier run go and
+/// its registration is withdrawn, whether it is refused at load, waits for descriptor room, is
+/// refused in its run folder, or is gone from the configuration. A registration of another
+/// node's program stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_that_does_not_run_now_is_withdrawn() {
+    let lab = Lab::new();
+    let engine = LabEngine::default();
+    // c: refused at load. d: refused in its folder. e: gone from the configuration.
+    for bot in ["c", "d", "e"] {
+        lab.earlier_run(bot, &engine);
+    }
+    std::fs::write(lab.root.join("run/d/notes.txt"), "the owner's").unwrap();
+    engine
+        .registered
+        .lock()
+        .unwrap()
+        .insert("f".into(), lab.root.join("elsewhere/f/provider"));
+    let mut c = lab.bot("c");
+    c["provider"] = json!("codex");
+    let config = lab.config(&lab.file(vec![lab.bot("a"), c, lab.bot("d")], "http://127.0.0.1:9"));
+    let node = Node::start(config, engine.clone()).await.unwrap();
+    let registered = engine.registered();
+    let mut withdrawn: Vec<&str> = node.withdrawn().iter().map(|b| b.as_str()).collect();
+    withdrawn.sort_unstable();
+    assert_eq!(withdrawn, ["c", "d", "e"]);
+    assert!(
+        registered.contains_key("a") && registered.contains_key("f"),
+        "{registered:?}"
+    );
+    assert_eq!(registered.len(), 2, "{registered:?}");
+    for bot in ["c", "d", "e"] {
+        assert!(!lab.program(bot).exists(), "{bot}");
+        assert!(
+            !lab.root.join("run").join(bot).join("launch.json").exists(),
+            "{bot}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(lab.root.join("run/d/notes.txt")).unwrap(),
+        "the owner's"
+    );
+    drop(node);
+
+    // b: no room for it.
+    let engine = LabEngine::default();
+    lab.earlier_run("b", &engine);
+    let config = lab.config(&lab.file(vec![lab.bot("a"), lab.bot("b")], "http://127.0.0.1:9"));
+    let room = service::fds::per_bot(LAB_DESCRIPTORS_PER_CALL);
+    let node = Node::start_within(config, engine.clone(), room)
+        .await
+        .unwrap();
+    assert_eq!(node.serving().len(), 1);
+    assert_eq!(
+        node.withdrawn()
+            .iter()
+            .map(|b| b.as_str())
+            .collect::<Vec<_>>(),
+        ["b"]
+    );
+    assert!(
+        node.refused()[0].reason.contains("descriptor"),
+        "{:?}",
+        node.refused()
+    );
+    assert!(!engine.registered().contains_key("b"));
+    assert!(!lab.program("b").exists());
+    drop(node);
+}
+
+/// A bot whose start fails is withdrawn too, its files from an earlier run gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_whose_start_fails_is_withdrawn() {
+    let lab = Lab::new();
+    let engine = LabEngine::default();
+    lab.earlier_run("b", &engine);
+    std::fs::create_dir_all(lab.root.join("exits/b")).unwrap();
+    std::fs::write(lab.socket("b"), "a file of the owner's").unwrap();
+    let node = start(&lab, engine.clone(), vec![lab.bot("a"), lab.bot("b")]).await;
+    assert_eq!(node.refused()[0].bot, "b", "{:?}", node.refused());
+    assert!(!engine.registered().contains_key("b"));
+    assert!(!lab.program("b").exists());
+    assert!(!lab.root.join("run/b/launch.json").exists());
+    drop(node);
+}
+
+/// A withdrawal the engine refuses is reported, and the bot is not said to be gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withdrawal_the_engine_refuses_is_reported() {
+    let lab = Lab::new();
+    let engine = LabEngine {
+        refuse_unregister: vec!["e".into()],
+        ..LabEngine::default()
+    };
+    lab.earlier_run("e", &engine);
+    let node = start(&lab, engine.clone(), vec![lab.bot("a")]).await;
+    assert!(node.withdrawn().is_empty());
+    assert!(
+        node.refused()
+            .iter()
+            .any(|r| r.bot == "e" && r.reason.contains("refused to withdraw")),
+        "{:?}",
+        node.refused()
+    );
+    drop(node);
+}
+
+/// A bot whose start fails gives its descriptors back: with room for one bot, the next bot runs
+/// in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_start_gives_its_descriptor_room_to_the_next_bot() {
+    let lab = Lab::new();
+    std::fs::create_dir_all(lab.root.join("exits/a")).unwrap();
+    std::fs::write(lab.socket("a"), "a file of the owner's").unwrap();
+    let config = lab.config(&lab.file(vec![lab.bot("a"), lab.bot("b")], "http://127.0.0.1:9"));
+    let room = service::fds::per_bot(LAB_DESCRIPTORS_PER_CALL);
+    let node = Node::start_within(config, LabEngine::default(), room)
+        .await
+        .unwrap();
+    let serving: Vec<String> = node.serving().iter().map(|(b, _)| b.to_string()).collect();
+    assert_eq!(serving, ["b"], "{:?}", node.refused());
+    drop(node);
+}
+
+/// The program of an earlier run is gone before the node first asks the engine anything for
+/// the bot: an engine that starts the bot meanwhile finds nothing to run.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_program_of_an_earlier_run_leaves_first() {
+    let lab = Lab::new();
+    let engine = LabEngine {
+        watch: Some(lab.program("a")),
+        ..LabEngine::default()
+    };
+    lab.earlier_run("a", &engine);
+    let node = start(&lab, engine.clone(), vec![lab.bot("a")]).await;
+    assert!(node.refused().is_empty(), "{:?}", node.refused());
+    let seen = engine.seen.all();
+    let first = seen.iter().find(|l| l.starts_with("tool_servers"));
+    assert_eq!(
+        first.map(String::as_str),
+        Some("tool_servers absent"),
+        "{seen:?}"
+    );
+    drop(node);
 }
 
 /// A file in the service's folder for a bot that the service does not write is the owner's: it

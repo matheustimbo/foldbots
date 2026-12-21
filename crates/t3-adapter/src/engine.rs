@@ -28,12 +28,16 @@
 //! - **Registering** a bot ([`broker::Provision`]) writes the provider instance
 //!   [`instance_for`] names into T3 Code's settings: the `claudeAgent` driver, on, with the
 //!   node's program as its binary. It reads the settings first and writes them back whole with
-//!   that one instance set, so the owner's other instances stay; an owner who edits the settings
-//!   between the read and the write loses that edit. The session needs `settings:write` and
+//!   that one instance set, so the owner's other instances stay, every field of theirs kept as
+//!   read, those the adapter does not know included; an owner who edits the settings between
+//!   the read and the write loses that edit. **Withdrawing** reads and writes the same way, less
+//!   the bot's instance. **Listing** the registrations reads every instance whose id starts with
+//!   [`INSTANCE_PREFIX`], with its binary. The session needs `settings:write` and
 //!   `providers:manage` besides `orchestration:read` and `orchestration:operate`.
-//! - **The tool server** T3 Code hands a `claudeAgent` provider is [`TOOL_SERVER`], in its
-//!   `--mcp-config` argument, with a bearer token in its headers: the name is read from the
-//!   0.1.17 binary, which builds `mcpServers: {"t3-code": {...}}`.
+//! - **The tool server** T3 Code hands a `claudeAgent` provider is [`TOOL_SERVER`], with a bearer
+//!   token in its headers. T3 Code 0.1.17 hands it on the provider's standard input
+//!   ([`TOOL_SERVER_CHANNEL`]), not in `--mcp-config`, as the contract suite observes; so the
+//!   engine says so ([`Provision::tool_server_channel`]) and a node runs no bot confined with it.
 //!
 //! The shapes read here are pinned against the stable T3 Code by the contract suite
 //! (`engine_contract` in `tests/contract.rs`).
@@ -50,7 +54,7 @@ use std::collections::HashMap;
 
 use broker::{
     BotId, Engine, EngineError, Launch, Message, ProviderStart, Provision, Role, Slot, ThreadEntry,
-    ThreadView,
+    ThreadView, ToolServerChannel,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -74,16 +78,33 @@ use crate::rpc::{
 /// The title of a launched thread whose bot gave none.
 pub const DEFAULT_TITLE: &str = "Delegated work";
 
-/// The tool server T3 Code hands each `claudeAgent` provider, by its name in `mcpServers`.
+/// The tool server T3 Code hands each `claudeAgent` provider, by its name.
 pub const TOOL_SERVER: &str = "t3-code";
+
+/// How T3 Code 0.1.17 hands [`TOOL_SERVER`] to a `claudeAgent` provider, as the contract suite
+/// observes it (`the_tool_servers_t3_code_hands_a_bots_provider`): no `--mcp-config` argument,
+/// but a `mcp_set_servers` control request on the provider's standard input, after
+/// `initialize`, with the server's URL and an `Authorization` header.
+pub const TOOL_SERVER_CHANNEL: &str = "on standard input, in a `mcp_set_servers` control \
+    request with the server's URL and an Authorization header (T3 Code 0.1.17, claudeAgent)";
 
 /// The driver of every bot's provider instance: the only provider kind a confined bot runs.
 pub const BOT_DRIVER: &str = "claudeAgent";
 
+/// What every bot's instance id starts with. No other instance's does, so the instances
+/// [`Provision::registered`] lists are those [`Provision::register`] wrote, by any node; the
+/// node tells its own apart by their program.
+pub const INSTANCE_PREFIX: &str = "claudeAgent_foldbots_";
+
 /// The provider instance that runs `bot`'s threads: `claudeAgent_foldbots_<bot>`.
 pub fn instance_for(bot: &BotId) -> ProviderInstanceId {
-    ProviderInstanceId::new(format!("{BOT_DRIVER}_foldbots_{bot}"))
+    ProviderInstanceId::new(format!("{INSTANCE_PREFIX}{bot}"))
 }
+
+/// The most descriptors one call holds in this process: a listing's command, with its two pipes
+/// read here, and while it spawns, both ends of each, standard input's `/dev/null`, the spawn's
+/// own error pipe and the child's handle. Socket calls share one connection.
+pub const CLI_DESCRIPTORS: usize = 8;
 
 pub struct T3Engine {
     client: T3Client,
@@ -174,24 +195,70 @@ impl Provision for T3Engine {
         vec![TOOL_SERVER.to_owned()]
     }
 
+    fn tool_server_channel(&self) -> ToolServerChannel {
+        ToolServerChannel::Other(TOOL_SERVER_CHANNEL.into())
+    }
+
+    fn descriptors_per_call(&self) -> usize {
+        CLI_DESCRIPTORS
+    }
+
     async fn register(&self, bot: &BotId, start: &ProviderStart) -> Result<(), EngineError> {
-        let mut instances = self
-            .client
-            .call(GetSettings {})
-            .await
-            .map_err(|_| EngineError)?
-            .provider_instances;
+        let mut instances = self.instances().await?;
         instances.insert(
             instance_for(bot),
             ProviderInstance {
                 driver: BOT_DRIVER.into(),
                 enabled: true,
-                config: ProviderInstanceConfig {
+                config: Some(ProviderInstanceConfig {
                     binary_path: Some(start.program.clone()),
-                    home_path: None,
-                },
+                    ..ProviderInstanceConfig::default()
+                }),
+                extra: serde_json::Map::new(),
             },
         );
+        self.write_instances(instances).await
+    }
+
+    async fn registered(&self) -> Result<Vec<(BotId, ProviderStart)>, EngineError> {
+        Ok(self
+            .instances()
+            .await?
+            .into_iter()
+            .filter_map(|(id, instance)| {
+                let bot = id.as_str().strip_prefix(INSTANCE_PREFIX)?;
+                let program = instance.config?.binary_path?;
+                Some((BotId::new(bot), ProviderStart { program }))
+            })
+            .collect())
+    }
+
+    async fn unregister(&self, bot: &BotId) -> Result<(), EngineError> {
+        let mut instances = self.instances().await?;
+        if instances.remove(&instance_for(bot)).is_none() {
+            return Ok(());
+        }
+        self.write_instances(instances).await
+    }
+}
+
+impl T3Engine {
+    /// Every provider instance in T3 Code's settings, each with the fields it holds.
+    async fn instances(
+        &self,
+    ) -> Result<std::collections::BTreeMap<ProviderInstanceId, ProviderInstance>, EngineError> {
+        self.client
+            .call(GetSettings {})
+            .await
+            .map(|settings| settings.provider_instances)
+            .map_err(|_| EngineError)
+    }
+
+    /// Writes `instances` as T3 Code's whole list of provider instances.
+    async fn write_instances(
+        &self,
+        instances: std::collections::BTreeMap<ProviderInstanceId, ProviderInstance>,
+    ) -> Result<(), EngineError> {
         let patch = SettingsPatch {
             provider_instances: Some(instances),
         };

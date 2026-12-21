@@ -538,3 +538,131 @@ async fn hang_ups_never_leave_more_t3_processes_than_the_bound() {
         .count();
     assert!(busy > 0, "the bound never held a call back");
 }
+
+/// T3 Code's settings with an owner's instance that holds fields the adapter does not know, at
+/// both levels, and a bot's instance a node registered earlier.
+fn settings_with_unknown_fields() -> Value {
+    json!({ "providerInstances": {
+        "claudeAgent_owner": {
+            "driver": "claudeAgent", "enabled": true, "displayName": "The owner's Claude",
+            "customOrder": [3, 1],
+            "config": { "binaryPath": "/usr/bin/claude", "customModels": ["m-1", "m-2"],
+                        "launchArgs": { "nested": [true, null, 1.5] } },
+        },
+        "claudeAgent_foldbots_blue": {
+            "driver": "claudeAgent", "enabled": true,
+            "config": { "binaryPath": "/srv/run/blue/provider" },
+        },
+        "claudeAgent_foldbots_nobinary": { "driver": "claudeAgent", "enabled": true },
+    } })
+}
+
+fn settings_answer(tag: &str, payload: &Value) -> Result<Value, Value> {
+    match tag {
+        "server.getSettings" => Ok(settings_with_unknown_fields()),
+        "server.updateSettings" => {
+            Ok(json!({ "providerInstances": payload["patch"]["providerInstances"] }))
+        }
+        _ => unused(tag, payload),
+    }
+}
+
+fn refusing_writes(tag: &str, payload: &Value) -> Result<Value, Value> {
+    match tag {
+        "server.updateSettings" => Err(json!([{ "_tag": "Fail", "error": { "_tag": "Refused" } }])),
+        _ => settings_answer(tag, payload),
+    }
+}
+
+/// The instances the last `server.updateSettings` wrote.
+fn written(asked: &Asked) -> Option<Value> {
+    asked
+        .all()
+        .into_iter()
+        .rev()
+        .find(|(tag, _)| tag == "server.updateSettings")
+        .map(|(_, payload)| payload["patch"]["providerInstances"].clone())
+}
+
+/// Registering writes the bot's instance and writes back every other instance with every field
+/// it held, those the adapter does not know included, value for value.
+#[tokio::test(flavor = "multi_thread")]
+async fn registering_keeps_every_field_of_the_owners_instances() {
+    use broker::{ProviderStart, Provision};
+    let lab = Lab::new(settings_answer).await;
+    let program = PathBuf::from("/srv/run/green/provider");
+    lab.engine
+        .register(&BotId::new("green"), &ProviderStart { program })
+        .await
+        .expect("registered");
+    let written = written(&lab.asked).expect("a write");
+    let before = settings_with_unknown_fields()["providerInstances"].clone();
+    for id in [
+        "claudeAgent_owner",
+        "claudeAgent_foldbots_blue",
+        "claudeAgent_foldbots_nobinary",
+    ] {
+        assert_eq!(written[id], before[id], "{id}");
+    }
+    assert_eq!(
+        written["claudeAgent_foldbots_green"],
+        json!({ "driver": "claudeAgent", "enabled": true,
+                "config": { "binaryPath": "/srv/run/green/provider" } })
+    );
+}
+
+/// The registrations are the instances named for a bot that have a binary, each with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_registrations_are_the_bots_instances_with_their_program() {
+    use broker::Provision;
+    let lab = Lab::new(settings_answer).await;
+    let listed = lab.engine.registered().await.expect("listed");
+    let shown: Vec<(&str, &Path)> = listed
+        .iter()
+        .map(|(bot, start)| (bot.as_str(), start.program.as_path()))
+        .collect();
+    assert_eq!(shown, [("blue", Path::new("/srv/run/blue/provider"))]);
+}
+
+/// Withdrawing writes every instance back but the bot's, each field kept; withdrawing a bot with
+/// no instance writes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn withdrawing_removes_the_bots_instance_alone() {
+    use broker::Provision;
+    let lab = Lab::new(settings_answer).await;
+    lab.engine
+        .unregister(&BotId::new("blue"))
+        .await
+        .expect("withdrawn");
+    let mut expected = settings_with_unknown_fields()["providerInstances"].clone();
+    expected
+        .as_object_mut()
+        .expect("instances")
+        .remove("claudeAgent_foldbots_blue");
+    assert_eq!(written(&lab.asked), Some(expected));
+
+    let lab = Lab::new(settings_answer).await;
+    lab.engine
+        .unregister(&BotId::new("green"))
+        .await
+        .expect("nothing to withdraw");
+    assert_eq!(written(&lab.asked), None);
+}
+
+/// A write T3 Code refuses fails the registration and the withdrawal.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_write_fails_registration_and_withdrawal() {
+    use broker::{ProviderStart, Provision};
+    let lab = Lab::new(refusing_writes).await;
+    let start = ProviderStart {
+        program: PathBuf::from("/srv/run/green/provider"),
+    };
+    assert_eq!(
+        lab.engine.register(&BotId::new("green"), &start).await,
+        Err(EngineError)
+    );
+    assert_eq!(
+        lab.engine.unregister(&BotId::new("blue")).await,
+        Err(EngineError)
+    );
+}

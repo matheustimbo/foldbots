@@ -650,10 +650,12 @@ async fn a_provider_instance_written_to_settings_reads_back() {
         let instance = ProviderInstance {
             driver: "claudeAgent".into(),
             enabled: true,
-            config: ProviderInstanceConfig {
+            config: Some(ProviderInstanceConfig {
                 binary_path: Some(lab.dir().join("no-provider/claude")),
                 home_path: Some(lab.dir().join("labbot-home")),
-            },
+                ..ProviderInstanceConfig::default()
+            }),
+            extra: serde_json::Map::new(),
         };
         let patch = SettingsPatch {
             provider_instances: Some(BTreeMap::from([(id.clone(), instance.clone())])),

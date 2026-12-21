@@ -154,7 +154,7 @@ pub mod wire;
 
 pub use engine::{
     Engine, EngineError, InvalidId, Launch, MAX_ID_LEN, Message, ProjectId, ProviderStart,
-    Provision, Role, Slot, ThreadEntry, ThreadId, ThreadView,
+    Provision, Role, Slot, ThreadEntry, ThreadId, ThreadView, ToolServerChannel,
 };
 pub use gate::{
     AuthorizeError, Broker, DEFAULT_GIT_DEADLINE, InvalidTiming, MAX_ENGINE_CALLS_PER_BOT,

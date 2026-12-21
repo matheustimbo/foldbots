@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use broker::{
     BotId, Engine, EngineError, Launch, ProjectId, ProviderStart, Provision, Slot, ThreadEntry,
-    ThreadId, ThreadView,
+    ThreadId, ThreadView, ToolServerChannel,
 };
 use bytes::Bytes;
 use http::Request;
@@ -55,6 +55,17 @@ pub struct LabEngine {
     pub delay: Duration,
     /// Projects whose next thread read panics in the engine, once each.
     pub panic_once: Arc<Mutex<Vec<String>>>,
+    /// Bots whose withdrawal fails.
+    pub refuse_unregister: Vec<String>,
+    /// Registration never answers.
+    pub hang_register: bool,
+    /// How it says it hands its tool servers; in an argument when `None`.
+    pub channel: Option<ToolServerChannel>,
+    /// The tool servers it names; [`LAB_SERVER`] when `None`.
+    pub servers: Option<Vec<String>>,
+    /// A file whose presence it records, as `present` or `absent`, when the node first asks it
+    /// for its tool servers.
+    pub watch: Option<PathBuf>,
 }
 
 impl LabEngine {
@@ -135,11 +146,28 @@ impl Engine for LabEngine {
 
 impl Provision for LabEngine {
     fn tool_servers(&self) -> Vec<String> {
-        vec![LAB_SERVER.to_owned()]
+        if let Some(watch) = &self.watch {
+            let state = if watch.exists() { "present" } else { "absent" };
+            self.seen.push(format!("tool_servers {state}"));
+        }
+        self.servers
+            .clone()
+            .unwrap_or_else(|| vec![LAB_SERVER.to_owned()])
+    }
+
+    fn tool_server_channel(&self) -> ToolServerChannel {
+        self.channel.clone().unwrap_or(ToolServerChannel::Argument)
+    }
+
+    fn descriptors_per_call(&self) -> usize {
+        LAB_DESCRIPTORS_PER_CALL
     }
 
     async fn register(&self, bot: &BotId, start: &ProviderStart) -> Result<(), EngineError> {
         self.seen.push(format!("register {bot}"));
+        if self.hang_register {
+            std::future::pending::<()>().await;
+        }
         if self.refuse.iter().any(|b| b == bot.as_str()) {
             return Err(EngineError);
         }
@@ -149,7 +177,31 @@ impl Provision for LabEngine {
             .insert(bot.as_str().to_owned(), start.program.clone());
         Ok(())
     }
+
+    async fn registered(&self) -> Result<Vec<(BotId, ProviderStart)>, EngineError> {
+        self.seen.push("registered".into());
+        Ok(self
+            .registered()
+            .into_iter()
+            .map(|(bot, program)| (BotId::new(bot), ProviderStart { program }))
+            .collect())
+    }
+
+    async fn unregister(&self, bot: &BotId) -> Result<(), EngineError> {
+        self.seen.push(format!("unregister {bot}"));
+        if self.refuse_unregister.iter().any(|b| b == bot.as_str()) {
+            return Err(EngineError);
+        }
+        self.registered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(bot.as_str());
+        Ok(())
+    }
 }
+
+/// What one lab engine call costs in descriptors, as the lab engine says.
+pub const LAB_DESCRIPTORS_PER_CALL: usize = 3;
 
 pub struct Lab {
     _dir: tempfile::TempDir,
@@ -188,6 +240,11 @@ impl Lab {
             .collect();
         let policy = json!({"format": 1, "revision": revision, "bots": bots});
         std::fs::write(self.root.join("policy.json"), policy.to_string()).unwrap();
+        std::fs::set_permissions(
+            self.root.join("policy.json"),
+            PermissionsExt::from_mode(0o644),
+        )
+        .unwrap();
     }
 
     pub fn bot(&self, id: &str) -> Value {
@@ -230,6 +287,26 @@ impl Lab {
         std::fs::write(&path, file.to_string()).unwrap();
         std::fs::set_permissions(&path, PermissionsExt::from_mode(0o600)).unwrap();
         Config::load(&path).unwrap()
+    }
+
+    /// The program the service writes for `bot` in this lab's `run`.
+    pub fn program(&self, bot: &str) -> PathBuf {
+        self.root.join("run").join(bot).join("provider")
+    }
+
+    /// Files an earlier run of the service left for `bot`, and its registration in `engine`.
+    pub fn earlier_run(&self, bot: &str, engine: &LabEngine) {
+        private(&self.root.join("run").join(bot));
+        for name in ["provider", "launch.json"] {
+            let path = self.root.join("run").join(bot).join(name);
+            std::fs::write(&path, "from an earlier run").unwrap();
+            std::fs::set_permissions(&path, PermissionsExt::from_mode(0o600)).unwrap();
+        }
+        engine
+            .registered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(bot.to_owned(), self.program(bot));
     }
 
     pub fn socket(&self, bot: &str) -> PathBuf {

@@ -209,6 +209,15 @@ pub struct ProviderStart {
     pub program: PathBuf,
 }
 
+/// How an engine hands its tool servers, and the token each carries, to a provider it starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ToolServerChannel {
+    /// Only in the provider's `--mcp-config` argument, which the node's launcher strips.
+    Argument,
+    /// Some other way, described: standard input, a file, the environment. No launcher strips it.
+    Other(String),
+}
+
 /// What a node needs from an engine to run its bots confined: where to start each bot's provider,
 /// and which of the engine's own tool servers to keep from it.
 pub trait Provision: Send + Sync + 'static {
@@ -217,6 +226,15 @@ pub trait Provision: Send + Sync + 'static {
     /// treated as everything: the node strips every one before a confined provider starts.
     fn tool_servers(&self) -> Vec<String>;
 
+    /// How the engine hands those servers to a provider it starts. A node strips them only from
+    /// an argument, so it runs no bot confined with an engine that hands them any other way.
+    fn tool_server_channel(&self) -> ToolServerChannel;
+
+    /// The most file descriptors one call of this engine holds open in the node's process while
+    /// it runs, such as the pipes of a command it starts. The node counts them for each of a
+    /// bot's calls in flight.
+    fn descriptors_per_call(&self) -> usize;
+
     /// Starts `bot`'s threads with `start` from now on, in place of the provider's own program.
     /// A failure leaves the engine as it was, or with no way to start the bot's provider at all.
     fn register(
@@ -224,6 +242,17 @@ pub trait Provision: Send + Sync + 'static {
         bot: &BotId,
         start: &ProviderStart,
     ) -> impl Future<Output = Result<(), EngineError>> + Send;
+
+    /// Every registration [`Provision::register`] made that the engine still holds, by any node:
+    /// the bot and the program it starts. A registration the engine holds under a name
+    /// `register` never gives is not listed.
+    fn registered(
+        &self,
+    ) -> impl Future<Output = Result<Vec<(BotId, ProviderStart)>, EngineError>> + Send;
+
+    /// Withdraws `bot`'s registration: the engine no longer starts its threads with a node's
+    /// program. A bot with none succeeds. A failure may leave the registration in place.
+    fn unregister(&self, bot: &BotId) -> impl Future<Output = Result<(), EngineError>> + Send;
 }
 
 #[cfg(test)]

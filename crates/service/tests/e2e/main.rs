@@ -39,21 +39,16 @@ const TESTS: &[(&str, fn())] = &[
 /// Runs only when named in full, with `FOLDBOTS_NODE_PROVIDER` set.
 const EXPLICIT: &str = "real_provider";
 
-fn main() {
+fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("serve") => {
             let engine = labnet::RemoteEngine {
                 addr: args[2].parse().expect("the lab engine's address"),
             };
-            let code = service::run(
-                std::path::Path::new(&args[1]),
-                |_, _| async move { Ok(engine) },
-            );
-            std::process::exit(if code == std::process::ExitCode::SUCCESS {
-                0
-            } else {
-                1
+            // The service's own exit code, whatever it is.
+            return service::run(std::path::Path::new(&args[1]), |_, _, _| async move {
+                Ok(engine)
             });
         }
         Some("probe") => {
@@ -94,6 +89,7 @@ fn main() {
             }
         }
     }
+    std::process::ExitCode::SUCCESS
 }
 
 /// Runs the suite in a new anonymous session keyring, as the jail's probe does.
