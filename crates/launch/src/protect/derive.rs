@@ -1,0 +1,309 @@
+//! One config value at a time: it is protected, outside the project, or unresolved.
+
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+use gitfilter::policy::ProjectPath;
+
+use super::hooks;
+use super::keys::{self, Kind};
+use super::shell::{self, Context, Named, Role};
+use super::walk::{End, walk};
+use super::{Entry, Protected, Unresolved, Why};
+use crate::owner::{Error, error};
+
+/// What the owner's config makes the launcher protect, as it is read.
+pub struct Deriver<'a> {
+    /// The project root as the settings name it.
+    root: &'a Path,
+    /// The same root with every link resolved.
+    real: PathBuf,
+    home: &'a Path,
+    pub protected: BTreeSet<Protected>,
+    pub unresolved: BTreeSet<Unresolved>,
+    /// Included files met since the last [`Deriver::take_includes`].
+    includes: Vec<PathBuf>,
+    /// Hook and sourced files already read.
+    read: BTreeSet<PathBuf>,
+}
+
+impl<'a> Deriver<'a> {
+    pub fn new(root: &'a Path, home: &'a Path) -> Result<Deriver<'a>, Error> {
+        let real = root
+            .canonicalize()
+            .map_err(|e| error!("cannot resolve {}: {e}", root.display()))?;
+        Ok(Deriver {
+            root,
+            real,
+            home,
+            protected: BTreeSet::new(),
+            unresolved: BTreeSet::new(),
+            includes: Vec::new(),
+            read: BTreeSet::new(),
+        })
+    }
+
+    pub fn engine(&mut self, path: &str) -> Result<(), Error> {
+        self.protected.insert(Protected {
+            path: checked(path)?,
+            why: Why::Engine,
+        });
+        Ok(())
+    }
+
+    /// The included files met since the last call.
+    pub fn take_includes(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.includes)
+    }
+
+    pub fn entry(&mut self, entry: &Entry) -> Result<(), Error> {
+        let Some(found) = keys::kind(&entry.key) else {
+            return Ok(());
+        };
+        let Some(value) = entry.value.as_deref() else {
+            return Ok(());
+        };
+        match found.kind {
+            Kind::Path | Kind::Hooks | Kind::Include => {
+                let base = match found.kind {
+                    Kind::Include => including_folder(self.root, &entry.origin),
+                    _ => self.root.to_path_buf(),
+                };
+                match pathname(value, self.home) {
+                    Ok(Some(path)) => {
+                        let path = base.join(path);
+                        if found.kind == Kind::Include {
+                            self.includes.push(path.clone());
+                        }
+                        self.path(entry, &path, found.kind == Kind::Hooks)?;
+                    }
+                    Ok(None) => {}
+                    Err(reason) => self.unresolve(entry, reason.into()),
+                }
+            }
+            Kind::Program => self.path(entry, &self.root.join(value), false)?,
+            Kind::SmtpServer if value.starts_with('/') => {
+                self.path(entry, Path::new(value), false)?;
+            }
+            Kind::SmtpServer | Kind::Tool => {}
+            Kind::Command => self.command(entry, value, found.data, true),
+            Kind::CommandOrBool if !is_bool(value) => self.command(entry, value, &[], true),
+            Kind::CommandOrBool => {}
+            Kind::BangCommand => {
+                if let Some(line) = value.strip_prefix('!') {
+                    self.command(entry, line, &[], true);
+                }
+            }
+            Kind::Credential => match value.strip_prefix('!') {
+                Some(line) => self.command(entry, line, &[], true),
+                None => self.command(entry, value, &[], value.starts_with('/')),
+            },
+            Kind::Url if is_ext(value) => {
+                self.unresolve(entry, "an ext:: URL runs a command of its own".into());
+            }
+            Kind::UrlBase
+                if keys::parts(&entry.key)
+                    .and_then(|p| p.subsection)
+                    .is_some_and(is_ext) =>
+            {
+                self.unresolve(
+                    entry,
+                    "a URL rewritten to ext:: runs a command of its own".into(),
+                );
+            }
+            Kind::Url | Kind::UrlBase => {}
+        }
+        Ok(())
+    }
+
+    /// One path: protected where it ends inside the project, with every link met. A setting
+    /// that names the project folder itself stops the start: the bot cannot be kept from it.
+    fn path(&mut self, entry: &Entry, path: &Path, hooks: bool) -> Result<(), Error> {
+        let walked = walk(&self.real, path);
+        for link in walked.links {
+            self.protect(entry, link)?;
+        }
+        match walked.end {
+            End::Inside(rel) => {
+                self.protect(entry, rel.clone())?;
+                if hooks && self.real.join(&rel).is_dir() {
+                    self.hook_folder(entry, &rel)?;
+                }
+                Ok(())
+            }
+            End::Outside => Ok(()),
+            End::Root => Err(error!(
+                "the owner's git config ({}, from {}) names the project folder itself, which the bot cannot be kept from writing",
+                entry.key, entry.origin
+            )),
+        }
+    }
+
+    fn command(&mut self, entry: &Entry, line: &str, data: &[&str], program_is_named: bool) {
+        let cx = Context {
+            root: self.root,
+            home: self.home,
+            data,
+            script_dir: None,
+            program_is_named,
+        };
+        let found = shell::named(line, &cx);
+        if let Some(reason) = found.unresolved {
+            self.unresolve(entry, reason);
+        }
+        for named in found.named {
+            if let Err(reason) = self.named(entry, &named) {
+                self.unresolve(entry, reason);
+            }
+        }
+    }
+
+    /// A path a shell line names. Its end is protected, but for a `cd`, which must go to the
+    /// project root, where git runs the line: anywhere else, the line's relative paths are not
+    /// known. Returns why the line is unresolved, if it is.
+    fn named(&mut self, entry: &Entry, named: &Named) -> Result<Option<PathBuf>, String> {
+        let walked = walk(&self.real, &named.path);
+        for link in walked.links {
+            self.protect(entry, link).map_err(|e| e.0)?;
+        }
+        match (walked.end, named.role) {
+            (End::Root, Role::Cd) => Ok(None),
+            (_, Role::Cd) => Err("a cd to a folder other than the project root".into()),
+            (End::Root, _) => Err("a word that names the project folder itself".into()),
+            (End::Outside, _) => Ok(None),
+            (End::Inside(rel), role) => {
+                self.protect(entry, rel.clone()).map_err(|e| e.0)?;
+                Ok((role == Role::Sourced).then(|| self.real.join(rel)))
+            }
+        }
+    }
+
+    /// The hook files of a protected hooks folder, and for husky's `_`, its parent's.
+    fn hook_folder(&mut self, entry: &Entry, rel: &str) -> Result<(), Error> {
+        let mut folders = vec![self.real.join(rel)];
+        if let Some(parent) = Path::new(rel).parent().filter(|_| rel.ends_with("/_")) {
+            let parent = parent.to_string_lossy().into_owned();
+            self.protect(entry, parent.clone())?;
+            folders.push(self.real.join(parent));
+        } else if rel == "_" {
+            self.unresolve(
+                entry,
+                "a husky folder whose parent is the project root".into(),
+            );
+        }
+        for folder in folders {
+            for file in hooks::files(&folder) {
+                self.hook_file(entry, &folder, &file, true);
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads one hook file, and once, a file it sources.
+    fn hook_file(&mut self, entry: &Entry, folder: &Path, file: &Path, hook: bool) {
+        if !self.read.insert(file.to_path_buf()) {
+            return;
+        }
+        let name = file
+            .strip_prefix(&self.real)
+            .unwrap_or(file)
+            .display()
+            .to_string();
+        let text = match hooks::shell_text(file) {
+            Ok(text) => text,
+            Err(reason) => return self.unresolve(entry, format!("{name}: {reason}")),
+        };
+        let cx = Context {
+            root: self.root,
+            home: self.home,
+            data: &[],
+            script_dir: Some(folder),
+            program_is_named: true,
+        };
+        let found = shell::named(&text, &cx);
+        if let Some(reason) = found.unresolved {
+            self.unresolve(entry, format!("{name}: {reason}"));
+        }
+        for named in found.named {
+            match self.named(entry, &named) {
+                Ok(Some(sourced)) if hook => self.hook_file(entry, folder, &sourced, false),
+                Ok(Some(_)) => self.unresolve(
+                    entry,
+                    format!("{name}: a file it sources, which is not read in turn"),
+                ),
+                Ok(None) => {}
+                Err(reason) => self.unresolve(entry, format!("{name}: {reason}")),
+            }
+        }
+    }
+
+    fn protect(&mut self, entry: &Entry, rel: String) -> Result<(), Error> {
+        self.protected.insert(Protected {
+            path: checked(&rel)?,
+            why: Why::Config {
+                key: entry.key.clone(),
+                origin: entry.origin.clone(),
+            },
+        });
+        Ok(())
+    }
+
+    fn unresolve(&mut self, entry: &Entry, reason: String) {
+        self.unresolved.insert(Unresolved {
+            key: entry.key.clone(),
+            origin: entry.origin.clone(),
+            reason,
+        });
+    }
+}
+
+pub fn checked(path: &str) -> Result<String, Error> {
+    ProjectPath::parse(OsStr::new(path))
+        .map(|_| path.to_owned())
+        .ok_or_else(|| error!("{path:?} is not a plain path relative to the project"))
+}
+
+/// The folder of the file an entry comes from, where git resolves an include relative to it.
+fn including_folder(root: &Path, origin: &str) -> PathBuf {
+    origin
+        .strip_prefix("file:")
+        .map(|file| root.join(file))
+        .and_then(|file| file.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| root.to_path_buf())
+}
+
+/// A pathname value as git-config(1) "Values" interpolates it (measured in
+/// `exp/a-facts.out`): `:(optional)` is dropped, `~` and `~/` are the home, `~user/` that
+/// user's home. `%(prefix)/` is git's install prefix, which is not followed.
+pub fn pathname(value: &str, home: &Path) -> Result<Option<PathBuf>, &'static str> {
+    let value = value.strip_prefix(":(optional)").unwrap_or(value);
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if value.starts_with("%(prefix)/") {
+        return Err("a path below git's install prefix");
+    }
+    let Some(rest) = value.strip_prefix('~') else {
+        return Ok(Some(PathBuf::from(value)));
+    };
+    let (user, tail) = rest.split_once('/').unwrap_or((rest, ""));
+    let base = if user.is_empty() {
+        home.to_path_buf()
+    } else {
+        shell::user_home(user).ok_or("a ~user this system does not name")?
+    };
+    Ok(Some(base.join(tail)))
+}
+
+/// Git's booleans, as git-config(1) "Values" lists them.
+pub fn is_bool(value: &str) -> bool {
+    let value = value.to_ascii_lowercase();
+    ["true", "false", "yes", "no", "on", "off", "1", "0", ""].contains(&value.as_str())
+}
+
+fn is_ext(url: &str) -> bool {
+    url.trim_start()
+        .get(..5)
+        .is_some_and(|start| start.eq_ignore_ascii_case("ext::"))
+}

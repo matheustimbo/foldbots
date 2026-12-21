@@ -56,6 +56,10 @@ pub struct Settings {
     /// the host who can read their environment reads it: put no secret in it.
     #[serde(default)]
     pub label: Option<String>,
+    /// Refuse to run while any value of the owner's git config is unresolved: what it names is
+    /// not known before it runs (`protect`). Off by default; `plan` reports them either way.
+    #[serde(default)]
+    pub refuse_unresolved: bool,
     pub tools: Tools,
 }
 

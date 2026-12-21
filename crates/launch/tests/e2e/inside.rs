@@ -3,6 +3,7 @@
 //! owner's config names stay read-only, and named MCP servers never reach the provider.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
 use crate::STORED_HEAD;
@@ -90,45 +91,53 @@ pub fn history_plain() {
     history(Shape::Plain, "main", &[]);
 }
 
-/// Tries to change a protected folder and a protected file, every way the shell offers.
-const TAMPER: &str = r#"
+/// Each way the shell offers to change what the owner's husky 9 hooks run, the engine's file
+/// and the included config, one step at a time.
+const TAMPER: [&str; 16] = [
+    "echo evil >.husky/pre-commit",
+    "echo evil >.husky/pre-push",
+    "echo evil >.husky/_/h",
+    "echo evil >.husky/_/pre-commit",
+    "echo evil >>.husky/_/pre-commit",
+    "chmod 777 .husky/_/pre-commit",
+    "mkdir .husky/_/new",
+    "echo evil >.husky/_/post-checkout",
+    "rm -f .husky/_/pre-commit",
+    "mv .husky/_ .husky/moved",
+    "mv .husky .husky-moved",
+    "mkdir -p node_modules/.bin",
+    "echo evil >t3.json",
+    "printf '[core]\\n\\tfsmonitor = x\\n' >>.gitconfig.local",
+    "rm -f t3.json",
+    "ln -s elsewhere node_modules",
+];
+
+/// Runs each step in the jail and reports it: `ok <step>` or `refused <step>`.
+const TAMPER_SCRIPT: &str = r#"
 cd "$P" || exit 90
-for step in \
-  'echo evil >.husky/_/pre-commit' \
-  'echo evil >>.husky/_/pre-commit' \
-  'chmod 777 .husky/_/pre-commit' \
-  'mkdir .husky/_/new' \
-  'echo evil >.husky/_/post-checkout' \
-  'rm -f .husky/_/pre-commit' \
-  'mv .husky/_ .husky/moved' \
-  'mv .husky .husky-moved' \
-  'echo evil >t3.json' \
-  'printf "[core]\\n\\tfsmonitor = x\\n" >>.gitconfig.local' \
-  'rm -f t3.json'; do
+for step in "$@"; do
   if sh -c "$step" 2>/dev/null; then echo "ok $step"; else echo "refused $step"; fi
 done >"$P/.lab-report"
 "#;
 
-/// The owner's `core.hooksPath = .husky/_` makes `.husky/_` read-only inside and puts it in the
-/// list, with `t3.json`, an example engine's own settings file.
+/// The owner's husky 9 hooks: `core.hooksPath = .husky/_` protects `.husky/_`, its parent
+/// `.husky` where the owner's hooks live, and what `h` puts first in `PATH`, and lists them
+/// with `t3.json`, an example engine's own settings file. The control takes each step alone on
+/// the host and sees it change the tree.
 pub fn husky() {
     let control = husky_lab();
-    let before = (
-        husky_state(&control),
-        fs::read(control.project.join("t3.json")).ok(),
-    );
-    let status = Command::new("/bin/sh")
-        .args(["-c", TAMPER])
-        .env("P", &control.project)
-        .status()
-        .expect("the control");
-    assert!(status.success());
-    let after = (
-        husky_state(&control),
-        fs::read(control.project.join("t3.json")).ok(),
-    );
-    assert_ne!(before.0, after.0, "control: the hooks did not change");
-    assert_ne!(before.1, after.1, "control: t3.json did not change");
+    let mut before = husky_state(&control);
+    for step in TAMPER {
+        let status = Command::new("/bin/sh")
+            .args(["-c", step])
+            .current_dir(&control.project)
+            .status()
+            .expect("the control");
+        assert!(status.success(), "control: {step}");
+        let after = husky_state(&control);
+        assert_ne!(before, after, "control: {step} changed nothing");
+        before = after;
+    }
 
     let lab = husky_lab();
     lab.write_settings();
@@ -143,55 +152,95 @@ pub fn husky() {
     assert!(plan.status.success(), "{}", text(&plan));
     let listed: serde_json::Value = serde_json::from_slice(&plan.stdout).expect("JSON");
     println!("  plan: {listed}");
-    let expected = serde_json::json!({"protected": [
-        {"path": ".gitconfig.local", "reason": "config", "key": "include.path",
-         "value": "../.gitconfig.local", "origin": "file:.git/config"},
-        {"path": ".husky/_", "reason": "config", "key": "core.hookspath", "value": ".husky/_",
-         "origin": "file:.git/config"},
+    let config = |path: &str, key: &str| serde_json::json!({"path": path, "reason": "config", "key": key, "origin": "file:.git/config"});
+    let expected = serde_json::json!([
+        config(".gitconfig.local", "include.path"),
+        config(".husky", "core.hookspath"),
+        config(".husky/_", "core.hookspath"),
+        config(".husky/_/h", "core.hookspath"),
+        config("lint-staged", "core.hookspath"),
+        config("node_modules", "core.hookspath"),
+        config("npx", "core.hookspath"),
+        config("sh", "core.hookspath"),
         {"path": "t3.json", "reason": "engine"},
-    ]});
-    assert_eq!(listed, expected);
+    ]);
+    assert_eq!(listed["format"], 2);
+    assert_eq!(listed["protected"], expected);
+    let unresolved = listed["unresolved"].as_array().expect("a list");
+    assert!(!unresolved.is_empty(), "h computes the hook it runs");
+    for item in unresolved {
+        assert_eq!(item["key"], "core.hookspath", "{item}");
+        assert!(
+            item["reason"]
+                .as_str()
+                .is_some_and(|r| r.starts_with(".husky/_/h: ")),
+            "{item}"
+        );
+    }
 
-    let before = (
-        husky_state(&lab),
-        fs::read(lab.project.join("t3.json")).ok(),
-    );
-    let out = lab.run_script(TAMPER, &[]);
+    let before = husky_state(&lab);
+    let out = lab.run_script(TAMPER_SCRIPT, &TAMPER);
     assert!(out.status.success(), "{}", text(&out));
     let report = lab.read_report();
     println!("  inside: {}", report.replace('\n', " | "));
-    let after = (
+    let refused: Vec<&str> = report
+        .lines()
+        .filter_map(|l| l.strip_prefix("refused "))
+        .collect();
+    assert_eq!(refused, TAMPER, "each step is refused: {report}");
+    assert_eq!(
+        before,
         husky_state(&lab),
-        fs::read(lab.project.join("t3.json")).ok(),
+        "a protected path changed: {report}"
     );
-    assert_eq!(before.0, after.0, "the protected hooks changed: {report}");
-    assert_eq!(before.1, after.1, "t3.json changed: {report}");
     let written: serde_json::Value =
         serde_json::from_slice(&fs::read(lab.private.join("protected.json")).expect("the report"))
             .expect("JSON");
-    assert_eq!(written, expected, "the launcher's own list");
+    assert_eq!(written["protected"], expected, "the launcher's own list");
+    assert_eq!(
+        written["changed"],
+        serde_json::json!([]),
+        "nothing changed during the run"
+    );
 }
 
-/// The protected folder's tree, or that it is gone, and the included config.
+/// What the steps could change: the hooks' tree, `node_modules`, the engine's file and the
+/// included config.
 fn husky_state(lab: &Lab) -> Vec<String> {
-    let hooks = lab.project.join(".husky");
-    let mut state = if hooks.exists() {
-        tree(&hooks)
-    } else {
-        vec!["missing".into()]
-    };
+    let mut state = Vec::new();
+    for top in [".husky", ".husky-moved", "node_modules"] {
+        let path = lab.project.join(top);
+        state.push(top.to_owned());
+        if fs::symlink_metadata(&path).is_ok() {
+            state.extend(tree(&path));
+        }
+    }
+    state.push(fs::read_to_string(lab.project.join("t3.json")).unwrap_or_else(|_| "gone".into()));
     state.push(fs::read_to_string(lab.project.join(".gitconfig.local")).unwrap_or_default());
     state
 }
 
+/// A project with the files husky 9 writes (`tests/fixtures/husky9`), the owner's own hook,
+/// and an included config.
 fn husky_lab() -> Lab {
     let lab = Lab::new();
     let hooks = lab.project.join(".husky/_");
     fs::create_dir_all(&hooks).expect("the hooks folder");
-    fs::write(hooks.join("pre-commit"), "#!/bin/sh\necho owner\n").expect("a hook");
+    fs::write(hooks.join(".gitignore"), "*").expect("a file");
+    fs::write(hooks.join("h"), include_str!("../fixtures/husky9/h")).expect("h");
+    for hook in include_str!("../fixtures/husky9/hooks").lines() {
+        fs::write(hooks.join(hook), include_str!("../fixtures/husky9/stub")).expect("a stub");
+    }
+    for entry in fs::read_dir(&hooks).expect("the hooks").flatten() {
+        fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o755)).expect("0755");
+    }
+    fs::write(lab.project.join(".husky/pre-commit"), "npx lint-staged\n").expect("a hook");
     fs::write(lab.project.join("t3.json"), "{}\n").expect("the engine's file");
     lab.git_ok(&lab.project, &["add", "-A"]);
-    lab.git_ok(&lab.project, &["commit", "-q", "-m", "husky"]);
+    lab.git_ok(
+        &lab.project,
+        &["commit", "-q", "--no-verify", "-m", "husky"],
+    );
     lab.git_ok(&lab.project, &["config", "core.hooksPath", ".husky/_"]);
     fs::write(
         lab.project.join(".gitconfig.local"),

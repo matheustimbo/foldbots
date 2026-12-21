@@ -1,0 +1,73 @@
+//! The owner's config read before and after a run: a value the launcher cannot follow stops
+//! the start only when the settings ask, and what the config names by the end of a run that it
+//! did not at the start is reported as changed.
+
+use std::fs;
+use std::time::Duration;
+
+use crate::lab::{Lab, finish, text, wait_for_file};
+
+const WAIT: &str = r#"touch "$P/.lab-up"; while [ ! -e "$P/.lab-stop" ]; do sleep 0.1; done"#;
+const MARK: &str = r#"touch "$P/.lab-ran""#;
+
+fn unresolved_lab(refuse: bool) -> Lab {
+    let mut lab = Lab::new();
+    lab.git_ok(&lab.project, &["config", "alias.x", "!./run $LAB_UNKNOWN"]);
+    lab.settings["refuse_unresolved"] = serde_json::json!(refuse);
+    lab
+}
+
+/// `refuse_unresolved` stops the start, after the report is written; without it the provider
+/// runs. Either way the report names the value by key and origin.
+pub fn unresolved_values_stop_the_start_only_when_asked() {
+    let control = unresolved_lab(false);
+    let out = control.run(&["-c", MARK]);
+    assert!(out.status.success(), "control: {}", text(&out));
+    assert!(
+        control.project.join(".lab-ran").exists(),
+        "control: the provider ran"
+    );
+
+    let lab = unresolved_lab(true);
+    let out = lab.run(&["-c", MARK]);
+    println!("  launcher: {}", out.status);
+    assert_eq!(out.status.code(), Some(125), "{}", text(&out));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("refuse_unresolved is set"), "{stderr}");
+    assert!(!lab.project.join(".lab-ran").exists(), "the provider ran");
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(lab.private.join("protected.json")).expect("the report"))
+            .expect("JSON");
+    assert_eq!(
+        report["unresolved"],
+        serde_json::json!([{"key": "alias.x", "origin": "file:.git/config",
+            "reason": "a variable whose value is not known"}])
+    );
+    assert!(!report.to_string().contains("LAB_UNKNOWN"), "{report}");
+}
+
+/// The owner adds a setting while the bot runs: the report after the run names what it adds,
+/// as changed while the bot could write it, and the run's status is the provider's.
+pub fn a_config_changed_during_the_run_is_reported() {
+    let lab = Lab::new();
+    let mut child = lab.launch(&["-c", WAIT]).spawn().expect("the launcher");
+    wait_for_file(&lab.project.join(".lab-up"), &mut child);
+    lab.git_ok(&lab.project, &["config", "core.pager", "./new-pager"]);
+    fs::write(lab.project.join(".lab-stop"), "").expect("stop");
+    let out = finish(child, Duration::from_secs(60));
+    assert!(out.status.success(), "{}", text(&out));
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(lab.private.join("protected.json")).expect("the report"))
+            .expect("JSON");
+    println!("  changed: {}", report["changed"]);
+    assert_eq!(
+        report["changed"],
+        serde_json::json!([{"path": "new-pager", "reason": "config", "key": "core.pager",
+            "origin": "file:.git/config"}])
+    );
+    let listed = report["protected"].to_string();
+    assert!(
+        !listed.contains("new-pager"),
+        "the run's own list: {listed}"
+    );
+}

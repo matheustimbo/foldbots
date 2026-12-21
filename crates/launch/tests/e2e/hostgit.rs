@@ -109,7 +109,11 @@ pub fn a_callers_git_variables_change_nothing() {
     let base = plan(&lab, &[]);
     assert!(base.status.success(), "{}", text(&base));
     let base = String::from_utf8_lossy(&base.stdout).into_owned();
-    assert!(base.contains("scripts/lint.sh"), "{base}");
+    // `scripts/lint.sh` does not exist, so its first missing part is what is protected.
+    assert!(
+        base.contains(r#"{"path":"scripts","reason":"config","key":"alias.lint""#),
+        "{base}"
+    );
     for extra in variables {
         let out = plan(&lab, extra);
         assert!(out.status.success(), "{extra:?}: {}", text(&out));

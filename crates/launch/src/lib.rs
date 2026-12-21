@@ -208,6 +208,6 @@ pub mod tools;
 pub fn plan(settings: &settings::Settings) -> Result<String, owner::Error> {
     let git = settings.git();
     owner::read(&git, &settings.project)?;
-    let protected = protect::find(&git, &settings.project, &settings.protect)?;
-    Ok(serde_json::json!({ "protected": protected }).to_string())
+    let report = protect::find(&git, &settings.project, &settings.protect)?;
+    report.json(None)
 }

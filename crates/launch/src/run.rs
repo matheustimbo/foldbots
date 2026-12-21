@@ -17,7 +17,7 @@ use crate::handoff::Outer;
 use crate::inner::{self, Plan, eventually, exit_code};
 use crate::mounts::holders;
 use crate::owner::{self, Error, error};
-use crate::protect::{self, Protected};
+use crate::protect::{self, Report};
 use crate::settings::{LABEL_ENV, Settings};
 
 /// How long a stop may take before everything left in the namespace is killed.
@@ -25,7 +25,7 @@ const STOP_GRACE: Duration = Duration::from_secs(30);
 
 /// What the launcher found and made before the bot starts.
 pub struct Prepared {
-    pub protected: Vec<Protected>,
+    pub report: Report,
     pub owner: Option<owner::Owner>,
 }
 
@@ -38,12 +38,8 @@ pub fn prepare(settings: &Settings) -> Result<Prepared, Error> {
     if let Some(owner) = &owner {
         crate::settings::apart_on_disk(private.root(), &owner.common_dir)?;
     }
-    let protected = protect::find(&git, &settings.project, &settings.protect)?;
-    let report = serde_json::json!({ "protected": protected }).to_string();
-    let partial = private.report().with_extension("partial");
-    std::fs::write(&partial, report + "\n")
-        .and_then(|()| std::fs::rename(&partial, private.report()))
-        .map_err(|e| error!("cannot write {}: {e}", private.report().display()))?;
+    let report = protect::find(&git, &settings.project, &settings.protect)?;
+    write_report(settings, &report.json(None)?)?;
     botgit::ensure(&private.git(), owner.as_ref())?;
     let mount = private.mount();
     if !mount.exists() {
@@ -52,7 +48,16 @@ pub fn prepare(settings: &Settings) -> Result<Prepared, Error> {
             .create(&mount)
             .map_err(|e| error!("cannot make {}: {e}", mount.display()))?;
     }
-    Ok(Prepared { protected, owner })
+    Ok(Prepared { report, owner })
+}
+
+/// Writes `protected.json` whole, or not at all.
+fn write_report(settings: &Settings, json: &str) -> Result<(), Error> {
+    let private = settings.private();
+    let partial = private.report().with_extension("partial");
+    std::fs::write(&partial, format!("{json}\n"))
+        .and_then(|()| std::fs::rename(&partial, private.report()))
+        .map_err(|e| error!("cannot write {}: {e}", private.report().display()))
 }
 
 /// Runs the bot's provider with `args` and returns the status to exit with.
@@ -80,10 +85,17 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
     let args =
         crate::mcp::strip_servers(args, &settings.strip_mcp_servers).map_err(|e| error!("{e}"))?;
     let prepared = prepare(settings)?;
+    if settings.refuse_unresolved && !prepared.report.unresolved.is_empty() {
+        return Err(error!(
+            "the owner's git config holds {} values the launcher cannot follow, listed in {}, and refuse_unresolved is set",
+            prepared.report.unresolved.len(),
+            private.report().display()
+        ));
+    }
     let jail = jail(settings, &prepared, &args)?;
     let plan = Plan {
         mount: private.mount(),
-        daemon: daemon_args(settings, &prepared.protected)?,
+        daemon: daemon_args(settings, &prepared.report.protected)?,
         path: settings
             .search_path()
             .into_string()
@@ -97,6 +109,7 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
     let plan_json = serde_json::to_vec(&plan).map_err(|e| error!("the plan: {e}"))?;
     let status = run_namespace(settings, &plan_json)?;
     confirm_unmounted(settings)?;
+    recheck(settings, &prepared.report)?;
     drop(lock);
     Ok(status)
 }
@@ -110,7 +123,21 @@ fn text(args: Vec<std::ffi::OsString>) -> Result<Vec<String>, Error> {
         .collect()
 }
 
-fn daemon_args(settings: &Settings, protected: &[Protected]) -> Result<Vec<String>, Error> {
+/// Reads the owner's config again once the bot has ended, and records in `protected.json` the
+/// paths it names now that the run's list did not: they changed while the bot could write
+/// them. Nothing is refused for it.
+fn recheck(settings: &Settings, before: &Report) -> Result<(), Error> {
+    let after = protect::find(&settings.git(), &settings.project, &settings.protect);
+    if let Err(e) = &after {
+        eprintln!("foldbots-launch: the owner's config could not be read again after the run: {e}");
+    }
+    write_report(settings, &before.json(Some(&after))?)
+}
+
+fn daemon_args(
+    settings: &Settings,
+    protected: &[protect::Protected],
+) -> Result<Vec<String>, Error> {
     let private = settings.private();
     let path = |p: &Path| {
         p.to_str()
@@ -355,7 +382,7 @@ mod tests {
         let lab = tempfile::tempdir().unwrap();
         let root = lab.path().canonicalize().unwrap();
         let prepared = Prepared {
-            protected: Vec::new(),
+            report: Default::default(),
             owner: None,
         };
         let system = settings(&root, Path::new("/usr/bin/true"));

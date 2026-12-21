@@ -23,6 +23,7 @@ mod jailprobe;
 mod lab;
 mod lifecycle;
 mod procs;
+mod protect;
 mod routes;
 
 // The jail's probe lab names its targets and its mutations from the crate's root.
@@ -42,6 +43,14 @@ const TESTS: &[(&str, fn())] = &[
     ),
     ("history_inside_a_plain_folder", inside::history_plain),
     ("husky_hooks_path_is_protected_and_listed", inside::husky),
+    (
+        "unresolved_values_stop_the_start_only_when_asked",
+        protect::unresolved_values_stop_the_start_only_when_asked,
+    ),
+    (
+        "a_config_changed_during_the_run_is_reported",
+        protect::a_config_changed_during_the_run_is_reported,
+    ),
     ("mcp_servers_are_stripped", inside::mcp_strip),
     ("stdio_passes_through", chain::stdio_passes_through),
     (
