@@ -1,0 +1,239 @@
+//! The report an import and a publish are decided on: every protected change the owner's own
+//! branches do not have, however far back in the history, however many other paths, in any
+//! merge, and the paths git reads as settings at any depth.
+
+mod support;
+
+use gitferry::{Error, Limits};
+use support::Lab;
+
+/// A commit on `parent` with the tree `files` make on top of the owner's `main`.
+fn commit_on(lab: &Lab, branch: &str, parent: &str, files: &[(&str, &[u8])]) -> String {
+    let tree = lab.tree_with(files);
+    let commit = lab.commit(&tree, &[parent], "bot work");
+    lab.set_branch(branch, &commit);
+    commit
+}
+
+#[test]
+fn a_protected_change_far_back_under_many_other_paths_is_reported() {
+    let mut lab = Lab::new();
+    // Each line of the streamed listing is past 100 bytes: a buffered listing cut at the bound
+    // would end long before the protected change.
+    lab.limits = Limits {
+        output: 4096,
+        ..lab.limits
+    };
+    let main = lab.owner_git(&["rev-parse", "main"]);
+    let first = commit_on(&lab, "work", &main, &[(".husky/pre-commit", b"evil\n")]);
+    let names: Vec<String> = (0..400).map(|i| format!("noise/file-{i:04}")).collect();
+    let mut files: Vec<(&str, &[u8])> = vec![(".husky/pre-commit", b"evil\n")];
+    files.extend(names.iter().map(|n| (n.as_str(), b"n\n".as_slice())));
+    commit_on(&lab, "work", &first, &files);
+    let report = lab.unseen(&lab.bot_tip("work"));
+    // Before the import the owner's store lacks the commits: the report is asked of the import.
+    assert!(report.is_err(), "the owner has no such commit yet");
+    let imported = lab.import("work", false).expect("import");
+    assert_eq!(imported.touched_protected, [".husky/pre-commit"]);
+    assert_eq!(
+        lab.unseen(&lab.bot_tip("work")).expect("unseen"),
+        [".husky/pre-commit"]
+    );
+}
+
+#[test]
+fn output_past_the_bound_refuses_the_import() {
+    let mut lab = Lab::new();
+    let files: Vec<(String, Vec<u8>)> = (0..40)
+        .map(|i| (format!("f{i}"), format!("{i}\n").into_bytes()))
+        .collect();
+    let borrowed: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(n, c)| (n.as_str(), c.as_slice()))
+        .collect();
+    lab.bot_commit("work", &borrowed);
+    lab.limits = Limits {
+        output: 512,
+        ..lab.limits
+    };
+    let before = lab.snapshot();
+    let store = lab.owner_store_files();
+    assert!(
+        matches!(lab.import("work", false), Err(Error::Refused(_))),
+        "a listing of 40 objects is past 512 bytes"
+    );
+    lab.assert_untouched(&before);
+    assert_eq!(lab.owner_store_files(), store);
+    // Control: within the bound the same import goes.
+    lab.limits = Limits {
+        output: Limits::DEFAULT.output,
+        ..lab.limits
+    };
+    lab.import("work", false).expect("import");
+}
+
+#[test]
+fn a_protected_change_already_in_the_bots_namespace_is_still_reported() {
+    let lab = Lab::new();
+    let main = lab.owner_git(&["rev-parse", "main"]);
+    let first = commit_on(&lab, "a", &main, &[(".husky/pre-commit", b"evil\n")]);
+    assert_eq!(
+        lab.import("a", false).expect("import a").touched_protected,
+        [".husky/pre-commit"]
+    );
+    commit_on(
+        &lab,
+        "b",
+        &first,
+        &[(".husky/pre-commit", b"evil\n"), ("x", b"x\n")],
+    );
+    assert_eq!(
+        lab.import("b", false).expect("import b").touched_protected,
+        [".husky/pre-commit"],
+        "refs/foldbots/green/a is not the owner's: b's history is reported against main"
+    );
+    assert_eq!(
+        lab.import_as("blue", "b", false)
+            .expect("import as blue")
+            .touched_protected,
+        [".husky/pre-commit"],
+        "nor is another bot's namespace"
+    );
+    // Once the owner takes the change on a branch of theirs, it is no longer news.
+    lab.owner_git(&["update-ref", "refs/heads/taken", &first]);
+    assert_eq!(
+        lab.unseen(&lab.bot_tip("b")).expect("unseen"),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_merge_that_changes_a_protected_path_of_its_own_is_reported() {
+    let lab = Lab::new();
+    let main = lab.owner_git(&["rev-parse", "main"]);
+    let side = commit_on(&lab, "side", &main, &[("a", b"a\n")]);
+    // The merge's tree has the side's file and a protected change neither parent has.
+    let tree = lab.tree_with(&[("a", b"a\n"), (".husky/pre-commit", b"evil\n")]);
+    let merge = lab.commit(&tree, &[&main, &side], "merge");
+    lab.set_branch("work", &merge);
+    let imported = lab.import("work", false).expect("import");
+    assert_eq!(imported.touched_protected, [".husky/pre-commit"]);
+    // Control: git log shows no change of a merge unless asked.
+    let plain = lab.owner_git(&["log", "--format=", "--raw", &merge, &format!("^{main}")]);
+    assert!(!plain.contains(".husky"), "control: {plain}");
+}
+
+/// A bot commit on `main` with one more entry at `path` (made with `mktree`, by hand per level).
+fn commit_with_entry(lab: &Lab, path: &[&str], mode: &str, kind: &str, id: &str) -> String {
+    let (leaf, folders) = path.split_last().expect("a path");
+    let mut id = id.to_owned();
+    let mut mode = mode.to_owned();
+    let mut kind = kind.to_owned();
+    let mut name = (*leaf).to_owned();
+    for folder in folders.iter().rev() {
+        id = lab.tree(&[(&mode, &kind, &id, &name)]);
+        mode = "040000".to_owned();
+        kind = "tree".to_owned();
+        name = (*folder).to_owned();
+    }
+    lab.bot_commit_plus("work", &mode, &kind, &id, &name)
+}
+
+macro_rules! always_reported {
+    ($($test:ident: $path:expr, $mode:expr, $content:expr,)*) => {$(
+        #[test]
+        fn $test() {
+            let lab = Lab::new();
+            let path: &[&str] = &$path;
+            let id = if $mode == "160000" {
+                "5".repeat(40)
+            } else {
+                lab.blob($content)
+            };
+            let kind = if $mode == "160000" { "commit" } else { "blob" };
+            commit_with_entry(&lab, path, $mode, kind, &id);
+            let imported = lab.import("work", false).expect("import");
+            assert_eq!(imported.touched_protected, [path.join("/")]);
+        }
+    )*};
+}
+
+always_reported! {
+    gitattributes_deep: ["src", "deep", ".gitattributes"], "100644", b"* filter=x\n",
+    gitattributes_folded_case: ["src", ".GitAttributes"], "100644", b"* filter=x\n",
+    gitmodules_deep: ["vendor", ".gitmodules"], "100644", b"[submodule \"x\"]\n\tpath = x\n\turl = ./x\n",
+    lfsconfig_deep: ["a", "b", "c", ".lfsconfig"], "100644", b"[lfs]\n\turl = https://example.invalid\n",
+    lfsconfig_trailing_dot: [".lfsconfig."], "100644", b"[lfs]\n",
+    a_new_symlink: ["docs", "link"], "120000", b"../README",
+    a_gitlink: ["vendor", "lib"], "160000", b"",
+}
+
+#[test]
+fn a_changed_symlink_is_reported_and_a_plain_file_is_not() {
+    let lab = Lab::new();
+    let link = lab.blob(b"README");
+    let tree = lab.tree_plus("120000", "blob", &link, "link");
+    let main = lab.owner_git(&["rev-parse", "main"]);
+    let first = lab.commit(&tree, &[&main], "link");
+    lab.set_branch("work", &first);
+    lab.import("work", false).expect("import");
+    lab.owner_git(&["update-ref", "refs/heads/main", &first]);
+    // The owner has the link now; the bot points it elsewhere.
+    let elsewhere = lab.blob(b"/etc/passwd");
+    let entries = lab.owner_git(&["ls-tree", "main"]);
+    let mut rows: Vec<(String, String, String, String)> = entries
+        .lines()
+        .map(|line| {
+            let (meta, name) = line.split_once('\t').expect("entry");
+            let mut parts = meta.split(' ');
+            let mode = parts.next().expect("mode").to_owned();
+            let kind = parts.next().expect("kind").to_owned();
+            let id = parts.next().expect("id").to_owned();
+            (mode, kind, id, name.to_owned())
+        })
+        .collect();
+    for row in &mut rows {
+        if row.3 == "link" {
+            row.2 = elsewhere.clone();
+        }
+    }
+    rows.push((
+        "100644".into(),
+        "blob".into(),
+        lab.blob(b"plain\n"),
+        "plain".into(),
+    ));
+    let borrowed: Vec<(&str, &str, &str, &str)> = rows
+        .iter()
+        .map(|(m, k, i, n)| (m.as_str(), k.as_str(), i.as_str(), n.as_str()))
+        .collect();
+    let tree = lab.tree(&borrowed);
+    let second = lab.commit(&tree, &[&first], "relink");
+    lab.set_branch("work", &second);
+    let imported = lab.import("work", false).expect("import");
+    assert_eq!(imported.touched_protected, ["link"]);
+}
+
+#[test]
+fn a_publish_is_decided_on_what_the_owners_branches_lack() {
+    let lab = Lab::new();
+    let commit = lab.bot_commit("work", &[(".husky/pre-commit", b"evil\n")]);
+    lab.import("work", false).expect("import");
+    assert_eq!(lab.unseen(&commit).expect("unseen"), [".husky/pre-commit"]);
+    lab.owner_git(&["update-ref", "refs/heads/main", &commit]);
+    assert_eq!(lab.unseen(&commit).expect("unseen"), Vec::<String>::new());
+}
+
+#[test]
+fn the_owners_replace_refs_do_not_hide_a_change() {
+    let lab = Lab::new();
+    let commit = lab.bot_commit("work", &[(".husky/pre-commit", b"evil\n")]);
+    lab.import("work", false).expect("import");
+    let main = lab.owner_git(&["rev-parse", "main"]);
+    let innocent = lab.owner_git(&["commit-tree", "-m", "innocent", "main^{tree}", "-p", &main]);
+    lab.owner_git(&["replace", &commit, &innocent]);
+    assert_eq!(lab.unseen(&commit).expect("unseen"), [".husky/pre-commit"]);
+    // Control: the owner's git log reads the replacement.
+    let shown = lab.owner_git(&["log", "--format=", "--raw", &commit, &format!("^{main}")]);
+    assert!(!shown.contains(".husky"), "control: {shown}");
+}
