@@ -351,7 +351,7 @@
       "required": [
         "channelId"
       ],
-      "description": "Read a page of a channel's history. The service answers with `messagesRead`.\n\nA page holds at most [`PAGE_MAX`](crate::bounds::PAGE_MAX) messages, oldest first, and ends at the newest message the\nservice holds when it reads. Without `before`, it is the newest page. With `before`, it\nholds the messages just older than that one. A client asks for older history by sending the\noldest message it holds as `before`, until a page says `hasOlder: false`."
+      "description": "Read a page of a channel's history. The service answers with `messagesRead`.\n\nA page holds at most [`PAGE_MAX`](crate::bounds::PAGE_MAX) messages, oldest first, and ends at the newest message the\nservice holds when it reads. Without `before`, it is the newest page. With `before`, it\nholds the messages just older than that one. A client asks for older history by sending the\noldest message it holds as `before`, until a page says `hasOlder: false`. It drops the reply\nto a read with `before` when it no longer holds that message: see\n[`MessagesRead`](crate::MessagesRead)."
     },
     "MarkRead": {
       "type": "object",
@@ -676,7 +676,7 @@
         "at",
         "event"
       ],
-      "description": "One event of the space's history, as the service sends it to every connection.\n\n- `seq` is the event's position in the space's history, the same on every connection. It\n  grows strictly on one connection and can skip numbers: an event this connection is not\n  sent still takes a number. A skip alone never means an event was lost.\n- A [`ReplyEnvelope`](crate::ReplyEnvelope) that reads the state or a page carries a\n  `position`. On one connection, every event sent before that reply has a `seq` at or below\n  its `position`, and every event after it a `seq` above. The client takes `position` as the\n  last `seq` it applied, and ignores an event at or below the last one it applied. So a read,\n  and then the events after it, leave no hole and apply nothing twice.\n- `at` is when the service recorded the event. Order events by `seq`, never by `at`.\n- The one way a client learns it lost an event: an event that cannot apply to what it holds.\n  That is a `messageAppended` whose `offset` is past the end of the text it holds, a\n  `messageFinished` or `messageFailed` whose `length` differs from it, or an event that names\n  a bot, channel, or request the client should hold and does not. For a message in a page the\n  client holds, it reads that channel's newest page again. For anything else, it sends\n  `readState`. A client that does not hold a message ignores events about it.\n- After a lost connection the client connects again, says `hello`, reads the state again,\n  and reads again the history pages it shows. A new connection may start with events the\n  old one delivered: the client keeps the last `seq` it applied across connections, and the\n  same rule ignores them."
+      "description": "One event of the space's history, as the service sends it to every connection.\n\n- `seq` is the event's position in the space's history, the same on every connection. It\n  grows strictly on one connection and can skip numbers: an event this connection is not\n  sent still takes a number. A skip alone never means an event was lost.\n- A [`ReplyEnvelope`](crate::ReplyEnvelope) that reads the state or a page carries a\n  `position`. On one connection, every event sent before that reply has a `seq` at or below\n  its `position`, and every event after it a `seq` above. The client ignores an event at or\n  below the last `seq` it applied. `stateRead` sets the last `seq` applied to its `position`.\n  `messagesRead` leaves it: the client already received every event at or below the page's\n  `position` before the page, and every event after the page is above it. So a read, and then\n  the events after it, leave no hole and apply nothing twice.\n- `at` is when the service recorded the event. Order events by `seq`, never by `at`.\n- The one way a client learns it lost an event: an event that cannot apply to what it holds.\n  That is a `messageAppended` whose `offset` is past the end of the text it holds, a\n  `messageFinished` or `messageFailed` whose `length` differs from it, or an event that names\n  a bot, channel, or request the client should hold and does not. For a message in a page the\n  client holds, it reads that channel's newest page again. For anything else, it sends\n  `readState`. A client that does not hold a message ignores events about it.\n- After a lost connection the client connects again, says `hello`, reads the state again,\n  and reads again the history pages it shows. A new connection may start with events the\n  old one delivered: the client keeps the last `seq` it applied across connections, and the\n  same rule ignores them."
     },
     "Event": {
       "anyOf": [
@@ -2391,7 +2391,7 @@
       "properties": {
         "position": {
           "$ref": "#/$defs/Uint64",
-          "description": "The `seq` of the newest event this page holds."
+          "description": "The `seq` of the newest event this page holds. Every event sent before this reply on the\nconnection is at or below it, every event after it above. The client does not take it as\nthe last `seq` applied: only `stateRead` sets that."
         },
         "channelId": {
           "$ref": "#/$defs/ChannelId"
@@ -2415,7 +2415,7 @@
         "messages",
         "hasOlder"
       ],
-      "description": "A page of a channel's history, in answer to `readMessages`. It holds the messages as they are\nat `position`: it replaces what the client held of them, and the events after it apply on\ntop."
+      "description": "A page of a channel's history, in answer to `readMessages`. It holds the messages as they are\nat `position`: it replaces what the client held of them, and the events after it apply on\ntop.\n\nThe newest page replaces the history the client holds. An older page, the answer to a read\nwith `before`, goes in front of that message, in place of anything the client held before\nit. A client that no longer holds the `before` message when the reply arrives, because a\n`stateRead` dropped its pages or a newest page replaced them without it, drops the reply."
     },
     "BotRequest": {
       "type": "object",

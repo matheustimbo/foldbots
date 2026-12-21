@@ -99,9 +99,10 @@ Map<String, Object?> replay(List<Object?> steps) {
   var requests = <({String id, String? detail})>[];
   Map<String, Object?>? away;
   final commands = <String, String>{};
-  // Whether each readMessages sent asked for the newest page, by command id: the newest page
-  // replaces what the client holds, an older one goes in front of it.
-  final newest = <String, bool>{};
+  // The `before` of each readMessages sent, by command id, null for the newest page: the newest
+  // page replaces what the client holds; an older one goes in front of its anchor, or is dropped
+  // when the client no longer holds the anchor.
+  final anchors = <String, String?>{};
 
   // An event that names a bot, channel, or request the client should hold and does not.
   void lost() => stale.add('state');
@@ -128,7 +129,7 @@ Map<String, Object?> replay(List<Object?> steps) {
       case 'send':
         final envelope = CommandEnvelope.fromText(jsonEncode(step['envelope']));
         if (envelope.command case ReadMessages(:final before)) {
-          newest[envelope.commandId.value] = before == null;
+          anchors[envelope.commandId.value] = before?.value;
         }
         continue;
       case 'receive':
@@ -163,11 +164,16 @@ Map<String, Object?> replay(List<Object?> steps) {
             final channel = channels[channelId.value];
             if (channel == null) break;
             final page = messages.map(_Held.new).toList();
-            if (newest[commandId.value] ?? true) {
+            final anchor = anchors[commandId.value];
+            if (anchor == null) {
               channel.page = page;
               stale.remove('page ${channelId.value}');
             } else {
-              channel.page = [...page, ...?channel.page];
+              final held = channel.page;
+              final at = held?.indexWhere((m) => m.messageId == anchor) ?? -1;
+              if (held != null && at >= 0) {
+                channel.page = [...page, ...held.sublist(at)];
+              }
             }
           case RequestRead(:final request):
             final i = requests.indexWhere(

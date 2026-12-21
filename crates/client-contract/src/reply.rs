@@ -134,10 +134,17 @@ pub struct StateRead {
 /// A page of a channel's history, in answer to `readMessages`. It holds the messages as they are
 /// at `position`: it replaces what the client held of them, and the events after it apply on
 /// top.
+///
+/// The newest page replaces the history the client holds. An older page, the answer to a read
+/// with `before`, goes in front of that message, in place of anything the client held before
+/// it. A client that no longer holds the `before` message when the reply arrives, because a
+/// `stateRead` dropped its pages or a newest page replaced them without it, drops the reply.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MessagesRead {
-    /// The `seq` of the newest event this page holds.
+    /// The `seq` of the newest event this page holds. Every event sent before this reply on the
+    /// connection is at or below it, every event after it above. The client does not take it as
+    /// the last `seq` applied: only `stateRead` sets that.
     pub position: Uint64,
     pub channel_id: ChannelId,
     /// Oldest first.

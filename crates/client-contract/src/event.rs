@@ -23,9 +23,11 @@ use serde_json::{Map, Value};
 ///   sent still takes a number. A skip alone never means an event was lost.
 /// - A [`ReplyEnvelope`](crate::ReplyEnvelope) that reads the state or a page carries a
 ///   `position`. On one connection, every event sent before that reply has a `seq` at or below
-///   its `position`, and every event after it a `seq` above. The client takes `position` as the
-///   last `seq` it applied, and ignores an event at or below the last one it applied. So a read,
-///   and then the events after it, leave no hole and apply nothing twice.
+///   its `position`, and every event after it a `seq` above. The client ignores an event at or
+///   below the last `seq` it applied. `stateRead` sets the last `seq` applied to its `position`.
+///   `messagesRead` leaves it: the client already received every event at or below the page's
+///   `position` before the page, and every event after the page is above it. So a read, and then
+///   the events after it, leave no hole and apply nothing twice.
 /// - `at` is when the service recorded the event. Order events by `seq`, never by `at`.
 /// - The one way a client learns it lost an event: an event that cannot apply to what it holds.
 ///   That is a `messageAppended` whose `offset` is past the end of the text it holds, a

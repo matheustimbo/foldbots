@@ -436,7 +436,9 @@ export function encodeRenameBot(v: RenameBot): Record<string, unknown> {
  * A page holds at most [`PAGE_MAX`](crate::bounds::PAGE_MAX) messages, oldest first, and ends at the newest message the
  * service holds when it reads. Without `before`, it is the newest page. With `before`, it
  * holds the messages just older than that one. A client asks for older history by sending the
- * oldest message it holds as `before`, until a page says `hasOlder: false`.
+ * oldest message it holds as `before`, until a page says `hasOlder: false`. It drops the reply
+ * to a read with `before` when it no longer holds that message: see
+ * [`MessagesRead`](crate::MessagesRead).
  */
 export interface ReadMessages {
   readonly type: "readMessages";
@@ -936,9 +938,11 @@ export function encodeServiceFrame(v: ServiceFrame): Record<string, unknown> {
  *   sent still takes a number. A skip alone never means an event was lost.
  * - A [`ReplyEnvelope`](crate::ReplyEnvelope) that reads the state or a page carries a
  *   `position`. On one connection, every event sent before that reply has a `seq` at or below
- *   its `position`, and every event after it a `seq` above. The client takes `position` as the
- *   last `seq` it applied, and ignores an event at or below the last one it applied. So a read,
- *   and then the events after it, leave no hole and apply nothing twice.
+ *   its `position`, and every event after it a `seq` above. The client ignores an event at or
+ *   below the last `seq` it applied. `stateRead` sets the last `seq` applied to its `position`.
+ *   `messagesRead` leaves it: the client already received every event at or below the page's
+ *   `position` before the page, and every event after the page is above it. So a read, and then
+ *   the events after it, leave no hole and apply nothing twice.
  * - `at` is when the service recorded the event. Order events by `seq`, never by `at`.
  * - The one way a client learns it lost an event: an event that cannot apply to what it holds.
  *   That is a `messageAppended` whose `offset` is past the end of the text it holds, a
@@ -2422,10 +2426,19 @@ export function encodeStateRead(v: StateRead): Record<string, unknown> {
  * A page of a channel's history, in answer to `readMessages`. It holds the messages as they are
  * at `position`: it replaces what the client held of them, and the events after it apply on
  * top.
+ *
+ * The newest page replaces the history the client holds. An older page, the answer to a read
+ * with `before`, goes in front of that message, in place of anything the client held before
+ * it. A client that no longer holds the `before` message when the reply arrives, because a
+ * `stateRead` dropped its pages or a newest page replaced them without it, drops the reply.
  */
 export interface MessagesRead {
   readonly type: "messagesRead";
-  /** The `seq` of the newest event this page holds. */
+  /**
+   * The `seq` of the newest event this page holds. Every event sent before this reply on the
+   * connection is at or below it, every event after it above. The client does not take it as
+   * the last `seq` applied: only `stateRead` sets that.
+   */
   readonly position: bigint;
   readonly channelId: ChannelId;
   /** Oldest first. */

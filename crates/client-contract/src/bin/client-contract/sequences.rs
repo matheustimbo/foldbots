@@ -21,7 +21,9 @@
 //! - `bots`: each bot's activity, as its wire value.
 //! - `channels`: each channel's unread count, read marker, the id of its `lastMessage`, and the
 //!   history it holds (null until a page arrives, and again after a `stateRead`), each message
-//!   with its text and state.
+//!   with its text and state. An older page goes in front of its anchor, the `before` it was
+//!   asked with, in place of whatever the client held before it; when the client no longer holds
+//!   the anchor, the page is dropped.
 //! - `requests`: the open requests, oldest first, each with the kind of its detail once a
 //!   `requestRead` brought it, null before.
 //! - `away`: the notice's `since` and whether it is dismissed, or null.
@@ -39,7 +41,12 @@ pub struct Sequence {
 }
 
 pub fn all() -> Vec<Sequence> {
-    vec![reconnect_mid_stream(), lost_piece(), approve_with_token()]
+    vec![
+        reconnect_mid_stream(),
+        lost_piece(),
+        approve_with_token(),
+        older_page_after_state(),
+    ]
 }
 
 fn ch() -> ChannelId {
@@ -571,6 +578,105 @@ fn approve_with_token() -> Sequence {
     )
 }
 
+/// The client holds the newest page and reads an older one. It loses an event and reads the
+/// state, which drops its pages, then the newest page again. The reply to the older read arrives
+/// after that: the client no longer holds its anchor, and drops it. An older read of the page it
+/// holds now goes in front of it.
+fn older_page_after_state() -> Sequence {
+    let older = |position: u64, messages: Vec<Message>| {
+        Reply::MessagesRead(MessagesRead {
+            position: Uint64(position),
+            channel_id: ch(),
+            messages: list(messages),
+            has_older: true,
+        })
+    };
+    let read_before = |anchor: &str| {
+        Command::ReadMessages(ReadMessages {
+            channel_id: ch(),
+            before: Some(MessageId(anchor.into())),
+        })
+    };
+    let earlier = |id: &str, body: &str| message(id, bot_author(), body, MessageState::Complete);
+    let state = |position: u64, bots: Vec<Bot>| {
+        state_read(State {
+            position,
+            bots,
+            unread: 0,
+            last: asked(),
+            requests: vec![],
+            away: None,
+        })
+    };
+    let bento_bot = || bot("bot_bento", "Bento", BotActivity::Idle);
+    let steps = vec![
+        step("connect"),
+        send("hello-1", hello()),
+        reply("hello-1", welcome()),
+        send("state-1", Command::ReadState),
+        reply("state-1", state(400, vec![bento_bot()])),
+        send("page-1", newest_page()),
+        reply(
+            "page-1",
+            page(400, vec![earlier("m_0", "Good morning"), asked()]),
+        ),
+        send("older-1", read_before("m_0")),
+        // A bot the client does not hold: it lost an event, and reads the state again.
+        receive(401, activity("bot_lola", BotActivity::Thinking)),
+        send("state-2", Command::ReadState),
+        reply(
+            "state-2",
+            state(
+                401,
+                vec![bento_bot(), bot("bot_lola", "Lola", BotActivity::Thinking)],
+            ),
+        ),
+        send("page-2", newest_page()),
+        reply("page-2", page(401, vec![asked()])),
+        // The older read's reply arrives last. The client holds m_1 alone, not m_0: it drops it.
+        reply(
+            "older-1",
+            older(401, vec![earlier("m_minus_1", "Yesterday's notes")]),
+        ),
+        // An older read of the page it holds now goes in front of it.
+        send("older-2", read_before("m_1")),
+        reply("older-2", older(401, vec![earlier("m_0", "Good morning")])),
+    ];
+    let held = |id: &str, text: &str| json!({ "messageId": id, "text": text, "state": "complete" });
+    let expected = json!({
+        "clientId": "client_web_1",
+        "position": "401",
+        "ignored": 0,
+        "stale": [],
+        "bots": { "bot_bento": "idle", "bot_lola": "thinking" },
+        "channels": {
+            "ch_bento": {
+                "unread": 0,
+                "readUpTo": "m_1",
+                "lastMessageId": "m_1",
+                "page": [held("m_0", "Good morning"), held("m_1", "Can you fix the HEIC test?")],
+            },
+        },
+        "requests": [],
+        "away": null,
+        "commands": {
+            id("hello-1").0: "answered",
+            id("state-1").0: "answered",
+            id("page-1").0: "answered",
+            id("older-1").0: "answered",
+            id("state-2").0: "answered",
+            id("page-2").0: "answered",
+            id("older-2").0: "answered",
+        },
+    });
+    sequence(
+        "older_page_after_state",
+        "The newest page held, an older page asked, an event lost, the state read again, then the newest page; the older page's reply arrives last and is dropped, its anchor no longer held. An older page of what the client holds now goes in front of it.",
+        steps,
+        Some(expected),
+    )
+}
+
 fn approve_once(token: &str) -> RequestReply {
     RequestReply::ApproveOnce(OnceApproval {
         approval_token: ApprovalToken(token.into()),
@@ -693,9 +799,10 @@ pub fn replay(steps: &[Value]) -> Value {
     let mut requests: Vec<(String, Value)> = vec![];
     let mut away = Value::Null;
     let mut commands = Map::new();
-    // The `before` of each readMessages sent, by command id: a page either replaces the newest
-    // history or goes in front of what the client holds.
-    let mut reads = std::collections::BTreeMap::<String, bool>::new();
+    // The `before` of each readMessages sent, by command id: the newest page replaces the history
+    // the client holds; an older one goes in front of its anchor, or is dropped when the client
+    // no longer holds the anchor.
+    let mut reads = std::collections::BTreeMap::<String, Option<String>>::new();
 
     for step in steps {
         let envelope = &step["envelope"];
@@ -704,7 +811,7 @@ pub fn replay(steps: &[Value]) -> Value {
                 let sent: CommandEnvelope =
                     serde_json::from_value(envelope.clone()).unwrap_or_else(|e| panic!("{e}"));
                 if let Command::ReadMessages(read) = &sent.command {
-                    reads.insert(sent.command_id.0, read.before.is_none());
+                    reads.insert(sent.command_id.0, read.before.as_ref().map(|m| m.0.clone()));
                 }
                 continue;
             }
@@ -757,13 +864,21 @@ pub fn replay(steps: &[Value]) -> Value {
                     }
                     Reply::MessagesRead(p) => {
                         if let Some(channel) = channels.get_mut(&p.channel_id.0) {
-                            let mut page: Vec<Value> = p.messages.iter().map(held).collect();
-                            if reads.get(&id).copied().unwrap_or(true) {
-                                stale.remove(&format!("page {}", p.channel_id.0));
-                            } else if let Value::Array(older) = &channel["page"] {
-                                page.extend(older.iter().cloned());
+                            let page: Vec<Value> = p.messages.iter().map(held).collect();
+                            match reads.get(&id).cloned().flatten() {
+                                None => {
+                                    stale.remove(&format!("page {}", p.channel_id.0));
+                                    channel["page"] = Value::Array(page);
+                                }
+                                Some(anchor) => {
+                                    if let Value::Array(held) = &mut channel["page"]
+                                        && let Some(at) =
+                                            held.iter().position(|m| m["messageId"] == anchor)
+                                    {
+                                        held.splice(..at, page);
+                                    }
+                                }
                             }
-                            channel["page"] = Value::Array(page);
                         }
                         "answered".into()
                     }

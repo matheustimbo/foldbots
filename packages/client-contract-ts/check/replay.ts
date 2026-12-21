@@ -60,15 +60,16 @@ export function replay(steps: readonly unknown[]): ReplayState {
     commands: {},
   };
   const stale = new Set<string>();
-  // Whether each readMessages sent asked for the newest page, by command id: the newest page
-  // replaces what the client holds, an older one goes in front of it.
-  const newest = new Map<string, boolean>();
+  // The `before` of each readMessages sent, by command id, null for the newest page: the newest
+  // page replaces what the client holds; an older one goes in front of its anchor, or is dropped
+  // when the client no longer holds the anchor.
+  const anchors = new Map<string, string | null>();
 
   for (const raw of steps) {
     const step = raw as { step: string; envelope?: unknown };
     if (step.step === "send") {
       const { commandId, command } = decodeCommandEnvelope(JSON.stringify(step.envelope));
-      if (command.type === "readMessages") newest.set(commandId, command.before === undefined);
+      if (command.type === "readMessages") anchors.set(commandId, command.before ?? null);
       continue;
     }
     if (step.step !== "receive") continue; // connect and disconnect change nothing held
@@ -97,11 +98,13 @@ export function replay(steps: readonly unknown[]): ReplayState {
           const channel = state.channels[reply.channelId];
           if (!channel) break;
           const page = reply.messages.map(held);
-          if (newest.get(commandId) ?? true) {
+          const anchor = anchors.get(commandId) ?? null;
+          if (anchor === null) {
             channel.page = page;
             stale.delete(`page ${reply.channelId}`);
           } else {
-            channel.page = [...page, ...(channel.page ?? [])];
+            const at = channel.page?.findIndex((m) => m.messageId === anchor) ?? -1;
+            if (channel.page && at >= 0) channel.page = [...page, ...channel.page.slice(at)];
           }
           break;
         }

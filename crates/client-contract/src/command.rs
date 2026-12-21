@@ -103,7 +103,9 @@ pub struct RenameBot {
 /// A page holds at most [`PAGE_MAX`](crate::bounds::PAGE_MAX) messages, oldest first, and ends at the newest message the
 /// service holds when it reads. Without `before`, it is the newest page. With `before`, it
 /// holds the messages just older than that one. A client asks for older history by sending the
-/// oldest message it holds as `before`, until a page says `hasOlder: false`.
+/// oldest message it holds as `before`, until a page says `hasOlder: false`. It drops the reply
+/// to a read with `before` when it no longer holds that message: see
+/// [`MessagesRead`](crate::MessagesRead).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadMessages {
