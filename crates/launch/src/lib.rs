@@ -168,13 +168,13 @@
 //! - Point the engine's provider binary at a wrapper that calls `foldbots-launch run`, so the
 //!   engine's arguments reach the launcher, not the provider. Put no secret in those arguments:
 //!   any local user reads the launcher's command line. Values go in the settings' `env`.
-//! - Keep the project, the `private` folder and the state where the jail lets the bot write: not
-//!   a dot folder directly in the home folder or below one, not `/var/tmp` itself, not `/mnt`,
-//!   `/media` or a folder directly in them, and nowhere below the folders host programs trust
-//!   (the list is on [`jail::Jail::new`]). The bot writes the project and the bot's git
-//!   directory through the mount, so the jail holds them to those rules, and refuses to start
-//!   otherwise. An engine that keeps its worktrees in a dot folder of the home cannot have them
-//!   jailed where they are.
+//! - Keep the project, the `private` folder and the state where the jail lets the bot write:
+//!   not `/var/tmp` itself, not a disk's mount folder or above it, nowhere below the folders
+//!   host programs trust, and not in, below or above a place of the home that programs read and
+//!   run, such as `~/.config`, `~/.local`, `~/.ssh` or a shell's startup files (the lists are on
+//!   [`jail::Jail::new`]). The bot writes the project and the bot's git directory through the
+//!   mount, so the jail holds them to those rules, and the launcher stops before the provider
+//!   runs otherwise (`private_in_a_home_place_programs_read`).
 //! - Treat the bot's git directory as hostile, as `gitfilter` says an import tool must.
 //! - After a launcher was killed, nothing needs cleaning: the next `run` checks that nothing is
 //!   left and refuses to start otherwise.

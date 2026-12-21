@@ -75,6 +75,10 @@ const TESTS: &[(&str, fn())] = &[
         lifecycle::private_bound_from_the_project,
     ),
     (
+        "private_in_a_home_place_programs_read",
+        lifecycle::private_in_a_home_place_programs_read,
+    ),
+    (
         "restart_runs_nothing_of_the_bot",
         lifecycle::restart_runs_nothing_of_the_bot,
     ),

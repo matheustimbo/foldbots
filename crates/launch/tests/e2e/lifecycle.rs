@@ -327,3 +327,48 @@ pub fn restart_runs_nothing_of_the_bot() {
         "control: git with the bot's GIT_DIR ran nothing: {ran:?}"
     );
 }
+
+/// A `private` folder in a place of the home that host programs read and run, `~/.config` here,
+/// is refused: the bot writes its git directory and the mount point through the mount. The start
+/// stops before the provider runs. The controls are a dot folder the jail does not name, and the
+/// lab's own folder, outside the home.
+pub fn private_in_a_home_place_programs_read() {
+    let mut lab = Lab::new();
+    let dotted = lab.home.join(".config/foldbots-lab/bot");
+    fs::create_dir_all(&dotted).expect("a folder in ~/.config");
+    fs::set_permissions(&dotted, fs::Permissions::from_mode(0o700)).expect("0700");
+    lab.settings["private"] = serde_json::json!(dotted);
+    let out = lab.run_script(r#"touch "$P/.lab-ran""#, &[]);
+    let said = String::from_utf8_lossy(&out.stderr).contains("host programs trust it");
+    let ran = lab.project.join(".lab-ran").exists();
+    assert!(holders(&dotted.join("mnt")).is_empty(), "a mount was left");
+    println!(
+        "  in ~/.config: exit {:?}, refused as trusted {said}, ran {ran}",
+        out.status.code()
+    );
+    assert_eq!((out.status.code(), said, ran), (Some(125), true, false));
+
+    let mut unnamed = Lab::new();
+    let other = unnamed.home.join(".foldbots-lab/bot");
+    fs::create_dir_all(&other).expect("a dot folder the jail does not name");
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o700)).expect("0700");
+    unnamed.settings["private"] = serde_json::json!(other);
+    let out = unnamed.run_script(r#"touch "$P/.lab-ran""#, &[]);
+    let ran = unnamed.project.join(".lab-ran").exists();
+    println!(
+        "  control in ~/.foldbots-lab: exit {:?}, ran {ran}",
+        out.status.code()
+    );
+    assert_eq!((out.status.code(), ran), (Some(0), true), "{}", text(&out));
+    assert!(holders(&other.join("mnt")).is_empty(), "a mount was left");
+
+    let control = Lab::new();
+    let out = control.run_script(r#"touch "$P/.lab-ran""#, &[]);
+    let ran = control.project.join(".lab-ran").exists();
+    println!(
+        "  control outside the home: exit {:?}, ran {ran}",
+        out.status.code()
+    );
+    assert_eq!((out.status.code(), ran), (Some(0), true), "{}", text(&out));
+    assert_nothing_left(&control);
+}
