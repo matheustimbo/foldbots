@@ -1,18 +1,19 @@
 //! The crates that judge a bot's reach know no engine by name. The broker speaks to its engine
-//! through the port in `engine.rs`; naming one engine in its text or code is the first step to
-//! depending on it.
+//! through the port in `engine.rs`, and the node's exit judges model calls by the model API's
+//! own terms; naming one engine in its text or code is the first step to depending on it.
 
 use std::path::{Path, PathBuf};
 
 /// The crates held to the rule. A crate that does not exist on this branch is skipped.
-const NEUTRAL: [&str; 4] = ["broker", "jail", "gitfilter", "gitferry"];
+const NEUTRAL: [&str; 5] = ["broker", "jail", "gitfilter", "gitferry", "node"];
 
 /// Files of another branch's crate that named the engine when the rule came. They are that
 /// branch's to change; each must still name it, so the list only shrinks.
 ///
 /// The four of `jail` name no engine in code. They name a place on disk, `~/.t3/userdata`, in
-/// the list of the home's credential folders the jail refuses, beside those of other tools.
-const NAMED_BEFORE_THE_RULE: [&str; 13] = [
+/// the list of the home's credential folders the jail refuses, beside those of other tools. The
+/// two of `node` name a path the engine serves, in the list of requests the exit refuses.
+const NAMED_BEFORE_THE_RULE: [&str; 15] = [
     "gitfilter/src/lib.rs",
     "gitfilter/src/ops/tests.rs",
     "gitfilter/src/policy.rs",
@@ -26,6 +27,8 @@ const NAMED_BEFORE_THE_RULE: [&str; 13] = [
     "jail/src/paths.rs",
     "jail/src/spec.rs",
     "jail/src/spec/tests.rs",
+    "node/src/route.rs",
+    "node/tests/exit.rs",
 ];
 
 /// Whether `line` names the engine: `t3`, the `t` in any case, where a word or a part of an

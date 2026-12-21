@@ -1,5 +1,5 @@
-//! A body is held once, not copied again on its way upstream, and takes memory only for the bytes
-//! that arrive. Its own test binary, because it reads the process's peak memory. Linux only: it
+//! A body is held once, not copied again on its way upstream when it is compact JSON, and takes
+//! memory only for the bytes that arrive. Its own test binary, because it reads the process's peak memory. Linux only: it
 //! reads and resets the peak through `/proc`.
 
 #![cfg(target_os = "linux")]
@@ -67,8 +67,9 @@ fn draining_upstream(listener: TcpListener) -> Background {
     })
 }
 
-/// Sends a model call whose body is `len` bytes, from one small buffer so the bot side holds
-/// next to nothing, and returns how much the process's peak memory grew.
+/// Sends a model call whose body is `len` bytes of compact JSON, one long model name, from one
+/// small buffer so the bot side holds next to nothing, and returns how much the process's peak
+/// memory grew. `len` is at least 13.
 async fn peak_growth(socket: &std::path::Path, len: usize, chunked: bool) -> usize {
     reset_peak();
     let before = peak();
@@ -80,15 +81,21 @@ async fn peak_growth(socket: &std::path::Path, len: usize, chunked: bool) -> usi
     };
     let head = format!("POST /v1/messages HTTP/1.1\r\nhost: x\r\n{framing}\r\n\r\n");
     bot.write_all(head.as_bytes()).await.expect("write head");
-    let chunk = vec![b'x'; len.min(64 * 1024)];
-    for _ in 0..len / chunk.len() {
+    let (open, close) = (br#"{"model":""#, br#""}"#);
+    let filler = len - open.len() - close.len();
+    let chunk = vec![b'x'; filler.clamp(1, 64 * 1024)];
+    let mut pieces: Vec<&[u8]> = vec![open];
+    pieces.extend(std::iter::repeat_n(&chunk[..], filler / chunk.len()));
+    pieces.push(&chunk[..filler % chunk.len()]);
+    pieces.push(close);
+    for piece in pieces.into_iter().filter(|piece| !piece.is_empty()) {
         if chunked {
-            let size = format!("{:x}\r\n", chunk.len());
+            let size = format!("{:x}\r\n", piece.len());
             bot.write_all(size.as_bytes())
                 .await
                 .expect("write chunk size");
         }
-        bot.write_all(&chunk).await.expect("write body");
+        bot.write_all(piece).await.expect("write body");
         if chunked {
             bot.write_all(b"\r\n").await.expect("write chunk end");
         }
@@ -140,11 +147,11 @@ async fn a_model_body_takes_memory_once_and_only_for_what_arrives() {
 
     // A small chunked body reserves its route's whole cap from the budget, but takes memory
     // only for what arrives.
-    let grew = peak_growth(exit.socket(), 2, true).await;
-    eprintln!("a 2-byte chunked body: peak grew by {:.1} MiB", mib(grew));
+    let grew = peak_growth(exit.socket(), 13, true).await;
+    eprintln!("a 13-byte chunked body: peak grew by {:.1} MiB", mib(grew));
     assert!(
         grew < MAX_MODEL_BODY / 8,
-        "the peak grew by {:.1} MiB for a 2-byte body",
+        "the peak grew by {:.1} MiB for a 13-byte body",
         mib(grew)
     );
 }

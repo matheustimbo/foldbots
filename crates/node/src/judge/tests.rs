@@ -1,0 +1,184 @@
+//! The bounds of the rule, where a hostile client through a socket is too slow to sweep them.
+
+use super::*;
+
+fn nested(depth: usize) -> Vec<u8> {
+    let mut body = br#"{"metadata":{"user_id":"#.to_vec();
+    // The body and `metadata` are two levels; the rest are arrays.
+    body.extend(std::iter::repeat_n(b'[', depth - 2));
+    body.extend(std::iter::repeat_n(b']', depth - 2));
+    body.extend_from_slice(b"}}");
+    body
+}
+
+#[test]
+fn nesting_is_bounded_at_its_limit() {
+    let policy = ModelPolicy::default();
+    // `user_id` is a scalar, so an allowed depth is refused for its shape, not its depth.
+    assert_eq!(
+        body(&policy, &nested(MAX_JSON_DEPTH)),
+        Err(Refusal::Shape { place: "metadata" })
+    );
+    assert_eq!(
+        body(&policy, &nested(MAX_JSON_DEPTH + 1)),
+        Err(Refusal::TooDeep)
+    );
+}
+
+#[test]
+fn values_are_bounded_at_their_limit() {
+    let policy = ModelPolicy::default();
+    // The body, the list, and its items.
+    let list = |items: usize| {
+        let mut text = String::from(r#"{"stop_sequences":["#);
+        text.push_str(&vec!["0"; items].join(","));
+        text.push_str("]}");
+        text.into_bytes()
+    };
+    assert_eq!(body(&policy, &list(MAX_JSON_VALUES - 2)), Ok(None));
+    assert_eq!(
+        body(&policy, &list(MAX_JSON_VALUES - 1)),
+        Err(Refusal::TooManyValues)
+    );
+}
+
+#[test]
+fn a_compact_body_is_forwarded_as_sent_and_any_other_is_written() {
+    let policy = ModelPolicy::default();
+    for sent in [
+        r#"{}"#,
+        r#"{"model":"m","max_tokens":1,"messages":[{"role":"user","content":"é \"q\" \\ \n"}]}"#,
+        r#"{"temperature":0.7,"top_k":-1}"#,
+    ] {
+        assert_eq!(body(&policy, sent.as_bytes()), Ok(None), "{sent}");
+    }
+    for (sent, written) in [
+        (r#"{ }"#, r#"{}"#),
+        ("{\"model\":\"m\"}\n", r#"{"model":"m"}"#),
+        (r#"{"max_tokens":1e3}"#, r#"{"max_tokens":1000.0}"#),
+        (r#"{"max_tokens":1.50}"#, r#"{"max_tokens":1.5}"#),
+        (r#"{"model":"\/"}"#, r#"{"model":"/"}"#),
+    ] {
+        let out = body(&policy, sent.as_bytes()).expect(sent);
+        assert_eq!(out.as_deref(), Some(written.as_bytes()), "{sent}");
+    }
+}
+
+#[test]
+fn every_name_a_refusal_can_carry_is_the_exits_own() {
+    for name in REFUSED_NAMES
+        .iter()
+        .chain(BETAS)
+        .chain(REFUSED_BETAS)
+        .chain(["mcp_servers", "tool_result", "input_schema", "url"].iter())
+    {
+        assert_eq!(known(name), *name);
+    }
+    for name in [
+        "",
+        "MCP_SERVERS",
+        "web_search_20990101",
+        "a\u{0}b",
+        "unknown-x",
+    ] {
+        assert_eq!(known(name), "unknown", "{name:?}");
+    }
+}
+
+#[test]
+fn the_beta_sets_do_not_overlap() {
+    for tool in ServerTool::ALL {
+        for beta in tool.betas() {
+            assert!(!BETAS.contains(beta), "{beta} is open by default");
+        }
+    }
+    for beta in REFUSED_BETAS {
+        assert!(!BETAS.contains(beta), "{beta} is on both lists");
+    }
+}
+
+#[test]
+fn server_tool_names_belong_to_one_tool_each() {
+    let (mut types, mut uses) = (HashSet::new(), HashSet::new());
+    for tool in ServerTool::ALL {
+        for kind in tool.types() {
+            assert!(types.insert(*kind), "{kind} twice");
+            assert!(
+                !CLIENT_TOOLS.variants.iter().any(|v| v.tag == *kind),
+                "{kind} is also a client tool"
+            );
+        }
+        for name in tool.uses() {
+            assert!(uses.insert(*name), "{name} twice");
+        }
+    }
+}
+
+/// Bodies at [`MAX_MODEL_BODY`](crate::MAX_MODEL_BODY), each judged as a model call is.
+fn bodies_at_the_cap() -> Vec<(&'static str, Vec<u8>)> {
+    let cap = crate::MAX_MODEL_BODY;
+    let head = r#"{"model":"m","max_tokens":1,"messages":[{"role":"user","content":["#;
+    let image_open =
+        r#"{"type":"image","source":{"type":"base64","media_type":"image/png","data":""#;
+    let image_close = r#""}}]}]}"#;
+    let mut image = format!("{head}{image_open}").into_bytes();
+    image.extend(std::iter::repeat_n(
+        b'A',
+        cap - image.len() - image_close.len(),
+    ));
+    image.extend_from_slice(image_close.as_bytes());
+
+    // Text blocks of 400 bytes: as many values as the cap on values allows at this size.
+    let block = format!(r#"{{"type":"text","text":"{}"}},"#, "a".repeat(400));
+    let mut text = head.as_bytes().to_vec();
+    while text.len() + block.len() + 64 < cap {
+        text.extend_from_slice(block.as_bytes());
+    }
+    let last = r#"{"type":"text","text":""}]}]}"#;
+    let pad = cap - text.len() - last.len();
+    text.extend_from_slice(
+        format!(r#"{{"type":"text","text":"{}"}}]}}]}}"#, "a".repeat(pad)).as_bytes(),
+    );
+
+    // The image body with a space after its first brace and one byte less of image: judged,
+    // then written anew.
+    let mut spaced = image.clone();
+    spaced.remove(spaced.len() - image_close.len() - 1);
+    spaced.insert(1, b' ');
+    vec![
+        ("one image", image),
+        ("text blocks", text),
+        ("image, rewritten", spaced),
+    ]
+}
+
+#[test]
+#[ignore = "a measurement, not a check: cargo test --release -p node --lib cost_at_the_cap -- --ignored --nocapture"]
+fn cost_at_the_cap() {
+    let policy = ModelPolicy::default();
+    let bodies = bodies_at_the_cap();
+    let mut times: Vec<Vec<std::time::Duration>> = vec![Vec::new(); bodies.len()];
+    // Seven rounds, the shapes alternating, so warm-up and drift favor none.
+    for _ in 0..7 {
+        for (i, (what, bytes)) in bodies.iter().enumerate() {
+            let start = std::time::Instant::now();
+            let judged = std::hint::black_box(body(&policy, std::hint::black_box(bytes)));
+            times[i].push(start.elapsed());
+            let written = judged.unwrap_or_else(|refusal| panic!("{what}: {refusal:?}"));
+            assert!(
+                written.as_ref().is_none_or(|w| w.len() + 2 >= bytes.len()),
+                "{what}"
+            );
+        }
+    }
+    for ((what, bytes), mut runs) in bodies.iter().zip(times) {
+        runs.sort();
+        eprintln!(
+            "{what}: {} bytes, median {:?}, range {:?} to {:?}, 7 runs",
+            bytes.len(),
+            runs[3],
+            runs[0],
+            runs[6]
+        );
+    }
+}

@@ -28,10 +28,39 @@
 //!   features the workspace turns on for reqwest, the client uses rustls, speaks HTTP/1 only,
 //!   never retries a call on its own, and never decompresses an answer.
 //! - **Model calls carry only allowed headers.** From the bot, only the names in [`FORWARDED`]
-//!   and those that start with one of [`FORWARDED_PREFIXES`] go upstream, plus the bot's own key
-//!   with [`UpstreamAuth::BotSupplied`]. The answer never carries `authorization` or
+//!   go upstream as sent, plus the bot's own key with [`UpstreamAuth::BotSupplied`]. The exit
+//!   sets `content-type: application/json` itself, and `anthropic-beta` as one value holding the
+//!   items it judged, in the order sent. The answer never carries `authorization` or
 //!   `x-api-key`, and never a trailer, so an upstream that echoes request headers cannot hand
 //!   the credential back.
+//! - **A model call cannot make the model API reach the network or name a resource on its
+//!   side**, unless the bot's [`ModelPolicy`] opens a server tool that does. Each call, on both
+//!   model paths, is judged whole before its first byte goes upstream; a call that fails gets
+//!   403, an empty body, and its [`Refusal`] in the log. The rule is an allow-list, read from
+//!   the Messages API reference of 2026-12-21 and from what Claude Code 2.1.347 sends:
+//!   - *Headers.* No `content-encoding`. `anthropic-version`, if sent, once and
+//!     [`API_VERSION`]. Every `anthropic-beta` item, across repeated headers, exactly one of
+//!     [`BETAS`] or of an opened tool's [`ServerTool::betas`]; anything else, a list item in
+//!     another case or an empty one included, refuses the call rather than being dropped.
+//!   - *JSON.* One strict JSON object: UTF-8 without a byte-order mark, no comment, `NaN` or
+//!     lone surrogate, nothing but whitespace after it, no key twice in any object, at most
+//!     [`MAX_JSON_DEPTH`] deep and [`MAX_JSON_VALUES`] values. What goes upstream is the compact
+//!     JSON of the tree judged: the body itself when it is that already, as a provider SDK's
+//!     is, or else that JSON written anew, so the upstream cannot read the body another way.
+//!   - *Fields.* Every object the API acts on has a closed set of fields and of `type`s, with
+//!     the right JSON kind in each place. The body's own fields leave out `mcp_servers` (remote
+//!     tool servers by address), `container`, `thread`, `compaction`, `fallbacks`,
+//!     `fallback_credit_token` and `billing_policy`. No setting opens a remote tool server.
+//!   - *Tools.* A tool is the client's: no type or `custom` with an `input_schema`, or a type
+//!     the client runs (`bash_*`, `text_editor_*`, `computer_*`, `memory_20250818`), called
+//!     only directly. A server tool (web search, web fetch, code execution, tool search) passes
+//!     only while the policy opens it; the MCP toolset, the advisor and the toolsets of 2026-08
+//!     never. The same holds for a tool added mid-conversation, for a server tool's call or
+//!     result in the conversation, and for every name that refers to a tool, which must be one
+//!     the body declares.
+//!   - *Content.* Text, thinking, tool calls and results, and images and documents as inline
+//!     data, nested ones included. An image or document by `url` or `file` is refused, as are
+//!     `container_upload`, MCP blocks, compaction and fallback blocks.
 //! - **Answers stream.** The upstream's answer reaches the bot as it arrives, and a bot that
 //!   hangs up drops the upstream connection once the exit notices, with the exceptions below.
 //! - **Failures are answers.** A body over its route's cap, [`MAX_MODEL_BODY`] for a model call
@@ -56,7 +85,9 @@
 //!   handle of the directory and only while the entry is still the socket it bound, so a newer
 //!   socket in the same place is left alone.
 //! - **Every request is logged, and only its shape.** [`Exit::decisions`] holds the route, the
-//!   method, and the path without its query, cut to [`LOGGED_PATH_LEN`] bytes.
+//!   method, the path without its query, cut to [`LOGGED_PATH_LEN`] bytes, and for a refused
+//!   model call the [`Refusal`]: a rule and names from the exit's own tables, `"unknown"` for
+//!   any other, never a byte of a header or a body.
 //!
 //! # Limits
 //!
@@ -71,11 +102,16 @@
 //! - **Bodies.** A request body reserves its size from [`Limits::body_budget`] before it is
 //!   read, its declared length or, for a chunked body, its route's cap. It is read once, into
 //!   one buffer the size of its reservation that takes memory only as bytes arrive, and that
-//!   the tools endpoint or the upstream call then shares; the exit does not copy it again. Once
-//!   read, the body gives back the part of its reservation it did not use. The rest, its own
-//!   length, lasts until the last copy of the bytes drops: for a model call, until the answer's
-//!   head arrives; for a tool call, until the endpoint drops the request, so an endpoint that
-//!   keeps a body keeps its budget.
+//!   the tools endpoint or the upstream call then shares; the exit does not copy it again unless
+//!   a model call's body must be written anew, and then the new bytes take over its
+//!   reservation, plus at once whatever they need beyond it, or the call gets 503. Once read,
+//!   the body gives back the part of its reservation it did not use. The rest, its own length,
+//!   lasts until the last copy of the bytes drops: for a model call, until the answer's head
+//!   arrives; for a tool call, until the endpoint drops the request, so an endpoint that keeps a
+//!   body keeps its budget.
+//! - **Judging.** An exit judges one model call's body at a time, so the tree it builds and a
+//!   body written anew exist once per exit. The tree is bounded by [`MAX_JSON_VALUES`] and
+//!   borrows the body's strings wherever they hold no escape.
 //! - **Deadlines.** A request head must arrive within [`HEADER_READ_TIMEOUT`], and the same
 //!   timer closes a kept-alive connection that idles that long, both without an answer. A body
 //!   must arrive within [`BODY_READ_TIMEOUT`] once its read starts. An upstream silent for
@@ -90,8 +126,11 @@
 //! 64 MiB of bodies, plus about 0.5 MiB per connection (16 KiB of head buffer, up to 16 KiB
 //! queued for the bot, hyper's default 408 KiB read buffer on the upstream side, and TLS
 //! buffers), so about 16 MiB for 32 connections, plus about 2 MiB for the idle upstream
-//! connections: about 82 MiB in all. In descriptors, at most 32 for the bot, 36 upstream and
-//! the listener.
+//! connections, plus the one body being judged: a tree of at most [`MAX_JSON_VALUES`] values
+//! at about 100 bytes each, 26 MiB, and the strings of the body it copies, which with the new
+//! bytes of a body written anew are at most twice [`MAX_MODEL_BODY`], 64 MiB: about 170 MiB in
+//! all. A compact body at the cap measured 31.5 MiB of growth in the process's peak, so it is
+//! held once. In descriptors, at most 32 for the bot, 36 upstream and the listener.
 //!
 //! # TLS
 //!
@@ -106,12 +145,26 @@
 //!
 //! - **Tool calls are not judged here.** The exit hands every `/mcp` request it routes to the
 //!   tools endpoint, batches and malformed JSON included. Policy is the broker's job.
-//! - **Model calls are not judged either.** No model allow-list, token budget, rate limit, cap on
-//!   the answer's size, or deadline on a long answer.
-//! - **A model call can reach the network.** The exit does not read a model call's body, so a
-//!   bot can ask the model API to reach the network on its behalf, on the host's credential: the
-//!   API's server-side tools (web fetch, web search, code execution, an MCP connector with any
-//!   URL) are named in the body. Which tools a call may name is policy, the broker's job.
+//! - **Model calls are judged for reach, not for cost.** No model allow-list, token budget, rate
+//!   limit, cap on the answer's size, or deadline on a long answer.
+//! - **What the model's text makes the provider do is not judged here.** A model call that
+//!   passes still carries whatever text the bot put in it, and the answer may lead the provider
+//!   to run its own tools inside the jail. Keeping those in is the jail's and the broker's job.
+//! - **A feature the allow-list does not know is refused, not judged.** When the API adds a
+//!   field, a block, a tool type or a beta value, a call that uses it gets 403 until the tables
+//!   learn it: the cost is a broken feature, never a leak. The tables follow the reference as
+//!   read on 2026-12-21; where it was unclear, the closed side was taken.
+//! - **An opened server tool passes whole.** Its entry in `tools`, its calls and its results are
+//!   not judged field by field: the owner opened what it does. Opening code execution still
+//!   allows no container or file id, so each call starts a fresh container.
+//! - **Data the model reads is not judged.** A tool's input and schema, `input_examples`, an
+//!   output format's schema and text anywhere are data; only the places the API acts on are
+//!   judged.
+//! - **A body written anew is the same JSON, not the same bytes.** Numbers go through serde_json:
+//!   `1e3` becomes `1000.0`, and an integer beyond 64 bits becomes the nearest float.
+//! - **Judging takes a worker thread.** It runs on the task that serves the call, measured at
+//!   15 to 36 ms for a body at [`MAX_MODEL_BODY`] in a release build, and the exit's other model
+//!   calls wait for it meanwhile.
 //! - **With [`UpstreamAuth::BotSupplied`]**, the bot's own `authorization` and `x-api-key` go
 //!   upstream as sent. The key then lives in the sandbox, where the model can read it and copy it
 //!   anywhere it can send text, and the exit can neither see nor revoke it.
@@ -165,6 +218,7 @@
 
 pub mod error;
 pub mod exit;
+pub mod judge;
 pub mod limits;
 pub mod log;
 pub mod route;
@@ -175,6 +229,9 @@ pub use error::ExitError;
 pub use exit::{
     BotId, Exit, ExitBody, ExitConfig, SOCKET_NAME, TOOLS_HEADERS, ToolsEndpoint, body,
 };
+pub use judge::{
+    API_VERSION, BETAS, MAX_JSON_DEPTH, MAX_JSON_VALUES, ModelPolicy, Refusal, ServerTool,
+};
 pub use limits::{
     ACCEPT_ERROR_PAUSE, BODY_BUDGET, BODY_READ_TIMEOUT, BUDGET_WAIT, HEADER_READ_TIMEOUT,
     IDLE_UPSTREAM_CONNECTIONS, Limits, MAX_CONNECTIONS, MAX_HEAD, MAX_MODEL_BODY, MAX_TOOLS_BODY,
@@ -183,6 +240,4 @@ pub use limits::{
 pub use log::{DECISIONS_KEPT, Decision, LOGGED_PATH_LEN};
 pub use route::{Route, route};
 pub use socket::MAX_SOCKET_PATH;
-pub use upstream::{
-    Credential, CredentialKind, FORWARDED, FORWARDED_PREFIXES, Upstream, UpstreamAuth,
-};
+pub use upstream::{Credential, CredentialKind, FORWARDED, Upstream, UpstreamAuth};

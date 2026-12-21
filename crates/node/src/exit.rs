@@ -18,16 +18,17 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::UnixListener;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
 use crate::error::ExitError;
+use crate::judge::{self, ModelPolicy, Refusal};
 use crate::limits::{
     ACCEPT_ERROR_PAUSE, BODY_READ_TIMEOUT, BUDGET_WAIT, HEADER_READ_TIMEOUT, Limits, MAX_HEAD,
     MAX_MODEL_BODY, MAX_TOOLS_BODY,
 };
-use crate::log::{Decision, DecisionLog};
+use crate::log::{Decision, DecisionLog, Entry};
 use crate::route::{Route, route};
 use crate::socket;
 use crate::upstream::{Upstream, answer_headers};
@@ -116,6 +117,9 @@ pub struct ExitConfig {
     pub upstream: Upstream,
     /// This exit's share of the host. [`Limits::default`] unless the host says otherwise.
     pub limits: Limits,
+    /// What this bot's model calls may ask the model API to do on its side.
+    /// [`ModelPolicy::default`] opens nothing.
+    pub policy: ModelPolicy,
 }
 
 /// One bot's exit. Dropping it stops the exit and every connection on it, and removes its socket.
@@ -143,6 +147,9 @@ struct Shared<T> {
     client: reqwest::Client,
     /// Request-body bytes this exit may still hold, one permit per byte.
     budget: Arc<Semaphore>,
+    policy: ModelPolicy,
+    /// Held while a model call's body is judged, so one exit builds one tree at a time.
+    judging: Mutex<()>,
     tools: T,
 }
 
@@ -164,6 +171,8 @@ impl Exit {
             upstream: config.upstream,
             client,
             budget: Arc::new(Semaphore::new(limits.body_budget)),
+            policy: config.policy,
+            judging: Mutex::new(()),
             tools,
         });
         Ok(Self {
@@ -243,14 +252,14 @@ async fn handle<T: ToolsEndpoint>(
     request: Request<Incoming>,
 ) -> Result<Response<ExitBody>, Infallible> {
     let route = route(&request);
-    shared.log.record(route, request.method(), request.uri());
+    let entry = shared.log.record(route, request.method(), request.uri());
     Ok(match route {
         Route::Refused => status(StatusCode::FORBIDDEN),
-        Route::Model => forward(&shared, request).await,
+        Route::Model => forward(&shared, request, entry).await,
         Route::Tools => {
             let (mut parts, incoming) = request.into_parts();
             let bytes = match read_body(&shared, incoming, MAX_TOOLS_BODY).await {
-                Ok(bytes) => bytes,
+                Ok(held) => held.into_bytes(),
                 Err(refusal) => return Ok(refusal),
             };
             parts.headers = tools_headers(&parts.headers);
@@ -262,21 +271,44 @@ async fn handle<T: ToolsEndpoint>(
     })
 }
 
-/// Sends a model call upstream and streams the answer back as it arrives. Dropping the returned
-/// body, as hyper does when the bot hangs up, drops the upstream connection. An upstream silent
-/// for longer than the exit's [`Limits::upstream_silence`] ends the call: with 504 before the
-/// answer starts, by cutting the answer after.
-async fn forward<T>(shared: &Shared<T>, request: Request<Incoming>) -> Response<ExitBody> {
+/// Judges a model call whole, sends what was judged upstream, and streams the answer back as it
+/// arrives. A call the rule refuses gets 403 and an empty body, and its decision the reason.
+/// Dropping the returned body, as hyper does when the bot hangs up, drops the upstream
+/// connection. An upstream silent for longer than the exit's [`Limits::upstream_silence`] ends
+/// the call: with 504 before the answer starts, by cutting the answer after.
+async fn forward<T>(
+    shared: &Shared<T>,
+    request: Request<Incoming>,
+    entry: Entry,
+) -> Response<ExitBody> {
+    let refuse = |refusal: Refusal| {
+        shared.log.refuse(entry, refusal);
+        status(StatusCode::FORBIDDEN)
+    };
     let (parts, incoming) = request.into_parts();
-    let bytes = match read_body(shared, incoming, MAX_MODEL_BODY).await {
-        Ok(bytes) => bytes,
-        Err(refusal) => return refusal,
+    // The headers first: a body that will be refused anyway is not read.
+    let beta = match judge::headers(&shared.policy, &parts.headers) {
+        Ok(beta) => beta,
+        Err(refusal) => return refuse(refusal),
+    };
+    let held = match read_body(shared, incoming, MAX_MODEL_BODY).await {
+        Ok(held) => held,
+        Err(answer) => return answer,
+    };
+    let bytes = match judged(shared, held).await {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(refusal)) => return refuse(refusal),
+        Err(answer) => return answer,
     };
     let upstream = &shared.upstream;
+    let mut headers = upstream.request_headers(&parts.headers);
+    if let Some(beta) = beta {
+        headers.insert("anthropic-beta", beta);
+    }
     let sent = shared
         .client
         .request(parts.method, upstream.target(&parts.uri))
-        .headers(upstream.request_headers(&parts.headers))
+        .headers(headers)
         .body(bytes)
         .send()
         .await;
@@ -305,19 +337,60 @@ fn without_trailers(frame: Frame<Bytes>) -> Frame<Bytes> {
     }
 }
 
+/// Judges a model call's body under the exit's judging lock, and gives the bytes to send: the
+/// body itself when it is the compact JSON of what was judged, or else that JSON, which takes
+/// over the body's budget. When it is longer than the body, as a number written `1e5` becomes
+/// `100000.0`, the difference is taken from the budget at once, or the call gets 503.
+async fn judged<T>(
+    shared: &Shared<T>,
+    held: Held,
+) -> Result<Result<Bytes, Refusal>, Response<ExitBody>> {
+    let written = {
+        let _turn = shared.judging.lock().await;
+        judge::body(&shared.policy, &held.bytes)
+    };
+    let written = match written {
+        Ok(None) => return Ok(Ok(held.into_bytes())),
+        Ok(Some(written)) => written,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let Held {
+        bytes,
+        mut reservation,
+    } = held;
+    drop(bytes);
+    let have = reservation.num_permits();
+    if written.len() < have {
+        drop(reservation.split(have - written.len()));
+    } else if written.len() > have {
+        let more = u32::try_from(written.len() - have)
+            .ok()
+            .and_then(|more| shared.budget.clone().try_acquire_many_owned(more).ok());
+        match more {
+            Some(more) => reservation.merge(more),
+            None => return Err(status(StatusCode::SERVICE_UNAVAILABLE)),
+        }
+    }
+    Ok(Ok(Held {
+        bytes: written,
+        reservation,
+    }
+    .into_bytes()))
+}
+
 /// Reads the bot's whole body, up to `cap` bytes, into memory held once. A failure is the
 /// answer to give.
 ///
 /// The body first reserves its size from the exit's budget: its declared length, or the cap
 /// when it has none. Past [`BUDGET_WAIT`] it gets 503 unread. Then it must arrive within
 /// [`BODY_READ_TIMEOUT`], or it gets 408. Once read, the body gives back the part of the
-/// reservation it did not use. The bytes returned carry the rest, their own length, and give it
-/// back when the last copy of them drops.
+/// reservation it did not use. The body returned carries the rest, its own length, and gives it
+/// back when the last copy of its bytes drops.
 async fn read_body<T>(
     shared: &Shared<T>,
     mut incoming: Incoming,
     cap: usize,
-) -> Result<Bytes, Response<ExitBody>> {
+) -> Result<Held, Response<ExitBody>> {
     let hint = incoming.size_hint();
     // A declared length over the cap is refused before any of the body is read.
     if hint.lower() > cap as u64 {
@@ -366,10 +439,10 @@ async fn read_body<T>(
             held.shrink_to_fit();
             let mut reservation = reservation;
             drop(reservation.split(reserved - held.len()));
-            Ok(Bytes::from_owner(Held {
+            Ok(Held {
                 bytes: held,
-                _reservation: reservation,
-            }))
+                reservation,
+            })
         }
         Ok(Err(refusal)) => Err(refusal),
         Err(_) => Err(status(StatusCode::REQUEST_TIMEOUT)),
@@ -379,7 +452,13 @@ async fn read_body<T>(
 /// A body's bytes and its share of the budget, freed together.
 struct Held {
     bytes: Vec<u8>,
-    _reservation: OwnedSemaphorePermit,
+    reservation: OwnedSemaphorePermit,
+}
+
+impl Held {
+    fn into_bytes(self) -> Bytes {
+        Bytes::from_owner(self)
+    }
 }
 
 impl AsRef<[u8]> for Held {

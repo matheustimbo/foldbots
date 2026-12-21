@@ -7,7 +7,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use http::header::{AUTHORIZATION, CONNECTION, HeaderName};
+use http::header::{AUTHORIZATION, CONNECTION, CONTENT_TYPE, HeaderName};
 use http::{HeaderMap, HeaderValue, Uri};
 use rustix::fs::OFlags;
 use url::{Host, Url};
@@ -240,8 +240,9 @@ impl Upstream {
     }
 
     /// The headers a model call carries upstream: those on [`FORWARDED`] from what the bot sent,
-    /// the bot's own key only with [`UpstreamAuth::BotSupplied`], and the host's credential with
-    /// [`UpstreamAuth::HostCredential`]. The client sets `host` from the target and
+    /// the bot's own key only with [`UpstreamAuth::BotSupplied`], the host's credential with
+    /// [`UpstreamAuth::HostCredential`], and `content-type: application/json`, which is what the
+    /// exit sends whatever the bot said. The client sets `host` from the target and
     /// `content-length` from the body it sends.
     pub(crate) fn request_headers(&self, from_bot: &HeaderMap) -> HeaderMap {
         let mut sent = from_bot.clone();
@@ -259,6 +260,7 @@ impl Upstream {
         if let UpstreamAuth::HostCredential(credential) = &self.auth {
             headers.insert(credential.name.clone(), credential.value.clone());
         }
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         headers
     }
 }
@@ -303,27 +305,22 @@ fn causes(error: &dyn std::error::Error) -> String {
     text
 }
 
-/// The headers a model call may carry from the bot: these names, and every name that starts with
-/// one of [`FORWARDED_PREFIXES`]. Everything else the bot sends stays behind, so a gateway
-/// upstream never sees a forwarding, cookie, routing, or other vendor's header from the sandbox.
-/// `http` stores names lowercase, and so are these.
+/// The headers a model call may carry from the bot, as sent. Everything else the bot sends stays
+/// behind, so a gateway upstream never sees a forwarding, cookie, routing, or other vendor's
+/// header from the sandbox, and the API sees no header of its own that the exit has not judged.
+/// `anthropic-version` passes only as [`API_VERSION`](crate::API_VERSION), and the exit sets
+/// `content-type` and the judged `anthropic-beta` itself. `http` stores names lowercase, and so
+/// are these.
 pub const FORWARDED: &[&str] = &[
-    "content-type",
     "accept",
     "accept-encoding",
     "user-agent",
     "x-app",
+    "anthropic-version",
 ];
 
-/// Name prefixes [`FORWARDED`] lets through: the model API's own headers and its SDKs' telemetry.
-pub const FORWARDED_PREFIXES: &[&str] = &["anthropic-", "x-stainless-"];
-
 fn forwarded(name: &HeaderName) -> bool {
-    let name = name.as_str();
-    FORWARDED.contains(&name)
-        || FORWARDED_PREFIXES
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
+    FORWARDED.contains(&name.as_str())
 }
 
 /// The headers of an upstream answer as the bot gets them: without hop-by-hop headers, and
@@ -587,6 +584,7 @@ mod tests {
             sorted(&upstream.request_headers(&from_bot)),
             [
                 ("anthropic-version".into(), "2023-06-01".into()),
+                ("content-type".into(), "application/json".into()),
                 ("x-api-key".into(), "<credential>".into()),
             ]
         );
@@ -601,6 +599,7 @@ mod tests {
             [
                 ("anthropic-version".into(), "2023-06-01".into()),
                 ("authorization".into(), "Bearer <credential>".into()),
+                ("content-type".into(), "application/json".into()),
             ]
         );
     }
@@ -613,9 +612,11 @@ mod tests {
         ]);
         let upstream =
             Upstream::new("http://127.0.0.1:9", UpstreamAuth::BotSupplied).expect("upstream");
+        let mut expected = from_bot.clone();
+        expected.insert("content-type", HeaderValue::from_static("application/json"));
         assert_eq!(
             sorted(&upstream.request_headers(&from_bot)),
-            sorted(&from_bot)
+            sorted(&expected)
         );
     }
 
@@ -636,22 +637,26 @@ mod tests {
         ("content-encoding", "gzip"),
         ("range", "bytes=0-1"),
         ("if-none-match", "*"),
-        ("anthropic", "no dash, not a prefix match"),
-        ("x-stainless", "no dash, not a prefix match"),
+        ("anthropic", "no dash"),
+        ("x-stainless", "no dash"),
+        // The API's own headers that are not judged, and SDK telemetry.
+        ("anthropic-dangerous-direct-browser-access", "true"),
+        ("anthropic-workspace-id", "wrkspc_other"),
+        ("anthropic-user-profile-id", "someone-else"),
+        ("x-stainless-os", "Linux"),
+        ("x-stainless-retry-count", "0"),
+        // The exit judges these and sets them itself.
+        ("anthropic-beta", "a,b"),
+        ("content-type", "text/plain"),
     ];
 
-    /// Headers a provider CLI sends that the allow-list keeps.
+    /// Headers a provider CLI sends that the allow-list keeps as sent.
     const ALLOWED: &[(&str, &str)] = &[
-        ("content-type", "application/json"),
         ("accept", "application/json"),
         ("accept-encoding", "gzip, br"),
         ("user-agent", "claude-cli/2.0"),
         ("x-app", "cli"),
         ("anthropic-version", "2023-06-01"),
-        ("anthropic-beta", "a,b"),
-        ("anthropic-dangerous-direct-browser-access", "true"),
-        ("x-stainless-os", "Linux"),
-        ("x-stainless-retry-count", "0"),
     ];
 
     #[test]
@@ -669,6 +674,7 @@ mod tests {
             .expect("upstream");
         let mut expected = headers(ALLOWED);
         expected.insert(X_API_KEY, HeaderValue::from_static(SECRET));
+        expected.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         assert_eq!(
             sorted(&upstream.request_headers(&from_bot)),
             sorted(&expected)
@@ -678,6 +684,7 @@ mod tests {
         let upstream =
             Upstream::new("https://api.example.com", UpstreamAuth::BotSupplied).expect("upstream");
         let mut expected = headers(ALLOWED);
+        expected.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         expected.insert(AUTHORIZATION, HeaderValue::from_static("Bearer bot-own"));
         expected.insert(X_API_KEY, HeaderValue::from_static("bot-key"));
         assert_eq!(
