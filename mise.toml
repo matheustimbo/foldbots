@@ -48,3 +48,32 @@ run = "scripts/client-contract-gen.sh"
 extends = "client-contract-tools"
 description = "Client contract: generator tests, up to date, type-level checks, round trip and compatibility in TypeScript and Dart"
 run = "scripts/client-contract-check.sh"
+
+# The Foldies package (packages/foldies) needs Node and pnpm. Only these tasks install them, so
+# `mise run check` still needs Rust alone.
+[task_templates.web-tools]
+tools = { node = "26.13.1", pnpm = "12.21.0" }
+
+[tasks.foldies]
+extends = "web-tools"
+description = "Foldies: install from the lockfile, type check, unit tests, and the gallery build"
+dir = "packages/foldies"
+run = ["pnpm install --frozen-lockfile", "pnpm run check"]
+
+[tasks.foldies-gallery]
+extends = "web-tools"
+description = "Foldies: the gallery of every part, colour, temperament, state and size, on 127.0.0.1:5199"
+dir = "packages/foldies"
+run = ["pnpm install --frozen-lockfile", "pnpm run gallery"]
+
+[tasks.foldies-capture]
+extends = "web-tools"
+description = "Foldies: screenshots of every state per temperament at three sizes, and reduced motion. Needs FOLDIES_CHROMIUM; pass the output folder"
+dir = "packages/foldies"
+run = "node check/capture.mjs"
+
+[tasks.foldies-frames]
+extends = "web-tools"
+description = "Foldies: frame times with 50 avatars at 1x, 4x and 6x CPU, off screen and hidden. Needs FOLDIES_CHROMIUM; pass the output folder"
+dir = "packages/foldies"
+run = "node check/frames.mjs"

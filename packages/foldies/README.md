@@ -1,0 +1,38 @@
+# @foldbots/foldies
+
+The Foldies are FoldBots' bot avatars: a body shape with a folded corner that turns to show what the bot is doing. This package draws them in React and moves them as the approved motion study defines.
+
+## Use
+
+```tsx
+import { Foldie, parseLook } from '@foldbots/foldies';
+
+const look = parseLook(stored); // validate what comes from storage or the wire
+if (look.ok) <Foldie look={look.look} state="working" name="Bento" size={48} />;
+```
+
+- `look` is a `FoldieLook`: `shape`, `paint`, `eyes`, `mouth`, `cheek` and `temperament`, each from a closed set (`lookParts`), plus `version: 1`. `parseLook` refuses unknown fields and values; `lookToJson` writes it with a stable key order. 7 × 10 × 4 × 4 × 5 × 4 = 22,400 combinations.
+- `state` is one of `stateKeys`: `idle`, `thinking`, `working`, `writing`, `awaitingApproval`, `asking`, `done`, `paused`, `error`, `rateLimited`. The fold's colour and sign keep each state readable without motion.
+- `modifiers` holds conditions while they last: `typing`, `drowsy`, `asleep`, `forgotten`, `longTask`, `asksForHelp`, `contextFull` and the rest of `modifierKeys`.
+- A ref gives `react(reaction)` for one-off reactions (`reactionKeys`), `lookAt(point, ms)` and `scroll(amount, direction)`.
+- `gestures="full"` (default above 64 px) handles tap, quick taps into dizziness, long press petting, stroking and drag. `"tap"` (default at list sizes) keeps the page scrollable.
+- `attention="pointer"` follows the pointer nearby; `"hover"` (default at list sizes) only while the row is hovered, which the caller passes in `hovered`.
+- The avatar is an image named "name, state" for assistive technology. `decorative` hides it when the name is already next to it.
+- `FoldieStack` draws the channel activity strip: 24 px faces that overlap by 7, up to seven, then `+N`.
+- `composerEdit`, `isThanks`, `isLongPaste`, `mentionedNames` and `boredom` turn what the owner types and how long they are away into reactions and modifiers. The app decides when to call them.
+- Every user-facing string is in `src/strings.pt-BR.ts`. Pass `strings` to translate.
+
+## Motion and performance
+
+`src/motion/table.ts` is the motion study as data: curves, springs, every state's pose and cycle, every reaction and modifier, and the four temperaments. `FoldieEngine` sums them per channel and is pure, so the unit tests drive it with a hand-made clock. One shared animation loop paints every avatar: it reads layout for all of them before any writes, writes only attributes that changed, skips avatars at rest, and stops for avatars off screen and while the tab is hidden. Under `prefers-reduced-motion`, or with `reducedMotion`, each state holds its still frame and only reactions with a still pose show.
+
+## Commands
+
+From the repository root:
+
+```bash
+mise run foldies           # install from the lockfile, type check, unit tests, gallery build
+mise run foldies-gallery   # the gallery on 127.0.0.1:5199
+FOLDIES_CHROMIUM=/usr/bin/chromium mise run foldies-capture -- <dir>  # screenshots of every state
+FOLDIES_CHROMIUM=/usr/bin/chromium mise run foldies-frames -- <dir>   # frame times with 50 avatars
+```

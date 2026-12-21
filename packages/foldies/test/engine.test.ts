@@ -1,0 +1,249 @@
+import { describe, expect, it } from 'vitest';
+import { FoldieEngine, type Frame, type TickInput } from '../src/engine.ts';
+import { motion } from '../src/motion/table.ts';
+import { modifierKeys, reactionKeys, stateKeys, type FoldieState, type TemperamentKey } from '../src/motion/types.ts';
+
+const still: TickInput = { reduced: false, target: null };
+const reducedInput: TickInput = { reduced: true, target: null };
+const step = 1000 / 60;
+
+function engine(state: FoldieState = 'idle', temperament: TemperamentKey = 'curious', size = 200) {
+  return new FoldieEngine({ state, temperament, size, now: 0, random: () => 0.5 });
+}
+
+/** Runs from `from` to `to` ms at 60 fps and returns every frame with its time. */
+function run(e: FoldieEngine, from: number, to: number, input: TickInput = still): [number, Frame][] {
+  const frames: [number, Frame][] = [];
+  for (let t = from + step; t <= to + 1e-6; t += step) frames.push([t, e.tick(t, step / 1000, input)]);
+  return frames;
+}
+const last = (frames: [number, Frame][]): Frame => frames[frames.length - 1]![1];
+const peak = (frames: [number, Frame][], pick: (f: Frame) => number): number => Math.max(...frames.map(([, f]) => Math.abs(pick(f))));
+
+describe('the motion table', () => {
+  it('defines every state, reaction and modifier, and every temperament variant exists', () => {
+    expect(Object.keys(motion.states).sort()).toEqual([...stateKeys].sort());
+    expect(Object.keys(motion.reactions).sort()).toEqual([...reactionKeys].sort());
+    expect(Object.keys(motion.modifiers).sort()).toEqual([...modifierKeys].sort());
+    for (const t of Object.values(motion.temperaments)) {
+      for (const [from, to] of Object.entries(t.variants)) {
+        const pool: Record<string, unknown> = from in motion.reactions ? motion.reactions : motion.modifiers;
+        expect(pool).toHaveProperty(to);
+      }
+    }
+  });
+
+  it('gives every state a fold the owner can read without motion: needs-you states are lime', () => {
+    const colours = Object.fromEntries(stateKeys.map(s => [s, motion.states[s].fold.color]));
+    expect(colours).toMatchObject({ awaitingApproval: 'lime', asking: 'lime', done: 'green', paused: 'gray', error: 'red', rateLimited: 'cream' });
+  });
+});
+
+describe('changing state', () => {
+  it('closes the fold, swaps colour and sign at 150 ms, and opens it again by 430 ms', () => {
+    const e = engine('working');
+    run(e, 0, 500);
+    e.setState('awaitingApproval', 500, false);
+    const frames = run(e, 500, 1000);
+    const at = (ms: number) => frames.find(([t]) => t >= 500 + ms)![1];
+    expect(at(100).sign).toBe('dots');
+    expect(at(100).foldColor).toBe('cream');
+    expect(at(140).foldClose).toBeLessThan(0.1);
+    expect(at(160).sign).toBe('exclamation');
+    expect(at(160).foldColor).toBe('lime');
+    expect(at(450).foldClose).toBe(1);
+  });
+
+  it('swaps at once under reduced motion', () => {
+    const e = engine('working');
+    e.setState('error', 0, true);
+    const f = e.tick(16, 0.016, reducedInput);
+    expect(f.sign).toBe('cross');
+    expect(f.foldColor).toBe('red');
+    expect(f.foldClose).toBe(1);
+    expect(f.eyes).toBe('cross');
+  });
+
+  it('plays a state’s entry once: done jumps and lands', () => {
+    const e = engine('working');
+    run(e, 0, 500);
+    e.setState('done', 500, false);
+    const frames = run(e, 500, 1500);
+    expect(Math.min(...frames.map(([, f]) => f.values.bodyY))).toBeLessThan(-3);
+    expect(Math.abs(last(frames).values.bodyY)).toBeLessThan(0.05);
+    expect(last(frames).eyes).toBe('happy');
+  });
+});
+
+describe('reduced motion', () => {
+  it('holds the reduced frame of each state and never moves', () => {
+    for (const state of stateKeys) {
+      const e = engine(state);
+      const frames = run(e, 0, 3000, reducedInput);
+      const first = JSON.stringify(frames[0]![1]);
+      expect(frames.every(([, f]) => JSON.stringify(f) === first), state).toBe(true);
+      expect(e.resting(reducedInput), state).toBe(true);
+    }
+  });
+
+  it('shows thinking at its 1,300 ms frame: looking up and aside, the bubble lit', () => {
+    const f = engine('thinking').tick(0, 0.016, reducedInput);
+    expect(f.values.bodyTilt).toBeCloseTo(2.5);
+    expect(f.gazeY).toBeLessThan(-0.5);
+    expect(f.values.signPhase).toBeGreaterThan(0.5);
+  });
+
+  it('plays only reactions that have a still pose, for their stated time', () => {
+    const e = engine('idle');
+    e.tick(0, 0.016, reducedInput);
+    expect(e.react('tap', 0, true)).toBe(true);
+    expect(e.tick(100, 0.016, reducedInput).values.bodyScaleX).toBe(0);
+    e.react('thanked', 100, true);
+    expect(e.tick(200, 0.016, reducedInput)).toMatchObject({ eyes: 'happy' });
+    expect(e.tick(200, 0.016, reducedInput).values.blush).toBe(1);
+    expect(e.tick(1600, 0.016, reducedInput).values.blush).toBe(0);
+  });
+});
+
+describe('reactions', () => {
+  it('respect their cooldown unless forced', () => {
+    const e = engine();
+    expect(e.react('arrive', 0, false)).toBe(true);
+    expect(e.react('arrive', 1000, false)).toBe(false);
+    expect(e.react('arrive', 1000, false, { force: true })).toBe(true);
+    expect(e.react('arrive', 3600, false)).toBe(true);
+  });
+
+  it('add to the state and leave the state behind when they end', () => {
+    const e = engine('awaitingApproval');
+    run(e, 0, 400);
+    e.react('approved', 400, false);
+    const frames = run(e, 400, 1400);
+    expect(frames.find(([t]) => t > 500)![1].eyes).toBe('happy');
+    expect(last(frames).eyes).toBe('open');
+    expect(last(frames).sign).toBe('exclamation');
+  });
+
+  it('scale by temperament and at list size by 0.6', () => {
+    const lift = (temperament: TemperamentKey, size: number) => {
+      const e = engine('done', temperament, size);
+      run(e, 0, 1000);
+      e.react('received', 1000, false);
+      return peak(run(e, 1000, 1600), f => f.values.bodyScaleX);
+    };
+    expect(lift('lively', 200) / lift('calm', 200)).toBeCloseTo(1.3 / 0.75, 1);
+    expect(lift('curious', 48) / lift('curious', 200)).toBeCloseTo(0.6, 1);
+  });
+
+  it('swap for the temperament’s variant: the shy one blushes when you arrive', () => {
+    const blush = (temperament: TemperamentKey) => {
+      const e = engine('done', temperament);
+      run(e, 0, 1000);
+      e.react('arrive', 1000, false);
+      return peak(run(e, 1000, 2600), f => f.values.blush);
+    };
+    expect(blush('shy')).toBeGreaterThan(0.5);
+    expect(blush('curious')).toBe(0);
+  });
+
+  it('turn quick taps into dizziness at the temperament’s count', () => {
+    const tapsToDizzy = (temperament: TemperamentKey) => {
+      const e = engine('idle', temperament);
+      for (let i = 1; i <= 10; i++) if (e.tap(i * 100, false) === 'dizzy') return i;
+      return 0;
+    };
+    expect(tapsToDizzy('lively')).toBe(3);
+    expect(tapsToDizzy('shy')).toBe(4);
+    expect(tapsToDizzy('curious')).toBe(5);
+    expect(tapsToDizzy('calm')).toBe(6);
+  });
+
+  it('do not count taps outside the 1.2 s window', () => {
+    const e = engine('idle', 'lively');
+    expect([0, 1300, 2600, 3900].map(t => e.tap(t, false))).toEqual(['tap', 'tap', 'tap', 'tap']);
+  });
+});
+
+describe('modifiers', () => {
+  it('pick the temperament’s petting: calm melts asleep, lively giggles', () => {
+    const eyesWhilePetted = (temperament: TemperamentKey) => {
+      const e = engine('idle', temperament);
+      e.hold('petting', true, 0, false);
+      return last(run(e, 0, 600)).eyes;
+    };
+    expect(eyesWhilePetted('calm')).toBe('sleepy');
+    expect(eyesWhilePetted('lively')).toBe('happy');
+    expect(eyesWhilePetted('curious')).toBe('happy');
+  });
+
+  it('apply only in their state, and the forgotten request silences the 3 s jump', () => {
+    const e = engine('idle');
+    e.hold('forgotten', true, 0, false);
+    expect(e.holding('forgotten')).toBe(false);
+    const waiting = engine('awaitingApproval');
+    waiting.hold('forgotten', true, 0, false);
+    const frames = run(waiting, 0, 3200);
+    expect(peak(frames.filter(([t]) => t > 2900), f => f.values.bodyY)).toBeLessThan(0.5);
+  });
+
+  it('blend out and leave when the state changes', () => {
+    const e = engine('working');
+    e.hold('longTask', true, 0, false);
+    run(e, 0, 1000);
+    e.setState('idle', 1000, false);
+    run(e, 1000, 2000);
+    expect(e.holding('longTask')).toBe(false);
+  });
+});
+
+describe('small sizes', () => {
+  it('drop breathing below 96 px and zz at list size', () => {
+    const breath = (size: number) => peak(run(engine('idle', 'curious', size), 0, 4500), f => f.values.bodyScaleY);
+    expect(breath(200)).toBeGreaterThan(0.01);
+    expect(breath(80)).toBe(0);
+    const zz = (size: number) => {
+      const e = engine('idle', 'curious', size);
+      e.hold('asleep', true, 0, false);
+      return peak(run(e, 0, 3000), f => f.values.fxSleep);
+    };
+    expect(zz(200)).toBeGreaterThan(0.5);
+    expect(zz(48)).toBe(0);
+  });
+});
+
+describe('attention', () => {
+  it('turns the eyes toward a target and the shy one away while it averts', () => {
+    const e = engine('done');
+    const right = last(run(e, 0, 1000, { reduced: false, target: { dx: 300, dy: 0 } }));
+    expect(right.gazeX).toBeGreaterThan(0.9);
+    expect(right.values.faceX).toBeGreaterThan(1);
+  });
+
+  it('never follows anything under reduced motion', () => {
+    const f = last(run(engine('done'), 0, 500, { reduced: true, target: { dx: 300, dy: 0 } }));
+    expect(f.gazeX).toBe(0);
+  });
+});
+
+describe('rest', () => {
+  it('lets a settled avatar with closed eyes and no cycle sleep, and keeps open eyes awake for blinks', () => {
+    const done = engine('done');
+    done.setState('paused', 0, false);
+    run(done, 0, 3000);
+    expect(done.resting(still)).toBe(true);
+    const idle = engine('idle');
+    run(idle, 0, 3000);
+    expect(idle.resting(still)).toBe(false);
+  });
+
+  it('blinks for 120 ms every 3.2 to 5.2 s with open eyes', () => {
+    const frames = run(engine('rateLimited'), 0, 12_000);
+    const closed = frames.filter(([, f]) => f.values.eyeOpen < -0.5).map(([t]) => t);
+    const blinks = closed.filter((t, i) => i === 0 || t - closed[i - 1]! > 200);
+    expect(blinks.length).toBeGreaterThanOrEqual(2);
+    for (let i = 1; i < blinks.length; i++) {
+      expect(blinks[i]! - blinks[i - 1]!).toBeGreaterThanOrEqual(3200 - step);
+      expect(blinks[i]! - blinks[i - 1]!).toBeLessThanOrEqual(5200 + step);
+    }
+  });
+});

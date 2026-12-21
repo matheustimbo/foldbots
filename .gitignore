@@ -3,3 +3,5 @@
 .audit/
 .dart_tool/
 pubspec.lock
+node_modules/
+/packages/foldies/dist-gallery/
