@@ -1,62 +1,110 @@
 // The client core: connects through a transport, keeps the state, and sends the owner's commands.
 // It decides nothing about the business: it shows what the service says and forwards commands.
+//
+// `state.pending` is the queue: a command enters it when it is made and leaves it with its final
+// answer. `#pump` sends what may be sent now and asks for what the screen needs and the state
+// does not hold, after every change.
 import {
+  CONTRACT_VERSION,
   CommandId,
-  type AuthorizationId,
+  decodeCommandEnvelope,
+  decodeServiceFrame,
+  encodeCommandEnvelope,
+  type BotRequestId,
   type ChannelId,
+  type Command,
   type CommandEnvelope,
-  type Decision,
-  type EventEnvelope,
+  type MessageId,
+  type QuestionReply,
+  type RequestReply,
+  type ServiceFrame,
 } from "@foldbots/client-contract";
-import { retryable, type CommandRefusal } from "./gaps.ts";
-import { STALE, applyEvent, applySnapshot, initialState, type ClientState } from "./state.ts";
-import type { Connection, Transport } from "./transport.ts";
+import { TEXT_MAX, disconnected, initialState, offeredAnswers, received, refused, sent, type Approving, type ClientState, type Refusing } from "./model.ts";
+import { UNDECODABLE_FRAME, type Connection, type Transport } from "./transport.ts";
 
 export interface ClientOptions {
-  /** Makes the id of each new command. */
+  /** Makes the id of each new command: random, 22 characters or more. */
   readonly newCommandId?: () => CommandId;
-  /** Waits before each reconnect attempt, in ms, before jitter. The last one repeats. */
-  readonly retryDelays?: readonly number[];
   /** Runs `run` after `ms` and returns a cancel function. */
   readonly setTimer?: (run: () => void, ms: number) => () => void;
-  /** A number in [0, 1): each reconnect waits between half and all of its delay. */
+  /** A number in [0, 1). */
   readonly random?: () => number;
 }
 
-/** State reads one connection may make for events that refer to what the state does not hold. */
-export const RESYNCS_PER_CONNECTION = 3;
+/** The owner's answer to a request, before the client adds the approval token. */
+export type Choice =
+  | { readonly answer: Exclude<Approving, "reply"> | Exclude<Refusing, "denyWithNote"> }
+  | { readonly answer: "reply"; readonly replies: readonly QuestionReply[] }
+  | { readonly answer: "denyWithNote"; readonly note: string };
 
-const defaultTimer = (run: () => void, ms: number) => {
+/** The wait before reconnecting doubles from the first to the longest. */
+export const RECONNECT_FIRST_MS = 500;
+export const RECONNECT_MAX_MS = 30_000;
+/** A connection that lasted this long was good: the next loss starts from the first wait again. */
+export const STABLE_MS = 10_000;
+/** A transport that has not connected, or a command not answered, by then: the connection is lost. */
+export const CONNECT_TIMEOUT_MS = 15_000;
+export const REPLY_TIMEOUT_MS = 30_000;
+/** How often a busy service is asked again on its own, and the first wait, which doubles. */
+export const BUSY_TRIES = 5;
+export const BUSY_FIRST_MS = 1_000;
+/** Reads after lost events: this many at once, then one per refill, however many events are lost. */
+export const REREADS = 3;
+export const REREAD_REFILL_MS = 10_000;
+/** Whole requests read at a time. */
+const REQUEST_READS = 4;
+/** Events that arrive together reach the screen together, at most this often. */
+const PUBLISH_MS = 50;
+
+type Cancel = () => void;
+
+const defaultTimer = (run: () => void, ms: number): Cancel => {
   const handle = setTimeout(run, ms);
   return () => clearTimeout(handle);
 };
 
+/** The service could not take it now. The same envelope may be sent again. */
+export const retryable = (refusal: unknown): boolean => refusal === "busy";
+
 export class FoldClient {
   readonly #transport: Transport;
   readonly #newCommandId: () => CommandId;
-  readonly #retryDelays: readonly number[];
-  readonly #setTimer: (run: () => void, ms: number) => () => void;
+  readonly #setTimer: (run: () => void, ms: number) => Cancel;
   readonly #random: () => number;
   readonly #listeners = new Set<() => void>();
-  /** Commands not answered yet, in the order the owner made them. Sent again, same id, after a reconnect. */
-  readonly #outbox = new Map<CommandId, CommandEnvelope>();
   #state: ClientState = initialState;
-  #connection: Connection | null = null;
-  /** Grows with every connection attempt and every loss, so a stale connection's callbacks do nothing. */
-  #generation = 0;
-  #attempt = 0;
-  /** The last connection ended because the service kept sending events the state could not hold. */
-  #unstable = false;
-  #resyncsLeft = 0;
-  /** Events that arrive during a state read, applied over it. Null while following the stream. */
-  #held: EventEnvelope[] | null = null;
   #running = false;
-  #cancelRetry: (() => void) | null = null;
+
+  // The connection. `#generation` grows with each one and each loss, so a stale one's callbacks do nothing.
+  #generation = 0;
+  #connection: Connection | null = null;
+  #welcomed = false;
+  #attempt = 0;
+  /** The timers of this connection: connecting, or how long it lasted. */
+  #connectionTimer: Cancel | null = null;
+  /** Commands sent on this connection and not answered yet, each with its timeout. */
+  readonly #inFlight = new Map<CommandId, Cancel>();
+
+  /** The exact text of each command that may be sent again. */
+  readonly #texts = new Map<CommandId, string>();
+  readonly #busyTries = new Map<CommandId, number>();
+  /** Commands a busy service gets again after a wait. */
+  readonly #waiting = new Map<CommandId, Cancel>();
+
+  // What the screen shows, counted, because two views can show the same thing.
+  readonly #shownChannels = new Map<ChannelId, number>();
+  readonly #shownRequests = new Map<BotRequestId, number>();
+
+  #rereads = REREADS;
+  #refill: Cancel | null = null;
+  /** The last message each channel was marked read up to, and the one to mark next. */
+  readonly #marked = new Map<ChannelId, MessageId>();
+  readonly #toMark = new Map<ChannelId, MessageId>();
+  #publishing: Cancel | null = null;
 
   constructor(transport: Transport, options: ClientOptions = {}) {
     this.#transport = transport;
     this.#newCommandId = options.newCommandId ?? (() => CommandId(crypto.randomUUID()));
-    this.#retryDelays = options.retryDelays ?? [500, 1000, 2000, 5000];
     this.#setTimer = options.setTimer ?? defaultTimer;
     this.#random = options.random ?? Math.random;
   }
@@ -71,227 +119,428 @@ export class FoldClient {
   start(): void {
     if (this.#running) return;
     this.#running = true;
-    void this.#connect();
+    this.#connect();
   }
 
   stop(): void {
     this.#running = false;
-    this.#generation++;
-    this.#cancelRetry?.();
-    this.#cancelRetry = null;
-    this.#connection?.close();
-    this.#connection = null;
+    this.#disconnect();
+    this.#refill?.();
+    this.#refill = null;
+    this.#publishing?.();
+    this.#publishing = null;
   }
 
-  /** Posts a message as the owner. Returns the command's id. */
-  postMessage(channelId: ChannelId, text: string): CommandId {
-    const commandId = this.#newCommandId();
-    this.#set({ ...this.#state, outgoing: [...this.#state.outgoing, { commandId, channelId, text, status: "sending" }] });
-    this.#enqueue({ commandId, command: { type: "postMessage", channelId, text, attachments: [] } });
-    return commandId;
+  // What the screen shows
+
+  /** Keeps a channel's history read while it is on screen. Returns the release. */
+  show(channelId: ChannelId): () => void {
+    return this.#hold(this.#shownChannels, channelId);
+  }
+
+  /** Keeps a request's detail read while it is on screen. Returns the release. */
+  showRequest(requestId: BotRequestId): () => void {
+    return this.#hold(this.#shownRequests, requestId);
+  }
+
+  #hold<K>(shown: Map<K, number>, key: K): () => void {
+    shown.set(key, (shown.get(key) ?? 0) + 1);
+    this.#pump();
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      const left = (shown.get(key) ?? 1) - 1;
+      if (left === 0) shown.delete(key);
+      else shown.set(key, left);
+    };
+  }
+
+  /** Reads the page before the oldest message held, or the newest one when none is. Also after a refused read. */
+  readOlder(channelId: ChannelId): void {
+    if (this.#reading((c) => c.type === "readMessages" && c.channelId === channelId)) return;
+    const history = this.#state.histories.get(channelId);
+    const before = history?.messages[0]?.messageId;
+    if (history === undefined) this.#make({ type: "readMessages", channelId });
+    else if (history.hasOlder && before !== undefined) this.#make({ type: "readMessages", channelId, before });
+  }
+
+  /** Reads a request again after a refused read. */
+  readRequest(requestId: BotRequestId): void {
+    if (!this.#reading((c) => c.type === "readRequest" && c.requestId === requestId)) this.#make({ type: "readRequest", requestId });
+  }
+
+  /** The owner saw the channel up to a message. One command at a time, for the newest message seen. */
+  markRead(channelId: ChannelId, upTo: MessageId): void {
+    const channel = this.#state.channels.find((c) => c.channelId === channelId);
+    if (channel === undefined || channel.unread === 0 || channel.readUpTo === upTo || this.#marked.get(channelId) === upTo) return;
+    this.#toMark.set(channelId, upTo);
+    this.#pump();
+  }
+
+  // The owner's commands
+
+  /** Posts a message as the owner. A text past the contract's bound goes as several, in order. */
+  postMessage(channelId: ChannelId, text: string): readonly CommandId[] {
+    return splitText(text.toWellFormed()).map((piece) => this.#make({ type: "postMessage", channelId, text: piece, attachments: [] }));
   }
 
   /**
-   * Answers an authorization. The first answer wins: answering the same authorization again
-   * returns the first command's id and sends nothing, unless the service refused it.
+   * Answers a request with one of the answers it offers. The first answer wins: while it is on
+   * its way or accepted, another does nothing. An approval needs the whole request read by this
+   * client, of a kind this build knows, and carries that read's token. Returns whether it was made.
    */
-  answer(authorizationId: AuthorizationId, decision: Decision): CommandId {
-    const existing = this.#state.answers.get(authorizationId);
-    if (existing !== undefined && existing.status !== "failed") return existing.commandId;
-    const commandId = this.#newCommandId();
-    const answers = new Map(this.#state.answers).set(authorizationId, { commandId, decision, status: "sending" });
-    this.#set({ ...this.#state, answers });
-    this.#enqueue({ commandId, command: { type: "answerAuthorization", authorizationId, decision } });
-    return commandId;
-  }
-
-  /** Sends a refused command again, as a new command, when its refusal allows it. */
-  retry(commandId: CommandId): void {
-    const outgoing = this.#state.outgoing.find((o) => o.commandId === commandId);
-    if (outgoing?.status === "failed" && retryable(outgoing.refusal)) {
-      this.dismiss(commandId);
-      this.postMessage(outgoing.channelId, outgoing.text);
-      return;
-    }
-    for (const [authorizationId, answer] of this.#state.answers) {
-      if (answer.commandId === commandId && answer.status === "failed" && retryable(answer.refusal)) {
-        this.answer(authorizationId, answer.decision);
-        return;
+  answer(requestId: BotRequestId, choice: Choice): boolean {
+    const { requests, details, fadedDetails, answers } = this.#state;
+    const answer = answers.get(requestId);
+    if (!requests.some((r) => r.requestId === requestId) || (answer !== undefined && answer.status !== "failed")) return false;
+    const fresh = details.get(requestId);
+    const read = fresh ?? fadedDetails.get(requestId);
+    if (read === undefined) return false;
+    const offered = offeredAnswers(read.request);
+    let reply: RequestReply;
+    switch (choice.answer) {
+      case "approveOnce":
+      case "approveForSession":
+      case "reply": {
+        if (fresh === undefined || !offered.approvals.includes(choice.answer)) return false;
+        const { approvalToken } = fresh;
+        reply = choice.answer === "reply" ? { answer: "reply", approvalToken, replies: choice.replies.map(wellFormed) } : { answer: choice.answer, approvalToken };
+        break;
       }
+      case "denyWithNote":
+        reply = { answer: "denyWithNote", note: choice.note.toWellFormed() };
+        break;
+      case "deny":
+      case "cancelTask":
+      case "dismiss":
+        reply = { answer: choice.answer };
+        break;
     }
+    if (reply.answer !== "$unknown" && !("approvalToken" in reply) && !offered.refusals.includes(reply.answer)) return false;
+    if (answer !== undefined) this.#forget(answer.commandId);
+    this.#make({ type: "answerBotRequest", requestId, reply });
+    return true;
   }
 
-  /** Drops a message the service refused. */
+  /** The owner saw the notice of what happened while they were away. */
+  dismissAway(): void {
+    const { away } = this.#state;
+    if (away === null || away.dismissed || this.#reading((c) => c.type === "dismissAway")) return;
+    this.#make({ type: "dismissAway", since: away.since });
+  }
+
+  /** Sends a command a busy service did not take again: the same envelope, with the same id. */
+  retry(commandId: CommandId): void {
+    const text = this.#texts.get(commandId);
+    const failed = [...this.#state.outgoing, ...this.#state.answers.values()].some((d) => d.commandId === commandId && d.status === "failed" && retryable(d.refusal));
+    if (text === undefined || !failed) return;
+    this.#set(sent(this.#state, decodeCommandEnvelope(text)));
+    this.#pump();
+  }
+
+  /** Drops a message that was not sent. */
   dismiss(commandId: CommandId): void {
+    this.#forget(commandId);
     this.#set({ ...this.#state, outgoing: this.#state.outgoing.filter((o) => o.commandId !== commandId || o.status !== "failed") });
   }
 
-  async #connect(): Promise<void> {
-    const generation = ++this.#generation;
-    this.#set({ ...this.#state, status: "connecting" });
-    this.#held = [];
+  // The queue
+
+  #reading(match: (command: Command) => boolean): boolean {
+    return [...this.#state.pending.values()].some(match);
+  }
+
+  #make(command: Command): CommandId {
+    const envelope: CommandEnvelope = { commandId: this.#newCommandId(), command };
+    const { commandId } = envelope;
+    this.#set(sent(this.#state, envelope));
+    const text = JSON.stringify(encodeCommandEnvelope(envelope));
     try {
-      const connection = await this.#transport.connect({
-        event: (envelope) => {
-          if (!this.#current(generation)) return;
-          if (this.#held === null) this.#apply(envelope);
-          else this.#held.push(envelope);
-        },
-        closed: () => {
-          if (this.#current(generation)) this.#lost();
-        },
-      });
-      if (!this.#current(generation)) {
-        connection.close();
-        return;
-      }
-      this.#connection = connection;
-      this.#resyncsLeft = RESYNCS_PER_CONNECTION;
-      await this.#read(connection, generation);
-      if (!this.#current(generation)) return;
-      if (!this.#unstable) this.#attempt = 0;
-      for (const envelope of this.#outbox.values()) this.#transmit(connection, envelope);
+      // The service would close the connection over a frame it cannot decode.
+      decodeCommandEnvelope(text);
+      this.#texts.set(commandId, text);
     } catch {
-      if (this.#current(generation)) this.#lost();
+      this.#set(refused(this.#state, commandId, "invalid"));
     }
+    this.#pump();
+    return commandId;
   }
 
-  #current(generation: number): boolean {
-    return this.#running && generation === this.#generation;
-  }
-
-  /** Reads the state, applies the events held meanwhile, and follows the stream from there. */
-  async #read(connection: Connection, generation: number): Promise<void> {
-    this.#held ??= [];
-    const snapshot = await connection.readState();
-    if (!this.#current(generation)) return;
-    let state = applySnapshot(this.#state, snapshot);
-    const held = this.#held;
-    this.#held = null;
-    let stale = false;
-    for (const envelope of held) {
-      const applied = applyEvent(state, envelope);
-      if (applied === STALE) {
-        stale = true;
-        break;
+  /** Sends what may be sent now, and asks for what the screen needs. */
+  #pump(): void {
+    const connection = this.#connection;
+    if (connection === null) return;
+    if (this.#state.status === "live") this.#want();
+    const posting = new Set<ChannelId>();
+    for (const [commandId, command] of this.#state.pending) {
+      if (this.#connection !== connection) return; // sending can end it
+      if (command.type === "postMessage") {
+        // One at a time per channel, so a busy answer cannot reorder what the owner wrote.
+        if (posting.has(command.channelId)) continue;
+        posting.add(command.channelId);
       }
-      state = applied;
+      if (this.#inFlight.has(commandId) || this.#waiting.has(commandId) || !this.#ready(command)) continue;
+      const text = this.#texts.get(commandId);
+      if (text === undefined) continue;
+      this.#inFlight.set(commandId, this.#timer(() => this.#lost(), REPLY_TIMEOUT_MS));
+      connection.send(text);
     }
-    this.#set({ ...state, status: "live" });
-    if (stale) this.#resync(connection, generation);
   }
 
-  #apply(envelope: EventEnvelope): void {
-    const applied = applyEvent(this.#state, envelope);
-    if (applied !== STALE) this.#set(applied);
-    else if (this.#connection !== null) this.#resync(this.#connection, this.#generation);
+  #ready(command: Command): boolean {
+    if (command.type === "hello") return true;
+    if (command.type === "readState") return this.#welcomed;
+    return this.#state.status === "live";
   }
 
-  /**
-   * An event refers to what the state does not hold: read the state again. A connection gets a
-   * few reads; past them the service is treated as broken, and the client reconnects with a
-   * backoff that does not reset, so a service that keeps doing it cannot make a loop.
-   */
-  #resync(connection: Connection, generation: number): void {
-    if (this.#held !== null) return;
-    if (this.#resyncsLeft === 0) {
-      this.#lost(true);
+  /** Makes the reads and marks that the state and the screen call for, each once. */
+  #want(): void {
+    const { owed, histories, pageRefusals, faded, requests, details, requestRefusals, pending } = this.#state;
+    const commands = [...pending.values()];
+    const wanted: Command[] = [];
+    if (owed.state) {
+      // A state read answers every other loss too: nothing else is read before it.
+      if (!commands.some((c) => c.type === "readState") && this.#mayReread()) wanted.push({ type: "readState" });
+    } else {
+      for (const channelId of this.#shownChannels.keys()) {
+        const reads = commands.flatMap((c) => (c.type === "readMessages" && c.channelId === channelId ? [c] : []));
+        // An older page on its way holds back another older one, not the newest.
+        const newest = reads.some((c) => c.before === undefined);
+        if (newest || pageRefusals.has(channelId) || !this.#state.channels.some((c) => c.channelId === channelId)) continue;
+        const history = histories.get(channelId);
+        const before = history?.messages[0]?.messageId;
+        if (history === undefined) wanted.push({ type: "readMessages", channelId });
+        else if (owed.pages.has(channelId)) {
+          if (this.#mayReread()) wanted.push({ type: "readMessages", channelId });
+        } else if (reads.length === 0 && faded.has(channelId) && history.hasOlder && before !== undefined) wanted.push({ type: "readMessages", channelId, before });
+      }
+      let room = REQUEST_READS - commands.filter((c) => c.type === "readRequest").length;
+      for (const { requestId } of requests) {
+        if (room <= 0) break;
+        if (!this.#shownRequests.has(requestId) || details.has(requestId) || requestRefusals.has(requestId)) continue;
+        if (commands.some((c) => c.type === "readRequest" && c.requestId === requestId)) continue;
+        wanted.push({ type: "readRequest", requestId });
+        room--;
+      }
+    }
+    for (const [channelId, upTo] of this.#toMark) {
+      if (commands.some((c) => c.type === "markRead" && c.channelId === channelId)) continue;
+      this.#toMark.delete(channelId);
+      this.#marked.set(channelId, upTo);
+      wanted.push({ type: "markRead", channelId, upTo });
+    }
+    for (const command of wanted) {
+      const envelope: CommandEnvelope = { commandId: this.#newCommandId(), command };
+      this.#texts.set(envelope.commandId, JSON.stringify(encodeCommandEnvelope(envelope)));
+      this.#set(sent(this.#state, envelope));
+    }
+  }
+
+  /** Takes one of the reads allowed after a loss. Out of them, the pump runs again when one is back. */
+  #mayReread(): boolean {
+    if (this.#rereads === 0) return false;
+    this.#rereads--;
+    const refill = () => {
+      this.#refill = ++this.#rereads < REREADS ? this.#setTimer(refill, REREAD_REFILL_MS) : null;
+      this.#pump();
+    };
+    this.#refill ??= this.#setTimer(refill, REREAD_REFILL_MS);
+    return true;
+  }
+
+  #forget(commandId: CommandId): void {
+    this.#texts.delete(commandId);
+    this.#busyTries.delete(commandId);
+  }
+
+  // The connection
+
+  #connect(): void {
+    const generation = ++this.#generation;
+    const current = () => this.#running && generation === this.#generation;
+    this.#set({ ...this.#state, status: "connecting" });
+    this.#connectionTimer = this.#timer(() => this.#lost(), CONNECT_TIMEOUT_MS);
+    this.#transport
+      .connect({
+        frame: (text) => {
+          if (current()) this.#frame(text);
+        },
+        closed: (reason) => {
+          if (current()) this.#lost(reason);
+        },
+      })
+      .then(
+        (connection) => {
+          if (!current()) {
+            connection.close();
+            return;
+          }
+          this.#connectionTimer?.();
+          this.#connectionTimer = null;
+          this.#connection = connection;
+          this.#make({ type: "hello", contractVersion: CONTRACT_VERSION });
+        },
+        () => {
+          if (current()) this.#lost();
+        },
+      );
+  }
+
+  /** `run` unless the connection it was set on is gone by then. */
+  #timer(run: () => void, ms: number): Cancel {
+    const generation = this.#generation;
+    return this.#setTimer(() => {
+      if (this.#running && generation === this.#generation) run();
+    }, ms);
+  }
+
+  #frame(text: string): void {
+    let frame: ServiceFrame;
+    try {
+      frame = decodeServiceFrame(text);
+    } catch {
+      // What the frame changed is unknown: start over from a state read.
+      this.#lost();
       return;
     }
-    this.#resyncsLeft--;
-    this.#read(connection, generation).catch(() => {
-      if (this.#current(generation)) this.#lost();
-    });
+    if (!("commandId" in frame)) {
+      const before = this.#state.owed;
+      this.#set(received(this.#state, frame), "soon");
+      if (this.#state.owed !== before) this.#pump();
+      return;
+    }
+    const { commandId, reply } = frame;
+    const command = this.#state.pending.get(commandId);
+    this.#inFlight.get(commandId)?.();
+    this.#inFlight.delete(commandId);
+    if (command === undefined) return;
+    if (reply.type === "commandRejected" && reply.reason === "busy") {
+      this.#busy(commandId, command);
+      return;
+    }
+    this.#set(received(this.#state, frame));
+    this.#forget(commandId);
+    if (command.type === "hello") {
+      if (this.#state.status === "outdated") {
+        this.#disconnect();
+        return;
+      }
+      if (reply.type !== "welcome") {
+        this.#lost();
+        return;
+      }
+      this.#welcomed = true;
+      this.#make({ type: "readState" });
+      return;
+    }
+    if (command.type === "readState") {
+      if (reply.type !== "stateRead") {
+        this.#lost();
+        return;
+      }
+      this.#connectionTimer ??= this.#timer(() => (this.#attempt = 0), STABLE_MS);
+    }
+    this.#pump();
   }
 
-  #lost(unstable = false): void {
+  /** The service recorded nothing: the same envelope goes again after a wait, a few times. */
+  #busy(commandId: CommandId, command: Command): void {
+    const tries = (this.#busyTries.get(commandId) ?? 0) + 1;
+    if (tries < BUSY_TRIES) {
+      this.#busyTries.set(commandId, tries);
+      const again = () => {
+        this.#waiting.delete(commandId);
+        this.#pump();
+      };
+      this.#waiting.set(commandId, this.#timer(again, this.#jitter(BUSY_FIRST_MS * 2 ** (tries - 1))));
+      return;
+    }
+    this.#busyTries.delete(commandId);
+    if (command.type === "hello" || command.type === "readState") {
+      this.#lost();
+      return;
+    }
+    if (command.type === "markRead") this.#marked.delete(command.channelId);
+    this.#set(refused(this.#state, commandId, "busy")); // the owner may send it again: its text stays
+    this.#pump();
+  }
+
+  /** Between half and all of `ms`, so clients that lost the service together do not return together. */
+  readonly #jitter = (ms: number): number => ms / 2 + (this.#random() * ms) / 2;
+
+  #lost(reason = ""): void {
+    // One of the frames not answered is the one the service could not read. Which one is not known.
+    const unread = reason === UNDECODABLE_FRAME ? [...this.#inFlight.keys()] : [];
+    this.#disconnect();
+    let state = this.#state;
+    for (const commandId of unread) {
+      state = refused(state, commandId, "undecodable");
+      this.#forget(commandId);
+    }
+    this.#set(state);
+    const delay = Math.min(RECONNECT_MAX_MS, RECONNECT_FIRST_MS * 2 ** this.#attempt);
+    this.#attempt++;
+    this.#connectionTimer = this.#timer(() => {
+      this.#connectionTimer = null;
+      this.#connect();
+    }, this.#jitter(delay));
+  }
+
+  #disconnect(): void {
     this.#generation++;
-    this.#unstable = unstable;
-    this.#held = null;
     this.#connection?.close();
     this.#connection = null;
-    this.#set({ ...this.#state, status: "offline" });
-    const delay = this.#retryDelays[Math.min(this.#attempt, this.#retryDelays.length - 1)] ?? 1000;
-    this.#attempt++;
-    this.#cancelRetry = this.#setTimer(
-      () => {
-        this.#cancelRetry = null;
-        if (this.#running) void this.#connect();
-      },
-      delay / 2 + (this.#random() * delay) / 2,
-    );
+    this.#welcomed = false;
+    this.#connectionTimer?.();
+    this.#connectionTimer = null;
+    for (const timers of [this.#inFlight, this.#waiting]) {
+      for (const cancel of timers.values()) cancel();
+      timers.clear();
+    }
+    const before = this.#state.pending;
+    this.#set(disconnected(this.#state));
+    for (const commandId of before.keys()) if (!this.#state.pending.has(commandId)) this.#forget(commandId);
   }
 
-  #enqueue(envelope: CommandEnvelope): void {
-    this.#outbox.set(envelope.commandId, envelope);
-    // Before the first state read, the outbox goes out once the read is done.
-    if (this.#connection !== null && this.#state.status === "live") this.#transmit(this.#connection, envelope);
-  }
-
-  #transmit(connection: Connection, envelope: CommandEnvelope): void {
-    connection.send(envelope).then(
-      (result) => {
-        if (!this.#outbox.delete(envelope.commandId)) return;
-        this.#set(result.accepted ? withAccepted(this.#state, envelope) : withRefused(this.#state, envelope, result.refusal));
-      },
-      () => {
-        // Still in the outbox. The next connection sends it again with the same id.
-        if (connection === this.#connection) this.#lost();
-      },
-    );
-  }
-
-  #set(state: ClientState): void {
+  /** `soon`: the listeners hear of it with whatever else arrives in the next `PUBLISH_MS`. */
+  #set(state: ClientState, when: "now" | "soon" = "now"): void {
     if (state === this.#state) return;
     this.#state = state;
+    if (when === "soon") {
+      this.#publishing ??= this.#setTimer(() => this.#publish(), PUBLISH_MS);
+      return;
+    }
+    this.#publish();
+  }
+
+  #publish(): void {
+    this.#publishing?.();
+    this.#publishing = null;
     for (const listener of this.#listeners) listener();
   }
 }
 
-function withAccepted(state: ClientState, { commandId, command }: CommandEnvelope): ClientState {
-  switch (command.type) {
-    case "postMessage":
-      return { ...state, outgoing: state.outgoing.filter((o) => o.commandId !== commandId) };
-    case "answerAuthorization": {
-      const answer = state.answers.get(command.authorizationId);
-      if (answer?.commandId !== commandId) return state;
-      return { ...state, answers: new Map(state.answers).set(command.authorizationId, { ...answer, status: "accepted" }) };
-    }
-    case "renameBot":
-    case "$unknown":
-      return state;
-    // SEAM: contract v2 added kinds this app does not speak yet. The next unit handles each by name
-    // and removes this branch, so the switch is exhaustive again.
-    default:
-      return state;
-  }
-}
+const wellFormed = ({ chosen, ownWords }: QuestionReply): QuestionReply => ({ chosen, ...(ownWords === undefined ? {} : { ownWords: ownWords.toWellFormed() }) });
 
-function withRefused(state: ClientState, { commandId, command }: CommandEnvelope, refusal: CommandRefusal): ClientState {
-  switch (command.type) {
-    case "postMessage":
-      return {
-        ...state,
-        outgoing: state.outgoing.map((o) => (o.commandId === commandId ? { ...o, status: "failed", refusal } : o)),
-      };
-    case "answerAuthorization": {
-      const { authorizationId } = command;
-      const answer = state.answers.get(authorizationId);
-      if (answer?.commandId !== commandId) return state;
-      const answers = new Map(state.answers);
-      if (refusal === "alreadyResolved") {
-        // Gap: no event resolves an authorization. The service's refusal says it is no longer pending.
-        answers.delete(authorizationId);
-        return { ...state, answers, authorizations: state.authorizations.filter((a) => a.pending.authorizationId !== authorizationId) };
-      }
-      return { ...state, answers: answers.set(authorizationId, { commandId, decision: answer.decision, status: "failed", refusal }) };
-    }
-    case "renameBot":
-    case "$unknown":
-      return state;
-    // SEAM: contract v2 added kinds this app does not speak yet. The next unit handles each by name
-    // and removes this branch, so the switch is exhaustive again.
-    default:
-      return state;
+/**
+ * Cuts a text into pieces of at most `TEXT_MAX` code points: at the last line break of the last
+ * half of a piece, else at its last space, else between two characters. Nothing is lost.
+ */
+export function splitText(text: string): string[] {
+  const points = Array.from(text);
+  const pieces: string[] = [];
+  let start = 0;
+  while (points.length - start > TEXT_MAX) {
+    const end = start + TEXT_MAX;
+    const cut = (at: (c: string) => boolean): number => {
+      for (let i = end; i > start + TEXT_MAX / 2; i--) if (at(points[i - 1] ?? "")) return i;
+      return 0;
+    };
+    const next = cut((c) => c === "\n") || cut((c) => /\s/u.test(c)) || end;
+    pieces.push(points.slice(start, next).join(""));
+    start = next;
   }
+  pieces.push(points.slice(start).join(""));
+  return pieces;
 }

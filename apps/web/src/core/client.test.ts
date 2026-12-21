@@ -1,384 +1,565 @@
+// The client against the mock service: both speak text frames, so every command and event here
+// crosses the contract's codec.
+import { ApprovalToken, BotRequestId, CommandId, MessageId, Timestamp, encodeCommandEnvelope, type Command, type Event } from "@foldbots/client-contract";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Clock } from "../../mock/clock.ts";
+import { ACCESS, BENTO, CORAL, LABELS, NEW_KIND, PENDING, channelOf, scenario, type ScenarioName } from "../../mock/scenario.ts";
+import { MockService, PAGE, THIS_CLIENT } from "../../mock/service.ts";
 import {
-  BotId,
-  CommandId,
-  MessageId,
-  TaskId,
-  Timestamp,
-  decodeEventEnvelope,
-  type EventEnvelope,
-  type MessageAdded,
-} from "@foldbots/client-contract";
-import { describe, expect, it, vi } from "vitest";
-import { BENTO, CORAL, PENDING, channelOf, scenario } from "../../mock/scenario.ts";
-import { MockService, OWNER } from "../../mock/service.ts";
-import { FoldClient, RESYNCS_PER_CONNECTION } from "./client.ts";
-import type { Snapshot } from "./gaps.ts";
-import { pendingAuthorizations, type ClientState } from "./state.ts";
-import type { Connection, Transport, TransportHandlers } from "./transport.ts";
+  BUSY_TRIES,
+  CONNECT_TIMEOUT_MS,
+  FoldClient,
+  RECONNECT_MAX_MS,
+  REPLY_TIMEOUT_MS,
+  REREADS,
+  REREAD_REFILL_MS,
+  STABLE_MS,
+  splitText,
+} from "./client.ts";
+import { TEXT_MAX, codePoints, shownHistory } from "./model.ts";
+import { UNDECODABLE_FRAME, type Transport } from "./transport.ts";
 
-const ids = () => {
-  let n = 0;
-  return () => CommandId(`command-${++n}`);
-};
-
-/** Timers that run only when the test says so. */
-const manualTimers = () => {
-  const pending: (() => void)[] = [];
-  const delays: number[] = [];
-  return {
-    setTimer: (run: () => void, ms: number) => {
-      pending.push(run);
-      delays.push(ms);
-      return () => pending.splice(pending.indexOf(run), 1);
-    },
-    runAll: () => pending.splice(0).forEach((run) => run()),
-    delays,
-    get waiting() {
-      return pending.length;
-    },
-  };
-};
-
-const live = (client: FoldClient) => vi.waitFor(() => expect(client.getState().status).toBe("live"));
-const texts = (state: ClientState, channel = channelOf(BENTO)) => (state.messages.get(channel) ?? []).map((m) => m.message.text);
-
-const added = (seq: bigint, id: string, text: string): EventEnvelope => ({
-  seq,
-  at: Timestamp("2026-12-21T10:00:00Z"),
-  event: {
-    type: "messageAdded",
-    messageId: MessageId(id),
-    channelId: channelOf(BENTO),
-    author: { kind: "bot", botId: BENTO },
-    text,
-    attachments: [],
-    editedAt: null,
-    reactions: {},
-  } satisfies MessageAdded,
+const DM = channelOf(BENTO);
+const running = new Set<FoldClient>();
+afterEach(() => {
+  for (const client of running) client.stop();
+  running.clear();
 });
 
-function setup(name: "away" | "ordinary" = "away") {
-  const service = new MockService(scenario(name), { schedule: () => {} });
-  const timers = manualTimers();
-  const client = new FoldClient(service.transport, { newCommandId: ids(), setTimer: timers.setTimer, random: () => 0.5 });
-  client.start();
-  return { service, client, timers };
+/** Every text the client sends, by connection. */
+function listen(transport: Transport) {
+  const sent: string[][] = [];
+  const spied: Transport = {
+    connect: async (handlers) => {
+      const connection = await transport.connect(handlers);
+      const texts: string[] = [];
+      sent.push(texts);
+      return {
+        send: (text) => {
+          texts.push(text);
+          connection.send(text);
+        },
+        close: () => connection.close(),
+      };
+    },
+  };
+  return { transport: spied, sent };
 }
 
-describe("reconnect", () => {
-  it("re-reads the state after a drop, then follows the stream", async () => {
-    const { service, client, timers } = setup();
-    await live(client);
-    service.dropConnections();
-    expect(client.getState().status).toBe("offline");
+async function setup(name: ScenarioName = "away", { random = () => 1 - Number.EPSILON } = {}) {
+  const service = new MockService(scenario(name), { schedule: () => {} });
+  const clock = new Clock();
+  const wire = listen(service.transport);
+  const client = new FoldClient(wire.transport, { setTimer: clock.setTimer, random });
+  running.add(client);
+  client.start();
+  await clock.settle();
+  const state = () => client.getState();
+  const texts = (channel = DM) => shownHistory(state(), channel)?.messages.map((m) => m.text);
+  return { service, clock, client, state, texts, sent: wire.sent };
+}
 
-    // While the client is away, the service moves on. The client never sees this event.
-    service.emit(added(0n, "message-missed", "Mensagem perdida durante a queda").event);
-    expect(texts(client.getState())).not.toContain("Mensagem perdida durante a queda");
+const kinds = (texts: readonly string[] | undefined) => (texts ?? []).map((text) => (JSON.parse(text) as { command: { type: string } }).command.type);
 
-    timers.runAll();
-    await live(client);
-    expect(texts(client.getState())).toContain("Mensagem perdida durante a queda");
-
-    service.emit(added(0n, "message-after", "Depois da volta").event);
-    await vi.waitFor(() => expect(texts(client.getState()).at(-1)).toBe("Depois da volta"));
-    expect(client.getState().seq).toBe(service.seq);
+describe("a connection", () => {
+  it("says hello with the version, reads the state, and only then sends the rest", async () => {
+    const { client, sent, state, clock } = await setup();
+    expect(sent.map(kinds)).toEqual([["hello", "readState"]]);
+    expect(JSON.parse(sent[0]?.[0] ?? "")).toMatchObject({ command: { type: "hello", contractVersion: 2 } });
+    expect(state()).toMatchObject({ status: "live", clientId: THIS_CLIENT, position: 1000n, space: { name: "Lume" } });
+    client.show(DM);
+    await clock.settle();
+    expect(kinds(sent[0])).toEqual(["hello", "readState", "readMessages"]);
   });
 
-  it("holds events that arrive during the state read and applies only those newer than it", async () => {
-    let handlers: TransportHandlers | undefined;
-    let answerRead: ((s: Snapshot) => void) | undefined;
-    const transport: Transport = {
-      connect: (h) => {
-        handlers = h;
-        const connection: Connection = {
-          readState: () => new Promise((resolve) => (answerRead = resolve)),
-          send: () => Promise.resolve({ accepted: true }),
-          close: () => {},
-        };
-        return Promise.resolve(connection);
-      },
-    };
-    const client = new FoldClient(transport);
+  it("makes ids the service takes, a new one for each command", async () => {
+    const { service, client, clock } = await setup();
+    client.show(DM);
+    client.postMessage(DM, "oi");
+    await clock.settle();
+    const ids = service.commands.map((c) => c.commandId);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const id of ids) expect(id.length).toBeGreaterThanOrEqual(22);
+  });
+
+  it("stops for good when the service no longer serves its version", async () => {
+    const service = new MockService(scenario("away"));
+    service.refuseNext("unsupportedVersion", "hello");
+    const clock = new Clock();
+    const client = new FoldClient(service.transport, { setTimer: clock.setTimer });
     client.start();
-    await vi.waitFor(() => expect(answerRead).toBeDefined());
-
-    handlers?.event(added(104n, "message-old", "já está na leitura"));
-    handlers?.event(added(106n, "message-new", "chegou durante a leitura"));
-    const seed = scenario("away");
-    answerRead?.({ ...seed, owner: OWNER, seq: 105n, messages: [] });
-
-    await live(client);
-    expect(texts(client.getState())).toEqual(["chegou durante a leitura"]);
-    expect(client.getState().seq).toBe(106n);
+    await clock.settle();
+    expect(client.getState().status).toBe("outdated");
+    await clock.advance(10 * RECONNECT_MAX_MS);
+    expect(client.getState().status).toBe("outdated");
+    expect(service.received("hello")).toHaveLength(1);
   });
 
-  it("keeps retrying while the service refuses, and keeps the same waiting commands", async () => {
-    const { service, client, timers } = setup();
-    await live(client);
+  it("reads the state and the pages on screen again after a drop, keeping what it showed meanwhile", async () => {
+    const { service, client, clock, state, texts, sent } = await setup();
+    client.show(DM);
+    await clock.settle();
+    const before = texts();
+    service.dropConnections();
+    expect(state().status).toBe("offline");
+    service.post(DM, { kind: "bot", botId: BENTO }, "Durante a queda");
+    expect(texts()).toEqual(before);
+    await clock.advance(500);
+    expect(state().status).toBe("live");
+    expect(kinds(sent[1])).toEqual(["hello", "readState", "readMessages"]);
+    expect(texts()).toEqual([...(before ?? []), "Durante a queda"]);
+  });
+
+  it("waits longer after each failure, never past the most, and starts over only after a stable while", async () => {
+    const { service, clock, state } = await setup();
+    const reconnects = () => clock.waits.filter((ms) => ms !== CONNECT_TIMEOUT_MS && ms !== REPLY_TIMEOUT_MS && ms !== STABLE_MS).map(Math.round);
     service.refuseConnections(true);
     service.dropConnections();
-    const commandId = client.postMessage(channelOf(CORAL), "Oi, Coral");
-    timers.runAll();
-    await vi.waitFor(() => expect(client.getState().status).toBe("offline"));
-    expect(service.receivedCount(commandId)).toBe(0);
-
+    await clock.advance(200_000);
+    expect(reconnects().slice(0, 9)).toEqual([500, 1000, 2000, 4000, 8000, 16_000, RECONNECT_MAX_MS, RECONNECT_MAX_MS, RECONNECT_MAX_MS]);
     service.refuseConnections(false);
-    timers.runAll();
-    await live(client);
-    await vi.waitFor(() => expect(client.getState().outgoing).toEqual([]));
-    expect(service.appliedCount(commandId)).toBe(1);
-    expect(texts(client.getState(), channelOf(CORAL))).toContain("Oi, Coral");
+    while (state().status !== "live") await clock.advance(1000);
+    service.dropConnections(); // it lasted less than the stable while
+    expect(Math.round(clock.waits.at(-1) ?? 0)).toBe(RECONNECT_MAX_MS);
+    await clock.advance(RECONNECT_MAX_MS + STABLE_MS);
+    service.dropConnections();
+    expect(Math.round(clock.waits.at(-1) ?? 0)).toBe(500);
+  });
+
+  it("waits between half and all of each delay", async () => {
+    const { service, clock } = await setup("away", { random: () => 0 });
+    service.dropConnections();
+    expect(clock.waits.at(-1)).toBe(250);
+  });
+
+  it("gives up on a transport that never connects, and on a command never answered", async () => {
+    const clock = new Clock();
+    let connects = 0;
+    const deaf: Transport = {
+      connect: () => {
+        connects++;
+        return connects === 1 ? new Promise(() => {}) : Promise.resolve({ send: () => {}, close: () => {} });
+      },
+    };
+    const client = new FoldClient(deaf, { setTimer: clock.setTimer, random: () => 0 });
+    running.add(client);
+    client.start();
+    await clock.advance(CONNECT_TIMEOUT_MS);
+    expect(client.getState().status).toBe("offline");
+    await clock.advance(250);
+    expect(connects).toBe(2);
+    await clock.advance(REPLY_TIMEOUT_MS - 1);
+    expect(client.getState().status).toBe("connecting");
+    await clock.advance(1);
+    expect(client.getState().status).toBe("offline");
+  });
+
+  it("starts over from a state read after a frame it cannot decode", async () => {
+    const { service, clock, state, sent } = await setup();
+    service.sendText('{"seq":"1001","at":"2026-12-21T10:00:00Z","event":{"type":"botChanged"}}');
+    await clock.settle();
+    expect(state().status).toBe("offline");
+    await clock.advance(500);
+    expect(state().status).toBe("live");
+    expect(sent.map(kinds)).toEqual([["hello", "readState"], ["hello", "readState"]]);
+  });
+
+  it("sends nothing more after stop, and leaves no timer", async () => {
+    const { service, client, clock } = await setup();
+    client.postMessage(DM, "oi");
+    client.stop();
+    await clock.settle();
+    expect(service.received("postMessage")).toEqual([]);
+    expect(clock.pending).toBe(0);
   });
 });
 
 describe("commands", () => {
-  it("sends a command again with the same id after a lost acknowledgement, and the service applies it once", async () => {
-    const { service, client, timers } = setup();
-    await live(client);
-    service.loseNextAck();
-    const commandId = client.postMessage(channelOf(BENTO), "Pode enviar");
-    await vi.waitFor(() => expect(client.getState().status).toBe("offline"));
-    expect(service.appliedCount(commandId)).toBe(1);
-    expect(client.getState().outgoing).toHaveLength(1);
-
-    timers.runAll();
-    await live(client);
-    await vi.waitFor(() => expect(client.getState().outgoing).toEqual([]));
+  it("sends the same envelope again after a lost answer, and the service applies it once", async () => {
+    const { service, client, clock, state, texts, sent } = await setup();
+    client.show(DM);
+    service.loseNextReply();
+    const [commandId = CommandId("")] = client.postMessage(DM, "Pode enviar");
+    await clock.settle();
+    expect(state().status).toBe("offline");
+    expect(service.applied(commandId)).toBe(true);
+    await clock.advance(500);
     expect(service.receivedCount(commandId)).toBe(2);
-    expect(service.appliedCount(commandId)).toBe(1);
-    expect(texts(client.getState()).filter((t) => t === "Pode enviar")).toHaveLength(1);
+    const posts = sent.flat().filter((text) => text.includes("postMessage"));
+    expect(posts).toHaveLength(2);
+    expect(posts[0]).toBe(posts[1]);
+    expect(state().outgoing).toEqual([]);
+    expect(texts()?.filter((text) => text === "Pode enviar")).toHaveLength(1);
   });
 
-  it("answers an authorization once, however many times the owner taps", async () => {
-    const { service, client } = setup();
-    await live(client);
-    const first = client.answer(PENDING, "approve");
-    const second = client.answer(PENDING, "approve");
-    const third = client.answer(PENDING, "deny");
-    expect(second).toBe(first);
-    expect(third).toBe(first);
-    // The service still holds it as pending: the answer shows as sending, the request stays counted.
-    expect(pendingAuthorizations(client.getState())).toHaveLength(1);
-    expect(client.getState().answers.get(PENDING)?.status).toBe("sending");
-    await vi.waitFor(() => expect(client.getState().answers.get(PENDING)?.status).toBe("accepted"));
-    expect(client.getState().answers.get(PENDING)?.decision).toBe("approve");
-    expect(service.receivedCount(first)).toBe(1);
-  });
-
-  it("forgets an accepted answer once a state read shows the authorization resolved", async () => {
-    const { service, client, timers } = setup();
-    await live(client);
-    client.answer(PENDING, "deny");
-    await vi.waitFor(() => expect(client.getState().answers.get(PENDING)?.status).toBe("accepted"));
+  it("keeps what the owner writes offline, and sends it in order", async () => {
+    const { service, client, clock, state } = await setup();
     service.dropConnections();
-    timers.runAll();
-    await live(client);
-    expect(client.getState().answers.size).toBe(0);
-    expect(client.getState().authorizations).toEqual([]);
+    for (const text of ["um", "dois", "três"]) client.postMessage(DM, text);
+    expect(state().outgoing.map((o) => o.status)).toEqual(["sending", "sending", "sending"]);
+    await clock.advance(500);
+    expect(service.texts(DM).slice(-3)).toEqual(["um", "dois", "três"]);
+    expect(state().outgoing).toEqual([]);
   });
 
-  it("takes a refused command out of the outbox, shows it failed, and stays connected", async () => {
-    const { service, client, timers } = setup();
-    await live(client);
-    service.refuseNext("invalid");
-    const commandId = client.postMessage(channelOf(CORAL), "Texto que o serviço recusa");
-    await vi.waitFor(() => expect(client.getState().outgoing).toEqual([expect.objectContaining({ commandId, status: "failed", refusal: "invalid" })]));
-    expect(client.getState().status).toBe("live");
-    expect(timers.waiting).toBe(0);
-
-    // A later reconnect does not send it again.
-    service.dropConnections();
-    timers.runAll();
-    await live(client);
-    expect(service.receivedCount(commandId)).toBe(1);
-    expect(service.appliedCount(commandId)).toBe(0);
-    // Not retryable: retry does nothing. Dismiss drops it.
-    client.retry(commandId);
-    expect(client.getState().outgoing).toHaveLength(1);
-    client.dismiss(commandId);
-    expect(client.getState().outgoing).toEqual([]);
-  });
-
-  it("tries a busy refusal again as a new command", async () => {
-    const { service, client } = setup();
-    await live(client);
+  it("asks a busy service again with the same envelope, without letting the next message pass", async () => {
+    const { service, client, clock, sent } = await setup();
     service.refuseNext("busy");
-    const first = client.answer(PENDING, "approve");
-    await vi.waitFor(() => expect(client.getState().answers.get(PENDING)).toMatchObject({ status: "failed", refusal: "busy" }));
-    client.retry(first);
-    const answer = client.getState().answers.get(PENDING);
-    expect(answer?.commandId).not.toBe(first);
-    await vi.waitFor(() => expect(client.getState().answers.get(PENDING)?.status).toBe("accepted"));
-    expect(service.appliedCount(first)).toBe(0);
-    expect(answer && service.appliedCount(answer.commandId)).toBe(1);
+    const [first = CommandId("")] = client.postMessage(DM, "um");
+    client.postMessage(DM, "dois");
+    await clock.settle();
+    expect(service.received("postMessage").map((c) => c.text)).toEqual(["um"]);
+    await clock.advance(1000);
+    expect(service.receivedCount(first)).toBe(2);
+    expect(service.texts(DM).slice(-2)).toEqual(["um", "dois"]);
+    const [one, two] = sent.flat().filter((text) => text.includes('"um"'));
+    expect(one).toBe(two);
   });
 
-  it("removes a request the service refuses to answer because it is already resolved", async () => {
-    const { service, client } = setup();
-    await live(client);
-    service.refuseNext("alreadyResolved");
-    client.answer(PENDING, "approve");
-    await vi.waitFor(() => expect(client.getState().authorizations).toEqual([]));
-    expect(client.getState().answers.size).toBe(0);
+  it("shows a message not sent when the service stays busy, and sends it again when asked", async () => {
+    const { service, client, clock, state } = await setup();
+    for (let i = 0; i < BUSY_TRIES; i++) service.refuseNext("busy");
+    const [commandId = CommandId("")] = client.postMessage(DM, "um");
+    await clock.advance(60_000);
+    expect(service.receivedCount(commandId)).toBe(BUSY_TRIES);
+    expect(state().outgoing).toMatchObject([{ commandId, status: "failed", refusal: "busy" }]);
+    client.retry(commandId);
+    await clock.settle();
+    expect(service.receivedCount(commandId)).toBe(BUSY_TRIES + 1);
+    expect(service.texts(DM).at(-1)).toBe("um");
+    expect(state().outgoing).toEqual([]);
   });
-});
 
-describe("reconnect delays", () => {
-  it("waits between half and all of each delay", async () => {
-    const values = [0, 0.999];
-    const service = new MockService(scenario("away"), { schedule: () => {} });
-    const timers = manualTimers();
-    const client = new FoldClient(service.transport, { setTimer: timers.setTimer, retryDelays: [1000], random: () => values.shift() ?? 0 });
-    client.start();
-    await live(client);
-    service.refuseConnections(true);
+  it("never sends a rejected command again, not even when asked or after a reconnect", async () => {
+    const { service, client, clock, state } = await setup();
+    service.refuseNext("invalid");
+    const [commandId = CommandId("")] = client.postMessage(DM, "recusada");
+    await clock.settle();
+    expect(state().outgoing).toMatchObject([{ status: "failed", refusal: "invalid" }]);
+    client.retry(commandId);
     service.dropConnections();
-    timers.runAll();
-    await vi.waitFor(() => expect(timers.delays).toHaveLength(2));
-    expect(timers.delays[0]).toBe(500);
-    expect(timers.delays[1]).toBeCloseTo(999.5);
-    client.stop();
+    await clock.advance(500);
+    expect(service.receivedCount(commandId)).toBe(1);
+    client.dismiss(commandId);
+    expect(state().outgoing).toEqual([]);
+  });
+
+  it("never sends again the bytes the service closed the connection over", async () => {
+    const { service, client, clock, state, sent } = await setup();
+    service.loseNextReply(); // no answer arrives: the close is what the client hears
+    const [commandId = CommandId("")] = client.postMessage(DM, "o serviço não leu");
+    service.dropConnections(UNDECODABLE_FRAME);
+    await clock.advance(500);
+    expect(state().status).toBe("live");
+    expect(state().outgoing).toMatchObject([{ commandId, status: "failed", refusal: "undecodable" }]);
+    client.retry(commandId);
+    await clock.advance(RECONNECT_MAX_MS);
+    const all = sent.flat();
+    expect(new Set(all).size).toBe(all.length);
+  });
+
+  it("does not send a frame the service could not decode", async () => {
+    const { service, client, clock, state } = await setup("requests");
+    client.showRequest(ACCESS);
+    await clock.settle();
+    client.answer(ACCESS, { answer: "denyWithNote", note: "x".repeat(4001) });
+    await clock.settle();
+    expect(state().answers.get(ACCESS)).toMatchObject({ status: "failed", refusal: "invalid" });
+    expect(service.received("answerBotRequest")).toEqual([]);
+    expect(state().status).toBe("live");
+  });
+
+  it("splits a text past the contract's bound into messages that hold all of it", async () => {
+    const { service, client, clock } = await setup();
+    const text = `${"palavra ".repeat(2500)}\n${"👩\u200D💻".repeat(6000)}`;
+    expect(client.postMessage(DM, text)).toHaveLength(3);
+    await clock.settle();
+    const posted = service.received("postMessage").map((c) => c.text);
+    expect(posted.join("")).toBe(text);
+    for (const piece of posted) expect(codePoints(piece)).toBeLessThanOrEqual(TEXT_MAX);
+    expect(posted[0]?.endsWith("palavra ")).toBe(true);
+  });
+
+  it("splits at a line break when a piece has one near its end", () => {
+    const [first] = splitText(`${"a ".repeat(6000)}\n${"b ".repeat(6000)}`);
+    expect(first).toBe(`${"a ".repeat(6000)}\n`);
+    expect(splitText("curto")).toEqual(["curto"]);
+  });
+
+  it("dismisses the away notice once", async () => {
+    const { service, client, clock, state } = await setup();
+    client.dismissAway();
+    client.dismissAway();
+    await clock.settle();
+    client.dismissAway();
+    await clock.settle();
+    expect(service.received("dismissAway")).toHaveLength(1);
+    expect(state().away?.dismissed).toBe(true);
   });
 });
 
-describe("events", () => {
-  it("ignores a repeated event and a late one", async () => {
-    const { service, client } = setup();
-    await live(client);
-    const base = service.seq;
-    service.deliver(added(base + 10n, "message-a", "primeira"));
-    service.deliver(added(base + 10n, "message-a", "primeira"));
-    service.deliver(added(base + 8n, "message-late", "atrasada"));
-    service.deliver({ seq: base + 12n, at: Timestamp("2026-12-21T10:00:01Z"), event: { type: "messageDelta", messageId: MessageId("message-a"), delta: " e mais" } });
-    service.deliver({ seq: base + 12n, at: Timestamp("2026-12-21T10:00:01Z"), event: { type: "messageDelta", messageId: MessageId("message-a"), delta: " e mais" } });
-    await vi.waitFor(() => expect(client.getState().seq).toBe(base + 12n));
-    const shown = texts(client.getState());
-    expect(shown.filter((t) => t.startsWith("primeira"))).toEqual(["primeira e mais"]);
-    expect(shown).not.toContain("atrasada");
+describe("requests", () => {
+  it("reads a request only while it is on screen", async () => {
+    const { service, client, clock, state } = await setup();
+    expect(service.received("readRequest")).toEqual([]);
+    client.showRequest(PENDING);
+    client.showRequest(PENDING);
+    await clock.settle();
+    expect(service.received("readRequest")).toHaveLength(1);
+    expect(state().details.get(PENDING)?.request.detail.kind).toBe("runCommand");
   });
 
-  it("applies a message once when it arrives again under a newer seq", async () => {
-    const { service, client } = setup();
-    await live(client);
-    const base = service.seq;
-    service.deliver(added(base + 2n, "message-twice", "uma vez"));
-    service.deliver(added(base + 4n, "message-twice", "uma vez"));
-    await vi.waitFor(() => expect(client.getState().seq).toBe(base + 4n));
-    expect(texts(client.getState()).filter((t) => t === "uma vez")).toHaveLength(1);
+  it("does not approve what this client has not read, and approves with the token of its read", async () => {
+    const { service, client, clock, state } = await setup();
+    expect(client.answer(PENDING, { answer: "approveOnce" })).toBe(false);
+    client.showRequest(PENDING);
+    await clock.settle();
+    const token = state().details.get(PENDING)?.approvalToken;
+    expect(client.answer(PENDING, { answer: "approveOnce" })).toBe(true);
+    // The first answer wins, however many times the owner taps.
+    expect(client.answer(PENDING, { answer: "approveOnce" })).toBe(false);
+    expect(client.answer(PENDING, { answer: "deny" })).toBe(false);
+    await clock.settle();
+    expect(service.received("answerBotRequest")).toEqual([{ type: "answerBotRequest", requestId: PENDING, reply: { answer: "approveOnce", approvalToken: token } }]);
+    expect(state().requests).toEqual([]);
+    expect(state().ended).toMatchObject([{ resolution: { by: "client", clientId: THIS_CLIENT, answer: "approveOnce" } }]);
   });
 
-  it("holds a pending authorization once when it arrives again under a newer seq", async () => {
-    const { service, client } = setup();
-    await live(client);
-    const base = service.seq;
-    const pending = (seq: bigint): EventEnvelope => ({
-      seq,
-      at: Timestamp("2026-12-21T10:00:00Z"),
-      event: { type: "authorizationPending", authorizationId: PENDING, taskId: TaskId("task-heic"), botId: BENTO, summary: "Posso enviar a correção de HEIC?" },
-    });
-    service.deliver(pending(base + 2n));
-    service.deliver(pending(base + 4n));
-    await vi.waitFor(() => expect(client.getState().seq).toBe(base + 4n));
-    expect(pendingAuthorizations(client.getState())).toHaveLength(1);
+  it("does not approve with a read from before the state was read again, but still refuses", async () => {
+    const { service, client, clock, state } = await setup();
+    client.showRequest(PENDING);
+    await clock.settle();
+    expect(state().details.has(PENDING)).toBe(true);
+    service.refuseNext("invalid", "readRequest");
+    service.dropConnections();
+    await clock.advance(500);
+    expect(state().status).toBe("live");
+    expect(state().fadedDetails.has(PENDING)).toBe(true);
+    expect(client.answer(PENDING, { answer: "approveOnce" })).toBe(false);
+    expect(client.answer(PENDING, { answer: "deny" })).toBe(true);
+    await clock.settle();
+    expect(service.received("answerBotRequest").map((c) => c.reply)).toEqual([{ answer: "deny" }]);
   });
 
-  it("orders a state read's messages by seq, never by time", async () => {
-    const seed = scenario("away");
-    const late = { ...added(3n, "message-later-seq", "segunda"), at: Timestamp("2026-12-21T09:00:00Z") };
-    const early = { ...added(2n, "message-earlier-seq", "primeira"), at: Timestamp("2026-12-21T11:00:00Z") };
-    const snapshot: Snapshot = {
-      ...seed,
-      owner: OWNER,
-      messages: [late, early].map(({ seq, at, event }) => ({ seq, at, message: event as MessageAdded })),
+  it("refuses with no token", async () => {
+    const { service, client, clock } = await setup();
+    client.showRequest(PENDING);
+    await clock.settle();
+    client.answer(PENDING, { answer: "denyWithNote", note: "Agora não" });
+    await clock.settle();
+    expect(service.received("answerBotRequest")[0]?.reply).toEqual({ answer: "denyWithNote", note: "Agora não" });
+  });
+
+  it("offers only what the request offers, and never an approval of a kind it does not know", async () => {
+    const { service, client, clock } = await setup("requests");
+    for (const id of [NEW_KIND, PENDING, LABELS]) client.showRequest(id);
+    await clock.settle();
+    expect(client.answer(NEW_KIND, { answer: "approveOnce" })).toBe(false);
+    expect(client.answer(PENDING, { answer: "dismiss" })).toBe(false);
+    expect(client.answer(PENDING, { answer: "reply", replies: [] })).toBe(false);
+    expect(client.answer(LABELS, { answer: "approveOnce" })).toBe(false);
+    expect(client.answer(BotRequestId("request-of-nobody"), { answer: "deny" })).toBe(false);
+    expect(client.answer(NEW_KIND, { answer: "deny" })).toBe(true);
+    await clock.settle();
+    expect(service.received("answerBotRequest")).toHaveLength(1);
+  });
+
+  it("reads the request again when the service cannot tie the approval to a read", async () => {
+    const { service, client, clock, state } = await setup();
+    client.showRequest(PENDING);
+    await clock.settle();
+    service.refuseNext("notShown");
+    client.answer(PENDING, { answer: "approveOnce" });
+    await clock.settle();
+    expect(state().answers.get(PENDING)).toMatchObject({ status: "failed", refusal: "notShown" });
+    expect(service.received("readRequest")).toHaveLength(2);
+    expect(client.answer(PENDING, { answer: "approveOnce" })).toBe(true);
+    await clock.settle();
+    expect(state().requests).toEqual([]);
+  });
+
+  it("says how a request ended when the answer's own answer was lost with the connection", async () => {
+    const { service, client, clock, state } = await setup();
+    client.showRequest(PENDING);
+    await clock.settle();
+    // The connection drops before the event and the reply: the state read only says it is gone.
+    client.answer(PENDING, { answer: "approveOnce" });
+    service.loseNextReply();
+    service.resolve(PENDING, { by: "withdrawn" });
+    service.dropConnections();
+    await clock.advance(500);
+    expect(state().ended).toMatchObject([{ resolution: null }]);
+    expect(state().answers.size).toBe(0);
+  });
+
+  it("keeps the reason a request could not be read, and reads it again only when asked", async () => {
+    const { service, client, clock, state } = await setup();
+    service.refuseNext("invalid", "readRequest");
+    client.showRequest(PENDING);
+    await clock.advance(60_000);
+    expect(state().requestRefusals.get(PENDING)).toBe("invalid");
+    expect(service.received("readRequest")).toHaveLength(1);
+    client.readRequest(PENDING);
+    await clock.settle();
+    expect(state().details.has(PENDING)).toBe(true);
+  });
+});
+
+describe("history", () => {
+  it("reads older pages one at a time, until there are none", async () => {
+    const { service, client, clock, state, texts } = await setup("requests");
+    const coral = channelOf(CORAL);
+    client.show(coral);
+    await clock.settle();
+    expect(texts(coral)).toHaveLength(PAGE);
+    client.readOlder(coral);
+    client.readOlder(coral);
+    await clock.settle();
+    expect(service.received("readMessages")).toHaveLength(2);
+    client.readOlder(coral);
+    await clock.settle();
+    expect(texts(coral)).toEqual(service.texts(coral));
+    expect(state().histories.get(coral)?.hasOlder).toBe(false);
+    client.readOlder(coral);
+    await clock.settle();
+    expect(service.received("readMessages")).toHaveLength(3);
+  });
+
+  it("brings back after a reconnect everything that was on screen", async () => {
+    const { service, client, clock, state, texts } = await setup("requests");
+    const coral = channelOf(CORAL);
+    client.show(coral);
+    await clock.settle();
+    client.readOlder(coral);
+    await clock.settle();
+    const before = texts(coral);
+    service.dropConnections();
+    await clock.advance(500);
+    expect(texts(coral)).toEqual(before);
+    expect(state().faded.size).toBe(0);
+  });
+
+  it("does not ask again on its own for a page the service refused", async () => {
+    const { service, client, clock, state } = await setup();
+    service.refuseNext("notFound", "readMessages");
+    client.show(DM);
+    await clock.advance(60_000);
+    expect(state().pageRefusals.get(DM)).toBe("notFound");
+    expect(service.received("readMessages")).toHaveLength(1);
+    client.readOlder(DM);
+    await clock.settle();
+    expect(state().histories.has(DM)).toBe(true);
+  });
+
+  it("marks read up to a message once, also while the service still counts unread messages", async () => {
+    const { service, client, clock, state } = await setup();
+    client.show(DM);
+    await clock.settle();
+    const [first] = shownHistory(state(), DM)?.messages ?? [];
+    if (first === undefined) throw new Error("no message");
+    client.markRead(DM, first.messageId);
+    await clock.settle();
+    service.emit({ type: "unreadChanged", channelId: DM, unread: 2, readUpTo: null });
+    await clock.settle();
+    client.markRead(DM, first.messageId);
+    await clock.settle();
+    expect(service.received("markRead")).toHaveLength(1);
+  });
+
+  it("marks read what the owner saw, one command at a time, and only the newest", async () => {
+    const { service, client, clock, state } = await setup();
+    client.show(DM);
+    await clock.settle();
+    const [a, b, c] = shownHistory(state(), DM)?.messages.map((m) => m.messageId) ?? [];
+    if (a === undefined || b === undefined || c === undefined) throw new Error("three messages");
+    client.markRead(DM, a);
+    client.markRead(DM, b);
+    client.markRead(DM, c);
+    client.markRead(DM, c);
+    await clock.settle();
+    expect(service.received("markRead").map((m) => m.upTo)).toEqual([a, c]);
+    expect(state().channels[0]).toMatchObject({ unread: 0, readUpTo: c });
+    client.markRead(DM, b); // nothing is unread
+    await clock.settle();
+    expect(service.received("markRead")).toHaveLength(2);
+  });
+});
+
+describe("lost events", () => {
+  const ghost: Event = { type: "botActivityChanged", botId: "bot-ghost" as typeof BENTO, activity: "idle" };
+
+  it("reads the newest page again when a piece of a message is missing", async () => {
+    const { service, client, clock, state, texts } = await setup();
+    client.show(DM);
+    await clock.settle();
+    const at = Timestamp("2026-12-21T10:00:00Z");
+    const message = { messageId: MessageId("m-stream"), channelId: DM };
+    service.emit({ type: "messageCreated", message: { ...message, author: { kind: "bot", botId: BENTO }, sentAt: at, text: "", attachments: [], state: "writing" } });
+    service.lose({ type: "messageAppended", ...message, offset: 0, text: "Um " });
+    service.emit({ type: "messageAppended", ...message, offset: 3, text: "dois" });
+    await clock.settle();
+    expect(texts()?.at(-1)).toBe("Um dois");
+    expect(service.received("readMessages")).toHaveLength(2);
+    expect(service.received("readState")).toHaveLength(1);
+    service.emit({ type: "messageFinished", ...message, length: 7 });
+    await clock.settle();
+    expect(shownHistory(state(), DM)?.messages.at(-1)?.state).toBe("complete");
+  });
+
+  it("bounds the reads however many events name what it does not hold", async () => {
+    const { service, clock, state } = await setup();
+    for (let i = 0; i < 40; i++) {
+      service.emit(ghost);
+      await clock.settle();
+    }
+    expect(service.received("readState")).toHaveLength(1 + REREADS);
+    expect(state().status).toBe("live");
+    expect(state().owed.state).toBe(true);
+    await clock.advance(REREAD_REFILL_MS);
+    expect(service.received("readState")).toHaveLength(2 + REREADS);
+    expect(state().owed.state).toBe(false);
+  });
+});
+
+describe("publishing", () => {
+  it("tells the screen once of events that arrive together, and at once of what the owner does", async () => {
+    const { service, client, clock } = await setup();
+    await clock.advance(1000);
+    const heard = vi.fn();
+    client.subscribe(heard);
+    for (let i = 0; i < 100; i++) service.emit({ type: "botActivityChanged", botId: BENTO, activity: i % 2 ? "idle" : "working" });
+    await clock.settle();
+    expect(heard).not.toHaveBeenCalled();
+    await clock.advance(50);
+    expect(heard).toHaveBeenCalledTimes(1);
+    client.postMessage(DM, "oi");
+    expect(heard.mock.calls.length).toBeGreaterThan(1);
+  });
+});
+
+describe("the mock service", () => {
+  it("closes over a frame it cannot decode, and rejects what a service must", async () => {
+    const service = new MockService(scenario("away"), { schedule: () => {} });
+    const frames: { reply?: { type: string; reason?: string } }[] = [];
+    let closed: string | null = null;
+    const open = () => service.transport.connect({ frame: (text) => frames.push(JSON.parse(text) as (typeof frames)[number]), closed: (reason) => (closed = reason) });
+    const connection = await open();
+    let n = 0;
+    const send = async (command: Command, id = `0123456789abcdef-${String(n++).padStart(6, "0")}`) => {
+      connection.send(JSON.stringify(encodeCommandEnvelope({ commandId: CommandId(id), command })));
+      await new Promise((resolve) => setTimeout(resolve));
+      return frames.at(-1)?.reply;
     };
-    const transport: Transport = {
-      connect: () => Promise.resolve({ readState: () => Promise.resolve(snapshot), send: () => Promise.resolve({ accepted: true }), close: () => {} }),
-    };
-    const client = new FoldClient(transport);
-    client.start();
-    await live(client);
-    expect(texts(client.getState())).toEqual(["primeira", "segunda"]);
-    client.stop();
-  });
-
-  it("reads the state again when an event refers to a message it never saw", async () => {
-    const { service, client } = setup();
-    await live(client);
-    const reads = service.reads;
-    // The event that adds the message is lost on the way; its delta arrives.
-    const lost = service.lose(added(0n, "message-lost", "Começo").event);
-    service.emit({ type: "messageDelta", messageId: (lost.event as MessageAdded).messageId, delta: " e fim" });
-    await vi.waitFor(() => expect(texts(client.getState())).toContain("Começo e fim"));
-    expect(service.reads).toBe(reads + 1);
-    expect(client.getState().status).toBe("live");
-    expect(client.getState().seq).toBe(service.seq);
-  });
-
-  it("reads the state again when a message arrives in a channel it does not hold", async () => {
-    const { service, client } = setup();
-    await live(client);
-    const reads = service.reads;
-    service.deliver({ ...added(service.seq + 2n, "message-elsewhere", "noutro canal"), event: { ...added(0n, "message-elsewhere", "noutro canal").event, channelId: channelOf(BotId("bot-new")) } as MessageAdded });
-    await vi.waitFor(() => expect(service.reads).toBe(reads + 1));
-  });
-
-  it("bounds the state reads of a service that keeps sending what the state cannot hold", async () => {
-    let reads = 0;
-    let handlers: TransportHandlers | undefined;
-    const seed = scenario("away");
-    const timers = manualTimers();
-    const ghost = (seq: bigint): EventEnvelope => ({ seq, at: Timestamp("2026-12-21T10:00:00Z"), event: { type: "messageDelta", messageId: MessageId("message-ghost"), delta: "?" } });
-    const transport: Transport = {
-      connect: (h) => {
-        handlers = h;
-        return Promise.resolve({
-          readState: () => {
-            reads++;
-            const seq = BigInt(200 + reads * 10);
-            // Right after each read, the broken service sends a delta for a message it never added.
-            queueMicrotask(() => queueMicrotask(() => handlers?.event(ghost(seq + 1n))));
-            return Promise.resolve({ ...seed, owner: OWNER, seq });
-          },
-          send: () => Promise.resolve({ accepted: true }),
-          close: () => {},
-        });
-      },
-    };
-    const client = new FoldClient(transport, { setTimer: timers.setTimer, random: () => 0.5 });
-    client.start();
-    await vi.waitFor(() => expect(client.getState().status).toBe("offline"));
-    expect(reads).toBe(1 + RESYNCS_PER_CONNECTION);
-    expect(timers.waiting).toBe(1);
-
-    timers.runAll();
-    await vi.waitFor(() => expect(reads).toBe(2 * (1 + RESYNCS_PER_CONNECTION)));
-    await vi.waitFor(() => expect(client.getState().status).toBe("offline"));
-    // The backoff does not reset for a service that broke the last connection this way.
-    expect(timers.delays).toEqual([375, 750]);
-    client.stop();
-  });
-
-  it("streams a reply into one message, piece by piece", async () => {
-    const service = new MockService(scenario("away"), { schedule: (run) => queueMicrotask(run) });
-    const client = new FoldClient(service.transport, { newCommandId: ids() });
-    client.start();
-    await live(client);
-    client.postMessage(channelOf(CORAL), "Quais rótulos?");
-    await vi.waitFor(() =>
-      expect(texts(client.getState(), channelOf(CORAL)).at(-1)).toBe(
-        "Combinado. Vou usar os rótulos bug, triagem e android nas próximas issues.",
-      ),
-    );
-    expect(texts(client.getState(), channelOf(CORAL)).slice(-2, -1)).toEqual(["Quais rótulos?"]);
-    client.stop();
-  });
-
-  it("keeps the stream position on an event kind it does not know", async () => {
-    const { service, client } = setup();
-    await live(client);
-    const unknown = decodeEventEnvelope(JSON.stringify({ seq: String(service.seq + 5n), at: "2026-12-21T10:00:00Z", event: { type: "botWaved", botId: "bot-bento" } }));
-    service.deliver(unknown);
-    await vi.waitFor(() => expect(client.getState().seq).toBe(service.seq + 5n));
+    expect(await send({ type: "readState" })).toEqual({ type: "commandRejected", reason: "helloFirst" });
+    expect(await send({ type: "hello", contractVersion: 2 }, "short")).toEqual({ type: "commandRejected", reason: "invalid" });
+    expect(await send({ type: "hello", contractVersion: 2 })).toMatchObject({ type: "welcome" });
+    const approve = (token: string): Command => ({ type: "answerBotRequest", requestId: PENDING, reply: { answer: "approveOnce", approvalToken: ApprovalToken(token) } });
+    expect(await send(approve("a-token-from-somewhere-else"))).toEqual({ type: "commandRejected", reason: "notShown" });
+    expect(await send({ type: "answerBotRequest", requestId: PENDING, reply: { answer: "dismiss" } })).toEqual({ type: "commandRejected", reason: "notOffered" });
+    service.resolve(PENDING, { by: "expired" });
+    expect(await send({ type: "answerBotRequest", requestId: PENDING, reply: { answer: "deny" } })).toEqual({ type: "commandRejected", reason: "requestEnded" });
+    connection.send("{");
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(closed).toBe(UNDECODABLE_FRAME);
   });
 });

@@ -1,38 +1,26 @@
-import type { CommandEnvelope, EventEnvelope } from "@foldbots/client-contract";
-import type { CommandRefusal, Snapshot } from "./gaps.ts";
-
 /**
- * How the client reaches the service. The real transport (not built yet) decodes the wire with
- * the contract's `decodeEventEnvelope` and encodes with `encodeCommandEnvelope`; this interface
- * speaks the decoded types so the client core never sees JSON.
+ * How the client reaches the service: the text of frames, one frame per message, both ways. The
+ * client decodes and encodes them with the contract's codec, so the socket and the mock carry the
+ * same bytes and the client cannot tell them apart.
  */
 export interface Transport {
-  /** Opens a connection. Events start flowing to `handlers.event` as soon as it resolves. */
+  /** Opens a connection. Rejects when it cannot. */
   connect(handlers: TransportHandlers): Promise<Connection>;
 }
 
 export interface TransportHandlers {
-  event(envelope: EventEnvelope): void;
-  /** The connection ended. No event arrives after this. */
-  closed(): void;
+  /** The text of one frame from the service. */
+  frame(text: string): void;
+  /** The other side, or the network, ended the connection. Nothing arrives after this. */
+  closed(reason: string): void;
 }
 
-/** The service's answer to one command. Gap: the contract has no command result. */
-export type SendResult = { readonly accepted: true } | { readonly accepted: false; readonly refusal: CommandRefusal };
-
 export interface Connection {
-  /** Gap: the contract has no state read (see `gaps.ts`). */
-  readState(): Promise<Snapshot>;
-  /**
-   * Sends one command and resolves with the service's answer: accepted, or refused with a reason.
-   * Rejects only when the connection fails before the answer arrives. Sending the same
-   * `commandId` again has the effect of sending it once, and gets the same answer.
-   */
-  send(envelope: CommandEnvelope): Promise<SendResult>;
+  /** Sends the text of one frame. Does nothing once the connection ended. */
+  send(text: string): void;
+  /** Ends the connection. `closed` is not called for it. */
   close(): void;
 }
 
-/** The transport of a production build until the real one exists: it never connects. */
-export const unavailableTransport: Transport = {
-  connect: () => Promise.reject(new Error("no transport to the service yet")),
-};
+/** The reason the service closes with when it could not decode a frame. Those bytes are never sent again. */
+export const UNDECODABLE_FRAME = "undecodableFrame";
