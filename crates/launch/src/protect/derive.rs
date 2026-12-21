@@ -118,6 +118,7 @@ impl<'a> Deriver<'a> {
                 Some(base) => inert::url(base),
                 None => Verdict::Reported(Reason::Unreadable),
             },
+            Kind::Helper | Kind::Arguments => Verdict::Reported(Reason::NotInert),
             Kind::SmtpServer | Kind::Tool | Kind::CommandOrBool => Verdict::Quiet,
         };
         match verdict {
@@ -192,7 +193,7 @@ impl<'a> Deriver<'a> {
                 Some(line) => self.command(entry, line, &[], true, depth)?,
                 None => self.command(entry, value, &[], value.starts_with('/'), depth)?,
             },
-            Kind::Url | Kind::UrlBase => {}
+            Kind::Url | Kind::UrlBase | Kind::Helper | Kind::Arguments => {}
         }
         Ok(())
     }

@@ -1,33 +1,22 @@
-//! The git settings whose value runs a program or names a file git reads as code, surveyed in
-//! the manual pages of git 2.56.1 on the machine this was written on: git-config(1) whole, and
-//! the configuration sections of git-archive, git-difftool, git-mergetool, git-help,
-//! git-web--browse, git-send-email, git-svn, git-remote-ext, gitattributes, gitcredentials and
-//! githooks. Each row of [`KEYS`] names the page that describes it.
+//! The git settings the launcher lists: those whose value runs a program, names a command line,
+//! a hooks folder, an include, a URL, or a file git trusts (a certificate, a key, allowed
+//! signers, a mailmap that rewrites where mail goes). Surveyed in the manual pages of git 2.56.1
+//! on the machine this was written on: git-config(1) whole, and the configuration sections of
+//! git-archive, git-difftool, git-mergetool, git-help, git-web--browse, git-send-email, git-svn,
+//! git-remote-ext, gitattributes, gitcredentials and githooks. Each row of [`KEYS`] names the
+//! page that describes it.
 //!
-//! Left out on purpose:
-//! - Settings that name data, such as `commit.template`, `blame.ignoreRevsFile`,
-//!   `sendemail.aliasesFile`, `user.signingKey` or `http.cookieFile`: a bot that changes such a
-//!   file changes no program the owner runs.
-//! - Settings git writes to, such as `trace2.eventTarget`, and `fsmonitor.socketDir`, where git
-//!   talks to a daemon instead of running one.
-//! - `diff.tool`, `merge.tool`, `web.browser`, `help.browser`, `man.viewer` and
-//!   `instaweb.browser` name a tool, which runs from its own `<tool>.cmd` or `<tool>.path`, listed
-//!   here; a path in them runs nothing (`man.viewer = ./viewer` and `web.browser = ./browser`
-//!   ran nothing, measured in `exp/a-facts.out`). They are rows of kind [`Kind::Tool`], so the
-//!   report can say so.
-//! - Remote helpers named by a URL's `<transport>::` or by `remote.<name>.vcs`: git runs
-//!   `git-remote-<transport>` from its search path, never from the work tree. `ext::` runs a
-//!   command of the URL's own, so an `ext::` URL of a remote or a submodule, or one a URL is
-//!   rewritten to, is reported. Git runs it only where `protocol.ext.allow` (or
-//!   `protocol.allow`) lets it, `never` by default (git-config(1), `protocol.allow`); the
-//!   launcher does not read that policy and reports the URL either way. A URL that is a local
-//!   path is reported unless it is absolute and outside the project: a push runs that
-//!   repository's hooks (measured, `round6/exp/alias-facts.out`).
-//!
-//! Settings of tools that are not installed on the machine the survey ran on are not covered
-//! beyond the rows below: `git-lfs` was not installed, and its rows follow git-lfs-config(5) as
-//! published upstream, not as read here. A tool that reads its own settings from git config
+//! Every key `git help --config` prints is either a row here or in the test's `NOT_RUN` list,
+//! with why it runs nothing: a test fails on a key in neither (`keys/tests.rs`). A key of a newer
+//! git, or of a tool that is not installed (git-lfs was not: its rows follow git-lfs-config(5)
+//! as published upstream), is not covered. A tool that reads its own settings from git config
 //! (an editor plugin, a hook manager) is not covered.
+//!
+//! Some rows name a tool (`diff.tool`, `web.browser`), which runs from its own `<tool>.cmd` or
+//! `<tool>.path`; some a helper git finds by a name of its own (`remote.<name>.vcs` runs
+//! `git-remote-<vcs>`, a merge strategy `git-merge-<strategy>`); a URL's `<transport>::` runs
+//! `git-remote-<transport>`, and `ext::` a command of the URL's own. They are listed whatever
+//! their value.
 
 /// How a setting's value leads to a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +54,11 @@ pub enum Kind {
     UrlBase,
     /// Names a tool, which runs from its own settings.
     Tool,
+    /// Names a program git finds by a name of its own: `git-remote-<vcs>` for a remote's `vcs`,
+    /// `git-merge-<strategy>` for a merge strategy.
+    Helper,
+    /// Words another setting's program is given (`sendemail.smtpServerOption`).
+    Arguments,
 }
 
 /// Which subsections a row matches.
@@ -110,7 +104,9 @@ const KEYS: &[Key] = &[
     Key("sequence", Sub::No, "editor", Kind::Command, &[]), // git-config(1)
     Key("pager", Sub::No, "*", Kind::CommandOrBool, &[]), // git-config(1)
     Key("alias", Sub::No, "*", Kind::Alias, &[]),        // git-config(1)
-    Key("alias", Sub::Any, "command", Kind::Alias, &[]), // git-config(1)
+    // `alias.<a>.<b>` runs as `git a.b`, `alias.<a>.command` as `git a` (measured,
+    // `round7/exp/git-facts.out`).
+    Key("alias", Sub::Any, "*", Kind::Alias, &[]), // git-config(1)
     Key("credential", Sub::Either, "helper", Kind::Credential, &[]), // gitcredentials(7)
     Key("diff", Sub::No, "external", Kind::Command, &[]), // git-config(1)
     Key("diff", Sub::Any, "command", Kind::Command, &[]), // gitattributes(5)
@@ -129,31 +125,56 @@ const KEYS: &[Key] = &[
     Key("uploadpack", Sub::No, "packobjectshook", Kind::Command, &[]), // git-config(1)
     Key("remote", Sub::Any, "receivepack", Kind::Command, &[]), // git-config(1)
     Key("remote", Sub::Any, "uploadpack", Kind::Command, &[]), // git-config(1)
-    Key("remote", Sub::Any, "url", Kind::Url, &[]),      // git-remote-ext(1)
-    Key("remote", Sub::Any, "pushurl", Kind::Url, &[]),  // git-remote-ext(1)
-    Key("submodule", Sub::Any, "url", Kind::Url, &[]),   // git-config(1), gitmodules(5)
-    Key("url", Sub::Any, "insteadof", Kind::UrlBase, &[]), // git-config(1)
+    Key("remote", Sub::Any, "url", Kind::Url, &[]), // git-remote-ext(1)
+    Key("remote", Sub::Any, "pushurl", Kind::Url, &[]), // git-remote-ext(1)
+    Key("remote", Sub::Any, "vcs", Kind::Helper, &[]), // git-config(1)
+    Key("pull", Sub::No, "twohead", Kind::Helper, &[]), // git-config(1), git-merge(1)
+    Key("pull", Sub::No, "octopus", Kind::Helper, &[]), // git-config(1), git-merge(1)
+    Key("bundle", Sub::Any, "uri", Kind::Url, &[]), // git-config(1)
+    Key("fetch", Sub::No, "bundleuri", Kind::Url, &[]), // git-config(1)
+    Key("submodule", Sub::Any, "gitdir", Kind::Path, &[]), // git-config(1)
+    Key("help", Sub::No, "htmlpath", Kind::Path, &[]), // git-config(1), git-help(1)
+    Key(
+        "gpg",
+        Sub::Prefix("ssh"),
+        "allowedsignersfile",
+        Kind::Path,
+        &[],
+    ), // git-config(1)
+    Key("gpg", Sub::Prefix("ssh"), "revocationfile", Kind::Path, &[]), // git-config(1)
+    // The files curl trusts or presents, for every URL or one (`http.<url>.*`).
+    Key("http", Sub::Either, "sslcainfo", Kind::Path, &[]), // git-config(1)
+    Key("http", Sub::Either, "sslcapath", Kind::Path, &[]), // git-config(1)
+    Key("http", Sub::Either, "sslcert", Kind::Path, &[]),   // git-config(1)
+    Key("http", Sub::Either, "sslkey", Kind::Path, &[]),    // git-config(1)
+    Key("http", Sub::Either, "proxysslcainfo", Kind::Path, &[]), // git-config(1)
+    Key("http", Sub::Either, "proxysslcert", Kind::Path, &[]), // git-config(1)
+    Key("http", Sub::Either, "proxysslkey", Kind::Path, &[]), // git-config(1)
+    Key("http", Sub::Either, "cookiefile", Kind::Path, &[]), // git-config(1)
+    Key("http", Sub::Either, "pinnedpubkey", Kind::Path, &[]), // git-config(1)
+    Key("submodule", Sub::Any, "url", Kind::Url, &[]),      // git-config(1), gitmodules(5)
+    Key("url", Sub::Any, "insteadof", Kind::UrlBase, &[]),  // git-config(1)
     Key("url", Sub::Any, "pushinsteadof", Kind::UrlBase, &[]), // git-config(1)
-    Key("browser", Sub::Any, "cmd", Kind::Command, &[]), // git-web--browse(1)
-    Key("browser", Sub::Any, "path", Kind::Program, &[]), // git-web--browse(1)
-    Key("man", Sub::Any, "cmd", Kind::Command, &[]),     // git-help(1)
-    Key("man", Sub::Any, "path", Kind::Program, &[]),    // git-help(1)
-    Key("man", Sub::No, "viewer", Kind::Tool, &[]),      // git-help(1)
-    Key("web", Sub::No, "browser", Kind::Tool, &[]),     // git-web--browse(1)
-    Key("help", Sub::No, "browser", Kind::Tool, &[]),    // git-help(1)
-    Key("instaweb", Sub::No, "browser", Kind::Tool, &[]), // git-instaweb(1)
-    Key("diff", Sub::No, "tool", Kind::Tool, &[]),       // git-difftool(1)
-    Key("diff", Sub::No, "guitool", Kind::Tool, &[]),    // git-difftool(1)
-    Key("merge", Sub::No, "tool", Kind::Tool, &[]),      // git-mergetool(1)
-    Key("merge", Sub::No, "guitool", Kind::Tool, &[]),   // git-mergetool(1)
-    Key("guitool", Sub::Any, "cmd", Kind::Command, &[]), // git-config(1)
-    Key("instaweb", Sub::No, "httpd", Kind::Command, &[]), // git-instaweb(1)
+    Key("browser", Sub::Any, "cmd", Kind::Command, &[]),    // git-web--browse(1)
+    Key("browser", Sub::Any, "path", Kind::Program, &[]),   // git-web--browse(1)
+    Key("man", Sub::Any, "cmd", Kind::Command, &[]),        // git-help(1)
+    Key("man", Sub::Any, "path", Kind::Program, &[]),       // git-help(1)
+    Key("man", Sub::No, "viewer", Kind::Tool, &[]),         // git-help(1)
+    Key("web", Sub::No, "browser", Kind::Tool, &[]),        // git-web--browse(1)
+    Key("help", Sub::No, "browser", Kind::Tool, &[]),       // git-help(1)
+    Key("instaweb", Sub::No, "browser", Kind::Tool, &[]),   // git-instaweb(1)
+    Key("diff", Sub::No, "tool", Kind::Tool, &[]),          // git-difftool(1)
+    Key("diff", Sub::No, "guitool", Kind::Tool, &[]),       // git-difftool(1)
+    Key("merge", Sub::No, "tool", Kind::Tool, &[]),         // git-mergetool(1)
+    Key("merge", Sub::No, "guitool", Kind::Tool, &[]),      // git-mergetool(1)
+    Key("guitool", Sub::Any, "cmd", Kind::Command, &[]),    // git-config(1)
+    Key("instaweb", Sub::No, "httpd", Kind::Command, &[]),  // git-instaweb(1)
     Key("interactive", Sub::No, "difffilter", Kind::Command, &[]), // git-config(1)
-    Key("imap", Sub::No, "tunnel", Kind::Command, &[]),  // git-imap-send(1)
-    Key("trailer", Sub::Any, "cmd", Kind::Command, &[]), // git-config(1)
+    Key("imap", Sub::No, "tunnel", Kind::Command, &[]),     // git-imap-send(1)
+    Key("trailer", Sub::Any, "cmd", Kind::Command, &[]),    // git-config(1)
     Key("trailer", Sub::Any, "command", Kind::Command, &[]), // git-config(1)
-    Key("hook", Sub::Any, "command", Kind::Command, &[]), // git-config(1), git-hook(1)
-    Key("tar", Sub::Any, "command", Kind::Command, &[]), // git-archive(1)
+    Key("hook", Sub::Any, "command", Kind::Command, &[]),   // git-config(1), git-hook(1)
+    Key("tar", Sub::Any, "command", Kind::Command, &[]),    // git-archive(1)
     Key(
         "sendemail",
         Sub::Either,
@@ -165,6 +186,31 @@ const KEYS: &[Key] = &[
     Key("sendemail", Sub::Either, "tocmd", Kind::Command, &[]), // git-send-email(1)
     Key("sendemail", Sub::Either, "cccmd", Kind::Command, &[]), // git-send-email(1)
     Key("sendemail", Sub::Either, "headercmd", Kind::Command, &[]), // git-send-email(1)
+    Key(
+        "sendemail",
+        Sub::Either,
+        "smtpserveroption",
+        Kind::Arguments,
+        &[],
+    ), // git-send-email(1)
+    Key("sendemail", Sub::Either, "smtpsslcertpath", Kind::Path, &[]), // git-send-email(1)
+    Key(
+        "sendemail",
+        Sub::Either,
+        "smtpsslclientcert",
+        Kind::Path,
+        &[],
+    ), // git-send-email(1)
+    Key(
+        "sendemail",
+        Sub::Either,
+        "smtpsslclientkey",
+        Kind::Path,
+        &[],
+    ), // git-send-email(1)
+    Key("sendemail", Sub::Either, "aliasesfile", Kind::Path, &[]), // git-send-email(1)
+    // `sendemail.mailmap.file`: a mailmap that rewrites the addresses mail goes to.
+    Key("sendemail", Sub::Either, "file", Kind::Path, &[]), // git-send-email(1)
     Key("submodule", Sub::Any, "update", Kind::BangCommand, &[]), // git-config(1)
     Key("svn", Sub::No, "authorsprog", Kind::Program, &[]), // git-svn(1)
     Key(
@@ -239,65 +285,4 @@ pub fn kind(key: &str) -> Option<Found> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{Kind, kind};
-
-    fn of(key: &str) -> Option<Kind> {
-        kind(key).map(|found| found.kind)
-    }
-
-    #[test]
-    fn keys_are_matched_by_section_subsection_and_variable() {
-        assert_eq!(of("core.hookspath"), Some(Kind::Hooks));
-        assert_eq!(of("core.hooksPath"), Some(Kind::Hooks));
-        assert_eq!(of("include.path"), Some(Kind::Include));
-        assert_eq!(of("includeif.gitdir:~/w/.path"), Some(Kind::Include));
-        assert_eq!(of("includeif.path"), None, "includeIf needs a condition");
-        assert_eq!(of("filter.lfs.clean"), Some(Kind::Command));
-        assert_eq!(of("filter.clean"), None);
-        assert_eq!(of("alias.lint"), Some(Kind::Alias));
-        assert_eq!(of("alias.lint.command"), Some(Kind::Alias));
-        assert_eq!(of("credential.helper"), Some(Kind::Credential));
-        assert_eq!(
-            of("credential.https://x.example.helper"),
-            Some(Kind::Credential)
-        );
-        assert_eq!(of("hook.lint.command"), Some(Kind::Command));
-        assert_eq!(of("pager.log"), Some(Kind::CommandOrBool));
-        assert_eq!(of("user.name"), None);
-        assert_eq!(of("commit.template"), None);
-        assert_eq!(of("core"), None);
-    }
-
-    #[test]
-    fn the_surveyed_keys_are_read() {
-        assert_eq!(of("tar.tgz.command"), Some(Kind::Command));
-        assert_eq!(of("sendemail.sendmailcmd"), Some(Kind::Command));
-        assert_eq!(of("sendemail.work.sendmailcmd"), Some(Kind::Command));
-        assert_eq!(of("sendemail.smtpserver"), Some(Kind::SmtpServer));
-        assert_eq!(of("web.browser"), Some(Kind::Tool));
-        assert_eq!(of("browser.ff.cmd"), Some(Kind::Command));
-        assert_eq!(of("browser.ff.path"), Some(Kind::Program));
-        assert_eq!(of("man.viewer"), Some(Kind::Tool));
-        assert_eq!(of("man.k.cmd"), Some(Kind::Command));
-        assert_eq!(of("man.k.path"), Some(Kind::Program));
-        assert_eq!(of("help.browser"), Some(Kind::Tool));
-        assert_eq!(of("gpg.program"), Some(Kind::Program));
-        assert_eq!(of("gpg.ssh.program"), Some(Kind::Program));
-        assert_eq!(of("svn.authorsprog"), Some(Kind::Program));
-        assert_eq!(of("instaweb.modulepath"), Some(Kind::Path));
-        assert_eq!(of("lfs.customtransfer.x.path"), Some(Kind::Program));
-        assert_eq!(of("lfs.CustomTransfer.x.path"), Some(Kind::Program));
-        assert_eq!(of("lfs.extension.x.clean"), Some(Kind::Command));
-        assert_eq!(of("lfs.extension.x.smudge"), Some(Kind::Command));
-        assert_eq!(of("lfs.x.path"), None);
-        assert_eq!(of("remote.origin.url"), Some(Kind::Url));
-        assert_eq!(of("remote.origin.pushurl"), Some(Kind::Url));
-        assert_eq!(of("submodule.s.url"), Some(Kind::Url));
-        assert_eq!(of("url.ext::x.insteadof"), Some(Kind::UrlBase));
-        assert_eq!(
-            kind("difftool.x.cmd").map(|f| f.data),
-            Some(&["LOCAL", "REMOTE", "MERGED", "BASE"][..])
-        );
-    }
-}
+mod tests;
