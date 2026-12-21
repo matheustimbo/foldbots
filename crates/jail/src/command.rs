@@ -2,13 +2,13 @@
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 use command_fds::{CommandFdExt, FdMapping};
-use rustix::fs::{MemfdFlags, memfd_create};
+use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
 
 use crate::filter::program;
 
@@ -122,10 +122,28 @@ pub fn bwrap_command(bwrap: &Path, args: &[OsString]) -> io::Result<JailCommand>
     })
 }
 
-/// A close-on-exec memory file that holds `bytes`, read from its start.
+/// A sealed, close-on-exec memory file that holds `bytes`, read from its start.
 fn memory_file(name: &str, bytes: &[u8]) -> io::Result<OwnedFd> {
-    let mut file = File::from(memfd_create(name, MemfdFlags::CLOEXEC)?);
+    let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
+    fill(File::from(memfd_create(name, flags)?), bytes)
+}
+
+/// Writes `bytes` to `file`, reads them back, seals it against any change, and rewinds it, so a
+/// failed or short write stops the start instead of running bubblewrap with fewer options.
+fn fill(mut file: File, bytes: &[u8]) -> io::Result<OwnedFd> {
     file.write_all(bytes)?;
+    file.seek(SeekFrom::Start(0))?;
+    let mut back = Vec::with_capacity(bytes.len());
+    file.read_to_end(&mut back)?;
+    if back != bytes {
+        return Err(io::Error::other(format!(
+            "{} of {} bytes reached the memory file",
+            back.len(),
+            bytes.len()
+        )));
+    }
+    let seals = SealFlags::SEAL | SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE;
+    fcntl_add_seals(&file, seals)?;
     file.seek(SeekFrom::Start(0))?;
     Ok(file.into())
 }
@@ -171,9 +189,44 @@ pub(crate) fn arity(option: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
+    use std::fs::File;
+    use std::io::{Read, Write};
     use std::path::PathBuf;
 
-    use super::bwrap_command;
+    use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
+
+    use super::{bwrap_command, fill, memory_file};
+
+    fn memfd() -> File {
+        let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
+        File::from(memfd_create("jail-test", flags).expect("a memory file"))
+    }
+
+    #[test]
+    fn a_memory_file_holds_the_bytes_from_its_start_and_takes_no_change() {
+        let bytes = b"--unshare-user\0--unshare-pid\0";
+        let mut file = File::from(memory_file("jail-test", bytes).expect("a memory file"));
+        assert!(
+            file.write_all(b"more").is_err(),
+            "a sealed file took a write"
+        );
+        let mut back = Vec::new();
+        file.read_to_end(&mut back).expect("read");
+        assert_eq!(back, bytes);
+    }
+
+    /// A write that stops short or fails stops the start: three bytes fit in a file that may
+    /// not grow, and none in one that takes no write.
+    #[test]
+    fn a_short_or_failed_write_is_an_error() {
+        let short = memfd();
+        short.set_len(3).expect("a length");
+        fcntl_add_seals(&short, SealFlags::GROW).expect("no growth");
+        assert!(fill(short, b"--unshare-user\0").is_err());
+        let failed = memfd();
+        fcntl_add_seals(&failed, SealFlags::WRITE).expect("no writes");
+        assert!(fill(failed, b"--unshare-user\0").is_err());
+    }
     use crate::test_support::Scratch;
 
     fn list(items: &[&str]) -> Vec<OsString> {
