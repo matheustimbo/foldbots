@@ -1,6 +1,5 @@
 //! The engine port: what the broker needs from the system that runs bots' threads, in our own
-//! words. T3 Code is the first engine. Its implementation lives in `t3-adapter`, and this crate
-//! knows no T3 Code type.
+//! words. An engine lives in a crate of its own, and this crate knows none of its types.
 
 use std::fmt;
 use std::future::Future;

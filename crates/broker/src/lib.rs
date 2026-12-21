@@ -43,8 +43,7 @@
 //! - **One bot cannot take the engine from the others.** A bot may have
 //!   [`MAX_ENGINE_CALLS_PER_BOT`] engine calls running at once; a call over that is refused at
 //!   once, before it spends budget or an authorization. Four lets a model's parallel tool calls
-//!   through, and keeps a bot to four `t3` processes or engine requests at a time, where its exit
-//!   allows 32 connections.
+//!   through, and keeps a bot to four engine calls at a time, where its exit allows 32 connections.
 //! - **Every call is bounded.** Each engine call has [`Timing::call_deadline`]. A tool call
 //!   answered as an event stream sends a keep-alive every [`Timing::keep_alive`], so a bot that
 //!   hung up is noticed at the next write and its call is dropped. Listings, reads, titles and
@@ -71,7 +70,7 @@
 //!   policy again when the engine answers; a launch already sent is not recalled.
 //! - **The engine's own timing is not hidden.** A forbidden thread and a missing one cost the
 //!   engine the same one lookup, but the engine may take longer to find a thread than to miss
-//!   one. With T3 Code as the engine that difference is not measured.
+//!   one. This crate does not measure that difference for any engine.
 //! - **An authorization's lifetime runs on a monotonic clock**, which stops while the host
 //!   sleeps: a grant outlives its time by as long as the host was suspended. Neither the standard
 //!   library nor tokio offers a clock that counts suspend.
