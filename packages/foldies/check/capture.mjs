@@ -57,6 +57,14 @@ try {
   report.push(`state change from working to each state, at ${changeTimes.join(', ')} ms`);
   await page.close();
 
+  // Small faces as a 1x screen shows them, still: only the fold and its sign tell the states apart.
+  page = await browser.newPage({ viewport: { width: 1400, height: 900 }, deviceScaleFactor: 1 });
+  await page.goto(`${gallery.url}?only=small&frozen`);
+  await page.waitForSelector('[data-capture]');
+  await shoot(page, '1x');
+  report.push('small: every state of the family at 24 and 32 px, reduced motion, 1x');
+  await page.close();
+
   for (const [label, query, media] of [
     ['forced', '?only=matrix&reduced', {}],
     ['system', '?only=matrix', { reducedMotion: 'reduce' }],

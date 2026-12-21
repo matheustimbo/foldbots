@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import type { Frame } from './engine.ts';
-import { colors, foldPath, geometry, mixHex, mouthLine, round2 as r2, type Mark } from './geometry.ts';
+import { colors, foldPath, geometry, linePath, mixHex, mouthLine, round2 as r2, signMarks, type Mark } from './geometry.ts';
 import type { FoldieLook } from './look.ts';
 import type { Sign } from './motion/types.ts';
 
@@ -17,9 +17,10 @@ export type FirstPaint = ReadonlyMap<string, Readonly<Record<string, Value>>>;
 
 /**
  * Every animated attribute of every part for one frame. The painter writes what changed; the first
- * paint, on the server or before effects, renders them as attributes.
+ * paint, on the server or before effects, renders them as attributes. `small` picks the small sign
+ * marks, as the skeleton drew them.
  */
-export function paintFrame(frame: Frame, look: FoldieLook, write: Write): void {
+export function paintFrame(frame: Frame, look: FoldieLook, small: boolean, write: Write): void {
   const o = frame.values;
   const L = clamp((o.foldOpen + o.foldPeek) * frame.foldClose, 0, 1.3);
   write('body', 'transform', `translate(${r2(o.bodyX)} ${r2(o.bodyY)}) rotate(${r2(o.bodySpin % 360)} 50 55) rotate(${r2(o.bodyTilt)} 50 95) translate(50 95) scale(${r2(1 + o.bodyScaleX)} ${r2(1 + o.bodyScaleY)}) translate(-50 -95)`);
@@ -68,14 +69,18 @@ export function paintFrame(frame: Frame, look: FoldieLook, write: Write): void {
     const [ox, oy] = geometry.signOffset;
     write('sign', 'transform', `translate(${ox} ${r2(oy + o.signY)}) rotate(${r2(o.signTilt)} ${px} ${py}) translate(${px} ${py}) scale(${r2(1 + o.signScale)}) translate(${-px} ${-py})`);
     const f = o.signPhase;
+    const marks = signMarks(sign, small);
     if (signs[sign].sequence === 'bubble') {
       const fade = 1 - clamp((f - 0.9) / 0.1, 0, 1);
-      write('sign-bubble-0', 'r', r2(7 * clamp(f / 0.12, 0, 1) * fade));
+      marks.forEach((mark, i) => {
+        if (mark.kind === 'ring') write(`sign-${sign}-${i}`, 'r', r2(mark.r * clamp(f / 0.12, 0, 1) * fade));
+      });
     } else if (signs[sign].sequence === 'lines') {
-      geometry.lineLengths.forEach((full, i) => {
-        const len = full * clamp(f * 3 - i, 0, 1);
-        write(`sign-lines-${i}`, 'd', `M60 ${60 + 7 * i}H${r2(60 + len)}`);
-        write(`sign-lines-${i}`, 'visibility', len > 0.5 ? 'visible' : 'hidden');
+      marks.forEach((mark, i) => {
+        if (mark.kind !== 'line') return;
+        const len = mark.length * clamp(f * marks.length - i, 0, 1);
+        write(`sign-${sign}-${i}`, 'd', linePath(mark, len));
+        write(`sign-${sign}-${i}`, 'visibility', len > 0.5 ? 'visible' : 'hidden');
       });
     }
   }
@@ -100,9 +105,9 @@ export function paintFrame(frame: Frame, look: FoldieLook, write: Write): void {
 }
 
 /** The attributes of one frame per part, for the first paint. */
-export function firstPaint(frame: Frame, look: FoldieLook): FirstPaint {
+export function firstPaint(frame: Frame, look: FoldieLook, small: boolean): FirstPaint {
   const parts = new Map<string, Record<string, Value>>();
-  paintFrame(frame, look, (part, attr, value) => {
+  paintFrame(frame, look, small, (part, attr, value) => {
     const name = attr === 'stroke-width' ? 'strokeWidth' : attr;
     parts.set(part, { ...parts.get(part), [name]: value });
   });
@@ -120,14 +125,17 @@ function MarkView({ mark, part, first }: { mark: Mark; part?: string; first?: Fi
       return <path d={mark.d} fill="none" stroke={colors[mark.color]} strokeWidth={mark.width} strokeLinecap="round" strokeLinejoin="round" {...p} />;
     case 'ring':
       return <circle cx={mark.cx} cy={mark.cy} r={mark.r} fill="none" stroke={ink} strokeWidth={mark.width} {...p} />;
+    case 'line':
+      return <path d={linePath(mark, mark.length)} fill="none" stroke={colors[mark.color]} strokeWidth={mark.width} strokeLinecap="round" strokeLinejoin="round" {...p} />;
   }
 }
 
 /**
  * The avatar's vector skeleton, drawn with the first paint's attributes. React sets those once; the
  * painter owns them after that, so the first paint is computed once per mount and never changes.
+ * `small` draws the small sign marks; a change of it needs a new skeleton and painter.
  */
-export function FoldieSkeleton({ look, outline: separation, first }: { look: FoldieLook; outline?: string | undefined; first: FirstPaint }): ReactElement {
+export function FoldieSkeleton({ look, small, outline: separation, first }: { look: FoldieLook; small: boolean; outline?: string | undefined; first: FirstPaint }): ReactElement {
   const at = (part: string) => ({ 'data-part': part, ...first.get(part) });
   const eye = geometry.eyes[look.eyes];
   const outline = geometry.outlines[look.shape];
@@ -163,7 +171,7 @@ export function FoldieSkeleton({ look, outline: separation, first }: { look: Fol
         <g {...at('sign')}>
           {signNames.map(name => (
             <g key={name} {...at(`sign-${name}`)}>
-              {signs[name].marks.map((mark, i) => (
+              {signMarks(name, small).map((mark, i) => (
                 <MarkView key={i} mark={mark} first={first} {...(signs[name].sequence ? { part: `sign-${name}-${i}` } : {})} />
               ))}
             </g>
@@ -189,7 +197,7 @@ export function FoldieSkeleton({ look, outline: separation, first }: { look: Fol
 export type Painter = (frame: Frame) => void;
 
 /** Binds to a rendered skeleton and writes only the attributes that changed since the last frame. */
-export function createPainter(root: Element, look: FoldieLook): Painter {
+export function createPainter(root: Element, look: FoldieLook, small: boolean): Painter {
   const parts = new Map<string, Element>();
   root.querySelectorAll('[data-part]').forEach(el => parts.set(el.getAttribute('data-part') ?? '', el));
   const cache = new Map<string, Map<string, string>>();
@@ -203,5 +211,5 @@ export function createPainter(root: Element, look: FoldieLook): Painter {
     el.setAttribute(attr, v);
     c.set(attr, v);
   };
-  return frame => paintFrame(frame, look, write);
+  return frame => paintFrame(frame, look, small, write);
 }

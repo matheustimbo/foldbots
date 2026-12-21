@@ -334,6 +334,8 @@ export const galleryPtBR = {
   attach: 'Anexar arquivo',
   statesBySize: 'Estados por temperamento e tamanho',
   sizes: 'Tamanhos',
+  small: 'Pequenos e parados',
+  smallHint: 'Cada estado a 24 e 32 px sob movimento reduzido, como na faixa do canal: o canto e o sinal têm de bastar.',
   sizeUse: {
     24: 'Faixa do canal',
     36: 'Conversa',

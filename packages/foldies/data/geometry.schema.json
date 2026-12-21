@@ -22,7 +22,7 @@
     "blush",
     "signs",
     "signOffset",
-    "lineLengths",
+    "smallSigns",
     "separation",
     "fx"
   ],
@@ -295,7 +295,7 @@
       }
     },
     "signs": {
-      "description": "The mark drawn on the open fold for each sign, before translate(signOffset), with its pivot. Each size variant applies at and below its maxSize in px and replaces the marks.",
+      "description": "The marks drawn on the open fold for each sign, before translate(signOffset), with its pivot. A sequence animates the marks by signPhase: bubble grows the ring radius, lines draw each line in turn. small replaces the marks at and below smallSigns px.",
       "type": "object",
       "additionalProperties": {
         "type": "object",
@@ -316,21 +316,11 @@
             "enum": ["bubble", "lines"]
           },
           "small": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["maxSize", "marks"],
-            "properties": {
-              "maxSize": {
-                "type": "number"
-              },
-              "marks": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/$defs/mark"
-                },
-                "minItems": 1
-              }
-            }
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/mark"
+            },
+            "minItems": 1
           }
         }
       }
@@ -338,12 +328,9 @@
     "signOffset": {
       "$ref": "#/$defs/point"
     },
-    "lineLengths": {
-      "description": "Full length of each of the three written lines.",
-      "type": "array",
-      "items": {
-        "type": "number"
-      }
+    "smallSigns": {
+      "description": "At and below this size in px, a sign with small marks draws those instead: the same shapes, heavier, so the signs stay apart on a 1x screen.",
+      "type": "number"
     },
     "separation": {
       "description": "Stroke width of the separation outline drawn behind overlapping faces.",
@@ -540,6 +527,32 @@
             },
             "width": {
               "type": "number"
+            }
+          }
+        },
+        {
+          "description": "A horizontal stroke from (x, y) to (x + length, y), round caps.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "x", "y", "length", "width", "color"],
+          "properties": {
+            "kind": {
+              "const": "line"
+            },
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            },
+            "length": {
+              "type": "number"
+            },
+            "width": {
+              "type": "number"
+            },
+            "color": {
+              "$ref": "#/$defs/color"
             }
           }
         }

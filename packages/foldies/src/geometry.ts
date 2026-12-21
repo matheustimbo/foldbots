@@ -9,7 +9,8 @@ export type Mark =
   | { readonly kind: 'circle'; readonly cx: number; readonly cy: number; readonly r: number; readonly fill: ColorName }
   | { readonly kind: 'fill'; readonly d: string; readonly fill: ColorName }
   | { readonly kind: 'stroke'; readonly d: string; readonly width: number; readonly color: ColorName }
-  | { readonly kind: 'ring'; readonly cx: number; readonly cy: number; readonly r: number; readonly width: number };
+  | { readonly kind: 'ring'; readonly cx: number; readonly cy: number; readonly r: number; readonly width: number }
+  | { readonly kind: 'line'; readonly x: number; readonly y: number; readonly length: number; readonly width: number; readonly color: ColorName };
 
 export type MouthShape =
   | { readonly kind: 'arc'; readonly from: Point; readonly control: Point; readonly to: Point; readonly bend: number; readonly width: number }
@@ -20,9 +21,10 @@ export type MouthShape =
 export interface SignShape {
   readonly pivot: Point;
   readonly marks: readonly Mark[];
+  /** bubble grows the ring's radius and lines draws each line in turn, both by signPhase. */
   readonly sequence?: 'bubble' | 'lines';
-  /** Bolder marks at and below maxSize px, where the regular ones blur into each other. */
-  readonly small?: { readonly maxSize: number; readonly marks: readonly Mark[] };
+  /** The same shapes, heavier, drawn at and below smallSigns px where the regular marks blur together. */
+  readonly small?: readonly Mark[];
 }
 
 /** The shapes and colours of data/geometry.json, typed so every closed set is covered. */
@@ -42,7 +44,7 @@ export interface Geometry {
   readonly blush: { readonly cx: number; readonly cy: number; readonly rx: number; readonly ry: number; readonly opacity: number };
   readonly signs: Record<Sign, SignShape>;
   readonly signOffset: Point;
-  readonly lineLengths: readonly number[];
+  readonly smallSigns: number;
   readonly separation: number;
   readonly fx: {
     readonly sleep: readonly Mark[];
@@ -88,3 +90,12 @@ export function mixHex(a: string, b: string, t: number): string {
   const B = rgb(b);
   return '#' + A.map((v, i) => Math.round(v + ((B[i] ?? v) - v) * t).toString(16).padStart(2, '0')).join('');
 }
+
+/** Whether an avatar of this size in px draws the small sign marks. */
+export const smallSigns = (size: number): boolean => size <= geometry.smallSigns;
+
+/** The marks a sign draws at one size class. */
+export const signMarks = (sign: Sign, small: boolean): readonly Mark[] => (small && geometry.signs[sign].small) || geometry.signs[sign].marks;
+
+/** The path of a line mark drawn to `length`. */
+export const linePath = (mark: { readonly x: number; readonly y: number }, length: number): string => `M${mark.x} ${mark.y}H${round2(mark.x + length)}`;

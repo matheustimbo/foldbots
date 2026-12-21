@@ -259,6 +259,41 @@ function Study({ reduced }: { reduced: boolean }): ReactElement {
   );
 }
 
+function Small(): ReactElement {
+  return (
+    <section>
+      <h2>{copy.small}</h2>
+      <p className="sub">{copy.smallHint}</p>
+      {[24, 32].map(size => (
+        <div key={size} className="card" style={{ marginBottom: 12, background: '#0E0F11', border: '1px solid #262A30' }} data-capture={`small-${size}`}>
+          <table className="matrix">
+            <thead>
+              <tr>
+                <th className="mono">{`${size} px`}</th>
+                {stateKeys.map(s => (
+                  <th key={s}>{ptBR.states[s].name}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {family.map(b => (
+                <tr key={b.name}>
+                  <th>{b.name}</th>
+                  {stateKeys.map(s => (
+                    <td key={s}>
+                      <Foldie look={b.look} state={s} name={b.name} size={size} reducedMotion attention="none" gestures="none" />
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ))}
+    </section>
+  );
+}
+
 function Sizes({ reduced }: { reduced: boolean }): ReactElement {
   return (
     <section>
@@ -413,10 +448,12 @@ function Gallery(): ReactElement {
       {only === 'matrix' ? <Matrix reduced={reduced} /> : null}
       {only === 'many' ? <Many reduced={reduced} /> : null}
       {only === 'study' ? <Study reduced={reduced} /> : null}
+      {only === 'small' ? <Small /> : null}
       {only === null ? (
         <>
           <Featured reduced={reduced} />
           <Sizes reduced={reduced} />
+          <Small />
           <Parts reduced={reduced} />
           <Family reduced={reduced} />
           <Matrix reduced={reduced} />

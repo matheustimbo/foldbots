@@ -229,6 +229,29 @@
           "r": 2.4,
           "fill": "ink"
         }
+      ],
+      "small": [
+        {
+          "kind": "circle",
+          "cx": 69,
+          "cy": 58,
+          "r": 5.2,
+          "fill": "ink"
+        },
+        {
+          "kind": "circle",
+          "cx": 61,
+          "cy": 72,
+          "r": 4.6,
+          "fill": "ink"
+        },
+        {
+          "kind": "circle",
+          "cx": 77,
+          "cy": 72,
+          "r": 4.2,
+          "fill": "ink"
+        }
       ]
     },
     "exclamation": {
@@ -282,31 +305,56 @@
     "bubble": {
       "pivot": [69, 66],
       "marks": [{"kind": "ring", "cx": 69, "cy": 66, "r": 7, "width": 3.4}],
-      "sequence": "bubble"
+      "sequence": "bubble",
+      "small": [{"kind": "ring", "cx": 69, "cy": 66, "r": 7.5, "width": 5.5}]
     },
     "lines": {
       "pivot": [69, 67],
       "marks": [
         {
-          "kind": "stroke",
-          "d": "M60 60H78",
+          "kind": "line",
+          "x": 60,
+          "y": 60,
+          "length": 18,
           "width": 4,
           "color": "ink"
         },
         {
-          "kind": "stroke",
-          "d": "M60 67H78",
+          "kind": "line",
+          "x": 60,
+          "y": 67,
+          "length": 18,
           "width": 4,
           "color": "ink"
         },
         {
-          "kind": "stroke",
-          "d": "M60 74H71",
+          "kind": "line",
+          "x": 60,
+          "y": 74,
+          "length": 11,
           "width": 4,
           "color": "ink"
         }
       ],
-      "sequence": "lines"
+      "sequence": "lines",
+      "small": [
+        {
+          "kind": "line",
+          "x": 59,
+          "y": 61,
+          "length": 20,
+          "width": 6,
+          "color": "ink"
+        },
+        {
+          "kind": "line",
+          "x": 59,
+          "y": 72,
+          "length": 13,
+          "width": 6,
+          "color": "ink"
+        }
+      ]
     },
     "hourglass": {
       "pivot": [69.5, 67],
@@ -328,7 +376,7 @@
     }
   },
   "signOffset": [3, 4],
-  "lineLengths": [18, 18, 11],
+  "smallSigns": 32,
   "separation": 12,
   "fx": {
     "sleep": [

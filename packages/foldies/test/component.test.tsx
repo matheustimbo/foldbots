@@ -70,6 +70,45 @@ describe('<Foldie>', () => {
   });
 });
 
+describe('small sizes', () => {
+  const shownSign = () => [...svg().querySelectorAll('[data-part^="sign-"]')].find(g => g.getAttribute('display') === 'inline')?.getAttribute('data-part') ?? null;
+  const marks = (sign: string) => [...svg().querySelectorAll(`[data-part="sign-${sign}"] > *`)];
+
+  it('draws idle, thinking, working and writing with heavier marks at 32 px and below', () => {
+    const at = (state: FoldieState, size: number) => {
+      render(<Foldie key={`${state}-${size}`} look={look} state={state} name="Bento" size={size} reducedMotion />);
+      return shownSign();
+    };
+    for (const size of [24, 32]) {
+      expect([at('idle', size), at('thinking', size), at('working', size), at('writing', size)]).toEqual([null, 'sign-bubble', 'sign-dots', 'sign-lines']);
+      expect(marks('bubble').map(m => m.getAttribute('stroke-width'))).toEqual(['5.5']);
+      expect(marks('dots').map(m => m.getAttribute('r'))).toEqual(['5.2', '4.6', '4.2']);
+      expect(marks('lines').map(m => [m.getAttribute('d'), m.getAttribute('stroke-width'), m.getAttribute('visibility')])).toEqual([
+        ['M59 61H79', '6', 'visible'],
+        ['M59 72H72', '6', 'visible'],
+      ]);
+    }
+    at('writing', 48);
+    expect(marks('bubble').map(m => m.getAttribute('stroke-width'))).toEqual(['3.4']);
+    expect(marks('dots').map(m => m.getAttribute('r'))).toEqual(['3.8', '2.9', '2.4']);
+    expect(marks('lines').map(m => m.getAttribute('d'))).toEqual(['M60 60H78', 'M60 67H78', 'M60 74H71']);
+  });
+
+  it('redraws the marks when the size crosses 32 px, and paints the new ones', () => {
+    render(<Foldie look={look} state="writing" name="Bento" size={48} reducedMotion />);
+    const before = svg();
+    render(<Foldie look={look} state="writing" name="Bento" size={32} reducedMotion />);
+    expect(svg()).not.toBe(before);
+    expect(shownSign()).toBe('sign-lines');
+    expect(marks('lines').map(m => [m.getAttribute('stroke-width'), m.getAttribute('visibility')])).toEqual([
+      ['6', 'visible'],
+      ['6', 'visible'],
+    ]);
+    render(<Foldie look={look} state="writing" name="Bento" size={48} reducedMotion />);
+    expect(marks('lines').map(m => m.getAttribute('stroke-width'))).toEqual(['4', '4', '4']);
+  });
+});
+
 describe('the label', () => {
   it('reads a fallback for an empty name and cuts a very long one', () => {
     render(<Foldie look={look} state="idle" name="   " size={48} reducedMotion />);

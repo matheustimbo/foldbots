@@ -13,6 +13,7 @@ import {
   type Ref,
 } from 'react';
 import { FoldieEngine, stillFrame, type Target } from './engine.ts';
+import { smallSigns } from './geometry.ts';
 import { lookToJson, type FoldieLook } from './look.ts';
 import { motion } from './motion/table.ts';
 import type { FoldieState, Modifier, Reaction } from './motion/types.ts';
@@ -119,9 +120,11 @@ export function Foldie(props: FoldieProps): ReactElement {
   live.current.attention = attention;
   const lookAtRef = useRef<{ until: number; point: () => Point | null } | null>(null);
   const painterRef = useRef<Painter | null>(null);
-  const lookKey = lookToJson(look);
-  // Computed once per mount of the svg (keyed by the look), so React never rewrites what the painter owns.
-  const first = useMemo(() => firstPaint(stillFrame(state, look.temperament, size), look), [lookKey]);
+  const small = smallSigns(size);
+  // The svg remounts when the look or the sign marks' size class changes; the painter binds to it.
+  const skeletonKey = `${lookToJson(look)}${small ? ':small' : ''}`;
+  // Computed once per mount of the svg, so React never rewrites what the painter owns.
+  const first = useMemo(() => firstPaint(stillFrame(state, look.temperament, size), look, small), [skeletonKey]);
   const targetRef = useRef<Target | null>(null);
 
   const animated = useMemo<Animated>(
@@ -172,20 +175,20 @@ export function Foldie(props: FoldieProps): ReactElement {
     const el = svgRef.current;
     if (!el) return;
     try {
-      painterRef.current = createPainter(el, look);
+      painterRef.current = createPainter(el, look, small);
       painterRef.current(engine.tick(now(), 0.016, { reduced: live.current.reduced, target: null }));
     } catch (error) {
       painterRef.current = null;
       scheduler.report(error);
     }
     scheduler.wake(animated);
-  }, [scheduler, engine, animated, lookKey]);
+  }, [scheduler, engine, animated, skeletonKey]);
 
   useEffect(() => {
     const el = svgRef.current;
     if (!el) return;
     return scheduler.register(animated, el);
-  }, [scheduler, animated, lookKey]);
+  }, [scheduler, animated, skeletonKey]);
 
   useEffect(() => {
     engine.setState(state, now(), reduced);
@@ -313,7 +316,7 @@ export function Foldie(props: FoldieProps): ReactElement {
   return (
     <svg
       ref={svgRef}
-      key={lookKey}
+      key={skeletonKey}
       className={props.className}
       style={{ display: 'block', overflow: 'visible', touchAction: gestures === 'full' ? 'none' : undefined, userSelect: 'none', ...props.style }}
       width={size}
@@ -341,7 +344,7 @@ export function Foldie(props: FoldieProps): ReactElement {
         if (gestures === 'full') e.preventDefault();
       }}
     >
-      <FoldieSkeleton look={look} outline={props.outline} first={first} />
+      <FoldieSkeleton look={look} small={small} outline={props.outline} first={first} />
     </svg>
   );
 }
