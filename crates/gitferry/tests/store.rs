@@ -169,7 +169,13 @@ fn a_pack_of_the_same_name_already_in_the_store_is_left_as_it_was() {
     std::fs::write(pack_dir.join(idx).join("x"), "").expect("x");
     let charged = lab.charged();
     let result = lab.import("work", false);
-    assert!(matches!(result, Err(Error::Failed(_))), "{result:?}");
+    // Git 2.56.1 lets the import reach the move, which fails on their `.pack`; git 2.43.0's fsck
+    // already refuses a store with a folder at an index's name (exp3/idx-folder.log). Either way
+    // nothing of theirs goes.
+    assert!(
+        matches!(&result, Err(Error::Failed(_)) | Err(Error::Refused(_))),
+        "{result:?}"
+    );
     for (name, bytes) in &theirs {
         assert!(
             std::fs::read(pack_dir.join(name)).ok().as_ref() == Some(bytes),
