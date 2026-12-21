@@ -603,7 +603,7 @@ export function decodeDismissAway(j: unknown, at = "$"): DismissAway {
   if (tagOf(o, "type", at) !== "dismissAway") fail(`${at}.type`, "expected dismissAway");
   return {
     type: "dismissAway",
-    since: (text(need(o, "since", at), `${at}.since`, 40) as Timestamp),
+    since: (shaped(need(o, "since", at), `${at}.since`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
   };
 }
 export function encodeDismissAway(v: DismissAway): Record<string, unknown> {
@@ -898,7 +898,12 @@ export function encodeQuestionReply(v: QuestionReply): Record<string, unknown> {
   };
 }
 
-/** An instant in RFC 3339 form, in UTC, as the service writes it. */
+/**
+ * An instant in RFC 3339 form, in UTC, with one shape: `YYYY-MM-DDTHH:MM:SS`, an optional
+ * fraction of 1 to 9 digits after a dot, then `Z`, as in `2026-12-19T10:00:00Z` and
+ * `2026-12-19T10:00:00.250Z`. No offset, not even `+00:00`, no lower case `t` or `z`, and no
+ * leap second. The shape bounds each field, not the calendar: `2026-02-30` has it.
+ */
 export type Timestamp = string & { readonly __brand: "Timestamp" };
 export const Timestamp = (value: string): Timestamp => value as Timestamp;
 
@@ -955,7 +960,7 @@ function decodeEventEnvelopeValue(j: unknown, at: string): EventEnvelope {
   const o = obj(j, at);
   return {
     seq: u64(need(o, "seq", at), `${at}.seq`),
-    at: (text(need(o, "at", at), `${at}.at`, 40) as Timestamp),
+    at: (shaped(need(o, "at", at), `${at}.at`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
     event: decodeEvent(need(o, "event", at), `${at}.event`),
   };
 }
@@ -1088,7 +1093,7 @@ export function decodeMessageAdded(j: unknown, at = "$"): MessageAdded {
     text: text(need(o, "text", at), `${at}.text`, 16384),
     attachments: arr(need(o, "attachments", at), `${at}.attachments`, 8).map((x0, i0) => decodeAttachmentRef(x0, `${at}.attachments[${i0}]`)),
     ...($replyTo === undefined || $replyTo === null ? {} : { replyTo: (text($replyTo, `${at}.replyTo`, 64) as MessageId) }),
-    editedAt: $editedAt === null ? null : (text($editedAt, `${at}.editedAt`, 40) as Timestamp),
+    editedAt: $editedAt === null ? null : (shaped($editedAt, `${at}.editedAt`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
     reactions: record(obj(need(o, "reactions", at), `${at}.reactions`), `${at}.reactions`, 64, 32, (x0, k0) => decodeReaction(x0, `${at}.reactions.${k0}`)),
   };
 }
@@ -1467,7 +1472,7 @@ export function decodeAwayDismissed(j: unknown, at = "$"): AwayDismissed {
   if (tagOf(o, "type", at) !== "awayDismissed") fail(`${at}.type`, "expected awayDismissed");
   return {
     type: "awayDismissed",
-    since: (text(need(o, "since", at), `${at}.since`, 40) as Timestamp),
+    since: (shaped(need(o, "since", at), `${at}.since`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
   };
 }
 export function encodeAwayDismissed(v: AwayDismissed): Record<string, unknown> {
@@ -1719,7 +1724,7 @@ export function decodeMessage(j: unknown, at = "$"): Message {
     messageId: (text(need(o, "messageId", at), `${at}.messageId`, 64) as MessageId),
     channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
     author: decodeAuthor(need(o, "author", at), `${at}.author`),
-    sentAt: (text(need(o, "sentAt", at), `${at}.sentAt`, 40) as Timestamp),
+    sentAt: (shaped(need(o, "sentAt", at), `${at}.sentAt`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
     text: text(need(o, "text", at), `${at}.text`, 16384),
     attachments: arr(need(o, "attachments", at), `${at}.attachments`, 8).map((x0, i0) => decodeAttachmentRef(x0, `${at}.attachments[${i0}]`)),
     ...($replyTo === undefined || $replyTo === null ? {} : { replyTo: (text($replyTo, `${at}.replyTo`, 64) as MessageId) }),
@@ -1775,7 +1780,7 @@ export function decodeMessagePreview(j: unknown, at = "$"): MessagePreview {
   return {
     messageId: (text(need(o, "messageId", at), `${at}.messageId`, 64) as MessageId),
     author: decodeAuthor(need(o, "author", at), `${at}.author`),
-    sentAt: (text(need(o, "sentAt", at), `${at}.sentAt`, 40) as Timestamp),
+    sentAt: (shaped(need(o, "sentAt", at), `${at}.sentAt`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
     text: text(need(o, "text", at), `${at}.text`, 200),
   };
 }
@@ -2050,7 +2055,7 @@ export function decodeRequestSummary(j: unknown, at = "$"): RequestSummary {
     requestId: (text(need(o, "requestId", at), `${at}.requestId`, 64) as BotRequestId),
     botId: (text(need(o, "botId", at), `${at}.botId`, 64) as BotId),
     channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
-    openedAt: (text(need(o, "openedAt", at), `${at}.openedAt`, 40) as Timestamp),
+    openedAt: (shaped(need(o, "openedAt", at), `${at}.openedAt`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
     title: text(need(o, "title", at), `${at}.title`, 120),
     summary: (text(need(o, "summary", at), `${at}.summary`, 200) as ClaimedSummary),
   };
@@ -2260,7 +2265,7 @@ function decodeReplyEnvelopeValue(j: unknown, at: string): ReplyEnvelope {
   const o = obj(j, at);
   return {
     commandId: (text(need(o, "commandId", at), `${at}.commandId`, 64) as CommandId),
-    at: (text(need(o, "at", at), `${at}.at`, 40) as Timestamp),
+    at: (shaped(need(o, "at", at), `${at}.at`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
     reply: decodeReply(need(o, "reply", at), `${at}.reply`),
   };
 }
@@ -2599,7 +2604,7 @@ export interface AwayNotice {
 export function decodeAwayNotice(j: unknown, at = "$"): AwayNotice {
   const o = obj(j, at);
   return {
-    since: (text(need(o, "since", at), `${at}.since`, 40) as Timestamp),
+    since: (shaped(need(o, "since", at), `${at}.since`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
     counts: arr(need(o, "counts", at), `${at}.counts`, 16).map((x0, i0) => decodeAwayCount(x0, `${at}.counts[${i0}]`)),
     dismissed: bool(need(o, "dismissed", at), `${at}.dismissed`),
   };
@@ -2701,7 +2706,7 @@ export function decodeBotRequest(j: unknown, at = "$"): BotRequest {
     requestId: (text(need(o, "requestId", at), `${at}.requestId`, 64) as BotRequestId),
     botId: (text(need(o, "botId", at), `${at}.botId`, 64) as BotId),
     channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
-    openedAt: (text(need(o, "openedAt", at), `${at}.openedAt`, 40) as Timestamp),
+    openedAt: (shaped(need(o, "openedAt", at), `${at}.openedAt`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
     machine: text(need(o, "machine", at), `${at}.machine`, 80),
     title: text(need(o, "title", at), `${at}.title`, 120),
     summary: (text(need(o, "summary", at), `${at}.summary`, 200) as ClaimedSummary),

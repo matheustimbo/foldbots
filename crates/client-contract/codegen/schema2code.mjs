@@ -29,6 +29,8 @@ const U64_PATTERN = "^(0|[1-9][0-9]{0,19})$";
 // differential.mjs) holds strings on both sides of each.
 const BRAND_PATTERNS = new Set([
   "^[A-Za-z0-9_-]*$", // base64url, without padding
+  // An RFC 3339 instant in UTC, in one shape: crates/client-contract/src/scalar.rs, Timestamp.
+  "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?Z$",
 ]);
 const INT_RANGES = {
   int8: [-(2 ** 7), 2 ** 7 - 1], uint8: [0, 2 ** 8 - 1],

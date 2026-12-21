@@ -686,7 +686,9 @@ final class DismissAway extends Command {
       _fail('$at.type', 'expected dismissAway');
     }
     return DismissAway(
-      since: Timestamp(_text(_need(o, 'since', at), '$at.since', 40)),
+      since: Timestamp(
+        _shaped(_need(o, 'since', at), '$at.since', 0, 40, Timestamp.shape),
+      ),
     );
   }
   @override
@@ -1000,8 +1002,16 @@ final class QuestionReply {
   };
 }
 
-/// An instant in RFC 3339 form, in UTC, as the service writes it.
-extension type const Timestamp(String value) {}
+/// An instant in RFC 3339 form, in UTC, with one shape: `YYYY-MM-DDTHH:MM:SS`, an optional
+/// fraction of 1 to 9 digits after a dot, then `Z`, as in `2026-12-19T10:00:00Z` and
+/// `2026-12-19T10:00:00.250Z`. No offset, not even `+00:00`, no lower case `t` or `z`, and no
+/// leap second. The shape bounds each field, not the calendar: `2026-02-30` has it.
+extension type const Timestamp(String value) {
+  /// The shape every value has, as the schema writes it.
+  static final shape = RegExp(
+    r'^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$',
+  );
+}
 
 /// One frame from the service: an event of the space's history, which has a `seq`, or the reply
 /// to a command, which has a `commandId`. A frame with both or neither is refused.
@@ -1068,7 +1078,9 @@ final class EventEnvelope extends ServiceFrame {
     final o = _obj(j, at);
     return EventEnvelope(
       seq: _u64(_need(o, 'seq', at), '$at.seq'),
-      at: Timestamp(_text(_need(o, 'at', at), '$at.at', 40)),
+      at: Timestamp(
+        _shaped(_need(o, 'at', at), '$at.at', 0, 40, Timestamp.shape),
+      ),
       event: Event.fromJson(_need(o, 'event', at), '$at.event'),
     );
   }
@@ -1173,7 +1185,9 @@ final class MessageAdded extends Event {
       },
       editedAt: switch (_need(o, 'editedAt', at)) {
         null => null,
-        final v => Timestamp(_text(v, '$at.editedAt', 40)),
+        final v => Timestamp(
+          _shaped(v, '$at.editedAt', 0, 40, Timestamp.shape),
+        ),
       },
       reactions: {
         for (final MapEntry(key: k0, value: x0) in _map(
@@ -1622,7 +1636,9 @@ final class AwayDismissed extends Event {
       _fail('$at.type', 'expected awayDismissed');
     }
     return AwayDismissed(
-      since: Timestamp(_text(_need(o, 'since', at), '$at.since', 40)),
+      since: Timestamp(
+        _shaped(_need(o, 'since', at), '$at.since', 0, 40, Timestamp.shape),
+      ),
     );
   }
   @override
@@ -1869,7 +1885,9 @@ final class Message {
         _text(_need(o, 'channelId', at), '$at.channelId', 64),
       ),
       author: Author.fromJson(_need(o, 'author', at), '$at.author'),
-      sentAt: Timestamp(_text(_need(o, 'sentAt', at), '$at.sentAt', 40)),
+      sentAt: Timestamp(
+        _shaped(_need(o, 'sentAt', at), '$at.sentAt', 0, 40, Timestamp.shape),
+      ),
       text: _text(_need(o, 'text', at), '$at.text', 16384),
       attachments: [
         for (final (i0, x0) in _list(
@@ -1960,7 +1978,9 @@ final class MessagePreview {
         _text(_need(o, 'messageId', at), '$at.messageId', 64),
       ),
       author: Author.fromJson(_need(o, 'author', at), '$at.author'),
-      sentAt: Timestamp(_text(_need(o, 'sentAt', at), '$at.sentAt', 40)),
+      sentAt: Timestamp(
+        _shaped(_need(o, 'sentAt', at), '$at.sentAt', 0, 40, Timestamp.shape),
+      ),
       text: _text(_need(o, 'text', at), '$at.text', 200),
     );
   }
@@ -2359,7 +2379,15 @@ final class RequestSummary {
       channelId: ChannelId(
         _text(_need(o, 'channelId', at), '$at.channelId', 64),
       ),
-      openedAt: Timestamp(_text(_need(o, 'openedAt', at), '$at.openedAt', 40)),
+      openedAt: Timestamp(
+        _shaped(
+          _need(o, 'openedAt', at),
+          '$at.openedAt',
+          0,
+          40,
+          Timestamp.shape,
+        ),
+      ),
       title: _text(_need(o, 'title', at), '$at.title', 120),
       summary: ClaimedSummary(
         _text(_need(o, 'summary', at), '$at.summary', 200),
@@ -2557,7 +2585,9 @@ final class ReplyEnvelope extends ServiceFrame {
       commandId: CommandId(
         _text(_need(o, 'commandId', at), '$at.commandId', 64),
       ),
-      at: Timestamp(_text(_need(o, 'at', at), '$at.at', 40)),
+      at: Timestamp(
+        _shaped(_need(o, 'at', at), '$at.at', 0, 40, Timestamp.shape),
+      ),
       reply: Reply.fromJson(_need(o, 'reply', at), '$at.reply'),
     );
   }
@@ -2969,7 +2999,9 @@ final class AwayNotice {
   factory AwayNotice.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     return AwayNotice(
-      since: Timestamp(_text(_need(o, 'since', at), '$at.since', 40)),
+      since: Timestamp(
+        _shaped(_need(o, 'since', at), '$at.since', 0, 40, Timestamp.shape),
+      ),
       counts: [
         for (final (i0, x0) in _list(
           _need(o, 'counts', at),
@@ -3107,7 +3139,15 @@ final class BotRequest {
       channelId: ChannelId(
         _text(_need(o, 'channelId', at), '$at.channelId', 64),
       ),
-      openedAt: Timestamp(_text(_need(o, 'openedAt', at), '$at.openedAt', 40)),
+      openedAt: Timestamp(
+        _shaped(
+          _need(o, 'openedAt', at),
+          '$at.openedAt',
+          0,
+          40,
+          Timestamp.shape,
+        ),
+      ),
       machine: _text(_need(o, 'machine', at), '$at.machine', 80),
       title: _text(_need(o, 'title', at), '$at.title', 120),
       summary: ClaimedSummary(

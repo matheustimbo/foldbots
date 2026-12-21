@@ -138,6 +138,36 @@ for (const [text, read] of tokens) {
   add("shape", "command", `{"commandId":"cmd_diff-0f3a9c2e7b5d0f3a9c","command":{"type":"answerBotRequest","requestId":"req_1","reply":{"answer":"approveOnce","approvalToken":"${text}"}}}`, tokenTakes(value));
 }
 
+// Timestamps: each field of the shape at, inside, and past its range, a fraction of 0 to 10
+// digits, and one change of separator, zone, or character at a time.
+const TIMESTAMP = /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/;
+const pad = (n, width) => String(n).padStart(width, "0");
+const stamps = new Map();
+const stamp = (y, mo, d, h, mi, s, rest = "Z") => `${pad(y, 4)}-${pad(mo, 2)}-${pad(d, 2)}T${pad(h, 2)}:${pad(mi, 2)}:${pad(s, 2)}${rest}`;
+for (const y of [0, 1970, 2026, 9999]) for (const mo of [0, 1, 9, 10, 12, 13, 19, 20, 99]) stamps.set(stamp(y, mo, 15, 10, 0, 0), null);
+for (const d of [0, 1, 9, 10, 19, 20, 29, 30, 31, 32, 39, 40, 99]) stamps.set(stamp(2026, 2, d, 10, 0, 0), null);
+for (const h of [0, 9, 10, 19, 20, 23, 24, 29, 30, 99]) stamps.set(stamp(2026, 12, 19, h, 0, 0), null);
+for (const m of [0, 9, 10, 59, 60, 61, 99]) {
+  stamps.set(stamp(2026, 12, 19, 10, m, 0), null);
+  stamps.set(stamp(2026, 12, 19, 10, 0, m), null);
+}
+for (let n = 0; n <= 10; n++) stamps.set(stamp(2026, 12, 19, 10, 0, 0, `${n ? "." : ""}${"7".repeat(n)}Z`), null);
+stamps.set(stamp(2026, 12, 19, 10, 0, 0, ".Z"), null);
+const base = stamp(2026, 12, 19, 10, 0, 0, ".250Z");
+const swaps = ["", "t", "z", " ", "+", "-", ":", ".", ",", "0", "9", "Z", "T", "٢", "é", "\\n", "\\u0030"];
+for (let i = 0; i <= base.length; i++) {
+  for (const swap of swaps) {
+    // Each position either takes a different character or gains one before it.
+    stamps.set(base.slice(0, i) + swap + base.slice(i + 1), null);
+    stamps.set(base.slice(0, i) + swap + base.slice(i), null);
+  }
+}
+for (const zone of ["+00:00", "-03:00", "+0000", "UTC", "", "ZZ", "Z "]) stamps.set(stamp(2026, 12, 19, 10, 0, 0, zone), null);
+for (const [text] of stamps) {
+  const read = JSON.parse(`"${text}"`);
+  add("shape", "event", `{"seq":"1","at":"${text}","event":{"type":"unreadChanged","channelId":"ch_1","unread":1,"readUpTo":null}}`, TIMESTAMP.test(read));
+}
+
 // ---------- size and depth ----------
 
 // An unread count with a field no one reads, its text `fill` repeated until the frame takes

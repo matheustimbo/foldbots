@@ -661,7 +661,9 @@ mod tests {
         assert_eq!(bytes("renameBot"), Some(written(&rename)));
         let unread = client_contract::EventEnvelope {
             seq: client_contract::Uint64(u64::MAX),
-            at: client_contract::Timestamp(at_bound(client_contract::bounds::TIMESTAMP_MAX)),
+            // A timestamp holds one shape, of ASCII only, which JSON writes as is: counted at its
+            // bound in one-byte characters.
+            at: client_contract::Timestamp("0".repeat(client_contract::bounds::TIMESTAMP_MAX)),
             event: client_contract::Event::UnreadChanged(client_contract::UnreadChanged {
                 channel_id: client_contract::ChannelId(at_bound(client_contract::bounds::ID_MAX)),
                 unread: u32::MAX,
@@ -862,7 +864,7 @@ mod tests {
         write(golden.join("manifest.json"), manifest);
         write(
             golden.join("old.json"),
-            json!({ "seq": "1", "at": "t", "event": { "type": "messageDelta", "chunk": "x" } }),
+            json!({ "seq": "1", "at": "2026-12-19T10:00:00Z", "event": { "type": "messageDelta", "chunk": "x" } }),
         );
         write(
             client.join("labels.json"),

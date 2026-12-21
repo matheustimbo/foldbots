@@ -358,7 +358,7 @@ fn a_frame_nests_at_most_its_depth_the_envelope_included() {
 fn a_number_is_an_integer_with_one_spelling() {
     let event = |count: &str| {
         format!(
-            r#"{{"seq":"1","at":"t","event":{{"type":"messageAdded","messageId":"m","channelId":"c","author":{{"kind":"bot","botId":"b"}},"text":"x","attachments":[],"editedAt":null,"reactions":{{"e":{{"count":{count},"byMe":false}}}}}}}}"#
+            r#"{{"seq":"1","at":"2026-12-19T10:00:00Z","event":{{"type":"messageAdded","messageId":"m","channelId":"c","author":{{"kind":"bot","botId":"b"}},"text":"x","attachments":[],"editedAt":null,"reactions":{{"e":{{"count":{count},"byMe":false}}}}}}}}"#
         )
     };
     let env = EventEnvelope::from_text(&event("3")).expect("3");
@@ -394,7 +394,7 @@ fn a_key_appears_once_in_an_object() {
 fn an_unknown_member_is_kept_within_its_bound() {
     use client_contract::bounds::UNKNOWN_AUTHOR;
     let event = |author: Value| {
-        json!({ "seq": "1", "at": "t", "event": {
+        json!({ "seq": "1", "at": "2026-12-19T10:00:00Z", "event": {
             "type": "messageAdded", "messageId": "m", "channelId": "c", "author": author,
             "text": "x", "attachments": [], "editedAt": null, "reactions": {}
         } })
@@ -429,7 +429,7 @@ fn an_unknown_member_is_kept_within_its_bound() {
         assert!(err.contains("whole numbers"), "{err}");
     }
     let env = EventEnvelope::from_text(
-        r#"{"seq":"1","at":"t","event":{"type":"x-unknown-event","v":-9007199254740991,"w":2}}"#,
+        r#"{"seq":"1","at":"2026-12-19T10:00:00Z","event":{"type":"x-unknown-event","v":-9007199254740991,"w":2}}"#,
     )
     .expect("whole numbers");
     assert_eq!(
@@ -437,8 +437,9 @@ fn an_unknown_member_is_kept_within_its_bound() {
         json!({ "type": "x-unknown-event", "v": -9_007_199_254_740_991_i64, "w": 2 })
     );
     for refused in ["-0", "2.0", "2e0"] {
-        let text =
-            format!(r#"{{"seq":"1","at":"t","event":{{"type":"x-unknown-event","v":{refused}}}}}"#);
+        let text = format!(
+            r#"{{"seq":"1","at":"2026-12-19T10:00:00Z","event":{{"type":"x-unknown-event","v":{refused}}}}}"#
+        );
         EventEnvelope::from_text(&text).expect_err(refused);
     }
 }
@@ -495,5 +496,47 @@ fn an_approval_carries_the_token_of_a_read() {
             r#"{{"answer":"approveOnce","approvalToken":"{bad}"}}"#
         ));
         assert!(refused.is_err(), "{bad} was taken");
+    }
+}
+
+/// A timestamp is RFC 3339 in UTC with one shape: `YYYY-MM-DDTHH:MM:SS`, an optional fraction of
+/// 1 to 9 digits, then `Z`.
+#[test]
+fn a_timestamp_has_one_shape() {
+    let at = |at: &str| decode::<Timestamp>(json!(at));
+    for good in [
+        "2026-12-19T10:00:00Z",
+        "0000-01-01T00:00:00Z",
+        "9999-12-31T23:59:59Z",
+        "2026-12-19T10:00:00.5Z",
+        "2026-12-19T10:00:00.123456789Z",
+        "2026-02-30T10:00:00Z",
+    ] {
+        assert!(at(good).is_ok(), "{good} was refused");
+    }
+    for bad in [
+        "",
+        "t",
+        "2026-12-19T10:00:00+00:00",
+        "2026-12-19t10:00:00Z",
+        "2026-12-19T10:00:00z",
+        "2026-12-19 10:00:00Z",
+        "2026-12-19T10:00Z",
+        "2026-12-19T10:00:00",
+        "2026-00-19T10:00:00Z",
+        "2026-13-19T10:00:00Z",
+        "2026-12-00T10:00:00Z",
+        "2026-12-32T10:00:00Z",
+        "2026-12-19T24:00:00Z",
+        "2026-12-19T10:60:00Z",
+        "2026-12-31T23:59:60Z",
+        "2026-12-19T10:00:00.Z",
+        "2026-12-19T10:00:00.0000000001Z",
+        "2026-12-19T10:00:00,5Z",
+        "2026-12-19T10:00:00Z\n",
+        "+2026-12-19T10:00:00Z",
+        "٢٠٢٦-12-19T10:00:00Z",
+    ] {
+        assert!(at(bad).is_err(), "{bad:?} was taken");
     }
 }

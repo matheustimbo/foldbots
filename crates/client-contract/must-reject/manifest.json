@@ -196,6 +196,86 @@
       "envelope": "event",
       "why": "An offset is a u32."
     },
+    "evt_at_arabic_indic_digits": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. Digits are ASCII."
+    },
+    "evt_at_comma_fraction": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. A fraction follows a dot, not a comma."
+    },
+    "evt_at_date_only": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. A date alone is no instant."
+    },
+    "evt_at_day_32": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. A day runs from 01 to 31."
+    },
+    "evt_at_empty": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. An empty string is no timestamp."
+    },
+    "evt_at_empty_fraction": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. A fraction holds at least 1 digit."
+    },
+    "evt_at_five_digit_year": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. A year has four digits."
+    },
+    "evt_at_fraction_10_digits": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. A fraction holds at most 9 digits."
+    },
+    "evt_at_hour_24": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. An hour runs from 00 to 23."
+    },
+    "evt_at_leap_second": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. A second runs from 00 to 59: a leap second is refused."
+    },
+    "evt_at_lower_case_t": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. The T is upper case."
+    },
+    "evt_at_lower_case_z": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. The Z is upper case."
+    },
+    "evt_at_month_13": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. A month runs from 01 to 12."
+    },
+    "evt_at_negative_offset": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. An offset is refused."
+    },
+    "evt_at_offset": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. An offset, even +00:00, is refused."
+    },
+    "evt_at_one_letter": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. One letter is no timestamp."
+    },
+    "evt_at_space_separator": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. Date and time are joined by T, not a space."
+    },
+    "evt_at_trailing_newline": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. Nothing follows the Z, a line feed neither."
+    },
+    "evt_at_without_seconds": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. Seconds are written."
+    },
+    "evt_at_without_zone": {
+      "envelope": "event",
+      "why": "A timestamp is RFC 3339 in UTC with one shape: YYYY-MM-DDTHH:MM:SS, an optional fraction of 1 to 9 digits, then Z. A timestamp without Z has no zone."
+    },
     "evt_author_as_string": {
       "envelope": "event",
       "why": "A union member is an object."

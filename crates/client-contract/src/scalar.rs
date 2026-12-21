@@ -97,8 +97,11 @@ branded_strings!(
     TaskId: ID_MAX,
     /// Stored content that a message refers to instead of carrying it.
     AttachmentId: ID_MAX,
-    /// An instant in RFC 3339 form, in UTC, as the service writes it.
-    Timestamp: TIMESTAMP_MAX,
+    /// An instant in RFC 3339 form, in UTC, with one shape: `YYYY-MM-DDTHH:MM:SS`, an optional
+    /// fraction of 1 to 9 digits after a dot, then `Z`, as in `2026-12-19T10:00:00Z` and
+    /// `2026-12-19T10:00:00.250Z`. No offset, not even `+00:00`, no lower case `t` or `z`, and no
+    /// leap second. The shape bounds each field, not the calendar: `2026-02-30` has it.
+    Timestamp: TIMESTAMP_MAX; shape "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?Z$" timestamp,
     /// Proof that the service sent a request whole to this client: the service makes one for each
     /// `requestRead` it sends, for that request, that client, and that read, and an answer that
     /// approves returns it. The client treats it as opaque and never makes one.
@@ -108,6 +111,38 @@ branded_strings!(
     /// see. Written in the base64url alphabet, without padding.
     ApprovalToken: APPROVAL_TOKEN_MAX; min APPROVAL_TOKEN_MIN; shape "^[A-Za-z0-9_-]*$" base64url,
 );
+
+/// Whether `s` has the shape of a [`Timestamp`].
+fn timestamp(s: &str) -> bool {
+    let b = s.as_bytes();
+    let digits = |from: usize, to: usize| b[from..to].iter().all(u8::is_ascii_digit);
+    let two = |at: usize| (b[at] - b'0') * 10 + (b[at + 1] - b'0');
+    let shaped = b.len() >= 20
+        && digits(0, 4)
+        && b[4] == b'-'
+        && digits(5, 7)
+        && b[7] == b'-'
+        && digits(8, 10)
+        && b[10] == b'T'
+        && digits(11, 13)
+        && b[13] == b':'
+        && digits(14, 16)
+        && b[16] == b':'
+        && digits(17, 19);
+    shaped
+        && (1..=12).contains(&two(5))
+        && (1..=31).contains(&two(8))
+        && two(11) <= 23
+        && two(14) <= 59
+        && two(17) <= 59
+        && match &b[19..] {
+            [b'Z'] => true,
+            [b'.', fraction @ .., b'Z'] => {
+                (1..=9).contains(&fraction.len()) && fraction.iter().all(u8::is_ascii_digit)
+            }
+            _ => false,
+        }
+}
 
 /// Whether `s` is written in the base64url alphabet: `A-Z`, `a-z`, `0-9`, `-`, `_`.
 fn base64url(s: &str) -> bool {
