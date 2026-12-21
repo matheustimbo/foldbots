@@ -52,6 +52,10 @@ const TESTS: &[(&str, fn())] = &[
         "a_config_changed_during_the_run_is_reported",
         protect::a_config_changed_during_the_run_is_reported,
     ),
+    (
+        "the_reviewers_cases_land_and_are_listed_warn",
+        protect::the_reviewers_cases_land_and_are_listed_warn,
+    ),
     ("mcp_servers_are_stripped", inside::mcp_strip),
     ("stdio_passes_through", chain::stdio_passes_through),
     (

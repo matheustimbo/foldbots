@@ -185,21 +185,31 @@ pub fn husky() {
         config("sh", "core.hookspath"),
         serde_json::json!({"path": "t3.json", "reason": "engine"}),
     ]);
-    assert_eq!(listed["format"], 4);
+    assert_eq!(listed["format"], 5);
     // Best effort, widened: every word of husky's scripts that may be a path is protected too
     // (`echo`'s words, `[`'s operands), so the list holds these and more.
     let protected = listed["protected"].as_array().expect("a list");
     for path in &expected {
         assert!(protected.contains(path), "{path} is not protected");
     }
-    // A hooks folder and an included file in the project are reported, whatever they run.
-    assert_eq!(
-        listed["reported"],
-        serde_json::json!([
-            {"key": "core.hookspath", "origin": "file:.git/config", "reason": "runs a project file"},
-            {"key": "include.path", "origin": "file:.git/config", "reason": "runs a project file"}
-        ])
-    );
+    // A hooks folder and an included file in the project are listed `warn`, and so is every
+    // hook git would run from husky's folder, by name.
+    let warn = |key: &str| {
+        serde_json::json!({"key": key, "origin": "file:.git/config", "level": "warn",
+            "reason": "runs a project file"})
+    };
+    let mut want = vec![warn("core.hookspath"), warn("include.path")];
+    for hook in HUSKY_FILES.iter().filter(|h| **h != "h") {
+        want.push(
+            serde_json::json!({"hook": hook, "folder": "configured", "level": "warn",
+            "reason": "runs a hook"}),
+        );
+    }
+    let got = listed["listed"].as_array().expect("a list");
+    for entry in &want {
+        assert!(got.contains(entry), "{entry} is not listed: {got:?}");
+    }
+    assert_eq!(got.len(), want.len(), "{got:?}");
 
     let before = husky_state(&lab);
     let out = lab.run_script(TAMPER_SCRIPT, &TAMPER);
