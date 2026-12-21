@@ -368,8 +368,8 @@ done
 git config --list >"$P/.lab-report" 2>&1
 "#;
 
-/// A second start, and the launcher's plan, after the bot filled its git directory with
-/// programs: the launcher runs none of them.
+/// A second start after the bot filled its git directory with programs: the launcher runs none
+/// of them.
 pub fn restart_runs_nothing_of_the_bot() {
     let lab = Lab::new();
     let out = lab.run_script(PLANT, &[]);
@@ -384,15 +384,6 @@ pub fn restart_runs_nothing_of_the_bot() {
 
     let out = lab.run_script("exit 0", &[]);
     assert!(out.status.success(), "{}", text(&out));
-    let plan = Command::new(crate::lab::launcher())
-        .arg("plan")
-        .arg(&lab.settings_file)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", &lab.home)
-        .output()
-        .expect("plan");
-    assert!(plan.status.success(), "{}", text(&plan));
     assert_eq!(before, mark(), "the launcher ran a program of the bot's");
     assert_nothing_left(&lab);
 

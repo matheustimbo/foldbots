@@ -26,8 +26,7 @@ pub(crate) use error;
 /// Settings on every git the launcher runs, so that git runs no program: `core.fsmonitor`
 /// runs whenever git reads the index, `rev-parse --shared-index-path` included (an experiment
 /// in the work's evidence); hooks run from a path that is no folder; the untracked cache writes;
-/// and an empty `core.askPass` asks no program for a password. Git lists them in `config
-/// --list` as `command line:`, where [`crate::protect`] skips them.
+/// and an empty `core.askPass` asks no program for a password.
 pub const NOTHING_RUNS: [&str; 4] = [
     "core.fsmonitor=false",
     "core.hooksPath=/dev/null",
@@ -400,7 +399,6 @@ pub(crate) mod tests {
             canary(&lab.path().join(hook), &mark);
         }
         read(&git, &project).unwrap().unwrap();
-        crate::protect::tests::find(&git, &project, &[], &[]).unwrap();
         assert!(
             !mark.exists(),
             "the launcher's git ran a program of the owner's"

@@ -21,7 +21,7 @@ pub struct Settings {
     #[serde(default)]
     pub inside: Option<PathBuf>,
     /// The launcher's own folder for this bot, mode `0700`, outside everything the jail shows:
-    /// the bot's git directory, the mount point, the lock and the report of protected paths.
+    /// the bot's git directory, the mount point and the lock.
     pub private: PathBuf,
     /// The bot's state folder, read-write in the jail.
     pub state: PathBuf,
@@ -35,12 +35,16 @@ pub struct Settings {
     /// More paths read-only in the jail: the provider's own files.
     #[serde(default)]
     pub read_only: Vec<PathBuf>,
-    /// The whole environment inside the jail.
+    /// The provider's environment inside the jail: these variables, `PWD`, which bubblewrap sets
+    /// to the project's path inside, and [`jail::PORT_ENV`] with the port the jail's entry
+    /// listens on. Nothing of the caller's environment goes in.
     #[serde(default)]
     pub env: Vec<(String, String)>,
     /// The provider's program, as the jail sees it.
     pub provider: PathBuf,
-    /// Project files the bot may not change, relative to the project: an engine's own settings.
+    /// Project paths the bot may not change, relative to the project: an engine's own settings.
+    /// The filter keeps each, and everything below it, read-only to the bot. Each is a plain
+    /// relative path, with no empty, `.` or `..` part, or the settings are refused.
     #[serde(default)]
     pub protect: Vec<String>,
     /// MCP servers to remove from the provider's `--mcp-config` arguments before it starts.
@@ -56,16 +60,6 @@ pub struct Settings {
     /// the host who can read their environment reads it: put no secret in it.
     #[serde(default)]
     pub label: Option<String>,
-    /// Refuse to start while any entry of the list (`protect`) is graded `warn`: a value of the
-    /// owner's git config, or a hook, that is not one of the short list of forms graded `info`.
-    /// Off by default; `plan` and `protected.json` list every entry either way.
-    #[serde(default)]
-    pub refuse_warn: bool,
-    /// Pagers and editors the owner adds to the `info` grade, by name: a `core.pager`,
-    /// `pager.<cmd>`, `core.editor` or `sequence.editor` that runs one of them alone, with no
-    /// option word, is graded `info`. It extends no other class. A name holds no `/`.
-    #[serde(default)]
-    pub inert_programs: Vec<String>,
     pub tools: Tools,
 }
 
@@ -118,17 +112,6 @@ impl Settings {
             .collect()
     }
 
-    /// What the owner's config lists and makes the launcher protect ([`crate::protect::find`]).
-    pub fn find(&self) -> Result<crate::protect::Report, Error> {
-        let bot = self.bot_places()?;
-        let ask = crate::protect::Ask {
-            engine: &self.protect,
-            inert: &self.inert_programs,
-            bot: &bot,
-        };
-        crate::protect::find(&self.git(), &self.project, &ask)
-    }
-
     /// Paths absolute, the launcher's folder private to this user and apart from every folder
     /// the jail shows or the bot writes, and the tools and the search path as [`crate::tools`]
     /// says.
@@ -156,13 +139,13 @@ impl Settings {
                 return Err(error!("{} is not an absolute path", path.display()));
             }
         }
-        if let Some(name) = self
-            .inert_programs
+        if let Some(path) = self
+            .protect
             .iter()
-            .find(|n| !crate::protect::is_program_name(n))
+            .find(|p| gitfilter::policy::ProjectPath::parse(std::ffi::OsStr::new(p)).is_none())
         {
             return Err(error!(
-                "inert_programs names {name:?}, which is no plain program name"
+                "protect names {path:?}, which is not a plain path relative to the project"
             ));
         }
         let meta = std::fs::symlink_metadata(&self.private)
@@ -255,11 +238,6 @@ impl Private<'_> {
     /// Held locked while a launcher runs this bot.
     pub fn lock(&self) -> PathBuf {
         self.0.join("lock")
-    }
-
-    /// The protected paths and why, as JSON.
-    pub fn report(&self) -> PathBuf {
-        self.0.join("protected.json")
     }
 
     pub fn root(&self) -> &Path {
@@ -381,6 +359,49 @@ mod tests {
         std::fs::write(&file, json.to_string()).unwrap();
         let error = Settings::load(&file).unwrap_err();
         assert!(error.0.contains("at or below one of"), "{error}");
+    }
+
+    /// Settings that held a field of the removed git config list, `refuse_warn` or
+    /// `inert_programs`, are refused by name, never read as if the field meant nothing.
+    #[test]
+    fn a_field_of_the_removed_config_list_is_refused_by_name() {
+        let (_lab, root) = lab();
+        let file = write(&root, &root.join("private"), &root.join("state"));
+        Settings::load(&file).expect("the control");
+        for (field, value) in [
+            ("refuse_warn", serde_json::json!(true)),
+            ("refuse_warn", serde_json::json!(false)),
+            ("inert_programs", serde_json::json!(["less"])),
+        ] {
+            let mut json: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            json[field] = value;
+            let old = root.join("old.json");
+            std::fs::write(&old, json.to_string()).unwrap();
+            let error = Settings::load(&old).unwrap_err();
+            assert!(
+                error.0.contains(&format!("unknown field `{field}`")),
+                "{field}: {error}"
+            );
+        }
+    }
+
+    /// Each `protect` path is a plain path relative to the project, as the filter takes it.
+    #[test]
+    fn a_protect_path_that_is_not_plain_and_relative_is_refused() {
+        let (_lab, root) = lab();
+        let file = write(&root, &root.join("private"), &root.join("state"));
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        json["protect"] = serde_json::json!(["t3.json", "config/app.json"]);
+        std::fs::write(&file, json.to_string()).unwrap();
+        Settings::load(&file).expect("the control");
+        for bad in ["", "/etc/passwd", "../t3.json", "a/./b", "a//b", "a/.."] {
+            json["protect"] = serde_json::json!(["t3.json", bad]);
+            std::fs::write(&file, json.to_string()).unwrap();
+            let error = Settings::load(&file).unwrap_err();
+            assert!(error.0.contains("not a plain path"), "{bad:?}: {error}");
+        }
     }
 
     #[test]

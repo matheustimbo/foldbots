@@ -23,7 +23,6 @@ mod jailprobe;
 mod lab;
 mod lifecycle;
 mod procs;
-mod protect;
 mod routes;
 mod trust;
 
@@ -43,19 +42,11 @@ const TESTS: &[(&str, fn())] = &[
         inside::history_linked_worktree,
     ),
     ("history_inside_a_plain_folder", inside::history_plain),
-    ("husky_hooks_path_is_protected_and_listed", inside::husky),
     (
-        "reported_values_stop_the_start_only_when_asked",
-        protect::reported_values_stop_the_start_only_when_asked,
+        "engine_files_stay_read_only",
+        inside::engine_files_stay_read_only,
     ),
-    (
-        "a_config_changed_during_the_run_is_reported",
-        protect::a_config_changed_during_the_run_is_reported,
-    ),
-    (
-        "the_reviewers_cases_land_and_are_listed_warn",
-        protect::the_reviewers_cases_land_and_are_listed_warn,
-    ),
+    ("provider_environment", inside::provider_environment),
     ("mcp_servers_are_stripped", inside::mcp_strip),
     ("stdio_passes_through", chain::stdio_passes_through),
     (

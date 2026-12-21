@@ -1,12 +1,13 @@
-//! The git the launcher runs on the host, before the bot starts: it reads the owner's config and
-//! runs none of the programs that config names, and nothing of the launcher's caller changes
-//! what it reads.
+//! The git the launcher runs on the host, before the bot starts: it reads the owner's repository
+//! and runs none of the programs the owner's config names, and nothing of the launcher's caller
+//! changes what it reads.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Output};
+use std::time::Duration;
 
-use crate::lab::{Lab, assert_nothing_left, launcher, text};
+use crate::lab::{Lab, assert_nothing_left, finish, text};
 
 /// A program that leaves a line in the lab's mark file each time it runs.
 fn canary(lab: &Lab, name: &str) -> String {
@@ -23,22 +24,9 @@ fn canary(lab: &Lab, name: &str) -> String {
     path.display().to_string()
 }
 
-/// `foldbots-launch plan` with the lab's environment and `extra` on top.
-pub fn plan(lab: &Lab, extra: &[(&str, &str)]) -> Output {
-    lab.write_settings();
-    let mut command = Command::new(launcher());
-    lab.host_env(&mut command, "/usr/bin:/bin");
-    command
-        .envs(extra.iter().copied())
-        .arg("plan")
-        .arg(&lab.settings_file)
-        .output()
-        .expect("plan")
-}
-
-/// The owner's config names a file system monitor, a pager, an editor and a hooks folder. `plan`
-/// and `run` read the owner's repository with git, and git reads the index there, which starts
-/// the monitor: none of them runs. The control is the owner's own `git status`.
+/// The owner's config names a file system monitor, a pager, an editor and a hooks folder. `run`
+/// reads the owner's repository with git, and git reads the index there, which starts the
+/// monitor: none of them runs. The control is the owner's own `git status`.
 pub fn owner_programs_never_run() {
     let lab = Lab::new();
     let monitor = canary(&lab, "monitor");
@@ -60,12 +48,10 @@ pub fn owner_programs_never_run() {
     ] {
         lab.git_ok(&lab.project, &["config", key, value]);
     }
-    let out = plan(&lab, &[]);
-    assert!(out.status.success(), "{}", text(&out));
     let out = lab.run_script("exit 0", &[]);
     assert!(out.status.success(), "{}", text(&out));
     let fired = fs::read_to_string(&lab.mark).unwrap_or_default();
-    println!("  fired by plan and run: {}", fired.lines().count());
+    println!("  fired by run: {}", fired.lines().count());
     assert!(
         fired.is_empty(),
         "the launcher ran the owner's programs: {fired}"
@@ -79,9 +65,29 @@ pub fn owner_programs_never_run() {
     );
 }
 
+/// What the bot sees of the owner's repository: its branch and history.
+const VIEW: &str = r#"
+cd "$P" || exit 90
+{ git branch --show-current; git log --format=%s; } >"$P/.lab-report" 2>&1
+"#;
+
+/// The launcher run to its end with the lab's environment and `extra` on top, and what the bot
+/// saw of the owner's repository.
+fn view(lab: &Lab, extra: &[(&str, &str)]) -> (Output, String) {
+    let _ = fs::remove_file(lab.report());
+    let child = lab
+        .launch(&["-c", VIEW])
+        .envs(extra.iter().copied())
+        .spawn()
+        .expect("start the launcher");
+    let out = finish(child, Duration::from_secs(120));
+    (out, lab.read_report())
+}
+
 /// Variables of the launcher's caller that would point git at other config, another repository
-/// or more settings change nothing `plan` reads. The control is the same variables on the
-/// owner's own git, where each one changes what it reads.
+/// or more settings change nothing the launcher reads of the owner's repository: the bot sees
+/// the same branch and history. The control is the same variables on the owner's own git, where
+/// each one changes what it reads.
 pub fn a_callers_git_variables_change_nothing() {
     let lab = Lab::new();
     fs::write(
@@ -99,25 +105,20 @@ pub fn a_callers_git_variables_change_nothing() {
         &[("GIT_CONFIG_GLOBAL", "/dev/null")],
         &[
             ("GIT_CONFIG_COUNT", "1"),
-            ("GIT_CONFIG_KEY_0", "core.hooksPath"),
-            ("GIT_CONFIG_VALUE_0", "injected"),
+            ("GIT_CONFIG_KEY_0", "core.worktree"),
+            ("GIT_CONFIG_VALUE_0", "/nonexistent"),
         ],
-        &[("GIT_CONFIG_PARAMETERS", "'alias.more'='!./more.sh'")],
+        &[("GIT_CONFIG_PARAMETERS", "'core.worktree'='/nonexistent'")],
         &[("GIT_DIR", other)],
         &[("HOME", "/nonexistent")],
     ];
-    let base = plan(&lab, &[]);
-    assert!(base.status.success(), "{}", text(&base));
-    let base = String::from_utf8_lossy(&base.stdout).into_owned();
-    // `scripts/lint.sh` does not exist, so its first missing part is what is protected.
-    assert!(
-        base.contains(r#"{"path":"scripts","reason":"config","key":"alias.lint""#),
-        "{base}"
-    );
+    let (out, base) = view(&lab, &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(base, "main\ninitial\n", "the bot's view");
     for extra in variables {
-        let out = plan(&lab, extra);
+        let (out, seen) = view(&lab, extra);
         assert!(out.status.success(), "{extra:?}: {}", text(&out));
-        assert_eq!(String::from_utf8_lossy(&out.stdout), base, "{extra:?}");
+        assert_eq!(seen, base, "{extra:?}");
 
         let mut control = Command::new(crate::lab::GIT);
         lab.host_env(&mut control, "/usr/bin:/bin");
@@ -135,6 +136,7 @@ pub fn a_callers_git_variables_change_nothing() {
             "control: {extra:?} changed nothing the owner's git reads"
         );
     }
+    assert_nothing_left(&lab);
 }
 
 /// A `fusermount3` planted in the project, first in the launcher's caller's `PATH`, as a
