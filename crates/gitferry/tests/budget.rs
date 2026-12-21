@@ -17,7 +17,8 @@ async fn a_pack_that_landed_before_its_ref_lost_a_race_is_charged() {
     let mut lab = Lab::new();
     lab.bot_commit("work", &[("a", b"a\n")]);
     let main = lab.owner_git(&["rev-parse", "main"]);
-    // The bot's other import of the same branch wins after this one's pack is in.
+    // The bot's other import of the same branch wins after this one's pack is in, at the update
+    // itself: the ref then holds neither value, and what this update did is unknown.
     lab.wrap_git(&format!(
         "case \" $* \" in *\" update-ref \"*) '{}' update-ref refs/foldbots/green/work {main} ;; esac",
         lab.git.display()
@@ -28,7 +29,7 @@ async fn a_pack_that_landed_before_its_ref_lost_a_race_is_charged() {
     assert!(
         matches!(
             first.verdict,
-            Verdict::Refused(Reason::Git(broker::GitError::Moved))
+            Verdict::Unknown(Reason::Git(broker::GitError::Failed))
         ),
         "{first:?}"
     );

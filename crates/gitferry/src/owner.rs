@@ -142,8 +142,17 @@ impl Owner<'_> {
         name: &str,
         deadline: Instant,
     ) -> Result<Option<CommitId>, Error> {
-        let output = self
-            .git()
+        self.read_ref_with(self.git(), name, deadline)
+    }
+
+    /// [`Owner::read_ref`] by `git`, which says how it is stopped.
+    fn read_ref_with(
+        &self,
+        git: Git<'_>,
+        name: &str,
+        deadline: Instant,
+    ) -> Result<Option<CommitId>, Error> {
+        let output = git
             .args([
                 "for-each-ref",
                 "--format=%(refname)%00%(objectname)%00%(symref)",
@@ -255,10 +264,11 @@ impl Owner<'_> {
     }
 
     /// Sets `name` to `new` if it still holds `old` (`None`: if it does not exist), never through
-    /// a symbolic ref. Stopped at its deadline gently, so a git that can removes its lock; whether
-    /// the ref moved is then read again. A lock still there after a failure is
-    /// [`Error::Locked`]. Once the update has started, a ref that cannot be read again is
-    /// [`Error::Failed`]: it may have moved.
+    /// a symbolic ref. Stopped at its deadline gently, so a git that can removes its lock. A git
+    /// that does not end well is judged by the ref, read again gently, so a caller that left does
+    /// not skip the look: `new` there is success, whatever git said; `old` is git's failure, or
+    /// [`Error::Locked`] while a lock stands; anything else, or a ref that cannot be read, is
+    /// [`Error::Failed`], since the update may have landed before something else moved the ref.
     pub(crate) fn update_ref(
         &self,
         name: &str,
@@ -275,31 +285,32 @@ impl Owner<'_> {
             .args([new.as_str(), old_value])
             .gently()
             .run(None, deadline);
-        let after = Instant::now() + limits::GRACE;
-        let now = || {
-            self.read_ref(name, after).map_err(|error| {
+        if output.as_ref().is_ok_and(Output::ok) {
+            return Ok(());
+        }
+        let now = self
+            .read_ref_with(self.git().gently(), name, Instant::now() + limits::GRACE)
+            .map_err(|error| {
                 Error::Failed(format!(
                     "the namespaced ref could not be read once its update started: {error}"
                 ))
-            })
-        };
+            })?;
+        if now.as_ref() == Some(new) {
+            return Ok(());
+        }
+        if now.as_ref() != old {
+            return Err(Error::Failed(
+                "the namespaced ref holds neither what the import read nor its commit once its \
+                 update ended: the update may have landed before something else moved it"
+                    .into(),
+            ));
+        }
+        if self.locked(name) {
+            return Err(Error::Locked);
+        }
         match output {
-            Ok(output) if output.ok() => Ok(()),
-            Ok(output) => {
-                if now()?.as_ref() != old {
-                    return Err(Error::Moved);
-                }
-                if self.locked(name) {
-                    return Err(Error::Locked);
-                }
-                Self::checked(output, "the namespaced ref was not set").map(drop)
-            }
-            Err(stopped) => match now()? {
-                Some(now) if now == *new => Ok(()),
-                _ if self.locked(name) => Err(Error::Locked),
-                now if now.as_ref() == old => Err(Error::from(stopped)),
-                _ => Err(Error::Moved),
-            },
+            Ok(output) => Self::checked(output, "the namespaced ref was not set").map(drop),
+            Err(stopped) => Err(Error::from(stopped)),
         }
     }
 
@@ -506,8 +517,11 @@ mod tests {
         set(&a, None).expect("create");
         // Another import moved it from `a` to `b` after this one read `a`.
         set(&b, Some(&a)).expect("move");
-        assert_eq!(set(&c, Some(&a)), Err(Error::Moved));
-        assert_eq!(set(&c, None), Err(Error::Moved));
+        // Lost at the update itself: the ref holds neither value, so what the update did is
+        // unknown.
+        for old in [Some(&a), None] {
+            assert!(matches!(set(&c, old), Err(Error::Failed(_))), "{old:?}");
+        }
         assert_eq!(owner.read_ref(name, deadline()), Ok(Some(b)));
     }
 }

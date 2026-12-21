@@ -301,8 +301,8 @@ pub fn import(
     owner
         .update_ref(&name, &import.commit, old.as_ref(), kind, end)
         .map_err(|error| match error {
-            // Each says the ref did not move, and allows for objects left in the store.
-            Error::Moved | Error::Locked | Error::Failed(_) => error,
+            // Each allows for objects left in the store.
+            Error::Locked | Error::Failed(_) => error,
             error if written => Error::Failed(format!(
                 "{error}, after the objects reached the owner's store, where they stay unreachable"
             )),

@@ -15,8 +15,9 @@ pub enum Error {
     /// Nothing of the owner's changed.
     #[error("not a fast-forward")]
     NotFastForward,
-    /// The namespaced ref did not move: it no longer held what the import read. The owner's store
-    /// may hold the import's objects, unreachable, if they were received before the update lost.
+    /// The namespaced ref did not move: it no longer held what the import read when the import
+    /// looked last, before its objects were received. A ref found moved once the update has
+    /// started is [`Error::Failed`]: the update may have landed first.
     #[error("the ref moved")]
     Moved,
     /// The namespaced ref is locked: a git holds its lock, or a git that was killed while it held

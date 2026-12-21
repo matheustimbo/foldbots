@@ -134,7 +134,10 @@
 //! set by compare-and-swap on its old value, never through a symbolic ref. The ref and its lock are
 //! read again just before the receive, so a pack is not moved in for an update that can no longer
 //! succeed; the pack's bytes go to the broker's [`broker::Charge`] once it is in the store,
-//! whatever follows. A race lost after the receive (`Moved`) leaves the pack: this crate does not
+//! whatever follows. A git that runs the update and does not end well, by an exit code or a
+//! signal, is judged by the ref, read again: the import's commit there is success, the value the
+//! import read is the update's failure (`Locked` while a lock stands), and anything else is
+//! `Failed`. A race lost after the receive (`Failed`) leaves the pack: this crate does not
 //! remove a pack from a live store, where another import or the owner's own git may already rely on
 //! its objects; git's own `gc` and `prune` drop what no ref reaches, and the bytes were charged.
 //! Once something was written, an import that fails, a deadline included, is `Failed`, never an

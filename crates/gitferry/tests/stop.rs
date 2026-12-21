@@ -424,3 +424,94 @@ async fn the_broker_logs_a_ref_unread_after_the_update_as_unknown() {
     );
     assert_eq!(lab.imported("work").as_deref(), Some(side.as_str()));
 }
+
+/// A wrapped git whose `update-ref` runs `first`, then the real update, then ends with `end`:
+/// it fails or dies after the ref moved.
+fn update_lands_then(lab: &mut Lab, first: &str, end: &str) {
+    lab.wrap_git(&format!(
+        "case \" $* \" in *\" update-ref \"*) {first}; '{git}' \"$@\"; {end} ;; esac",
+        git = lab.git.display(),
+    ));
+}
+
+/// How a git that moved the ref may still end badly: an exit code, or a signal.
+const BAD_ENDS: [&str; 2] = ["exit 1", "kill -KILL $$"];
+
+#[test]
+fn an_update_that_lands_and_then_fails_or_dies_is_imported() {
+    for end in BAD_ENDS {
+        let mut lab = Lab::new();
+        let commit = lab.bot_commit("work", &[("a", b"a\n")]);
+        update_lands_then(&mut lab, ":", end);
+        let result = lab.import("work", false);
+        assert!(result.is_ok(), "{end}: {result:?}");
+        assert_eq!(
+            lab.imported("work").as_deref(),
+            Some(commit.as_str()),
+            "{end}"
+        );
+    }
+}
+
+#[test]
+fn a_caller_that_leaves_while_a_landed_update_fails_still_gets_the_ref_read() {
+    let mut lab = Lab::new();
+    let commit = lab.bot_commit("work", &[("a", b"a\n")]);
+    let mark = lab.root.join("updating");
+    update_lands_then(
+        &mut lab,
+        &format!("touch '{}'; sleep 1", mark.display()),
+        "exit 1",
+    );
+    let caller = lab.caller();
+    let flag = caller.cancel.clone();
+    let leaving = std::thread::spawn(move || {
+        while !mark.exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        flag.store(true, Ordering::SeqCst);
+    });
+    let result = lab.import_with("green", "work", false, &caller);
+    leaving.join().expect("thread");
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(lab.imported("work").as_deref(), Some(commit.as_str()));
+}
+
+#[test]
+fn a_ref_that_holds_neither_value_after_a_failed_update_is_failed() {
+    for end in BAD_ENDS {
+        let mut lab = Lab::new();
+        lab.bot_commit("work", &[("a", b"a\n")]);
+        let main = lab.owner_git(&["rev-parse", "main"]);
+        // The update lands, and another git moves the ref on before this one ends: the import
+        // cannot tell what its update did.
+        lab.wrap_git(&format!(
+            "case \" $* \" in *\" update-ref \"*)
+               '{git}' \"$@\"; '{git}' update-ref refs/foldbots/green/work {main}; {end} ;;
+             esac",
+            git = lab.git.display(),
+        ));
+        let result = lab.import("work", false);
+        assert!(matches!(result, Err(Error::Failed(_))), "{end}: {result:?}");
+        assert_eq!(
+            lab.imported("work").as_deref(),
+            Some(main.as_str()),
+            "{end}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_broker_logs_an_update_that_landed_and_then_died_as_allowed() {
+    let mut lab = Lab::new();
+    let commit = lab.bot_commit("work", &[("a", b"a\n")]);
+    update_lands_then(&mut lab, ":", "kill -KILL $$");
+    let broker = lab.wired(
+        r#"{"mode":"approve_push"}"#,
+        lab.settings(),
+        broker::Timing::default(),
+    );
+    let decision = support::wired::import(&broker, "work").await;
+    assert_eq!(decision.verdict, broker::Verdict::Allowed, "{decision:?}");
+    assert_eq!(lab.imported("work").as_deref(), Some(commit.as_str()));
+}
