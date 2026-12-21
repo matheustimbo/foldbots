@@ -44,12 +44,14 @@ impl std::error::Error for McpError {}
 
 /// Returns `args` with every server named in `strip` removed from each `--mcp-config` value.
 ///
-/// A value follows `--mcp-config` as the next arguments up to one that starts with `-`, as a
-/// variadic option takes them, or comes in one argument as `--mcp-config=VALUE`, which bare
-/// arguments after it extend the same way. Each must be a JSON object; its `mcpServers` object
-/// loses the named keys and the rest is passed on. A flag with no value after it stops the start,
-/// as does a value that is not such an object. The flag and the server names match by their exact
-/// bytes. With nothing to strip, the arguments pass unchanged and unread.
+/// The provider is assumed to read `--mcp-config` as a variadic option: a value follows the
+/// flag as the next arguments up to one that starts with `-`, or comes in one argument as
+/// `--mcp-config=VALUE`, which bare arguments after it extend the same way. Each must be a JSON object; its `mcpServers` object loses the named keys and the
+/// rest is passed on. A flag with no value after it stops the start, as does a value that is not
+/// such an object. Options end at `--`: what follows is the provider's operands, passed as they
+/// are, a `--mcp-config` among them included. The flag and the server names match by their
+/// exact bytes. With nothing to strip, the arguments pass unchanged and unread. A provider that
+/// reads its options another way (one value per flag, or options after `--`) is not covered.
 pub fn strip_servers(args: &[String], strip: &[String]) -> Result<Vec<String>, McpError> {
     if strip.is_empty() {
         return Ok(args.to_vec());
@@ -64,6 +66,10 @@ pub fn strip_servers(args: &[String], strip: &[String]) -> Result<Vec<String>, M
         let bare = !arg.starts_with('-');
         if let Some(flag) = owed.filter(|_| !(in_values && bare)) {
             return Err(McpError::NoValue(flag));
+        }
+        if arg == "--" {
+            out.extend(args.iter().skip(at).cloned());
+            return Ok(out);
         }
         if arg == FLAG {
             owed = Some(at);
@@ -196,6 +202,21 @@ mod tests {
             refused(&["--MCP-CONFIG", BOTH]).expect("not the flag"),
             args(&["--MCP-CONFIG", BOTH]),
             "names match by their exact bytes"
+        );
+    }
+
+    /// After `--` every argument is the provider's operand: none is the flag or its value, and
+    /// all pass as they are. A flag right before `--` still has no value.
+    #[test]
+    fn scanning_stops_at_the_end_of_options() {
+        let out = strip(&["--mcp-config", BOTH, "--", "--mcp-config", "not json"]);
+        assert_eq!(servers(&out[1]), ["own"]);
+        assert_eq!(out[2..], args(&["--", "--mcp-config", "not json"]));
+        let out = strip(&["--", "--mcp-config", BOTH]);
+        assert_eq!(out, args(&["--", "--mcp-config", BOTH]));
+        assert_eq!(
+            strip_servers(&args(&["--mcp-config", "--", BOTH]), &args(&["engine"])),
+            Err(McpError::NoValue(0))
         );
     }
 
