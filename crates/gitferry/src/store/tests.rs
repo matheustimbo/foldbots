@@ -224,7 +224,7 @@ fn store_xdev_probe() {
         .filter(|n| n.starts_with(PREFIX))
         .collect();
     assert!(left.is_empty(), "{left:?}");
-    std::fs::write(objects.join("pack/probe-ran"), "").expect("mark");
+    std::fs::write(objects.join("../probe-ran"), "").expect("mark");
 }
 
 #[test]
@@ -235,7 +235,8 @@ fn a_staging_folder_on_another_filesystem_is_refused() {
     let script = "mount -t tmpfs lab \"$1/objects/pack\" || exit 1\n\
                   exec \"$2\" --exact store::tests::store_xdev_probe --ignored --quiet";
     if crate::mounts::in_namespace("FOLDBOTS_STORE_PROBE", dir.path(), script) {
-        // The mark went to the mount, gone with the namespace: the probe left nothing here.
+        // The probe's mark is outside the mount: it ran, and left nothing in the store.
+        assert!(dir.path().join("probe-ran").exists(), "the probe ran");
         assert_eq!(listing(&objects.join("pack")), Vec::<String>::new());
         assert_eq!(listing(&objects), ["pack"]);
     }

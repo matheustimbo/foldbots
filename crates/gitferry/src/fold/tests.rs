@@ -158,6 +158,8 @@ fn casefold_probe() {
     }
     eprintln!("{folded} code points open an ASCII name here");
     assert!(folded > 0);
+    // Outside the mount, so the test that ran this sees it.
+    std::fs::write(dir.join("../../probe-ran"), "").expect("mark");
     assert!(
         wrong.is_empty(),
         "{} not folded: {:?}",
@@ -175,5 +177,7 @@ fn a_casefold_filesystem_opens_no_name_the_fold_reads_otherwise() {
                   mkdir \"$1/cf/f\" && chattr +F \"$1/cf/f\" || exit 77\n\
                   FOLDBOTS_CASEFOLD_PROBE=\"$1/cf/f\" exec \"$2\" --exact \
                   fold::tests::casefold_probe --ignored --quiet --nocapture";
-    crate::mounts::in_namespace("FOLDBOTS_CASEFOLD_DIR", dir.path(), script);
+    if crate::mounts::in_namespace("FOLDBOTS_CASEFOLD_DIR", dir.path(), script) {
+        assert!(dir.path().join("probe-ran").exists(), "the probe ran");
+    }
 }

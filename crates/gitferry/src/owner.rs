@@ -13,7 +13,7 @@ use crate::botdir::HashKind;
 use crate::error::Error;
 use crate::limits;
 use crate::quarantine::FSCK_ERRORS;
-use crate::run::{Base, Git, Output};
+use crate::run::{Base, Git, Output, RunError};
 use crate::store::{Landed, Shared, Staging};
 
 /// The flags of every push, each switching off something the owner's config could add to it
@@ -103,7 +103,11 @@ impl Owner<'_> {
             .arg("for-each-ref")
             .arg(format!("--format={format}"))
             .args(prefixes)
-            .run(None, deadline)?;
+            .run(None, deadline)
+            .map_err(|error| match error {
+                RunError::Overflow => Error::OwnerBound,
+                error => Error::from(error),
+            })?;
         let output = Self::checked(output, "the owner's refs")?;
         let mut names: Vec<String> = String::from_utf8_lossy(&output.stdout)
             .lines()
@@ -394,10 +398,11 @@ mod tests {
         for name in ["home", "hooks"] {
             std::fs::create_dir(dir.path().join(name)).expect("mkdir");
         }
-        // Where CI names the git it built, never the system's (see `tests/support`).
+        // Where CI names the git it built and its version, that git, never the system's (as
+        // `tests/support` does).
+        let version = std::env::var("FOLDBOTS_GITFERRY_GIT_VERSION").ok();
         assert!(
-            std::env::var_os("FOLDBOTS_GITFERRY_GIT_VERSION").is_none()
-                || std::env::var_os("FOLDBOTS_GITFERRY_GIT").is_some(),
+            version.is_none() || std::env::var_os("FOLDBOTS_GITFERRY_GIT").is_some(),
             "FOLDBOTS_GITFERRY_GIT_VERSION is set and FOLDBOTS_GITFERRY_GIT is not"
         );
         let git = std::env::var_os("FOLDBOTS_GITFERRY_GIT")
@@ -409,6 +414,18 @@ mod tests {
                     .find(|p| p.is_file())
             })
             .expect("git in FOLDBOTS_GITFERRY_GIT, /usr/bin, /usr/local/bin or /bin");
+        if let Some(version) = version {
+            let said = std::process::Command::new(&git)
+                .arg("version")
+                .env_clear()
+                .output()
+                .expect("git version");
+            assert_eq!(
+                String::from_utf8_lossy(&said.stdout).trim(),
+                format!("git version {version}"),
+                "FOLDBOTS_GITFERRY_GIT_VERSION names the git this suite must run"
+            );
+        }
         let base = Base {
             git,
             path: "/usr/bin:/bin".into(),

@@ -162,6 +162,15 @@ impl Policy {
                 .into_iter()
                 .filter(|(_, granted)| !granted.is_empty())
                 .collect();
+            if let Some(other) = bots
+                .keys()
+                .find(|other: &&BotId| other.as_str().eq_ignore_ascii_case(&name))
+            {
+                return Err(PolicyError::Invalid(format!(
+                    "bots {other} and {name:?}: two bots' names may not differ only in letter \
+                     case, which a filesystem that ignores case reads as one namespace"
+                )));
+            }
             let git = GitRule::parse(&name, bot.git)?;
             bots.insert(
                 BotId::new(name),
@@ -305,6 +314,30 @@ mod tests {
         let p = ProjectId::parse("p").expect("id");
         assert_eq!(green.launch_budget, 1);
         assert!(green.may(&p, Access::Read) && !green.may(&p, Access::Launch));
+    }
+
+    #[test]
+    fn two_bots_whose_names_differ_only_in_case_are_refused() {
+        // On a filesystem that ignores case, `Green` and `green` would share one namespace.
+        let bots = |names: &[&str]| {
+            let entries: Vec<String> = names
+                .iter()
+                .map(|n| format!(r#""{n}":{{"launch_budget":1,"projects":{{}}}}"#))
+                .collect();
+            parse(&format!(
+                r#"{{"format":1,"revision":1,"bots":{{{}}}}}"#,
+                entries.join(",")
+            ))
+        };
+        for names in [&["Green", "green"][..], &["a-B_1", "A-b_1", "x"]] {
+            let refused = bots(names);
+            assert!(
+                matches!(&refused, Err(PolicyError::Invalid(why)) if why.contains("case")),
+                "{names:?}: {refused:?}"
+            );
+        }
+        assert!(bots(&["Green", "blue"]).is_ok());
+        assert!(bots(&["green", "green-1"]).is_ok());
     }
 
     /// Reads in a thread, so a read that blocks fails the test instead of hanging it.

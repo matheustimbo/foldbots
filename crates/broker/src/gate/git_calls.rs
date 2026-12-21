@@ -313,8 +313,10 @@ fn commit_of(action: &GitAction) -> &CommitId {
     }
 }
 
-/// The verdict of an action that failed once sent: refused when the port says nothing changed,
-/// unknown otherwise.
+/// The verdict of an action that failed once sent: unknown when it may have changed anything
+/// ([`GitError::Failed`]) or the port did not answer in time, refused otherwise. A refusal left
+/// every ref and the remote as they were; after [`GitError::Moved`] or [`GitError::Locked`] the
+/// owner's store may hold the import's objects, unreachable.
 fn outcome(reason: Reason) -> Verdict {
     match reason {
         Reason::Git(GitError::Failed) | Reason::Deadline => Verdict::Unknown(reason),

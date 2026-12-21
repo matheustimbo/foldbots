@@ -65,6 +65,49 @@ fn last_git(lab: &Lab) -> String {
 }
 
 #[test]
+fn an_owner_with_more_refs_than_the_bound_is_a_refusal_of_its_own() {
+    let mut lab = Lab::new();
+    lab.bot_commit("work", &[("a", b"a\n")]);
+    let main = lab.owner_git(&["rev-parse", "main"]);
+    for n in 0..20 {
+        lab.owner_git(&["update-ref", &format!("refs/heads/b{n}"), &main]);
+    }
+    // 21 branches of 41 bytes a line are past 512 bytes; the bot's three objects are not.
+    lab.limits = Limits {
+        output: 512,
+        ..lab.limits
+    };
+    let before = lab.snapshot();
+    assert_eq!(lab.import("work", false), Err(Error::OwnerBound));
+    lab.assert_untouched(&before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_broker_logs_an_owner_past_the_bound_as_such() {
+    let mut lab = Lab::new();
+    lab.bot_commit("work", &[("a", b"a\n")]);
+    let main = lab.owner_git(&["rev-parse", "main"]);
+    for n in 0..20 {
+        lab.owner_git(&["update-ref", &format!("refs/heads/b{n}"), &main]);
+    }
+    lab.limits = Limits {
+        output: 512,
+        ..lab.limits
+    };
+    let broker = lab.wired(
+        r#"{"mode":"approve_push"}"#,
+        lab.settings(),
+        broker::Timing::default(),
+    );
+    let decision = support::wired::import(&broker, "work").await;
+    assert_eq!(
+        decision.verdict,
+        broker::Verdict::Refused(broker::Reason::Git(broker::GitError::OwnerBound)),
+        "{decision:?}"
+    );
+}
+
+#[test]
 fn output_past_the_bound_refuses_the_import() {
     let mut lab = Lab::new();
     let files: Vec<(String, Vec<u8>)> = (0..40)
@@ -381,5 +424,5 @@ fn a_namespace_listing_past_the_bound_is_an_error() {
         output: 200,
         ..lab.limits
     };
-    assert!(matches!(lab.namespace("b0"), Err(Error::Refused(_))));
+    assert_eq!(lab.namespace("b0"), Err(Error::OwnerBound));
 }

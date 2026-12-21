@@ -68,3 +68,41 @@ fn a_protected_path_that_climbs_is_refused_when_the_port_is_built() {
         );
     }
 }
+
+#[test]
+fn an_import_time_not_above_the_owners_window_is_refused_and_no_sum_overflows() {
+    let lab = Lab::new();
+    let deadline = Duration::from_secs(3600);
+    for (import_time, owner_time) in [
+        (Duration::from_secs(30), Duration::from_secs(30)),
+        (Duration::from_secs(10), Duration::from_secs(30)),
+    ] {
+        let settings = Settings {
+            limits: Limits {
+                import_time,
+                owner_time,
+                ..Limits::DEFAULT
+            },
+            ..lab.settings()
+        };
+        assert!(
+            matches!(
+                Ferry::new(settings, HashMap::new(), deadline),
+                Err(gitferry::Unfit::ShortImport { .. })
+            ),
+            "{import_time:?} {owner_time:?}"
+        );
+    }
+    let huge = Settings {
+        limits: Limits {
+            owner_time: Duration::MAX - Duration::from_secs(1),
+            import_time: Duration::MAX,
+            ..Limits::DEFAULT
+        },
+        ..lab.settings()
+    };
+    assert!(matches!(
+        Ferry::new(huge, HashMap::new(), deadline),
+        Err(gitferry::Unfit::ShortDeadline { .. })
+    ));
+}

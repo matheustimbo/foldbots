@@ -281,13 +281,23 @@ pub enum GitError {
     #[error("the ref moved")]
     Moved,
     /// The bot's ref in the owner's repository is locked, by a git that holds it or by a lock file
-    /// a killed git left. Every later import of that branch meets it until the owner removes the
-    /// lock file, which the tool names in its docs; the tool never removes one.
-    #[error("the branch is locked")]
+    /// a killed git left; in a reftable repository the lock is the whole repository's. Every
+    /// later import of that branch meets it until the lock goes. The owner removes a lock file,
+    /// which the tool names in its docs, only after checking that no git runs in the repository;
+    /// the tool never removes one.
+    #[error(
+        "the branch is locked: a running git may hold the lock; check that none runs in the \
+         owner's repository before removing the lock file"
+    )]
     Locked,
     /// The owner's repository has no remote by that name.
     #[error("no such remote")]
     NoRemote,
+    /// The owner's repository is past a bound the tool reads it within: it has more refs than
+    /// the tool's bound on a git's output lists. Nothing changed; the bot's commits were not
+    /// the reason.
+    #[error("the owner's repository has more refs than the tool lists")]
+    OwnerBound,
     /// Anything else, a deadline once the work wrote to the owner's repository or the remote
     /// included. It may have changed something.
     #[error("the git work failed")]
@@ -443,6 +453,15 @@ impl Git for NoGit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_locked_branch_tells_the_owner_a_running_git_may_hold_it() {
+        let said = GitError::Locked.to_string();
+        assert!(
+            said.contains("running git") && said.contains("check"),
+            "{said}"
+        );
+    }
 
     #[test]
     fn a_branch_name_is_plain_parts() {

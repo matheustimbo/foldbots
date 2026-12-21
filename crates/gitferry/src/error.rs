@@ -24,11 +24,19 @@ pub enum Error {
     /// may hold the import's objects, unreachable, when the lock was met after they were
     /// received. This tool never removes a lock: once no git runs in the repository, the owner
     /// removes `refs/foldbots/<bot>/<branch>.lock` under the git directory
-    /// (`reftable/tables.list.lock` in a reftable repository).
-    #[error("the bot's branch is locked in the owner's repository")]
+    /// (`reftable/tables.list.lock` in a reftable repository, which locks the whole repository
+    /// and may be a running git's).
+    #[error(
+        "the bot's branch is locked in the owner's repository: a running git may hold the lock; \
+         check that none runs there before removing the lock file"
+    )]
     Locked,
     #[error("no such remote")]
     NoRemote,
+    /// A listing of the owner's refs is past [`crate::Limits::output`]: the owner has more refs
+    /// than this tool reads. Nothing changed.
+    #[error("the owner's refs are past the bound on output")]
+    OwnerBound,
     /// The git this tool was given is older than [`crate::ferry::OLDEST_GIT`], or says no
     /// version.
     #[error("git is older than the oldest this tool runs")]
@@ -63,6 +71,7 @@ impl From<Error> for GitError {
             Error::Moved => GitError::Moved,
             Error::Locked => GitError::Locked,
             Error::NoRemote => GitError::NoRemote,
+            Error::OwnerBound => GitError::OwnerBound,
             Error::OldGit => GitError::OldGit,
             Error::Deadline => GitError::Deadline,
             Error::Failed(_) => GitError::Failed,

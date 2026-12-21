@@ -73,6 +73,14 @@ pub enum Unfit {
     /// import would end with [`GitError::Deadline`].
     #[error("a git call's deadline of {given:?} is shorter than the {needed:?} an import needs")]
     ShortDeadline { given: Duration, needed: Duration },
+    /// The time an import may take is not longer than the part of it kept for the owner's
+    /// repository ([`crate::Limits::import_time`], [`crate::Limits::owner_time`]): no import
+    /// would have time for its checks.
+    #[error("an import's {import_time:?} is not longer than the {owner_time:?} kept for the owner")]
+    ShortImport {
+        import_time: Duration,
+        owner_time: Duration,
+    },
     /// A place's protected path has a part that climbs (`..`): it names no path of the work
     /// tree, and every report would be refused.
     #[error("the protected path {path:?} has a part that climbs (..)")]
@@ -88,7 +96,16 @@ impl Ferry {
         places: HashMap<(BotId, ProjectId), Place>,
         call_deadline: Duration,
     ) -> Result<Self, Unfit> {
-        let needed = settings.limits.owner_time + crate::limits::CHECKS_MARGIN;
+        let limits = settings.limits;
+        if limits.import_time <= limits.owner_time {
+            return Err(Unfit::ShortImport {
+                import_time: limits.import_time,
+                owner_time: limits.owner_time,
+            });
+        }
+        let needed = limits
+            .owner_time
+            .saturating_add(crate::limits::CHECKS_MARGIN);
         if call_deadline < needed {
             return Err(Unfit::ShortDeadline {
                 given: call_deadline,

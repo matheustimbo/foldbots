@@ -75,7 +75,8 @@
 //!   remote-tracking ref, a note, another bot's namespace or nothing at all reaches, which the bot
 //!   may name to learn of it or to carry it into a branch it can publish, is refused unless the
 //!   bot brings it. The base goes to git on standard input, one line per ref, after the listing
-//!   of the refs, bounded by [`Limits::output`] (16 MiB: about 400,000 refs with SHA-1 ids).
+//!   of the refs, bounded by [`Limits::output`] (16 MiB: about 400,000 refs with SHA-1 ids); an
+//!   owner with more is refused as [`Error::OwnerBound`], which the broker logs as such.
 //!   An owner on a detached `HEAD` with no branch has an empty base but for the bot's namespace:
 //!   the bot must bring every object.
 //! - A root commit is refused while the owner has a branch: a bot's history grows from the owner's.
@@ -144,9 +145,10 @@
 //! the kernel does not return from, is killed holding its lock, and the lock file stays: the import
 //! is then `Locked`, and so is every later import of that branch, before it writes anything, until
 //! the owner removes `refs/foldbots/<bot>/<branch>.lock` under the git directory
-//! (`reftable/tables.list.lock` in a reftable repository) once no git runs there. Git names the
-//! same file when it meets the lock (`Unable to create '…/work.lock': File exists`). This crate
-//! never removes a lock file. Nothing else of the owner's changes: not the work tree, the index,
+//! (`reftable/tables.list.lock` in a reftable repository, which locks the whole repository and
+//! may be a running git's) once no git runs there: the lock may be a live git's, so the owner
+//! checks first, as `Locked`'s text says. Git names the same file when it meets the lock
+//! (`Unable to create '…/work.lock': File exists`). This crate never removes a lock file. Nothing else of the owner's changes: not the work tree, the index,
 //! `HEAD`, a branch or the config.
 //!
 //! # Publish
