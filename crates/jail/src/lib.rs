@@ -10,7 +10,7 @@
 //! Each line names the probe target that proves it (`tests/probe`, run by `mise run jail`): a
 //! hostile probe reaches it without the jail and does not with it, and taking the rule out of
 //! the argument list reaches it again. The host judges every target from its own side, except
-//! `userns` and `usr-writable`, which rest on the probe's word.
+//! `userns`, `usr-writable` and `keyring-rxrpc`, which rest on the probe's word.
 //!
 //! - **Its own namespaces, none optional.** New user, PID, IPC, network, UTS and cgroup
 //!   namespaces. Bubblewrap fails rather than run without one. System V queues and the host's
@@ -41,13 +41,25 @@
 //!   its `environ` and its open files to a process in a new user namespace, even under the same
 //!   uid.
 //! - **No kernel keyrings.** A system call filter refuses `add_key`, `request_key` and `keyctl`
-//!   with `ENOSYS`, as a kernel without keys does, for 64-bit and 32-bit x86 calls and x32
-//!   calls alike, and by the same rule on aarch64, untested there; a call from any other
-//!   architecture kills the process. The
-//!   launcher's session keyring, a keyring the owner's uid can link, and a key one jail leaves
-//!   for the next are out of reach (`keyring-session`, `keyring-user`, `keyring-exchange`).
-//!   `/proc/keys` and `/proc/key-users` are covered with an empty file, so the names of the
-//!   keys it could see do not show (`key-list`).
+//!   with `ENOSYS`, as a kernel without keys does, and refuses a socket of the two families that
+//!   reach keys without those calls with `EAFNOSUPPORT`: `AF_ALG`, which takes a cipher key by
+//!   serial number, and `AF_RXRPC`, which looks keys up by name and can make the host run
+//!   `/sbin/request-key`. That holds for 64-bit and 32-bit x86 calls; 32-bit `socketcall`'s
+//!   `SYS_SOCKET` fails with `ENOSYS`, since it hides the family from the filter, and glibc
+//!   uses the direct `socket` call instead (measured with glibc 2.44). Every x32 call fails
+//!   with `ENOSYS`, whatever it is. The same rules hold on aarch64, untested there; a call from
+//!   any other architecture kills the process. The launcher's session keyring, a keyring the
+//!   owner's uid can link, a session key used as a cipher key, and a key one jail leaves for
+//!   the next are out of reach (`keyring-session`, `keyring-user`, `keyring-cipher`,
+//!   `keyring-rxrpc`, `keyring-exchange`). `/proc/keys` and `/proc/key-users` are covered with
+//!   `/dev/null` on a `nodev` mount, so opening them fails with `EACCES` and neither the names
+//!   of the keys it could see nor the owner's key counts show (`key-list`, `key-users`).
+//!   The other key lookups in the kernel's source (7.3.6) are left alone, since the jail cannot
+//!   start them: they come from mounting a filesystem (Ceph, CIFS, NFS, AFS, eCryptfs, UBIFS,
+//!   and the DNS resolver they call), from a device or root's own setup (dm-crypt, dm-verity,
+//!   NVMe, integrity, crash dumps), from the TLS handshake's netlink family, which needs
+//!   `CAP_NET_ADMIN`, or from a privileged BPF program. fscrypt v1 looks a key up when the jail
+//!   opens a file in a bound folder encrypted with it, and gives it only that file's content.
 //! - **No further user namespace** (`userns`), so the bot cannot unmount or remount its way
 //!   around a read-only bind.
 //! - **Only the named environment** (`env-secret`), checked in its own environment and in every
@@ -103,8 +115,9 @@
 //!   jail its own view of the project through [`ProjectSource`]; until then a jailed bot whose
 //!   project host tools touch is not contained. Other files that make host tools run programs,
 //!   such as `.envrc`, `.vscode/` or an engine's own project settings, stay writable too.
-//! - **The system call filter covers only the keyrings.** Every other call is allowed, so the
-//!   rest of the kernel interface is reachable from inside, and a kernel bug is an escape.
+//! - **The system call filter covers only the keyrings.** Every other call and socket family is
+//!   allowed, so the rest of the kernel interface is reachable from inside, and a kernel bug is
+//!   an escape.
 //! - **The host is not anonymous.** The kernel's command line, version and boot ID are
 //!   readable inside, and so is `/proc/self/mountinfo`, which shows for each bind the source's
 //!   device, filesystem and path within that filesystem: the project's host source shows as

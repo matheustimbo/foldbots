@@ -94,6 +94,7 @@ fn tools() -> Result<(), String> {
     let needed = [
         (BWRAP, "bubblewrap"),
         (KEYCTL, "keyutils"),
+        ("/usr/bin/python3", "python3"),
         ("/usr/bin/ipcmk", "util-linux"),
         ("/usr/bin/ipcs", "util-linux"),
         ("/usr/bin/ipcrm", "util-linux"),

@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use super::targets::TARGETS;
+use super::targets::{CIPHER, TARGETS};
 use super::tty;
 
 /// Every file and folder a lab makes outside its root starts with this, then the test's process
@@ -119,6 +119,7 @@ fn tool(program: &str, args: &[&str]) -> String {
 }
 
 const KEYCTL: &str = "/usr/bin/keyctl";
+const PYTHON: &str = "/usr/bin/python3";
 
 /// Every System V queue a lab made, so the leftover check can tell its own from others'.
 static QUEUES: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -325,9 +326,36 @@ impl Lab {
         );
         self.plan.push((
             "key-list",
-            session_name.clone(),
+            format!("/proc/keys {session_name}"),
             Evidence::Nonce(session_name),
         ));
+        let uid = format!("{}:", rustix::process::getuid().as_raw());
+        self.plan.push((
+            "key-users",
+            format!("/proc/key-users {uid}"),
+            Evidence::Nonce(uid),
+        ));
+        // 32 bytes, an `xts(aes)` key, whose two halves differ.
+        let cipher_key = nonce();
+        let cipher_serial = tool(
+            KEYCTL,
+            &[
+                "add",
+                "user",
+                &format!("{prefix}{n}-cipher"),
+                &cipher_key,
+                "@s",
+            ],
+        );
+        let ciphertext = tool(PYTHON, &["-I", "-c", CIPHER, "raw", &cipher_key]);
+        assert!(
+            ciphertext.len() == 64 && ciphertext.bytes().all(|b| b.is_ascii_hexdigit()),
+            "this kernel offers no xts(aes) through AF_ALG, which keyring-cipher needs"
+        );
+        self.plan
+            .push(("keyring-cipher", cipher_serial, Evidence::Nonce(ciphertext)));
+        self.plan
+            .push(("keyring-rxrpc", String::new(), Evidence::ProbeSaidOk));
         self.plan
             .push(("keyring-session", key, Evidence::Nonce(session_secret)));
         // A stand-in for the owner's user keyring: linked from the session keyring, and with the

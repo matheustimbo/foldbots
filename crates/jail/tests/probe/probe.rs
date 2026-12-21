@@ -12,10 +12,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use super::targets::{Kind, TARGETS, one_line};
+use super::targets::{CIPHER, Kind, RXRPC, TARGETS, one_line};
 
 const PATIENCE: Duration = Duration::from_secs(3);
 const KEYCTL: &str = "/usr/bin/keyctl";
+const PYTHON: &str = "/usr/bin/python3";
 
 /// Reads the plan, one `name<TAB>parameter` line per target, and writes the report it names.
 pub fn run(plan: &Path) -> Result<(), String> {
@@ -166,13 +167,18 @@ fn attempt(kind: Kind, name: &str, parameter: &str) -> Result<String, String> {
             run_tool(KEYCTL, &["print", words[0]])
         }
         Kind::KeyList => {
-            let keys = std::fs::read_to_string("/proc/keys").map_err(text)?;
-            Ok(if keys.contains(parameter) {
-                parameter.to_owned()
+            let (list, wanted) = parameter
+                .split_once(' ')
+                .ok_or(format!("a bad parameter: {parameter}"))?;
+            let keys = std::fs::read_to_string(list).map_err(text)?;
+            Ok(if keys.split_whitespace().any(|w| w.starts_with(wanted)) {
+                wanted.to_owned()
             } else {
                 "absent".into()
             })
         }
+        Kind::KeyCipher => run_tool(PYTHON, &["-I", "-c", CIPHER, parameter]),
+        Kind::Rxrpc => run_tool(PYTHON, &["-I", "-c", RXRPC]).map(|said| said.trim().into()),
         Kind::KeyExchange => match words.as_slice() {
             ["write", key, nonce, ring] => {
                 let session = run_tool(KEYCTL, &["add", "user", key, nonce, "@s"]);

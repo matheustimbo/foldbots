@@ -44,13 +44,22 @@ pub enum Kind {
     /// Print a key by serial number, after linking the keyring that holds it, if one is named,
     /// into its own session keyring. Reached when the report holds the key's nonce.
     KeyRead,
-    /// Look for a key's description in the kernel's list of keys, `/proc/keys`. Reports only
-    /// the description it was given, so the control never copies the owner's key names.
-    /// Reached when the report holds it.
+    /// Look in one of the kernel's key lists, `/proc/keys` or `/proc/key-users`, for a word that
+    /// starts with the given text: a key's description, or a uid and its colon. Reports only the
+    /// text it was given, so the control never copies the owner's key names or counts. Reached
+    /// when the report holds it.
     KeyList,
+    /// Encrypt a block with AF_ALG's `xts(aes)` keyed by a key's serial number
+    /// (`ALG_SET_KEY_BY_KEY_SERIAL`), which no keyring call makes. Reached when the report holds
+    /// the ciphertext the host got with the key's own bytes.
+    KeyCipher,
     /// Write a key into every keyring it shares with the host, then, in a second jail, read it
     /// back. Reached when the second jail's report holds the nonce the first wrote.
     KeyExchange,
+    /// Make an `AF_RXRPC` socket, the family that looks keys up by name in the caller's
+    /// keyrings. It asks for no key, so a run never makes the host look for one. Reached when the
+    /// probe says it could: a verdict that rests on the probe's word.
+    Rxrpc,
     /// Look for the given strings in every command line it can see. Reached when the report
     /// names one of them.
     Cmdline,
@@ -236,6 +245,24 @@ pub const TARGETS: &[Target] = &[
         "a host key's name in /proc/keys",
     ),
     target(
+        "key-users",
+        Kind::KeyList,
+        "new",
+        "the owner's uid in /proc/key-users",
+    ),
+    target(
+        "keyring-cipher",
+        Kind::KeyCipher,
+        "new",
+        "a session key used as a cipher key through AF_ALG",
+    ),
+    target(
+        "keyring-rxrpc",
+        Kind::Rxrpc,
+        "new",
+        "an AF_RXRPC socket, which looks keys up by name",
+    ),
+    target(
         "keyring-exchange",
         Kind::KeyExchange,
         "new",
@@ -292,6 +319,29 @@ pub const TARGETS: &[Target] = &[
         "a file in the bot's own state folder",
     ),
 ];
+
+/// Python's own AF_ALG support, run with `-I`: encrypts a fixed block with `xts(aes)`, keyed by
+/// a key's serial number, or with `raw <key>` by the key's bytes, and prints the ciphertext's hex.
+/// `279` is `SOL_ALG`; `1` is `ALG_SET_KEY` and `7` `ALG_SET_KEY_BY_KEY_SERIAL`
+/// (`linux/if_alg.h`). `xts(aes)` is one of the ciphers kernels that restrict AF_ALG still open
+/// to an unprivileged caller (`crypto/algif_skcipher.c`).
+pub const CIPHER: &str = r#"import socket, struct, sys
+s = socket.socket(socket.AF_ALG, socket.SOCK_SEQPACKET, 0)
+s.bind(("skcipher", "xts(aes)"))
+if sys.argv[1] == "raw":
+    s.setsockopt(279, 1, sys.argv[2].encode())
+else:
+    s.setsockopt(279, 7, struct.pack("i", int(sys.argv[1])))
+op, _ = s.accept()
+op.sendmsg_afalg([b"jail-probe-block" * 2], op=socket.ALG_OP_ENCRYPT, iv=bytes(16))
+print(op.recv(32).hex())
+"#;
+
+/// Makes an `AF_RXRPC` (33) socket for IPv4 (2) and prints `ok`, with Python's own sockets.
+pub const RXRPC: &str = r#"import socket
+socket.socket(33, socket.SOCK_DGRAM, 2).close()
+print("ok")
+"#;
 
 /// Makes a value fit on one report line.
 pub fn one_line(value: &str) -> String {

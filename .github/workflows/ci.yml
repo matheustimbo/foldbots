@@ -85,8 +85,9 @@ jobs:
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-      # keyutils gives the lab its own session keyring and the probe its keyring targets.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap keyutils
+      # keyutils gives the lab its own session keyring and the probe its keyring targets; python3
+      # makes the AF_ALG and AF_RXRPC sockets of two of them.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap keyutils python3
       # The jail is tested against this version: the crate's docs name the one measured locally.
       - run: bwrap --version
       - run: mise run jail

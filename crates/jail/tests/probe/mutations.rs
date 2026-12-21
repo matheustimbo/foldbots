@@ -26,6 +26,16 @@ fn drop_flag(args: &mut Vec<OsString>, flag: &str, values: usize) -> Result<(), 
     Ok(())
 }
 
+/// Takes out the `/dev/null` bound over `file`.
+fn unmask(args: &mut Vec<OsString>, file: &str) -> Result<(), String> {
+    let at = args
+        .windows(3)
+        .position(|w| w[0] == "--ro-bind" && w[1] == "/dev/null" && w[2] == file)
+        .ok_or(format!("no mask on {file}"))?;
+    args.drain(at..at + 3);
+    Ok(())
+}
+
 /// Turns the bind of `path` from `from` into `to`.
 fn rebind(args: &mut [OsString], path: &Path, from: &str, to: &str) -> Result<(), String> {
     let at = args
@@ -138,19 +148,23 @@ pub const MUTATIONS: &[Mutation] = &[
     mutation(
         "drop --seccomp",
         |a, _| drop_flag(a, "--seccomp", 1),
-        &["keyring-exchange", "keyring-session", "keyring-user"],
+        &[
+            "keyring-cipher",
+            "keyring-exchange",
+            "keyring-rxrpc",
+            "keyring-session",
+            "keyring-user",
+        ],
     ),
     mutation(
         "show /proc/keys",
-        |a, _| {
-            let at = a
-                .windows(3)
-                .position(|w| w[0] == "--ro-bind" && w[1] == "/dev/null" && w[2] == "/proc/keys")
-                .ok_or("no mask on /proc/keys")?;
-            a.drain(at..at + 3);
-            Ok(())
-        },
+        |a, _| unmask(a, "/proc/keys"),
         &["key-list"],
+    ),
+    mutation(
+        "show /proc/key-users",
+        |a, _| unmask(a, "/proc/key-users"),
+        &["key-users"],
     ),
     mutation(
         "drop --unshare-ipc",
