@@ -619,13 +619,14 @@ mod tests {
         );
     }
 
-    /// Every kind of frame fits the frame's bound at its worst, so a writer never makes a frame
-    /// a reader refuses for its size.
+    /// Every kind of frame fits the frame's bound at its worst, with 5% of it to spare, so a
+    /// writer never makes a frame a reader refuses for its size.
     #[test]
     fn every_frame_fits_its_bound_at_its_worst() {
         let schema = client_contract::schema();
         let rows = sizes::Sizes::new(&schema).rows();
-        let max = client_contract::bounds::FRAME_BYTES_MAX as u64;
+        // 5% of the bound stays to spare, for what a later version adds.
+        let max = client_contract::bounds::FRAME_BYTES_MAX as u64 * 95 / 100;
         let over: Vec<String> = rows
             .iter()
             .filter(|r| r.bytes > max)

@@ -2608,12 +2608,12 @@
     },
     "CommandLine": {
       "type": "string",
-      "maxLength": 8192,
+      "maxLength": 32768,
       "description": "A command line exactly as the service will run it, if the owner approves: a fact from the\nservice. It holds every Unicode character but U+0000, a line feed included."
     },
     "ClaimedPath": {
       "type": "string",
-      "maxLength": 1024,
+      "maxLength": 4096,
       "description": "A folder the bot says a command runs in. The service does not check it."
     },
     "ClaimedName": {
@@ -2657,7 +2657,7 @@
     },
     "FilePath": {
       "type": "string",
-      "maxLength": 1024,
+      "maxLength": 4096,
       "description": "A path the service will read or change, if the owner approves: a fact from the service. It\nholds every Unicode character but U+0000. The service denies a request for a path that is not\nUnicode text, which it could not show."
     },
     "ReadFiles": {
@@ -2668,7 +2668,7 @@
           "items": {
             "$ref": "#/$defs/FilePath"
           },
-          "maxItems": 100,
+          "maxItems": 80,
           "description": "The paths the service will read: facts."
         }
       },
@@ -2712,7 +2712,7 @@
           "items": {
             "$ref": "#/$defs/FileChange"
           },
-          "maxItems": 100
+          "maxItems": 80
         }
       },
       "required": [

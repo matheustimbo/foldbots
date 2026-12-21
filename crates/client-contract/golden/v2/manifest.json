@@ -269,6 +269,20 @@
         "enum"
       ]
     },
+    "rpl_request_read_command_at_its_bounds": {
+      "envelope": "reply",
+      "label": "requestRead Qm90UmVxdWVzdFRva2VuMDAx request runCommand approveOnce approveForSession deny denyWithNote cancelTask",
+      "cases": [
+        "lengthBounds"
+      ]
+    },
+    "rpl_request_read_paths_at_their_bounds": {
+      "envelope": "reply",
+      "label": "requestRead Qm90UmVxdWVzdFRva2VuMDAx request changeFiles approveOnce approveForSession deny denyWithNote cancelTask",
+      "cases": [
+        "lengthBounds"
+      ]
+    },
     "rpl_request_read_files": {
       "envelope": "reply",
       "label": "requestRead Qm90UmVxdWVzdFRva2VuMDAx request readFiles approveOnce deny",

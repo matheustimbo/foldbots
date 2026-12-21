@@ -548,13 +548,25 @@
       "envelope": "reply",
       "why": "The state says whether the away notice was dismissed."
     },
-    "rpl_command_line_8193_characters": {
+    "rpl_changed_files_81": {
       "envelope": "reply",
-      "why": "A command line holds at most 8192 code points. The service denies a longer one, and never cuts it."
+      "why": "A request names at most 80 paths: more do not fit a frame with 5% to spare at 4,096 code points a path. The service denies a request that names more."
+    },
+    "rpl_command_line_32769_characters": {
+      "envelope": "reply",
+      "why": "A command line holds at most 32,768 code points. The service denies a longer one, and never cuts it."
     },
     "rpl_destination_9_parts": {
       "envelope": "reply",
       "why": "A destination holds at most 8 parts."
+    },
+    "rpl_directory_4097_characters": {
+      "envelope": "reply",
+      "why": "A path holds at most 4,096 code points, a folder the bot claims too."
+    },
+    "rpl_file_path_4097_characters": {
+      "envelope": "reply",
+      "why": "A path holds at most 4,096 code points. The service denies a request for a longer one, and never cuts it."
     },
     "rpl_ignored_field_33_levels": {
       "envelope": "reply",

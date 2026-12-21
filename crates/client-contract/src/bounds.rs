@@ -2,6 +2,11 @@
 //!
 //! A bound is what a decoder in any language refuses to go past. Narrowing one refuses input an
 //! older writer may send, so a bound only grows once a version is published.
+//!
+//! Input past a bound is refused, never cut. A decoder refuses the frame. The service denies a
+//! request whose command line, path, or list of paths passes its bound, instead of showing the
+//! owner a part of what it would run or touch. A client never shortens what the owner wrote to
+//! fit: see [`MESSAGE_TEXT_MAX`].
 
 /// Every id. A [`CommandId`](crate::CommandId) also has a least length, which the service
 /// checks: see there.
@@ -13,8 +18,10 @@ pub const APPROVAL_TOKEN_MAX: usize = 128;
 /// A [`Timestamp`](crate::Timestamp). RFC 3339 with nanoseconds and an offset takes 35.
 pub const TIMESTAMP_MAX: usize = 40;
 
-/// The text of a message, and one piece of a message being written. The service splits a longer
-/// text into several messages.
+/// The text of a message, and one piece of a message being written. A client splits a longer
+/// text the owner writes into several messages itself, each its own `postMessage`, and shows the
+/// owner that it did; the service refuses a longer one. The service splits a longer text a bot
+/// writes the same way.
 pub const MESSAGE_TEXT_MAX: usize = 16_384;
 /// Attachments on one message.
 pub const ATTACHMENTS_MAX: usize = 8;
@@ -66,12 +73,14 @@ pub const REQUEST_TITLE_MAX: usize = 120;
 pub const APPROVALS_MAX: usize = 3;
 /// Refusals one request offers: deny, deny with a note, cancel the task, or dismiss.
 pub const REFUSALS_MAX: usize = 4;
-/// A command line a bot asks to run.
-pub const COMMAND_LINE_MAX: usize = 8_192;
-/// A path.
-pub const PATH_MAX: usize = 1_024;
-/// Paths in one request.
-pub const PATHS_MAX: usize = 100;
+/// A command line a bot asks to run: 32,768, the most characters Windows takes in one.
+pub const COMMAND_LINE_MAX: usize = 32_768;
+/// A path: 4,096, Linux's `PATH_MAX`.
+pub const PATH_MAX: usize = 4_096;
+/// Paths in one request. The most that fits with paths at [`PATH_MAX`], every code point at its
+/// 6 bytes, and 5% of [`FRAME_BYTES_MAX`] to spare: a `requestRead` of 80 changed files at their
+/// worst takes 1,983,352 bytes. The service denies a request that names more.
+pub const PATHS_MAX: usize = 80;
 /// Parts of a destination: a machine, a repository, a remote.
 pub const DESTINATION_PARTS_MAX: usize = 8;
 /// Questions in one request, and replies in one answer.

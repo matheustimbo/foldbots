@@ -2816,8 +2816,8 @@ export function decodeRunCommand(j: unknown, at = "$"): RunCommand {
   const $directory = need(o, "directory", at);
   return {
     kind: "runCommand",
-    command: (text(need(o, "command", at), `${at}.command`, 8192) as CommandLine),
-    directory: $directory === null ? null : (text($directory, `${at}.directory`, 1024) as ClaimedPath),
+    command: (text(need(o, "command", at), `${at}.command`, 32768) as CommandLine),
+    directory: $directory === null ? null : (text($directory, `${at}.directory`, 4096) as ClaimedPath),
     destination: arr(need(o, "destination", at), `${at}.destination`, 8).map((x0, i0) => (text(x0, `${at}.destination[${i0}]`, 80) as ClaimedName)),
   };
 }
@@ -2840,7 +2840,7 @@ export function decodeReadFiles(j: unknown, at = "$"): ReadFiles {
   if (tagOf(o, "kind", at) !== "readFiles") fail(`${at}.kind`, "expected readFiles");
   return {
     kind: "readFiles",
-    paths: arr(need(o, "paths", at), `${at}.paths`, 100).map((x0, i0) => (text(x0, `${at}.paths[${i0}]`, 1024) as FilePath)),
+    paths: arr(need(o, "paths", at), `${at}.paths`, 80).map((x0, i0) => (text(x0, `${at}.paths[${i0}]`, 4096) as FilePath)),
   };
 }
 export function encodeReadFiles(v: ReadFiles): Record<string, unknown> {
@@ -2859,7 +2859,7 @@ export function decodeChangeFiles(j: unknown, at = "$"): ChangeFiles {
   if (tagOf(o, "kind", at) !== "changeFiles") fail(`${at}.kind`, "expected changeFiles");
   return {
     kind: "changeFiles",
-    files: arr(need(o, "files", at), `${at}.files`, 100).map((x0, i0) => decodeFileChange(x0, `${at}.files[${i0}]`)),
+    files: arr(need(o, "files", at), `${at}.files`, 80).map((x0, i0) => decodeFileChange(x0, `${at}.files[${i0}]`)),
   };
 }
 export function encodeChangeFiles(v: ChangeFiles): Record<string, unknown> {
@@ -2973,7 +2973,7 @@ export interface FileChange {
 export function decodeFileChange(j: unknown, at = "$"): FileChange {
   const o = obj(j, at);
   return {
-    path: (text(need(o, "path", at), `${at}.path`, 1024) as FilePath),
+    path: (text(need(o, "path", at), `${at}.path`, 4096) as FilePath),
     added: int(need(o, "added", at), `${at}.added`, 0, 4294967295),
     removed: int(need(o, "removed", at), `${at}.removed`, 0, 4294967295),
   };

@@ -220,6 +220,16 @@ pub fn all() -> Vec<Fixture> {
             &[LengthBounds, NestedUnion, Enum],
             run_command(),
         ),
+        request_read(
+            "rpl_request_read_command_at_its_bounds",
+            &[LengthBounds],
+            command_at_its_bounds(),
+        ),
+        request_read(
+            "rpl_request_read_paths_at_their_bounds",
+            &[LengthBounds],
+            paths_at_their_bounds(),
+        ),
         request_read("rpl_request_read_files", &[NestedUnion, Enum], read_files()),
         request_read(
             "rpl_request_read_change_files",
@@ -872,6 +882,52 @@ pub fn run_command() -> BotRequest {
             }),
         )
     }
+}
+
+/// A command line and a folder at their bounds, in ASCII so the file stays small: the bound counts
+/// code points, which other fixtures fill with astral characters.
+fn command_at_its_bounds() -> BotRequest {
+    request(
+        "req_run_long",
+        "bot_bento",
+        "May I run this command?",
+        RequestDetail::RunCommand(RunCommand {
+            command: CommandLine(format!(
+                "echo {}",
+                "x".repeat(client_contract::bounds::COMMAND_LINE_MAX - 5)
+            )),
+            directory: Some(ClaimedPath(format!(
+                "/{}",
+                "d".repeat(client_contract::bounds::PATH_MAX - 1)
+            ))),
+            destination: list(vec![]),
+        }),
+    )
+}
+
+/// As many changed files as a request names, and a path at its bound.
+fn paths_at_their_bounds() -> BotRequest {
+    let mut files: Vec<FileChange> = (1..client_contract::bounds::PATHS_MAX)
+        .map(|i| FileChange {
+            path: FilePath(format!("src/{i}.rs")),
+            added: 1,
+            removed: 0,
+        })
+        .collect();
+    files.push(FileChange {
+        path: FilePath(format!(
+            "/{}",
+            "p".repeat(client_contract::bounds::PATH_MAX - 1)
+        )),
+        added: 0,
+        removed: 1,
+    });
+    request(
+        "req_change_many",
+        "bot_musgo",
+        "May I change these files?",
+        RequestDetail::ChangeFiles(ChangeFiles { files: list(files) }),
+    )
 }
 
 fn read_files() -> BotRequest {

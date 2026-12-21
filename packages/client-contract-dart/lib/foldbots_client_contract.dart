@@ -3259,10 +3259,12 @@ final class RunCommand extends RequestDetail {
       _fail('$at.kind', 'expected runCommand');
     }
     return RunCommand(
-      command: CommandLine(_text(_need(o, 'command', at), '$at.command', 8192)),
+      command: CommandLine(
+        _text(_need(o, 'command', at), '$at.command', 32768),
+      ),
       directory: switch (_need(o, 'directory', at)) {
         null => null,
-        final v => ClaimedPath(_text(v, '$at.directory', 1024)),
+        final v => ClaimedPath(_text(v, '$at.directory', 4096)),
       },
       destination: [
         for (final (i0, x0) in _list(
@@ -3302,9 +3304,9 @@ final class ReadFiles extends RequestDetail {
         for (final (i0, x0) in _list(
           _need(o, 'paths', at),
           '$at.paths',
-          100,
+          80,
         ).indexed)
-          FilePath(_text(x0, '$at.paths[$i0]', 1024)),
+          FilePath(_text(x0, '$at.paths[$i0]', 4096)),
       ],
     );
   }
@@ -3329,7 +3331,7 @@ final class ChangeFiles extends RequestDetail {
         for (final (i0, x0) in _list(
           _need(o, 'files', at),
           '$at.files',
-          100,
+          80,
         ).indexed)
           FileChange.fromJson(x0, '$at.files[$i0]'),
       ],
@@ -3469,7 +3471,7 @@ final class FileChange {
   factory FileChange.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     return FileChange(
-      path: FilePath(_text(_need(o, 'path', at), '$at.path', 1024)),
+      path: FilePath(_text(_need(o, 'path', at), '$at.path', 4096)),
       added: _int(_need(o, 'added', at), '$at.added', 0, 4294967295),
       removed: _int(_need(o, 'removed', at), '$at.removed', 0, 4294967295),
     );
