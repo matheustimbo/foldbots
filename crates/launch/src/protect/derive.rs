@@ -58,10 +58,22 @@ impl<'a> Deriver<'a> {
     }
 
     pub fn entry(&mut self, entry: &Entry) -> Result<(), Error> {
-        let Some(found) = keys::kind(&entry.key) else {
+        self.value(entry, &entry.key, entry.value.as_deref(), 0)
+    }
+
+    /// One value of `key`, reported as `entry`'s: the entry itself, or a `git -c key=value` in a
+    /// command it holds, `depth` lines down.
+    fn value(
+        &mut self,
+        entry: &Entry,
+        key: &str,
+        value: Option<&str>,
+        depth: usize,
+    ) -> Result<(), Error> {
+        let Some(found) = keys::kind(key) else {
             return Ok(());
         };
-        let Some(value) = entry.value.as_deref() else {
+        let Some(value) = value else {
             return Ok(());
         };
         match found.kind {
@@ -87,23 +99,25 @@ impl<'a> Deriver<'a> {
                 self.path(entry, Path::new(value), false)?;
             }
             Kind::SmtpServer | Kind::Tool => {}
-            Kind::Command => self.command(entry, value, found.data, true),
-            Kind::CommandOrBool if !is_bool(value) => self.command(entry, value, &[], true),
+            Kind::Command => self.command(entry, value, found.data, true, depth)?,
+            Kind::CommandOrBool if !is_bool(value) => {
+                self.command(entry, value, &[], true, depth)?;
+            }
             Kind::CommandOrBool => {}
             Kind::BangCommand => {
                 if let Some(line) = value.strip_prefix('!') {
-                    self.command(entry, line, &[], true);
+                    self.command(entry, line, &[], true, depth)?;
                 }
             }
             Kind::Credential => match value.strip_prefix('!') {
-                Some(line) => self.command(entry, line, &[], true),
-                None => self.command(entry, value, &[], value.starts_with('/')),
+                Some(line) => self.command(entry, line, &[], true, depth)?,
+                None => self.command(entry, value, &[], value.starts_with('/'), depth)?,
             },
             Kind::Url if is_ext(value) => {
                 self.unresolve(entry, "an ext:: URL runs a command of its own".into());
             }
             Kind::UrlBase
-                if keys::parts(&entry.key)
+                if keys::parts(key)
                     .and_then(|p| p.subsection)
                     .is_some_and(is_ext) =>
             {
@@ -140,13 +154,23 @@ impl<'a> Deriver<'a> {
         }
     }
 
-    fn command(&mut self, entry: &Entry, line: &str, data: &[&str], program_is_named: bool) {
+    /// A command line: the paths it names, and each `git -c` setting it passes, read as a value
+    /// of that key.
+    fn command(
+        &mut self,
+        entry: &Entry,
+        line: &str,
+        data: &[&str],
+        program_is_named: bool,
+        depth: usize,
+    ) -> Result<(), Error> {
         let cx = Context {
             root: self.root,
             home: self.home,
             data,
             script_dir: None,
             program_is_named,
+            depth,
         };
         let found = shell::named(line, &cx);
         if let Some(reason) = found.unresolved {
@@ -157,19 +181,24 @@ impl<'a> Deriver<'a> {
                 self.unresolve(entry, reason);
             }
         }
+        for nested in found.nested {
+            if depth >= shell::MAX_DEPTH {
+                self.unresolve(entry, "a git -c nested too deep".into());
+                break;
+            }
+            self.value(entry, &nested.key, nested.value.as_deref(), depth + 1)?;
+        }
+        Ok(())
     }
 
-    /// A path a shell line names. Its end is protected, but for a `cd`, which must go to the
-    /// project root, where git runs the line: anywhere else, the line's relative paths are not
-    /// known. Returns the file a `.` reads, or why the line is unresolved.
+    /// A path a shell line names: its links and its end are protected. Returns the file a `.`
+    /// reads, or why the line is unresolved.
     fn named(&mut self, entry: &Entry, named: &Named) -> Result<Option<PathBuf>, String> {
         let walked = walk(&self.real, &named.path);
         for link in &walked.links {
             self.protect(entry, link).map_err(|e| e.0)?;
         }
         match (walked.end, named.role) {
-            (End::Root, Role::Cd) => Ok(None),
-            (_, Role::Cd) => Err("a cd to a folder other than the project root".into()),
             (End::Root, _) => Err("a word that names the project folder itself".into()),
             (End::Outside, _) => Ok(None),
             (End::Inside(rel), role) => {
@@ -236,10 +265,16 @@ impl<'a> Deriver<'a> {
             data: &[],
             script_dir: Some(folder),
             program_is_named: true,
+            depth: 0,
         };
         let found = shell::named(&text, &cx);
         if let Some(reason) = found.unresolved {
             self.unresolve(entry, format!("{name}: {reason}"));
+        }
+        for nested in found.nested {
+            if let Err(e) = self.value(entry, &nested.key, nested.value.as_deref(), 1) {
+                self.unresolve(entry, format!("{name}: {e}"));
+            }
         }
         for named in found.named {
             match self.named(entry, &named) {

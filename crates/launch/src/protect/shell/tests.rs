@@ -14,6 +14,7 @@ fn cx<'a>(data: &'a [&'a str], script_dir: Option<&'a Path>) -> Context<'a> {
         data,
         script_dir,
         program_is_named: true,
+        depth: 0,
     }
 }
 
@@ -58,7 +59,7 @@ fn words_split_as_the_shell_splits_them() {
 #[test]
 fn operators_end_words_and_redirections_name_files() {
     assert_eq!(
-        paths("./a;./b|./c&&./d||./e&\n./f"),
+        paths("./a;./b|./c&&./d||./e\n./f"),
         [
             at("./a"),
             at("./b"),
@@ -70,8 +71,8 @@ fn operators_end_words_and_redirections_name_files() {
     );
     assert_eq!(
         paths("./run 2>&1 >out.log <in 2>err"),
-        [at("./run"), at("out.log"), at("in"), at("err")],
-        "a descriptor's number is no file"
+        [at("out.log"), at("in"), at("err"), at("./run")],
+        "a descriptor's number is no file; redirections are read as they come"
     );
     assert_eq!(paths("./a # ./b"), [at("./a")], "a comment");
     assert_eq!(paths("./a#b"), [at("./a#b")], "# inside a word");
@@ -133,10 +134,9 @@ fn any_other_expansion_leaves_the_line_unresolved() {
         "./a?",
         "./[ab]",
         "cat <<EOF",
-        "sh -c 'x'",
         "bash -ec x",
         "eval ./x",
-        "git -c core.pager=./x log",
+        "git -C sub log",
         "'a",
         "\"a",
         "cd",
@@ -256,16 +256,12 @@ fn a_credential_helpers_name_is_no_file() {
 }
 
 #[test]
-fn a_cd_and_a_sourced_file_are_named_as_such() {
+fn a_cd_to_the_root_and_a_sourced_file_are_read() {
     let found = found("cd \"$PWD\" && . ./env.sh && source lib.sh && ./run");
     assert_eq!(found.unresolved, None);
     assert_eq!(
         found.named,
         [
-            Named {
-                path: PathBuf::from(ROOT),
-                role: Role::Cd
-            },
             Named {
                 path: PathBuf::from(at("./env.sh")),
                 role: Role::Sourced

@@ -1,9 +1,11 @@
 //! The hook files of the owner's hooks folder, read for the files they source or run.
 //!
 //! Git runs a hook by its githooks(5) name from `core.hooksPath`, and runs a hook file with no
-//! `#!` line through `sh` (measured: such a hook ran, `exp/a-facts.out`). Only hook files run
-//! by a shell are read: no `#!` line, or one naming `sh`, `bash`, `dash`, `zsh` or `ksh`,
-//! directly or through `env`. A hook run by any other program is unresolved.
+//! `#!` line through `sh` (measured: such a hook ran, `exp/a-facts.out`). Only hook files that
+//! `shell` reads as they run are read: no `#!` line, or one naming `sh`, `bash` or `dash`,
+//! directly or through `env`. A hook run by any other program, `zsh` and `ksh` among them, is
+//! unresolved. A hook file is walked like any path first, so one that is a link protects
+//! where it leads.
 //!
 //! Husky 9 sets `core.hooksPath` to `.husky/_` and writes there one stub per hook, which
 //! sources `.husky/_/h`; `h` runs the owner's hook from the parent folder, `.husky/<hook>`, with
@@ -50,7 +52,7 @@ pub const NAMES: [&str; 28] = [
 /// The most of one hook file that is read.
 const MAX_LEN: u64 = 1 << 20;
 
-const SHELLS: [&str; 5] = ["sh", "bash", "dash", "zsh", "ksh"];
+const SHELLS: [&str; 3] = ["sh", "bash", "dash"];
 
 /// The hook files in `folder`: every hook name there, whatever it is.
 pub fn files(folder: &Path) -> Vec<PathBuf> {

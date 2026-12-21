@@ -1,7 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod husky;
+mod landing;
 mod paths;
+mod table;
 
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -176,7 +178,8 @@ fn a_bang_counts_only_at_the_start_and_only_where_git_reads_it() {
 }
 
 /// A shell line must run from the project root, where git runs it: a `cd` elsewhere, or a word
-/// that names the root itself, leaves the value unresolved.
+/// that names the root itself, leaves the value unresolved, and nothing after such a `cd` is
+/// read, since its relative paths are not the project's.
 #[test]
 fn a_cd_elsewhere_or_a_word_naming_the_root_is_unresolved() {
     let owner = Owner::new();
@@ -186,7 +189,7 @@ fn a_cd_elsewhere_or_a_word_naming_the_root_is_unresolved() {
     ));
     let report = owner.find();
     assert_eq!(unresolved_keys(&report), ["alias.fmt", "alias.in"]);
-    assert_eq!(protected_paths(&report), ["prettier", "x", "y"]);
+    assert_eq!(protected_paths(&report), ["prettier", "y"]);
 }
 
 /// A4: a bare or relative word is a path at the root whether or not it exists, and a word that

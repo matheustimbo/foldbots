@@ -57,10 +57,10 @@ fn the_hook_a_commit_runs_is_the_parents() {
 #[test]
 fn a_husky_folder_protects_its_parent_and_what_its_hooks_run() {
     let owner = Owner::new();
-    install(&owner, "npx lint-staged\n");
+    install(&owner, "node_modules/.bin/lint-staged\n");
     let report = owner.find();
     let paths = protected_paths(&report);
-    for expected in [".husky", ".husky/_", "node_modules", "npx", "lint-staged"] {
+    for expected in [".husky", ".husky/_", "node_modules"] {
         assert!(paths.iter().any(|p| p == expected), "{expected}: {paths:?}");
     }
     assert!(
@@ -80,15 +80,29 @@ fn a_hook_folder_not_named_underscore_protects_itself_alone() {
     owner.file("hooks/pre-commit", "./scripts/check.sh\n");
     owner.file("hooks/notes.txt", "./not-a-hook\n");
     owner.file("hooks/pre-push", "#!/usr/bin/env node\nrequire('./x')\n");
+    owner.file("hooks/post-merge", "#!/bin/zsh\n./y\n");
     owner.git(&["config", "core.hooksPath", "hooks"]);
     let report = owner.find();
     assert_eq!(
         protected_paths(&report),
-        ["hooks", "hooks/pre-commit", "hooks/pre-push", "scripts"]
+        [
+            "hooks",
+            "hooks/post-merge",
+            "hooks/pre-commit",
+            "hooks/pre-push",
+            "scripts"
+        ]
     );
-    assert_eq!(report.unresolved.len(), 1, "{:?}", report.unresolved);
+    let reasons: Vec<&str> = report
+        .unresolved
+        .iter()
+        .map(|u| u.reason.as_str())
+        .collect();
     assert_eq!(
-        report.unresolved[0].reason,
-        "hooks/pre-push: a file run by a program that is not a shell"
+        reasons,
+        [
+            "hooks/post-merge: a file run by a program that is not a shell",
+            "hooks/pre-push: a file run by a program that is not a shell"
+        ]
     );
 }
