@@ -76,10 +76,18 @@ branded_strings!(
     /// each client sent for at least 24 hours, apart for each client and never across clients,
     /// and answers a resend within that time without applying the command again. A command id
     /// says nothing about who answered a request: [`ClientId`] does.
+    ///
+    /// The least length is the service's check, not a decoder's: version 1 recorded commands
+    /// with shorter ids, which every decoder still reads, so the schema carries no `minLength`
+    /// for it. A decoder that refused them would close the connection where the service answers
+    /// `invalid`.
     CommandId: ID_MAX,
     /// One client of the service: a browser or an app, signed in as the owner. The service gives
     /// each client its own, keeps it across that client's connections, and tells it in `welcome`.
     /// A resolution names the client that answered by this id.
+    ///
+    /// Two tabs of one browser that share its storage can share one id: the service cannot tell
+    /// them apart, and a resolution that names it names both.
     ClientId: ID_MAX,
     /// A [Channel](crate#glossary).
     ChannelId: ID_MAX,

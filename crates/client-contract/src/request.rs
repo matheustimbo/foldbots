@@ -74,6 +74,12 @@ pub struct BotRequest {
 }
 
 /// What a request asks, tagged by `kind`. Each detail is plain data that a client shows as text.
+///
+/// No version adds a field to a member, required or optional, nested or not: a new need is a new
+/// member. A client ignores a field it does not know, so an older client would show the member
+/// without the new field, and the owner could approve what it never showed. A new member reaches
+/// that client as unknown, and it offers only refusals. A test holds each member's fields to the
+/// oldest recorded version that has it (`no_version_adds_a_field_to_a_request_detail`).
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum RequestDetail {

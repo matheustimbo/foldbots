@@ -691,6 +691,131 @@ mod tests {
         assert!(report.failures.is_empty(), "{}", report.failures.join("\n"));
     }
 
+    /// No version adds a field to a member of `RequestDetail`: a new need is a new member. An
+    /// older client ignores a field it does not know, so it would show the member without it and
+    /// could approve what it never showed. Each member's fields, as the schema gives them now,
+    /// are exactly the fields of that member in the oldest recorded version that holds it, which
+    /// never changes once published.
+    #[test]
+    fn no_version_adds_a_field_to_a_request_detail() {
+        let schema = client_contract::schema();
+        let defs = schema["$defs"].as_object().expect("$defs");
+        let mut now = BTreeMap::<String, BTreeSet<String>>::new();
+        for member in schema["$defs"]["RequestDetail"]["anyOf"]
+            .as_array()
+            .expect("RequestDetail is a union")
+        {
+            let Some(kind) = member["properties"]["kind"]["const"].as_str() else {
+                continue; // the unknown member
+            };
+            let mut paths = BTreeSet::new();
+            schema_paths(defs, member, "", &mut paths);
+            paths.remove("kind");
+            now.insert(kind.into(), paths);
+        }
+        let mut recorded = BTreeMap::<String, (String, BTreeSet<String>)>::new();
+        let mut versions: Vec<PathBuf> = fs::read_dir(crate_dir().join("golden"))
+            .expect("golden")
+            .map(|e| e.expect("entry").path())
+            .collect();
+        versions.sort_by_key(|v| {
+            v.file_name()
+                .and_then(|n| n.to_str()?.strip_prefix('v')?.parse::<u32>().ok())
+        });
+        for version in versions {
+            let name = version.display().to_string();
+            let mut found = BTreeMap::<String, BTreeSet<String>>::new();
+            for file in fs::read_dir(&version).expect("version") {
+                let text = fs::read_to_string(file.expect("file").path()).expect("fixture");
+                let fixture: Value = serde_json::from_str(&text).expect("JSON");
+                details(&fixture, &mut found);
+            }
+            for (kind, paths) in found {
+                recorded
+                    .entry(kind)
+                    .or_insert_with(|| (name.clone(), paths));
+            }
+        }
+        for (kind, paths) in &now {
+            let (version, frozen) = recorded
+                .get(kind)
+                .unwrap_or_else(|| panic!("no recorded version holds {kind}"));
+            assert_eq!(
+                paths, frozen,
+                "{kind} has other fields than in {version}: add a new member instead"
+            );
+        }
+    }
+
+    /// The field paths a schema node holds, as `a`, `a.b`, and `a[].b`, through `$ref`s.
+    fn schema_paths(
+        defs: &serde_json::Map<String, Value>,
+        node: &Value,
+        prefix: &str,
+        out: &mut BTreeSet<String>,
+    ) {
+        if let Some(r) = node["$ref"].as_str() {
+            let def = &defs[r.trim_start_matches("#/$defs/")];
+            schema_paths(defs, def, prefix, out);
+        }
+        for member in node["anyOf"].as_array().into_iter().flatten() {
+            schema_paths(defs, member, prefix, out);
+        }
+        if node["type"] == "array" {
+            schema_paths(defs, &node["items"], &format!("{prefix}[]"), out);
+        }
+        for (key, field) in node["properties"].as_object().into_iter().flatten() {
+            let path = if prefix.is_empty() {
+                key.clone()
+            } else {
+                format!("{prefix}.{key}")
+            };
+            out.insert(path.clone());
+            schema_paths(defs, field, &path, out);
+        }
+    }
+
+    /// The field paths of every request detail in a fixture, by kind.
+    fn details(value: &Value, found: &mut BTreeMap<String, BTreeSet<String>>) {
+        fn paths(value: &Value, prefix: &str, out: &mut BTreeSet<String>) {
+            match value {
+                Value::Object(o) => {
+                    for (key, field) in o {
+                        let path = if prefix.is_empty() {
+                            key.clone()
+                        } else {
+                            format!("{prefix}.{key}")
+                        };
+                        out.insert(path.clone());
+                        paths(field, &path, out);
+                    }
+                }
+                Value::Array(items) => {
+                    for item in items {
+                        paths(item, &format!("{prefix}[]"), out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        match value {
+            Value::Object(o) => {
+                for (key, field) in o {
+                    if key == "detail"
+                        && let Some(kind) = field["kind"].as_str()
+                    {
+                        let entry = found.entry(kind.into()).or_default();
+                        paths(field, "", entry);
+                        entry.remove("kind");
+                    }
+                    details(field, found);
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| details(item, found)),
+            _ => {}
+        }
+    }
+
     /// Every case, every union member, and every enum value appears in some fixture, so the
     /// round trip exercises all of them in every language.
     #[test]

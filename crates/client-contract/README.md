@@ -68,7 +68,8 @@ After the scan the language's own parser reads the text, and it has no choice le
 The rules are on `EventEnvelope` in `src/event.rs`, on `CommandEnvelope` in `src/command.rs`, and on the events and replies they name. In short:
 
 - A connection starts with `hello`, which carries the client's contract version. The service answers `welcome`, with the newest and the oldest version it serves and the client's own `clientId`. A client older than the oldest gets `commandRejected` with `unsupportedVersion`, and the connection closes. A command before `hello` gets `helloFirst`.
-- Every command gets exactly one reply, on the connection that sent it, with its `commandId`: the read it asked for, `commandAccepted` (applied now, or `alreadyApplied` for a resend), or `commandRejected` with a reason from a closed set. Only `busy` invites sending the same envelope again, and the service records nothing for it. A command id is random, at least 22 characters, and remembered per client for at least 24 hours.
+- Every command gets exactly one reply, on the connection that sent it, with its `commandId`: the read it asked for, `commandAccepted` (applied now, or `alreadyApplied` for a resend), or `commandRejected` with a reason from a closed set. Only `busy` invites sending the same envelope again, and the service records nothing for it. A command id is random, at least 22 characters, and remembered per client for at least 24 hours. The service checks that least length and answers `invalid`; the schema does not carry it, because version 1 recorded commands with shorter ids that every decoder still reads.
+- A frame the service cannot decode, by the scan or by the types, gets no reply: the service never answers by a command id it read from a frame it refused. It closes the connection, with the reason `undecodableFrame`. The client must not send the same bytes again, on that connection or a later one.
 - Events are the space's history, the same on every connection, numbered by `seq`. Replies are not: they have no `seq`. A reply that reads the state (`stateRead`) or a page (`messagesRead`) carries a `position`: every event sent before it on that connection is at or below it, every event after it above.
 - `readState` replaces what the client holds and sets the last `seq` applied to its `position`. A page read (`messagesRead`) leaves the last `seq` applied: every event at or below the page's `position` arrived before the page, and every event after it is above. An event at or below the last `seq` applied is ignored, which covers a new connection that repeats what the old one delivered. A `seq` can skip numbers, and a skip alone never means a loss.
 - The newest page replaces the history the client holds. An older page, read with `before`, goes in front of that message, in place of anything held before it. A client that no longer holds the `before` message when the reply arrives (a `stateRead` dropped its pages, or a newest page replaced them without it) drops the reply.
@@ -112,6 +113,8 @@ An unknown kind is not the same as a malformed known one. A known member with a 
    - A new optional field.
 
    Renaming or removing a field, renaming a kind or a value, or changing a field's type breaks clients that are already installed.
+
+   No version adds a field to a member of `RequestDetail`, required or optional, nested or not: a new need is a new member. An older client ignores the field it does not know, shows the member without it, and the owner could approve what was never shown. A new member reaches that client as unknown, and it offers only refusals. The test `no_version_adds_a_field_to_a_request_detail` holds each member's fields to the oldest recorded version that has it.
 2. If you add a kind or a value, update everything that matches on it:
    - The hand-written `Deserialize` of the union or the enum in `src/` (one arm per known kind or value).
    - `src/bin/client-contract/label.rs`.
@@ -143,6 +146,13 @@ The three decoders read a frame by the same scan and the same types, so they tak
 - On the differential set, each takes exactly the frames the scan's rule takes.
 
 Both sets are inputs, not a proof. A reader that is not one of these decoders must apply the same scan to the frame's text before it parses it.
+
+## What the checks leave open
+
+- A request whose detail is of a kind the client does not know still carries its `approvals` in the decoded value: the type does not remove them. The client must offer only the refusals, and the service answers an approval of it `notShown`.
+- Two tabs of one browser that share its storage can share one `ClientId`. The service cannot tell them apart, and a resolution that names that id names both.
+- The three replays of `sequences/` (`sequences.rs`, `replay.ts`, `replay.dart`) were written by one author, so their agreement can share a misreading of the rules. The expected states written by hand, of `reconnect_mid_stream`, `older_page_after_state`, and `approve_with_token`, are the check that does not come from a replay.
+- The Dart checks ran on the Dart VM only. Compiled to JavaScript or WebAssembly, a Dart `int` is a JavaScript number, and none of the Dart decoding has run there.
 
 ## When the compatibility gate fails
 

@@ -347,6 +347,10 @@ String _tag(Map<String, Object?> o, String key, String at) =>
 /// - The client picks the command id (see [`CommandId`]). Sending the same envelope again, after
 ///   a lost connection or a timeout, has the effect of sending it once: the service recognizes
 ///   the id and answers `commandAccepted` with `alreadyApplied`, or the read again.
+/// - A frame the service cannot decode, by the scan or by the types, gets no reply: the service
+///   never answers by a command id it read from a frame it refused. It closes the connection,
+///   with the reason `undecodableFrame`. The client must not send the same bytes again, on that
+///   connection or a later one: they are refused the same way.
 final class CommandEnvelope {
   const CommandEnvelope({required this.commandId, required this.command});
   final CommandId commandId;
@@ -380,6 +384,11 @@ final class CommandEnvelope {
 /// each client sent for at least 24 hours, apart for each client and never across clients,
 /// and answers a resend within that time without applying the command again. A command id
 /// says nothing about who answered a request: [`ClientId`] does.
+///
+/// The least length is the service's check, not a decoder's: version 1 recorded commands
+/// with shorter ids, which every decoder still reads, so the schema carries no `minLength`
+/// for it. A decoder that refused them would close the connection where the service answers
+/// `invalid`.
 extension type const CommandId(String value) {}
 
 sealed class Command {
@@ -2525,6 +2534,9 @@ final class ResolutionTaskCancelled extends Resolution {
 /// One client of the service: a browser or an app, signed in as the owner. The service gives
 /// each client its own, keeps it across that client's connections, and tells it in `welcome`.
 /// A resolution names the client that answered by this id.
+///
+/// Two tabs of one browser that share its storage can share one id: the service cannot tell
+/// them apart, and a resolution that names it names both.
 extension type const ClientId(String value) {}
 
 /// An answer a request took, by name: one of [`Approval`] or [`Refusal`].
@@ -3209,6 +3221,12 @@ final class BotRequest {
 extension type const ClaimedReason(String value) {}
 
 /// What a request asks, tagged by `kind`. Each detail is plain data that a client shows as text.
+///
+/// No version adds a field to a member, required or optional, nested or not: a new need is a new
+/// member. A client ignores a field it does not know, so an older client would show the member
+/// without the new field, and the owner could approve what it never showed. A new member reaches
+/// that client as unknown, and it offers only refusals. A test holds each member's fields to the
+/// oldest recorded version that has it (`no_version_adds_a_field_to_a_request_detail`).
 sealed class RequestDetail {
   const RequestDetail();
   factory RequestDetail.fromJson(Object? j, [String at = r'$']) {

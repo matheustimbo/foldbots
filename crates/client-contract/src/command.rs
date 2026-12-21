@@ -24,6 +24,10 @@ use serde_json::{Map, Value};
 /// - The client picks the command id (see [`CommandId`]). Sending the same envelope again, after
 ///   a lost connection or a timeout, has the effect of sending it once: the service recognizes
 ///   the id and answers `commandAccepted` with `alreadyApplied`, or the read again.
+/// - A frame the service cannot decode, by the scan or by the types, gets no reply: the service
+///   never answers by a command id it read from a frame it refused. It closes the connection,
+///   with the reason `undecodableFrame`. The client must not send the same bytes again, on that
+///   connection or a later one: they are refused the same way.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandEnvelope {

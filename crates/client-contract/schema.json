@@ -28,12 +28,12 @@
         "commandId",
         "command"
       ],
-      "description": "One command from a client.\n\n- A connection starts with `hello`. The service answers every other command sent before it\n  with `commandRejected` and `helloFirst`.\n- Every command gets exactly one reply on the connection that sent it, a\n  [`ReplyEnvelope`](crate::ReplyEnvelope) with the same `commandId`: the reply its kind names,\n  `commandAccepted`, or `commandRejected`.\n- The client picks the command id (see [`CommandId`]). Sending the same envelope again, after\n  a lost connection or a timeout, has the effect of sending it once: the service recognizes\n  the id and answers `commandAccepted` with `alreadyApplied`, or the read again."
+      "description": "One command from a client.\n\n- A connection starts with `hello`. The service answers every other command sent before it\n  with `commandRejected` and `helloFirst`.\n- Every command gets exactly one reply on the connection that sent it, a\n  [`ReplyEnvelope`](crate::ReplyEnvelope) with the same `commandId`: the reply its kind names,\n  `commandAccepted`, or `commandRejected`.\n- The client picks the command id (see [`CommandId`]). Sending the same envelope again, after\n  a lost connection or a timeout, has the effect of sending it once: the service recognizes\n  the id and answers `commandAccepted` with `alreadyApplied`, or the read again.\n- A frame the service cannot decode, by the scan or by the types, gets no reply: the service\n  never answers by a command id it read from a frame it refused. It closes the connection,\n  with the reason `undecodableFrame`. The client must not send the same bytes again, on that\n  connection or a later one: they are refused the same way."
     },
     "CommandId": {
       "type": "string",
       "maxLength": 64,
-      "description": "Chosen by the client for each command. A resend carries the same id.\n\nThe client draws it from a cryptographically secure random source, with at least 122 bits\nof randomness, and writes it in at least 22 characters: a version 4 UUID, or 16 random\nbytes in base64url. The service refuses a shorter one as `invalid`. It remembers the ids\neach client sent for at least 24 hours, apart for each client and never across clients,\nand answers a resend within that time without applying the command again. A command id\nsays nothing about who answered a request: [`ClientId`] does."
+      "description": "Chosen by the client for each command. A resend carries the same id.\n\nThe client draws it from a cryptographically secure random source, with at least 122 bits\nof randomness, and writes it in at least 22 characters: a version 4 UUID, or 16 random\nbytes in base64url. The service refuses a shorter one as `invalid`. It remembers the ids\neach client sent for at least 24 hours, apart for each client and never across clients,\nand answers a resend within that time without applying the command again. A command id\nsays nothing about who answered a request: [`ClientId`] does.\n\nThe least length is the service's check, not a decoder's: version 1 recorded commands\nwith shorter ids, which every decoder still reads, so the schema carries no `minLength`\nfor it. A decoder that refused them would close the connection where the service answers\n`invalid`."
     },
     "Command": {
       "anyOf": [
@@ -1939,7 +1939,7 @@
     "ClientId": {
       "type": "string",
       "maxLength": 64,
-      "description": "One client of the service: a browser or an app, signed in as the owner. The service gives\neach client its own, keeps it across that client's connections, and tells it in `welcome`.\nA resolution names the client that answered by this id."
+      "description": "One client of the service: a browser or an app, signed in as the owner. The service gives\neach client its own, keeps it across that client's connections, and tells it in `welcome`.\nA resolution names the client that answered by this id.\n\nTwo tabs of one browser that share its storage can share one id: the service cannot tell\nthem apart, and a resolution that names it names both."
     },
     "RequestAnswer": {
       "anyOf": [
@@ -2604,7 +2604,7 @@
           "x-maxWeight": 4096
         }
       ],
-      "description": "What a request asks, tagged by `kind`. Each detail is plain data that a client shows as text."
+      "description": "What a request asks, tagged by `kind`. Each detail is plain data that a client shows as text.\n\nNo version adds a field to a member, required or optional, nested or not: a new need is a new\nmember. A client ignores a field it does not know, so an older client would show the member\nwithout the new field, and the owner could approve what it never showed. A new member reaches\nthat client as unknown, and it offers only refusals. A test holds each member's fields to the\noldest recorded version that has it (`no_version_adds_a_field_to_a_request_detail`)."
     },
     "CommandLine": {
       "type": "string",
