@@ -27,12 +27,22 @@
 //! outside the launcher, and a mutation of the rule that makes the test fail (recorded in the
 //! work's evidence).
 //!
-//! - The jail's own targets hold through the launcher: its hostile probe reaches 0 of its 22
-//!   outside targets, and both allowed ones (`jail_probe_through_the_launcher`).
+//! - The jail's own targets hold through the launcher: its hostile probe reaches 0 of its 34
+//!   outside targets, and each allowed one (`jail_probe_through_the_launcher`).
 //! - From inside, the provider reaches none of: the real project's `.git` (the path shows the
 //!   bot's), the bot's git directory or the launcher's folder on disk, the owner's objects for
-//!   writing, the mount where the host would see it, and the launcher's, the inner half's and the
-//!   filter's command lines (`launcher_targets`).
+//!   writing, and the mount where the host would see it (`launcher_targets`).
+//! - Of every process, the provider sees two: the jail's entry, whose command line it reads
+//!   (the socket's path, the port, the provider's path and the provider's arguments) and whose
+//!   environment it cannot read, and itself. No bubblewrap, no inner half, no filter and no
+//!   launcher: the settings' path, the filter's arguments, the mount point, the owner's objects
+//!   folder and the launcher's environment are in no `/proc/*/cmdline` or `/proc/*/environ` it
+//!   can read (`what_the_provider_reads_of_any_process`).
+//! - The provider's standard input and output are the launcher's; the jail's system call filter
+//!   goes to bubblewrap on a descriptor of its own (`stdio_passes_through`).
+//! - No descriptor the launcher's caller left open reaches anything the launcher starts, and the
+//!   provider holds none above 2: the lock, the filter's FUSE descriptor and the launcher's
+//!   folders stay with the launcher and the filter (`descriptors_stop_at_the_launcher`).
 //! - The mount is visible only in the launcher's namespace. While it runs, the host's
 //!   `mountinfo` has no mount there, the folder is empty and git finds no repository in it
 //!   (`launcher_targets`).
@@ -52,28 +62,37 @@
 //! - The filter stops and its unmount is confirmed when the provider exits or is killed, and
 //!   when the launcher gets SIGTERM, SIGINT or SIGHUP. When the launcher is killed, the kernel
 //!   ends its namespace, and the mount with it, and the next start finds nothing in its way. A
-//!   second launcher for the same bot, or a mount left at the mount point on the host or in any
-//!   namespace, stops the start (`lifecycle_*`).
+//!   second launcher for the same bot, two starts racing before either mounts, or a mount left
+//!   at the mount point on the host or in any namespace, stops the start (`lifecycle_*`).
+//! - A `private` folder that is the project's subfolder on disk, bound elsewhere, is refused:
+//!   folders are compared by filesystem and path within it, from `mountinfo`
+//!   (`private_bound_from_the_project`).
 //! - The launcher never runs git in the bot's git directory: a second start and `plan` after the
 //!   bot named programs there run none of them (`restart_runs_nothing_of_the_bot`).
+//! - An owner whose index is split (`core.splitIndex`), whose objects live behind its own
+//!   `objects/info/alternates`, or whose `core.worktree` is not the project, is refused before
+//!   anything is made (unit tests in `owner` and `botgit`).
 //!
 //! # Not guaranteed
 //!
-//! - The jail's bubblewrap is process 1 in the jail, so its command line is readable inside. It
-//!   names the project, the state and socket folders, the read-only paths, the mount point
-//!   `<private>/mnt`, the owner's objects folder, every variable of the jail's environment and
-//!   every provider argument. None of those paths is reachable from inside, but anything secret
-//!   in the environment or the arguments is readable: strip it first.
-//! - The bot's git directory is made once. Later starts keep it as the bot left it, so the
-//!   owner's later commits are readable (through the alternates) but no ref names them. Only the
-//!   branch `HEAD` names is copied: no tags, no other branches.
-//! - Not handled, untested: an owner index split with `core.splitIndex` (its shared index is not
-//!   copied), owner objects that live behind the owner's own `objects/info/alternates` (only
-//!   the owner's `objects` folder is shown), and an owner repository with `core.worktree`.
+//! - On the host, the jail's bubblewrap command line is readable by the user's other processes,
+//!   as any process's is: it names the project, the state and socket folders, the read-only
+//!   paths, the mount point, the owner's objects folder, every variable of the jail's
+//!   environment and every provider argument. Inside, only the entry's part is readable (see
+//!   above): anything secret in the provider's arguments is readable by the provider.
+//! - The bot's git directory is made once and keeps one copy of the owner's refs: the branch
+//!   `HEAD` named at that first start, no tags, no other branches. Later starts keep it as the
+//!   bot left it, so the owner's later commits are readable through the alternates but no ref
+//!   names them. The launcher does not refresh them: writing refs into a folder the bot
+//!   controls means following none of its links, through `packed-refs` and the stored form,
+//!   and the bot could rewrite them anyway.
 //! - The filter's start limits on the bot's git directory ([`gitfilter::limits`]) are enforced
 //!   by the filter alone: a directory the bot grew past them makes the next start fail.
-//! - The start checks paths, not mounts: a `private` folder that is a bind mount of a folder
-//!   inside the project passes them.
+//! - The keyring and the outer half: the launcher, the outer bubblewrap, the inner half and the
+//!   filter run without the jail's system call filter and in the caller's session keyring. The
+//!   provider reaches none of them (no process, no signal, no keyring call: the jail's probe
+//!   holds `keyring-*`, `processes`, `signal` and `procroot` through the launcher), but nothing
+//!   here limits what they do themselves.
 //!
 //! # The `.git` filter's list
 //!
@@ -87,13 +106,13 @@
 //! - `core.checkStat = minimal`: met; `history_inside_*` (`git diff-files` is empty inside).
 //! - Both backing folders out of reach: met. The launcher's folder is never bound, and the
 //!   project's path inside shows the mount; `launcher_targets`.
-//! - Never a bind mount of one backing folder's subfolder as the other: partly. The settings
-//!   check refuses a `private` folder inside the project by path; a bind mount is the caller's
-//!   duty.
+//! - Never a bind mount of one backing folder's subfolder as the other: met for the folders the
+//!   settings name and the owner's git directory, compared on disk through `mountinfo`;
+//!   `private_bound_from_the_project` and the unit tests of `mounts`.
 //! - Mount point visible only inside the sandbox: met, mounted in the launcher's own mount
 //!   namespace; `launcher_targets`.
 //! - Daemon arguments unreadable from the sandbox: met, by the jail's PID namespace;
-//!   `launcher_targets` (`proc-filter`, `proc-inner`, `proc-launcher`).
+//!   `what_the_provider_reads_of_any_process`.
 //! - The bot's git directory within the start limits: open, left to the filter's start check.
 //! - Never run git in the bot's git directory outside the sandbox: met by construction (the
 //!   launcher runs git in the project only, without `GIT_DIR` and the other redirecting
