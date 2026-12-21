@@ -13,6 +13,7 @@ mise run contract   # contract tests against every binary in T3_BINS
 mise run jail       # the sandbox against a hostile probe, with and without the jail
 mise run client-contract-gen    # regenerate schema.json, fixtures, and the TypeScript and Dart packages
 mise run client-contract-check  # client contract: generator tests, up to date, type checks, round trip
+mise run central    # crates/central end to end: the contract's sequences, a client in Node, and a SIGKILL at every step
 mise run gitfilter  # mount tests of crates/gitfilter: every known route through a real FUSE mount
 mise run launch     # crates/launch end to end: a hostile provider in the jail over the filter's mount
 mise run unicode-tables  # the fold and masking tables are what crates/gitferry/src/fold/table.py writes (Python 3.14; part of check)
@@ -24,7 +25,7 @@ FOLDIES_CHROMIUM=/usr/bin/chromium mise run foldies-capture -- <dir>  # screensh
 FOLDIES_CHROMIUM=/usr/bin/chromium mise run foldies-frames -- <dir>   # frame times with 50 avatars
 ```
 
-Run `mise run check` before every commit. Run `mise run contract` before every push that touches `crates/t3-adapter`. CI runs the contract suite on every pull request and push to `main`, against the pinned stable binary only. The installed `t3` is checked only by your local run. Run `mise run client-contract-check` before every push that touches `crates/client-contract` or `packages/`. Run `mise run web-check` before every commit that touches `apps/web`, `design/`, or the pnpm workspace. Run `mise run foldies` before every commit that touches `packages/foldies`. Run `mise run gitfilter` before every commit that touches `crates/gitfilter`. It needs `/dev/fuse`, a set-user-ID `fusermount3` 3.15 or newer, and unprivileged user namespaces unless `FOLDBOTS_GITFILTER_CASEFOLD` names a folder on a casefold filesystem, and fails with the fix when one is missing. Run `mise run jail` before every push that touches `crates/jail`; it needs bubblewrap and unprivileged user namespaces, and fails with the reason when the host has neither. Run `mise run launch` before every push that touches `crates/launch`, `crates/jail` or `crates/gitfilter`; it needs everything `mise run gitfilter` and `mise run jail` need.
+Run `mise run check` before every commit. Run `mise run contract` before every push that touches `crates/t3-adapter`. CI runs the contract suite on every pull request and push to `main`, against the pinned stable binary only. The installed `t3` is checked only by your local run. Run `mise run client-contract-check` before every push that touches `crates/client-contract` or `packages/`. Run `mise run central` before every push that touches `crates/central` or `crates/client-contract`; it installs its own pinned Node. Run `mise run web-check` before every commit that touches `apps/web`, `design/`, or the pnpm workspace. Run `mise run foldies` before every commit that touches `packages/foldies`. Run `mise run gitfilter` before every commit that touches `crates/gitfilter`. It needs `/dev/fuse`, a set-user-ID `fusermount3` 3.15 or newer, and unprivileged user namespaces unless `FOLDBOTS_GITFILTER_CASEFOLD` names a folder on a casefold filesystem, and fails with the fix when one is missing. Run `mise run jail` before every push that touches `crates/jail`; it needs bubblewrap and unprivileged user namespaces, and fails with the reason when the host has neither. Run `mise run launch` before every push that touches `crates/launch`, `crates/jail` or `crates/gitfilter`; it needs everything `mise run gitfilter` and `mise run jail` need.
 
 `mise run contract` tests the T3 Code API. The client contract is a different thing: the wire between this project's service and its clients. Its rules are in `crates/client-contract/README.md`. Never edit generated files or recorded fixtures by hand.
 
@@ -46,6 +47,7 @@ Changes under these paths need a full independent review before push. The list g
 - Confinement launchers and anything that builds a sandbox command line
 - `crates/jail`: the bubblewrap jail that confines a bot's provider process, its entry, and the hostile probe that tests it
 - `crates/gitfilter`: the FUSE filter that gives a bot its own git directory and keeps it from making the host's git run a program
+- `crates/central`: the service that holds the owner's space; until clients authenticate, its bind to loopback and its list of origins are all that keeps others out
 - The broker: policy checks, identity, single-use grants
 - The coordinator: leases, fences, the effect ledger
 - Authentication and credential handling

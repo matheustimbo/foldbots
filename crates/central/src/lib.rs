@@ -2,6 +2,9 @@
 //! (`crates/client-contract`, version 2) to the owner's clients over a WebSocket. The system that
 //! runs the bots stays behind a port ([`engine`]), so this crate names none.
 //!
+//! `foldbots-central` runs it over one configuration file ([`Config`]). [`lab`] is an engine with
+//! no model, for tests and for trying a client.
+//!
 //! # It has no authentication yet
 //!
 //! The service binds to loopback and refuses any other address. **Nothing here may be bound to
@@ -102,9 +105,11 @@
 mod admit;
 mod clock;
 mod commands;
+mod config;
 mod core;
 mod courier;
 pub mod engine;
+pub mod lab;
 mod limits;
 mod outbox;
 mod queue;
@@ -116,6 +121,7 @@ mod store;
 pub use crate::core::Step;
 pub use clock::Clock;
 pub use commands::OLDEST_VERSION;
+pub use config::{Config, ConfigError};
 pub use courier::Reports;
 pub use limits::{Limits, Timing};
 pub use outbox::CloseReason;

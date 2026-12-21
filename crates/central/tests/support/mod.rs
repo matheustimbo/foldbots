@@ -4,6 +4,7 @@
 
 pub mod client;
 pub mod held;
+pub mod process;
 
 use central::engine::{Ask, Asked, Body, Delivery, Engine, EngineError, Key, RawText, Report};
 use central::{

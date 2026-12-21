@@ -11,6 +11,10 @@ publish = false
 [lints]
 workspace = true
 
+[[bin]]
+name = "foldbots-central"
+path = "src/main.rs"
+
 [dependencies]
 base64 = "0.22.1"
 client-contract = { path = "../client-contract" }
