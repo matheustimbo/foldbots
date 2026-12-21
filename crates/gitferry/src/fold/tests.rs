@@ -75,6 +75,8 @@ fn code_points_unicode_turns_into_ascii_letters_fold_to_them() {
         b".git\xed\xa0\x80attributes",
         b".git\xc0\xafattributes",
         b".git\xf8\x88\x80\x80\x80attributes",
+        // A sequence cut by an ASCII byte is dropped whole: its tail does not join a later lead.
+        b".gitattr\xc3i\xa9butes",
     ] {
         assert_eq!(fold(bytes, 64), name(".gitattributes"), "{bytes:?}");
     }

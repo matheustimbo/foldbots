@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn a_part_that_could_be_a_short_name_of_the_name_matches_it() {
-        let rows: [(&str, &[&str], &[&str]); 7] = [
+        let rows: [(&str, &[&str], &[&str]); 8] = [
             (
                 ".gitattributes",
                 &[
@@ -156,6 +156,8 @@ mod tests {
                 &["a~1.jso", "ab_cd~1.jso", "a b+c~1"],
                 &["ab+cd~1", "a~1.json"],
             ),
+            // A stem of one letter leaves room for five hex digits, which git never writes.
+            ("a", &["a~1", "a1b2c~1"], &["a1b2c3~1"]),
         ];
         for (long, alike, other) in rows {
             let name = Name::new(long.as_bytes());
