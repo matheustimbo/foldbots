@@ -385,3 +385,72 @@ async fn a_slot_comes_back_after_a_hang_up_a_deadline_and_a_panic() {
         );
     }
 }
+
+/// A launch refused as busy spends nothing: not the bot's budget, not the authorization it
+/// carried.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launch_refused_as_busy_spends_nothing() {
+    let budget = u32::try_from(broker::MAX_ENGINE_CALLS_PER_BOT + 1).expect("fits");
+    let mut lab = Lab::new(&strict_policy(1, budget));
+    lab.engine
+        .set_launch(support::LaunchMode::Slow(Duration::from_millis(800)));
+    let socket = lab.exit_socket("green");
+    let green = Client::new(&socket);
+    let granted = own_launch("granted");
+    let grant = lab
+        .broker
+        .authorize(
+            &BotId::new("green"),
+            granted.clone(),
+            Duration::from_secs(60),
+        )
+        .expect("authorize");
+    let with_grant = json!({ "projectId": "p-green", "title": granted.title,
+                             "prompt": granted.prompt, "authorization": grant.as_str() });
+    let plain = json!({ "projectId": "p-green", "prompt": "x" });
+    let busy: Vec<_> = (0..broker::MAX_ENGINE_CALLS_PER_BOT)
+        .map(|_| {
+            let (socket, plain) = (socket.clone(), plain.clone());
+            tokio::spawn(async move { Client::new(&socket).tool("thread_launch", plain).await })
+        })
+        .collect();
+    support::within("green fills its bound", async {
+        while lab
+            .engine
+            .launching
+            .load(std::sync::atomic::Ordering::SeqCst)
+            < broker::MAX_ENGINE_CALLS_PER_BOT
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    for args in [plain.clone(), with_grant.clone()] {
+        assert_eq!(green.tool("thread_launch", args).await.allowed(), None);
+        assert_eq!(
+            lab.broker.decisions().last().map(|d| d.verdict),
+            Some(Verdict::Refused(Reason::Busy))
+        );
+    }
+    for call in busy {
+        assert!(call.await.expect("task").allowed().is_some());
+    }
+    lab.engine.set_launch(support::LaunchMode::Succeed);
+    assert!(
+        green
+            .tool("thread_launch", plain.clone())
+            .await
+            .allowed()
+            .is_some(),
+        "the busy launch spent the last of the budget"
+    );
+    assert!(
+        green
+            .tool("thread_launch", with_grant)
+            .await
+            .allowed()
+            .is_some(),
+        "the busy launch spent the authorization"
+    );
+    assert_eq!(green.tool("thread_launch", plain).await.allowed(), None);
+}
