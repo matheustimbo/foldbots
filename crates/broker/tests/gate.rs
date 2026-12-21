@@ -610,3 +610,16 @@ async fn a_listing_left_with_nothing_readable_is_refused() {
         assert_eq!(lab.engine.listed(), [project("p-common")], "{case}");
     }
 }
+
+/// A bot that reads no project gets an empty listing, and the engine is asked for nothing: a
+/// project it may only launch in is not listed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_that_reads_nothing_lists_nothing() {
+    let mut policy = strict_policy(1, 2);
+    policy["bots"]["green"]["projects"] = json!({ "p-green": ["launch"] });
+    let mut lab = Lab::new(&policy);
+    let bot = Client::new(&lab.exit_socket("green"));
+    let all = bot.tool("thread_list", json!({})).await.allowed();
+    assert_eq!(all.as_deref(), Some(r#"{"threads":[]}"#));
+    assert!(lab.engine.listed().is_empty());
+}
