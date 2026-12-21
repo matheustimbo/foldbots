@@ -184,7 +184,7 @@ fn jail(settings: &Settings, prepared: &Prepared, args: &[String]) -> Result<Jai
 
 /// What the namespace's bubblewrap makes: a user, mount and PID namespace whose inner half
 /// holds `CAP_SYS_ADMIN` only there, over the host's whole file system.
-const NAMESPACE: [&str; 10] = [
+const NAMESPACE: &[&str] = &[
     "--unshare-user",
     "--unshare-pid",
     "--die-with-parent",
@@ -207,7 +207,7 @@ fn run_namespace(settings: &Settings, plan: &[u8]) -> Result<i32, Error> {
     let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
     let outer = Outer::new(
         &settings.tools.bwrap,
-        &NAMESPACE,
+        NAMESPACE,
         &[me.clone().into_os_string(), "inner".into()],
         plan,
         &path,

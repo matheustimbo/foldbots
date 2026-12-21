@@ -65,8 +65,9 @@ done
 
 const WAIT: &str = r#"touch "$P/.lab-up"; while [ ! -e "$P/.lab-stop" ]; do sleep 0.1; done"#;
 
-/// What the provider reads of the processes it sees: never the launcher's command line, the
-/// mount point on `fusermount3`'s, or the launcher's environment, which the host finds there.
+/// What the provider reads of the processes it sees: the entry and itself, no bubblewrap and no
+/// launcher, and never the launcher's command line, the mount point on `fusermount3`'s, or the
+/// launcher's environment, which the host finds there.
 /// What the rest of the chain shows, from the host, is in `hostview`.
 pub fn what_the_provider_reads_of_any_process() {
     let mut lab = Lab::new();
@@ -129,6 +130,20 @@ pub fn what_the_provider_reads_of_any_process() {
         println!("    {line}");
     }
     let mut wrong = Vec::new();
+    let shown: Vec<&str> = inside
+        .lines()
+        .filter_map(|l| l.strip_prefix("proc\t"))
+        .filter_map(|l| l.split('\t').next())
+        .collect();
+    if !shown.contains(&"jail-entry")
+        || shown
+            .iter()
+            .any(|n| *n == "bwrap" || *n == "foldbots-launch")
+    {
+        wrong.push(format!(
+            "the provider sees {shown:?}, not the entry and itself alone"
+        ));
+    }
     for (at, (kind, name, _)) in needles.iter().enumerate() {
         let key = format!("{kind}:{name}");
         let c = host.iter().any(|s| match *kind {
