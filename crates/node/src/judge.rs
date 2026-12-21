@@ -27,39 +27,40 @@ pub const API_VERSION: &str = "2023-06-01";
 /// client uses or that change only how the model answers. Each server tool the policy opens
 /// adds its own, [`ServerTool::betas`].
 ///
-/// A beta and the field it turns on are allowed together or not at all. Each value, and what
-/// it pairs with in the body:
+/// A beta and the field it turns on are allowed together or not at all. Each value, what it
+/// pairs with in the body, and its source: the saved reference pages, or, for the four the
+/// reference never names, the `anthropic-beta` header of Claude Code 2.1.347's captured calls,
+/// where the pairing is inferred.
 ///
-/// - `claude-code-20250219`, `oauth-2025-04-20`: none; Claude Code 2.1.347 sends the first and
-///   holds the second for its sign-in.
+/// - `claude-code-20250219` (capture): none; it names the client.
 /// - `interleaved-thinking-2025-05-14`: `thinking` between tool calls.
 /// - `context-management-2025-06-27`: `context_management`.
 /// - `context-1m-2025-08-07`, `output-128k-2025-02-19`, `output-300k-2026-03-24`: none; the
 ///   size of the context or of the answer.
-/// - `per-turn-control-2026-07-01`: a message of `role` `system`, as Claude Code sends it.
+/// - `per-turn-control-2026-07-01` (capture): a message of `role` `system`, as Claude Code sends
+///   it.
 /// - `mid-conversation-tool-changes-2026-07-01`: `tool_addition` and `tool_removal` blocks.
 /// - `mid-conversation-output-config-2026-07-01`: a message's `output_config`.
 /// - `mid-conversation-system-clear-at-2026-08-21`: a message's `clear_at`.
-/// - `thinking-token-count-2026-05-13`, `redact-thinking-2026-02-12`,
-///   `model-context-window-exceeded-2025-08-26`, `token-efficient-tools-2025-02-19`: none; the
-///   shape of the answer.
+/// - `thinking-token-count-2026-05-13`, `model-context-window-exceeded-2025-08-26`,
+///   `token-efficient-tools-2025-02-19`: none; the shape of the answer.
 /// - `thinking-display-updates-2026-08-18`: `thinking.display`.
 /// - `thinking-binding-controls-2026-08-01`: `thinking.block_binding`.
-/// - `advanced-tool-use-2025-11-20`: a tool's `defer_loading`, `input_examples` and
+/// - `advanced-tool-use-2025-11-20` (capture): a tool's `defer_loading`, `input_examples` and
 ///   `allowed_callers`, and `tool_reference` blocks.
-/// - `effort-2025-11-24`: `output_config.effort`.
+/// - `effort-2025-11-24` (capture): `output_config.effort`.
 /// - `task-budgets-2026-03-13`: `output_config.task_budget`.
 /// - `fast-mode-2026-02-01`: `speed`.
-/// - `structured-outputs-2025-11-13`, `structured-outputs-2025-12-15`: `output_format`,
-///   `output_config.format` and a tool's `strict`.
-/// - `extended-cache-ttl-2025-04-11`: `cache_control.ttl`.
+/// - `structured-outputs-2025-11-13`: `output_format`, `output_config.format` and a tool's
+///   `strict`.
 /// - `fine-grained-tool-streaming-2025-05-14`: a custom tool's `eager_input_streaming`; it
 ///   changes only how a tool's input streams back.
 /// - `computer-use-2024-10-22`, `computer-use-2025-01-24`, `computer-use-2025-11-24`: the
 ///   `computer_*` tool types.
+///
+/// `cache_control.ttl` pairs with no beta: the reference lists it in the body as it is.
 pub const BETAS: &[&str] = &[
     "claude-code-20250219",
-    "oauth-2025-04-20",
     "interleaved-thinking-2025-05-14",
     "context-management-2025-06-27",
     "context-1m-2025-08-07",
@@ -70,7 +71,6 @@ pub const BETAS: &[&str] = &[
     "thinking-token-count-2026-05-13",
     "thinking-display-updates-2026-08-18",
     "thinking-binding-controls-2026-08-01",
-    "redact-thinking-2026-02-12",
     "advanced-tool-use-2025-11-20",
     "effort-2025-11-24",
     "task-budgets-2026-03-13",
@@ -79,8 +79,6 @@ pub const BETAS: &[&str] = &[
     "model-context-window-exceeded-2025-08-26",
     "fast-mode-2026-02-01",
     "structured-outputs-2025-11-13",
-    "structured-outputs-2025-12-15",
-    "extended-cache-ttl-2025-04-11",
     "fine-grained-tool-streaming-2025-05-14",
     "token-efficient-tools-2025-02-19",
     "computer-use-2024-10-22",
@@ -132,8 +130,13 @@ const REFUSED_BETAS: &[&str] = &[
     "google-managed-data-controls-2026-09-01",
     // Its field, `cache_control.scope`, is in neither the reference nor what Claude Code sends.
     "prompt-caching-scope-2026-01-05",
-    // Only Claude Code 2.1.347's binary names these; no reference says what they do on the API's
-    // side. Refused until a real session shows the provider needs them.
+    // Only Claude Code 2.1.347's binary names these, and no captured call sends them; no
+    // reference says what they do on the API's side. Refused until a real session shows the
+    // provider needs them.
+    "oauth-2025-04-20",
+    "extended-cache-ttl-2025-04-11",
+    "redact-thinking-2026-02-12",
+    "structured-outputs-2025-12-15",
     "cache-diagnosis-2026-04-07",
     "thinking-resumption-2026-07-17",
     "context-hint-2026-04-09",
@@ -151,9 +154,10 @@ const REFUSED_BETAS: &[&str] = &[
 /// A tool the model API runs on its own servers. The default policy opens none.
 ///
 /// Opening one allows its entry in `tools`, its calls and results in the conversation, and its
-/// beta values, each judged field by field. Whatever is opened, nothing may name a file, a
-/// container, or content by address, and a caller or `allowed_callers` may name code execution
-/// only while code execution is opened.
+/// beta values, each judged field by field. Whatever is opened, no block may name a file or a
+/// container, and no image or document source may name content by address; a web fetch call's
+/// own input carries the URL it fetches, by design. A caller or `allowed_callers` may name code
+/// execution only while code execution is opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ServerTool {
     /// Searches the web from the API's servers. Opening it gives up the containment the exit

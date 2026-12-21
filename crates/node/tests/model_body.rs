@@ -663,6 +663,10 @@ const BINARY_ONLY_BETAS: &[&str] = &[
     "mid-conversation-system-2026-04-07",
     "subagent-review-2026-11-17",
     "dangerous-tool-use-classifier-tool-calls-2026-11-23",
+    "oauth-2025-04-20",
+    "extended-cache-ttl-2025-04-11",
+    "redact-thinking-2026-02-12",
+    "structured-outputs-2025-12-15",
 ];
 
 /// Queries a model call may not carry, each refused as `Refusal::Query`.

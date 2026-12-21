@@ -161,7 +161,7 @@ static METADATA: Table = Table {
     fields: &[("user_id", Shape::Nullable(&Shape::Scalar))],
 };
 
-/// `ttl` comes with `extended-cache-ttl-2025-04-11`.
+/// `ttl` is in the reference's body as it is, with no beta.
 static CACHE: Tags = Tags {
     place: "cache_control",
     variants: &[&variant(
