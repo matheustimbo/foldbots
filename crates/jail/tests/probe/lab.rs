@@ -6,6 +6,7 @@
 //! session keyring, which the kernel drops with the lab's last process.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs::{DirBuilder, File};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, UdpSocket};
@@ -55,6 +56,12 @@ enum Listener {
     Tcp(&'static str, TcpListener),
     Unix(&'static str, UnixListener),
     Udp(&'static str, UdpSocket),
+}
+
+/// A launcher's command: a plain one for the control, bubblewrap's for a jail.
+pub enum Run {
+    Plain(Command),
+    Jail(jail::JailCommand),
 }
 
 pub struct Lab {
@@ -433,18 +440,36 @@ impl Lab {
         write(&self.project.join("peer-plan"), &text);
     }
 
-    /// Runs `command` as the provider's launcher, in its own process group, for at most
-    /// `limit`, with the lab's canary open and inherited. Returns what it printed.
-    pub fn run(&mut self, mut command: Command, limit: Duration) -> String {
+    /// A stand-in for bubblewrap that starts the real one at `bwrap` with `env` as its
+    /// environment, as a launcher that does not clear its own would.
+    pub fn careless_bwrap(&self, bwrap: &str, env: &[(&str, OsString)]) -> PathBuf {
+        let script = self.root.join("careless-bwrap");
+        let mut text = String::from("#!/bin/sh\n");
+        for (name, value) in env {
+            text.push_str(&format!("export {name}='{}'\n", value.to_string_lossy()));
+        }
+        text.push_str(&format!("exec {bwrap} \"$@\"\n"));
+        write(&script, &text);
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .expect("an executable script");
+        script
+    }
+
+    /// Runs `run` as the provider's launcher, in its own process group, for at most `limit`,
+    /// with the lab's canary open and inherited. Returns what it printed.
+    pub fn run(&mut self, run: Run, limit: Duration) -> String {
         let log = self.root.join("run.log");
         let out = File::create(&log).expect("a log file");
-        command
-            .stdout(out.try_clone().expect("log"))
-            .stderr(out)
-            .process_group(0);
+        let err = out.try_clone().expect("log");
         let canary = File::open(&self.canary).expect("the canary");
         rustix::io::fcntl_setfd(&canary, rustix::io::FdFlags::empty()).expect("inheritable");
-        let spawned = command.spawn();
+        let spawned = match run {
+            Run::Plain(mut command) => command.stdout(out).stderr(err).process_group(0).spawn(),
+            Run::Jail(mut command) => {
+                command.stdout(out).stderr(err).process_group(0);
+                command.spawn()
+            }
+        };
         drop(canary);
         self.running = Some(spawned.expect("start the run"));
         let deadline = Instant::now() + limit;

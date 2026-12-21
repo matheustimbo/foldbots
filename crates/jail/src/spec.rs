@@ -28,6 +28,8 @@ pub struct Spec {
     pub env: Vec<(String, OsString)>,
     /// The program to run, as an absolute path inside the jail.
     pub program: PathBuf,
+    /// The program's arguments. They and the program stay on bubblewrap's command line on the
+    /// host, so they hold no secret: values go in `env`.
     pub args: Vec<OsString>,
 }
 

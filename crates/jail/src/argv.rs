@@ -1,12 +1,10 @@
 //! A [`Jail`] as bubblewrap's argument list.
 
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
-use crate::filter::program;
-
+use crate::command::{FILTER_FD, JailCommand, bwrap_command};
 use crate::spec::Jail;
 use crate::system::SystemMount;
 
@@ -37,8 +35,10 @@ impl Jail {
     /// `/tmp`, then the named paths. The order matters where paths meet: the tmpfs on `/tmp` comes
     /// before any named path below it.
     ///
-    /// The list reads the system call filter from standard input (`--seccomp 0`), so it is only
-    /// half a command: start it with [`bwrap_command`], or use [`Jail::command`].
+    /// The list is data to start with [`bwrap_command`], which [`Jail::command`] does, and to
+    /// read or change before that. It is not a command line to run any other way: it reads the
+    /// system call filter from a descriptor only [`bwrap_command`] provides (`--seccomp 3`), and
+    /// its options, environment values among them, belong off bubblewrap's command line.
     pub fn args(&self) -> Vec<OsString> {
         let spec = &self.spec;
         let mut args = Args::default();
@@ -54,7 +54,7 @@ impl Jail {
         args.op("--hostname", [HOSTNAME]);
         args.flags(&["--die-with-parent", "--new-session", "--as-pid-1"]);
         args.op("--cap-drop", ["ALL"]);
-        args.op("--seccomp", ["0"]);
+        args.op("--seccomp", [FILTER_FD.to_string()]);
         args.flags(&["--clearenv"]);
         for (name, value) in &spec.env {
             args.op("--setenv", [OsStr::new(name), value]);
@@ -87,31 +87,9 @@ impl Jail {
     }
 
     /// The command that starts this jail: [`bwrap_command`] with [`Jail::args`].
-    pub fn command(&self, bwrap: &Path) -> io::Result<Command> {
+    pub fn command(&self, bwrap: &Path) -> io::Result<JailCommand> {
         bwrap_command(bwrap, &self.args())
     }
-}
-
-/// A command that runs `bwrap` with `args` the way a jail must start: the system call filter on
-/// its standard input, which `--seccomp 0` reads; an empty environment of its own; and standard
-/// output and error on `/dev/null`, never a terminal. Set them to pipes or files if the
-/// provider's output matters; the entry refuses a terminal.
-///
-/// [`Jail::command`] is this with [`Jail::args`]. It is here for a caller that must change the
-/// list first, such as the probe's mutations. Running bubblewrap any other way loses the filter.
-pub fn bwrap_command(bwrap: &Path, args: &[OsString]) -> io::Result<Command> {
-    let (filter, mut writer) = io::pipe()?;
-    // A few hundred bytes, far below a pipe's buffer, so this never waits for a reader.
-    writer.write_all(&program())?;
-    drop(writer);
-    let mut command = Command::new(bwrap);
-    command
-        .args(args)
-        .env_clear()
-        .stdin(filter)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    Ok(command)
 }
 
 #[cfg(test)]
@@ -131,17 +109,14 @@ mod tests {
         values: Vec<OsString>,
     }
 
-    /// The argument list read back as options, plus the command after `--`. Every flag the jail
-    /// may emit is in this table, so a new one fails here until a test covers it.
+    /// The argument list read back as options, plus the command after `--`, by the table
+    /// [`bwrap_command`](crate::bwrap_command) splits it with, so a flag the jail emits and the
+    /// table lacks fails here.
     fn parse(args: &[OsString]) -> (Vec<Op>, Vec<OsString>) {
-        let arity = |flag: &str| match flag {
-            "--unshare-user" | "--disable-userns" | "--unshare-pid" | "--unshare-ipc"
-            | "--unshare-net" | "--unshare-uts" | "--unshare-cgroup" | "--die-with-parent"
-            | "--new-session" | "--clearenv" | "--as-pid-1" => 0,
-            "--hostname" | "--proc" | "--dev" | "--tmpfs" | "--chdir" | "--cap-drop"
-            | "--seccomp" => 1,
-            "--setenv" | "--bind" | "--ro-bind" | "--symlink" => 2,
-            other => panic!("the jail emitted {other}, which no test knows"),
+        let arity = |flag: &str| {
+            crate::command::arity(flag).unwrap_or_else(|| {
+                panic!("the jail emitted {flag}, which bwrap_command cannot split")
+            })
         };
         let mut ops = Vec::new();
         let mut rest = args.iter();
@@ -451,9 +426,9 @@ mod tests {
     }
 
     #[test]
-    fn the_keyring_filter_is_read_from_standard_input_and_the_key_lists_are_hidden() {
+    fn the_keyring_filter_is_read_from_its_descriptor_and_the_key_lists_are_hidden() {
         let ops = ops(&fixture());
-        assert!(has(&ops, "--seccomp", &[OsStr::new("0")]));
+        assert!(has(&ops, "--seccomp", &[OsStr::new("3")]));
         let proc = index(&ops, "--proc", &[OsStr::new("/proc")]);
         for file in ["/proc/keys", "/proc/key-users"] {
             let mask = index(
@@ -463,48 +438,5 @@ mod tests {
             );
             assert!(mask > proc, "{file} is masked before /proc is mounted");
         }
-    }
-
-    /// A stand-in for bubblewrap that records whether its environment holds anything but what a
-    /// shell adds, its standard input, and where its output goes. It never writes a value from
-    /// its environment.
-    fn recorder(scratch: &crate::test_support::Scratch) -> PathBuf {
-        let script = scratch.path("bwrap");
-        let out = scratch.path("recorded");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\nif /usr/bin/env | /usr/bin/grep -q -v -E '^(PWD|SHLVL|_)='; \
-                 then echo dirty; else echo clean; fi > {o}.env\n\
-                 /usr/bin/timeout 3 /usr/bin/cat > {o}.stdin\n\
-                 /usr/bin/readlink /proc/$$/fd/1 /proc/$$/fd/2 > {o}.stdio\n",
-                o = out.display()
-            ),
-        )
-        .expect("a script");
-        let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(&script, executable).expect("executable");
-        script
-    }
-
-    #[test]
-    fn the_command_feeds_the_filter_clears_the_environment_and_keeps_off_the_terminal() {
-        let fixture = fixture();
-        let bwrap = recorder(&fixture.scratch);
-        let status = jail(&fixture)
-            .command(&bwrap)
-            .expect("a command")
-            .status()
-            .expect("run the stand-in");
-        assert!(status.success());
-        let read = |ext: &str| {
-            std::fs::read(fixture.scratch.path(&format!("recorded.{ext}"))).expect("recorded")
-        };
-        assert_eq!(read("stdin"), crate::filter::program());
-        assert!(
-            read("env") == b"clean\n",
-            "bubblewrap started with variables of the test's environment"
-        );
-        assert_eq!(read("stdio"), b"/dev/null\n/dev/null\n");
     }
 }

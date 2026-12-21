@@ -2,8 +2,8 @@
 //!
 //! A [`Spec`] names what the jail holds. [`Jail::new`] checks it against the host, and
 //! [`Jail::args`] turns it into bubblewrap's argument list, as data, never a shell string;
-//! [`Jail::command`] starts bubblewrap with it. The first program inside is the entry,
-//! `jail-entry` ([`Entry`]): the provider's one way out.
+//! [`Jail::command`] builds the one way to start bubblewrap with it, a [`JailCommand`]. The
+//! first program inside is the entry, `jail-entry` ([`Entry`]): the provider's one way out.
 //!
 //! # What a jail guarantees
 //!
@@ -32,8 +32,10 @@
 //!   and a system symlink that leads outside the system folders the jail binds.
 //! - **No other processes, and no bubblewrap process.** Host processes are invisible and cannot
 //!   be signalled (`processes`, `signal`). The entry is the jail's first process
-//!   (`--as-pid-1`), so no bubblewrap process inside shows bubblewrap's argument list or the
-//!   environment it was started with (`cmdline`, `env-secret`). A host process's
+//!   (`--as-pid-1`), so no bubblewrap process inside shows the environment bubblewrap was
+//!   started with (`env-secret`). Bubblewrap reads its options from a descriptor, so its own
+//!   command line names only that descriptor and the entry's command, on the host as inside
+//!   (`cmdline`; no mutation opens it, `tests/command.rs` proves it on the host). A host process's
 //!   `/proc/<pid>/root` cannot be followed (`procroot`). It has two guards, so no single
 //!   mutation opens it: the PID namespace hides the process, and the kernel refuses its root,
 //!   its `environ` and its open files to a process in a new user namespace, even under the same
@@ -49,14 +51,17 @@
 //! - **No further user namespace** (`userns`), so the bot cannot unmount or remount its way
 //!   around a read-only bind.
 //! - **Only the named environment** (`env-secret`), checked in its own environment and in every
-//!   `environ` it can read. [`Jail::command`] also starts bubblewrap with an empty environment.
+//!   `environ` it can read. [`JailCommand`] also starts bubblewrap with an empty environment.
 //!   Bubblewrap adds `PWD`, the project's path inside.
 //! - **Nothing inherited.** The entry marks every descriptor above 2 close-on-exec before the
-//!   provider starts, so a file the launcher left open does not reach it (`inherited-fd`).
+//!   provider starts, so a file the launcher left open does not reach it (`inherited-fd`; no
+//!   mutation opens it, since taking that out of the entry is a code change, not a list
+//!   change).
 //! - **No terminal.** The jail runs in a new session, so it has no controlling terminal and
 //!   cannot write to or push input into the launcher's (`controlling-tty`). The entry refuses
 //!   to start when its standard input, output or error is a terminal, which `--dev` would show
-//!   as `/dev/console`; [`Jail::command`] gives it none.
+//!   as `/dev/console`; [`JailCommand`] gives it `/dev/null` for all three until the caller
+//!   sets them.
 //! - **The entry is out of the provider's reach.** It makes itself non-dumpable before the
 //!   provider starts, so the provider can neither trace it nor read its memory, `environ` or
 //!   descriptors, whatever the host's `kernel.yama.ptrace_scope` (`tests/entry.rs`). As the
@@ -139,14 +144,20 @@
 //!
 //! - Run bubblewrap by an absolute path that only root can change, such as `/usr/bin/bwrap`,
 //!   never from `PATH`, and pass the owner's real home folder to [`Jail::new`].
-//! - Start it with [`Jail::command`], or with [`bwrap_command`] when the list must change. They
-//!   put the system call filter on bubblewrap's standard input, which the list tells it to read,
-//!   clear bubblewrap's own environment, and keep its output off any terminal. A caller that
-//!   runs [`Jail::args`] another way must do all three, and must give bubblewrap's standard
-//!   input, output and error no terminal.
+//! - Start it only through a [`JailCommand`], from [`Jail::command`], or from [`bwrap_command`]
+//!   when the list must change. It hands bubblewrap the system call filter and the options on
+//!   descriptors of their own, which bubblewrap reads once, so it starts once: `spawn` takes it
+//!   by value. It clears bubblewrap's environment and gives it `/dev/null` for standard input,
+//!   output and error until the caller sets them; set them to pipes, never to a terminal.
+//!   [`Jail::args`] is data for [`bwrap_command`]: run another way, its `--seccomp 3` names a
+//!   descriptor that holds no filter.
+//! - Read bubblewrap's standard error: a bubblewrap that fails before the entry starts says why
+//!   there, as `bwrap: ...`.
+//! - Put no secret in [`Spec::args`] or [`Spec::program`]: they stay on bubblewrap's command
+//!   line, which any host process can read unless `/proc` hides it. Values go in [`Spec::env`].
 //! - Leave open only what bubblewrap may hold. Descriptors the launcher does not mark
-//!   close-on-exec reach bubblewrap, outside the jail, and the entry; the entry closes them
-//!   before the provider starts.
+//!   close-on-exec reach bubblewrap, outside the jail, and the entry; the entry marks them
+//!   close-on-exec before the provider starts, so they end at the provider's `exec`.
 //! - Make the entry the program: [`Spec::program`] is the entry's path, bound through
 //!   [`Spec::read_only`] with the provider's own files, and [`Spec::args`] are
 //!   `<socket> <port> <provider> [args...]`. Tell the provider the port through its own
@@ -164,6 +175,7 @@
 //!   bot's project.
 
 mod argv;
+mod command;
 mod entry;
 mod error;
 mod filter;
@@ -173,7 +185,8 @@ mod system;
 #[cfg(test)]
 mod test_support;
 
-pub use argv::{HOSTNAME, bwrap_command};
+pub use argv::HOSTNAME;
+pub use command::{JailCommand, bwrap_command};
 pub use entry::{ENTRY_FAILED, Entry, MAX_CONNECTIONS, PORT_ENV};
 pub use error::JailError;
 pub use spec::{Jail, Project, ProjectSource, ReadOnlyAt, Spec};

@@ -12,18 +12,24 @@ publish = false
 workspace = true
 
 # The command line is data, and the entry program relays bytes with std's sockets and threads.
-# What std cannot do without `unsafe`, which the workspace forbids, comes from two crates:
+# What std cannot do without `unsafe`, which the workspace forbids, comes from three crates:
 # - close_fds: marks every descriptor above 2 close-on-exec, so nothing the launcher left open
 #   reaches the provider. rustix has no safe close_range, and std none at all.
+# - command-fds: hands bubblewrap the filter and its options on descriptors 3 and 4 in the child
+#   only, through a pre_exec hook, so they stay close-on-exec here and no other child started
+#   meanwhile inherits them. std can place only 0, 1 and 2. Its nix 0.32 and thiserror 2 are
+#   already in the lockfile.
 # - rustix: makes the entry non-dumpable and a child subreaper, reaps orphans as the jail's PID 1,
-#   and tells a terminal on stdio. Already a dependency of the node, gitfilter and adapter crates.
+#   tells a terminal on stdio, and makes the memory files the descriptors read from. Already a
+#   dependency of the node, gitfilter and adapter crates.
 [dependencies]
 close_fds = "0.3.2"
-rustix = { version = "1.1.6", features = ["process", "termios"] }
+command-fds = "0.3.4"
+rustix = { version = "1.1.6", features = ["fs", "process", "termios"] }
 
 [dev-dependencies]
 # The entry's tests open a pseudo-terminal and leave a descriptor open across exec.
-rustix = { version = "1.1.6", features = ["process", "pty", "termios"] }
+rustix = { version = "1.1.6", features = ["fs", "process", "pty", "termios"] }
 
 [[bin]]
 name = "jail-entry"

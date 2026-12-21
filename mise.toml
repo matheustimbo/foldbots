@@ -16,7 +16,7 @@ run = [
 
 [tasks.jail]
 description = "The jail against a hostile probe, with and without bubblewrap. Needs bwrap and unprivileged user namespaces"
-run = "cargo test -p jail --test probe -- --ignored"
+run = "cargo test -p jail --test command --test probe -- --ignored"
 
 [tasks.fetch-t3]
 description = "Download and verify the pinned stable T3 Code into .cache/t3/"

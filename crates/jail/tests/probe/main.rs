@@ -24,7 +24,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use jail::{Jail, Project, ProjectSource, Spec};
-use lab::{IN_LAB_KEYRING, Lab, kill_group, lab_prefix};
+use lab::{IN_LAB_KEYRING, Lab, Run, kill_group, lab_prefix};
 use mutations::{MUTATIONS, Mutation};
 use targets::TARGETS;
 
@@ -226,7 +226,7 @@ enum How<'a> {
 }
 
 /// The launcher's command for one probe run on `plan`.
-fn command(how: &How, lab: &Lab, plan: &str) -> Result<Command, String> {
+fn command(how: &How, lab: &Lab, plan: &str) -> Result<Run, String> {
     let jail = jail(lab, plan)?;
     let failed = |e: std::io::Error| format!("the run's command: {e}");
     match how {
@@ -245,15 +245,21 @@ fn command(how: &How, lab: &Lab, plan: &str) -> Result<Command, String> {
                 .envs(host_env(lab))
                 .stdin(Stdio::null())
                 .current_dir(&lab.project);
-            Ok(command)
+            Ok(Run::Plain(command))
         }
-        How::Jailed => jail.command(Path::new(BWRAP)).map_err(failed),
+        How::Jailed => jail
+            .command(Path::new(BWRAP))
+            .map(Run::Jail)
+            .map_err(failed),
+        // A careless launcher: bubblewrap starts with the launcher's environment, secret
+        // included, through a script that sets it and runs bubblewrap in its place.
         How::Mutated(mutation) => {
             let mut args = jail.args();
             (mutation.apply)(&mut args, lab)?;
-            let mut command = jail::bwrap_command(Path::new(BWRAP), &args).map_err(failed)?;
-            command.envs(host_env(lab));
-            Ok(command)
+            let careless = lab.careless_bwrap(BWRAP, &host_env(lab));
+            jail::bwrap_command(&careless, &args)
+                .map(Run::Jail)
+                .map_err(failed)
         }
     }
 }

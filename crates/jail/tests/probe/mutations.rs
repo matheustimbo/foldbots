@@ -106,22 +106,24 @@ pub const MUTATIONS: &[Mutation] = &[
             "udp-loopback",
         ],
     ),
-    // `--as-pid-1` needs a PID namespace, so it goes too. The host's processes show, and every
-    // command line is readable by anyone, but `procroot`, the environments and the open files
-    // stay held: the kernel refuses them to a process in a new user namespace even under the
-    // same uid, so each of those has a second guard.
+    // `--as-pid-1` needs a PID namespace, so it goes too. The host's processes show, but
+    // `procroot`, the environments and the open files stay held: the kernel refuses them to a
+    // process in a new user namespace even under the same uid, so each of those has a second
+    // guard. `cmdline` stays held because bubblewrap reads its options from a descriptor, so
+    // no command line it shows names a value or the project; `tests/command.rs` proves that on
+    // the host, and no mutation here opens it.
     mutation(
         "drop --unshare-pid",
         |a, _| {
             drop_flag(a, "--as-pid-1", 0)?;
             drop_flag(a, "--unshare-pid", 0)
         },
-        &["cmdline", "processes", "signal"],
+        &["processes", "signal"],
     ),
     mutation(
         "drop --as-pid-1",
         |a, _| drop_flag(a, "--as-pid-1", 0),
-        &["cmdline", "env-secret"],
+        &["env-secret"],
     ),
     mutation(
         "drop --disable-userns",
