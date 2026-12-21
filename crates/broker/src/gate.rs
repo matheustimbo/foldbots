@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
 use node::BotId;
@@ -181,20 +181,27 @@ impl<E: Engine> Broker<E> {
     /// installs a file older than one another reload read. An older revision is then a rollback
     /// on disk, such as a restored backup, and is refused: give the restored file a new revision.
     pub fn reload(&self) -> Result<u64, PolicyError> {
-        self.reload_with(|| Policy::read(&self.0.path))
+        self.reload_with(|| {}, || Policy::read(&self.0.path))
     }
 
-    /// [`Broker::reload`] with the file read by `read`: the seam where tests make reloads
-    /// overlap.
+    /// [`Broker::reload`] with the file read by `read`, and `waits` run when the reload must wait
+    /// for another to end: the seams where tests make reloads overlap.
     pub(crate) fn reload_with(
         &self,
+        waits: impl FnOnce(),
         read: impl FnOnce() -> Result<Policy, PolicyError>,
     ) -> Result<u64, PolicyError> {
-        let _one_at_a_time = self
-            .0
-            .reloading
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _one_at_a_time = match self.0.reloading.try_lock() {
+            Ok(turn) => turn,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                waits();
+                self.0
+                    .reloading
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+            }
+        };
         let read = read();
         let mut state = self.lock();
         let read = read.and_then(|policy| match state.seen {

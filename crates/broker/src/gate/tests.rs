@@ -1,4 +1,5 @@
-//! Reloads forced to overlap through `reload_with`, the seam where a reload reads its file.
+//! Reloads forced to overlap through `reload_with`, whose seams run where a reload reads its file
+//! and where it finds another reload running.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -48,29 +49,51 @@ fn loaded(broker: &Broker<NoEngine>) -> Option<u64> {
     broker.lock().policy.as_ref().map(Policy::revision)
 }
 
-/// Runs reload A with `between` started while A holds its read: a second reload B on another
-/// thread. Returns A's result, B's, and whether B finished while A still held its read.
+/// What reload B did, in the order it did it.
+enum B {
+    /// It found reload A running and waits for it.
+    Waits,
+    Done(Result<u64, PolicyError>),
+}
+
+/// Runs reload A, and while A holds its read, starts reload B on another thread after `between`.
+/// A lets go of its read only once B has either found it must wait, which the one-at-a-time rule
+/// makes it do, or finished, which it can only do without that rule. Returns A's result, B's,
+/// and whether B waited.
 fn overlap(
     broker: &Broker<NoEngine>,
     path: &Path,
     between: impl FnOnce() + Send + 'static,
 ) -> (Result<u64, PolicyError>, Result<u64, PolicyError>, bool) {
-    let (done, finished) = mpsc::channel();
-    let b = broker.clone();
-    let mut early = None;
-    let a = broker.reload_with(|| {
-        let read = Policy::read(path);
-        std::thread::spawn(move || {
-            between();
-            let _ = done.send(b.reload());
-        });
-        // Long enough for B to finish, if nothing makes it wait for A.
-        early = finished.recv_timeout(Duration::from_millis(300)).ok();
-        read
-    });
-    let b_finished_early = early.is_some();
-    let b = early.unwrap_or_else(|| finished.recv().expect("reload B ends"));
-    (a, b, b_finished_early)
+    let (events, seen) = mpsc::channel();
+    let (b, b_path) = (broker.clone(), path.to_owned());
+    let mut waited = false;
+    let a = broker.reload_with(
+        || {},
+        || {
+            let read = Policy::read(path);
+            std::thread::spawn(move || {
+                between();
+                let waits = events.clone();
+                let done = b.reload_with(
+                    move || {
+                        let _ = waits.send(B::Waits);
+                    },
+                    || Policy::read(&b_path),
+                );
+                let _ = events.send(B::Done(done));
+            });
+            waited = matches!(seen.recv_timeout(Duration::from_secs(10)), Ok(B::Waits));
+            read
+        },
+    );
+    let b = loop {
+        match seen.recv().expect("reload B ends") {
+            B::Waits => continue,
+            B::Done(b) => break b,
+        }
+    };
+    (a, b, waited)
 }
 
 #[test]
@@ -78,10 +101,10 @@ fn a_reload_that_starts_while_another_reads_waits_for_it() {
     let (_dir, path, broker) = broker_at(1);
     std::fs::write(&path, policy(2)).expect("write");
     let writer = path.clone();
-    let (a, b, early) = overlap(&broker, &path, move || {
+    let (a, b, waited) = overlap(&broker, &path, move || {
         std::fs::write(&writer, policy(3)).expect("write");
     });
-    assert!(!early, "reload B ran while reload A held its read");
+    assert!(waited, "reload B ran while reload A held its read");
     assert_eq!((a.ok(), b.ok()), (Some(2), Some(3)));
     assert_eq!(loaded(&broker), Some(3));
 }
@@ -91,10 +114,10 @@ fn a_reload_that_read_a_valid_file_does_not_undo_a_later_failed_one() {
     let (_dir, path, broker) = broker_at(1);
     std::fs::write(&path, policy(2)).expect("write");
     let writer = path.clone();
-    let (a, b, early) = overlap(&broker, &path, move || {
+    let (a, b, waited) = overlap(&broker, &path, move || {
         std::fs::write(&writer, "{").expect("write");
     });
-    assert!(!early, "reload B ran while reload A held its read");
+    assert!(waited, "reload B ran while reload A held its read");
     assert_eq!(a.ok(), Some(2));
     assert!(matches!(b, Err(PolicyError::Invalid(_))));
     assert_eq!(loaded(&broker), None, "the file on disk is not valid");
