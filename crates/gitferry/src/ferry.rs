@@ -262,7 +262,7 @@ pub fn import(
             "the branch clashes with another of the bot's",
         ));
     }
-    let staging = if new_objects > 0 {
+    let mut staging = if new_objects > 0 {
         Some(owner.staging()?)
     } else {
         None
@@ -281,16 +281,21 @@ pub fn import(
     if owner.read_ref(&name, end)? != old {
         return Err(Error::Moved);
     }
-    let written = match pack.filter(|_| count > 0) {
-        Some(pack) => owner.receive(&pack, settings.limits.memory, charge, end)?,
-        None => false,
+    if owner.locked(&name) {
+        return Err(Error::Locked);
+    }
+    let written = match (staging.as_mut(), pack.filter(|_| count > 0)) {
+        (Some(staging), Some(pack)) => {
+            owner.receive(staging, &pack, settings.limits.memory, charge, end)?
+        }
+        _ => false,
     };
     drop(staging);
     owner
         .update_ref(&name, &import.commit, old.as_ref(), kind, end)
         .map_err(|error| match error {
             // Each says the ref did not move, and allows for objects left in the store.
-            Error::Moved | Error::Failed(_) => error,
+            Error::Moved | Error::Locked | Error::Failed(_) => error,
             error if written => Error::Failed(format!(
                 "{error}, after the objects reached the owner's store, where they stay unreachable"
             )),

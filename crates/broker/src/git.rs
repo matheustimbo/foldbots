@@ -248,11 +248,12 @@ pub struct Published {
     pub remote_said: String,
 }
 
-/// Why a git call did not go through. Each kind but [`GitError::Moved`] and [`GitError::Failed`]
-/// left the owner's repository and the remote as they were. [`GitError::Moved`] left every ref
-/// and the remote as they were, but may come after the owner's store received the objects of an
-/// import: those objects are then unreachable, as after any fetch that was not kept, no ref names
-/// them, and their bytes were charged. [`GitError::Failed`] may have changed anything: an import
+/// Why a git call did not go through. Each kind but [`GitError::Moved`], [`GitError::Locked`] and
+/// [`GitError::Failed`] left the owner's repository and the remote as they were.
+/// [`GitError::Moved`] and [`GitError::Locked`] left every ref and the remote as they were, but
+/// may come after the owner's store received the objects of an import: those objects are then
+/// unreachable, as after any fetch that was not kept, no ref names them, and their bytes were
+/// charged. [`GitError::Failed`] may have changed anything: an import
 /// that fails after its objects reached the owner's store, a deadline included, is one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum GitError {
@@ -279,6 +280,11 @@ pub enum GitError {
     /// The ref moved since the broker decided.
     #[error("the ref moved")]
     Moved,
+    /// The bot's ref in the owner's repository is locked, by a git that holds it or by a lock file
+    /// a killed git left. Every later import of that branch meets it until the owner removes the
+    /// lock file, which the tool names in its docs; the tool never removes one.
+    #[error("the branch is locked")]
+    Locked,
     /// The owner's repository has no remote by that name.
     #[error("no such remote")]
     NoRemote,

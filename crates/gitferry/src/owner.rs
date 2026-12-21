@@ -14,6 +14,7 @@ use crate::error::Error;
 use crate::limits;
 use crate::quarantine::FSCK_ERRORS;
 use crate::run::{Base, Git, Output};
+use crate::store::{Landed, Shared, Staging};
 
 /// The flags of every push, each switching off something the owner's config could add to it
 /// (see the crate's docs for where each comes from).
@@ -170,27 +171,59 @@ impl Owner<'_> {
         Ok(None)
     }
 
-    /// A new folder inside the owner's object folder, where an import's pack is written and
-    /// checked before it moves in. Inside it, so the move is a rename on one filesystem; gone when
-    /// dropped, so a pack that fails leaves nothing.
-    pub(crate) fn staging(&self) -> Result<tempfile::TempDir, Error> {
-        tempfile::Builder::new()
-            .prefix("foldbots-incoming-")
-            .tempdir_in(self.objects())
-            .map_err(|e| Error::Failed(e.to_string()))
+    /// A new staging folder inside the owner's object folder, where an import's pack is written
+    /// and checked before it moves in: see [`crate::store`].
+    pub(crate) fn staging(&self) -> Result<Staging, Error> {
+        Staging::new(&self.objects())
     }
 
-    /// Checks the pack at `pack`, inside a [`Owner::staging`] folder, with the owner's `git
-    /// index-pack --strict`, every object and link, then moves it into the owner's `objects/pack`,
-    /// its index last, so git sees it whole or not at all, and tells `charge` its bytes. A pack
-    /// git refuses is a refusal. Whether it wrote to the owner's store.
+    /// What the owner's `core.sharedRepository` makes of a received pack's modes. Its last value
+    /// counts, as git reads it (`exp3/config-valueless-2.56.1.log`).
+    fn shared(&self, deadline: Instant) -> Result<Shared, Error> {
+        let output = self
+            .git()
+            .args([
+                "config",
+                "--null",
+                "--get-regexp",
+                "^core\\.sharedrepository$",
+            ])
+            .run(None, deadline)?;
+        // No such key: git says nothing and ends with 1. Anything else it says is a failure.
+        if !output.ok() && !(output.stdout.is_empty() && output.stderr.is_empty()) {
+            return Self::checked(output, "the owner's core.sharedRepository")
+                .map(|_| Shared::Umask);
+        }
+        let Some(last) = output.stdout.split(|b| *b == 0).rfind(|r| !r.is_empty()) else {
+            return Ok(Shared::Umask);
+        };
+        let value = last
+            .iter()
+            .position(|b| *b == b'\n')
+            .and_then(|at| last.get(at + 1..));
+        Shared::parse(value).ok_or_else(|| {
+            Error::Failed(
+                "the owner's core.sharedRepository is a value this tool does not read: write it \
+                 as umask, group, all, true, false or an octal mode the owner can read and write"
+                    .into(),
+            )
+        })
+    }
+
+    /// Checks the pack at `pack`, inside `staging`, with the owner's `git index-pack --strict`,
+    /// every object and link, then moves it into the owner's `objects/pack` with the modes the
+    /// owner's `core.sharedRepository` gives, its index last, so git sees it whole or not at all,
+    /// and tells `charge` its bytes. A pack git refuses is a refusal. Whether it wrote to the
+    /// owner's store: not when a whole pack of the same name was there already.
     pub(crate) fn receive(
         &self,
+        staging: &mut Staging,
         pack: &Path,
         memory: u64,
         charge: &Charge,
         deadline: Instant,
     ) -> Result<bool, Error> {
+        let shared = self.shared(deadline)?;
         let bytes = std::fs::metadata(pack).map_or(0, |m| m.len());
         let promoted: Vec<String> = FSCK_ERRORS.iter().map(|id| format!("{id}=error")).collect();
         let output = self
@@ -208,29 +241,19 @@ impl Owner<'_> {
         if !name.bytes().all(|b| b.is_ascii_hexdigit()) || name.is_empty() {
             return Err(Error::Failed("index-pack named no pack".into()));
         }
-        let into = self.objects().join("pack");
-        let mut moved = Vec::new();
-        for ext in ["pack", "rev", "idx"] {
-            let from = pack.with_extension(ext);
-            if ext == "rev" && !from.exists() {
-                continue;
+        match staging.land(pack, &name, &self.objects().join("pack"), shared)? {
+            Landed::Moved => {
+                charge.landed(bytes);
+                Ok(true)
             }
-            let to = into.join(format!("pack-{name}.{ext}"));
-            if let Err(error) = std::fs::rename(&from, &to) {
-                for done in moved {
-                    let _ = std::fs::remove_file(done);
-                }
-                return Err(Error::Failed(error.to_string()));
-            }
-            moved.push(to);
+            Landed::Present => Ok(false),
         }
-        charge.landed(bytes);
-        Ok(true)
     }
 
     /// Sets `name` to `new` if it still holds `old` (`None`: if it does not exist), never through
-    /// a symbolic ref. Stopped at its deadline gently, so it removes its lock; whether the ref
-    /// moved is then read again.
+    /// a symbolic ref. Stopped at its deadline gently, so a git that can removes its lock; whether
+    /// the ref moved is then read again. A lock still there after a failure is
+    /// [`Error::Locked`].
     pub(crate) fn update_ref(
         &self,
         name: &str,
@@ -254,14 +277,30 @@ impl Owner<'_> {
                 if self.read_ref(name, after)?.as_ref() != old {
                     return Err(Error::Moved);
                 }
+                if self.locked(name) {
+                    return Err(Error::Locked);
+                }
                 Self::checked(output, "the namespaced ref was not set").map(drop)
             }
             Err(stopped) => match self.read_ref(name, after)? {
                 Some(now) if now == *new => Ok(()),
+                _ if self.locked(name) => Err(Error::Locked),
                 now if now.as_ref() == old => Err(Error::from(stopped)),
                 _ => Err(Error::Moved),
             },
         }
+    }
+
+    /// Whether a lock stands on `name`: its own lock file, or the reftable's list's in a reftable
+    /// repository, which are what git 2.56.1 locks for a held update
+    /// (`exp3/lock-files-2.56.1.log`). This tool never removes one.
+    pub(crate) fn locked(&self, name: &str) -> bool {
+        [
+            format!("{name}.lock"),
+            "reftable/tables.list.lock".to_owned(),
+        ]
+        .iter()
+        .any(|lock| std::fs::symlink_metadata(self.git_dir.join(lock)).is_ok())
     }
 
     /// Whether the owner's repository has `remote` as one remote with exactly one URL a push

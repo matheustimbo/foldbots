@@ -19,6 +19,14 @@ pub enum Error {
     /// may hold the import's objects, unreachable, if they were received before the update lost.
     #[error("the ref moved")]
     Moved,
+    /// The namespaced ref is locked: a git holds its lock, or a git that was killed while it held
+    /// it left the lock file (`exp3/lock-files-2.56.1.log`). The ref did not move. The owner's store
+    /// may hold the import's objects, unreachable, when the lock was met after they were
+    /// received. This tool never removes a lock: once no git runs in the repository, the owner
+    /// removes `refs/foldbots/<bot>/<branch>.lock` under the git directory
+    /// (`reftable/tables.list.lock` in a reftable repository).
+    #[error("the bot's branch is locked in the owner's repository")]
+    Locked,
     #[error("no such remote")]
     NoRemote,
     /// The git this tool was given is older than [`crate::ferry::OLDEST_GIT`], or says no
@@ -53,6 +61,7 @@ impl From<Error> for GitError {
             Error::Refused(_) => GitError::Refused,
             Error::NotFastForward => GitError::NotFastForward,
             Error::Moved => GitError::Moved,
+            Error::Locked => GitError::Locked,
             Error::NoRemote => GitError::NoRemote,
             Error::OldGit => GitError::OldGit,
             Error::Deadline => GitError::Deadline,

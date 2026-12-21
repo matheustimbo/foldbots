@@ -155,6 +155,66 @@ fn an_update_past_the_deadline_after_the_store_received_is_not_nothing_changed()
     assert_eq!(lab.imported("work"), None);
 }
 
+/// A wrapped git whose `update-ref` is made by a real git that takes the ref's lock and is then
+/// stopped (`SIGSTOP`), like a git in a call the kernel does not return from: the ask to end
+/// waits, the kill does not, and the lock stays (exp3/lock-files-2.56.1.log).
+fn update_killed_holding_the_lock(lab: &mut Lab) {
+    let fifo = lab.root.join("update-in");
+    lab.wrap_git(&format!(
+        "case \" $* \" in *\" update-ref \"*)
+           trap '' TERM
+           n=$#; eval \"old=\\${{$n}} new=\\${{$((n-1))}} name=\\${{$((n-2))}}\"
+           [ \"$old\" = 0000000000000000000000000000000000000000 ] && old=
+           mkfifo '{fifo}'
+           '{git}' update-ref --stdin < '{fifo}' > /dev/null &
+           held=$!
+           exec 3> '{fifo}'
+           printf 'start\\nupdate %s %s %s\\nprepare\\n' \"$name\" \"$new\" \"$old\" >&3
+           while [ ! -e \"$GIT_DIR/$name.lock\" ]; do sleep 0.05; done
+           kill -STOP $held
+           wait $held
+           exit 1 ;;
+         esac",
+        fifo = fifo.display(),
+        git = lab.git.display(),
+    ));
+    lab.limits = Limits {
+        owner_time: Duration::from_secs(3),
+        ..lab.limits
+    };
+}
+
+#[test]
+fn a_kill_during_the_update_leaves_the_branch_locked_until_the_owner_clears_it() {
+    let mut lab = Lab::new();
+    let commit = lab.bot_commit("work", &[("a", b"a\n")]);
+    update_killed_holding_the_lock(&mut lab);
+    let caller = Caller::until(Instant::now() + Duration::from_secs(5));
+    let result = lab.import_with("green", "work", false, &caller);
+    assert_eq!(result, Err(Error::Locked));
+    assert_eq!(lab.owner_locks(), [".git/refs/foldbots/green/work.lock"]);
+    assert_eq!(lab.imported("work"), None);
+    assert!(lab.charged() > 0, "the pack had landed");
+    // The next import meets the lock before it writes anything.
+    lab.tool_git = lab.git.clone();
+    let store = lab.owner_store_files();
+    let charged = lab.charged();
+    let next = lab.bot_commit("work", &[("b", b"b\n")]);
+    assert_eq!(lab.import("work", false), Err(Error::Locked));
+    assert_eq!(lab.owner_store_files(), store);
+    assert_eq!(lab.charged(), charged);
+    assert_eq!(
+        lab.owner_locks(),
+        [".git/refs/foldbots/green/work.lock"],
+        "never removed"
+    );
+    // The owner removes the lock, as the docs say, once no git runs: the import goes through.
+    std::fs::remove_file(lab.owner_git.join("refs/foldbots/green/work.lock")).expect("rm");
+    lab.import("work", false).expect("import");
+    assert_eq!(lab.imported("work").as_deref(), Some(next.as_str()));
+    let _ = commit;
+}
+
 #[test]
 fn an_update_past_the_deadline_with_nothing_received_changed_nothing() {
     let mut lab = Lab::new();

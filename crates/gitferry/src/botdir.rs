@@ -504,34 +504,8 @@ mod tests {
         let script = "mount -t tmpfs lab \"$1/refs/heads/x\" || exit 1\n\
                       echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa > \"$1/refs/heads/x/b\"\n\
                       exec \"$2\" --exact botdir::tests::xdev_probe --ignored --quiet";
-        let exe = std::env::current_exe().expect("exe");
-        let unshare = |args: &[&std::ffi::OsStr]| {
-            std::process::Command::new("unshare")
-                .args(["--user", "--map-root-user", "--mount"])
-                .args(args)
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
-                .env("FOLDBOTS_XDEV_PROBE", &bot)
-                .output()
-        };
-        if !unshare(&["true".as_ref()]).is_ok_and(|out| out.status.success()) {
-            eprintln!("skipped: no unprivileged mount namespace here");
-            return;
+        if crate::mounts::in_namespace("FOLDBOTS_XDEV_PROBE", &bot, script) {
+            assert!(bot.join("probe-ran").exists(), "the probe did not run");
         }
-        let out = unshare(&[
-            "sh".as_ref(),
-            "-c".as_ref(),
-            script.as_ref(),
-            "sh".as_ref(),
-            bot.as_os_str(),
-            exe.as_os_str(),
-        ])
-        .expect("unshare");
-        assert!(
-            out.status.success() && bot.join("probe-ran").exists(),
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
     }
 }
