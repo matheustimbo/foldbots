@@ -34,9 +34,12 @@ close_fds = "0.3.2"
 # their own, off every command line, as the jail does for its bubblewrap: the same crate and
 # version, already in the lock file through `jail`.
 command-fds = "0.3.4"
-# The settings file, the plan handed to the mount namespace, and `--mcp-config` values.
+# The settings file, the plan handed to the mount namespace, `--mcp-config` values, and the
+# provider's input. `float_roundtrip`: a number in a tool's input goes out as the double it came
+# in as. `preserve_order`: its keys go out in the order they came, in every build; the workspace
+# has it on already, through `client-contract`.
 serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
+serde_json = { version = "1.0.157", features = ["float_roundtrip", "preserve_order"] }
 
 # The end-to-end tests need bubblewrap, FUSE and unprivileged user namespaces, so they run only
 # when asked: `mise run launch`.

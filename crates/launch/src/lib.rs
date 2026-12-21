@@ -306,6 +306,7 @@
 pub mod botgit;
 pub mod handoff;
 pub mod inner;
+pub mod input;
 pub mod mcp;
 pub mod mounts;
 pub mod owner;
