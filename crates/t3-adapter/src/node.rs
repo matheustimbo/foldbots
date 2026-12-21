@@ -98,7 +98,8 @@ pub async fn engine(
 }
 
 /// The session token in `path`: read without following a link, from a private regular file of
-/// this user's, at most [`MAX_SESSION_FILE`] bytes, one line that is not empty.
+/// this user's (mode 0600 at most: no set-id, sticky or execute bit), at most
+/// [`MAX_SESSION_FILE`] bytes, one line that is not empty.
 pub fn session(path: &Path) -> Result<SessionToken, String> {
     use std::os::unix::fs::MetadataExt;
     let fail = |what: &str| format!("the session file {}: {what}", path.display());
@@ -112,9 +113,11 @@ pub fn session(path: &Path) -> Result<SessionToken, String> {
     let meta = file.metadata().map_err(|e| fail(&e.to_string()))?;
     if !meta.is_file()
         || meta.uid() != rustix::process::geteuid().as_raw()
-        || meta.mode() & 0o077 != 0
+        || meta.mode() & 0o7177 != 0
     {
-        return Err(fail("must be a regular file of this user's, mode 0600"));
+        return Err(fail(
+            "must be a regular file of this user's, mode 0600, with no set-id, sticky or execute bit",
+        ));
     }
     let mut text = String::new();
     file.take(MAX_SESSION_FILE + 1)

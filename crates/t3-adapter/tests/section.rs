@@ -157,7 +157,8 @@ fn a_session_file_holds_one_token_on_one_line() {
         assert_eq!(session(&path).is_ok(), ok, "{} bytes", text.len());
     }
     // Read again at each start: a mode opened since the check is refused there too.
-    for mode in [0o640, 0o604, 0o644] {
+    // Nor may it carry a set-id, sticky or execute bit.
+    for mode in [0o640, 0o604, 0o644, 0o700, 0o4600, 0o2600, 0o1600] {
         file(&path, "token\n", mode);
         assert!(session(&path).is_err(), "mode {mode:o}");
     }
