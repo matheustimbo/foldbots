@@ -19,6 +19,7 @@ if (look.ok) <Foldie look={look.look} state="working" name="Bento" size={48} />;
 - `gestures="full"` (default above 64 px) handles tap, quick taps into dizziness, long press petting, stroking and drag. `"tap"` (default at list sizes) keeps the page scrollable.
 - `attention="pointer"` follows the pointer nearby; `"hover"` (default at list sizes) only while the row is hovered, which the caller passes in `hovered`.
 - The avatar is an image named "name, state" for assistive technology. `decorative` hides it when the name is already next to it.
+- `FoldieStill` draws a face that never moves: the state's still frame, painted once. It keeps no engine, joins no animation loop and takes no reactions or gestures, so a long list (a conversation log) costs only its markup. Each state's still frame is computed once per temperament and size class and shared.
 - `FoldieStack` draws the channel activity strip: 24 px faces that overlap by 7, up to seven, then `+N`.
 - `composerEdit`, `isThanks`, `isLongPaste`, `mentionedNames` and `boredom` turn what the owner types and how long they are away into reactions and modifiers. The app decides when to call them.
 - Every user-facing string is in `src/strings.pt-BR.ts`. Pass `strings` to translate.

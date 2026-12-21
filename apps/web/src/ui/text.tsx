@@ -20,9 +20,6 @@ export function displayName(name: string): string {
   return out.replace(/\s+/gu, " ").trim();
 }
 
-/** The first visible character of a name, for the avatar placeholder. */
-export const initialOf = (name: string): string => segmenter.segment(name)[Symbol.iterator]().next().value?.segment ?? "";
-
 /**
  * Wraps a name placed inside one of the app's sentences (a visible string or an attribute) in a
  * first-strong isolate, so its direction cannot leak into the sentence.
