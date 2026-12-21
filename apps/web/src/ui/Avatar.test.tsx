@@ -1,11 +1,18 @@
 // The face moves only as the package moves it: still under reduced motion, no frame while the tab
 // is hidden. The package's own loop runs here on a hand-driven animation frame.
 import { BotId } from "@foldbots/client-contract";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotActivity } from "../core/gaps.ts";
+import userEvent from "@testing-library/user-event";
+import { BENTO, channelOf, scenario } from "../../mock/scenario.ts";
+import { MockService } from "../../mock/service.ts";
+import { FoldClient } from "../core/client.ts";
 import css from "../theme/app.css?raw";
+import { App } from "./App.tsx";
 import { Avatar } from "./Avatar.tsx";
+import { ClientContext } from "./client-context.ts";
 import { BotReactionsContext, botReactions } from "./reactions.ts";
 
 const NILO = BotId("bot-nilo");
@@ -85,19 +92,38 @@ describe("a bot's face", () => {
     expect(painted()).not.toBe(before);
   });
 
-  it("holds still under reduced motion, with nothing of the app's own animating it", () => {
+  it("holds still under reduced motion", () => {
     reduce = true;
-    const { svg, painted } = face();
+    const { painted } = face();
     const before = painted();
     runFrames(120);
     expect(painted()).toBe(before);
-    // The face is the package's element itself, and the app's stylesheet animates no face.
-    expect(svg.parentElement?.tagName).toBe("DIV");
-    const faceRules = [...css.matchAll(/([^{}]*avatar[^{}]*)\{([^}]*)\}/g)];
-    expect(faceRules.length).toBeGreaterThan(0);
-    for (const [, selector, body] of faceRules) expect(body, selector).not.toMatch(/animation|transition/);
   });
 
+  it("holds still under reduced motion while the app around it renders again on its own", () => {
+    reduce = true;
+    let renders = 0;
+    // A wrapper that renders again on every frame, as a parent fed by a stream does.
+    function Restless() {
+      const [frame, setFrame] = useState(0);
+      useEffect(() => {
+        const id = requestAnimationFrame(() => setFrame(frame + 1));
+        return () => cancelAnimationFrame(id);
+      }, [frame]);
+      renders++;
+      return (
+        <div data-frame={frame}>
+          <Avatar botId={NILO} name="Nilo" color="peach" activity="working" size={48} />
+        </div>
+      );
+    }
+    const { container } = render(<Restless />);
+    const painted = () => container.querySelector("svg")?.innerHTML;
+    const before = painted();
+    runFrames(60);
+    expect(renders).toBeGreaterThan(50);
+    expect(painted()).toBe(before);
+  });
   it("asks for no frame while the tab is hidden, and moves again when it shows", () => {
     visibility = "hidden";
     document.dispatchEvent(new Event("visibilitychange"));
@@ -122,3 +148,153 @@ describe("a bot's face", () => {
     expect(painted()).not.toBe(still);
   });
 });
+
+describe("the app around every face", () => {
+  it("neither animates nor transitions under reduced motion, at any ancestor of any face", async () => {
+    reduce = true;
+    const style = document.createElement("style");
+    style.textContent = css;
+    document.head.append(style);
+    try {
+      for (const wide of [true, false]) {
+        await showApp(wide);
+        if (!wide) {
+          await userEvent.click(screen.getByRole("button", { name: "Ver respostas" }));
+          screen.getByRole("dialog");
+        }
+        const faces = [...document.querySelectorAll("svg[data-state]")];
+        expect(faces.length).toBeGreaterThan(wide ? 5 : 2);
+        const moving = faces.flatMap((svg) => ancestors(svg).flatMap((el) => motionUnderReducedMotion(el).map((d) => `${describe_(el)} ${d}`)));
+        expect([...new Set(moving)], wide ? "desktop" : "phone with the sheet open").toEqual([]);
+        cleanup();
+      }
+    } finally {
+      style.remove();
+    }
+  });
+
+  it("sees an ancestor that moves", () => {
+    const style = document.createElement("style");
+    style.textContent = `${css}\n.moving { animation: drift 1s !important; } @media (prefers-reduced-motion: no-preference) { .calm { transition: opacity 1s; } }`;
+    document.head.append(style);
+    try {
+      const { container } = render(
+        <div className="sheet-body">
+          <div className="calm">
+            <div className="moving" style={{ transition: "transform 1s" }}>
+              <Avatar botId={NILO} name="Nilo" color="peach" activity="working" size={48} />
+            </div>
+          </div>
+        </div>,
+      );
+      const svg = container.querySelector("svg");
+      if (svg === null) throw new Error("no face drawn");
+      const moving = ancestors(svg).flatMap((el) => motionUnderReducedMotion(el).map((d) => `${describe_(el)} ${d}`));
+      // The app's reduced-motion rule stops the sheet and the inline transition; it cannot stop an !important animation.
+      expect(moving).toEqual(["div.moving animation-name: drift !important"]);
+    } finally {
+      style.remove();
+    }
+  });
+});
+
+async function showApp(wide: boolean) {
+  window.location.hash = `#/c/${channelOf(BENTO)}`;
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query.includes("min-width") ? wide : query.includes("reduce") && reduce,
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }));
+  const service = new MockService(scenario("away"), { schedule: () => {} });
+  const client = new FoldClient(service.transport);
+  client.start();
+  render(
+    <ClientContext value={client}>
+      <App />
+    </ClientContext>,
+  );
+  await screen.findAllByRole("heading", { level: 1 });
+}
+
+const ancestors = (el: Element): Element[] => (el.parentElement ? [el.parentElement, ...ancestors(el.parentElement)] : []);
+const describe_ = (el: Element) => `${el.tagName.toLowerCase()}${[...el.classList].map((c) => `.${c}`).join("")}`;
+
+interface Declaration {
+  readonly group: "animation" | "transition";
+  readonly text: string;
+  readonly important: boolean;
+  readonly none: boolean;
+}
+
+/** Whether a media query holds with reduced motion asked for, at any width. */
+const holdsReduced = (media: string) => !/prefers-reduced-motion:\s*no-preference/.test(media);
+
+/** Every style rule of the page with whether it applies under reduced motion. */
+function styleRules(): { rule: CSSStyleRule; active: boolean }[] {
+  const out: { rule: CSSStyleRule; active: boolean }[] = [];
+  const walk = (rules: CSSRuleList, active: boolean) => {
+    for (const rule of rules) {
+      if (rule instanceof CSSStyleRule) out.push({ rule, active });
+      else if (rule instanceof CSSMediaRule) walk(rule.cssRules, active && holdsReduced(rule.media.mediaText));
+      else if ("cssRules" in rule) walk((rule as CSSGroupingRule).cssRules, active);
+    }
+  };
+  for (const sheet of document.styleSheets) walk(sheet.cssRules, true);
+  return out;
+}
+
+/** A selector list's parts, split at top-level commas. */
+function selectorParts(list: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < list.length; i++) {
+    if (list[i] === "(") depth++;
+    else if (list[i] === ")") depth--;
+    else if (list[i] === "," && depth === 0) {
+      parts.push(list.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  parts.push(list.slice(start).trim());
+  return parts;
+}
+
+/** What decides whether an element moves: the animation's name, and the transition's duration or properties. */
+const decisive: Record<string, Declaration["group"]> = {
+  animation: "animation",
+  "animation-name": "animation",
+  transition: "transition",
+  "transition-duration": "transition",
+  "transition-property": "transition",
+};
+
+function declarations(style: CSSStyleDeclaration): Declaration[] {
+  return [...style].flatMap((property) => {
+    const group = decisive[property];
+    if (group === undefined) return [];
+    const value = style.getPropertyValue(property).trim();
+    const important = style.getPropertyPriority(property) === "important";
+    return [{ group, text: `${property}: ${value}${important ? " !important" : ""}`, important, none: /^(none|0m?s(\s*,\s*0m?s)*)$/.test(value) }];
+  });
+}
+
+/**
+ * The animations and transitions that still apply to an element with reduced motion asked for: its
+ * own style and every rule of the page that matches it, where a "none" marked important stops the
+ * rest of its kind unless another important one moves.
+ */
+function motionUnderReducedMotion(el: Element): string[] {
+  const found = [...declarations((el as HTMLElement).style)];
+  for (const { rule, active } of styleRules()) {
+    if (!active) continue;
+    const matches = selectorParts(rule.selectorText).some((part) => !part.includes("::") && el.matches(part));
+    if (matches) found.push(...declarations(rule.style));
+  }
+  return (["animation", "transition"] as const).flatMap((group) => {
+    const mine = found.filter((d) => d.group === group);
+    const stopped = mine.some((d) => d.important && d.none);
+    return mine.filter((d) => !d.none && (!stopped || d.important)).map((d) => d.text);
+  });
+}
