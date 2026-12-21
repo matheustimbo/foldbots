@@ -238,6 +238,13 @@ always_reported! {
     gitmodules_short_name: ["gitmod~1"], "100644", b"[submodule \"x\"]\n\tpath = x\n\turl = ./x\n",
     lfsconfig_hfs_ignorable: [".lfs\u{200c}config"], "100644", b"[lfs]\n",
     lfsconfig_short_name: ["lfscon~1"], "100644", b"[lfs]\n",
+    gitattributes_long_s: [".gitattribute\u{17f}"], "100644", b"* filter=x\n",
+    lfsconfig_long_s: [".lf\u{17f}config"], "100644", b"[lfs]\n",
+    lfsconfig_ligature: [".lfscon\u{fb01}g"], "100644", b"[lfs]\n",
+    gitattributes_dotless_i: [".g\u{131}tattributes"], "100644", b"* filter=x\n",
+    gitmodules_fullwidth: ["\u{ff0e}\u{ff47}itmodules"], "100644", b"[submodule \"x\"]\n\tpath = x\n\turl = ./x\n",
+    lfsconfig_hashed_short_name: ["lf9c2e~3"], "100644", b"[lfs]\n",
+    a_part_that_climbs: ["x\\..\\y"], "100644", b"y\n",
 }
 
 #[test]
@@ -259,7 +266,15 @@ fn a_name_cut_across_what_is_kept_to_show_a_path_is_reported() {
 #[test]
 fn a_protected_path_spelled_as_the_owners_platform_reads_it_is_reported() {
     let lab = Lab::new();
-    for name in [".HUS\u{200c}KY", ".husky::$DATA", ".husky. "] {
+    for name in [
+        ".HUS\u{200c}KY",
+        ".husky::$DATA",
+        ".husky. ",
+        ".hus\u{212a}y",
+        "HUSKY~1",
+        "hu5e3a~2",
+        ".\\.husky",
+    ] {
         let blob = lab.blob(b"evil\n");
         commit_with_entry(&lab, &[name, "pre-commit"], "100644", "blob", &blob);
         let imported = lab.import("work", true).expect("import");

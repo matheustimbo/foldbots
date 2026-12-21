@@ -65,31 +65,42 @@ impl Drop for Leaving {
     }
 }
 
-/// The broker's deadline for a git call leaves an import no time for its checks before the owner's
-/// window ([`crate::Limits::owner_time`] and [`crate::limits::CHECKS_MARGIN`]): every import
-/// would end with [`GitError::Deadline`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("a git call's deadline of {given:?} is shorter than the {needed:?} an import needs")]
-pub struct ShortDeadline {
-    pub given: Duration,
-    pub needed: Duration,
+/// Why a port is not built for the settings and places it was given.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Unfit {
+    /// The broker's deadline for a git call leaves an import no time for its checks before the
+    /// owner's window ([`crate::Limits::owner_time`] and [`crate::limits::CHECKS_MARGIN`]): every
+    /// import would end with [`GitError::Deadline`].
+    #[error("a git call's deadline of {given:?} is shorter than the {needed:?} an import needs")]
+    ShortDeadline { given: Duration, needed: Duration },
+    /// A place's protected path has a part that climbs (`..`): it names no path of the work
+    /// tree, and every report would be refused.
+    #[error("the protected path {path:?} has a part that climbs (..)")]
+    Climbs { path: String },
 }
 
 impl Ferry {
     /// The port, for a broker whose deadline for a git call is `call_deadline`
     /// (`broker::Timing::git_deadline`). A deadline that does not exceed the owner's window by
-    /// [`crate::limits::CHECKS_MARGIN`] is refused.
+    /// [`crate::limits::CHECKS_MARGIN`] is refused, and so is a protected path that climbs.
     pub fn new(
         settings: Settings,
         places: HashMap<(BotId, ProjectId), Place>,
         call_deadline: Duration,
-    ) -> Result<Self, ShortDeadline> {
+    ) -> Result<Self, Unfit> {
         let needed = settings.limits.owner_time + crate::limits::CHECKS_MARGIN;
         if call_deadline < needed {
-            return Err(ShortDeadline {
+            return Err(Unfit::ShortDeadline {
                 given: call_deadline,
                 needed,
             });
+        }
+        if let Some(path) = places
+            .values()
+            .flat_map(|place| &place.protected)
+            .find(|path| crate::fold::climbs(path))
+        {
+            return Err(Unfit::Climbs { path: path.clone() });
         }
         Ok(Self {
             settings: Arc::new(settings),

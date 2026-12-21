@@ -39,3 +39,32 @@ fn a_call_deadline_too_short_for_the_owners_side_is_refused() {
     let enough = short + Duration::from_millis(1);
     assert!(Ferry::new(settings, HashMap::new(), enough).is_ok());
 }
+
+#[test]
+fn a_protected_path_that_climbs_is_refused_when_the_port_is_built() {
+    let lab = Lab::new();
+    let place = |protected: &str| {
+        let place = gitferry::Place {
+            bot_git_dir: lab.bot.clone(),
+            owner_git_dir: lab.owner_git.clone(),
+            protected: vec![".husky".into(), protected.into()],
+            push_env: Vec::new(),
+        };
+        let site = broker::ProjectId::parse("site").expect("project");
+        HashMap::from([((node::BotId::new("green"), site), place)])
+    };
+    let deadline = Duration::from_secs(120);
+    for climbing in ["x/../y", "..", "a\\..\\b"] {
+        let built = Ferry::new(lab.settings(), place(climbing), deadline);
+        assert!(
+            matches!(&built, Err(gitferry::Unfit::Climbs { path }) if path == climbing),
+            "{climbing:?}"
+        );
+    }
+    for plain in ["./.husky", ".github//workflows/", "a..b"] {
+        assert!(
+            Ferry::new(lab.settings(), place(plain), deadline).is_ok(),
+            "{plain:?}"
+        );
+    }
+}

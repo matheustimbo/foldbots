@@ -1,0 +1,179 @@
+use super::*;
+
+fn fold(text: &[u8], max: usize) -> Folded {
+    let mut part = Part::new(max);
+    text.iter().for_each(|b| part.push(*b));
+    part.take()
+}
+
+fn name(text: &str) -> Folded {
+    Folded::Name(text.as_bytes().to_vec())
+}
+
+#[test]
+fn a_part_is_folded_and_bounded() {
+    let fold = |text: &str, max: usize| fold(text.as_bytes(), max);
+    assert_eq!(
+        fold(".Git\u{200c}Attributes. .", 20),
+        name(".gitattributes")
+    );
+    assert_eq!(fold("a. b::$DATA", 20), name("a. b"));
+    assert_eq!(fold("abcdef", 5), Folded::Long);
+    assert_eq!(fold("abcde.....", 5), name("abcde"));
+    let trailing = format!("abcde{}", ". ".repeat(5000));
+    assert_eq!(fold(&trailing, 5), name("abcde"));
+    assert_eq!(
+        fold("abc...x", 5),
+        Folded::Long,
+        "the dots count once more follows"
+    );
+    assert_eq!(fold(&format!("a{}b", ".".repeat(5000)), 5), Folded::Long);
+    assert_eq!(parts(b"A\\b/C."), [name("a"), name("b"), name("c")]);
+}
+
+#[test]
+fn code_points_unicode_turns_into_ascii_letters_fold_to_them() {
+    // The reviewers' names, which this machine's casefold tmpfs opens as the ASCII ones
+    // (r4/exp/casefold-names.log).
+    for (text, folded) in [
+        (".gitattribute\u{17f}", ".gitattributes"),
+        (".lf\u{17f}config", ".lfsconfig"),
+        (".lfscon\u{fb01}g", ".lfsconfig"),
+        (".hus\u{212a}y", ".husky"),
+        (".g\u{131}tattributes", ".gitattributes"),
+        (".G\u{130}TATTRIBUTES", ".gitattributes"),
+        (".gitmodule\u{df}", ".gitmoduless"),
+        (".gitmodule\u{1e9e}", ".gitmoduless"),
+        (".gitattribut\u{e9}s", ".gitattributes"),
+        (".gitattribute\u{301}s", ".gitattributes"),
+        ("\u{ff0e}\u{ff47}\u{ff29}tattributes", ".gitattributes"),
+        (".gitattributes\u{a0}", ".gitattributes"),
+        (".gitattributes\u{3000}\u{ff0e}", ".gitattributes"),
+        (".git\u{ad}attributes\u{fe0f}", ".gitattributes"),
+        (".\u{1d58c}itattributes", ".gitattributes"),
+    ] {
+        assert_eq!(fold(text.as_bytes(), 64), name(folded), "{text:?}");
+    }
+    // Every ligature U+FB00 to U+FB06 is its letters.
+    for (lig, letters) in ["ff", "fi", "fl", "ffi", "ffl", "st", "st"]
+        .iter()
+        .enumerate()
+    {
+        let c = char::from_u32(0xfb00 + lig as u32).expect("char");
+        assert_eq!(fold(c.to_string().as_bytes(), 8), name(letters), "{c:?}");
+    }
+    // A code point Unicode makes no ASCII of is dropped, and so are bytes that are not UTF-8,
+    // whatever follows them.
+    assert_eq!(
+        fold(".git\u{3b1}attributes".as_bytes(), 64),
+        name(".gitattributes")
+    );
+    for bytes in [
+        &b".git\xffattributes"[..],
+        b".git\xc3attributes",
+        b".git\xe2\x84attributes",
+        b".git\xed\xa0\x80attributes",
+        b".git\xc0\xafattributes",
+        b".git\xf8\x88\x80\x80\x80attributes",
+    ] {
+        assert_eq!(fold(bytes, 64), name(".gitattributes"), "{bytes:?}");
+    }
+}
+
+#[test]
+fn every_ascii_letter_is_reached_from_its_look_alikes() {
+    // For each letter, the code points the table folds to it: the fullwidth and mathematical
+    // forms at least, so a name spelled in them reads as the ASCII one.
+    for letter in b'a'..=b'z' {
+        let alikes: Vec<char> = table::ASCII_OF
+            .iter()
+            .filter(|(_, to)| to.as_bytes() == [letter])
+            .map(|(from, _)| *from)
+            .collect();
+        let fullwidth = char::from_u32(0xff41 + u32::from(letter - b'a')).expect("char");
+        let fullwidth_upper = char::from_u32(0xff21 + u32::from(letter - b'a')).expect("char");
+        assert!(alikes.contains(&fullwidth), "{}", letter as char);
+        assert!(alikes.contains(&fullwidth_upper), "{}", letter as char);
+        assert!(alikes.len() >= 20, "{}: {}", letter as char, alikes.len());
+        for c in alikes {
+            let text = format!("x{c}y");
+            let expected = format!("x{}y", letter as char);
+            assert_eq!(fold(text.as_bytes(), 8), name(&expected), "{c:?}");
+        }
+    }
+    assert!(table::ASCII_OF.windows(2).all(|w| w[0].0 < w[1].0));
+    assert!(table::ASCII_OF.iter().all(|(from, to)| !from.is_ascii()
+        && !to.is_empty()
+        && to.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase())));
+    assert_eq!(table::UNICODE_VERSION, "16.0.0");
+}
+
+#[test]
+fn dots_and_empty_parts_are_told_apart_from_names() {
+    let fold = |text: &str| fold(text.as_bytes(), 64);
+    for here in ["", ".", " ", ". ", "\u{200c}", ":x"] {
+        assert_eq!(fold(here), Folded::Here, "{here:?}");
+    }
+    for up in ["..", "...", ". .", "..:x", "\u{ff0e}\u{ff0e}", ".\u{200c}."] {
+        assert_eq!(fold(up), Folded::Up, "{up:?}");
+    }
+    assert_eq!(fold("..a"), name("..a"));
+    assert!(climbs("x\\..\\y") && climbs("../x") && !climbs("./x/.") && !climbs("a..b"));
+}
+
+/// Run by [`a_casefold_filesystem_opens_no_name_the_fold_reads_otherwise`] in a mount namespace
+/// of its own, where the folder `FOLDBOTS_CASEFOLD_PROBE` names is a casefold tmpfs folder.
+#[test]
+#[ignore = "run on a casefold tmpfs by a_casefold_filesystem_opens_no_name_the_fold_reads_otherwise"]
+fn casefold_probe() {
+    let Some(dir) = std::env::var_os("FOLDBOTS_CASEFOLD_PROBE") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    // `x` and `x` followed by one or two ASCII letters or a digit, each holding its own name.
+    let letters: Vec<String> = (b'a'..=b'z')
+        .chain(b'0'..=b'9')
+        .map(|b| (b as char).to_string())
+        .collect();
+    let mut names = vec![String::new()];
+    names.extend(letters.iter().cloned());
+    for a in &letters[..26] {
+        names.extend(letters[..26].iter().map(|b| format!("{a}{b}")));
+    }
+    for name in &names {
+        std::fs::write(dir.join(format!("x{name}")), format!("x{name}")).expect("write");
+    }
+    assert!(dir.join("X").exists(), "the folder is not casefold");
+    let mut folded = 0;
+    let mut wrong = Vec::new();
+    for c in (0x80..=0x10ffff).filter_map(char::from_u32) {
+        let candidate = format!("x{c}");
+        let Ok(real) = std::fs::read_to_string(dir.join(&candidate)) else {
+            continue;
+        };
+        folded += 1;
+        if parts(candidate.as_bytes()) != parts(real.as_bytes()) {
+            wrong.push(format!("U+{:04X} opens {real}", u32::from(c)));
+        }
+    }
+    eprintln!("{folded} code points open an ASCII name here");
+    assert!(folded > 0);
+    assert!(
+        wrong.is_empty(),
+        "{} not folded: {:?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(40)]
+    );
+}
+
+#[test]
+fn a_casefold_filesystem_opens_no_name_the_fold_reads_otherwise() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(dir.path().join("cf")).expect("mkdir");
+    // tmpfs takes `casefold` from Linux 6.13; a folder ignores case once it has the flag.
+    let script = "mount -t tmpfs -o casefold lab \"$1/cf\" 2>&1 || exit 77\n\
+                  mkdir \"$1/cf/f\" && chattr +F \"$1/cf/f\" || exit 77\n\
+                  FOLDBOTS_CASEFOLD_PROBE=\"$1/cf/f\" exec \"$2\" --exact \
+                  fold::tests::casefold_probe --ignored --quiet --nocapture";
+    crate::mounts::in_namespace("FOLDBOTS_CASEFOLD_DIR", dir.path(), script);
+}
