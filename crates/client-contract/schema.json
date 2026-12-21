@@ -1967,6 +1967,10 @@
         "space": {
           "$ref": "#/$defs/SpaceProfile"
         },
+        "owner": {
+          "$ref": "#/$defs/PersonId",
+          "description": "The person signed in on this connection. A message whose author is this person is the\nowner's own."
+        },
         "bots": {
           "type": "array",
           "items": {
@@ -2003,6 +2007,7 @@
       },
       "required": [
         "space",
+        "owner",
         "bots",
         "channels",
         "requests",
@@ -2417,6 +2422,11 @@
           "type": "string",
           "const": "invalid",
           "description": "Anything else the command breaks: a reply that misses a required question, for one."
+        },
+        {
+          "type": "string",
+          "const": "busy",
+          "description": "The service cannot take it now. The only reason to send the same command again later,\nwith the same `commandId`."
         },
         {
           "type": "string",

@@ -259,6 +259,7 @@ fn rejection(reason: &CommandRejection) -> String {
         CommandRejection::NotFound => "notFound".into(),
         CommandRejection::NotOffered => "notOffered".into(),
         CommandRejection::Invalid => "invalid".into(),
+        CommandRejection::Busy => "busy".into(),
         CommandRejection::Unknown(value) => format!("?{}", value.as_str()),
     }
 }

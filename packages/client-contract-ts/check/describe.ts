@@ -361,6 +361,7 @@ function rejection(value: CommandRejection): string {
     case "notFound":
     case "notOffered":
     case "invalid":
+    case "busy":
       return value;
     default:
       return exhaustive(value);

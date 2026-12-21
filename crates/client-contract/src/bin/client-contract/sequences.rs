@@ -49,6 +49,7 @@ fn reconnect_mid_stream() -> Sequence {
             seq,
             Event::StateRead(StateRead {
                 space: SpaceProfile { name: text("Lume") },
+                owner: PersonId("p_owner".into()),
                 bots: list(vec![Bot {
                     bot_id: bento(),
                     name: text("Bento"),

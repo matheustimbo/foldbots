@@ -797,6 +797,11 @@ export function encodeAuthorizationPending(v: AuthorizationPending): Record<stri
 export interface StateRead {
   readonly type: "stateRead";
   readonly space: SpaceProfile;
+  /**
+   * The person signed in on this connection. A message whose author is this person is the
+   * owner's own.
+   */
+  readonly owner: PersonId;
   readonly bots: readonly Bot[];
   readonly channels: readonly Channel[];
   /** Every request still open, oldest first. */
@@ -814,6 +819,7 @@ export function decodeStateRead(j: unknown, at = "$"): StateRead {
   return {
     type: "stateRead",
     space: decodeSpaceProfile(need(o, "space", at), `${at}.space`),
+    owner: (text(need(o, "owner", at), `${at}.owner`, 128) as PersonId),
     bots: arr(need(o, "bots", at), `${at}.bots`, 100).map((x0, i0) => decodeBot(x0, `${at}.bots[${i0}]`)),
     channels: arr(need(o, "channels", at), `${at}.channels`, 500).map((x0, i0) => decodeChannel(x0, `${at}.channels[${i0}]`)),
     requests: arr(need(o, "requests", at), `${at}.requests`, 100).map((x0, i0) => decodeBotRequest(x0, `${at}.requests[${i0}]`)),
@@ -824,6 +830,7 @@ export function encodeStateRead(v: StateRead): Record<string, unknown> {
   return {
     type: "stateRead",
     space: encodeSpaceProfile(v.space),
+    owner: v.owner,
     bots: v.bots.map((x0) => encodeBot(x0)),
     channels: v.channels.map((x0) => encodeChannel(x0)),
     requests: v.requests.map((x0) => encodeBotRequest(x0)),
@@ -2200,7 +2207,7 @@ export function encodeResolutionWithdrawn(_v: ResolutionWithdrawn): Record<strin
 }
 
 /** Why the service did not apply a command. */
-export type CommandRejection = "unknownCommand" | "notFound" | "notOffered" | "invalid" | CommandRejectionUnknown;
+export type CommandRejection = "unknownCommand" | "notFound" | "notOffered" | "invalid" | "busy" | CommandRejectionUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
 export interface CommandRejectionUnknown {
   readonly raw: string;
@@ -2212,6 +2219,7 @@ export function decodeCommandRejection(j: unknown, at = "$"): CommandRejection {
     case "notFound":
     case "notOffered":
     case "invalid":
+    case "busy":
       return s;
     default:
       return { raw: s };

@@ -47,13 +47,13 @@ mise run client-contract-check  # everything below, in all three languages
 
 The rules are on `EventEnvelope` in `src/event.rs`. In short:
 
-- Every connection starts with a `stateRead`: the space, its bots, its channels with their unread counts, the open requests, and the notice after time away. Its `seq` is the position the state reflects. The client replaces what it holds and applies only later events.
+- Every connection starts with a `stateRead`: the space, the person signed in, its bots, its channels with their unread counts, the open requests, and the notice after time away. Its `seq` is the position the state reflects. The client replaces what it holds and applies only later events.
 - `stateRead` holds no message history. A client reads it in pages of at most 50 with `readMessages`, newest page first, then older ones with `before`. The service answers with `messagesRead` on that connection only, and the page supersedes what the client held of those messages.
 - After a lost connection the client connects again, which reads the state again, and reads the pages it shows again. An event that arrives with a `seq` at or below the position is ignored, and a delta for a message the client does not hold is dropped, since the next page carries its text.
 - A message a bot writes arrives as `messageCreated` in state `writing`, grows with `messageDelta`, and ends with `messageFinished` or `messageFailed`. A message the owner posted carries the `commandId` of its `postMessage`.
 - The service counts unread messages. A client moves the read marker with `markRead` and shows the count `unreadChanged` carries.
 - A request names the answers it takes. A client sends one by name with `answerBotRequest`. `botRequestResolved` tells every client how it ended, and a client knows the answer was its own by the `commandId`.
-- `commandRejected` tells the connection that sent a command that the service did not apply it.
+- `commandRejected` tells the connection that sent a command that the service did not apply it, and why. Only `busy` invites sending the same command again.
 
 `sequences/` holds a recorded run of this, which TypeScript and Dart replay: connect, read the state, follow, lose the connection while a bot's message is being written, connect again, read the state and the page again, and follow to the end.
 

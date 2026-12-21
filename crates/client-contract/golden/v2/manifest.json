@@ -451,6 +451,13 @@
       "cases": [
         "enum"
       ]
+    },
+    "evt_command_rejected_busy": {
+      "envelope": "event",
+      "label": "commandRejected busy",
+      "cases": [
+        "enum"
+      ]
     }
   }
 }

@@ -195,6 +195,7 @@ String _rejection(CommandRejection reason) => switch (reason) {
   CommandRejectionKnown.notFound => 'notFound',
   CommandRejectionKnown.notOffered => 'notOffered',
   CommandRejectionKnown.invalid => 'invalid',
+  CommandRejectionKnown.busy => 'busy',
   CommandRejectionUnknown(:final raw) => '?$raw',
 };
 

@@ -151,6 +151,10 @@
     "evt_resolution_answer_as_tagged_object": {
       "envelope": "event",
       "why": "An enum value is a string. Rust's derive took the externally tagged form."
+    },
+    "evt_state_read_without_owner": {
+      "envelope": "event",
+      "why": "A known kind with a missing field fails, here a new one: a state read names the owner, so a client knows its own messages."
     }
   }
 }

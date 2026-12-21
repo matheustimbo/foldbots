@@ -805,12 +805,17 @@ final class AuthorizationPending extends Event {
 final class StateRead extends Event {
   const StateRead({
     required this.space,
+    required this.owner,
     required this.bots,
     required this.channels,
     required this.requests,
     required this.away,
   });
   final SpaceProfile space;
+
+  /// The person signed in on this connection. A message whose author is this person is the
+  /// owner's own.
+  final PersonId owner;
   final List<Bot> bots;
   final List<Channel> channels;
 
@@ -827,6 +832,7 @@ final class StateRead extends Event {
     }
     return StateRead(
       space: SpaceProfile.fromJson(_need(o, 'space', at), '$at.space'),
+      owner: PersonId(_text(_need(o, 'owner', at), '$at.owner', 128)),
       bots: [
         for (final (i0, x0) in _list(
           _need(o, 'bots', at),
@@ -861,6 +867,7 @@ final class StateRead extends Event {
   Map<String, Object?> toJson() => {
     'type': 'stateRead',
     'space': space.toJson(),
+    'owner': owner.value,
     'bots': [for (final x0 in bots) x0.toJson()],
     'channels': [for (final x0 in channels) x0.toJson()],
     'requests': [for (final x0 in requests) x0.toJson()],
@@ -2624,7 +2631,11 @@ enum CommandRejectionKnown implements CommandRejection {
   notOffered('notOffered'),
 
   /// Anything else the command breaks: a reply that misses a required question, for one.
-  invalid('invalid');
+  invalid('invalid'),
+
+  /// The service cannot take it now. The only reason to send the same command again later,
+  /// with the same `commandId`.
+  busy('busy');
 
   const CommandRejectionKnown(this.wire);
   final String wire;

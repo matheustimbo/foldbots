@@ -6,6 +6,7 @@
     "space": {
       "name": ""
     },
+    "owner": "p_owner",
     "bots": [],
     "channels": [],
     "requests": [],

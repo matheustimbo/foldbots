@@ -16,6 +16,7 @@ pub fn all() -> Vec<Fixture> {
             100,
             Event::StateRead(StateRead {
                 space: SpaceProfile { name: text("Lume") },
+                owner: owner(),
                 bots: list(bots()),
                 channels: list(vec![
                     channel(
@@ -102,6 +103,7 @@ pub fn all() -> Vec<Fixture> {
             1,
             Event::StateRead(StateRead {
                 space: SpaceProfile { name: text("") },
+                owner: owner(),
                 bots: list(vec![]),
                 channels: list(vec![]),
                 requests: list(vec![]),
@@ -404,6 +406,7 @@ pub fn all() -> Vec<Fixture> {
         ("not_found", CommandRejection::NotFound),
         ("not_offered", CommandRejection::NotOffered),
         ("invalid", CommandRejection::Invalid),
+        ("busy", CommandRejection::Busy),
     ];
     fixtures.extend(
         rejections
@@ -570,10 +573,12 @@ pub fn bots() -> Vec<Bot> {
     .collect()
 }
 
+fn owner() -> PersonId {
+    PersonId("p_owner".into())
+}
+
 fn person() -> Author {
-    Author::Person(PersonAuthor {
-        person_id: PersonId("p_owner".into()),
-    })
+    Author::Person(PersonAuthor { person_id: owner() })
 }
 
 fn bot_author(id: &str) -> Author {

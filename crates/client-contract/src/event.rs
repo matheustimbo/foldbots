@@ -179,6 +179,9 @@ pub struct AuthorizationPending {
 #[serde(rename_all = "camelCase")]
 pub struct StateRead {
     pub space: SpaceProfile,
+    /// The person signed in on this connection. A message whose author is this person is the
+    /// owner's own.
+    pub owner: PersonId,
     pub bots: List<Bot, BOTS_MAX>,
     pub channels: List<Channel, CHANNELS_MAX>,
     /// Every request still open, oldest first.
@@ -322,6 +325,9 @@ open_enum!(
         NotOffered = "notOffered",
         /// Anything else the command breaks: a reply that misses a required question, for one.
         Invalid = "invalid",
+        /// The service cannot take it now. The only reason to send the same command again later,
+        /// with the same `commandId`.
+        Busy = "busy",
     }
 );
 

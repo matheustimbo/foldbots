@@ -15,6 +15,7 @@
           "space": {
             "name": "Lume"
           },
+          "owner": "p_owner",
           "bots": [
             {
               "botId": "bot_bento",
@@ -161,6 +162,7 @@
           "space": {
             "name": "Lume"
           },
+          "owner": "p_owner",
           "bots": [
             {
               "botId": "bot_bento",
