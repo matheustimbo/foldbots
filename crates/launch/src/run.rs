@@ -421,6 +421,8 @@ mod tests {
         std::fs::create_dir_all(root.join("private/mnt")).unwrap();
         std::fs::create_dir_all(root.join("private/git")).unwrap();
         let file = root.join("settings.json");
+        let mut tools = crate::tools::lab::json(root);
+        tools["entry"] = serde_json::json!(entry);
         let json = serde_json::json!({
             "project": root.join("project"),
             "private": root.join("private"),
@@ -428,7 +430,7 @@ mod tests {
             "socket": root.join("exit/sock"),
             "home": root.join("home"),
             "provider": "/usr/bin/true",
-            "tools": {"bwrap": "/usr/bin/bwrap", "gitfilter": "/usr/bin/true", "entry": entry, "git": "/usr/bin/git"}
+            "tools": tools,
         });
         std::fs::write(&file, json.to_string()).unwrap();
         Settings::load(&file).unwrap()

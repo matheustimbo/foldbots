@@ -395,4 +395,7 @@ fn root_shown_by(file: &Path) -> Result<u32, Error> {
 }
 
 #[cfg(test)]
+pub(crate) mod lab;
+
+#[cfg(test)]
 mod tests;

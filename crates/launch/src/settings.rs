@@ -279,7 +279,7 @@ mod tests {
             "socket": dir.join("exit/sock"),
             "home": dir.join("home"),
             "provider": "/usr/bin/true",
-            "tools": {"bwrap": "/usr/bin/bwrap", "gitfilter": "/usr/bin/true", "entry": "/usr/bin/true", "git": "/usr/bin/git"}
+            "tools": crate::tools::lab::json(dir),
         });
         let file = dir.join("settings.json");
         std::fs::write(&file, settings.to_string()).unwrap();

@@ -3,6 +3,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use super::lab::{MOUNT_HELPER, program, tools};
 use super::{
     Tools, Writes, check_path, check_path_in, default_path, host_root, joined, root_shown_by,
     trusted, trusted_by,
@@ -10,16 +11,6 @@ use super::{
 
 fn mode(path: &Path, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-}
-
-/// A program file in a fresh folder of its own, both closed to other users.
-fn program(dir: &Path, name: &str) -> PathBuf {
-    std::fs::create_dir_all(dir).unwrap();
-    mode(dir, 0o700);
-    let file = dir.join(name);
-    std::fs::write(&file, "#!/bin/sh\n").unwrap();
-    mode(&file, 0o755);
-    file
 }
 
 #[test]
@@ -40,35 +31,44 @@ fn the_search_path_holds_system_folders_only() {
     }
 }
 
-fn tools(fusermount: Option<&str>) -> Tools {
+/// The lab's tools with `fusermount` as the mount helper.
+fn helper(root: &Path, fusermount: Option<&Path>) -> Tools {
     Tools {
-        bwrap: "/usr/bin/bwrap".into(),
-        gitfilter: "/usr/bin/true".into(),
-        entry: "/usr/bin/true".into(),
-        git: "/usr/bin/git".into(),
-        fusermount: fusermount.map(PathBuf::from),
+        fusermount: fusermount.map(Path::to_path_buf),
+        ..tools(root)
     }
 }
 
 /// `fusermount3` comes from the settings or the search path, and only from below the system's
-/// folders: one in a folder the caller's `PATH` or the project could name never runs.
+/// folders: one in a folder the caller's `PATH` or the project could name never runs. The one
+/// found is handed on as it resolves. The host's own `fusermount3` is found by `mise run launch`.
 #[test]
 fn the_mount_helper_is_found_below_the_system_folders_only() {
-    let found = tools(None).fusermount(&default_path()).unwrap();
-    assert!(
-        found.is_absolute() && found.ends_with("fusermount3"),
-        "{found:?}"
-    );
-    let named = tools(found.to_str()).fusermount(&[]).unwrap();
-    assert_eq!(named, found);
-    assert!(
-        tools(None)
-            .fusermount(&[PathBuf::from("/usr/share")])
-            .is_err()
-    );
     let lab = tempfile::tempdir().unwrap();
-    let planted = program(&lab.path().join("bin"), "fusermount3");
-    assert!(tools(planted.to_str()).fusermount(&[]).is_err());
+    let root = lab.path().canonicalize().unwrap();
+    let system = Path::new(MOUNT_HELPER).canonicalize().unwrap();
+    let leads = root.join("leads");
+    std::fs::create_dir(&leads).unwrap();
+    std::os::unix::fs::symlink(&system, leads.join("fusermount3")).unwrap();
+    let empty = root.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let searched = helper(&root, None);
+    let found = searched.fusermount(&[empty.clone(), leads]).unwrap();
+    assert_eq!(
+        found, system,
+        "the first in the search path, as it resolves"
+    );
+    let named = helper(&root, Some(&system)).fusermount(&[]).unwrap();
+    assert_eq!(named, system);
+    let error = searched
+        .fusermount(std::slice::from_ref(&empty))
+        .unwrap_err();
+    assert!(error.0.contains("no fusermount3"), "{error}");
+    let planted = program(&root.join("bin"), "fusermount3");
+    let error = helper(&root, Some(&planted)).fusermount(&[]).unwrap_err();
+    assert!(error.0.contains("not below"), "{error}");
+    let error = searched.fusermount(&[root.join("bin")]).unwrap_err();
+    assert!(error.0.contains("not below"), "{error}");
 }
 
 /// The rules on where a tool lives, each with a control that passes: a folder of root's with the
@@ -113,16 +113,21 @@ fn a_tool_lives_apart_from_the_bot_and_out_of_other_users_reach() {
 fn every_tool_is_checked_with_the_mount_helper() {
     let lab = tempfile::tempdir().unwrap();
     let root = lab.path().canonicalize().unwrap();
-    tools(None)
-        .check(&default_path(), std::slice::from_ref(&root), &writes(&root))
-        .expect("the system's tools");
-    let mut planted = tools(None);
-    planted.git = program(&root.join("project"), "git");
-    assert!(
-        planted
-            .check(&default_path(), &[root.join("project")], &writes(&root))
-            .is_err()
-    );
+    let project = [root.join("project")];
+    tools(&root)
+        .check(&default_path(), &project, &writes(&root))
+        .expect("the lab's tools");
+    let mut planted = tools(&root);
+    planted.git = program(&project[0], "git");
+    let error = planted
+        .check(&default_path(), &project, &writes(&root))
+        .unwrap_err();
+    assert!(error.0.contains("which the bot writes"), "{error}");
+    let outside = program(&root.join("bin"), "fusermount3");
+    let error = helper(&root, Some(&outside))
+        .check(&default_path(), &project, &writes(&root))
+        .unwrap_err();
+    assert!(error.0.contains("not below"), "{error}");
 }
 
 /// A tool the launcher's user owns with a second name elsewhere can be changed through that
@@ -195,7 +200,8 @@ fn a_tool_bound_from_a_folder_the_bot_writes_is_refused() {
 #[test]
 fn a_search_path_folder_bound_from_the_project_is_refused() {
     let lab = tempfile::tempdir().unwrap();
-    let project = lab.path().canonicalize().unwrap().join("project");
+    let root = lab.path().canonicalize().unwrap();
+    let project = root.join("project");
     std::fs::create_dir_all(project.join("bin")).unwrap();
     let path = default_path();
     let folder = path[0].canonicalize().unwrap();
@@ -207,7 +213,7 @@ fn a_search_path_folder_bound_from_the_project_is_refused() {
         )
     };
     let places = std::slice::from_ref(&project);
-    let error = tools(None)
+    let error = tools(&root)
         .check_by(
             info(&project.join("bin")).as_bytes(),
             &path,
@@ -219,7 +225,7 @@ fn a_search_path_folder_bound_from_the_project_is_refused() {
         error.0.contains("the search path's folder") && error.0.contains("on disk"),
         "{error}"
     );
-    tools(None)
+    tools(&root)
         .check_by(
             info(Path::new("/elsewhere")).as_bytes(),
             &path,
@@ -233,7 +239,10 @@ fn a_search_path_folder_bound_from_the_project_is_refused() {
 /// wherever the launcher was started.
 #[test]
 fn a_relative_mount_helper_is_refused() {
-    let error = tools(Some("fusermount3")).fusermount(&[]).unwrap_err();
+    let lab = tempfile::tempdir().unwrap();
+    let error = helper(lab.path(), Some(Path::new("fusermount3")))
+        .fusermount(&[])
+        .unwrap_err();
     assert!(error.0.contains("absolute"), "{error}");
 }
 
