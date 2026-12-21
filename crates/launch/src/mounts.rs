@@ -47,23 +47,22 @@ pub fn holders(path: &Path) -> Result<Vec<u32>, Error> {
 fn holders_in(proc: &Path, path: &Path) -> Result<Vec<u32>, Error> {
     let entries =
         std::fs::read_dir(proc).map_err(|e| error!("cannot list {}: {e}", proc.display()))?;
+    // In process order, as `/proc` lists them.
+    let pids: BTreeSet<u32> = entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .collect();
     let mut seen = BTreeSet::new();
     let mut found = Vec::new();
-    for entry in entries.flatten() {
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<u32>().ok())
-        else {
-            continue;
-        };
-        let Ok(namespace) = std::fs::read_link(entry.path().join("ns/mnt")) else {
+    for pid in pids {
+        let dir = proc.join(pid.to_string());
+        let Ok(namespace) = std::fs::read_link(dir.join("ns/mnt")) else {
             continue;
         };
         if seen.contains(&namespace) {
             continue;
         }
-        let Ok(info) = std::fs::read(entry.path().join("mountinfo")) else {
+        let Ok(info) = std::fs::read(dir.join("mountinfo")) else {
             continue;
         };
         seen.insert(namespace);
@@ -255,9 +254,7 @@ mod tests {
         }
         std::fs::write(proc.path().join("20/mountinfo"), INFO).unwrap();
         let at = Path::new("/tmp/a b/mnt");
-        let mut found = holders_in(proc.path(), at).unwrap();
-        found.sort_unstable();
-        assert_eq!(found, [20]);
+        assert_eq!(holders_in(proc.path(), at).unwrap(), [20]);
         assert!(holders_in(&proc.path().join("none"), at).is_err());
     }
 
