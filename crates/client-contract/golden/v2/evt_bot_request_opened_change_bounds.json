@@ -1,0 +1,39 @@
+{
+  "seq": "115",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "botRequestOpened",
+    "request": {
+      "requestId": "req_change_2",
+      "botId": "bot_musgo",
+      "channelId": "ch_bento",
+      "openedAt": "2026-12-21T07:44:00Z",
+      "machine": "torre",
+      "title": "May I run this command?",
+      "summary": "May I push the HEIC fix?",
+      "reason": null,
+      "detail": {
+        "kind": "changeFiles",
+        "files": [
+          {
+            "path": "Cargo.toml",
+            "added": 4294967295,
+            "removed": 4294967295
+          },
+          {
+            "path": "Cargo.lock",
+            "added": 41,
+            "removed": 38
+          }
+        ]
+      },
+      "answers": [
+        "approveOnce",
+        "approveForSession",
+        "deny",
+        "denyWithNote",
+        "cancelTask"
+      ]
+    }
+  }
+}

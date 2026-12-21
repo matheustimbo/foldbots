@@ -1,0 +1,139 @@
+//! The space and its bots, as the owner sees them.
+
+use crate::bounded::Text;
+use crate::bounds::{BOT_NAME_MAX, BOT_ROLE_MAX, SPACE_NAME_MAX};
+use crate::open::open_enum;
+use crate::scalar::BotId;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// The [Space](crate#glossary) as its owner sees it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceProfile {
+    pub name: Text<SPACE_NAME_MAX>,
+}
+
+/// A [Bot](crate#glossary) as its owner sees it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Bot {
+    pub bot_id: BotId,
+    pub name: Text<BOT_NAME_MAX>,
+    /// What the bot is for, in its owner's words.
+    pub role: Text<BOT_ROLE_MAX>,
+    pub look: Look,
+    /// The owner pinned it to the top of the home screen.
+    pub pinned: bool,
+    pub activity: BotActivity,
+}
+
+/// What a bot's avatar looks like and how it moves. Each part comes from a closed set. The
+/// client draws the avatar from these values alone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Look {
+    pub shape: Shape,
+    /// The body's colour. Request cards and the bot's name use it too.
+    pub color: BotColor,
+    pub eyes: Eyes,
+    pub mouth: Mouth,
+    pub cheek: Cheek,
+    pub temperament: Temperament,
+}
+
+open_enum!(
+    /// The outline of the body.
+    Shape {
+        Sprout = "sprout",
+        Cat = "cat",
+        Wave = "wave",
+        Flame = "flame",
+        Clover = "clover",
+        Bolt = "bolt",
+        Curl = "curl",
+    }
+);
+
+open_enum!(
+    /// A bot's colour.
+    BotColor {
+        Iris = "iris",
+        Peach = "peach",
+        Mint = "mint",
+        Sky = "sky",
+        Leaf = "leaf",
+        Sun = "sun",
+        Pitanga = "pitanga",
+        Sand = "sand",
+        Grape = "grape",
+        Ice = "ice",
+    }
+);
+
+open_enum!(
+    Eyes {
+        Sparkle = "sparkle",
+        Moon = "moon",
+        Star = "star",
+        Seed = "seed",
+    }
+);
+
+open_enum!(
+    Mouth {
+        Smile = "smile",
+        Double = "double",
+        Dot = "dot",
+        /// No mouth is drawn.
+        None = "none",
+    }
+);
+
+open_enum!(
+    Cheek {
+        Dashes = "dashes",
+        Freckles = "freckles",
+        Spot = "spot",
+        Heart = "heart",
+        /// No mark is drawn.
+        Plain = "plain",
+    }
+);
+
+open_enum!(
+    /// How the avatar moves and reacts to the owner.
+    Temperament {
+        Calm = "calm",
+        Shy = "shy",
+        Lively = "lively",
+        Curious = "curious",
+    }
+);
+
+open_enum!(
+    /// What a bot is doing now. The avatar shows it.
+    BotActivity {
+        /// Nothing in progress. The bot is free.
+        Idle = "idle",
+        /// The model is reasoning before it acts or writes.
+        Thinking = "thinking",
+        /// The bot runs a command, reads, or changes files.
+        Working = "working",
+        /// The bot is writing a message.
+        Writing = "writing",
+        /// The bot waits for the owner to approve something.
+        AwaitingApproval = "awaitingApproval",
+        /// The bot waits for the owner to answer a question.
+        Asking = "asking",
+        /// The bot finished what it was asked.
+        Done = "done",
+        /// The bot is paused, or the machine it runs on cannot be reached.
+        Paused = "paused",
+        /// The last thing the bot tried failed.
+        Error = "error",
+        /// The model's usage limit was reached. The bot waits for it to reset, and the owner
+        /// need not act.
+        RateLimited = "rateLimited",
+    }
+);

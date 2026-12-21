@@ -35,12 +35,24 @@ mise run client-contract-check  # everything below, in all three languages
 ## The wire
 
 - The wire format is JSON with camelCase field names.
-- A union carries its kind in a tag field: `type` for commands and events, `kind` for an author, `state` for a task state.
+- A union carries its kind in a tag field: `type` for commands and events, `kind` for an author and for what a request asks, `state` for a task state, `answer` for a reply to a request, and `by` for how a request ended.
 - A `Uint64` travels as a decimal string, because JSON numbers lose precision above 2^53.
 - Every string, list, and map has a bound, listed in `src/bounds.rs`. A decoder in every language refuses a value past it. A string's bound counts Unicode code points, as JSON Schema's `maxLength` does, so 40 emoji fit a bound of 40 although they take 80 UTF-16 units. A map bounds its entries and the length of each key.
 - An absent field and a `null` field are different things:
   - An optional field (an `Option` with `skip_serializing_if`) is absent when it has no value. A writer never sends it as `null`. A reader in every language takes `null` as absent, and writes it back absent.
   - A nullable field (an `Option` marked required) is always present and travels as `null` when it has no value.
+
+### The stream
+
+The rules are on `EventEnvelope` in `src/event.rs`. In short:
+
+- Every connection starts with a `stateRead`: the space, its bots, its channels with their unread counts, the open requests, and the notice after time away. Its `seq` is the position the state reflects. The client replaces what it holds and applies only later events.
+- `stateRead` holds no message history. A client reads it in pages of at most 50 with `readMessages`, newest page first, then older ones with `before`. The service answers with `messagesRead` on that connection only, and the page supersedes what the client held of those messages.
+- After a lost connection the client connects again, which reads the state again, and reads the pages it shows again.
+- A message a bot writes arrives as `messageCreated` in state `writing`, grows with `messageDelta`, and ends with `messageFinished` or `messageFailed`. A message the owner posted carries the `commandId` of its `postMessage`.
+- The service counts unread messages. A client moves the read marker with `markRead` and shows the count `unreadChanged` carries.
+- A request names the answers it takes. A client sends one by name with `answerBotRequest`. `botRequestResolved` tells every client how it ended, and a client knows the answer was its own by the `commandId`.
+- `commandRejected` tells the connection that sent a command that the service did not apply it.
 
 ### Forward compatibility
 
@@ -51,6 +63,8 @@ Every union and every enum is open. A client that meets a kind or a value it doe
 | Unknown union member | `Unknown(Map<String, Value>)` | `{ tag: "$unknown", raw }` | `XUnknown(raw)` |
 | Unknown enum value | `Unknown(String)` | `{ raw }` | `XUnknown(raw)` |
 | Unknown field | ignored | ignored | ignored |
+
+This holds on both sides: the service reads commands with the same rules, so an unknown answer or an unknown command kind reaches it as unknown, and it answers with `commandRejected`. A value this build does not know is kept up to 64 code points, and refused past that. An unknown union member keeps whatever object arrived; only the transport bounds its size.
 
 An unknown kind is not the same as a malformed known one. A known member with a missing or wrong field fails to decode, with the path to the field.
 

@@ -1,0 +1,11 @@
+{
+  "commandId": "cmd_cmd_unknown_reply",
+  "command": {
+    "type": "answerBotRequest",
+    "requestId": "req_run",
+    "reply": {
+      "answer": "x-unknown-reply",
+      "minutes": 30
+    }
+  }
+}

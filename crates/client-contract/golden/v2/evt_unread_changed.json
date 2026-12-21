@@ -1,0 +1,10 @@
+{
+  "seq": "108",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "unreadChanged",
+    "channelId": "ch_bento",
+    "unread": 0,
+    "readUpTo": "m_4"
+  }
+}

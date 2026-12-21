@@ -1,0 +1,777 @@
+{
+  "seq": "101",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "messagesRead",
+    "commandId": "cmd_read_1",
+    "channelId": "ch_bento",
+    "messages": [
+      {
+        "messageId": "m_0",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_1",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_2",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_3",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_4",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_5",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_6",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_7",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_8",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_9",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_10",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_11",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_12",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_13",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_14",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_15",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_16",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_17",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_18",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_19",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_20",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_21",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_22",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_23",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_24",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_25",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_26",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_27",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_28",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_29",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_30",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_31",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_32",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_33",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_34",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_35",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_36",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_37",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_38",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_39",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_40",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_41",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_42",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_43",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_44",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_45",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_46",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_47",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_48",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_49",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      },
+      {
+        "messageId": "m_50",
+        "channelId": "ch_bento",
+        "author": {
+          "kind": "person",
+          "personId": "p_owner"
+        },
+        "sentAt": "2026-12-21T07:02:00Z",
+        "text": "Can you fix the HEIC test?",
+        "attachments": [],
+        "editedAt": null,
+        "reactions": {},
+        "commandId": "cmd_post_1",
+        "state": "complete"
+      }
+    ],
+    "hasOlder": true
+  }
+}

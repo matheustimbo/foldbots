@@ -1,0 +1,14 @@
+{
+  "commandId": "cmd_cmd_unknown_fields",
+  "command": {
+    "type": "answerBotRequest",
+    "requestId": "req_run",
+    "reply": {
+      "answer": "approveOnce",
+      "x-unknown-reply-field": {
+        "minutes": 30
+      }
+    },
+    "x-unknown-command-field": true
+  }
+}

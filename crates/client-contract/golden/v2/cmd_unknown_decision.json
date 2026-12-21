@@ -1,0 +1,8 @@
+{
+  "commandId": "cmd_cmd_unknown_decision",
+  "command": {
+    "type": "answerAuthorization",
+    "authorizationId": "auth_1",
+    "decision": "x-unknown-decision"
+  }
+}

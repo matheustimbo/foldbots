@@ -1,0 +1,11 @@
+{
+  "seq": "102",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "messagesRead",
+    "commandId": "cmd_read_2",
+    "channelId": "ch_deps",
+    "messages": [],
+    "hasOlder": false
+  }
+}

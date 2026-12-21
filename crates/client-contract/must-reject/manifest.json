@@ -107,6 +107,50 @@
     "evt_reaction_key_33_characters": {
       "envelope": "event",
       "why": "A reaction's emoji holds at most 32 code points."
+    },
+    "evt_bot_request_without_channel": {
+      "envelope": "event",
+      "why": "A known kind with a missing field fails, here a new one: a request names its channel."
+    },
+    "evt_message_without_state": {
+      "envelope": "event",
+      "why": "A message carries its state."
+    },
+    "cmd_mark_read_without_message": {
+      "envelope": "command",
+      "why": "A read marker names the message it moves to."
+    },
+    "evt_bot_name_41_characters": {
+      "envelope": "event",
+      "why": "A bot name holds at most 40 code points, in a new event too."
+    },
+    "cmd_denial_note_4001_characters": {
+      "envelope": "command",
+      "why": "The owner's note holds at most 4000 code points."
+    },
+    "evt_destination_9_parts": {
+      "envelope": "event",
+      "why": "A destination holds at most 8 parts."
+    },
+    "evt_page_51_messages": {
+      "envelope": "event",
+      "why": "A page of history holds at most 50 messages."
+    },
+    "evt_activity_as_number": {
+      "envelope": "event",
+      "why": "An enum value is a string, in a new enum too."
+    },
+    "evt_unknown_activity_65_characters": {
+      "envelope": "event",
+      "why": "A value this build does not know is kept, up to 64 code points."
+    },
+    "cmd_reply_without_answer": {
+      "envelope": "command",
+      "why": "A reply is a union tagged by answer; without its tag it is malformed, not unknown."
+    },
+    "evt_resolution_answer_as_tagged_object": {
+      "envelope": "event",
+      "why": "An enum value is a string. Rust's derive took the externally tagged form."
     }
   }
 }

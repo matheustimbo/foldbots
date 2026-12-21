@@ -181,7 +181,7 @@ fn an_unknown_enum_value_keeps_what_arrived() {
     assert_eq!(
         changed.state,
         TaskState::Suspended(Suspension {
-            reason: SuspendReason::Unknown("x-unknown-reason".into())
+            reason: SuspendReason::Unknown(Text::new("x-unknown-reason").expect("short"))
         })
     );
     assert_eq!(encode(&event)["state"]["reason"], json!("x-unknown-reason"));
@@ -196,7 +196,7 @@ fn an_unknown_enum_value_keeps_what_arrived() {
     };
     assert_eq!(
         answer.decision,
-        Decision::Unknown("x-unknown-decision".into())
+        Decision::Unknown(Text::new("x-unknown-decision").expect("short"))
     );
 }
 
@@ -284,7 +284,9 @@ fn an_enum_value_is_only_a_string() {
     assert_eq!(decode::<Decision>(json!("approve")), Ok(Decision::Approve));
     assert_eq!(
         decode::<SuspendReason>(json!("x-unknown")),
-        Ok(SuspendReason::Unknown("x-unknown".into()))
+        Ok(SuspendReason::Unknown(
+            Text::new("x-unknown").expect("short")
+        ))
     );
 }
 
@@ -322,5 +324,8 @@ fn the_schema_reads_only_an_unknown_tag_as_unknown() {
             "{name}"
         );
     }
-    assert_eq!(unions, 4, "Command, Event, Author, TaskState");
+    assert_eq!(
+        unions, 7,
+        "Command, Event, Author, TaskState, RequestDetail, RequestReply, Resolution"
+    );
 }

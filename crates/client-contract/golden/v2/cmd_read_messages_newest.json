@@ -1,0 +1,7 @@
+{
+  "commandId": "cmd_cmd_read_messages_newest",
+  "command": {
+    "type": "readMessages",
+    "channelId": "ch_bento"
+  }
+}

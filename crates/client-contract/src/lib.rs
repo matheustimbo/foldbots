@@ -31,34 +31,42 @@
 //!
 //! | Name | Meaning |
 //! |---|---|
-//! | Space | The privacy boundary. Every T3 Code project belongs to one space. Nothing crosses spaces without the person's choice. |
+//! | Engine | What runs a bot's sessions and keeps the original conversations. The service talks to it through one adapter. A client never sees it, nor any of its names. |
+//! | Space | The privacy boundary. Every project in the engine belongs to one space. Nothing crosses spaces without the person's choice. |
 //! | Bot | An identity with a name, a persona, and a policy. |
-//! | Presence | A bot in one space, on one machine. Each presence has its own provider instance, confinement, state folder, and socket. It is the unit of isolation. |
+//! | Presence | A bot in one space, on one machine. Each presence has its own model access, confinement, state folder, and socket. It is the unit of isolation. |
 //! | Channel | An endless conversation between a person and one or more bots. |
-//! | Segment | A T3 Code thread that holds one stretch of a channel. A channel moves to a new segment when the model's context fills up. |
-//! | Source | Where a message or an attachment lives in T3 Code. The bot sees a short reference, and the service resolves it. |
+//! | Segment | An engine conversation that holds one stretch of a channel. A channel moves to a new segment when the model's context fills up. A client never sees the move: a channel reads as one history. |
+//! | Source | Where a message or an attachment lives in the engine. The bot sees a short reference, and the service resolves it. |
 //! | Note | A preference or a correction a bot saved. The service stamps its date and source and puts it in front of every new session. |
 //! | Task | Autonomous work in steps that must finish even if the machine running it dies. An ordinary reply in a channel is not a task. |
 //! | EffectDestination | An outside system a task changes. Each one is classed by how it recognizes a repeated effect. |
 //! | Authorization | A one-time permission from a person, bound to a bot, a conversation, an operation, and a value, with an expiry. |
+//! | Request | Something a bot asks its owner and waits on: a permission or questions. It names the answers it takes. The first answer wins, from any client or from the engine's own app. |
 //! | Routine | A schedule or a trigger that creates work for the bot responsible for it. |
 //! | Device | A phone or a browser registered to receive push notifications. |
 
+mod bot;
 mod bounded;
 pub mod bounds;
 mod command;
 mod event;
+mod message;
 mod open;
+mod request;
 mod scalar;
 
+pub use bot::*;
 pub use bounded::{List, OverBound, Text, TextMap};
 pub use command::*;
 pub use event::*;
+pub use message::*;
+pub use request::*;
 pub use scalar::*;
 
 /// The version of this contract. It grows by one whenever the recorded fixtures change, and
 /// every older version's fixtures must still decode. See the crate's `README.md`.
-pub const CONTRACT_VERSION: u32 = 1;
+pub const CONTRACT_VERSION: u32 = 2;
 
 /// The JSON Schema of the contract, as committed in `schema.json`. TypeScript and Dart are
 /// generated from it.

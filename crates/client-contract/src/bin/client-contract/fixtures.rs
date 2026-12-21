@@ -1,6 +1,8 @@
 //! The fixture set: one envelope per case the wire must carry, as the current contract writes it.
 //! `write` records it under `golden/v<CONTRACT_VERSION>/`.
 
+mod screens;
+
 use client_contract::bounds::{EMOJI_MAX, REACTIONS_MAX};
 use client_contract::*;
 use serde_json::{Map, Value, json};
@@ -22,11 +24,12 @@ pub enum Case {
     UnknownUnionMember,
     UnknownEnumValue,
     UnknownField,
+    LengthBounds,
 }
 
 impl Case {
     #[cfg(test)]
-    pub const ALL: [Case; 14] = [
+    pub const ALL: [Case; 15] = [
         Case::Absent,
         Case::Null,
         Case::U64AboveSafeInteger,
@@ -41,6 +44,7 @@ impl Case {
         Case::UnknownUnionMember,
         Case::UnknownEnumValue,
         Case::UnknownField,
+        Case::LengthBounds,
     ];
 
     pub fn name(self) -> &'static str {
@@ -59,6 +63,7 @@ impl Case {
             Case::UnknownUnionMember => "unknownUnionMember",
             Case::UnknownEnumValue => "unknownEnumValue",
             Case::UnknownField => "unknownField",
+            Case::LengthBounds => "lengthBounds",
         }
     }
 }
@@ -123,7 +128,7 @@ pub fn all() -> Vec<Fixture> {
         command(
             "cmd_unknown_decision",
             &[UnknownEnumValue],
-            answer(Decision::Unknown("x-unknown-decision".into())),
+            answer(Decision::Unknown(text("x-unknown-decision"))),
         ),
         event(
             "evt_message_by_person",
@@ -307,10 +312,13 @@ pub fn all() -> Vec<Fixture> {
             "evt_unknown_suspend_reason",
             &[UnknownEnumValue],
             14,
-            suspended(SuspendReason::Unknown("x-unknown-reason".into())),
+            suspended(SuspendReason::Unknown(text("x-unknown-reason"))),
         ),
         unknown_fields(),
     ]
+    .into_iter()
+    .chain(screens::all())
+    .collect()
 }
 
 /// A newer service added fields to a known event and to the envelope. Only this fixture is
@@ -330,7 +338,7 @@ fn unknown_fields() -> Fixture {
     fixture
 }
 
-fn command(name: &'static str, cases: &[Case], command: Command) -> Fixture {
+pub fn command(name: &'static str, cases: &[Case], command: Command) -> Fixture {
     let envelope = CommandEnvelope {
         command_id: CommandId(format!("cmd_{name}")),
         command,
@@ -343,7 +351,7 @@ fn command(name: &'static str, cases: &[Case], command: Command) -> Fixture {
     }
 }
 
-fn event(name: &'static str, cases: &[Case], seq: u64, event: Event) -> Fixture {
+pub fn event(name: &'static str, cases: &[Case], seq: u64, event: Event) -> Fixture {
     let envelope = EventEnvelope {
         seq: Uint64(seq),
         at: Timestamp("2026-12-19T10:00:00Z".into()),
@@ -377,7 +385,7 @@ fn reactions<const N: usize>(
     TextMap::new(BTreeMap::from(entries)).unwrap_or_else(|e| panic!("{e}"))
 }
 
-fn raw(value: Value) -> Map<String, Value> {
+pub fn raw(value: Value) -> Map<String, Value> {
     match value {
         Value::Object(fields) => fields,
         other => panic!("an unknown member is an object, got {other}"),

@@ -166,14 +166,14 @@ fn decode<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, String> {
 #[derive(PartialEq, Debug)]
 enum Decoded {
     Command(CommandEnvelope),
-    Event(EventEnvelope),
+    Event(Box<EventEnvelope>),
 }
 
 impl Decoded {
     fn read(envelope: &str, value: &Value) -> Result<Self, String> {
         match envelope {
             "command" => decode(value).map(Decoded::Command),
-            "event" => decode(value).map(Decoded::Event),
+            "event" => decode(value).map(|e| Decoded::Event(Box::new(e))),
             other => Err(format!("unknown envelope {other}")),
         }
     }

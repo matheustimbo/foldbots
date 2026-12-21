@@ -71,7 +71,7 @@ function docOf(node, where) {
 
 /**
  * The model: named types, each one of
- *   { kind: "u64" } | { kind: "brand", max } | { kind: "enum", values: [{ value, doc }], unknownDoc }
+ *   { kind: "u64" } | { kind: "brand", max } | { kind: "enum", values: [{ value, doc }], unknownDoc, max }
  *   | { kind: "object", fields } | { kind: "union", tag, members: [{ name, tag, fields, doc }], unknownDoc }
  * and each with a `doc` and the `where` it was read from.
  * A field is { name, type, presence: "required" | "nullable" | "optional", doc }.
@@ -188,8 +188,9 @@ export function readSchema(schema) {
         only(m, at, ["type", "const", "description"]);
         values.push({ value: m.const, doc: docOf(m, at), at: pointer(at, "const") });
       } else {
-        only(m, at, ["type", "description"]);
-        open.push(docOf(m, at));
+        only(m, at, ["type", "maxLength", "description"]);
+        if (m.maxLength === undefined) unsupported(at, "a string needs a maxLength");
+        open.push({ doc: docOf(m, at), max: bound(m, "maxLength", at) });
       }
     });
     if (open.length !== 1) unsupported(where, "an enum needs exactly one open string member for unknown values");
@@ -199,7 +200,7 @@ export function readSchema(schema) {
       if (seen.has(value)) unsupported(at, `the value ${JSON.stringify(value)} appears twice`);
       seen.add(value);
     }
-    return { kind: "enum", values: values.map(({ value, doc }) => ({ value, doc })), unknownDoc: open[0] };
+    return { kind: "enum", values: values.map(({ value, doc }) => ({ value, doc })), unknownDoc: open[0].doc, max: open[0].max };
   };
 
   const memberStructs = new Map();
@@ -551,7 +552,7 @@ function typescript({ version, types }) {
         out.push(...jsdoc(t.doc), `export type ${name} = ${[...values, `${name}Unknown`].join(" | ")};`);
         out.push(...jsdoc(t.unknownDoc ?? "A value this client does not know yet. Keeps the value that arrived."));
         out.push(`export interface ${name}Unknown {`, `  readonly raw: string;`, `}`);
-        out.push(`export function decode${name}(j: unknown, at = "$"): ${name} {`, `  const s = str(j, at);`, `  switch (s) {`);
+        out.push(`export function decode${name}(j: unknown, at = "$"): ${name} {`, `  const s = text(j, at, ${t.max});`, `  switch (s) {`);
         for (const v of values) out.push(`    case ${v}:`);
         out.push(`      return s;`, `    default:`, `      return { raw: s };`, `  }`, `}`);
         out.push(`export function encode${name}(v: ${name}): string {`, `  return typeof v === "string" ? v : v.raw;`, `}`);
@@ -749,7 +750,7 @@ function dart({ version, types }) {
         break;
       case "enum":
         out.push(...doc(t.doc), `sealed class ${name} {`);
-        out.push(`  static ${name} fromJson(Object? j, [String at = r'$']) {`, `    final s = _str(j, at);`);
+        out.push(`  static ${name} fromJson(Object? j, [String at = r'$']) {`, `    final s = _text(j, at, ${t.max});`);
         out.push(`    for (final v in ${name}Known.values) {`, `      if (v.wire == s) return v;`, `    }`, `    return ${name}Unknown(s);`, `  }`);
         out.push(`  String toJson();`, `}`);
         out.push(`enum ${name}Known implements ${name} {`);

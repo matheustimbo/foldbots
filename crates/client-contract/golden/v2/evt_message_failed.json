@@ -1,0 +1,9 @@
+{
+  "seq": "107",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "messageFailed",
+    "messageId": "m_3",
+    "channelId": "ch_bento"
+  }
+}

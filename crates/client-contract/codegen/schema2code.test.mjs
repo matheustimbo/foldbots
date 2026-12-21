@@ -25,7 +25,7 @@ const sample = {
       anyOf: [
         { type: "string", enum: ["red", "green"] },
         { type: "string", const: "values", description: "A name Dart reserves." },
-        { type: "string" },
+        { type: "string", maxLength: 16 },
       ],
     },
     Point: {
@@ -230,6 +230,7 @@ describe("generated TypeScript", () => {
     assert.deepEqual(decoded.color, { raw: "blue" });
     assert.equal(C.encodeRoot(decoded).color, "blue");
     decodeError(withField("color", 1), "$.color");
+    decodeError(withField("color", "x".repeat(17)), "$.color");
   });
 
   test("an unknown union member keeps every field that arrived", () => {
@@ -420,8 +421,10 @@ describe("shapes the generator refuses, naming the schema path", () => {
     refuses(withDef("Shape", { anyOf: [{ type: "object", additionalProperties: true }] }), /^#\/\$defs\/Shape: a union needs at least one known member/));
   test("a struct that is a member of two unions", () =>
     refuses(withDef("Other", { anyOf: [sample.$defs.Shape.anyOf[0], { type: "object", additionalProperties: true }] }), /^#\/\$defs\/Other\/anyOf\/0: Circle is already a member of #\/\$defs\/Shape/));
+  test("an open enum whose unknown value has no maxLength", () =>
+    refuses(withDef("Color", { anyOf: [{ type: "string", enum: ["red"] }, { type: "string" }] }), /^#\/\$defs\/Color\/anyOf\/1: a string needs a maxLength/));
   test("an enum value twice", () =>
-    refuses(withDef("Color", { anyOf: [{ type: "string", enum: ["red", "red"] }, { type: "string" }] }), /^#\/\$defs\/Color\/anyOf\/0\/enum\/1: the value "red" appears twice/));
+    refuses(withDef("Color", { anyOf: [{ type: "string", enum: ["red", "red"] }, { type: "string", maxLength: 1 }] }), /^#\/\$defs\/Color\/anyOf\/0\/enum\/1: the value "red" appears twice/));
   test("a 64-bit integer", () => refuses(withField("x", { type: "integer", format: "uint64" }), new RegExp(`^${point}/x/format: integer format uint64`)));
   test("a minimum that narrows the integer format", () =>
     refuses(withField("x", { type: "integer", format: "uint8", minimum: 1 }), new RegExp(`^${point}/x/minimum: 1 narrows uint8`)));

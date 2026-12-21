@@ -4,8 +4,11 @@ use crate::bounded::{List, Text};
 use crate::bounds::{
     ATTACHMENTS_MAX, BOT_NAME_MAX, MEDIA_TYPE_MAX, MESSAGE_TEXT_MAX, SHA256_HEX_MAX,
 };
-use crate::open::Member;
-use crate::scalar::{AttachmentId, AuthorizationId, BotId, ChannelId, CommandId, Uint64};
+use crate::open::{Member, open_enum};
+use crate::request::RequestReply;
+use crate::scalar::{
+    AttachmentId, AuthorizationId, BotId, BotRequestId, ChannelId, CommandId, MessageId, Uint64,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -28,6 +31,9 @@ pub enum Command {
     PostMessage(PostMessage),
     AnswerAuthorization(AnswerAuthorization),
     RenameBot(RenameBot),
+    ReadMessages(ReadMessages),
+    MarkRead(MarkRead),
+    AnswerBotRequest(AnswerBotRequest),
     /// A kind this build does not know, sent by a newer client. Keeps every field that arrived.
     #[serde(untagged)]
     Unknown(Map<String, Value>),
@@ -55,6 +61,9 @@ pub struct AttachmentRef {
 }
 
 /// Answer an authorization that a bot is waiting on.
+///
+/// Version 1. From version 2 a client answers a [`BotRequest`](crate::BotRequest) with
+/// [`AnswerBotRequest`] instead.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AnswerAuthorization {
@@ -62,15 +71,12 @@ pub struct AnswerAuthorization {
     pub decision: Decision,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum Decision {
-    Approve,
-    Deny,
-    /// A value this build does not know, sent by a newer client.
-    #[serde(untagged)]
-    Unknown(String),
-}
+open_enum!(
+    Decision {
+        Approve = "approve",
+        Deny = "deny",
+    }
+);
 
 /// Give a bot a new display name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -80,6 +86,43 @@ pub struct RenameBot {
     pub name: Text<BOT_NAME_MAX>,
 }
 
+/// Read a page of a channel's history. The service answers on this connection only, with a
+/// `messagesRead` that carries this command's id.
+///
+/// A page holds at most [`PAGE_MAX`](crate::bounds::PAGE_MAX) messages, oldest first, and ends at the newest message the
+/// service holds when it reads. Without `before`, it is the newest page. With `before`, it
+/// holds the messages just older than that one. A client asks for older history by sending the
+/// oldest message it holds as `before`, until a page says `hasOlder: false`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadMessages {
+    pub channel_id: ChannelId,
+    /// Absent for the newest page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<MessageId>,
+}
+
+/// Mark a channel read up to a message, and every message before it. The service moves the
+/// marker only forward, and sends `unreadChanged` to every client.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkRead {
+    pub channel_id: ChannelId,
+    pub up_to: MessageId,
+}
+
+/// Answer a request a bot waits on, with one of the answers the request offers.
+///
+/// The first answer wins, from whichever client or app it comes. The service sends
+/// `botRequestResolved` to every client, and `commandRejected` to a client whose answer came
+/// too late or was not offered.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerBotRequest {
+    pub request_id: BotRequestId,
+    pub reply: RequestReply,
+}
+
 impl<'de> Deserialize<'de> for Command {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let member = Member::read(d, "type")?;
@@ -87,18 +130,10 @@ impl<'de> Deserialize<'de> for Command {
             "postMessage" => Self::PostMessage(member.known()?),
             "answerAuthorization" => Self::AnswerAuthorization(member.known()?),
             "renameBot" => Self::RenameBot(member.known()?),
+            "readMessages" => Self::ReadMessages(member.known()?),
+            "markRead" => Self::MarkRead(member.known()?),
+            "answerBotRequest" => Self::AnswerBotRequest(member.known()?),
             _ => Self::Unknown(member.fields),
-        })
-    }
-}
-
-impl<'de> Deserialize<'de> for Decision {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let value = String::deserialize(d)?;
-        Ok(match value.as_str() {
-            "approve" => Self::Approve,
-            "deny" => Self::Deny,
-            _ => Self::Unknown(value),
         })
     }
 }

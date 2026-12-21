@@ -1,0 +1,10 @@
+{
+  "seq": "109",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "unreadChanged",
+    "channelId": "ch_pipa",
+    "unread": 4294967295,
+    "readUpTo": null
+  }
+}

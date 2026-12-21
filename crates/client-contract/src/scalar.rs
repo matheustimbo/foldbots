@@ -47,6 +47,8 @@ branded_strings!(
     PersonId: ID_MAX,
     /// An [Authorization](crate#glossary).
     AuthorizationId: ID_MAX,
+    /// A [Request](crate#glossary).
+    BotRequestId: ID_MAX,
     /// A message in a channel.
     MessageId: ID_MAX,
     /// A [Task](crate#glossary).

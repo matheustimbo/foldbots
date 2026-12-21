@@ -1,0 +1,22 @@
+{
+  "commandId": "cmd_cmd_answer_bot_request_reply",
+  "command": {
+    "type": "answerBotRequest",
+    "requestId": "req_run",
+    "reply": {
+      "answer": "reply",
+      "replies": [
+        {
+          "chosen": [
+            "Bug",
+            "Needs info"
+          ]
+        },
+        {
+          "chosen": [],
+          "ownWords": "Ana"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "commandId": "cmd_cmd_answer_bot_request_cancel_task",
+  "command": {
+    "type": "answerBotRequest",
+    "requestId": "req_run",
+    "reply": {
+      "answer": "cancelTask"
+    }
+  }
+}
