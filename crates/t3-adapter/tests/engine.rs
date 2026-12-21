@@ -178,8 +178,6 @@ async fn a_listing_reads_the_shape_t3_code_prints() {
     lab.prints(
         json!([
             { "threadId": "t-1", "projectId": "p-green", "title": "One", "status": "idle" },
-            { "threadId": "t-2", "projectId": "p-green", "title": null },
-            { "threadId": "t-3", "projectId": "p-green" },
             { "threadId": "../x", "projectId": "p-green", "title": "Not an id" },
             { "threadId": "t-elsewhere", "projectId": "p-blue", "title": "Another project" },
         ])
@@ -195,7 +193,7 @@ async fn a_listing_reads_the_shape_t3_code_prints() {
         .iter()
         .map(|t| (t.id.as_str(), t.title.as_str()))
         .collect();
-    assert_eq!(shown, [("t-1", "One"), ("t-2", ""), ("t-3", "")]);
+    assert_eq!(shown, [("t-1", "One")]);
     assert_eq!(
         lab.args(),
         [
@@ -212,6 +210,21 @@ async fn a_listing_reads_the_shape_t3_code_prints() {
     );
     assert!(lab.asked.all().is_empty(), "a listing uses no socket call");
 
+    // T3 Code makes no thread without a title (contract: `a_listing_has_the_shape_the_engine_
+    // reads`), as a read's summary requires one: an entry without one is not T3 Code's shape.
+    for entry in [
+        json!({ "threadId": "t-2", "projectId": "p-green", "title": null }),
+        json!({ "threadId": "t-3", "projectId": "p-green" }),
+    ] {
+        lab.prints(json!([entry]).to_string().as_bytes());
+        assert_eq!(
+            lab.engine
+                .threads(&project("p-green"), Slot::untracked())
+                .await,
+            Err(EngineError),
+            "{entry}"
+        );
+    }
     lab.prints(br#"[{ "projectId": "p-green", "title": "no id" }]"#);
     assert_eq!(
         lab.engine

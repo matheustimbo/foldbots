@@ -27,6 +27,35 @@ fn port_thread(thread: &ThreadId) -> broker::ThreadId {
     broker::ThreadId::parse(thread.as_str()).expect("a T3 Code thread id is a port id")
 }
 
+/// A thread's summary as T3 Code sends it, every field kept.
+#[derive(serde::Deserialize)]
+struct RawThread {
+    thread: serde_json::Value,
+    messages: Vec<serde_json::Value>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSummary {
+    thread_id: ThreadId,
+    fields: [&'static str; 0],
+}
+
+impl Rpc for RawSummary {
+    const TAG: &'static str = "orchestration.getThreadProjection";
+    type Response = RawThread;
+}
+
+async fn raw_summary(client: &T3Client, thread: &ThreadId) -> RawThread {
+    client
+        .call(RawSummary {
+            thread_id: thread.clone(),
+            fields: [],
+        })
+        .await
+        .expect("the summary")
+}
+
 /// `t3 thread list --project=<id> --json` lists the project's threads, and only those, in the
 /// shape the engine reads.
 #[tokio::test(flavor = "multi_thread")]
@@ -65,6 +94,34 @@ async fn a_listing_has_the_shape_the_engine_reads() {
             listed.iter().all(|t| t.title == "Lab thread"),
             "the listed titles are not the threads' titles"
         );
+
+        // A project T3 Code does not have: the command fails, and so does the listing.
+        let nowhere = port_project(&ProjectId::random());
+        assert!(
+            engine.threads(&nowhere, Slot::untracked()).await.is_err(),
+            "a listing of a project T3 Code does not have did not fail"
+        );
+
+        // A thread cannot be made without a title, so a listing's title is never empty or
+        // missing through this API.
+        let untitled = client
+            .call(DispatchCommand {
+                command_id: CommandId::random(),
+                command: Command::ThreadCreate(t3_adapter::command::ThreadCreate {
+                    thread_id: ThreadId::random(),
+                    project_id: project.clone(),
+                    title: String::new(),
+                    model_selection: model(),
+                    runtime_mode: t3_adapter::command::RuntimeMode::FullAccess,
+                    interaction_mode: t3_adapter::command::InteractionMode::Default,
+                    branch: None,
+                    worktree_path: None,
+                    created_by: t3_adapter::model::Actor::User,
+                    creation_source: t3_adapter::model::CreationSource::Web,
+                }),
+            })
+            .await;
+        assert!(untitled.is_err(), "T3 Code made a thread with no title");
         lab.finish().await;
     })
     .await;
@@ -123,28 +180,7 @@ async fn locating_answers_the_project_and_no_message() {
         let text = marker("located");
         dispatch(&client, Command::MessageDispatch(deferred(&thread, &text))).await;
 
-        #[derive(serde::Deserialize)]
-        struct Raw {
-            thread: serde_json::Value,
-            messages: Vec<serde_json::Value>,
-        }
-        #[derive(Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct RawSummary {
-            thread_id: ThreadId,
-            fields: [&'static str; 0],
-        }
-        impl Rpc for RawSummary {
-            const TAG: &'static str = "orchestration.getThreadProjection";
-            type Response = Raw;
-        }
-        let raw = client
-            .call(RawSummary {
-                thread_id: thread.clone(),
-                fields: [],
-            })
-            .await
-            .expect("the summary");
+        let raw = raw_summary(&client, &thread).await;
         assert!(raw.messages.is_empty(), "the summary carried messages");
         assert_sent!(
             raw.thread["projectId"],
@@ -204,6 +240,18 @@ async fn a_launch_creates_the_thread_and_its_first_message() {
         let thread = ThreadId::new(launched.as_str());
         let stored = projection(&client, &thread).await;
         assert_sent!(stored.thread.title, "Delegated", "the launched title");
+        // It runs on the bot's own provider instance, with the bot's model.
+        let raw = raw_summary(&client, &thread).await;
+        assert_sent!(
+            raw.thread["modelSelection"],
+            json!({ "instanceId": model().instance_id.as_str(), "model": model().model }),
+            "the launched thread's model selection"
+        );
+        assert_sent!(
+            raw.thread["providerInstanceId"],
+            model().instance_id.as_str(),
+            "the launched thread's provider instance"
+        );
         let first = stored
             .messages
             .iter()
@@ -211,6 +259,33 @@ async fn a_launch_creates_the_thread_and_its_first_message() {
             .expect("the prompt is the thread's message");
         assert_sent!(first.role, Role::User, "the prompt's role");
         dispatch(&client, Command::ThreadStop { thread_id: thread }).await;
+
+        // A launch with no title gets the engine's.
+        let untitled = engine
+            .launch(
+                &BotId::new("green"),
+                &Launch {
+                    title: None,
+                    ..launch
+                },
+                Slot::untracked(),
+            )
+            .await
+            .expect("the untitled launch");
+        let untitled = ThreadId::new(untitled.as_str());
+        let stored = projection(&client, &untitled).await;
+        assert_sent!(
+            stored.thread.title,
+            t3_adapter::engine::DEFAULT_TITLE,
+            "an untitled launch's title"
+        );
+        dispatch(
+            &client,
+            Command::ThreadStop {
+                thread_id: untitled,
+            },
+        )
+        .await;
         lab.finish().await;
     })
     .await;

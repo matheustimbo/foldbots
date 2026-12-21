@@ -1,10 +1,13 @@
 //! T3 Code as the broker's engine: the one implementation of [`broker::Engine`].
 //!
 //! - **Listing** runs `t3 thread list --project=<id> --json`, the project in the same argument so
-//!   it never reads as an option. The call's [`broker::Slot`] is held until the command's process
-//!   group is gone, so a dropped listing counts against the bot's bound while it is stopped. The adapter reads `threadId`, `projectId` and `title` of each
-//!   entry and ignores the rest. An entry of another project is left out; a missing or `null`
-//!   title lists as empty. Output past [`crate::cli::MAX_CLI_OUTPUT`] fails the listing.
+//!   it never reads as an option. The adapter reads `threadId`, `projectId` and `title` of each
+//!   entry and ignores the rest. An entry of another project is left out. An entry with no title
+//!   fails the listing, as a read's summary with none fails the read: T3 Code makes no thread
+//!   without one. A project T3 Code does not have fails the listing too, and so does output past
+//!   [`crate::cli::MAX_CLI_OUTPUT`]. The call's [`broker::Slot`] is held until the command's
+//!   process group is gone, so a dropped listing counts against the bot's bound while it is
+//!   stopped.
 //! - **Locating** a thread is `orchestration.getThreadProjection` with no fields: the thread's
 //!   summary, its project among it, and none of its messages. The broker asks this first, so a
 //!   thread it refuses has nothing of its content sent to this process.
@@ -159,9 +162,8 @@ fn thread_not_found(cause: &Value) -> bool {
 struct Listed {
     thread_id: String,
     project_id: String,
-    /// A thread with no title, or a `null` one, lists with an empty title.
-    #[serde(default)]
-    title: Option<String>,
+    /// Required, as in a read's summary: T3 Code makes no thread without one.
+    title: String,
 }
 
 /// The entries of `t3 thread list --json` in `project`. An id the broker would not take, or an
@@ -173,10 +175,7 @@ fn entries(project: &broker::ProjectId, stdout: &[u8]) -> Result<Vec<ThreadEntry
         .filter(|t| t.project_id == project.as_str())
         .filter_map(|t| {
             let id = broker::ThreadId::parse(&t.thread_id).ok()?;
-            Some(ThreadEntry {
-                id,
-                title: t.title.unwrap_or_default(),
-            })
+            Some(ThreadEntry { id, title: t.title })
         })
         .collect())
 }
