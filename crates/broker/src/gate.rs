@@ -111,6 +111,19 @@ struct State {
     grants: Grants,
 }
 
+impl State {
+    /// Whether `bot` may read `project` under the policy as it is, and if not, why.
+    fn reads(&self, bot: &BotId, project: &ProjectId) -> Result<(), Reason> {
+        let policy = self.policy.as_ref().ok_or(Reason::NoPolicy)?;
+        let mine = policy.bot(bot).ok_or(Reason::UnknownBot)?;
+        if mine.may(project, Access::Read) {
+            Ok(())
+        } else {
+            Err(Reason::OutOfScope)
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AuthorizeError {
     #[error("the bot has no access to the project")]
@@ -387,32 +400,53 @@ impl<E: Engine> Broker<E> {
         }
     }
 
-    /// The threads of `projects`, each project checked against the policy again once the engine
-    /// has answered for it. A project the bot no longer reads is left out, and a listing of one
-    /// such project is refused.
+    /// The threads of `projects`. The engine is asked for a project only while the bot reads it,
+    /// and what it answered is shown only for the projects the bot still reads once every answer
+    /// is in. A listing left with none of its projects readable is refused, whether it named one
+    /// project or listed them all.
     async fn list(&self, bot: &BotId, projects: &[ProjectId]) -> Result<Value, Reason> {
         let deadline = Instant::now() + self.0.timing.call_deadline;
-        let mut shown = Vec::new();
+        let mut answered = Vec::new();
+        let mut room = MAX_LISTED;
         for project in projects {
-            let room = MAX_LISTED - shown.len();
             if room == 0 {
                 break;
             }
-            let entries = bounded(deadline, self.0.engine.threads(project)).await?;
-            if !self.may(bot, project, Access::Read) {
-                if projects.len() == 1 {
-                    return Err(Reason::OutOfScope);
-                }
+            if self.lock().reads(bot, project).is_err() {
                 continue;
             }
-            for entry in entries.into_iter().take(room) {
-                shown.push(json!({
-                    "id": entry.id,
-                    "projectId": project,
-                    "title": cut(&entry.title, MAX_SHOWN_TITLE),
-                }));
+            let mut entries = bounded(deadline, self.0.engine.threads(project)).await?;
+            entries.truncate(room);
+            room -= entries.len();
+            answered.push((project, entries));
+        }
+        let state = self.lock();
+        let mut lost = None;
+        for project in projects {
+            match state.reads(bot, project) {
+                Ok(()) => {
+                    lost = None;
+                    break;
+                }
+                Err(reason) => lost = Some(reason),
             }
         }
+        if let Some(reason) = lost {
+            return Err(reason);
+        }
+        let shown: Vec<Value> = answered
+            .into_iter()
+            .filter(|(project, _)| state.reads(bot, project).is_ok())
+            .flat_map(|(project, entries)| {
+                entries.into_iter().map(move |entry| {
+                    json!({
+                        "id": entry.id,
+                        "projectId": project,
+                        "title": cut(&entry.title, MAX_SHOWN_TITLE),
+                    })
+                })
+            })
+            .collect();
         Ok(json!({ "threads": shown }))
     }
 
