@@ -136,7 +136,10 @@ fn jail(settings: &Settings, prepared: &Prepared, args: &[String]) -> Result<Jai
         .cloned()
         .map(ReadOnlyAt::from)
         .collect();
-    if !settings.read_only.iter().any(|p| entry.starts_with(p)) {
+    // The jail shows the system's folders itself, and refuses to bind a path below one.
+    let shown = settings.read_only.iter().map(PathBuf::as_path);
+    let in_system = jail::SYSTEM.iter().map(Path::new);
+    if !shown.chain(in_system).any(|p| entry.starts_with(p)) {
         read_only.push(entry.clone().into());
     }
     if let Some(owner) = &prepared.owner {
@@ -307,7 +310,54 @@ fn confirm_unmounted(settings: &Settings) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
+
+    use super::{Prepared, jail};
+    use crate::settings::Settings;
+
+    /// Settings for a lab at `root` whose jail entry is `entry`.
+    fn settings(root: &Path, entry: &Path) -> Settings {
+        for dir in ["project", "private", "state", "exit", "home", "tools"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::set_permissions(root.join("private"), PermissionsExt::from_mode(0o700)).unwrap();
+        std::fs::create_dir_all(root.join("private/mnt")).unwrap();
+        std::fs::create_dir_all(root.join("private/git")).unwrap();
+        let file = root.join("settings.json");
+        let json = serde_json::json!({
+            "project": root.join("project"),
+            "private": root.join("private"),
+            "state": root.join("state"),
+            "socket": root.join("exit/sock"),
+            "home": root.join("home"),
+            "provider": "/usr/bin/true",
+            "tools": {"bwrap": "/usr/bin/bwrap", "gitfilter": "/usr/bin/true", "entry": entry, "git": "/usr/bin/git"}
+        });
+        std::fs::write(&file, json.to_string()).unwrap();
+        Settings::load(&file).unwrap()
+    }
+
+    /// An entry installed with the system, below `/usr`, is already in the jail: binding it again
+    /// would be refused by the jail, so every start would fail. One elsewhere is bound read-only.
+    #[test]
+    fn an_entry_below_the_system_folders_is_not_bound_again() {
+        let lab = tempfile::tempdir().unwrap();
+        let root = lab.path().canonicalize().unwrap();
+        let prepared = Prepared {
+            protected: Vec::new(),
+            owner: None,
+        };
+        let system = settings(&root, Path::new("/usr/bin/true"));
+        jail(&system, &prepared, &[]).expect("a jail with the system's entry");
+        let tool = root.join("tools/entry");
+        std::fs::write(&tool, "").unwrap();
+        let own = settings(&root, &tool);
+        let args = jail(&own, &prepared, &[]).expect("a jail").args();
+        assert!(args.iter().any(|a| Path::new(a) == tool), "bound read-only");
+    }
 
     #[test]
     fn a_process_group_comes_from_its_stat_even_for_a_kernel_thread() {
