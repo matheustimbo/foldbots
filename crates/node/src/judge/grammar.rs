@@ -16,6 +16,12 @@ pub(super) enum Shape {
     OneOf(&'static [&'static str]),
     /// A string, or the shape.
     Text(&'static Shape),
+    /// The shape, but not `null`.
+    Present(&'static Shape),
+    /// An array of the first shape, or the second.
+    ListOr(&'static Shape, &'static Shape),
+    /// A string from this set, or `null`, each allowed while its gate is open.
+    Gated(&'static [(&'static str, Gate)]),
     /// A scalar, or the shape.
     ScalarOr(&'static Shape),
     List(&'static Shape),
@@ -23,7 +29,7 @@ pub(super) enum Shape {
     Tagged(&'static Tags),
     /// A tool definition, judged by the tool rule.
     Tool,
-    /// A string that names a tool this body declares.
+    /// A string that names a tool: one the body declares, or any name no server tool goes by.
     ToolName,
 }
 
@@ -44,15 +50,18 @@ pub(super) struct Variant {
     pub(super) gate: Gate,
     /// The fields besides `type`.
     pub(super) fields: &'static [(&'static str, Shape)],
+    /// A web tool whose results the API filters by running code, unless `allowed_callers`
+    /// names only `direct`. Without code execution opened, it must.
+    pub(super) filters_with_code: bool,
 }
 
-/// When a variant is allowed.
+/// When a variant is allowed. Its fields are judged either way.
+#[derive(Clone, Copy)]
 pub(super) enum Gate {
-    /// Always, with its fields judged.
     Open,
-    /// Only while this server tool is open, and then whole: the owner opened what it does.
+    /// Only while this server tool is open.
     Server(ServerTool),
-    /// Only while the server tool its `name` belongs to is open, and then whole.
+    /// Only while the server tool its `name` belongs to is open.
     ServerByName,
 }
 
@@ -61,14 +70,34 @@ const fn variant(tag: &'static str, fields: &'static [(&'static str, Shape)]) ->
         tag,
         gate: Gate::Open,
         fields,
+        filters_with_code: false,
     }
 }
 
-const fn server(tag: &'static str, tool: ServerTool) -> Variant {
+const fn server(
+    tag: &'static str,
+    tool: ServerTool,
+    fields: &'static [(&'static str, Shape)],
+) -> Variant {
     Variant {
         tag,
         gate: Gate::Server(tool),
-        fields: &[],
+        fields,
+        filters_with_code: false,
+    }
+}
+
+/// A web tool version that filters its results with code.
+const fn filtering(
+    tag: &'static str,
+    tool: ServerTool,
+    fields: &'static [(&'static str, Shape)],
+) -> Variant {
+    Variant {
+        tag,
+        gate: Gate::Server(tool),
+        fields,
+        filters_with_code: true,
     }
 }
 
@@ -79,7 +108,10 @@ pub(super) static BODY: Table = Table {
         ("model", Shape::Scalar),
         ("max_tokens", Shape::Scalar),
         ("messages", Shape::List(&Shape::Object(&MESSAGE))),
-        ("system", Shape::Text(&Shape::List(&Shape::Tagged(&BLOCKS)))),
+        (
+            "system",
+            Shape::Present(&Shape::Text(&Shape::List(&Shape::Tagged(&SYSTEM)))),
+        ),
         ("stream", Shape::Scalar),
         ("stop_sequences", Shape::List(&Shape::Scalar)),
         ("metadata", Shape::Object(&METADATA)),
@@ -93,7 +125,6 @@ pub(super) static BODY: Table = Table {
         ("service_tier", Shape::Scalar),
         ("speed", Shape::Scalar),
         ("inference_geo", Shape::Scalar),
-        ("diagnostics", Shape::Object(&DIAGNOSTICS)),
         ("temperature", Shape::Scalar),
         ("top_k", Shape::Scalar),
         ("top_p", Shape::Scalar),
@@ -123,14 +154,19 @@ static METADATA: Table = Table {
     fields: &[("user_id", Shape::Scalar)],
 };
 
-static DIAGNOSTICS: Table = Table {
-    place: "diagnostics",
-    fields: &[("previous_message_id", Shape::Scalar)],
-};
-
+/// `ttl` comes with `extended-cache-ttl-2025-04-11`.
 static CACHE: Tags = Tags {
     place: "cache_control",
-    variants: &[&variant("ephemeral", &[("ttl", Shape::Scalar)])],
+    variants: &[&variant(
+        "ephemeral",
+        &[("ttl", Shape::OneOf(&["5m", "1h"]))],
+    )],
+};
+
+/// What `system` may hold: text, nothing else.
+static SYSTEM: Tags = Tags {
+    place: "system",
+    variants: &[&TEXT],
 };
 
 const CACHE_FIELD: (&str, Shape) = ("cache_control", Shape::Tagged(&CACHE));
@@ -186,37 +222,327 @@ pub(super) static BLOCKS: Tags = Tags {
             "tool_removal",
             &[("tool", Shape::Tagged(&TOOL_REMOVAL)), CACHE_FIELD],
         ),
-        &server("web_search_tool_result", ServerTool::WebSearch),
-        &server("web_fetch_tool_result", ServerTool::WebFetch),
-        &server("code_execution_tool_result", ServerTool::CodeExecution),
-        &server("bash_code_execution_tool_result", ServerTool::CodeExecution),
+        &server(
+            "web_search_tool_result",
+            ServerTool::WebSearch,
+            &[
+                (
+                    "content",
+                    Shape::ListOr(
+                        &Shape::Tagged(&WEB_SEARCH_RESULTS),
+                        &Shape::Tagged(&WEB_SEARCH_ERROR),
+                    ),
+                ),
+                ("tool_use_id", Shape::Scalar),
+                CACHE_FIELD,
+                ("caller", Shape::Tagged(&CALLER)),
+            ],
+        ),
+        &server(
+            "web_fetch_tool_result",
+            ServerTool::WebFetch,
+            &[
+                ("content", Shape::Tagged(&WEB_FETCH_CONTENT)),
+                ("tool_use_id", Shape::Scalar),
+                CACHE_FIELD,
+                ("caller", Shape::Tagged(&CALLER)),
+            ],
+        ),
+        &server(
+            "code_execution_tool_result",
+            ServerTool::CodeExecution,
+            &[
+                ("content", Shape::Tagged(&CODE_EXECUTION_CONTENT)),
+                ("tool_use_id", Shape::Scalar),
+                CACHE_FIELD,
+            ],
+        ),
+        &server(
+            "bash_code_execution_tool_result",
+            ServerTool::CodeExecution,
+            &[
+                ("content", Shape::Tagged(&BASH_CONTENT)),
+                ("tool_use_id", Shape::Scalar),
+                CACHE_FIELD,
+            ],
+        ),
         &server(
             "text_editor_code_execution_tool_result",
             ServerTool::CodeExecution,
+            &[
+                ("content", Shape::Tagged(&TEXT_EDITOR_CONTENT)),
+                ("tool_use_id", Shape::Scalar),
+                CACHE_FIELD,
+            ],
         ),
-        &server("tool_search_tool_result", ServerTool::ToolSearch),
+        &server(
+            "tool_search_tool_result",
+            ServerTool::ToolSearch,
+            &[
+                ("content", Shape::Tagged(&TOOL_SEARCH_CONTENT)),
+                ("tool_use_id", Shape::Scalar),
+                CACHE_FIELD,
+            ],
+        ),
         // A server tool call in an assistant turn. The API resumes one that has no result yet.
         &Variant {
             tag: "server_tool_use",
             gate: Gate::ServerByName,
-            fields: &[],
+            fields: &[
+                ("id", Shape::Scalar),
+                ("name", Shape::Scalar),
+                ("input", Shape::Data),
+                CACHE_FIELD,
+                ("caller", Shape::Tagged(&CALLER)),
+            ],
+            filters_with_code: false,
         },
     ],
 };
 
+// The results of server tools, as a later request sends them back. Nothing in them may name a
+// file, a container, or content by address, whatever is opened: an output's `file_id` and a
+// fetched document's `file` or `url` source are refused.
+
+static WEB_SEARCH_RESULTS: Tags = Tags {
+    place: "web_search_tool_result.content",
+    variants: &[&variant(
+        "web_search_result",
+        &[
+            ("encrypted_content", Shape::Scalar),
+            ("title", Shape::Scalar),
+            ("url", Shape::Scalar),
+            ("page_age", Shape::Scalar),
+        ],
+    )],
+};
+
+static WEB_SEARCH_ERROR: Tags = Tags {
+    place: "web_search_tool_result.content",
+    variants: &[&variant(
+        "web_search_tool_result_error",
+        &[(
+            "error_code",
+            Shape::OneOf(&[
+                "invalid_tool_input",
+                "unavailable",
+                "max_uses_exceeded",
+                "too_many_requests",
+                "query_too_long",
+                "request_too_large",
+            ]),
+        )],
+    )],
+};
+
+static WEB_FETCH_CONTENT: Tags = Tags {
+    place: "web_fetch_tool_result.content",
+    variants: &[
+        &variant(
+            "web_fetch_tool_result_error",
+            &[(
+                "error_code",
+                Shape::OneOf(&[
+                    "invalid_tool_input",
+                    "url_too_long",
+                    "url_not_allowed",
+                    "url_not_in_prior_context",
+                    "url_not_accessible",
+                    "unsupported_content_type",
+                    "too_many_requests",
+                    "max_uses_exceeded",
+                    "unavailable",
+                    "content_too_large",
+                ]),
+            )],
+        ),
+        &variant(
+            "web_fetch_result",
+            &[
+                ("content", Shape::Tagged(&FETCHED)),
+                ("url", Shape::Scalar),
+                ("retrieved_at", Shape::Scalar),
+            ],
+        ),
+    ],
+};
+
+/// A fetched page, sent back: a document with inline data only, as anywhere else.
+static FETCHED: Tags = Tags {
+    place: "web_fetch_result.content",
+    variants: &[&DOCUMENT],
+};
+
+static CODE_EXECUTION_CONTENT: Tags = Tags {
+    place: "code_execution_tool_result.content",
+    variants: &[
+        &variant(
+            "code_execution_tool_result_error",
+            &[(
+                "error_code",
+                Shape::OneOf(&[
+                    "invalid_tool_input",
+                    "unavailable",
+                    "too_many_requests",
+                    "execution_time_exceeded",
+                ]),
+            )],
+        ),
+        &variant(
+            "code_execution_result",
+            &[
+                (
+                    "content",
+                    Shape::List(&Shape::Tagged(&CODE_EXECUTION_OUTPUT)),
+                ),
+                ("return_code", Shape::Scalar),
+                ("stderr", Shape::Scalar),
+                ("stdout", Shape::Scalar),
+            ],
+        ),
+        &variant(
+            "encrypted_code_execution_result",
+            &[
+                (
+                    "content",
+                    Shape::List(&Shape::Tagged(&CODE_EXECUTION_OUTPUT)),
+                ),
+                ("encrypted_stdout", Shape::Scalar),
+                ("return_code", Shape::Scalar),
+                ("stderr", Shape::Scalar),
+            ],
+        ),
+    ],
+};
+
+/// A file the code wrote, named by `file_id`: refused, so the field list is empty.
+static CODE_EXECUTION_OUTPUT: Tags = Tags {
+    place: "code_execution_output",
+    variants: &[&variant("code_execution_output", &[])],
+};
+
+static BASH_CONTENT: Tags = Tags {
+    place: "bash_code_execution_tool_result.content",
+    variants: &[
+        &variant(
+            "bash_code_execution_tool_result_error",
+            &[(
+                "error_code",
+                Shape::OneOf(&[
+                    "invalid_tool_input",
+                    "unavailable",
+                    "too_many_requests",
+                    "execution_time_exceeded",
+                    "output_file_too_large",
+                ]),
+            )],
+        ),
+        &variant(
+            "bash_code_execution_result",
+            &[
+                ("content", Shape::List(&Shape::Tagged(&BASH_OUTPUT))),
+                ("return_code", Shape::Scalar),
+                ("stderr", Shape::Scalar),
+                ("stdout", Shape::Scalar),
+            ],
+        ),
+    ],
+};
+
+/// As for [`CODE_EXECUTION_OUTPUT`].
+static BASH_OUTPUT: Tags = Tags {
+    place: "bash_code_execution_output",
+    variants: &[&variant("bash_code_execution_output", &[])],
+};
+
+static TEXT_EDITOR_CONTENT: Tags = Tags {
+    place: "text_editor_code_execution_tool_result.content",
+    variants: &[
+        &variant(
+            "text_editor_code_execution_tool_result_error",
+            &[
+                (
+                    "error_code",
+                    Shape::OneOf(&[
+                        "invalid_tool_input",
+                        "unavailable",
+                        "too_many_requests",
+                        "execution_time_exceeded",
+                        "file_not_found",
+                    ]),
+                ),
+                ("error_message", Shape::Scalar),
+            ],
+        ),
+        &variant(
+            "text_editor_code_execution_view_result",
+            &[
+                ("content", Shape::Scalar),
+                ("file_type", Shape::OneOf(&["text", "image", "pdf"])),
+                ("num_lines", Shape::Scalar),
+                ("start_line", Shape::Scalar),
+                ("total_lines", Shape::Scalar),
+            ],
+        ),
+        &variant(
+            "text_editor_code_execution_create_result",
+            &[("is_file_update", Shape::Scalar)],
+        ),
+        &variant(
+            "text_editor_code_execution_str_replace_result",
+            &[
+                ("lines", Shape::List(&Shape::Scalar)),
+                ("new_lines", Shape::Scalar),
+                ("new_start", Shape::Scalar),
+                ("old_lines", Shape::Scalar),
+                ("old_start", Shape::Scalar),
+            ],
+        ),
+    ],
+};
+
+static TOOL_SEARCH_CONTENT: Tags = Tags {
+    place: "tool_search_tool_result.content",
+    variants: &[
+        &variant(
+            "tool_search_tool_result_error",
+            &[
+                (
+                    "error_code",
+                    Shape::OneOf(&[
+                        "invalid_tool_input",
+                        "unavailable",
+                        "too_many_requests",
+                        "execution_time_exceeded",
+                    ]),
+                ),
+                ("error_message", Shape::Scalar),
+            ],
+        ),
+        &variant(
+            "tool_search_tool_search_result",
+            &[(
+                "tool_references",
+                Shape::List(&Shape::Tagged(&TOOL_REFERENCES)),
+            )],
+        ),
+    ],
+};
+
+static TOOL_REFERENCES: Tags = Tags {
+    place: "tool_search_tool_search_result.tool_references",
+    variants: &[&TOOL_REFERENCE],
+};
+
+static TOOL_REFERENCE: Variant = variant(
+    "tool_reference",
+    &[("tool_name", Shape::ToolName), CACHE_FIELD],
+);
+
 /// The blocks a `tool_result` may hold.
 static RESULT_BLOCKS: Tags = Tags {
     place: "tool_result.content",
-    variants: &[
-        &TEXT,
-        &IMAGE,
-        &DOCUMENT,
-        &SEARCH_RESULT,
-        &variant(
-            "tool_reference",
-            &[("tool_name", Shape::ToolName), CACHE_FIELD],
-        ),
-    ],
+    variants: &[&TEXT, &IMAGE, &DOCUMENT, &SEARCH_RESULT, &TOOL_REFERENCE],
 };
 
 static TEXT: Variant = variant(
@@ -362,24 +688,56 @@ static CITATIONS: Tags = Tags {
     ],
 };
 
-/// Only the client calls tools. A caller of type `code_execution_*` is a call made from the
-/// API's code execution container.
+/// Who made a call: the model directly, or code in the API's code execution container, which
+/// only code execution opened allows.
 static CALLER: Tags = Tags {
     place: "caller",
-    variants: &[&variant("direct", &[])],
+    variants: &[
+        &variant("direct", &[]),
+        &server(
+            "code_execution_20250825",
+            ServerTool::CodeExecution,
+            &[("tool_id", Shape::Scalar)],
+        ),
+        &server(
+            "code_execution_20260120",
+            ServerTool::CodeExecution,
+            &[("tool_id", Shape::Scalar)],
+        ),
+    ],
 };
 
+/// Who may call a tool: the model, or code in the API's container, which only code execution
+/// opened allows.
+const ALLOWED_CALLERS: (&str, Shape) = (
+    "allowed_callers",
+    Shape::List(&Shape::Gated(&[
+        ("direct", Gate::Open),
+        (
+            "code_execution_20250825",
+            Gate::Server(ServerTool::CodeExecution),
+        ),
+        (
+            "code_execution_20260120",
+            Gate::Server(ServerTool::CodeExecution),
+        ),
+        (
+            "code_execution_20260521",
+            Gate::Server(ServerTool::CodeExecution),
+        ),
+    ])),
+);
+
+/// A tool by the name the model calls it. A tool given by its definition here needs
+/// `inline-tools-2026-09-15`, which is refused, so `tool_definition` is too.
 static TOOL_ADDITION: Tags = Tags {
     place: "tool_addition.tool",
-    variants: &[
-        &variant("tool_reference", &[("name", Shape::ToolName)]),
-        &variant("tool_definition", &[("definition", Shape::Tool)]),
-    ],
+    variants: &[&variant("tool_reference", &[("name", Shape::ToolName)])],
 };
 
 static TOOL_REMOVAL: Tags = Tags {
     place: "tool_removal.tool",
-    variants: &[&variant("tool_reference", &[("name", Shape::Scalar)])],
+    variants: &[&variant("tool_reference", &[("name", Shape::ToolName)])],
 };
 
 static TOOL_CHOICE: Tags = Tags {
@@ -508,7 +866,7 @@ static THINKING_TURNS: Tags = Tags {
 /// calls from the API's container.
 const CLIENT_TOOL: &[(&str, Shape)] = &[
     ("name", Shape::Scalar),
-    ("allowed_callers", Shape::List(&Shape::OneOf(&["direct"]))),
+    ALLOWED_CALLERS,
     ("cache_control", Shape::Tagged(&CACHE)),
     ("defer_loading", Shape::Scalar),
     ("input_examples", Shape::Data),
@@ -523,7 +881,7 @@ pub(super) static CUSTOM_TOOL: Table = Table {
         ("name", Shape::Scalar),
         ("description", Shape::Scalar),
         ("input_schema", Shape::Data),
-        ("allowed_callers", Shape::List(&Shape::OneOf(&["direct"]))),
+        ALLOWED_CALLERS,
         ("cache_control", Shape::Tagged(&CACHE)),
         ("defer_loading", Shape::Scalar),
         ("eager_input_streaming", Shape::Scalar),
@@ -546,7 +904,7 @@ pub(super) static CLIENT_TOOLS: Tags = Tags {
             "text_editor_20250728",
             &[
                 ("name", Shape::Scalar),
-                ("allowed_callers", Shape::List(&Shape::OneOf(&["direct"]))),
+                ALLOWED_CALLERS,
                 ("cache_control", Shape::Tagged(&CACHE)),
                 ("defer_loading", Shape::Scalar),
                 ("input_examples", Shape::Data),
@@ -560,7 +918,7 @@ pub(super) static CLIENT_TOOLS: Tags = Tags {
             "computer_20251124",
             &[
                 ("name", Shape::Scalar),
-                ("allowed_callers", Shape::List(&Shape::OneOf(&["direct"]))),
+                ALLOWED_CALLERS,
                 ("cache_control", Shape::Tagged(&CACHE)),
                 ("defer_loading", Shape::Scalar),
                 ("input_examples", Shape::Data),
@@ -577,7 +935,7 @@ pub(super) static CLIENT_TOOLS: Tags = Tags {
 
 const COMPUTER: &[(&str, Shape)] = &[
     ("name", Shape::Scalar),
-    ("allowed_callers", Shape::List(&Shape::OneOf(&["direct"]))),
+    ALLOWED_CALLERS,
     ("cache_control", Shape::Tagged(&CACHE)),
     ("defer_loading", Shape::Scalar),
     ("input_examples", Shape::Data),
@@ -587,12 +945,228 @@ const COMPUTER: &[(&str, Shape)] = &[
     ("display_number", Shape::Scalar),
 ];
 
+/// The tools the API runs on its own servers, each allowed only while the policy opens it, and
+/// then judged field by field like any other.
+pub(super) static SERVER_TOOLS: Tags = Tags {
+    place: "tools",
+    variants: &[
+        &server("web_search_20250305", ServerTool::WebSearch, WEB_SEARCH),
+        &filtering("web_search_20260209", ServerTool::WebSearch, WEB_SEARCH),
+        &filtering(
+            "web_search_20260318",
+            ServerTool::WebSearch,
+            WEB_SEARCH_20260318,
+        ),
+        &server("web_fetch_20250910", ServerTool::WebFetch, WEB_FETCH),
+        &filtering("web_fetch_20260209", ServerTool::WebFetch, WEB_FETCH),
+        &filtering(
+            "web_fetch_20260309",
+            ServerTool::WebFetch,
+            WEB_FETCH_20260309,
+        ),
+        &filtering(
+            "web_fetch_20260318",
+            ServerTool::WebFetch,
+            WEB_FETCH_20260318,
+        ),
+        &server(
+            "code_execution_20250522",
+            ServerTool::CodeExecution,
+            CODE_EXECUTION,
+        ),
+        &server(
+            "code_execution_20250825",
+            ServerTool::CodeExecution,
+            CODE_EXECUTION,
+        ),
+        &server(
+            "code_execution_20260120",
+            ServerTool::CodeExecution,
+            CODE_EXECUTION,
+        ),
+        &server(
+            "code_execution_20260521",
+            ServerTool::CodeExecution,
+            CODE_EXECUTION,
+        ),
+        &server("tool_search_tool_bm25", ServerTool::ToolSearch, BM25),
+        &server(
+            "tool_search_tool_bm25_20251119",
+            ServerTool::ToolSearch,
+            BM25,
+        ),
+        &server("tool_search_tool_regex", ServerTool::ToolSearch, REGEX),
+        &server(
+            "tool_search_tool_regex_20251119",
+            ServerTool::ToolSearch,
+            REGEX,
+        ),
+    ],
+};
+
+const WEB_SEARCH: &[(&str, Shape)] = &[
+    ("name", Shape::OneOf(&["web_search"])),
+    ALLOWED_CALLERS,
+    ("allowed_domains", Shape::List(&Shape::Scalar)),
+    ("blocked_domains", Shape::List(&Shape::Scalar)),
+    CACHE_FIELD,
+    ("defer_loading", Shape::Scalar),
+    ("max_uses", Shape::Scalar),
+    ("strict", Shape::Scalar),
+    ("user_location", Shape::Tagged(&USER_LOCATION)),
+];
+
+const WEB_SEARCH_20260318: &[(&str, Shape)] = &[
+    ("name", Shape::OneOf(&["web_search"])),
+    ALLOWED_CALLERS,
+    ("allowed_domains", Shape::List(&Shape::Scalar)),
+    ("blocked_domains", Shape::List(&Shape::Scalar)),
+    CACHE_FIELD,
+    ("defer_loading", Shape::Scalar),
+    ("max_uses", Shape::Scalar),
+    ("response_inclusion", Shape::OneOf(&["full", "excluded"])),
+    ("strict", Shape::Scalar),
+    ("user_location", Shape::Tagged(&USER_LOCATION)),
+];
+
+static USER_LOCATION: Tags = Tags {
+    place: "user_location",
+    variants: &[&variant(
+        "approximate",
+        &[
+            ("city", Shape::Scalar),
+            ("country", Shape::Scalar),
+            ("region", Shape::Scalar),
+            ("timezone", Shape::Scalar),
+        ],
+    )],
+};
+
+const WEB_FETCH: &[(&str, Shape)] = &[
+    ("name", Shape::OneOf(&["web_fetch"])),
+    ALLOWED_CALLERS,
+    ("allowed_domains", Shape::List(&Shape::Scalar)),
+    ("blocked_domains", Shape::List(&Shape::Scalar)),
+    CACHE_FIELD,
+    ("citations", Shape::Object(&CITATIONS_CONFIG)),
+    ("defer_loading", Shape::Scalar),
+    ("max_content_tokens", Shape::Scalar),
+    ("max_uses", Shape::Scalar),
+    ("strict", Shape::Scalar),
+    ("url_sources", Shape::Object(&URL_SOURCES)),
+];
+
+const WEB_FETCH_20260309: &[(&str, Shape)] = &[
+    ("name", Shape::OneOf(&["web_fetch"])),
+    ALLOWED_CALLERS,
+    ("allowed_domains", Shape::List(&Shape::Scalar)),
+    ("blocked_domains", Shape::List(&Shape::Scalar)),
+    CACHE_FIELD,
+    ("citations", Shape::Object(&CITATIONS_CONFIG)),
+    ("defer_loading", Shape::Scalar),
+    ("max_content_tokens", Shape::Scalar),
+    ("max_uses", Shape::Scalar),
+    ("strict", Shape::Scalar),
+    ("url_sources", Shape::Object(&URL_SOURCES)),
+    ("use_cache", Shape::Scalar),
+];
+
+const WEB_FETCH_20260318: &[(&str, Shape)] = &[
+    ("name", Shape::OneOf(&["web_fetch"])),
+    ALLOWED_CALLERS,
+    ("allowed_domains", Shape::List(&Shape::Scalar)),
+    ("blocked_domains", Shape::List(&Shape::Scalar)),
+    CACHE_FIELD,
+    ("citations", Shape::Object(&CITATIONS_CONFIG)),
+    ("defer_loading", Shape::Scalar),
+    ("max_content_tokens", Shape::Scalar),
+    ("max_uses", Shape::Scalar),
+    ("response_inclusion", Shape::OneOf(&["full", "excluded"])),
+    ("strict", Shape::Scalar),
+    ("url_sources", Shape::Object(&URL_SOURCES)),
+    ("use_cache", Shape::Scalar),
+];
+
+/// Which earlier results web fetch may take URLs from. Each source narrows that set.
+static URL_SOURCES: Table = Table {
+    place: "url_sources",
+    fields: &[
+        ("client_tool_results", Shape::Tagged(&URL_SOURCE_FILTER)),
+        ("server_tool_results", Shape::Tagged(&URL_SOURCE_FILTER)),
+        ("user_input", Shape::Tagged(&URL_SOURCE_ALL_OR_NONE)),
+    ],
+};
+
+static URL_SOURCE_FILTER: Tags = Tags {
+    place: "url_sources",
+    variants: &[
+        &variant("all", &[]),
+        &variant("none", &[]),
+        &variant(
+            "only",
+            &[("tools", Shape::List(&Shape::Tagged(&URL_SOURCE_TOOLS)))],
+        ),
+        &variant(
+            "except",
+            &[("tools", Shape::List(&Shape::Tagged(&URL_SOURCE_TOOLS)))],
+        ),
+    ],
+};
+
+static URL_SOURCE_ALL_OR_NONE: Tags = Tags {
+    place: "url_sources",
+    variants: &[&variant("all", &[]), &variant("none", &[])],
+};
+
+static URL_SOURCE_TOOLS: Tags = Tags {
+    place: "url_sources.tools",
+    variants: &[&variant("tool_reference", &[("name", Shape::ToolName)])],
+};
+
+const CODE_EXECUTION: &[(&str, Shape)] = &[
+    ("name", Shape::OneOf(&["code_execution"])),
+    ALLOWED_CALLERS,
+    CACHE_FIELD,
+    ("defer_loading", Shape::Scalar),
+    ("strict", Shape::Scalar),
+];
+
+const BM25: &[(&str, Shape)] = &[
+    ("name", Shape::OneOf(&["tool_search_tool_bm25"])),
+    ALLOWED_CALLERS,
+    CACHE_FIELD,
+    ("defer_loading", Shape::Scalar),
+    ("strict", Shape::Scalar),
+];
+
+const REGEX: &[(&str, Shape)] = &[
+    ("name", Shape::OneOf(&["tool_search_tool_regex"])),
+    ALLOWED_CALLERS,
+    CACHE_FIELD,
+    ("defer_loading", Shape::Scalar),
+    ("strict", Shape::Scalar),
+];
+
+/// The names server tools go by. A name that refers to a tool may name one of these only when
+/// the body declares it, so an opened tool is reached only through its own entry.
+pub(super) const SERVER_TOOL_NAMES: &[&str] = &[
+    "web_search",
+    "web_fetch",
+    "code_execution",
+    "bash_code_execution",
+    "text_editor_code_execution",
+    "tool_search_tool_regex",
+    "tool_search_tool_bm25",
+    "advisor",
+];
+
 /// Names the reference documents that the rule refuses wherever they appear: fields, block,
 /// source and tool types, and callers. A refusal names one of these, or one the tables allow
 /// elsewhere, and logs any other name as `unknown`.
 pub(super) const REFUSED_NAMES: &[&str] = &[
     // Fields of the body.
     "mcp_servers",
+    "diagnostics",
     "container",
     "compaction",
     "fallbacks",
@@ -613,9 +1187,11 @@ pub(super) const REFUSED_NAMES: &[&str] = &[
     "mcp_tool_reference",
     "mcp_toolset_reference",
     "compact_20260112",
+    "tool_definition",
     // Tools and callers.
     "mcp_toolset",
     "advisor_20260301",
+    "advisor",
     "browser_toolset_20260801",
     "computer_toolset_20260801",
     "wait_20261101",

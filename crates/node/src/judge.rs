@@ -12,7 +12,10 @@ use http::header::CONTENT_ENCODING;
 use http::{HeaderMap, HeaderValue, Uri};
 
 use crate::limits::MAX_MODEL_BODY;
-use grammar::{BODY, CLIENT_TOOLS, CUSTOM_TOOL, Gate, REFUSED_NAMES, Shape, Table, Tags, Variant};
+use grammar::{
+    BODY, CLIENT_TOOLS, CUSTOM_TOOL, Gate, REFUSED_NAMES, SERVER_TOOL_NAMES, SERVER_TOOLS, Shape,
+    Table, Tags, Variant,
+};
 use json::{Broken, Json};
 
 pub use json::{MAX_JSON_DEPTH, MAX_JSON_VALUES};
@@ -24,11 +27,36 @@ pub const API_VERSION: &str = "2023-06-01";
 /// client uses or that change only how the model answers. Each server tool the policy opens
 /// adds its own, [`ServerTool::betas`].
 ///
-/// From the values the Messages API reference lists, and from those Claude Code 2.1.347 sends
-/// (`claude-code-20250219`, `per-turn-control-2026-07-01`, `advanced-tool-use-2025-11-20`,
-/// `effort-2025-11-24`) or holds for its OAuth sign-in and caching. `advanced-tool-use` turns
-/// on deferred loading of the client's own tools; the server tool search it also allows is
-/// refused by the tool rule unless opened.
+/// A beta and the field it turns on are allowed together or not at all. Each value, and what
+/// it pairs with in the body:
+///
+/// - `claude-code-20250219`, `oauth-2025-04-20`: none; Claude Code 2.1.347 sends the first and
+///   holds the second for its sign-in.
+/// - `interleaved-thinking-2025-05-14`: `thinking` between tool calls.
+/// - `context-management-2025-06-27`: `context_management`.
+/// - `context-1m-2025-08-07`, `output-128k-2025-02-19`, `output-300k-2026-03-24`: none; the
+///   size of the context or of the answer.
+/// - `per-turn-control-2026-07-01`: a message of `role` `system`, as Claude Code sends it.
+/// - `mid-conversation-tool-changes-2026-07-01`: `tool_addition` and `tool_removal` blocks.
+/// - `mid-conversation-output-config-2026-07-01`: a message's `output_config`.
+/// - `mid-conversation-system-clear-at-2026-08-21`: a message's `clear_at`.
+/// - `thinking-token-count-2026-05-13`, `redact-thinking-2026-02-12`,
+///   `model-context-window-exceeded-2025-08-26`, `token-efficient-tools-2025-02-19`: none; the
+///   shape of the answer.
+/// - `thinking-display-updates-2026-08-18`: `thinking.display`.
+/// - `thinking-binding-controls-2026-08-01`: `thinking.block_binding`.
+/// - `advanced-tool-use-2025-11-20`: a tool's `defer_loading`, `input_examples` and
+///   `allowed_callers`, and `tool_reference` blocks.
+/// - `effort-2025-11-24`: `output_config.effort`.
+/// - `task-budgets-2026-03-13`: `output_config.task_budget`.
+/// - `fast-mode-2026-02-01`: `speed`.
+/// - `structured-outputs-2025-11-13`, `structured-outputs-2025-12-15`: `output_format`,
+///   `output_config.format` and a tool's `strict`.
+/// - `extended-cache-ttl-2025-04-11`: `cache_control.ttl`.
+/// - `fine-grained-tool-streaming-2025-05-14`: a custom tool's `eager_input_streaming`; it
+///   changes only how a tool's input streams back.
+/// - `computer-use-2024-10-22`, `computer-use-2025-01-24`, `computer-use-2025-11-24`: the
+///   `computer_*` tool types.
 pub const BETAS: &[&str] = &[
     "claude-code-20250219",
     "oauth-2025-04-20",
@@ -52,22 +80,23 @@ pub const BETAS: &[&str] = &[
     "fast-mode-2026-02-01",
     "structured-outputs-2025-11-13",
     "structured-outputs-2025-12-15",
-    "prompt-caching-scope-2026-01-05",
     "extended-cache-ttl-2025-04-11",
+    "fine-grained-tool-streaming-2025-05-14",
+    "token-efficient-tools-2025-02-19",
     "computer-use-2024-10-22",
     "computer-use-2025-01-24",
     "computer-use-2025-11-24",
 ];
 
-/// The other `anthropic-beta` values the reference lists. They are refused like any unknown
-/// value; a refusal names them in the log.
+/// `anthropic-beta` values the exit knows and refuses like any unknown value; a refusal names
+/// them in the log.
 const REFUSED_BETAS: &[&str] = &[
+    // The other values the reference lists.
     "mcp-client-2025-04-04",
     "mcp-client-2025-11-20",
     "mcp-client-2026-09-15",
     "mcp-client-2026-11-21",
     "mcp-tunnels-2026-06-22",
-    "code-execution-2025-05-22",
     "files-api-2025-04-14",
     "dev-full-thinking-2025-05-14",
     "user-profiles-2026-03-24",
@@ -84,6 +113,7 @@ const REFUSED_BETAS: &[&str] = &[
     "agent-memory-2026-07-22",
     "compact-2026-01-12",
     "compact-2026-09-04",
+    // Its field, a tool given by its definition in `messages`, is refused.
     "inline-tools-2026-09-15",
     "message-threads-2026-08-12",
     "ce-plugins-2026-09-01",
@@ -100,17 +130,44 @@ const REFUSED_BETAS: &[&str] = &[
     "efs-2026-10-01",
     "platform-efs-attestation-2026-11-05",
     "google-managed-data-controls-2026-09-01",
+    // Its field, `cache_control.scope`, is in neither the reference nor what Claude Code sends.
+    "prompt-caching-scope-2026-01-05",
+    // Only Claude Code 2.1.347's binary names these; no reference says what they do on the API's
+    // side. Refused until a real session shows the provider needs them.
+    "cache-diagnosis-2026-04-07",
+    "thinking-resumption-2026-07-17",
+    "context-hint-2026-04-09",
+    "afk-mode-2026-01-31",
+    "request-tags-2026-08-21",
+    "claude-code-side-query-2026-09-29",
+    "tool-provenance-2026-10-26",
+    "web-search-results-only-2026-11-15",
+    "tool-call-token-2026-12-09",
+    "mid-conversation-system-2026-04-07",
+    "subagent-review-2026-11-17",
+    "dangerous-tool-use-classifier-tool-calls-2026-11-23",
 ];
 
 /// A tool the model API runs on its own servers. The default policy opens none.
+///
+/// Opening one allows its entry in `tools`, its calls and results in the conversation, and its
+/// beta values, each judged field by field. Whatever is opened, nothing may name a file, a
+/// container, or content by address, and a caller or `allowed_callers` may name code execution
+/// only while code execution is opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ServerTool {
-    /// Searches the web from the API's servers.
+    /// Searches the web from the API's servers. Opening it gives up the containment the exit
+    /// exists for: a bot can put the owner's data in a search query, which leaves for a search
+    /// engine. From `web_search_20260209` on, the API also runs code to filter results unless
+    /// the entry's `allowed_callers` is `["direct"]`, which the exit requires while code
+    /// execution is shut.
     WebSearch,
-    /// Fetches a URL from the API's servers.
+    /// Fetches a URL from the API's servers. Opening it gives up the containment the exit exists
+    /// for: a bot can put the owner's data in a URL, which reaches whoever serves it. Code
+    /// filtering as for web search.
     WebFetch,
-    /// Runs code in a container on the API's servers. The body still may not name a container
-    /// or a file, so each call starts a fresh container.
+    /// Runs code in a container on the API's servers. No file id or container is ever allowed,
+    /// so each call starts a fresh container.
     CodeExecution,
     /// Searches the tools of the request itself, on the API's servers.
     ToolSearch,
@@ -134,35 +191,6 @@ impl ServerTool {
         }
     }
 
-    /// Its tool types in `tools`.
-    pub fn types(self) -> &'static [&'static str] {
-        match self {
-            Self::WebSearch => &[
-                "web_search_20250305",
-                "web_search_20260209",
-                "web_search_20260318",
-            ],
-            Self::WebFetch => &[
-                "web_fetch_20250910",
-                "web_fetch_20260209",
-                "web_fetch_20260309",
-                "web_fetch_20260318",
-            ],
-            Self::CodeExecution => &[
-                "code_execution_20250522",
-                "code_execution_20250825",
-                "code_execution_20260120",
-                "code_execution_20260521",
-            ],
-            Self::ToolSearch => &[
-                "tool_search_tool_bm25",
-                "tool_search_tool_bm25_20251119",
-                "tool_search_tool_regex",
-                "tool_search_tool_regex_20251119",
-            ],
-        }
-    }
-
     /// The `name` of its calls in a `server_tool_use` block.
     pub fn uses(self) -> &'static [&'static str] {
         match self {
@@ -177,11 +205,13 @@ impl ServerTool {
         }
     }
 
-    /// The `anthropic-beta` values it needs, allowed while it is open.
+    /// The `anthropic-beta` values its tool types pair with, allowed while it is open: the
+    /// opt-ins of `web_search_20250305`, `web_fetch_20250910`, `code_execution_20250522` and the
+    /// tool search tool. The later versions need none.
     pub fn betas(self) -> &'static [&'static str] {
         match self {
             Self::WebSearch => &["web-search-2025-03-05"],
-            Self::WebFetch => &[],
+            Self::WebFetch => &["web-fetch-2025-09-10"],
             Self::CodeExecution => &["code-execution-2025-05-22"],
             Self::ToolSearch => &["tool-search-tool-2025-10-19"],
         }
@@ -189,10 +219,13 @@ impl ServerTool {
 }
 
 /// What one bot's model calls may ask the API to do on its side. The default opens nothing.
+///
+/// Opening web search or web fetch gives up the containment the exit exists for: a bot can put
+/// the owner's data in a search query or a URL, and the API sends it out.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModelPolicy {
     /// The server tools this bot's model calls may use. Opening one also allows its calls and
-    /// results in the conversation, whole, and its beta values.
+    /// results in the conversation and its beta values, each judged field by field.
     pub server_tools: BTreeSet<ServerTool>,
 }
 
@@ -380,6 +413,8 @@ impl<'v> Judge<'_, 'v> {
     ) -> Result<(), Refusal> {
         let wrong = Err(Refusal::Shape { place });
         match (shape, value) {
+            (Shape::Present(_), Json::Null) => wrong,
+            (Shape::Present(inner), _) => self.shape(inner, value, place),
             (Shape::Data, _) | (_, Json::Null) => Ok(()),
             (Shape::Scalar, Json::Array(_) | Json::Object(_)) => wrong,
             (Shape::Scalar, _) => Ok(()),
@@ -397,6 +432,20 @@ impl<'v> Judge<'_, 'v> {
                 .iter()
                 .try_for_each(|item| self.shape(inner, item, place)),
             (Shape::List(_), _) => wrong,
+            (Shape::ListOr(item, _), Json::Array(items)) => items
+                .iter()
+                .try_for_each(|entry| self.shape(item, entry, place)),
+            (Shape::ListOr(_, other), _) => self.shape(other, value, place),
+            (Shape::Gated(names), Json::String(text)) => {
+                match names.iter().find(|(name, _)| *name == text.as_ref()) {
+                    Some((_, gate)) => self.gate(*gate, value),
+                    None => Err(Refusal::Value {
+                        place,
+                        name: known(text),
+                    }),
+                }
+            }
+            (Shape::Gated(_), _) => wrong,
             (Shape::Object(table), _) => self.object(table, value),
             (Shape::Tagged(tags), _) => self.tagged(tags, value),
             (Shape::Tool, _) => self.tool(value),
@@ -456,12 +505,38 @@ impl<'v> Judge<'_, 'v> {
         variant: &Variant,
         value: &'v Json<'v>,
     ) -> Result<(), Refusal> {
-        match variant.gate {
-            Gate::Open => {}
-            Gate::Server(tool) => return self.server(tool),
+        self.gate(variant.gate, value)?;
+        let Json::Object(entries) = value else {
+            return Err(Refusal::Shape { place });
+        };
+        self.fields(place, variant.fields, entries, true)?;
+        // Without code execution opened, a web tool that would filter its results by running
+        // code must name `direct` as its only caller.
+        let direct_only = matches!(
+            value.get("allowed_callers"),
+            Some(Json::Array(callers))
+                if !callers.is_empty() && callers.iter().all(|c| c.as_str() == Some("direct"))
+        );
+        if variant.filters_with_code
+            && !self.policy.opens(ServerTool::CodeExecution)
+            && !direct_only
+        {
+            return Err(Refusal::Missing {
+                place,
+                name: "allowed_callers",
+            });
+        }
+        Ok(())
+    }
+
+    /// Whether `gate` is open for `value`.
+    fn gate(&self, gate: Gate, value: &Json<'_>) -> Result<(), Refusal> {
+        match gate {
+            Gate::Open => Ok(()),
+            Gate::Server(tool) => self.server(tool),
             Gate::ServerByName => {
                 let name = value.get("name").and_then(Json::as_str).unwrap_or("");
-                return match ServerTool::ALL
+                match ServerTool::ALL
                     .into_iter()
                     .find(|t| t.uses().contains(&name))
                 {
@@ -470,13 +545,9 @@ impl<'v> Judge<'_, 'v> {
                         place: "server_tool_use",
                         name: known(name),
                     }),
-                };
+                }
             }
         }
-        let Json::Object(entries) = value else {
-            return Err(Refusal::Shape { place });
-        };
-        self.fields(place, variant.fields, entries, true)
     }
 
     fn server(&self, tool: ServerTool) -> Result<(), Refusal> {
@@ -503,13 +574,13 @@ impl<'v> Judge<'_, 'v> {
                 });
             }
         } else if let Some(Json::String(kind)) = value.get("type") {
-            if let Some(variant) = CLIENT_TOOLS.variants.iter().find(|v| v.tag == kind) {
-                self.variant(PLACE, variant, value)?;
-            } else if let Some(tool) = ServerTool::ALL
-                .into_iter()
-                .find(|t| t.types().contains(&kind.as_ref()))
+            if let Some(variant) = CLIENT_TOOLS
+                .variants
+                .iter()
+                .chain(SERVER_TOOLS.variants)
+                .find(|v| v.tag == kind)
             {
-                self.server(tool)?;
+                self.variant(PLACE, variant, value)?;
             } else {
                 return Err(Refusal::Type {
                     place: PLACE,
@@ -525,11 +596,14 @@ impl<'v> Judge<'_, 'v> {
         Ok(())
     }
 
+    /// A name that refers to a tool names one the body declares, or a name no server tool goes
+    /// by: a reference resolves only against the request's own tools, so a client tool gone
+    /// from `tools`, as when its tool server went away, does nothing on the API's side.
     fn references_are_declared(&self) -> Result<(), Refusal> {
         match self
             .references
             .iter()
-            .find(|(_, name)| !self.declared.contains(name))
+            .find(|(_, name)| SERVER_TOOL_NAMES.contains(name) && !self.declared.contains(name))
         {
             Some((place, _)) => Err(Refusal::ToolName { place }),
             None => Ok(()),
@@ -571,14 +645,15 @@ fn vocabulary() -> &'static HashSet<&'static str> {
         words.extend(REFUSED_NAMES);
         words.extend(BETAS);
         words.extend(REFUSED_BETAS);
+        words.extend(SERVER_TOOL_NAMES);
         for tool in ServerTool::ALL {
-            words.extend(tool.types());
             words.extend(tool.uses());
             words.extend(tool.betas());
         }
         collect_table(&BODY, &mut words);
         collect_table(&CUSTOM_TOOL, &mut words);
         collect_tags(&CLIENT_TOOLS, &mut words);
+        collect_tags(&SERVER_TOOLS, &mut words);
         words
     })
 }
@@ -604,9 +679,15 @@ fn collect_fields(fields: &[(&'static str, Shape)], words: &mut HashSet<&'static
 fn collect_shape(shape: &Shape, words: &mut HashSet<&'static str>) {
     match shape {
         Shape::OneOf(set) => words.extend(set.iter()),
-        Shape::Text(inner) | Shape::ScalarOr(inner) | Shape::List(inner) => {
-            collect_shape(inner, words)
+        Shape::Text(inner)
+        | Shape::ScalarOr(inner)
+        | Shape::List(inner)
+        | Shape::Present(inner) => collect_shape(inner, words),
+        Shape::ListOr(item, other) => {
+            collect_shape(item, words);
+            collect_shape(other, words);
         }
+        Shape::Gated(names) => words.extend(names.iter().map(|(name, _)| *name)),
         Shape::Object(table) => collect_table(table, words),
         Shape::Tagged(tags) => collect_tags(tags, words),
         Shape::Scalar | Shape::Data | Shape::Tool | Shape::ToolName => {}

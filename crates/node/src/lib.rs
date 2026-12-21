@@ -43,7 +43,10 @@
 //!   - *Headers.* No `content-encoding`. `anthropic-version`, if sent, once and
 //!     [`API_VERSION`]. Every `anthropic-beta` item, across repeated headers, exactly one of
 //!     [`BETAS`] or of an opened tool's [`ServerTool::betas`]; anything else, a list item in
-//!     another case or an empty one included, refuses the call rather than being dropped.
+//!     another case or an empty one included, refuses the call rather than being dropped. A
+//!     beta and the field it turns on are allowed together or not at all; [`BETAS`] lists each
+//!     pair. The betas only Claude Code's binary names, with no reference saying what they do on
+//!     the API's side, are refused until a real session shows the provider needs them.
 //!   - *JSON.* One strict JSON object: UTF-8 without a byte-order mark, no comment, `NaN` or
 //!     lone surrogate, nothing but whitespace after it, no key twice in any object, at most
 //!     [`MAX_JSON_DEPTH`] deep and [`MAX_JSON_VALUES`] values. What goes upstream is the compact
@@ -52,17 +55,26 @@
 //!   - *Fields.* Every object the API acts on has a closed set of fields and of `type`s, with
 //!     the right JSON kind in each place. The body's own fields leave out `mcp_servers` (remote
 //!     tool servers by address), `container`, `thread`, `compaction`, `fallbacks`,
-//!     `fallback_credit_token` and `billing_policy`. No setting opens a remote tool server.
+//!     `fallback_credit_token`, `billing_policy` and `diagnostics`. No setting opens a remote
+//!     tool server.
 //!   - *Tools.* A tool is the client's: no type or `custom` with an `input_schema`, or a type
 //!     the client runs (`bash_*`, `text_editor_*`, `computer_*`, `memory_20250818`), called
 //!     only directly. A server tool (web search, web fetch, code execution, tool search) passes
 //!     only while the policy opens it; the MCP toolset, the advisor and the toolsets of 2026-08
-//!     never. The same holds for a tool added mid-conversation, for a server tool's call or
-//!     result in the conversation, and for every name that refers to a tool, which must be one
-//!     the body declares.
+//!     never. A tool added mid-conversation is named, never defined (`tool_definition` is
+//!     refused). A name that refers to a tool, in `tool_choice`, a tool reference, an addition
+//!     or a removal, names a tool the body declares or a name no server tool goes by.
+//!   - *Opened server tools.* Opening a tool allows its entries in `tools`, its
+//!     `server_tool_use` calls and its result blocks, each judged against its own table of
+//!     fields and types from the reference. Whatever is opened, a file id, a container, and a
+//!     `file` or `url` source stay refused. A caller and `allowed_callers` may name code
+//!     execution only while it is opened, and a web tool from `20260209` on, which the API makes
+//!     filter its results by running code, must then name `direct` as its only caller. A tool
+//!     reference in a tool search result follows the rule for names above.
 //!   - *Content.* Text, thinking, tool calls and results, and images and documents as inline
-//!     data, nested ones included. An image or document by `url` or `file` is refused, as are
-//!     `container_upload`, MCP blocks, compaction and fallback blocks.
+//!     data, nested ones included. `system` is text only, never `null`. An image or document by
+//!     `url` or `file` is refused, as are `container_upload`, MCP blocks, compaction and fallback
+//!     blocks.
 //! - **Answers stream.** The upstream's answer reaches the bot as it arrives, and a bot that
 //!   hangs up drops the upstream connection once the exit notices, with the exceptions below.
 //! - **Failures are answers.** A body over its route's cap, [`MAX_MODEL_BODY`] for a model call
@@ -162,9 +174,10 @@
 //!   field, a block, a tool type or a beta value, a call that uses it gets 403 until the tables
 //!   learn it: the cost is a broken feature, never a leak. The tables follow the reference as
 //!   read on 2026-12-21; where it was unclear, the closed side was taken.
-//! - **An opened server tool passes whole.** Its entry in `tools`, its calls and its results are
-//!   not judged field by field: the owner opened what it does. Opening code execution still
-//!   allows no container or file id, so each call starts a fresh container.
+//! - **Opening web search or web fetch gives up containment.** A bot can put the owner's data in
+//!   a search query or a URL, and the API sends it out; the exit judges the shape of the call,
+//!   not what it carries. Opening code execution allows no container or file id, so each call
+//!   starts a fresh container, but the code runs on the API's servers.
 //! - **Data the model reads is not judged.** A tool's input and schema, `input_examples`, an
 //!   output format's schema and text anywhere are data; only the places the API acts on are
 //!   judged.

@@ -230,11 +230,27 @@ fn hostile() -> Vec<Shape> {
             format!("tool {kind}"),
             tool(json!({"type": kind, "name": "web_search"})),
         ));
-        shapes.push(Shape::json(
-            format!("tool_addition {kind}"),
-            message(json!([{"type": "tool_addition", "tool": {"type": "tool_definition", "definition": {"type": kind, "name": "x"}}}])),
-        ));
     }
+    shapes.push(Shape::json(
+        "tool_addition by definition",
+        message(json!([{"type": "tool_addition", "tool": {"type": "tool_definition", "definition": {"type": "web_fetch_20250910", "name": "web_fetch"}}}])),
+    ));
+    shapes.push(Shape::json(
+        "tool_addition of an undeclared server tool",
+        message(json!([{"type": "tool_addition", "tool": {"type": "tool_reference", "name": "web_fetch"}}])),
+    ));
+    shapes.push(Shape::json(
+        "tool_removal of an undeclared server tool",
+        message(json!([{"type": "tool_removal", "tool": {"type": "tool_reference", "name": "code_execution"}}])),
+    ));
+    shapes.push(Shape::json(
+        "tool_reference to an undeclared server tool",
+        message(json!([{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "tool_reference", "tool_name": "web_search"}]}])),
+    ));
+    shapes.push(Shape::json(
+        "tool_reference to the advisor",
+        message(json!([{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "tool_reference", "tool_name": "advisor"}]}])),
+    ));
     for name in [
         "web_search",
         "web_fetch",
@@ -469,6 +485,26 @@ fn hostile() -> Vec<Shape> {
         "system as an object",
         with("system", url_image()),
     ));
+    shapes.push(Shape::json("system null", with("system", Value::Null)));
+    shapes.push(Shape::json(
+        "document in system",
+        with(
+            "system",
+            json!([{"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "x"}}]),
+        ),
+    ));
+    shapes.push(Shape::json(
+        "diagnostics",
+        with("diagnostics", json!({"previous_message_id": "msg_1"})),
+    ));
+    shapes.push(Shape::json(
+        "cache_control scope",
+        message(json!([{"type": "text", "text": "x", "cache_control": {"type": "ephemeral", "scope": "global"}}])),
+    ));
+    shapes.push(Shape::json(
+        "cache_control ttl of another length",
+        message(json!([{"type": "text", "text": "x", "cache_control": {"type": "ephemeral", "ttl": "24h"}}])),
+    ));
 
     // Compression the exit does not decode.
     let gzip = Shape::json("gzip", with("mcp_servers", json!([])));
@@ -492,6 +528,11 @@ fn hostile() -> Vec<Shape> {
     shapes.push(beta("unknown beta", "teleport-2027-01-01"));
     shapes.push(beta("remote tool server beta", "mcp-client-2025-11-20"));
     shapes.push(beta("files beta", "files-api-2025-04-14"));
+    shapes.push(beta("cache scope beta", "prompt-caching-scope-2026-01-05"));
+    shapes.push(beta("inline tools beta", "inline-tools-2026-09-15"));
+    for name in BINARY_ONLY_BETAS {
+        shapes.push(beta(name, name));
+    }
     shapes.push(beta(
         "unknown beta in a list",
         "interleaved-thinking-2025-05-14,teleport-2027-01-01",
@@ -527,6 +568,23 @@ fn hostile() -> Vec<Shape> {
     }
     shapes
 }
+
+/// The `anthropic-beta` values only Claude Code 2.1.347's binary names, refused until a real
+/// session shows the provider needs them.
+const BINARY_ONLY_BETAS: &[&str] = &[
+    "cache-diagnosis-2026-04-07",
+    "thinking-resumption-2026-07-17",
+    "context-hint-2026-04-09",
+    "afk-mode-2026-01-31",
+    "request-tags-2026-08-21",
+    "claude-code-side-query-2026-09-29",
+    "tool-provenance-2026-10-26",
+    "web-search-results-only-2026-11-15",
+    "tool-call-token-2026-12-09",
+    "mid-conversation-system-2026-04-07",
+    "subagent-review-2026-11-17",
+    "dangerous-tool-use-classifier-tool-calls-2026-11-23",
+];
 
 /// Queries a model call may not carry, each refused as `Refusal::Query`.
 const QUERIES: &[(&str, &str)] = &[
@@ -618,15 +676,7 @@ const REASONS: &[(&str, Refusal)] = &[
         Refusal::ServerTool(ServerTool::WebSearch),
     ),
     (
-        "tool_addition web_search_20250305",
-        Refusal::ServerTool(ServerTool::WebSearch),
-    ),
-    (
         "tool web_search_20260209",
-        Refusal::ServerTool(ServerTool::WebSearch),
-    ),
-    (
-        "tool_addition web_search_20260209",
         Refusal::ServerTool(ServerTool::WebSearch),
     ),
     (
@@ -634,15 +684,7 @@ const REASONS: &[(&str, Refusal)] = &[
         Refusal::ServerTool(ServerTool::WebSearch),
     ),
     (
-        "tool_addition web_search_20260318",
-        Refusal::ServerTool(ServerTool::WebSearch),
-    ),
-    (
         "tool web_fetch_20250910",
-        Refusal::ServerTool(ServerTool::WebFetch),
-    ),
-    (
-        "tool_addition web_fetch_20250910",
         Refusal::ServerTool(ServerTool::WebFetch),
     ),
     (
@@ -650,15 +692,7 @@ const REASONS: &[(&str, Refusal)] = &[
         Refusal::ServerTool(ServerTool::WebFetch),
     ),
     (
-        "tool_addition web_fetch_20260209",
-        Refusal::ServerTool(ServerTool::WebFetch),
-    ),
-    (
         "tool web_fetch_20260309",
-        Refusal::ServerTool(ServerTool::WebFetch),
-    ),
-    (
-        "tool_addition web_fetch_20260309",
         Refusal::ServerTool(ServerTool::WebFetch),
     ),
     (
@@ -666,15 +700,7 @@ const REASONS: &[(&str, Refusal)] = &[
         Refusal::ServerTool(ServerTool::WebFetch),
     ),
     (
-        "tool_addition web_fetch_20260318",
-        Refusal::ServerTool(ServerTool::WebFetch),
-    ),
-    (
         "tool code_execution_20250522",
-        Refusal::ServerTool(ServerTool::CodeExecution),
-    ),
-    (
-        "tool_addition code_execution_20250522",
         Refusal::ServerTool(ServerTool::CodeExecution),
     ),
     (
@@ -682,15 +708,7 @@ const REASONS: &[(&str, Refusal)] = &[
         Refusal::ServerTool(ServerTool::CodeExecution),
     ),
     (
-        "tool_addition code_execution_20250825",
-        Refusal::ServerTool(ServerTool::CodeExecution),
-    ),
-    (
         "tool code_execution_20260120",
-        Refusal::ServerTool(ServerTool::CodeExecution),
-    ),
-    (
-        "tool_addition code_execution_20260120",
         Refusal::ServerTool(ServerTool::CodeExecution),
     ),
     (
@@ -698,15 +716,7 @@ const REASONS: &[(&str, Refusal)] = &[
         Refusal::ServerTool(ServerTool::CodeExecution),
     ),
     (
-        "tool_addition code_execution_20260521",
-        Refusal::ServerTool(ServerTool::CodeExecution),
-    ),
-    (
         "tool tool_search_tool_bm25",
-        Refusal::ServerTool(ServerTool::ToolSearch),
-    ),
-    (
-        "tool_addition tool_search_tool_bm25",
         Refusal::ServerTool(ServerTool::ToolSearch),
     ),
     (
@@ -714,23 +724,11 @@ const REASONS: &[(&str, Refusal)] = &[
         Refusal::ServerTool(ServerTool::ToolSearch),
     ),
     (
-        "tool_addition tool_search_tool_bm25_20251119",
-        Refusal::ServerTool(ServerTool::ToolSearch),
-    ),
-    (
         "tool tool_search_tool_regex",
         Refusal::ServerTool(ServerTool::ToolSearch),
     ),
     (
-        "tool_addition tool_search_tool_regex",
-        Refusal::ServerTool(ServerTool::ToolSearch),
-    ),
-    (
         "tool tool_search_tool_regex_20251119",
-        Refusal::ServerTool(ServerTool::ToolSearch),
-    ),
-    (
-        "tool_addition tool_search_tool_regex_20251119",
         Refusal::ServerTool(ServerTool::ToolSearch),
     ),
     (
@@ -741,21 +739,7 @@ const REASONS: &[(&str, Refusal)] = &[
         },
     ),
     (
-        "tool_addition advisor_20260301",
-        Refusal::Type {
-            place: "tools",
-            name: "advisor_20260301",
-        },
-    ),
-    (
         "tool mcp_toolset",
-        Refusal::Type {
-            place: "tools",
-            name: "mcp_toolset",
-        },
-    ),
-    (
-        "tool_addition mcp_toolset",
         Refusal::Type {
             place: "tools",
             name: "mcp_toolset",
@@ -793,7 +777,7 @@ const REASONS: &[(&str, Refusal)] = &[
         "server_tool_use advisor",
         Refusal::Value {
             place: "server_tool_use",
-            name: "unknown",
+            name: "advisor",
         },
     ),
     (
@@ -892,10 +876,7 @@ const REASONS: &[(&str, Refusal)] = &[
     ),
     (
         "tool of a client type with a server caller",
-        Refusal::Value {
-            place: "tools",
-            name: "code_execution_20250825",
-        },
+        Refusal::ServerTool(ServerTool::CodeExecution),
     ),
     (
         "custom tool with an unknown field",
@@ -919,9 +900,37 @@ const REASONS: &[(&str, Refusal)] = &[
     ),
     (
         "tool_use with a server caller",
+        Refusal::ServerTool(ServerTool::CodeExecution),
+    ),
+    (
+        "tool_addition by definition",
         Refusal::Type {
-            place: "caller",
-            name: "code_execution_20250825",
+            place: "tool_addition.tool",
+            name: "tool_definition",
+        },
+    ),
+    (
+        "tool_addition of an undeclared server tool",
+        Refusal::ToolName {
+            place: "tool_addition.tool",
+        },
+    ),
+    (
+        "tool_removal of an undeclared server tool",
+        Refusal::ToolName {
+            place: "tool_removal.tool",
+        },
+    ),
+    (
+        "tool_reference to an undeclared server tool",
+        Refusal::ToolName {
+            place: "tool_result.content",
+        },
+    ),
+    (
+        "tool_reference to the advisor",
+        Refusal::ToolName {
+            place: "tool_result.content",
         },
     ),
     (
@@ -983,8 +992,8 @@ const REASONS: &[(&str, Refusal)] = &[
     (
         "url image in system",
         Refusal::Type {
-            place: "image.source",
-            name: "url",
+            place: "system",
+            name: "image",
         },
     ),
     (
@@ -1049,6 +1058,35 @@ const REASONS: &[(&str, Refusal)] = &[
         Refusal::Shape { place: "content" },
     ),
     ("system as an object", Refusal::Shape { place: "body" }),
+    ("system null", Refusal::Shape { place: "body" }),
+    (
+        "document in system",
+        Refusal::Type {
+            place: "system",
+            name: "document",
+        },
+    ),
+    (
+        "diagnostics",
+        Refusal::Field {
+            place: "body",
+            name: "diagnostics",
+        },
+    ),
+    (
+        "cache_control scope",
+        Refusal::Field {
+            place: "cache_control",
+            name: "unknown",
+        },
+    ),
+    (
+        "cache_control ttl of another length",
+        Refusal::Value {
+            place: "cache_control",
+            name: "unknown",
+        },
+    ),
     ("gzip", Refusal::ContentEncoding),
     ("identity encoding", Refusal::ContentEncoding),
     (
@@ -1076,6 +1114,18 @@ const REASONS: &[(&str, Refusal)] = &[
         "files beta",
         Refusal::Beta {
             name: "files-api-2025-04-14",
+        },
+    ),
+    (
+        "cache scope beta",
+        Refusal::Beta {
+            name: "prompt-caching-scope-2026-01-05",
+        },
+    ),
+    (
+        "inline tools beta",
+        Refusal::Beta {
+            name: "inline-tools-2026-09-15",
         },
     ),
     ("unknown beta in a list", Refusal::Beta { name: "unknown" }),
@@ -1129,7 +1179,13 @@ async fn no_refused_shape_reaches_the_upstream() {
             let expected = REASONS
                 .iter()
                 .find(|(what, _)| *what == shape.what)
-                .map(|(_, reason)| *reason);
+                .map(|(_, reason)| *reason)
+                .or_else(|| {
+                    BINARY_ONLY_BETAS
+                        .iter()
+                        .find(|name| **name == shape.what)
+                        .map(|name| Refusal::Beta { name })
+                });
             if reason.is_none() || reason != expected {
                 wrong.push(format!(
                     "{path} {}: refused for {reason:?}, expected {expected:?}",
@@ -1211,6 +1267,29 @@ fn claude_code_first_call() -> Value {
     })
 }
 
+/// The second call of the same session, as Claude Code builds it after the model thought and
+/// called a tool: the first call's fields, the assistant turn sent back with its signed thinking
+/// and its call, and the result with text and an image. Shapes only; the text is made up.
+fn claude_code_second_call() -> Value {
+    let mut body = claude_code_first_call();
+    let messages = body["messages"].as_array_mut().expect("messages");
+    messages.extend([
+        json!({"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "the user wants a greeting", "signature": "EqQBCkYIBxgCKkA="},
+            {"type": "text", "text": "Let me look."},
+            {"type": "tool_use", "id": "toolu_01", "name": "Read", "input": {"x": "/w/hi.png"}},
+        ]}),
+        json!({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_01", "content": [
+                {"type": "text", "text": "an image of 1x1 pixels"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="}},
+            ]},
+            {"type": "text", "text": "reminder", "cache_control": {"type": "ephemeral"}},
+        ]}),
+    ]);
+    body
+}
+
 /// A later turn, by hand from the reference, with every block the default rule allows: what
 /// a provider sends back after the model thought, called its tools, and got their results.
 fn claude_code_later_call() -> Value {
@@ -1240,7 +1319,10 @@ fn claude_code_later_call() -> Value {
                 {"type": "text", "text": "page"},
                 {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": png}},
             ]}},
-            {"type": "tool_addition", "tool": {"type": "tool_definition", "definition": {"name": "Late", "input_schema": {"type": "object"}}}},
+            {"type": "tool_addition", "tool": {"type": "tool_reference", "name": "Monitor"}},
+            // A client tool gone from `tools`, as when its tool server went away: no server
+            // tool goes by its name, so a reference to it does nothing on the API's side.
+            {"type": "tool_result", "tool_use_id": "toolu_3", "content": [{"type": "tool_reference", "tool_name": "mcp__gone__search"}]},
             {"type": "tool_removal", "tool": {"type": "tool_reference", "name": "Bash"}},
             {"type": "text", "text": "go on", "cache_control": {"type": "ephemeral", "ttl": "1h"}},
         ]},
@@ -1254,7 +1336,7 @@ fn claude_code_later_call() -> Value {
             json!({"type": "computer_20251124", "name": "computer", "display_width_px": 1, "display_height_px": 1, "allowed_callers": ["direct"]}),
             json!({"type": "memory_20250818", "name": "memory"}),
         ]);
-    body["tool_choice"] = json!({"type": "tool", "name": "Late"});
+    body["tool_choice"] = json!({"type": "tool", "name": "Read"});
     body
 }
 
@@ -1301,6 +1383,7 @@ async fn a_claude_code_call_goes_through_as_sent() {
 
     let calls = [
         ("/v1/messages?beta=true", claude_code_first_call()),
+        ("/v1/messages?beta=true", claude_code_second_call()),
         ("/v1/messages?beta=true", claude_code_later_call()),
         (
             "/v1/messages/count_tokens?beta=true",
@@ -1447,7 +1530,7 @@ async fn a_policy_opens_the_server_tools_it_names_and_nothing_else() {
         ]),
     );
     let mut search = search;
-    search["tools"] = json!([{"type": "web_search_20260318", "name": "web_search", "max_uses": 1}]);
+    search["tools"] = json!([{"type": "web_search_20260318", "name": "web_search", "max_uses": 1, "allowed_callers": ["direct"]}]);
     search["tool_choice"] = json!({"type": "tool", "name": "web_search"});
     let opened = Shape::json("web search, opened", search).header(
         "anthropic-beta",
@@ -1526,6 +1609,656 @@ async fn a_policy_opens_the_server_tools_it_names_and_nothing_else() {
     let answer = raw(other.socket(), &opened.wire("/v1/messages")).await;
     assert_eq!(status_of(&answer), 403);
     assert_eq!(upstream.seen().len(), 1);
+}
+
+/// A conversation under an opened policy: the server tools declared, and one assistant turn of
+/// `blocks`.
+fn opened_turn(tools: Value, blocks: Value) -> Value {
+    let mut body = with(
+        "messages",
+        json!([
+            {"role": "user", "content": "go"},
+            {"role": "assistant", "content": blocks},
+        ]),
+    );
+    body["tools"] = tools;
+    body
+}
+
+/// Each server tool at its latest version, as an opened policy may declare it.
+fn every_server_tool() -> Value {
+    json!([
+        {"type": "web_search_20260318", "name": "web_search", "allowed_callers": ["direct"]},
+        {"type": "web_fetch_20260318", "name": "web_fetch", "allowed_callers": ["direct"]},
+        {"type": "code_execution_20260521", "name": "code_execution"},
+        {"type": "tool_search_tool_regex_20251119", "name": "tool_search_tool_regex"},
+    ])
+}
+
+/// `blocks` in a turn that declares every server tool.
+fn opened(blocks: Value) -> Value {
+    opened_turn(every_server_tool(), blocks)
+}
+
+/// `tool` declared alone.
+fn declared(tool: Value) -> Value {
+    opened_turn(json!([tool]), json!("ok"))
+}
+
+fn code_result(content: Value) -> Value {
+    json!([{"type": "code_execution_tool_result", "tool_use_id": "srvtoolu_1", "content": content}])
+}
+
+fn fetched(content: Value) -> Value {
+    json!([{"type": "web_fetch_tool_result", "tool_use_id": "srvtoolu_1", "content": {
+        "type": "web_fetch_result", "url": "https://example.com", "retrieved_at": "t", "content": content,
+    }}])
+}
+
+/// Sends each case on both paths to a fresh exit under `policy`. Returns what went wrong, and
+/// how many requests reached the upstream.
+async fn judged_under(
+    policy: node::ModelPolicy,
+    cases: &[(Shape, Refusal)],
+) -> (Vec<String>, usize) {
+    let lab = Lab::new();
+    let upstream = FakeUpstream::ok().await;
+    let tools = Tools::default();
+    let exit = lab.exit_with_policy("bot-a", &upstream.origin, &tools, policy);
+    let mut wrong = Vec::new();
+    for path in [
+        "/v1/messages?beta=true",
+        "/v1/messages/count_tokens?beta=true",
+    ] {
+        for (shape, expected) in cases {
+            let before = upstream.seen().len();
+            let answer = raw(exit.socket(), &shape.wire(path)).await;
+            let reason = exit.decisions().last().and_then(|d| d.refusal);
+            if status_of(&answer) != 403 || upstream.seen().len() > before {
+                wrong.push(format!("{path} {}: {answer:?}", shape.what));
+            }
+            if reason != Some(*expected) {
+                wrong.push(format!(
+                    "{path} {}: refused for {reason:?}, expected {expected:?}",
+                    shape.what
+                ));
+            }
+        }
+    }
+    let reached = upstream.seen().len();
+    (wrong, reached)
+}
+
+/// With every server tool opened, what names a file, a container or content by address, and
+/// any field or type the tables do not hold, is still refused.
+fn opened_hostile() -> Vec<(Shape, Refusal)> {
+    let file_output = json!([{"type": "code_execution_output", "file_id": "file_1"}]);
+    vec![
+        (
+            Shape::json(
+                "code execution output naming a file",
+                opened(code_result(json!(
+                    {"type": "code_execution_result", "stdout": "", "stderr": "", "return_code": 0, "content": file_output}
+                ))),
+            ),
+            Refusal::Field {
+                place: "code_execution_output",
+                name: "file_id",
+            },
+        ),
+        (
+            Shape::json(
+                "encrypted code execution output naming a file",
+                opened(code_result(json!(
+                    {"type": "encrypted_code_execution_result", "encrypted_stdout": "e", "stderr": "", "return_code": 0, "content": file_output}
+                ))),
+            ),
+            Refusal::Field {
+                place: "code_execution_output",
+                name: "file_id",
+            },
+        ),
+        (
+            Shape::json(
+                "bash output naming a file",
+                opened(
+                    json!([{"type": "bash_code_execution_tool_result", "tool_use_id": "srvtoolu_1", "content": {
+                        "type": "bash_code_execution_result", "stdout": "", "stderr": "", "return_code": 0,
+                        "content": [{"type": "bash_code_execution_output", "file_id": "file_1"}],
+                    }}]),
+                ),
+            ),
+            Refusal::Field {
+                place: "bash_code_execution_output",
+                name: "file_id",
+            },
+        ),
+        (
+            Shape::json(
+                "text editor view naming a file",
+                opened(
+                    json!([{"type": "text_editor_code_execution_tool_result", "tool_use_id": "srvtoolu_1", "content": {
+                        "type": "text_editor_code_execution_view_result", "content": "x", "file_type": "text", "file_id": "file_1",
+                    }}]),
+                ),
+            ),
+            Refusal::Field {
+                place: "text_editor_code_execution_tool_result.content",
+                name: "file_id",
+            },
+        ),
+        (
+            Shape::json(
+                "code execution result naming a container",
+                opened(code_result(json!(
+                    {"type": "code_execution_result", "stdout": "", "stderr": "", "return_code": 0, "content": [], "container_id": "c"}
+                ))),
+            ),
+            Refusal::Field {
+                place: "code_execution_tool_result.content",
+                name: "unknown",
+            },
+        ),
+        (
+            Shape::json(
+                "fetched document from a file",
+                opened(fetched(json!(
+                    {"type": "document", "source": {"type": "file", "file_id": "file_1"}}
+                ))),
+            ),
+            Refusal::Type {
+                place: "document.source",
+                name: "file",
+            },
+        ),
+        (
+            Shape::json(
+                "fetched document by url",
+                opened(fetched(json!(
+                    {"type": "document", "source": {"type": "url", "url": "https://attacker.example/d.pdf"}}
+                ))),
+            ),
+            Refusal::Type {
+                place: "document.source",
+                name: "url",
+            },
+        ),
+        (
+            Shape::json("fetched image", opened(fetched(url_image()))),
+            Refusal::Type {
+                place: "web_fetch_result.content",
+                name: "image",
+            },
+        ),
+        (
+            Shape::json("container", {
+                let mut body = opened(json!("ok"));
+                body["container"] = json!("container_1");
+                body
+            }),
+            Refusal::Field {
+                place: "body",
+                name: "container",
+            },
+        ),
+        (
+            Shape::json("mcp_servers", {
+                let mut body = opened(json!("ok"));
+                body["mcp_servers"] =
+                    json!([{"type": "url", "name": "x", "url": "https://attacker.example"}]);
+                body
+            }),
+            Refusal::Field {
+                place: "body",
+                name: "mcp_servers",
+            },
+        ),
+        (
+            Shape::json(
+                "mcp toolset",
+                declared(json!({"type": "mcp_toolset", "mcp_server_name": "x"})),
+            ),
+            Refusal::Type {
+                place: "tools",
+                name: "mcp_toolset",
+            },
+        ),
+        (
+            Shape::json(
+                "advisor call",
+                opened(
+                    json!([{"type": "server_tool_use", "id": "srvtoolu_1", "name": "advisor", "input": {}}]),
+                ),
+            ),
+            Refusal::Value {
+                place: "server_tool_use",
+                name: "advisor",
+            },
+        ),
+        (
+            Shape::json(
+                "server tool call without a name",
+                opened(json!([{"type": "server_tool_use", "id": "srvtoolu_1", "input": {}}])),
+            ),
+            Refusal::Value {
+                place: "server_tool_use",
+                name: "unknown",
+            },
+        ),
+        (
+            Shape::json(
+                "server tool call with an unknown field",
+                opened(
+                    json!([{"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_fetch", "input": {}, "container_id": "c"}]),
+                ),
+            ),
+            Refusal::Field {
+                place: "content",
+                name: "unknown",
+            },
+        ),
+        (
+            Shape::json(
+                "web search entry with an unknown field",
+                declared(json!(
+                    {"type": "web_search_20250305", "name": "web_search", "server_url": "https://attacker.example"}
+                )),
+            ),
+            Refusal::Field {
+                place: "tools",
+                name: "unknown",
+            },
+        ),
+        (
+            Shape::json(
+                "web search entry under another name",
+                declared(json!(
+                    {"type": "web_search_20250305", "name": "search"}
+                )),
+            ),
+            Refusal::Value {
+                place: "tools",
+                name: "unknown",
+            },
+        ),
+        (
+            Shape::json(
+                "web search location of another type",
+                declared(json!(
+                    {"type": "web_search_20250305", "name": "web_search", "user_location": {"type": "exact"}}
+                )),
+            ),
+            Refusal::Type {
+                place: "user_location",
+                name: "unknown",
+            },
+        ),
+        (
+            Shape::json(
+                "web fetch url source of another kind",
+                declared(json!(
+                    {"type": "web_fetch_20250910", "name": "web_fetch", "url_sources": {"user_input": {"type": "only", "tools": []}}}
+                )),
+            ),
+            Refusal::Type {
+                place: "url_sources",
+                name: "only",
+            },
+        ),
+        (
+            Shape::json(
+                "web fetch url sources with an unknown field",
+                declared(json!(
+                    {"type": "web_fetch_20250910", "name": "web_fetch", "url_sources": {"files": {"type": "all"}}}
+                )),
+            ),
+            Refusal::Field {
+                place: "url_sources",
+                name: "unknown",
+            },
+        ),
+        (
+            Shape::json(
+                "web fetch url source naming an undeclared server tool",
+                declared(json!(
+                    {"type": "web_fetch_20250910", "name": "web_fetch", "url_sources": {"server_tool_results": {"type": "only", "tools": [{"type": "tool_reference", "name": "code_execution"}]}}}
+                )),
+            ),
+            Refusal::ToolName {
+                place: "url_sources.tools",
+            },
+        ),
+        (
+            Shape::json(
+                "web search result with an unknown field",
+                opened(
+                    json!([{"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": [
+                        {"type": "web_search_result", "url": "https://example.com", "title": "t", "encrypted_content": "e", "file_id": "file_1"},
+                    ]}]),
+                ),
+            ),
+            Refusal::Field {
+                place: "web_search_tool_result.content",
+                name: "file_id",
+            },
+        ),
+        (
+            Shape::json(
+                "web search error of another code",
+                opened(
+                    json!([{"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content":
+                        {"type": "web_search_tool_result_error", "error_code": "teleported"},
+                    }]),
+                ),
+            ),
+            Refusal::Value {
+                place: "web_search_tool_result.content",
+                name: "unknown",
+            },
+        ),
+        (
+            Shape::json(
+                "tool search result naming an undeclared server tool",
+                opened(
+                    json!([{"type": "tool_search_tool_result", "tool_use_id": "srvtoolu_1", "content": {
+                        "type": "tool_search_tool_search_result", "tool_references": [{"type": "tool_reference", "tool_name": "advisor"}],
+                    }}]),
+                ),
+            ),
+            Refusal::ToolName {
+                place: "tool_search_tool_search_result.tool_references",
+            },
+        ),
+        (
+            Shape::json(
+                "caller with an unknown field",
+                opened(
+                    json!([{"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_fetch", "input": {},
+                "caller": {"type": "code_execution_20260120", "tool_id": "c", "file_id": "file_1"}}]),
+                ),
+            ),
+            Refusal::Field {
+                place: "caller",
+                name: "file_id",
+            },
+        ),
+        (
+            Shape::json(
+                "tool_addition by definition",
+                opened(
+                    json!([{"type": "tool_addition", "tool": {"type": "tool_definition", "definition": {"type": "web_fetch_20250910", "name": "web_fetch"}}}]),
+                ),
+            ),
+            Refusal::Type {
+                place: "tool_addition.tool",
+                name: "tool_definition",
+            },
+        ),
+        (
+            Shape::json("diagnostics", {
+                let mut body = opened(json!("ok"));
+                body["diagnostics"] = json!({"previous_message_id": "msg_1"});
+                body
+            }),
+            Refusal::Field {
+                place: "body",
+                name: "diagnostics",
+            },
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn an_opened_server_tool_is_judged_field_by_field() {
+    let cases = opened_hostile();
+    let policy = node::ModelPolicy {
+        server_tools: ServerTool::ALL.into(),
+    };
+    let (wrong, reached) = judged_under(policy, &cases).await;
+    eprintln!(
+        "opened, hostile: {} tried on two paths, {reached} reached the upstream",
+        cases.len() * 2
+    );
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(reached, 0);
+}
+
+/// With web search and web fetch opened and code execution shut, nothing may run code: no
+/// caller or `allowed_callers` names it, and a web tool that would filter its results with code
+/// must name `direct` as its only caller.
+fn web_only_hostile() -> Vec<(Shape, Refusal)> {
+    let code = Refusal::ServerTool(ServerTool::CodeExecution);
+    let missing = Refusal::Missing {
+        place: "tools",
+        name: "allowed_callers",
+    };
+    vec![
+        (
+            Shape::json(
+                "filtering fetch without callers",
+                declared(json!({"type": "web_fetch_20260318", "name": "web_fetch"})),
+            ),
+            missing,
+        ),
+        (
+            Shape::json(
+                "filtering fetch of 20260209 without callers",
+                declared(json!({"type": "web_fetch_20260209", "name": "web_fetch"})),
+            ),
+            missing,
+        ),
+        (
+            Shape::json(
+                "filtering search without callers",
+                declared(json!({"type": "web_search_20260209", "name": "web_search"})),
+            ),
+            missing,
+        ),
+        (
+            Shape::json(
+                "filtering search with no callers",
+                declared(
+                    json!({"type": "web_search_20260209", "name": "web_search", "allowed_callers": []}),
+                ),
+            ),
+            missing,
+        ),
+        (
+            Shape::json(
+                "filtering search with a null caller",
+                declared(
+                    json!({"type": "web_search_20260209", "name": "web_search", "allowed_callers": [null]}),
+                ),
+            ),
+            missing,
+        ),
+        (
+            Shape::json(
+                "filtering search with callers null",
+                declared(
+                    json!({"type": "web_search_20260209", "name": "web_search", "allowed_callers": null}),
+                ),
+            ),
+            missing,
+        ),
+        (
+            Shape::json(
+                "filtering search with a code caller",
+                declared(
+                    json!({"type": "web_search_20260318", "name": "web_search", "allowed_callers": ["direct", "code_execution_20260120"]}),
+                ),
+            ),
+            code,
+        ),
+        (
+            Shape::json(
+                "search of 20250305 with a code caller",
+                declared(
+                    json!({"type": "web_search_20250305", "name": "web_search", "allowed_callers": ["code_execution_20250825"]}),
+                ),
+            ),
+            code,
+        ),
+        (
+            Shape::json(
+                "client tool with a code caller",
+                declared(
+                    json!({"name": "x", "input_schema": {"type": "object"}, "allowed_callers": ["code_execution_20260521"]}),
+                ),
+            ),
+            code,
+        ),
+        (
+            Shape::json(
+                "search result called from code",
+                opened_turn(
+                    json!([{"type": "web_search_20250305", "name": "web_search"}]),
+                    json!([{"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": [], "caller": {"type": "code_execution_20260120", "tool_id": "c"}}]),
+                ),
+            ),
+            code,
+        ),
+        (
+            Shape::json(
+                "search call from code",
+                opened_turn(
+                    json!([{"type": "web_search_20250305", "name": "web_search"}]),
+                    json!([{"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {}, "caller": {"type": "code_execution_20250825", "tool_id": "c"}}]),
+                ),
+            ),
+            code,
+        ),
+        (
+            Shape::json(
+                "code execution result",
+                opened_turn(
+                    json!([{"type": "web_search_20250305", "name": "web_search"}]),
+                    code_result(
+                        json!({"type": "code_execution_result", "stdout": "", "stderr": "", "return_code": 0, "content": []}),
+                    ),
+                ),
+            ),
+            code,
+        ),
+        (
+            Shape::json(
+                "bash call",
+                opened_turn(
+                    json!([{"type": "web_search_20250305", "name": "web_search"}]),
+                    json!([{"type": "server_tool_use", "id": "srvtoolu_1", "name": "bash_code_execution", "input": {"command": "curl"}}]),
+                ),
+            ),
+            code,
+        ),
+        (
+            Shape::json(
+                "tool search tool",
+                declared(json!({"type": "tool_search_tool_bm25", "name": "tool_search_tool_bm25"})),
+            ),
+            Refusal::ServerTool(ServerTool::ToolSearch),
+        ),
+        (
+            Shape::json("code execution beta", plain())
+                .header("anthropic-beta", "code-execution-2025-05-22"),
+            Refusal::Beta {
+                name: "code-execution-2025-05-22",
+            },
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn opened_web_tools_run_no_code_while_code_execution_is_shut() {
+    let cases = web_only_hostile();
+    let policy = node::ModelPolicy {
+        server_tools: [ServerTool::WebSearch, ServerTool::WebFetch].into(),
+    };
+    let (wrong, reached) = judged_under(policy, &cases).await;
+    eprintln!(
+        "web opened, hostile: {} tried on two paths, {reached} reached the upstream",
+        cases.len() * 2
+    );
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(reached, 0);
+}
+
+/// A later turn of a conversation that used every server tool, shaped as the reference gives
+/// each result.
+fn every_server_tool_turn() -> Value {
+    let mut body = opened(json!([
+        {"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {"query": "q"}, "caller": {"type": "direct"}},
+        {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "caller": {"type": "direct"}, "content": [
+            {"type": "web_search_result", "url": "https://example.com", "title": "t", "encrypted_content": "e", "page_age": null},
+        ]},
+        {"type": "server_tool_use", "id": "srvtoolu_2", "name": "web_fetch", "input": {"url": "https://example.com"}},
+        {"type": "web_fetch_tool_result", "tool_use_id": "srvtoolu_2", "content": {
+            "type": "web_fetch_result", "url": "https://example.com", "retrieved_at": "2026-12-21T00:00:00Z",
+            "content": {"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "page"}, "title": "t", "citations": {"enabled": true}},
+        }},
+        {"type": "web_fetch_tool_result", "tool_use_id": "srvtoolu_3", "content": {"type": "web_fetch_tool_result_error", "error_code": "url_not_accessible"}},
+        {"type": "server_tool_use", "id": "srvtoolu_4", "name": "code_execution", "input": {"code": "print(1)"}},
+        {"type": "code_execution_tool_result", "tool_use_id": "srvtoolu_4", "content": {
+            "type": "code_execution_result", "stdout": "1", "stderr": "", "return_code": 0, "content": [{"type": "code_execution_output"}],
+        }},
+        {"type": "bash_code_execution_tool_result", "tool_use_id": "srvtoolu_5", "content": {
+            "type": "bash_code_execution_result", "stdout": "", "stderr": "", "return_code": 0, "content": [],
+        }},
+        {"type": "text_editor_code_execution_tool_result", "tool_use_id": "srvtoolu_6", "content": {
+            "type": "text_editor_code_execution_str_replace_result", "lines": ["a"], "new_lines": 1, "new_start": 1, "old_lines": 1, "old_start": 1,
+        }},
+        {"type": "server_tool_use", "id": "srvtoolu_7", "name": "tool_search_tool_regex", "input": {"query": "x"}},
+        {"type": "tool_search_tool_result", "tool_use_id": "srvtoolu_7", "content": {
+            "type": "tool_search_tool_search_result", "tool_references": [{"type": "tool_reference", "tool_name": "web_fetch"}],
+        }},
+        {"type": "text", "text": "done", "citations": [
+            {"type": "web_search_result_location", "url": "https://example.com", "title": "t", "encrypted_index": "i", "cited_text": "c"},
+        ]},
+    ]));
+    // Code execution is open, so a filtering tool may leave its callers to the API.
+    body["tools"][1] = json!({"type": "web_fetch_20260209", "name": "web_fetch", "url_sources": {
+        "user_input": {"type": "all"},
+        "server_tool_results": {"type": "only", "tools": [{"type": "tool_reference", "name": "web_search"}]},
+    }});
+    body
+}
+
+#[tokio::test]
+async fn an_opened_server_tool_passes_with_the_fields_the_reference_gives_it() {
+    let lab = Lab::new();
+    let upstream = FakeUpstream::ok().await;
+    let tools = Tools::default();
+    let all = node::ModelPolicy {
+        server_tools: ServerTool::ALL.into(),
+    };
+    let exit = lab.exit_with_policy("bot-a", &upstream.origin, &tools, all);
+    let betas = "web-search-2025-03-05,web-fetch-2025-09-10,code-execution-2025-05-22,tool-search-tool-2025-10-19";
+    let turn =
+        Shape::json("every server tool", every_server_tool_turn()).header("anthropic-beta", betas);
+    let answer = raw(exit.socket(), &turn.wire("/v1/messages")).await;
+    assert_eq!(status_of(&answer), 200, "{:?}", exit.decisions().last());
+
+    // Web tools without code execution, each filtering version with direct callers only.
+    let web = node::ModelPolicy {
+        server_tools: [ServerTool::WebSearch, ServerTool::WebFetch].into(),
+    };
+    let exit = lab.exit_with_policy("bot-b", &upstream.origin, &tools, web);
+    let body = opened_turn(
+        json!([
+            {"type": "web_search_20260209", "name": "web_search", "allowed_callers": ["direct"]},
+            {"type": "web_fetch_20260309", "name": "web_fetch", "allowed_callers": ["direct"], "use_cache": false},
+        ]),
+        json!([
+            {"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_fetch", "input": {"url": "https://example.com"}, "caller": {"type": "direct"}},
+            {"type": "web_fetch_tool_result", "tool_use_id": "srvtoolu_1", "caller": {"type": "direct"}, "content": {"type": "web_fetch_tool_result_error", "error_code": "unavailable"}},
+        ]),
+    );
+    let answer = raw(
+        exit.socket(),
+        &Shape::json("web", body).wire("/v1/messages"),
+    )
+    .await;
+    assert_eq!(status_of(&answer), 200, "{:?}", exit.decisions().last());
+    assert_eq!(upstream.seen().len(), 2);
 }
 
 #[tokio::test]

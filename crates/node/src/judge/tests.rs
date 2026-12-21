@@ -167,19 +167,60 @@ fn the_beta_sets_do_not_overlap() {
     }
 }
 
+/// A beta and the field or type it turns on are allowed together or not at all.
+#[test]
+fn each_beta_comes_with_what_it_turns_on() {
+    // The server tool types that need a beta, and the beta: opening the tool opens both.
+    for (kind, beta) in [
+        ("web_search_20250305", "web-search-2025-03-05"),
+        ("web_fetch_20250910", "web-fetch-2025-09-10"),
+        ("code_execution_20250522", "code-execution-2025-05-22"),
+        ("tool_search_tool_regex", "tool-search-tool-2025-10-19"),
+        ("tool_search_tool_bm25", "tool-search-tool-2025-10-19"),
+    ] {
+        let variant = grammar::SERVER_TOOLS
+            .variants
+            .iter()
+            .find(|v| v.tag == kind)
+            .expect(kind);
+        let Gate::Server(tool) = variant.gate else {
+            panic!("{kind} is not gated on a server tool");
+        };
+        assert!(tool.betas().contains(&beta), "{kind} without {beta}");
+    }
+    // Betas that change only how the answer comes back are open; the one whose field neither
+    // the reference nor a real call shows is refused, and so is a tool given by definition.
+    for open in [
+        "fine-grained-tool-streaming-2025-05-14",
+        "token-efficient-tools-2025-02-19",
+    ] {
+        assert!(BETAS.contains(&open), "{open}");
+    }
+    for shut in ["prompt-caching-scope-2026-01-05", "inline-tools-2026-09-15"] {
+        assert!(REFUSED_BETAS.contains(&shut), "{shut}");
+    }
+    assert!(REFUSED_NAMES.contains(&"tool_definition"));
+    assert!(REFUSED_NAMES.contains(&"diagnostics"));
+}
+
 #[test]
 fn server_tool_names_belong_to_one_tool_each() {
     let (mut types, mut uses) = (HashSet::new(), HashSet::new());
+    for variant in grammar::SERVER_TOOLS.variants {
+        let kind = variant.tag;
+        assert!(types.insert(kind), "{kind} twice");
+        assert!(
+            !CLIENT_TOOLS.variants.iter().any(|v| v.tag == kind),
+            "{kind} is also a client tool"
+        );
+    }
     for tool in ServerTool::ALL {
-        for kind in tool.types() {
-            assert!(types.insert(*kind), "{kind} twice");
-            assert!(
-                !CLIENT_TOOLS.variants.iter().any(|v| v.tag == *kind),
-                "{kind} is also a client tool"
-            );
-        }
         for name in tool.uses() {
             assert!(uses.insert(*name), "{name} twice");
+            assert!(
+                grammar::SERVER_TOOL_NAMES.contains(name),
+                "{name} is not a server tool name"
+            );
         }
     }
 }
