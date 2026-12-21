@@ -1,5 +1,9 @@
 //! What a client asks the service to do.
 
+use crate::bounded::{List, Text};
+use crate::bounds::{
+    ATTACHMENTS_MAX, BOT_NAME_MAX, MEDIA_TYPE_MAX, MESSAGE_TEXT_MAX, SHA256_HEX_MAX,
+};
 use crate::open::Member;
 use crate::scalar::{AttachmentId, AuthorizationId, BotId, ChannelId, CommandId, Uint64};
 use schemars::JsonSchema;
@@ -34,9 +38,9 @@ pub enum Command {
 #[serde(rename_all = "camelCase")]
 pub struct PostMessage {
     pub channel_id: ChannelId,
-    pub text: String,
+    pub text: Text<MESSAGE_TEXT_MAX>,
     /// Uploaded beforehand. The message carries only references.
-    pub attachments: Vec<AttachmentRef>,
+    pub attachments: List<AttachmentRef, ATTACHMENTS_MAX>,
 }
 
 /// Content stored apart from the message that refers to it.
@@ -44,10 +48,10 @@ pub struct PostMessage {
 #[serde(rename_all = "camelCase")]
 pub struct AttachmentRef {
     pub attachment_id: AttachmentId,
-    pub media_type: String,
+    pub media_type: Text<MEDIA_TYPE_MAX>,
     pub size_bytes: Uint64,
     /// Lowercase hex of the SHA-256 of the content.
-    pub sha256: String,
+    pub sha256: Text<SHA256_HEX_MAX>,
 }
 
 /// Answer an authorization that a bot is waiting on.
@@ -73,7 +77,7 @@ pub enum Decision {
 #[serde(rename_all = "camelCase")]
 pub struct RenameBot {
     pub bot_id: BotId,
-    pub name: String,
+    pub name: Text<BOT_NAME_MAX>,
 }
 
 impl<'de> Deserialize<'de> for Command {

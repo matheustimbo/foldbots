@@ -1,5 +1,7 @@
 //! What the service tells its clients.
 
+use crate::bounded::{List, Text, TextMap};
+use crate::bounds::{ATTACHMENTS_MAX, EMOJI_MAX, MESSAGE_TEXT_MAX, REACTIONS_MAX, SUMMARY_MAX};
 use crate::command::AttachmentRef;
 use crate::open::Member;
 use crate::scalar::{
@@ -8,7 +10,6 @@ use crate::scalar::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
 
 /// One event in the stream the service sends to a client.
 ///
@@ -44,8 +45,8 @@ pub struct MessageAdded {
     pub message_id: MessageId,
     pub channel_id: ChannelId,
     pub author: Author,
-    pub text: String,
-    pub attachments: Vec<AttachmentRef>,
+    pub text: Text<MESSAGE_TEXT_MAX>,
+    pub attachments: List<AttachmentRef, ATTACHMENTS_MAX>,
     /// Absent when the message answers nothing in particular.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<MessageId>,
@@ -54,7 +55,7 @@ pub struct MessageAdded {
     #[schemars(required, schema_with = "crate::scalar::nullable::<Timestamp>")]
     pub edited_at: Option<Timestamp>,
     /// From an emoji to the reactions made with it.
-    pub reactions: BTreeMap<String, Reaction>,
+    pub reactions: TextMap<Reaction, REACTIONS_MAX, EMOJI_MAX>,
 }
 
 /// Who wrote a message.
@@ -92,7 +93,7 @@ pub struct Reaction {
 #[serde(rename_all = "camelCase")]
 pub struct MessageDelta {
     pub message_id: MessageId,
-    pub delta: String,
+    pub delta: Text<MESSAGE_TEXT_MAX>,
 }
 
 /// A task moved to another state.
@@ -143,7 +144,7 @@ pub struct AuthorizationPending {
     pub task_id: TaskId,
     pub bot_id: BotId,
     /// What the bot wants to do, written for a person to judge.
-    pub summary: String,
+    pub summary: Text<SUMMARY_MAX>,
 }
 
 impl<'de> Deserialize<'de> for Event {

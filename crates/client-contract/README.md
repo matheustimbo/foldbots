@@ -37,6 +37,7 @@ mise run client-contract-check  # everything below, in all three languages
 - The wire format is JSON with camelCase field names.
 - A union carries its kind in a tag field: `type` for commands and events, `kind` for an author, `state` for a task state.
 - A `Uint64` travels as a decimal string, because JSON numbers lose precision above 2^53.
+- Every string, list, and map has a bound, listed in `src/bounds.rs`. A decoder in every language refuses a value past it. A string's bound counts Unicode code points, as JSON Schema's `maxLength` does, so 40 emoji fit a bound of 40 although they take 80 UTF-16 units. A map bounds its entries and the length of each key.
 - An absent field and a `null` field are different things:
   - An optional field (an `Option` with `skip_serializing_if`) is absent when it has no value. A writer never sends it as `null`. A reader in every language takes `null` as absent, and writes it back absent.
   - A nullable field (an `Option` marked required) is always present and travels as `null` when it has no value.
@@ -125,13 +126,15 @@ The generator understands only the shapes this contract uses. It throws `Unsuppo
 | Shape | Supported as |
 |---|---|
 | Struct with camelCase fields | TypeScript interface, Dart final class |
-| Field types | `String`, `bool`, integers up to 32 bits, `Uint64`, `Vec<T>`, `BTreeMap<String, T>`, a named type, `Option<T>` |
-| Branded string id | TypeScript `string & { __brand }`, Dart extension type |
+| Field types | `Text<N>`, `bool`, integers up to 32 bits, `Uint64`, `List<T, N>`, `TextMap<T, N, K>`, a named type, `Option<T>` |
+| Bounds | `maxLength` on a string, `maxItems` on a list, `maxProperties` and `propertyNames: { maxLength }` on a map, each checked by the decoders |
+| Branded string id | TypeScript `string & { __brand }`, Dart extension type, with a `maxLength` |
 | Open enum of camelCase strings | literal union with an unknown case |
 | Open union tagged by one field | sum type with an unknown case |
 
 Each shape lists the keywords it may hold. Any other keyword stops generation, wherever it appears. It refuses:
 
+- A string, a list, or a map without its bound: a plain `String`, `Vec`, or `BTreeMap` in Rust.
 - A closed enum or union.
 - A 64-bit integer that is not a `Uint64`, and floating point numbers.
 - A `minimum` or `maximum` that narrows an integer's format, such as `#[schemars(range(min = 1))]`.

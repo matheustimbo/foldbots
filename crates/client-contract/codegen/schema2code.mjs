@@ -45,6 +45,15 @@ const pointer = (where, ...keys) => [where, ...keys.map((k) => String(k).replace
 const pascal = (s) => s[0].toUpperCase() + s.slice(1);
 const isSchema = (node) => typeof node === "object" && node !== null && !Array.isArray(node);
 
+// Every string, list, and map carries its bound, so no input of the contract is unbounded. A bound
+// is a whole number from 0 to 2^31 - 1. A string is counted in Unicode code points, as JSON Schema
+// counts `maxLength`, so the three languages agree on non-ASCII text.
+function bound(node, key, where) {
+  const n = node[key];
+  if (!Number.isInteger(n) || n < 0 || n > 2 ** 31 - 1) unsupported(pointer(where, key), "must be an integer from 0 to 2^31 - 1");
+  return n;
+}
+
 // Refuses any keyword of `node` outside `allowed`.
 function only(node, where, allowed) {
   if (!isSchema(node)) unsupported(where, "expected a schema object");
@@ -62,12 +71,12 @@ function docOf(node, where) {
 
 /**
  * The model: named types, each one of
- *   { kind: "u64" } | { kind: "brand" } | { kind: "enum", values: [{ value, doc }], unknownDoc }
+ *   { kind: "u64" } | { kind: "brand", max } | { kind: "enum", values: [{ value, doc }], unknownDoc }
  *   | { kind: "object", fields } | { kind: "union", tag, members: [{ name, tag, fields, doc }], unknownDoc }
  * and each with a `doc` and the `where` it was read from.
  * A field is { name, type, presence: "required" | "nullable" | "optional", doc }.
- * A type expression is { k: "ref", name } | { k: "str" | "bool" } | { k: "int", min, max }
- *   | { k: "list", of } | { k: "map", of }.
+ * A type expression is { k: "ref", name } | { k: "str", max } | { k: "bool" } | { k: "int", min, max }
+ *   | { k: "list", of, max } | { k: "map", of, max, keyMax }. A brand also has its `max`.
  */
 export function readSchema(schema) {
   only(schema, "#", ["$schema", "$comment", "title", "x-contract-version", "x-roots", "$defs"]);
@@ -91,8 +100,9 @@ export function readSchema(schema) {
     }
     switch (p.type) {
       case "string":
-        only(p, where, ["type"]);
-        return { k: "str" };
+        only(p, where, ["type", "maxLength"]);
+        if (p.maxLength === undefined) unsupported(where, "a string needs a maxLength");
+        return { k: "str", max: bound(p, "maxLength", where) };
       case "boolean":
         only(p, where, ["type"]);
         return { k: "bool" };
@@ -105,12 +115,23 @@ export function readSchema(schema) {
         return { k: "int", min: range[0], max: range[1] };
       }
       case "array":
-        only(p, where, ["type", "items"]);
-        return { k: "list", of: typeOf(p.items, pointer(where, "items")) };
-      case "object":
+        only(p, where, ["type", "items", "maxItems"]);
+        if (p.maxItems === undefined) unsupported(where, "a list needs a maxItems");
+        return { k: "list", of: typeOf(p.items, pointer(where, "items")), max: bound(p, "maxItems", where) };
+      case "object": {
         if (p.properties !== undefined || !isSchema(p.additionalProperties)) unsupported(where, "an inline object is not supported; name the type in Rust");
-        only(p, where, ["type", "additionalProperties"]);
-        return { k: "map", of: typeOf(p.additionalProperties, pointer(where, "additionalProperties")) };
+        only(p, where, ["type", "additionalProperties", "maxProperties", "propertyNames"]);
+        if (p.maxProperties === undefined) unsupported(where, "a map needs a maxProperties");
+        if (!isSchema(p.propertyNames) || p.propertyNames.maxLength === undefined) unsupported(where, "a map needs propertyNames with a maxLength");
+        const keys = pointer(where, "propertyNames");
+        only(p.propertyNames, keys, ["maxLength"]);
+        return {
+          k: "map",
+          of: typeOf(p.additionalProperties, pointer(where, "additionalProperties")),
+          max: bound(p, "maxProperties", where),
+          keyMax: bound(p.propertyNames, "maxLength", keys),
+        };
+      }
       default:
         return unsupported(where, `field schema ${JSON.stringify(p)} is not supported; name the type in Rust`);
     }
@@ -261,10 +282,14 @@ export function readSchema(schema) {
       types[name] = { ...read(name, d, where), doc, where };
     } else if (d.type === "string" && d.enum !== undefined) {
       unsupported(where, "a closed enum: give the Rust enum an `#[serde(untagged)] Unknown(String)` variant");
-    } else if (d.type === "string") {
+    } else if (d.type === "string" && d.pattern !== undefined) {
       only(d, where, ["type", "pattern", "description"]);
-      if (d.pattern !== undefined && d.pattern !== U64_PATTERN) unsupported(pointer(where, "pattern"), `string pattern ${d.pattern} is not supported`);
-      types[name] = { kind: d.pattern === undefined ? "brand" : "u64", doc, where };
+      if (d.pattern !== U64_PATTERN) unsupported(pointer(where, "pattern"), `string pattern ${d.pattern} is not supported`);
+      types[name] = { kind: "u64", doc, where };
+    } else if (d.type === "string") {
+      only(d, where, ["type", "maxLength", "description"]);
+      if (d.maxLength === undefined) unsupported(where, "a string needs a maxLength");
+      types[name] = { kind: "brand", max: bound(d, "maxLength", where), doc, where };
     } else if (d.type === "object") {
       only(d, where, ["type", "properties", "required", "description"]);
       types[name] = { kind: "object", fields: fieldsOf(d, where), doc, where };
@@ -363,14 +388,14 @@ function typescript({ version, types }) {
       case "ref": {
         const kind = kindOf(t.name);
         if (kind === "u64") return `u64(${v}, ${at})`;
-        if (kind === "brand") return `(str(${v}, ${at}) as ${t.name})`;
+        if (kind === "brand") return `(text(${v}, ${at}, ${types[t.name].max}) as ${t.name})`;
         return `decode${t.name}(${v}, ${at})`;
       }
-      case "str": return `str(${v}, ${at})`;
+      case "str": return `text(${v}, ${at}, ${t.max})`;
       case "bool": return `bool(${v}, ${at})`;
       case "int": return `int(${v}, ${at}, ${t.min}, ${t.max})`;
-      case "list": return `arr(${v}, ${at}).map((x${d}, i${d}) => ${dec(t.of, `x${d}`, tsAt(at, `[\${i${d}}]`), d + 1)})`;
-      case "map": return `record(obj(${v}, ${at}), (x${d}, k${d}) => ${dec(t.of, `x${d}`, tsAt(at, `.\${k${d}}`), d + 1)})`;
+      case "list": return `arr(${v}, ${at}, ${t.max}).map((x${d}, i${d}) => ${dec(t.of, `x${d}`, tsAt(at, `[\${i${d}}]`), d + 1)})`;
+      case "map": return `record(obj(${v}, ${at}), ${at}, ${t.max}, ${t.keyMax}, (x${d}, k${d}) => ${dec(t.of, `x${d}`, tsAt(at, `.\${k${d}}`), d + 1)})`;
     }
   };
   const enc = (t, v, d = 0) => {
@@ -453,16 +478,45 @@ function typescript({ version, types }) {
       `const obj = (j: unknown, at: string): Readonly<Record<string, unknown>> =>`,
       `  typeof j === "object" && j !== null && !Array.isArray(j) ? (j as Record<string, unknown>) : fail(at, "expected an object");`,
     ]],
-    ["arr", [`const arr = (j: unknown, at: string): readonly unknown[] => (Array.isArray(j) ? j : fail(at, "expected an array"));`]],
+    ["arr", [
+      `const arr = (j: unknown, at: string, max: number): readonly unknown[] =>`,
+      `  !Array.isArray(j) ? fail(at, "expected an array") : j.length <= max ? j : fail(at, \`expected at most \${max} items\`);`,
+    ]],
     // A decoded map has no prototype, so a key such as "toString" or "__proto__" is only ever a key.
     ["record", [
-      `const record = <T>(o: Readonly<Record<string, unknown>>, f: (x: unknown, k: string) => T): Readonly<Record<string, T>> => {`,
+      `const record = <T>(o: Readonly<Record<string, unknown>>, at: string, max: number, keyMax: number, f: (x: unknown, k: string) => T): Readonly<Record<string, T>> => {`,
+      `  const entries = Object.entries(o);`,
+      `  if (entries.length > max) fail(at, \`expected at most \${max} entries\`);`,
       `  const r: Record<string, T> = Object.create(null);`,
-      `  for (const [k, x] of Object.entries(o)) r[k] = f(x, k);`,
+      `  for (const [k, x] of entries) {`,
+      `    if (codePoints(k) > keyMax) fail(\`\${at}.\${k}\`, \`expected a key of at most \${keyMax} characters\`);`,
+      `    r[k] = f(x, k);`,
+      `  }`,
       `  return r;`,
       `};`,
     ]],
     ["str", [`const str = (j: unknown, at: string): string => (typeof j === "string" ? j : fail(at, "expected a string"));`]],
+    // A string has at least half as many code points as UTF-16 units, and at most as many, so
+    // only a string between `max` and `2 * max` units is counted, and a huge one never is.
+    ["codePoints", [
+      `const codePoints = (s: string): number => {`,
+      `  let n = 0;`,
+      `  for (let i = 0; i < s.length; i++, n++) {`,
+      `    const c = s.charCodeAt(i);`,
+      `    if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {`,
+      `      const d = s.charCodeAt(i + 1);`,
+      `      if (d >= 0xdc00 && d <= 0xdfff) i++;`,
+      `    }`,
+      `  }`,
+      `  return n;`,
+      `};`,
+    ]],
+    ["text", [
+      `const text = (j: unknown, at: string, max: number): string => {`,
+      `  const s = str(j, at);`,
+      `  return s.length <= max || (s.length <= 2 * max && codePoints(s) <= max) ? s : fail(at, \`expected at most \${max} characters\`);`,
+      `};`,
+    ]],
     ["bool", [`const bool = (j: unknown, at: string): boolean => (typeof j === "boolean" ? j : fail(at, "expected a boolean"));`]],
     ["int", [
       `const int = (j: unknown, at: string, min: number, max: number): number =>`,
@@ -564,14 +618,14 @@ function dart({ version, types }) {
       case "ref": {
         const kind = kindOf(t.name);
         if (kind === "u64") return `_u64(${v}, ${at})`;
-        if (kind === "brand") return `${t.name}(_str(${v}, ${at}))`;
+        if (kind === "brand") return `${t.name}(_text(${v}, ${at}, ${types[t.name].max}))`;
         return `${t.name}.fromJson(${v}, ${at})`;
       }
-      case "str": return `_str(${v}, ${at})`;
+      case "str": return `_text(${v}, ${at}, ${t.max})`;
       case "bool": return `_bool(${v}, ${at})`;
       case "int": return `_int(${v}, ${at}, ${t.min}, ${t.max})`;
-      case "list": return `[for (final (i${d}, x${d}) in _list(${v}, ${at}).indexed) ${dec(t.of, `x${d}`, dartAt(at, `[$i${d}]`), d + 1)}]`;
-      case "map": return `{for (final MapEntry(key: k${d}, value: x${d}) in _obj(${v}, ${at}).entries) k${d}: ${dec(t.of, `x${d}`, dartAt(at, `.$k${d}`), d + 1)}}`;
+      case "list": return `[for (final (i${d}, x${d}) in _list(${v}, ${at}, ${t.max}).indexed) ${dec(t.of, `x${d}`, dartAt(at, `[$i${d}]`), d + 1)}]`;
+      case "map": return `{for (final MapEntry(key: k${d}, value: x${d}) in _map(${v}, ${at}, ${t.max}, ${t.keyMax}).entries) k${d}: ${dec(t.of, `x${d}`, dartAt(at, `.$k${d}`), d + 1)}}`;
     }
   };
   const enc = (t, v, d = 0) => {
@@ -640,8 +694,33 @@ function dart({ version, types }) {
   const helpers = [
     ["_fail", [`Never _fail(String at, String problem) => throw ContractDecodeError(at, problem);`]],
     ["_obj", [`Map<String, Object?> _obj(Object? j, String at) => j is Map<String, Object?> ? j : _fail(at, 'expected an object');`]],
-    ["_list", [`List<Object?> _list(Object? j, String at) => j is List<Object?> ? j : _fail(at, 'expected an array');`]],
+    ["_list", [
+      `List<Object?> _list(Object? j, String at, int max) => switch (j) {`,
+      `  final List<Object?> l when l.length <= max => l,`,
+      `  List<Object?>() => _fail(at, 'expected at most $max items'),`,
+      `  _ => _fail(at, 'expected an array'),`,
+      `};`,
+    ]],
+    ["_map", [
+      `Map<String, Object?> _map(Object? j, String at, int max, int keyMax) {`,
+      `  final o = _obj(j, at);`,
+      `  if (o.length > max) _fail(at, 'expected at most $max entries');`,
+      `  for (final k in o.keys) {`,
+      `    if (!_fits(k, keyMax)) _fail('$at.$k', 'expected a key of at most $keyMax characters');`,
+      `  }`,
+      `  return o;`,
+      `}`,
+    ]],
     ["_str", [`String _str(Object? j, String at) => j is String ? j : _fail(at, 'expected a string');`]],
+    // A string has at least half as many code points as UTF-16 units, and at most as many, so
+    // only a string between `max` and `2 * max` units is counted, and a huge one never is.
+    ["_fits", [`bool _fits(String s, int max) => s.length <= max || (s.length <= 2 * max && s.runes.length <= max);`]],
+    ["_text", [
+      `String _text(Object? j, String at, int max) {`,
+      `  final s = _str(j, at);`,
+      `  return _fits(s, max) ? s : _fail(at, 'expected at most $max characters');`,
+      `}`,
+    ]],
     ["_bool", [`bool _bool(Object? j, String at) => j is bool ? j : _fail(at, 'expected a boolean');`]],
     ["_int", [
       `int _int(Object? j, String at, int min, int max) =>`,

@@ -17,10 +17,30 @@ Never _fail(String at, String problem) =>
     throw ContractDecodeError(at, problem);
 Map<String, Object?> _obj(Object? j, String at) =>
     j is Map<String, Object?> ? j : _fail(at, 'expected an object');
-List<Object?> _list(Object? j, String at) =>
-    j is List<Object?> ? j : _fail(at, 'expected an array');
+List<Object?> _list(Object? j, String at, int max) => switch (j) {
+  final List<Object?> l when l.length <= max => l,
+  List<Object?>() => _fail(at, 'expected at most $max items'),
+  _ => _fail(at, 'expected an array'),
+};
+Map<String, Object?> _map(Object? j, String at, int max, int keyMax) {
+  final o = _obj(j, at);
+  if (o.length > max) _fail(at, 'expected at most $max entries');
+  for (final k in o.keys) {
+    if (!_fits(k, keyMax))
+      _fail('$at.$k', 'expected a key of at most $keyMax characters');
+  }
+  return o;
+}
+
 String _str(Object? j, String at) =>
     j is String ? j : _fail(at, 'expected a string');
+bool _fits(String s, int max) =>
+    s.length <= max || (s.length <= 2 * max && s.runes.length <= max);
+String _text(Object? j, String at, int max) {
+  final s = _str(j, at);
+  return _fits(s, max) ? s : _fail(at, 'expected at most $max characters');
+}
+
 bool _bool(Object? j, String at) =>
     j is bool ? j : _fail(at, 'expected a boolean');
 int _int(Object? j, String at, int min, int max) =>
@@ -54,7 +74,9 @@ final class CommandEnvelope {
   factory CommandEnvelope.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     return CommandEnvelope(
-      commandId: CommandId(_str(_need(o, 'commandId', at), '$at.commandId')),
+      commandId: CommandId(
+        _text(_need(o, 'commandId', at), '$at.commandId', 128),
+      ),
       command: Command.fromJson(_need(o, 'command', at), '$at.command'),
     );
   }
@@ -106,12 +128,15 @@ final class PostMessage extends Command {
       _fail('$at.type', 'expected postMessage');
     }
     return PostMessage(
-      channelId: ChannelId(_str(_need(o, 'channelId', at), '$at.channelId')),
-      text: _str(_need(o, 'text', at), '$at.text'),
+      channelId: ChannelId(
+        _text(_need(o, 'channelId', at), '$at.channelId', 128),
+      ),
+      text: _text(_need(o, 'text', at), '$at.text', 65536),
       attachments: [
         for (final (i0, x0) in _list(
           _need(o, 'attachments', at),
           '$at.attachments',
+          20,
         ).indexed)
           AttachmentRef.fromJson(x0, '$at.attachments[$i0]'),
       ],
@@ -141,7 +166,7 @@ final class AnswerAuthorization extends Command {
     }
     return AnswerAuthorization(
       authorizationId: AuthorizationId(
-        _str(_need(o, 'authorizationId', at), '$at.authorizationId'),
+        _text(_need(o, 'authorizationId', at), '$at.authorizationId', 128),
       ),
       decision: Decision.fromJson(_need(o, 'decision', at), '$at.decision'),
     );
@@ -165,8 +190,8 @@ final class RenameBot extends Command {
       _fail('$at.type', 'expected renameBot');
     }
     return RenameBot(
-      botId: BotId(_str(_need(o, 'botId', at), '$at.botId')),
-      name: _str(_need(o, 'name', at), '$at.name'),
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 128)),
+      name: _text(_need(o, 'name', at), '$at.name', 40),
     );
   }
   @override
@@ -197,11 +222,11 @@ final class AttachmentRef {
     final o = _obj(j, at);
     return AttachmentRef(
       attachmentId: AttachmentId(
-        _str(_need(o, 'attachmentId', at), '$at.attachmentId'),
+        _text(_need(o, 'attachmentId', at), '$at.attachmentId', 128),
       ),
-      mediaType: _str(_need(o, 'mediaType', at), '$at.mediaType'),
+      mediaType: _text(_need(o, 'mediaType', at), '$at.mediaType', 255),
       sizeBytes: _u64(_need(o, 'sizeBytes', at), '$at.sizeBytes'),
-      sha256: _str(_need(o, 'sha256', at), '$at.sha256'),
+      sha256: _text(_need(o, 'sha256', at), '$at.sha256', 64),
     );
   }
   Map<String, Object?> toJson() => {
@@ -268,7 +293,7 @@ final class EventEnvelope {
     final o = _obj(j, at);
     return EventEnvelope(
       seq: _u64(_need(o, 'seq', at), '$at.seq'),
-      at: Timestamp(_str(_need(o, 'at', at), '$at.at')),
+      at: Timestamp(_text(_need(o, 'at', at), '$at.at', 40)),
       event: Event.fromJson(_need(o, 'event', at), '$at.event'),
     );
   }
@@ -336,29 +361,36 @@ final class MessageAdded extends Event {
       _fail('$at.type', 'expected messageAdded');
     }
     return MessageAdded(
-      messageId: MessageId(_str(_need(o, 'messageId', at), '$at.messageId')),
-      channelId: ChannelId(_str(_need(o, 'channelId', at), '$at.channelId')),
+      messageId: MessageId(
+        _text(_need(o, 'messageId', at), '$at.messageId', 128),
+      ),
+      channelId: ChannelId(
+        _text(_need(o, 'channelId', at), '$at.channelId', 128),
+      ),
       author: Author.fromJson(_need(o, 'author', at), '$at.author'),
-      text: _str(_need(o, 'text', at), '$at.text'),
+      text: _text(_need(o, 'text', at), '$at.text', 65536),
       attachments: [
         for (final (i0, x0) in _list(
           _need(o, 'attachments', at),
           '$at.attachments',
+          20,
         ).indexed)
           AttachmentRef.fromJson(x0, '$at.attachments[$i0]'),
       ],
       replyTo: switch (o['replyTo']) {
         null => null,
-        final v => MessageId(_str(v, '$at.replyTo')),
+        final v => MessageId(_text(v, '$at.replyTo', 128)),
       },
       editedAt: switch (_need(o, 'editedAt', at)) {
         null => null,
-        final v => Timestamp(_str(v, '$at.editedAt')),
+        final v => Timestamp(_text(v, '$at.editedAt', 40)),
       },
       reactions: {
-        for (final MapEntry(key: k0, value: x0) in _obj(
+        for (final MapEntry(key: k0, value: x0) in _map(
           _need(o, 'reactions', at),
           '$at.reactions',
+          64,
+          32,
         ).entries)
           k0: Reaction.fromJson(x0, '$at.reactions.$k0'),
       },
@@ -395,8 +427,10 @@ final class MessageDelta extends Event {
       _fail('$at.type', 'expected messageDelta');
     }
     return MessageDelta(
-      messageId: MessageId(_str(_need(o, 'messageId', at), '$at.messageId')),
-      delta: _str(_need(o, 'delta', at), '$at.delta'),
+      messageId: MessageId(
+        _text(_need(o, 'messageId', at), '$at.messageId', 128),
+      ),
+      delta: _text(_need(o, 'delta', at), '$at.delta', 65536),
     );
   }
   @override
@@ -423,8 +457,8 @@ final class TaskStateChanged extends Event {
       _fail('$at.type', 'expected taskStateChanged');
     }
     return TaskStateChanged(
-      taskId: TaskId(_str(_need(o, 'taskId', at), '$at.taskId')),
-      botId: BotId(_str(_need(o, 'botId', at), '$at.botId')),
+      taskId: TaskId(_text(_need(o, 'taskId', at), '$at.taskId', 128)),
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 128)),
       state: TaskState.fromJson(_need(o, 'state', at), '$at.state'),
     );
   }
@@ -458,11 +492,11 @@ final class AuthorizationPending extends Event {
     }
     return AuthorizationPending(
       authorizationId: AuthorizationId(
-        _str(_need(o, 'authorizationId', at), '$at.authorizationId'),
+        _text(_need(o, 'authorizationId', at), '$at.authorizationId', 128),
       ),
-      taskId: TaskId(_str(_need(o, 'taskId', at), '$at.taskId')),
-      botId: BotId(_str(_need(o, 'botId', at), '$at.botId')),
-      summary: _str(_need(o, 'summary', at), '$at.summary'),
+      taskId: TaskId(_text(_need(o, 'taskId', at), '$at.taskId', 128)),
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 128)),
+      summary: _text(_need(o, 'summary', at), '$at.summary', 1000),
     );
   }
   @override
@@ -508,7 +542,7 @@ final class PersonAuthor extends Author {
       _fail('$at.kind', 'expected person');
     }
     return PersonAuthor(
-      personId: PersonId(_str(_need(o, 'personId', at), '$at.personId')),
+      personId: PersonId(_text(_need(o, 'personId', at), '$at.personId', 128)),
     );
   }
   @override
@@ -526,7 +560,9 @@ final class BotAuthor extends Author {
     if (_tag(o, 'kind', at) != 'bot') {
       _fail('$at.kind', 'expected bot');
     }
-    return BotAuthor(botId: BotId(_str(_need(o, 'botId', at), '$at.botId')));
+    return BotAuthor(
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 128)),
+    );
   }
   @override
   Map<String, Object?> toJson() => {'kind': 'bot', 'botId': botId.value};

@@ -18,13 +18,34 @@ const fail = (at: string, problem: string): never => {
 };
 const obj = (j: unknown, at: string): Readonly<Record<string, unknown>> =>
   typeof j === "object" && j !== null && !Array.isArray(j) ? (j as Record<string, unknown>) : fail(at, "expected an object");
-const arr = (j: unknown, at: string): readonly unknown[] => (Array.isArray(j) ? j : fail(at, "expected an array"));
-const record = <T>(o: Readonly<Record<string, unknown>>, f: (x: unknown, k: string) => T): Readonly<Record<string, T>> => {
+const arr = (j: unknown, at: string, max: number): readonly unknown[] =>
+  !Array.isArray(j) ? fail(at, "expected an array") : j.length <= max ? j : fail(at, `expected at most ${max} items`);
+const record = <T>(o: Readonly<Record<string, unknown>>, at: string, max: number, keyMax: number, f: (x: unknown, k: string) => T): Readonly<Record<string, T>> => {
+  const entries = Object.entries(o);
+  if (entries.length > max) fail(at, `expected at most ${max} entries`);
   const r: Record<string, T> = Object.create(null);
-  for (const [k, x] of Object.entries(o)) r[k] = f(x, k);
+  for (const [k, x] of entries) {
+    if (codePoints(k) > keyMax) fail(`${at}.${k}`, `expected a key of at most ${keyMax} characters`);
+    r[k] = f(x, k);
+  }
   return r;
 };
 const str = (j: unknown, at: string): string => (typeof j === "string" ? j : fail(at, "expected a string"));
+const codePoints = (s: string): number => {
+  let n = 0;
+  for (let i = 0; i < s.length; i++, n++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      const d = s.charCodeAt(i + 1);
+      if (d >= 0xdc00 && d <= 0xdfff) i++;
+    }
+  }
+  return n;
+};
+const text = (j: unknown, at: string, max: number): string => {
+  const s = str(j, at);
+  return s.length <= max || (s.length <= 2 * max && codePoints(s) <= max) ? s : fail(at, `expected at most ${max} characters`);
+};
 const bool = (j: unknown, at: string): boolean => (typeof j === "boolean" ? j : fail(at, "expected a boolean"));
 const int = (j: unknown, at: string, min: number, max: number): number =>
   typeof j === "number" && Number.isInteger(j) && j >= min && j <= max ? j : fail(at, `expected an integer from ${min} to ${max}`);
@@ -52,7 +73,7 @@ export interface CommandEnvelope {
 export function decodeCommandEnvelope(j: unknown, at = "$"): CommandEnvelope {
   const o = obj(j, at);
   return {
-    commandId: (str(need(o, "commandId", at), `${at}.commandId`) as CommandId),
+    commandId: (text(need(o, "commandId", at), `${at}.commandId`, 128) as CommandId),
     command: decodeCommand(need(o, "command", at), `${at}.command`),
   };
 }
@@ -110,9 +131,9 @@ export function decodePostMessage(j: unknown, at = "$"): PostMessage {
   if (tagOf(o, "type", at) !== "postMessage") fail(`${at}.type`, "expected postMessage");
   return {
     type: "postMessage",
-    channelId: (str(need(o, "channelId", at), `${at}.channelId`) as ChannelId),
-    text: str(need(o, "text", at), `${at}.text`),
-    attachments: arr(need(o, "attachments", at), `${at}.attachments`).map((x0, i0) => decodeAttachmentRef(x0, `${at}.attachments[${i0}]`)),
+    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 128) as ChannelId),
+    text: text(need(o, "text", at), `${at}.text`, 65536),
+    attachments: arr(need(o, "attachments", at), `${at}.attachments`, 20).map((x0, i0) => decodeAttachmentRef(x0, `${at}.attachments[${i0}]`)),
   };
 }
 export function encodePostMessage(v: PostMessage): Record<string, unknown> {
@@ -134,7 +155,7 @@ export function decodeAnswerAuthorization(j: unknown, at = "$"): AnswerAuthoriza
   if (tagOf(o, "type", at) !== "answerAuthorization") fail(`${at}.type`, "expected answerAuthorization");
   return {
     type: "answerAuthorization",
-    authorizationId: (str(need(o, "authorizationId", at), `${at}.authorizationId`) as AuthorizationId),
+    authorizationId: (text(need(o, "authorizationId", at), `${at}.authorizationId`, 128) as AuthorizationId),
     decision: decodeDecision(need(o, "decision", at), `${at}.decision`),
   };
 }
@@ -156,8 +177,8 @@ export function decodeRenameBot(j: unknown, at = "$"): RenameBot {
   if (tagOf(o, "type", at) !== "renameBot") fail(`${at}.type`, "expected renameBot");
   return {
     type: "renameBot",
-    botId: (str(need(o, "botId", at), `${at}.botId`) as BotId),
-    name: str(need(o, "name", at), `${at}.name`),
+    botId: (text(need(o, "botId", at), `${at}.botId`, 128) as BotId),
+    name: text(need(o, "name", at), `${at}.name`, 40),
   };
 }
 export function encodeRenameBot(v: RenameBot): Record<string, unknown> {
@@ -182,10 +203,10 @@ export interface AttachmentRef {
 export function decodeAttachmentRef(j: unknown, at = "$"): AttachmentRef {
   const o = obj(j, at);
   return {
-    attachmentId: (str(need(o, "attachmentId", at), `${at}.attachmentId`) as AttachmentId),
-    mediaType: str(need(o, "mediaType", at), `${at}.mediaType`),
+    attachmentId: (text(need(o, "attachmentId", at), `${at}.attachmentId`, 128) as AttachmentId),
+    mediaType: text(need(o, "mediaType", at), `${at}.mediaType`, 255),
     sizeBytes: u64(need(o, "sizeBytes", at), `${at}.sizeBytes`),
-    sha256: str(need(o, "sha256", at), `${at}.sha256`),
+    sha256: text(need(o, "sha256", at), `${at}.sha256`, 64),
   };
 }
 export function encodeAttachmentRef(v: AttachmentRef): Record<string, unknown> {
@@ -244,7 +265,7 @@ export function decodeEventEnvelope(j: unknown, at = "$"): EventEnvelope {
   const o = obj(j, at);
   return {
     seq: u64(need(o, "seq", at), `${at}.seq`),
-    at: (str(need(o, "at", at), `${at}.at`) as Timestamp),
+    at: (text(need(o, "at", at), `${at}.at`, 40) as Timestamp),
     event: decodeEvent(need(o, "event", at), `${at}.event`),
   };
 }
@@ -316,14 +337,14 @@ export function decodeMessageAdded(j: unknown, at = "$"): MessageAdded {
   const $editedAt = need(o, "editedAt", at);
   return {
     type: "messageAdded",
-    messageId: (str(need(o, "messageId", at), `${at}.messageId`) as MessageId),
-    channelId: (str(need(o, "channelId", at), `${at}.channelId`) as ChannelId),
+    messageId: (text(need(o, "messageId", at), `${at}.messageId`, 128) as MessageId),
+    channelId: (text(need(o, "channelId", at), `${at}.channelId`, 128) as ChannelId),
     author: decodeAuthor(need(o, "author", at), `${at}.author`),
-    text: str(need(o, "text", at), `${at}.text`),
-    attachments: arr(need(o, "attachments", at), `${at}.attachments`).map((x0, i0) => decodeAttachmentRef(x0, `${at}.attachments[${i0}]`)),
-    ...($replyTo === undefined || $replyTo === null ? {} : { replyTo: (str($replyTo, `${at}.replyTo`) as MessageId) }),
-    editedAt: $editedAt === null ? null : (str($editedAt, `${at}.editedAt`) as Timestamp),
-    reactions: record(obj(need(o, "reactions", at), `${at}.reactions`), (x0, k0) => decodeReaction(x0, `${at}.reactions.${k0}`)),
+    text: text(need(o, "text", at), `${at}.text`, 65536),
+    attachments: arr(need(o, "attachments", at), `${at}.attachments`, 20).map((x0, i0) => decodeAttachmentRef(x0, `${at}.attachments[${i0}]`)),
+    ...($replyTo === undefined || $replyTo === null ? {} : { replyTo: (text($replyTo, `${at}.replyTo`, 128) as MessageId) }),
+    editedAt: $editedAt === null ? null : (text($editedAt, `${at}.editedAt`, 40) as Timestamp),
+    reactions: record(obj(need(o, "reactions", at), `${at}.reactions`), `${at}.reactions`, 64, 32, (x0, k0) => decodeReaction(x0, `${at}.reactions.${k0}`)),
   };
 }
 export function encodeMessageAdded(v: MessageAdded): Record<string, unknown> {
@@ -350,8 +371,8 @@ export function decodeMessageDelta(j: unknown, at = "$"): MessageDelta {
   if (tagOf(o, "type", at) !== "messageDelta") fail(`${at}.type`, "expected messageDelta");
   return {
     type: "messageDelta",
-    messageId: (str(need(o, "messageId", at), `${at}.messageId`) as MessageId),
-    delta: str(need(o, "delta", at), `${at}.delta`),
+    messageId: (text(need(o, "messageId", at), `${at}.messageId`, 128) as MessageId),
+    delta: text(need(o, "delta", at), `${at}.delta`, 65536),
   };
 }
 export function encodeMessageDelta(v: MessageDelta): Record<string, unknown> {
@@ -373,8 +394,8 @@ export function decodeTaskStateChanged(j: unknown, at = "$"): TaskStateChanged {
   if (tagOf(o, "type", at) !== "taskStateChanged") fail(`${at}.type`, "expected taskStateChanged");
   return {
     type: "taskStateChanged",
-    taskId: (str(need(o, "taskId", at), `${at}.taskId`) as TaskId),
-    botId: (str(need(o, "botId", at), `${at}.botId`) as BotId),
+    taskId: (text(need(o, "taskId", at), `${at}.taskId`, 128) as TaskId),
+    botId: (text(need(o, "botId", at), `${at}.botId`, 128) as BotId),
     state: decodeTaskState(need(o, "state", at), `${at}.state`),
   };
 }
@@ -400,10 +421,10 @@ export function decodeAuthorizationPending(j: unknown, at = "$"): AuthorizationP
   if (tagOf(o, "type", at) !== "authorizationPending") fail(`${at}.type`, "expected authorizationPending");
   return {
     type: "authorizationPending",
-    authorizationId: (str(need(o, "authorizationId", at), `${at}.authorizationId`) as AuthorizationId),
-    taskId: (str(need(o, "taskId", at), `${at}.taskId`) as TaskId),
-    botId: (str(need(o, "botId", at), `${at}.botId`) as BotId),
-    summary: str(need(o, "summary", at), `${at}.summary`),
+    authorizationId: (text(need(o, "authorizationId", at), `${at}.authorizationId`, 128) as AuthorizationId),
+    taskId: (text(need(o, "taskId", at), `${at}.taskId`, 128) as TaskId),
+    botId: (text(need(o, "botId", at), `${at}.botId`, 128) as BotId),
+    summary: text(need(o, "summary", at), `${at}.summary`, 1000),
   };
 }
 export function encodeAuthorizationPending(v: AuthorizationPending): Record<string, unknown> {
@@ -456,7 +477,7 @@ export function decodePersonAuthor(j: unknown, at = "$"): PersonAuthor {
   if (tagOf(o, "kind", at) !== "person") fail(`${at}.kind`, "expected person");
   return {
     kind: "person",
-    personId: (str(need(o, "personId", at), `${at}.personId`) as PersonId),
+    personId: (text(need(o, "personId", at), `${at}.personId`, 128) as PersonId),
   };
 }
 export function encodePersonAuthor(v: PersonAuthor): Record<string, unknown> {
@@ -474,7 +495,7 @@ export function decodeBotAuthor(j: unknown, at = "$"): BotAuthor {
   if (tagOf(o, "kind", at) !== "bot") fail(`${at}.kind`, "expected bot");
   return {
     kind: "bot",
-    botId: (str(need(o, "botId", at), `${at}.botId`) as BotId),
+    botId: (text(need(o, "botId", at), `${at}.botId`, 128) as BotId),
   };
 }
 export function encodeBotAuthor(v: BotAuthor): Record<string, unknown> {

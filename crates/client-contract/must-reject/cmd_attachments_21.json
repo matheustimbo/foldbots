@@ -1,0 +1,136 @@
+{
+  "commandId": "cmd_1",
+  "command": {
+    "type": "postMessage",
+    "channelId": "ch_1",
+    "text": "hi",
+    "attachments": [
+      {
+        "attachmentId": "att_0",
+        "mediaType": "image/png",
+        "sizeBytes": "1",
+        "sha256": "e3b0"
+      },
+      {
+        "attachmentId": "att_1",
+        "mediaType": "image/png",
+        "sizeBytes": "1",
+        "sha256": "e3b0"
+      },
+      {
+        "attachmentId": "att_2",
+        "mediaType": "image/png",
+        "sizeBytes": "1",
+        "sha256": "e3b0"
+      },
+      {
+        "attachmentId": "att_3",
+        "mediaType": "image/png",
+        "sizeBytes": "1",
+        "sha256": "e3b0"
+      },
+      {
+        "attachmentId": "att_4",
+        "mediaType": "image/png",
+        "sizeBytes": "1",
+        "sha256": "e3b0"
+      },
+      {
+        "attachmentId": "att_5",
+        "mediaType": "image/png",
+        "sizeBytes": "1",
+        "sha256": "e3b0"
+      },
+      {
+        "attachmentId": "att_6",
+        "mediaType": "image/png",
+        "sizeBytes": "1",
+        "sha256": "e3b0"
+      },
+      {
+        "attachmentId": "att_7",
+        "mediaType": "image/png",
+        "sizeBytes": "1",
+        "sha256": "e3b0"
+      },
+      {
+        "attachmentId": "att_8",
+        "mediaType": "image/png",
+        "sizeBytes": "1",
+        "sha256": "e3b0"
+      },
+      {
+        "attachmentId": "att_9",
+        "mediaType": "image/png",
+        "sizeBytes": "1",
+        "sha256": "e3b0"
+      },
+      {
+        "attachmentId": "att_10",
+        "mediaType": "image/png",
+        "sizeBytes": "1",
+        "sha256": "e3b0"
+      },
+      {
+        "attachmentId": "att_11",
+        "mediaType": "image/png",
+        "sizeBytes": "1",
+        "sha256": "e3b0"
+      },
+      {
+        "attachmentId": "att_12",
+        "mediaType": "image/png",
+        "sizeBytes": "1",
+        "sha256": "e3b0"
+      },
+      {
+        "attachmentId": "att_13",
+        "mediaType": "image/png",
+        "sizeBytes": "1",
+        "sha256": "e3b0"
+      },
+      {
+        "attachmentId": "att_14",
+        "mediaType": "image/png",
+        "sizeBytes": "1",
+        "sha256": "e3b0"
+      },
+      {
+        "attachmentId": "att_15",
+        "mediaType": "image/png",
+        "sizeBytes": "1",
+        "sha256": "e3b0"
+      },
+      {
+        "attachmentId": "att_16",
+        "mediaType": "image/png",
+        "sizeBytes": "1",
+        "sha256": "e3b0"
+      },
+      {
+        "attachmentId": "att_17",
+        "mediaType": "image/png",
+        "sizeBytes": "1",
+        "sha256": "e3b0"
+      },
+      {
+        "attachmentId": "att_18",
+        "mediaType": "image/png",
+        "sizeBytes": "1",
+        "sha256": "e3b0"
+      },
+      {
+        "attachmentId": "att_19",
+        "mediaType": "image/png",
+        "sizeBytes": "1",
+        "sha256": "e3b0"
+      },
+      {
+        "attachmentId": "att_20",
+        "mediaType": "image/png",
+        "sizeBytes": "1",
+        "sha256": "e3b0"
+      }
+    ]
+  }
+}

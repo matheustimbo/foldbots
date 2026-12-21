@@ -44,11 +44,14 @@
 //! | Routine | A schedule or a trigger that creates work for the bot responsible for it. |
 //! | Device | A phone or a browser registered to receive push notifications. |
 
+mod bounded;
+pub mod bounds;
 mod command;
 mod event;
 mod open;
 mod scalar;
 
+pub use bounded::{List, OverBound, Text, TextMap};
 pub use command::*;
 pub use event::*;
 pub use scalar::*;

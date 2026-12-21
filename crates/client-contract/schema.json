@@ -25,7 +25,8 @@
       "description": "One command from a client.\n\nThe client picks the command id. Sending the same envelope again, after a lost connection or\na timeout, has the effect of sending it once: the service recognizes the id and does not\napply the command a second time."
     },
     "CommandId": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 128
     },
     "Command": {
       "anyOf": [
@@ -91,7 +92,8 @@
       ]
     },
     "ChannelId": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 128
     },
     "AttachmentRef": {
       "type": "object",
@@ -100,13 +102,15 @@
           "$ref": "#/$defs/AttachmentId"
         },
         "mediaType": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 255
         },
         "sizeBytes": {
           "$ref": "#/$defs/Uint64"
         },
         "sha256": {
           "type": "string",
+          "maxLength": 64,
           "description": "Lowercase hex of the SHA-256 of the content."
         }
       },
@@ -119,7 +123,8 @@
       "description": "Content stored apart from the message that refers to it."
     },
     "AttachmentId": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 128
     },
     "Uint64": {
       "type": "string",
@@ -133,13 +138,15 @@
           "$ref": "#/$defs/ChannelId"
         },
         "text": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 65536
         },
         "attachments": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/AttachmentRef"
           },
+          "maxItems": 20,
           "description": "Uploaded beforehand. The message carries only references."
         }
       },
@@ -151,7 +158,8 @@
       "description": "Post a message to a channel, as the person using the client."
     },
     "AuthorizationId": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 128
     },
     "Decision": {
       "anyOf": [
@@ -185,7 +193,8 @@
       "description": "Answer an authorization that a bot is waiting on."
     },
     "BotId": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 128
     },
     "RenameBot": {
       "type": "object",
@@ -194,7 +203,8 @@
           "$ref": "#/$defs/BotId"
         },
         "name": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 40
         }
       },
       "required": [
@@ -224,7 +234,8 @@
       "description": "One event in the stream the service sends to a client.\n\n- `seq` grows strictly within one stream. It can skip numbers. A client that sees a `seq`\n  at or below the last one it applied ignores the event.\n- `at` is when the service recorded the event. Order events by `seq`, never by `at`.\n- A client does not rely on seeing every event. After a reconnect it reads the current state\n  again and then follows the stream."
     },
     "Timestamp": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 40
     },
     "Event": {
       "anyOf": [
@@ -304,7 +315,8 @@
       ]
     },
     "MessageId": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 128
     },
     "Author": {
       "anyOf": [
@@ -357,7 +369,8 @@
       "description": "Who wrote a message."
     },
     "PersonId": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 128
     },
     "PersonAuthor": {
       "type": "object",
@@ -411,13 +424,15 @@
           "$ref": "#/$defs/Author"
         },
         "text": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 65536
         },
         "attachments": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/AttachmentRef"
-          }
+          },
+          "maxItems": 20
         },
         "replyTo": {
           "anyOf": [
@@ -446,6 +461,10 @@
           "additionalProperties": {
             "$ref": "#/$defs/Reaction"
           },
+          "maxProperties": 64,
+          "propertyNames": {
+            "maxLength": 32
+          },
           "description": "From an emoji to the reactions made with it."
         }
       },
@@ -467,7 +486,8 @@
           "$ref": "#/$defs/MessageId"
         },
         "delta": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 65536
         }
       },
       "required": [
@@ -477,7 +497,8 @@
       "description": "More text for a message that a bot is still writing. Append `delta` to what came before."
     },
     "TaskId": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 128
     },
     "TaskState": {
       "anyOf": [
@@ -622,6 +643,7 @@
         },
         "summary": {
           "type": "string",
+          "maxLength": 1000,
           "description": "What the bot wants to do, written for a person to judge."
         }
       },

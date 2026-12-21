@@ -19,7 +19,7 @@ const sample = {
   "x-contract-version": 7,
   "x-roots": ["Root"],
   $defs: {
-    Id: { type: "string" },
+    Id: { type: "string", maxLength: 8 },
     Big: { type: "string", pattern: "^(0|[1-9][0-9]{0,19})$" },
     Color: {
       anyOf: [
@@ -58,27 +58,37 @@ const sample = {
     Root: {
       type: "object",
       properties: {
-        name: { type: "string" },
+        name: { type: "string", maxLength: 4 },
         ok: { type: "boolean" },
-        constructor: { type: "string" },
+        constructor: { type: "string", maxLength: 16 },
         size: { $ref: "#/$defs/Big" },
         owner: { anyOf: [{ $ref: "#/$defs/Id" }, { type: "null" }] },
         since: { anyOf: [{ $ref: "#/$defs/Big" }, { type: "null" }] },
-        grid: { type: "array", items: { type: "array", items: { $ref: "#/$defs/Id" } } },
-        nested: { type: "object", additionalProperties: { type: "object", additionalProperties: { $ref: "#/$defs/Point" } } },
+        grid: { type: "array", maxItems: 3, items: { type: "array", maxItems: 3, items: { $ref: "#/$defs/Id" } } },
+        nested: {
+          type: "object",
+          maxProperties: 2,
+          propertyNames: { maxLength: 9 },
+          additionalProperties: { type: "object", maxProperties: 2, propertyNames: { maxLength: 4 }, additionalProperties: { $ref: "#/$defs/Point" } },
+        },
         color: { $ref: "#/$defs/Color" },
-        shapes: { type: "array", items: { $ref: "#/$defs/Shape" } },
+        shapes: { type: "array", maxItems: 8, items: { $ref: "#/$defs/Shape" } },
         // schemars writes a nullable primitive as a type array.
         done: { type: ["boolean", "null"] },
-        note: { type: ["string", "null"] },
+        note: { type: ["string", "null"], maxLength: 4 },
         // Names the generated code also uses: loop variables, an Object member in Dart, and
         // words Dart reserves only in some places.
-        x0: { type: "array", items: { type: "array", items: { $ref: "#/$defs/Id" } } },
-        k0: { type: "object", additionalProperties: { type: "object", additionalProperties: { type: "boolean" } } },
-        noSuchMethod: { type: "string" },
-        type: { type: "string" },
-        index: { type: "string" },
-        default: { type: "string" },
+        x0: { type: "array", maxItems: 2, items: { type: "array", maxItems: 2, items: { $ref: "#/$defs/Id" } } },
+        k0: {
+          type: "object",
+          maxProperties: 1,
+          propertyNames: { maxLength: 1 },
+          additionalProperties: { type: "object", maxProperties: 1, propertyNames: { maxLength: 1 }, additionalProperties: { type: "boolean" } },
+        },
+        noSuchMethod: { type: "string", maxLength: 16 },
+        type: { type: "string", maxLength: 16 },
+        index: { type: "string", maxLength: 16 },
+        default: { type: "string", maxLength: 16 },
       },
       required: [
         "name", "ok", "constructor", "size", "since", "grid", "nested", "color", "shapes", "note",
@@ -119,7 +129,7 @@ const full = {
 const minimal = {
   "x-contract-version": 1,
   $defs: {
-    Id: { type: "string" },
+    Id: { type: "string", maxLength: 8 },
     Thing: {
       type: "object",
       properties: { id: { $ref: "#/$defs/Id", description: "Prose that names u64(x), int(x), _u64(x), and _list(x)." } },
@@ -251,6 +261,27 @@ describe("generated TypeScript", () => {
     assert.throws(() => C.decodeShapeEmpty({}), (e) => e.at === "$");
   });
 
+  test("a string is bounded in code points, not in UTF-16 units", () => {
+    // Four astral characters are four code points and eight UTF-16 units.
+    assert.equal(C.decodeRoot(withField("name", "😀😀😀😀")).name, "😀😀😀😀");
+    decodeError(withField("name", "abcde"), "$.name");
+    decodeError(withField("name", "😀😀😀😀😀"), "$.name");
+    decodeError(withField("note", "abcde"), "$.note");
+    decodeError(withField("owner", "123456789"), "$.owner");
+    decodeError(withField("grid", [["123456789"]]), "$.grid[0][0]");
+  });
+
+  test("a list is bounded in items", () => {
+    decodeError(withField("grid", [[], [], [], []]), "$.grid");
+    decodeError(withField("grid", [["a", "b", "c", "d"]]), "$.grid[0]");
+  });
+
+  test("a map is bounded in entries and in the length of each key", () => {
+    decodeError(withField("nested", { a: {}, b: {}, c: {} }), "$.nested");
+    decodeError(withField("nested", { "0123456789": {} }), "$.nested.0123456789");
+    decodeError(withField("nested", { a: { "abcde": { x: 0, y: 0 } } }), "$.nested.a.abcde");
+  });
+
   test("a member without a string tag fails", () => {
     const bad = clone(full);
     bad.shapes[2] = { center: { x: 1, y: 1 } };
@@ -277,6 +308,12 @@ describe("generated Dart", () => {
         noSince: without("since"),
         leadingZero: withField("size", "01"),
         circleAsDot: { shape: "dot", center: { x: 1, y: 2 }, radius: 3, at: { x: 0, y: 0 } },
+        nameAstral: withField("name", "😀😀😀😀"),
+        nameTooLong: withField("name", "😀😀😀😀😀"),
+        ownerTooLong: withField("owner", "123456789"),
+        gridTooLong: withField("grid", [["a", "b", "c", "d"]]),
+        nestedTooMany: withField("nested", { a: {}, b: {}, c: {} }),
+        nestedKeyTooLong: withField("nested", { "0123456789": {} }),
       });
       const out = JSON.parse(execFileSync("dart", ["run", "bin/main.dart"], { cwd: dir, input, encoding: "utf8" }));
       assert.deepEqual(out.roundTrip, JSON.parse(JSON.stringify(full)));
@@ -288,6 +325,12 @@ describe("generated Dart", () => {
       assert.equal(out.noSinceError, "$");
       assert.equal(out.leadingZeroError, "$.size");
       assert.equal(out.circleAsDotError, "$.shape");
+      assert.equal(out.nameAstral, "😀😀😀😀");
+      assert.equal(out.nameTooLongError, "$.name");
+      assert.equal(out.ownerTooLongError, "$.owner");
+      assert.equal(out.gridTooLongError, "$.grid[0]");
+      assert.equal(out.nestedTooManyError, "$.nested");
+      assert.equal(out.nestedKeyTooLongError, "$.nested.0123456789");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -389,11 +432,11 @@ describe("shapes the generator refuses, naming the schema path", () => {
   test("a keyword beside a $ref", () =>
     refuses(withField("x", { $ref: "#/$defs/Id", pattern: "^a$" }), new RegExp(`^${point}/x/pattern: keyword "pattern" is not supported here`)));
   test("a field that may be absent but is not an Option, as #[serde(default)] makes it", () =>
-    refuses(withField("x", { type: "array", items: { type: "string" }, default: [] }, false), new RegExp(`^${point}/x/default: keyword "default"`)));
+    refuses(withField("x", { type: "array", maxItems: 1, items: { type: "string", maxLength: 1 }, default: [] }, false), new RegExp(`^${point}/x/default: keyword "default"`)));
   test("a field that may be absent but is not an Option, without a default keyword", () =>
-    refuses(withField("x", { type: "string" }, false), new RegExp(`^${point}/x: a field that may be absent must be an Option`)));
+    refuses(withField("x", { type: "string", maxLength: 1 }, false), new RegExp(`^${point}/x: a field that may be absent must be an Option`)));
   test("a description inside a nested schema, which no doc comment would carry", () =>
-    refuses(withField("x", { type: "array", items: { type: "string", description: "lost" } }), new RegExp(`^${point}/x/items/description: keyword "description" is not supported here`)));
+    refuses(withField("x", { type: "array", maxItems: 1, items: { type: "string", maxLength: 1, description: "lost" } }), new RegExp(`^${point}/x/items/description: keyword "description" is not supported here`)));
   test("a required field that is not a property", () =>
     refuses(withDef("Point", { type: "object", properties: {}, required: ["x"] }), /^#\/\$defs\/Point\/required: x is required but is not a property/));
   test("a float", () => refuses(withField("x", { type: "number" }), new RegExp(`^${point}/x: field schema`)));
@@ -405,23 +448,37 @@ describe("shapes the generator refuses, naming the schema path", () => {
   test("oneOf, which this generator does not read", () =>
     refuses(withDef("Shape", { oneOf: sample.$defs.Shape.anyOf }), /^#\/\$defs\/Shape: definition .* is not supported/));
   test("a $ref to nothing", () => refuses(withField("x", { $ref: "#/$defs/Nope" }), new RegExp(`^${point}/x/\\$ref: no type Nope`)));
-  test("a field name that is not camelCase", () => refuses(withField("x_y", { type: "string" }), new RegExp(`^${point}/x_y: a field name must be camelCase`)));
+  test("a field name that is not camelCase", () => refuses(withField("x_y", { type: "string", maxLength: 1 }), new RegExp(`^${point}/x_y: a field name must be camelCase`)));
   test("a union member struct used as a field too", () =>
     refuses(withField("c", { $ref: "#/$defs/Circle" }), /^#\/\$defs\/Circle: a union member struct cannot also be a field type/));
+  test("a string field without a maxLength", () =>
+    refuses(withField("x", { type: "string" }), new RegExp(`^${point}/x: a string needs a maxLength`)));
+  test("a branded string without a maxLength", () =>
+    refuses(withDef("Id", { type: "string" }), /^#\/\$defs\/Id: a string needs a maxLength/));
+  test("a maxLength that is not a whole number of characters", () =>
+    refuses(withField("x", { type: "string", maxLength: 1.5 }), new RegExp(`^${point}/x/maxLength: must be an integer from 0`)));
+  test("a list without a maxItems", () =>
+    refuses(withField("x", { type: "array", items: { $ref: "#/$defs/Id" } }), new RegExp(`^${point}/x: a list needs a maxItems`)));
+  test("a map without a maxProperties", () =>
+    refuses(withField("x", { type: "object", propertyNames: { maxLength: 1 }, additionalProperties: { type: "boolean" } }), new RegExp(`^${point}/x: a map needs a maxProperties`)));
+  test("a map without a bound on its keys", () =>
+    refuses(withField("x", { type: "object", maxProperties: 1, additionalProperties: { type: "boolean" } }), new RegExp(`^${point}/x: a map needs propertyNames with a maxLength`)));
+  test("a key schema that says more than a maxLength", () =>
+    refuses(withField("x", { type: "object", maxProperties: 1, propertyNames: { maxLength: 1, pattern: "^a$" }, additionalProperties: { type: "boolean" } }), new RegExp(`^${point}/x/propertyNames/pattern: keyword "pattern" is not supported here`)));
   test("a missing contract version", () => refuses({ ...sample, "x-contract-version": undefined }, /^#\/x-contract-version: must be a positive integer/));
   test("a doc comment with a carriage return, which ends a Dart doc comment", () =>
-    refuses(withDef("Id", { type: "string", description: "one\r  bool x = true;" }), /^#\/\$defs\/Id\/description: .*carriage return/));
+    refuses(withDef("Id", { type: "string", maxLength: 1, description: "one\r  bool x = true;" }), /^#\/\$defs\/Id\/description: .*carriage return/));
   test("a doc comment with a line separator", () =>
-    refuses(withField("x", { type: "string", description: "one\u2028two" }), new RegExp(`^${point}/x/description: .*carriage return`)));
+    refuses(withField("x", { type: "string", maxLength: 1, description: "one\u2028two" }), new RegExp(`^${point}/x/description: .*carriage return`)));
   test("a type name the generated code uses", () => {
-    refuses(withDef("Error", { type: "string" }), /^#\/\$defs\/Error: Error is a name the generated code or its language already uses/);
-    refuses(withDef("Object", { type: "string" }), /^#\/\$defs\/Object: Object is a name/);
-    refuses(withDef("ContractDecodeError", { type: "string" }), /^#\/\$defs\/ContractDecodeError: ContractDecodeError is a name/);
+    refuses(withDef("Error", { type: "string", maxLength: 1 }), /^#\/\$defs\/Error: Error is a name the generated code or its language already uses/);
+    refuses(withDef("Object", { type: "string", maxLength: 1 }), /^#\/\$defs\/Object: Object is a name/);
+    refuses(withDef("ContractDecodeError", { type: "string", maxLength: 1 }), /^#\/\$defs\/ContractDecodeError: ContractDecodeError is a name/);
   });
   test("a type name another type generates", () => {
-    refuses(withDef("ShapeDot", { type: "string" }), /^#\/\$defs\/Shape\/anyOf\/1: ShapeDot is generated twice, also for #\/\$defs\/ShapeDot/);
-    refuses(withDef("ColorUnknown", { type: "string" }), /^#\/\$defs\/Color: ColorUnknown is generated twice, also for #\/\$defs\/ColorUnknown/);
-    refuses(withDef("ColorKnown", { type: "string" }), /^#\/\$defs\/Color: ColorKnown is generated twice, also for #\/\$defs\/ColorKnown/);
+    refuses(withDef("ShapeDot", { type: "string", maxLength: 1 }), /^#\/\$defs\/Shape\/anyOf\/1: ShapeDot is generated twice, also for #\/\$defs\/ShapeDot/);
+    refuses(withDef("ColorUnknown", { type: "string", maxLength: 1 }), /^#\/\$defs\/Color: ColorUnknown is generated twice, also for #\/\$defs\/ColorUnknown/);
+    refuses(withDef("ColorKnown", { type: "string", maxLength: 1 }), /^#\/\$defs\/Color: ColorKnown is generated twice, also for #\/\$defs\/ColorKnown/);
   });
 });
 

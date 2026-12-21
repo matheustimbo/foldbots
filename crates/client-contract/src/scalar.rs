@@ -1,18 +1,28 @@
 //! Ids, timestamps, and the unsigned 64-bit integer, as they travel in JSON.
 
+use crate::bounded::fits;
+use crate::bounds::{ID_MAX, TIMESTAMP_MAX};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::borrow::Cow;
 
 macro_rules! branded_strings {
-    ($($(#[$doc:meta])* $name:ident),* $(,)?) => {$(
+    ($($(#[$doc:meta])* $name:ident: $max:expr),* $(,)?) => {$(
         $(#[$doc])*
         ///
         /// A string on the wire. Its own type in Rust, TypeScript, and Dart, so it cannot be
-        /// passed where another id is expected.
-        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        /// passed where another id is expected. Decoding refuses one longer than its bound.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
         #[serde(transparent)]
         pub struct $name(pub String);
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                let s = String::deserialize(d)?;
+                fits(&s, $max).map_err(de::Error::custom)?;
+                Ok(Self(s))
+            }
+        }
 
         // Written by hand so the schema keeps the name, which the generators turn into a brand.
         impl JsonSchema for $name {
@@ -20,7 +30,7 @@ macro_rules! branded_strings {
                 stringify!($name).into()
             }
             fn json_schema(_: &mut SchemaGenerator) -> Schema {
-                json_schema!({ "type": "string" })
+                json_schema!({ "type": "string", "maxLength": $max })
             }
         }
     )*};
@@ -28,23 +38,23 @@ macro_rules! branded_strings {
 
 branded_strings!(
     /// Chosen by the client for each command. A resend carries the same id.
-    CommandId,
+    CommandId: ID_MAX,
     /// A [Channel](crate#glossary).
-    ChannelId,
+    ChannelId: ID_MAX,
     /// A [Bot](crate#glossary).
-    BotId,
+    BotId: ID_MAX,
     /// A person who uses the service.
-    PersonId,
+    PersonId: ID_MAX,
     /// An [Authorization](crate#glossary).
-    AuthorizationId,
+    AuthorizationId: ID_MAX,
     /// A message in a channel.
-    MessageId,
+    MessageId: ID_MAX,
     /// A [Task](crate#glossary).
-    TaskId,
+    TaskId: ID_MAX,
     /// Stored content that a message refers to instead of carrying it.
-    AttachmentId,
+    AttachmentId: ID_MAX,
     /// An instant in RFC 3339 form, in UTC, as the service writes it.
-    Timestamp,
+    Timestamp: TIMESTAMP_MAX,
 );
 
 /// An unsigned 64-bit integer. A decimal string on the wire, because JSON numbers lose

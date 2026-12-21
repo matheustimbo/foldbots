@@ -87,6 +87,26 @@
     "cmd_envelope_as_array": {
       "envelope": "command",
       "why": "An envelope is an object."
+    },
+    "cmd_bot_name_41_characters": {
+      "envelope": "command",
+      "why": "A bot name holds at most 40 code points. 41 astral characters are 82 UTF-16 units and 164 UTF-8 bytes, so a decoder that counts either also refuses; the golden set holds 40 of them, which such a decoder would refuse."
+    },
+    "cmd_attachments_21": {
+      "envelope": "command",
+      "why": "A message holds at most 20 attachments."
+    },
+    "evt_message_id_129_characters": {
+      "envelope": "event",
+      "why": "An id holds at most 128 code points."
+    },
+    "evt_reactions_65_emoji": {
+      "envelope": "event",
+      "why": "A message holds at most 64 different reactions."
+    },
+    "evt_reaction_key_33_characters": {
+      "envelope": "event",
+      "why": "A reaction's emoji holds at most 32 code points."
     }
   }
 }

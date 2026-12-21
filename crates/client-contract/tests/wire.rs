@@ -211,7 +211,7 @@ fn unknown_fields_of_a_known_kind_are_ignored() {
         env.event,
         Event::MessageDelta(MessageDelta {
             message_id: MessageId("m_2".into()),
-            delta: "!".into()
+            delta: Text::new("!").expect("short")
         })
     );
 }

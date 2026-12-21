@@ -34,6 +34,12 @@ void main() {
     'noSinceError': errorAt('noSince'),
     'leadingZeroError': errorAt('leadingZero'),
     'circleAsDotError': _errorAt(() => Circle.fromJson(cases['circleAsDot'])),
+    'nameAstral': Root.fromJson(cases['nameAstral']).name,
+    'nameTooLongError': errorAt('nameTooLong'),
+    'ownerTooLongError': errorAt('ownerTooLong'),
+    'gridTooLongError': errorAt('gridTooLong'),
+    'nestedTooManyError': errorAt('nestedTooMany'),
+    'nestedKeyTooLongError': errorAt('nestedKeyTooLong'),
   }));
 }
 
