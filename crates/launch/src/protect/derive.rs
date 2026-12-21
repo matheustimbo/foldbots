@@ -125,7 +125,9 @@ impl<'a> Deriver<'a> {
 
     /// The hooks git would run: every hook file in each folder a `core.hooksPath` value names,
     /// and in `default` unless the last value the config sets (`active`) names a folder. An
-    /// empty `core.hooksPath` runs no hook (measured, `round7/exp/empty-hookspath.out`).
+    /// empty `core.hooksPath` runs no hook; under `:(optional)`, a value with no path, or one
+    /// whose path does not exist, runs the default folder's (measured,
+    /// `round7/exp/empty-hookspath.out`, `round7/exp/optional-hookspath.out`).
     pub fn hooks(&mut self, values: &[String], active: Option<&str>, default: Option<PathBuf>) {
         let mut folders = BTreeSet::new();
         for value in values {
@@ -146,7 +148,13 @@ impl<'a> Deriver<'a> {
         }
         let default_runs = match active {
             None => true,
-            Some(value) => !value.is_empty() && matches!(pathname(value, self.home), Ok(None)),
+            Some(value) => match pathname(value, self.home) {
+                Ok(None) => !value.is_empty(),
+                Ok(Some(path)) => {
+                    value.starts_with(":(optional)") && !self.root.join(path).exists()
+                }
+                Err(_) => false,
+            },
         };
         if let Some(default) = default.filter(|_| default_runs) {
             self.judged

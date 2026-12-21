@@ -228,3 +228,45 @@ fn an_active_include_is_listed_once() {
     );
     assert_eq!(warned_keys(&report), ["alias.inc", "include.path"]);
 }
+
+/// `core.hooksPath` under `:(optional)`: alone, or naming a folder that does not exist, git runs
+/// the default folder's hooks; naming one that exists, that folder's
+/// (`round7/exp/empty-hookspath.out`, `round7/exp/optional-hookspath.out`).
+#[test]
+fn an_optional_hooks_path_that_is_missing_lists_the_default_folder() {
+    let owner = Owner::new();
+    script(&owner.project.join(".git/hooks/pre-commit"), "./x");
+    let there = owner.base.join("there");
+    script(&there.join("pre-push"), "./y");
+    let missing = owner.base.join("missing");
+    for (value, expected) in [
+        (
+            ":(optional)".to_owned(),
+            (Some("pre-commit"), Folder::Default),
+        ),
+        (
+            format!(":(optional){}", missing.display()),
+            (Some("pre-commit"), Folder::Default),
+        ),
+        (
+            format!(":(optional){}", there.display()),
+            (Some("pre-push"), Folder::Configured),
+        ),
+    ] {
+        owner.git(&["config", "core.hooksPath", &value]);
+        let report = owner.find();
+        let listed = hooks(&report);
+        assert!(
+            listed.contains(&(expected.0, expected.1, HOOK)),
+            "{value}: {listed:?}"
+        );
+        if expected.1 == Folder::Configured {
+            assert!(
+                !listed
+                    .iter()
+                    .any(|(_, folder, _)| *folder == Folder::Default),
+                "{value}: {listed:?}"
+            );
+        }
+    }
+}
