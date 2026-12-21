@@ -509,7 +509,9 @@ async fn the_tool_servers_t3_code_hands_a_bots_provider_are_the_ones_named() {
         // `--version` answers as a provider would. Any other start notes its arguments, each
         // ending in a NUL, answers the first line of its input (T3 Code's `initialize`) with a
         // success, and notes all its input for 15 s, in files named by its process id. Shell
-        // builtins and absolute paths only: T3 Code chooses the provider's search path.
+        // builtins and absolute paths only: T3 Code chooses the provider's search path. The
+        // input goes to the background `cat` through descriptor 3, because dash gives a
+        // background command `/dev/null` as its input before `<&0` is applied.
         let script = format!(
             "#!/bin/sh\n\
              for a in \"$@\"; do [ \"$a\" = --version ] && {{ echo '2.1.347 (Claude Code)'; exit 0; }}; done\n\
@@ -517,7 +519,8 @@ async fn the_tool_servers_t3_code_hands_a_bots_provider_are_the_ones_named() {
              IFS= read -r first; printf '%s\\n' \"$first\" > '{d}/stdin.$$'\n\
              id=$(printf '%s' \"$first\" | /usr/bin/sed -n 's/.*\"request_id\":\"\\([^\"]*\\)\".*/\\1/p')\n\
              printf '{{\"type\":\"control_response\",\"response\":{{\"subtype\":\"success\",\"request_id\":\"%s\",\"response\":{{\"commands\":[],\"models\":[]}}}}}}\\n' \"$id\"\n\
-             /usr/bin/cat <&0 >> '{d}/stdin.$$' & /usr/bin/sleep 15; kill $! 2>/dev/null\n\
+             exec 3<&0\n\
+             /usr/bin/cat <&3 >> '{d}/stdin.$$' & /usr/bin/sleep 15; kill $! 2>/dev/null\n\
              : > '{d}/done.$$'\nexit 1\n",
             d = seen.display()
         );
