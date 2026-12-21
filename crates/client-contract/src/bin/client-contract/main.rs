@@ -5,6 +5,8 @@
 //!     Writes schema.json and sequences/, and records the fixtures under
 //!     golden/v<CONTRACT_VERSION>/ unless they are recorded already. Refuses to change fixtures
 //!     that are recorded.
+//! client-contract sizes
+//!     Prints the most bytes each kind of command, event, and reply can take (see sizes.rs).
 //! client-contract verify [--client <lang>=<dir>]...
 //!     Checks every recorded version: the current contract decodes each fixture to the recorded
 //!     kinds and writes back everything it read. Then checks what each client wrote after
@@ -18,6 +20,7 @@ mod coverage;
 mod fixtures;
 mod label;
 mod sequences;
+mod sizes;
 
 use client_contract::{
     CONTRACT_VERSION, CommandEnvelope, EventEnvelope, ReplyEnvelope, ServiceFrame,
@@ -35,6 +38,10 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("write") => write(&crate_dir()),
+        Some("sizes") => {
+            print!("{}", size_table());
+            Ok(())
+        }
         Some("verify") => clients(&args[1..]).and_then(|clients| {
             let mut report = verify(&crate_dir().join("golden"), &clients)?;
             verify_must_reject(&crate_dir().join("must-reject"), &clients, &mut report)?;
@@ -45,7 +52,7 @@ fn main() -> ExitCode {
                 Err(report.failures.join("\n"))
             }
         }),
-        _ => Err("usage: client-contract write | verify [--client <lang>=<dir>]...".into()),
+        _ => Err("usage: client-contract write | sizes | verify [--client <lang>=<dir>]...".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -81,6 +88,19 @@ fn pretty(value: &Value) -> String {
     let mut text = serde_json::to_string_pretty(value).unwrap_or_default();
     text.push('\n');
     text
+}
+
+/// The most bytes each kind of frame takes, largest first, against the frame's bound.
+fn size_table() -> String {
+    let schema = client_contract::schema();
+    let mut table = format!(
+        "frame bound: {} bytes\n| frame | kind | worst case, bytes |\n|---|---|---:|\n",
+        client_contract::bounds::FRAME_BYTES_MAX
+    );
+    for row in sizes::Sizes::new(&schema).rows() {
+        table += &format!("| {} | {} | {} |\n", row.root, row.kind, row.bytes);
+    }
+    table
 }
 
 pub fn schema_text() -> String {
@@ -510,6 +530,60 @@ mod tests {
             "{} differs from the fixture set. {REGENERATE}",
             dir.display()
         );
+    }
+
+    /// Every kind of frame fits the frame's bound at its worst, so a writer never makes a frame
+    /// a reader refuses for its size.
+    #[test]
+    fn every_frame_fits_its_bound_at_its_worst() {
+        let schema = client_contract::schema();
+        let rows = sizes::Sizes::new(&schema).rows();
+        let max = client_contract::bounds::FRAME_BYTES_MAX as u64;
+        let over: Vec<String> = rows
+            .iter()
+            .filter(|r| r.bytes > max)
+            .map(|r| format!("{} {}: {} bytes", r.root, r.kind, r.bytes))
+            .collect();
+        assert!(
+            rows.len() > 30 && over.is_empty(),
+            "over {max} bytes: {over:?}"
+        );
+    }
+
+    /// The count holds for a frame the contract writes: one whose every string is at its bound
+    /// in control characters, measured as serde_json writes it.
+    #[test]
+    fn the_size_of_a_frame_is_counted_at_its_worst() {
+        let schema = client_contract::schema();
+        let rows = sizes::Sizes::new(&schema).rows();
+        let bytes = |kind: &str| rows.iter().find(|r| r.kind == kind).map(|r| r.bytes);
+        let at_bound = |n: usize| "\u{1}".repeat(n);
+        let rename = CommandEnvelope {
+            command_id: client_contract::CommandId(at_bound(client_contract::bounds::ID_MAX)),
+            command: client_contract::Command::RenameBot(client_contract::RenameBot {
+                bot_id: client_contract::BotId(at_bound(client_contract::bounds::ID_MAX)),
+                name: client_contract::Text::new(at_bound(client_contract::bounds::BOT_NAME_MAX))
+                    .unwrap_or_else(|e| panic!("{e}")),
+            }),
+        };
+        fn written<T: serde::Serialize>(frame: &T) -> u64 {
+            serde_json::to_string(frame)
+                .unwrap_or_else(|e| panic!("{e}"))
+                .len() as u64
+        }
+        assert_eq!(bytes("renameBot"), Some(written(&rename)));
+        let unread = client_contract::EventEnvelope {
+            seq: client_contract::Uint64(u64::MAX),
+            at: client_contract::Timestamp(at_bound(client_contract::bounds::TIMESTAMP_MAX)),
+            event: client_contract::Event::UnreadChanged(client_contract::UnreadChanged {
+                channel_id: client_contract::ChannelId(at_bound(client_contract::bounds::ID_MAX)),
+                unread: u32::MAX,
+                read_up_to: Some(client_contract::MessageId(at_bound(
+                    client_contract::bounds::ID_MAX,
+                ))),
+            }),
+        };
+        assert_eq!(bytes("unreadChanged"), Some(written(&unread)));
     }
 
     #[test]

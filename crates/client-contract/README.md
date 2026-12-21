@@ -44,6 +44,7 @@ mise run client-contract-check  # everything below, in all three languages
   - A key that appears twice keeps its last value.
 - A union carries its kind in a tag field: `type` for commands, events, and replies, `kind` for an author and for what a request asks, `state` for a task state, `answer` for a reply to a request, and `by` for how a request ended.
 - A `Uint64` travels as a decimal string, because JSON numbers lose precision above 2^53.
+- Every kind of frame fits `FRAME_BYTES_MAX` at its worst: every string full of control characters, 6 bytes each, every list and map full, every unknown member at its weight. `cargo run -p client-contract -- sizes` prints the worst case of each kind, and a test fails when one passes the bound. The largest is a full page of history, `messagesRead`, at 1,960,167 bytes.
 - Every string, list, and map has a bound, listed in `src/bounds.rs`. A decoder in every language refuses a value past it. A string's bound counts Unicode code points, as JSON Schema's `maxLength` does, so 40 emoji fit a bound of 40 although they take 80 UTF-16 units. A map bounds its entries and the length of each key.
 - An absent field and a `null` field are different things:
   - An optional field (an `Option` with `skip_serializing_if`) is absent when it has no value. A writer never sends it as `null`. A reader in every language takes `null` as absent, and writes it back absent.

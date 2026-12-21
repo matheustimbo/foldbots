@@ -86,7 +86,8 @@ pub const AWAY_COUNTS_MAX: usize = 16;
 
 /// The most bytes one frame takes on the wire, as UTF-8 JSON text. A reader refuses a longer
 /// frame before it parses it. Every value within the other bounds fits, as `client-contract
-/// sizes` shows and a test checks.
+/// sizes` shows and a test checks. The largest is a full page of history, `messagesRead`, at
+/// under 1.9 MiB, counting 6 bytes for every code point: a bound that grows must keep it under.
 pub const FRAME_BYTES_MAX: usize = 2_097_152;
 /// The most levels of objects and arrays one frame nests, the envelope included.
 pub const FRAME_DEPTH_MAX: usize = 32;
