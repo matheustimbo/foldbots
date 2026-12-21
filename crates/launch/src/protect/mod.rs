@@ -62,7 +62,7 @@ pub fn find(git: &Git, project: &Path, engine: &[String]) -> Result<Vec<Protecte
             why: Why::Engine,
         });
     }
-    let home = git.home();
+    let home = Some(git.home.clone());
     let mut pending = vec![(None, 0)];
     let mut read = BTreeSet::new();
     while let Some((file, depth)) = pending.pop() {
@@ -122,15 +122,25 @@ fn list(git: &Git, project: &Path, file: Option<&Path>) -> Result<Vec<Entry>, Er
     }
     args.extend(["--show-origin", "--includes", "--list"].map(OsStr::new));
     let out = git.run(project, &args)?;
-    // `git config --list` exits 1 when there is nothing to list.
-    if !out.status.success() && !out.stdout.is_empty() {
+    // git-config(1) gives 1 as the status of "nothing found", and git 2.56.1 lists an empty
+    // config with 0. Any other end, or a 1 with anything printed, is a config git could not
+    // read, whose settings would go unread.
+    let nothing = out.status.code() == Some(1) && out.stdout.is_empty() && out.stderr.is_empty();
+    if nothing {
+        return Ok(Vec::new());
+    }
+    if !out.status.success() {
         return Err(error!(
-            "git config in {} failed: {}",
+            "git config in {} failed ({}): {}",
             project.display(),
+            out.status,
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
-    parse(&out.stdout)
+    let mut entries = parse(&out.stdout)?;
+    // The launcher's own settings, from `owner::NOTHING_RUNS`.
+    entries.retain(|entry| entry.origin != "command line:");
+    Ok(entries)
 }
 
 /// Reads `git config -z --show-origin --list`: an origin, a NUL, the key, a newline, the value,

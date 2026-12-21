@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::{Entry, Protected, Why, find, inside, parse, paths, targets};
-use crate::owner::Git;
+use crate::owner::tests::lab_git;
 
 fn entry(origin: &str, key: &str, value: &str) -> Entry {
     Entry {
@@ -110,14 +110,7 @@ fn the_owner_config_names_what_is_protected() {
     let (project, home) = (root.join("p"), root.join("home"));
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(project.join("conf")).unwrap();
-    let git = Git {
-        program: "/usr/bin/git".into(),
-        env: vec![
-            ("HOME".into(), home.to_str().unwrap().into()),
-            ("XDG_CONFIG_HOME".into(), home.to_str().unwrap().into()),
-            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-        ],
-    };
+    let git = lab_git(&home);
     let run = |args: &[&str]| {
         let status = Command::new("/usr/bin/git")
             .env_clear()
@@ -185,13 +178,7 @@ fn a_config_that_names_the_project_folder_is_refused() {
         .unwrap();
     assert!(status.success());
     std::fs::write(project.join(".git/config"), "[core]\n\thooksPath = .\n").unwrap();
-    let git = Git {
-        program: "/usr/bin/git".into(),
-        env: vec![
-            ("HOME".into(), project.to_str().unwrap().into()),
-            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-        ],
-    };
+    let git = lab_git(&project);
     let error = find(&git, &project, &[]).unwrap_err();
     assert!(
         error.0.contains("names the project folder itself"),
@@ -202,15 +189,35 @@ fn a_config_that_names_the_project_folder_is_refused() {
 #[test]
 fn an_engine_path_that_is_not_plain_is_refused() {
     let lab = tempfile::tempdir().unwrap();
-    let home = lab.path().to_str().unwrap().to_owned();
-    let git = Git {
-        program: "/usr/bin/git".into(),
-        env: vec![
-            ("HOME".into(), home),
-            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-        ],
-    };
+    let git = lab_git(lab.path());
     for bad in ["/abs", "../up", "a//b"] {
         assert!(find(&git, lab.path(), &[bad.into()]).is_err(), "{bad}");
     }
+}
+
+/// A config file git cannot read stops the start. A global config that is not valid config
+/// makes git exit 128 before it prints anything, which is not "no config": the project's own
+/// `core.hooksPath` would go unread.
+#[test]
+fn a_config_git_cannot_read_stops_the_start() {
+    let lab = tempfile::tempdir().unwrap();
+    let root = lab.path().canonicalize().unwrap();
+    let (project, home) = (root.join("p"), root.join("home"));
+    std::fs::create_dir_all(&home).unwrap();
+    let status = Command::new("/usr/bin/git")
+        .env_clear()
+        .env("HOME", &home)
+        .args(["init", "-q"])
+        .arg(&project)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    std::fs::write(home.join(".gitconfig"), "[core\n").unwrap();
+    std::fs::write(
+        project.join(".git/config"),
+        "[core]\n\thooksPath = .husky\n",
+    )
+    .unwrap();
+    let error = find(&lab_git(&home), &project, &[]).unwrap_err();
+    assert!(error.0.contains("bad config line"), "{error}");
 }

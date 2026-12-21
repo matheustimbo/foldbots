@@ -1,6 +1,6 @@
 //! What the launcher reads of the owner's repository, with git, before the bot starts.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -23,58 +23,56 @@ macro_rules! error {
 }
 pub(crate) use error;
 
-/// Variables that would point git at another repository, work tree, index or object store than
-/// the one in the folder it runs in. The rest of the launcher's environment passes on, so git
-/// reads the owner's own global and system config.
-const REDIRECTS: &[&str] = &[
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_COMMON_DIR",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_NAMESPACE",
-    "GIT_CEILING_DIRECTORIES",
-    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-    "GIT_PREFIX",
+/// Settings on every git the launcher runs, so that git runs no program: `core.fsmonitor`
+/// runs whenever git reads the index, `rev-parse --shared-index-path` included (an experiment
+/// in the work's evidence); hooks run from a path that is no folder; the untracked cache writes;
+/// and an empty `core.askPass` asks no program for a password. Git lists them in `config
+/// --list` as `command line:`, where [`crate::protect`] skips them.
+pub const NOTHING_RUNS: [&str; 4] = [
+    "core.fsmonitor=false",
+    "core.hooksPath=/dev/null",
+    "core.untrackedCache=false",
+    "core.askPass=",
 ];
 
 /// The owner's git, run by an absolute path.
 #[derive(Debug, Clone)]
 pub struct Git {
     pub program: PathBuf,
-    /// Variables set on top of the launcher's own environment, such as a test's `HOME`.
-    pub env: Vec<(String, String)>,
+    /// The owner's home folder, where git reads the owner's global config.
+    pub home: PathBuf,
+    /// The search path git runs with.
+    pub path: OsString,
 }
 
 impl Git {
-    /// Runs git in `dir` with `args`, no pager, no terminal prompt, and no optional index write.
-    /// Only commands that read config, refs or paths are run, so no hook and no `core.fsmonitor`
-    /// runs.
+    /// Runs git in `dir` with `args`, from a cleared environment: the owner's home, the search
+    /// path, no terminal prompt and no optional index write. Nothing of the launcher's caller
+    /// reaches it, so no `GIT_DIR`, `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_COUNT` points it elsewhere.
+    /// Git reads the system, global, local and worktree config, as the owner's own git does.
+    ///
+    /// Git runs no program of the owner's: [`NOTHING_RUNS`] turns off the monitor that reading
+    /// the index starts, hooks and the untracked cache, and the commands the launcher runs read
+    /// config, refs and paths only, so no editor, pager or credential helper is asked for.
     pub fn run<S: AsRef<OsStr>>(&self, dir: &Path, args: &[S]) -> Result<Output, Error> {
         let mut command = Command::new(&self.program);
-        for name in REDIRECTS {
-            command.env_remove(name);
-        }
         command
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("PATH", &self.path)
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_TERMINAL_PROMPT", "0")
-            .envs(self.env.iter().map(|(k, v)| (k, v)))
-            .arg("--no-pager")
+            .arg("--no-pager");
+        for setting in NOTHING_RUNS {
+            command.args(["-c", setting]);
+        }
+        command
             .arg("-C")
             .arg(dir)
             .args(args)
             .stdin(Stdio::null())
             .output()
             .map_err(|e| error!("cannot run {}: {e}", self.program.display()))
-    }
-
-    /// The home folder git expands `~` against.
-    pub fn home(&self) -> Option<PathBuf> {
-        match self.env.iter().rev().find(|(k, _)| k == "HOME") {
-            Some((_, home)) => Some(PathBuf::from(home)),
-            None => std::env::var_os("HOME").map(PathBuf::from),
-        }
     }
 
     /// [`Git::run`], failing unless git exits 0, with its output as text.
@@ -241,9 +239,10 @@ pub fn plain_ref_name(name: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
@@ -272,14 +271,16 @@ mod tests {
         ] {
             run(&home, &project, args);
         }
-        let git = Git {
+        (project, lab_git(&home))
+    }
+
+    /// The launcher's git for a lab whose owner's home is `home`.
+    pub(crate) fn lab_git(home: &Path) -> Git {
+        Git {
             program: "/usr/bin/git".into(),
-            env: vec![
-                ("HOME".into(), home.to_str().unwrap().into()),
-                ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-            ],
-        };
-        (project, git)
+            home: home.to_path_buf(),
+            path: "/usr/bin:/bin".into(),
+        }
     }
 
     fn run(home: &Path, dir: &Path, args: &[&str]) {
@@ -337,13 +338,7 @@ mod tests {
             project.to_str().unwrap(),
         ];
         run(&home, lab.path(), &shared);
-        let git = Git {
-            program: "/usr/bin/git".into(),
-            env: vec![
-                ("HOME".into(), home.to_str().unwrap().into()),
-                ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-            ],
-        };
+        let git = lab_git(&home);
         let error = read(&git, &project).unwrap_err();
         assert!(error.0.contains("objects/info/alternates"), "{error}");
         std::fs::write(project.join(".git/objects/info/alternates"), "").unwrap();
@@ -369,6 +364,81 @@ mod tests {
         assert!(error.0.contains("belongs to the work tree"), "{error}");
         run(&home, &project, &["config", "core.worktree", ".."]);
         assert!(read(&git, &project).unwrap().is_some());
+    }
+
+    /// A program the owner's config names, which writes a line to `mark` when it runs.
+    fn canary(at: &Path, mark: &Path) {
+        std::fs::write(at, format!("#!/bin/sh\necho ran >>{}\n", mark.display())).unwrap();
+        std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// `git rev-parse --shared-index-path` reads the index, and reading the index runs
+    /// `core.fsmonitor`, even when the index is not split. The owner's git that the launcher
+    /// runs reads, and runs nothing of the owner's config: the monitor, a hook, an editor or a
+    /// pager. The control is the owner's own `git status`.
+    #[test]
+    fn reading_the_owner_runs_none_of_its_programs() {
+        let lab = tempfile::tempdir().unwrap();
+        let (project, git) = repo(lab.path());
+        let home = lab.path().join("home");
+        let mark = lab.path().join("mark");
+        canary(&lab.path().join("mon.sh"), &mark);
+        let mon = lab.path().join("mon.sh");
+        for (key, value) in [
+            ("core.fsmonitor", mon.to_str().unwrap()),
+            ("core.pager", mon.to_str().unwrap()),
+            ("core.editor", mon.to_str().unwrap()),
+            ("core.askPass", mon.to_str().unwrap()),
+            ("core.hooksPath", lab.path().to_str().unwrap()),
+        ] {
+            run(&home, &project, &["config", key, value]);
+        }
+        for hook in ["post-index-change", "reference-transaction"] {
+            canary(&lab.path().join(hook), &mark);
+        }
+        read(&git, &project).unwrap().unwrap();
+        crate::protect::find(&git, &project, &[]).unwrap();
+        assert!(
+            !mark.exists(),
+            "the launcher's git ran a program of the owner's"
+        );
+        run(&home, &project, &["status", "--porcelain"]);
+        assert!(mark.exists(), "control: the owner's git status ran nothing");
+    }
+
+    /// Git starts from a cleared environment: the owner's home, the search path, and the two
+    /// variables that keep it from prompting and from writing the index. Nothing of the
+    /// launcher's caller, `GIT_CONFIG_GLOBAL`, `GIT_DIR` or `GIT_CONFIG_COUNT` included, reaches
+    /// it: the test runs under cargo, whose variables would show.
+    #[test]
+    fn git_starts_from_a_cleared_environment() {
+        let lab = tempfile::tempdir().unwrap();
+        let recorder = lab.path().join("git");
+        let out = lab.path().join("env");
+        std::fs::write(
+            &recorder,
+            format!("#!/bin/sh\n/usr/bin/env >{}\n", out.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&recorder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let git = Git {
+            program: recorder,
+            home: "/lab/home".into(),
+            path: "/usr/bin:/bin".into(),
+        };
+        git.run(lab.path(), &["config", "--list"]).unwrap();
+        let env = std::fs::read_to_string(&out).unwrap();
+        // Only counts leave the test: the caller's environment is not the lab's to print.
+        let expected = ["GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT", "HOME", "PATH"];
+        let names: Vec<&str> = env
+            .lines()
+            .filter_map(|l| l.split_once('=').map(|(k, _)| k))
+            .filter(|k| !["PWD", "SHLVL", "_"].contains(k))
+            .collect();
+        let others = names.iter().filter(|k| !expected.contains(k)).count();
+        assert_eq!(others, 0, "{others} variables of the caller reached git");
+        assert_eq!(names.len(), expected.len(), "a variable is missing");
+        assert!(env.contains("HOME=/lab/home\n") && env.contains("PATH=/usr/bin:/bin\n"));
     }
 
     #[test]

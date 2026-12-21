@@ -16,6 +16,7 @@ mod chain;
 #[path = "../../../gitfilter/tests/support/disk.rs"]
 mod disk;
 mod escape;
+mod hostgit;
 mod hostview;
 mod inside;
 mod jailprobe;
@@ -54,6 +55,14 @@ const TESTS: &[(&str, fn())] = &[
     (
         "what_a_host_user_reads_of_the_chain",
         hostview::what_a_host_user_reads_of_the_chain,
+    ),
+    (
+        "owner_programs_never_run",
+        hostgit::owner_programs_never_run,
+    ),
+    (
+        "a_callers_git_variables_change_nothing",
+        hostgit::a_callers_git_variables_change_nothing,
     ),
     ("bot_git_reached_through_a_symlink", routes::botgit_link),
     ("crafted_index", routes::index),

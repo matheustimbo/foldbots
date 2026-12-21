@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::owner::{Error, error};
+use crate::owner::{Error, Git, error};
+
+/// The search path the owner's git runs with.
+pub const DEFAULT_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 
 /// What the launcher needs to start one bot. Paths are absolute. Nothing here names an engine:
 /// what is specific to one arrives as a value, such as its own settings file in `protect`.
@@ -71,6 +74,15 @@ impl Settings {
     /// Where the jail shows the project.
     pub fn inside(&self) -> &Path {
         self.inside.as_deref().unwrap_or(&self.project)
+    }
+
+    /// The owner's git, with the owner's home, so it reads the owner's global config.
+    pub fn git(&self) -> Git {
+        Git {
+            program: self.tools.git.clone(),
+            home: self.home.clone(),
+            path: DEFAULT_PATH.into(),
+        }
     }
 
     pub fn private(&self) -> Private<'_> {

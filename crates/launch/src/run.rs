@@ -16,7 +16,7 @@ use crate::botgit::{self, OBJECTS_INSIDE};
 use crate::handoff::Outer;
 use crate::inner::{self, Plan, eventually, exit_code};
 use crate::mounts::holders;
-use crate::owner::{self, Error, Git, error};
+use crate::owner::{self, Error, error};
 use crate::protect::{self, Protected};
 use crate::settings::Settings;
 
@@ -32,10 +32,7 @@ pub struct Prepared {
 /// Reads the owner's repository and config, writes the report of protected paths, and makes the
 /// bot's git directory and the mount point. Runs nothing the bot has touched.
 pub fn prepare(settings: &Settings) -> Result<Prepared, Error> {
-    let git = Git {
-        program: settings.tools.git.clone(),
-        env: Vec::new(),
-    };
+    let git = settings.git();
     let owner = owner::read(&git, &settings.project)?;
     let private = settings.private();
     if let Some(owner) = &owner {
