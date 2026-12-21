@@ -170,6 +170,9 @@ fn near_misses_are_warn() {
         ("credential.helper", "cache --timeout=x".into(), NotInert),
         ("alias.x", "log --output=x".into(), NotInert),
         ("alias.x", "log -p x".into(), NotInert),
+        ("alias.x", "log -Sx".into(), NotInert),
+        ("alias.x", "commit -Fx".into(), NotInert),
+        ("credential.helper", "!x".into(), ShellLine),
         // Forms that are not plain words, or paths.
         ("core.pager", "LESS=x less".into(), ShellLine),
         ("core.pager", "less; ./x".into(), ShellLine),
@@ -222,6 +225,7 @@ fn near_misses_are_warn() {
         ("remote.o.url", "file:///srv/r.git".into(), Hook),
         ("remote.o.url", "https://-x/r".into(), NotInert),
         ("remote.o.url", "-oProxyCommand=x:r".into(), NotInert),
+        ("remote.o.url", "-x:r".into(), NotInert),
         ("remote.o.url", "https://e.invalid/a b".into(), NotInert),
         (
             "url.ext::x.insteadof",
@@ -276,6 +280,67 @@ fn a_link_through_a_place_the_bot_writes_is_warn() {
         lab.grade("core.hookspath", &at("apart/to-project/hooks")),
         Level::Warn {
             reason: Reason::ProjectFile
+        }
+    );
+}
+
+/// A path is read at every step: through a link apart from the project into `/proc`, through a
+/// link in the project on the way to a system folder, and by the project's real path when the
+/// settings name it through a link.
+#[test]
+fn every_step_and_spelling_of_a_path_is_read() {
+    let lab = Lab::new();
+    let warn = |reason| Level::Warn { reason };
+    symlink("/proc/self", lab.base.join("apart/to-proc")).unwrap();
+    let to_proc = lab.base.join("apart/to-proc/cwd/vi");
+    assert_eq!(
+        lab.grade("core.editor", &to_proc.display().to_string()),
+        warn(Reason::PathNotPlain)
+    );
+    symlink("/usr/bin", lab.project.join("bin")).unwrap();
+    symlink(lab.project.join("bin"), lab.base.join("apart/via")).unwrap();
+    let via = lab.base.join("apart/via/less");
+    assert_eq!(
+        lab.grade("core.pager", &via.display().to_string()),
+        warn(Reason::ProjectFile),
+        "the link in the project is the bot's to change"
+    );
+    let named = lab.base.join("named");
+    symlink(&lab.project, &named).unwrap();
+    let bot = [lab.state.clone()];
+    let grader = Grader {
+        root: &named,
+        real: &lab.project,
+        home: &lab.home,
+        bot: &bot,
+        inert: &[],
+        builtins: &lab.builtins,
+    };
+    let real = lab.project.join("less").display().to_string();
+    assert_eq!(
+        grader.grade("core.pager", Kind::Command, &real, &named),
+        warn(Reason::ProjectFile)
+    );
+}
+
+/// A relative path is never `info`, read from the folder it is relative to: an include's from
+/// the including file's, here the home.
+#[test]
+fn a_relative_path_apart_from_the_project_is_warn() {
+    let lab = Lab::new();
+    let bot = [lab.state.clone()];
+    let grader = Grader {
+        root: &lab.project,
+        real: &lab.project,
+        home: &lab.home,
+        bot: &bot,
+        inert: &[],
+        builtins: &lab.builtins,
+    };
+    assert_eq!(
+        grader.grade("include.path", Kind::Include, "x.conf", &lab.home),
+        Level::Warn {
+            reason: Reason::PathNotPlain
         }
     );
 }

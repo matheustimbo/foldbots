@@ -270,3 +270,78 @@ fn an_optional_hooks_path_that_is_missing_lists_the_default_folder() {
         }
     }
 }
+
+/// A `core.hooksPath` below git's install prefix, which the launcher does not read: one `warn`
+/// entry for the configured folder.
+#[test]
+fn a_hooks_path_the_launcher_cannot_read_is_warn() {
+    let owner = Owner::new();
+    owner.git(&["config", "core.hooksPath", "%(prefix)/hooks"]);
+    assert_eq!(
+        hooks(&owner.find()),
+        [(None, Folder::Configured, warn(Reason::Unreadable))]
+    );
+}
+
+/// A hook whose bytes change during the run is listed as changed.
+#[test]
+fn a_hook_whose_bytes_change_is_listed_as_changed() {
+    let owner = Owner::new();
+    let hook = owner.project.join(".git/hooks/pre-commit");
+    script(&hook, "./a");
+    let before = owner.find();
+    script(&hook, "./b");
+    let json: serde_json::Value =
+        serde_json::from_str(&before.json(Some(&Ok(owner.find()))).unwrap()).unwrap();
+    assert_eq!(
+        json["changed_listed"],
+        serde_json::json!([{"hook": "pre-commit", "folder": "default", "level": "warn",
+            "reason": "runs a hook"}])
+    );
+}
+
+/// Each value of a key is graded, and the key and origin are listed once with the worst grade:
+/// a second value after an `info` one, and a boolean where git takes a program.
+#[test]
+fn every_value_of_a_key_counts() {
+    let owner = Owner::new();
+    owner.git(&["config", "--add", "core.pager", "less"]);
+    owner.git(&["config", "--add", "core.pager", "./x"]);
+    owner.git(&["config", "core.editor", "true"]);
+    let report = owner.find();
+    assert_eq!(
+        level_of(&report, "core.pager"),
+        Some(warn(Reason::ProjectFile))
+    );
+    assert!(
+        matches!(level_of(&report, "core.editor"), Some(Level::Warn { .. })),
+        "git runs `true` as the editor: {report:?}"
+    );
+}
+
+/// `refuse_warn` counts `warn` entries only.
+#[test]
+fn only_warn_entries_count_as_warnings() {
+    let owner = Owner::new();
+    owner.git(&["config", "core.pager", "less"]);
+    assert_eq!(owner.find().warnings(), 0);
+    owner.git(&["config", "core.editor", "./x"]);
+    assert_eq!(owner.find().warnings(), 1);
+}
+
+/// An include the owner's global config names by a relative path: read from the home, and
+/// `warn` as a path that is not absolute.
+#[test]
+fn a_relative_include_from_the_home_is_read_from_there() {
+    let owner = Owner::new();
+    std::fs::write(owner.home.join("x.conf"), "").unwrap();
+    std::fs::write(
+        owner.home.join(".gitconfig"),
+        "[include]\n\tpath = x.conf\n",
+    )
+    .unwrap();
+    assert_eq!(
+        level_of(&owner.find(), "include.path"),
+        Some(warn(Reason::PathNotPlain))
+    );
+}
