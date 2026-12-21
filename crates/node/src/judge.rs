@@ -413,9 +413,9 @@ impl<'v> Judge<'_, 'v> {
     ) -> Result<(), Refusal> {
         let wrong = Err(Refusal::Shape { place });
         match (shape, value) {
-            (Shape::Present(_), Json::Null) => wrong,
-            (Shape::Present(inner), _) => self.shape(inner, value, place),
-            (Shape::Data, _) | (_, Json::Null) => Ok(()),
+            (Shape::Data, _) | (Shape::Nullable(_), Json::Null) => Ok(()),
+            (Shape::Nullable(inner), _) => self.shape(inner, value, place),
+            (_, Json::Null) => wrong,
             (Shape::Scalar, Json::Array(_) | Json::Object(_)) => wrong,
             (Shape::Scalar, _) => Ok(()),
             (Shape::OneOf(set), Json::String(text)) if set.contains(&text.as_ref()) => Ok(()),
@@ -682,7 +682,7 @@ fn collect_shape(shape: &Shape, words: &mut HashSet<&'static str>) {
         Shape::Text(inner)
         | Shape::ScalarOr(inner)
         | Shape::List(inner)
-        | Shape::Present(inner) => collect_shape(inner, words),
+        | Shape::Nullable(inner) => collect_shape(inner, words),
         Shape::ListOr(item, other) => {
             collect_shape(item, words);
             collect_shape(other, words);

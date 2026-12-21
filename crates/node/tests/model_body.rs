@@ -486,6 +486,50 @@ fn hostile() -> Vec<Shape> {
         with("system", url_image()),
     ));
     shapes.push(Shape::json("system null", with("system", Value::Null)));
+    // `null` passes only where the reference says "or null".
+    for (what, body) in [
+        ("system holding null", with("system", json!([null]))),
+        ("messages null", with("messages", Value::Null)),
+        ("tools holding null", with("tools", json!([null]))),
+        ("tools null", with("tools", Value::Null)),
+        ("model null", with("model", Value::Null)),
+        ("metadata null", with("metadata", Value::Null)),
+        ("thinking null", with("thinking", Value::Null)),
+        ("tool choice null", with("tool_choice", Value::Null)),
+        (
+            "tool choice name null",
+            with("tool_choice", json!({"type": "tool", "name": null})),
+        ),
+        (
+            "cache ttl null",
+            message(
+                json!([{"type": "text", "text": "x", "cache_control": {"type": "ephemeral", "ttl": null}}]),
+            ),
+        ),
+        ("content holding null", message(json!([null]))),
+        (
+            "message role null",
+            with("messages", json!([{"role": null, "content": "x"}])),
+        ),
+        (
+            "callers null",
+            tool(json!({"name": "t", "input_schema": {}, "allowed_callers": null})),
+        ),
+        (
+            "callers holding null",
+            tool(json!({"name": "t", "input_schema": {}, "allowed_callers": [null]})),
+        ),
+        (
+            "stop sequences holding null",
+            with("stop_sequences", json!([null])),
+        ),
+        (
+            "tool result content holding null",
+            message(json!([{"type": "tool_result", "tool_use_id": "t", "content": [null]}])),
+        ),
+    ] {
+        shapes.push(Shape::json(what, body));
+    }
     shapes.push(Shape::json(
         "document in system",
         with(
@@ -1059,6 +1103,38 @@ const REASONS: &[(&str, Refusal)] = &[
     ),
     ("system as an object", Refusal::Shape { place: "body" }),
     ("system null", Refusal::Shape { place: "body" }),
+    ("system holding null", Refusal::Shape { place: "body" }),
+    ("messages null", Refusal::Shape { place: "body" }),
+    ("tools holding null", Refusal::Shape { place: "body" }),
+    ("tools null", Refusal::Shape { place: "body" }),
+    ("model null", Refusal::Shape { place: "body" }),
+    ("metadata null", Refusal::Shape { place: "body" }),
+    ("thinking null", Refusal::Shape { place: "body" }),
+    ("tool choice null", Refusal::Shape { place: "body" }),
+    (
+        "tool choice name null",
+        Refusal::Shape {
+            place: "tool_choice",
+        },
+    ),
+    (
+        "cache ttl null",
+        Refusal::Shape {
+            place: "cache_control",
+        },
+    ),
+    ("content holding null", Refusal::Shape { place: "message" }),
+    ("message role null", Refusal::Shape { place: "message" }),
+    ("callers null", Refusal::Shape { place: "tools" }),
+    ("callers holding null", Refusal::Shape { place: "tools" }),
+    (
+        "stop sequences holding null",
+        Refusal::Shape { place: "body" },
+    ),
+    (
+        "tool result content holding null",
+        Refusal::Shape { place: "content" },
+    ),
     (
         "document in system",
         Refusal::Type {
@@ -1416,6 +1492,78 @@ async fn a_claude_code_call_goes_through_as_sent() {
         }
     }
     assert!(exit.decisions().iter().all(|d| d.refusal.is_none()));
+}
+
+/// Every field the default rule allows that the reference marks "or null", set to `null`.
+fn nulls_where_the_reference_allows_them() -> Value {
+    json!({
+        "model": "m",
+        "max_tokens": 1,
+        "cache_control": null,
+        "context_management": null,
+        "inference_geo": null,
+        "output_format": null,
+        "speed": null,
+        "metadata": {"user_id": null},
+        "output_config": {"effort": null, "format": null, "task_budget": null},
+        "thinking": {"type": "adaptive", "block_binding": null, "display": null},
+        "messages": [
+            {"role": "user", "clear_at": null, "output_config": null, "content": [
+                {"type": "text", "text": "t", "cache_control": null, "citations": null},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}, "cache_control": null, "transformations": null},
+                {"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "d"}, "cache_control": null, "citations": null, "context": null, "title": null},
+                {"type": "search_result", "source": "s", "title": "t", "content": [{"type": "text", "text": "r"}], "cache_control": null},
+                {"type": "tool_result", "tool_use_id": "toolu_1", "content": "r", "cache_control": null, "toolset_name": null},
+                {"type": "tool_addition", "tool": {"type": "tool_reference", "name": "t"}, "cache_control": null},
+                {"type": "tool_removal", "tool": {"type": "tool_reference", "name": "t"}, "cache_control": null},
+            ]},
+            {"role": "assistant", "output_config": {"effort": null}, "content": [
+                {"type": "text", "text": "t", "citations": [
+                    {"type": "char_location", "cited_text": "c", "document_index": 0, "document_title": null, "start_char_index": 0, "end_char_index": 1},
+                    {"type": "page_location", "cited_text": "c", "document_index": 0, "document_title": null, "start_page_number": 1, "end_page_number": 2},
+                    {"type": "content_block_location", "cited_text": "c", "document_index": 0, "document_title": null, "start_block_index": 0, "end_block_index": 1},
+                    {"type": "search_result_location", "cited_text": "c", "search_result_index": 0, "source": "s", "title": null, "start_block_index": 0, "end_block_index": 1},
+                ]},
+                {"type": "tool_use", "id": "toolu_1", "name": "t", "input": {}, "cache_control": null, "toolset_name": null},
+            ]},
+        ],
+        "tools": [
+            {"type": null, "name": "t", "input_schema": {}, "cache_control": null, "eager_input_streaming": null},
+            {"type": "bash_20250124", "name": "bash", "cache_control": null},
+            {"type": "text_editor_20250728", "name": "str_replace_based_edit_tool", "max_characters": null},
+            {"type": "computer_20251124", "name": "computer", "display_width_px": 1, "display_height_px": 1, "display_number": null},
+            {"type": "computer_20250124", "name": "computer_old", "display_width_px": 1, "display_height_px": 1, "display_number": null},
+        ],
+    })
+}
+
+/// A body with every allowed field the reference marks "or null" set to `null`, and one where
+/// those objects hold their other `null`s, go upstream.
+#[tokio::test]
+async fn null_passes_where_the_reference_allows_it() {
+    let lab = Lab::new();
+    let upstream = FakeUpstream::ok().await;
+    let tools = Tools::default();
+    let exit = lab.exit("bot-a", &upstream.origin, &tools);
+
+    let mut others = plain();
+    others["thinking"] = json!({"type": "enabled", "budget_tokens": 1024, "block_binding": {"prefix_mismatch_behavior": null}, "display": null});
+    others["output_config"] =
+        json!({"task_budget": {"type": "tokens", "total": 1, "remaining": null}});
+    others["context_management"] = json!({"edits": [
+        {"type": "clear_tool_uses_20250919", "clear_at_least": null, "clear_tool_inputs": null, "exclude_tools": null},
+    ]});
+    for body in [nulls_where_the_reference_allows_them(), others] {
+        let (status, _) =
+            text(send(exit.socket(), post("/v1/messages", body.to_string())).await).await;
+        assert_eq!(
+            status,
+            http::StatusCode::OK,
+            "{:?}",
+            exit.decisions().last()
+        );
+    }
+    assert_eq!(upstream.seen().len(), 2);
 }
 
 #[tokio::test]
@@ -2070,7 +2218,7 @@ fn web_only_hostile() -> Vec<(Shape, Refusal)> {
                     json!({"type": "web_search_20260209", "name": "web_search", "allowed_callers": [null]}),
                 ),
             ),
-            missing,
+            Refusal::Shape { place: "tools" },
         ),
         (
             Shape::json(
@@ -2079,7 +2227,7 @@ fn web_only_hostile() -> Vec<(Shape, Refusal)> {
                     json!({"type": "web_search_20260209", "name": "web_search", "allowed_callers": null}),
                 ),
             ),
-            missing,
+            Refusal::Shape { place: "tools" },
         ),
         (
             Shape::json(
@@ -2258,7 +2406,49 @@ async fn an_opened_server_tool_passes_with_the_fields_the_reference_gives_it() {
     )
     .await;
     assert_eq!(status_of(&answer), 200, "{:?}", exit.decisions().last());
-    assert_eq!(upstream.seen().len(), 2);
+
+    // Every field of the opened tables that the reference marks "or null", set to `null`.
+    let exit = lab.exit_with_policy(
+        "bot-c",
+        &upstream.origin,
+        &tools,
+        node::ModelPolicy {
+            server_tools: ServerTool::ALL.into(),
+        },
+    );
+    let body = opened_turn(
+        json!([
+            {"type": "web_search_20250305", "name": "web_search", "allowed_domains": null, "blocked_domains": null, "cache_control": null, "max_uses": null, "user_location": null},
+            {"type": "web_search_20260318", "name": "web_search", "user_location": {"type": "approximate", "city": null, "country": null, "region": null, "timezone": null}},
+            {"type": "web_fetch_20260318", "name": "web_fetch", "allowed_domains": null, "blocked_domains": null, "cache_control": null, "citations": null, "max_content_tokens": null, "max_uses": null, "url_sources": null},
+            {"type": "code_execution_20260521", "name": "code_execution", "cache_control": null},
+            {"type": "tool_search_tool_bm25", "name": "tool_search_tool_bm25", "cache_control": null},
+        ]),
+        json!([
+            {"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_fetch", "input": {"url": "https://example.com"}, "cache_control": null},
+            {"type": "web_fetch_tool_result", "tool_use_id": "srvtoolu_1", "cache_control": null, "content": {
+                "type": "web_fetch_result", "url": "https://example.com", "retrieved_at": null,
+                "content": {"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "page"}},
+            }},
+            {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_2", "cache_control": null, "content": []},
+            {"type": "code_execution_tool_result", "tool_use_id": "srvtoolu_3", "cache_control": null, "content": {"type": "code_execution_tool_result_error", "error_code": "unavailable"}},
+            {"type": "bash_code_execution_tool_result", "tool_use_id": "srvtoolu_4", "cache_control": null, "content": {"type": "bash_code_execution_tool_result_error", "error_code": "unavailable"}},
+            {"type": "text_editor_code_execution_tool_result", "tool_use_id": "srvtoolu_5", "cache_control": null, "content": {"type": "text_editor_code_execution_tool_result_error", "error_code": "unavailable", "error_message": null}},
+            {"type": "text_editor_code_execution_tool_result", "tool_use_id": "srvtoolu_6", "content": {"type": "text_editor_code_execution_view_result", "content": "c", "file_type": "text", "num_lines": null, "start_line": null, "total_lines": null}},
+            {"type": "text_editor_code_execution_tool_result", "tool_use_id": "srvtoolu_7", "content": {"type": "text_editor_code_execution_str_replace_result", "lines": null, "new_lines": null, "new_start": null, "old_lines": null, "old_start": null}},
+            {"type": "tool_search_tool_result", "tool_use_id": "srvtoolu_8", "cache_control": null, "content": {"type": "tool_search_tool_result_error", "error_code": "unavailable", "error_message": null}},
+            {"type": "text", "text": "done", "citations": [
+                {"type": "web_search_result_location", "url": "https://example.com", "title": null, "encrypted_index": "i", "cited_text": "c"},
+            ]},
+        ]),
+    );
+    let answer = raw(
+        exit.socket(),
+        &Shape::json("nulls", body).wire("/v1/messages"),
+    )
+    .await;
+    assert_eq!(status_of(&answer), 200, "{:?}", exit.decisions().last());
+    assert_eq!(upstream.seen().len(), 3);
 }
 
 #[tokio::test]

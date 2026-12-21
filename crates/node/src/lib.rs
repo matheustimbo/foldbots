@@ -53,10 +53,11 @@
 //!     JSON of the tree judged: the body itself when it is that already, as a provider SDK's
 //!     is, or else that JSON written anew, so the upstream cannot read the body another way.
 //!   - *Fields.* Every object the API acts on has a closed set of fields and of `type`s, with
-//!     the right JSON kind in each place. The body's own fields leave out `mcp_servers` (remote
-//!     tool servers by address), `container`, `thread`, `compaction`, `fallbacks`,
-//!     `fallback_credit_token`, `billing_policy` and `diagnostics`. No setting opens a remote
-//!     tool server.
+//!     the right JSON kind in each place. `null` passes only in a field the reference marks "or
+//!     null", and nowhere else: not as a list item, a block, a tool or a name. The body's own
+//!     fields leave out `mcp_servers` (remote tool servers by address), `container`, `thread`,
+//!     `compaction`, `fallbacks`, `fallback_credit_token`, `billing_policy` and `diagnostics`.
+//!     No setting opens a remote tool server.
 //!   - *Tools.* A tool is the client's: no type or `custom` with an `input_schema`, or a type
 //!     the client runs (`bash_*`, `text_editor_*`, `computer_*`, `memory_20250818`), called
 //!     only directly. A server tool (web search, web fetch, code execution, tool search) passes
@@ -72,7 +73,7 @@
 //!     filter its results by running code, must then name `direct` as its only caller. A tool
 //!     reference in a tool search result follows the rule for names above.
 //!   - *Content.* Text, thinking, tool calls and results, and images and documents as inline
-//!     data, nested ones included. `system` is text only, never `null`. An image or document by
+//!     data, nested ones included. `system` is text only. An image or document by
 //!     `url` or `file` is refused, as are `container_upload`, MCP blocks, compaction and fallback
 //!     blocks.
 //! - **Answers stream.** The upstream's answer reaches the bot as it arrives, and a bot that

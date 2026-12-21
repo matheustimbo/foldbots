@@ -7,20 +7,21 @@ use super::ServerTool;
 
 /// What a value must be.
 pub(super) enum Shape {
-    /// `null`, a boolean, a number or a string.
+    /// A boolean, a number or a string.
     Scalar,
     /// Any JSON: data the model reads, such as a tool's input or schema, never an instruction to
     /// the API.
     Data,
-    /// A string from this set, or `null`.
+    /// A string from this set.
     OneOf(&'static [&'static str]),
     /// A string, or the shape.
     Text(&'static Shape),
-    /// The shape, but not `null`.
-    Present(&'static Shape),
+    /// `null`, or the shape: only where the reference says "or null". Everywhere else `null`
+    /// is refused.
+    Nullable(&'static Shape),
     /// An array of the first shape, or the second.
     ListOr(&'static Shape, &'static Shape),
-    /// A string from this set, or `null`, each allowed while its gate is open.
+    /// A string from this set, each allowed while its gate is open.
     Gated(&'static [(&'static str, Gate)]),
     /// A scalar, or the shape.
     ScalarOr(&'static Shape),
@@ -108,10 +109,7 @@ pub(super) static BODY: Table = Table {
         ("model", Shape::Scalar),
         ("max_tokens", Shape::Scalar),
         ("messages", Shape::List(&Shape::Object(&MESSAGE))),
-        (
-            "system",
-            Shape::Present(&Shape::Text(&Shape::List(&Shape::Tagged(&SYSTEM)))),
-        ),
+        ("system", Shape::Text(&Shape::List(&Shape::Tagged(&SYSTEM)))),
         ("stream", Shape::Scalar),
         ("stop_sequences", Shape::List(&Shape::Scalar)),
         ("metadata", Shape::Object(&METADATA)),
@@ -119,12 +117,15 @@ pub(super) static BODY: Table = Table {
         ("tool_choice", Shape::Tagged(&TOOL_CHOICE)),
         ("thinking", Shape::Tagged(&THINKING)),
         ("output_config", Shape::Object(&OUTPUT_CONFIG)),
-        ("output_format", Shape::Tagged(&FORMAT)),
-        ("cache_control", Shape::Tagged(&CACHE)),
-        ("context_management", Shape::Object(&CONTEXT_MANAGEMENT)),
+        ("output_format", Shape::Nullable(&Shape::Tagged(&FORMAT))),
+        CACHE_FIELD,
+        (
+            "context_management",
+            Shape::Nullable(&Shape::Object(&CONTEXT_MANAGEMENT)),
+        ),
         ("service_tier", Shape::Scalar),
-        ("speed", Shape::Scalar),
-        ("inference_geo", Shape::Scalar),
+        ("speed", Shape::Nullable(&Shape::Scalar)),
+        ("inference_geo", Shape::Nullable(&Shape::Scalar)),
         ("temperature", Shape::Scalar),
         ("top_k", Shape::Scalar),
         ("top_p", Shape::Scalar),
@@ -139,19 +140,22 @@ static MESSAGE: Table = Table {
             "content",
             Shape::Text(&Shape::List(&Shape::Tagged(&BLOCKS))),
         ),
-        ("output_config", Shape::Object(&MESSAGE_OUTPUT_CONFIG)),
-        ("clear_at", Shape::Scalar),
+        (
+            "output_config",
+            Shape::Nullable(&Shape::Object(&MESSAGE_OUTPUT_CONFIG)),
+        ),
+        ("clear_at", Shape::Nullable(&Shape::Scalar)),
     ],
 };
 
 static MESSAGE_OUTPUT_CONFIG: Table = Table {
     place: "message.output_config",
-    fields: &[("effort", Shape::Scalar)],
+    fields: &[("effort", Shape::Nullable(&Shape::Scalar))],
 };
 
 static METADATA: Table = Table {
     place: "metadata",
-    fields: &[("user_id", Shape::Scalar)],
+    fields: &[("user_id", Shape::Nullable(&Shape::Scalar))],
 };
 
 /// `ttl` comes with `extended-cache-ttl-2025-04-11`.
@@ -169,7 +173,8 @@ static SYSTEM: Tags = Tags {
     variants: &[&TEXT],
 };
 
-const CACHE_FIELD: (&str, Shape) = ("cache_control", Shape::Tagged(&CACHE));
+/// Every `cache_control` the reference lists may be `null`.
+const CACHE_FIELD: (&str, Shape) = ("cache_control", Shape::Nullable(&Shape::Tagged(&CACHE)));
 
 static CITATIONS_CONFIG: Table = Table {
     place: "citations",
@@ -197,7 +202,7 @@ pub(super) static BLOCKS: Tags = Tags {
                 ("input", Shape::Data),
                 CACHE_FIELD,
                 ("caller", Shape::Tagged(&CALLER)),
-                ("toolset_name", Shape::Scalar),
+                ("toolset_name", Shape::Nullable(&Shape::Scalar)),
             ],
         ),
         &variant(
@@ -210,7 +215,7 @@ pub(super) static BLOCKS: Tags = Tags {
                 ),
                 ("is_error", Shape::Scalar),
                 ("status", Shape::Scalar),
-                ("toolset_name", Shape::Scalar),
+                ("toolset_name", Shape::Nullable(&Shape::Scalar)),
                 CACHE_FIELD,
             ],
         ),
@@ -312,7 +317,7 @@ static WEB_SEARCH_RESULTS: Tags = Tags {
             ("encrypted_content", Shape::Scalar),
             ("title", Shape::Scalar),
             ("url", Shape::Scalar),
-            ("page_age", Shape::Scalar),
+            ("page_age", Shape::Nullable(&Shape::Scalar)),
         ],
     )],
 };
@@ -361,7 +366,7 @@ static WEB_FETCH_CONTENT: Tags = Tags {
             &[
                 ("content", Shape::Tagged(&FETCHED)),
                 ("url", Shape::Scalar),
-                ("retrieved_at", Shape::Scalar),
+                ("retrieved_at", Shape::Nullable(&Shape::Scalar)),
             ],
         ),
     ],
@@ -471,7 +476,7 @@ static TEXT_EDITOR_CONTENT: Tags = Tags {
                         "file_not_found",
                     ]),
                 ),
-                ("error_message", Shape::Scalar),
+                ("error_message", Shape::Nullable(&Shape::Scalar)),
             ],
         ),
         &variant(
@@ -479,9 +484,9 @@ static TEXT_EDITOR_CONTENT: Tags = Tags {
             &[
                 ("content", Shape::Scalar),
                 ("file_type", Shape::OneOf(&["text", "image", "pdf"])),
-                ("num_lines", Shape::Scalar),
-                ("start_line", Shape::Scalar),
-                ("total_lines", Shape::Scalar),
+                ("num_lines", Shape::Nullable(&Shape::Scalar)),
+                ("start_line", Shape::Nullable(&Shape::Scalar)),
+                ("total_lines", Shape::Nullable(&Shape::Scalar)),
             ],
         ),
         &variant(
@@ -491,11 +496,11 @@ static TEXT_EDITOR_CONTENT: Tags = Tags {
         &variant(
             "text_editor_code_execution_str_replace_result",
             &[
-                ("lines", Shape::List(&Shape::Scalar)),
-                ("new_lines", Shape::Scalar),
-                ("new_start", Shape::Scalar),
-                ("old_lines", Shape::Scalar),
-                ("old_start", Shape::Scalar),
+                ("lines", Shape::Nullable(&Shape::List(&Shape::Scalar))),
+                ("new_lines", Shape::Nullable(&Shape::Scalar)),
+                ("new_start", Shape::Nullable(&Shape::Scalar)),
+                ("old_lines", Shape::Nullable(&Shape::Scalar)),
+                ("old_start", Shape::Nullable(&Shape::Scalar)),
             ],
         ),
     ],
@@ -516,7 +521,7 @@ static TOOL_SEARCH_CONTENT: Tags = Tags {
                         "execution_time_exceeded",
                     ]),
                 ),
-                ("error_message", Shape::Scalar),
+                ("error_message", Shape::Nullable(&Shape::Scalar)),
             ],
         ),
         &variant(
@@ -550,7 +555,10 @@ static TEXT: Variant = variant(
     &[
         ("text", Shape::Scalar),
         CACHE_FIELD,
-        ("citations", Shape::List(&Shape::Tagged(&CITATIONS))),
+        (
+            "citations",
+            Shape::Nullable(&Shape::List(&Shape::Tagged(&CITATIONS))),
+        ),
     ],
 );
 
@@ -559,7 +567,10 @@ static IMAGE: Variant = variant(
     &[
         ("source", Shape::Tagged(&IMAGE_SOURCE)),
         CACHE_FIELD,
-        ("transformations", Shape::Object(&TRANSFORMATIONS)),
+        (
+            "transformations",
+            Shape::Nullable(&Shape::Object(&TRANSFORMATIONS)),
+        ),
     ],
 );
 
@@ -573,9 +584,12 @@ static DOCUMENT: Variant = variant(
     &[
         ("source", Shape::Tagged(&DOCUMENT_SOURCE)),
         CACHE_FIELD,
-        ("citations", Shape::Object(&CITATIONS_CONFIG)),
-        ("context", Shape::Scalar),
-        ("title", Shape::Scalar),
+        (
+            "citations",
+            Shape::Nullable(&Shape::Object(&CITATIONS_CONFIG)),
+        ),
+        ("context", Shape::Nullable(&Shape::Scalar)),
+        ("title", Shape::Nullable(&Shape::Scalar)),
     ],
 );
 
@@ -639,7 +653,7 @@ static CITATIONS: Tags = Tags {
             &[
                 ("cited_text", Shape::Scalar),
                 ("document_index", Shape::Scalar),
-                ("document_title", Shape::Scalar),
+                ("document_title", Shape::Nullable(&Shape::Scalar)),
                 ("end_char_index", Shape::Scalar),
                 ("start_char_index", Shape::Scalar),
             ],
@@ -649,7 +663,7 @@ static CITATIONS: Tags = Tags {
             &[
                 ("cited_text", Shape::Scalar),
                 ("document_index", Shape::Scalar),
-                ("document_title", Shape::Scalar),
+                ("document_title", Shape::Nullable(&Shape::Scalar)),
                 ("end_page_number", Shape::Scalar),
                 ("start_page_number", Shape::Scalar),
             ],
@@ -659,7 +673,7 @@ static CITATIONS: Tags = Tags {
             &[
                 ("cited_text", Shape::Scalar),
                 ("document_index", Shape::Scalar),
-                ("document_title", Shape::Scalar),
+                ("document_title", Shape::Nullable(&Shape::Scalar)),
                 ("end_block_index", Shape::Scalar),
                 ("start_block_index", Shape::Scalar),
             ],
@@ -672,7 +686,7 @@ static CITATIONS: Tags = Tags {
                 ("search_result_index", Shape::Scalar),
                 ("source", Shape::Scalar),
                 ("start_block_index", Shape::Scalar),
-                ("title", Shape::Scalar),
+                ("title", Shape::Nullable(&Shape::Scalar)),
             ],
         ),
         // A citation of an earlier search: its `url` is text the model quotes, not fetched.
@@ -681,7 +695,7 @@ static CITATIONS: Tags = Tags {
             &[
                 ("cited_text", Shape::Scalar),
                 ("encrypted_index", Shape::Scalar),
-                ("title", Shape::Scalar),
+                ("title", Shape::Nullable(&Shape::Scalar)),
                 ("url", Shape::Scalar),
             ],
         ),
@@ -763,16 +777,22 @@ static THINKING: Tags = Tags {
             "enabled",
             &[
                 ("budget_tokens", Shape::Scalar),
-                ("block_binding", Shape::Object(&BLOCK_BINDING)),
-                ("display", Shape::Scalar),
+                (
+                    "block_binding",
+                    Shape::Nullable(&Shape::Object(&BLOCK_BINDING)),
+                ),
+                ("display", Shape::Nullable(&Shape::Scalar)),
             ],
         ),
         &variant("disabled", &[]),
         &variant(
             "adaptive",
             &[
-                ("block_binding", Shape::Object(&BLOCK_BINDING)),
-                ("display", Shape::Scalar),
+                (
+                    "block_binding",
+                    Shape::Nullable(&Shape::Object(&BLOCK_BINDING)),
+                ),
+                ("display", Shape::Nullable(&Shape::Scalar)),
             ],
         ),
         &variant("between_tools", &[]),
@@ -781,15 +801,15 @@ static THINKING: Tags = Tags {
 
 static BLOCK_BINDING: Table = Table {
     place: "thinking.block_binding",
-    fields: &[("prefix_mismatch_behavior", Shape::Scalar)],
+    fields: &[("prefix_mismatch_behavior", Shape::Nullable(&Shape::Scalar))],
 };
 
 static OUTPUT_CONFIG: Table = Table {
     place: "output_config",
     fields: &[
-        ("effort", Shape::Scalar),
-        ("format", Shape::Tagged(&FORMAT)),
-        ("task_budget", Shape::Tagged(&TASK_BUDGET)),
+        ("effort", Shape::Nullable(&Shape::Scalar)),
+        ("format", Shape::Nullable(&Shape::Tagged(&FORMAT))),
+        ("task_budget", Shape::Nullable(&Shape::Tagged(&TASK_BUDGET))),
     ],
 };
 
@@ -802,7 +822,10 @@ static TASK_BUDGET: Tags = Tags {
     place: "task_budget",
     variants: &[&variant(
         "tokens",
-        &[("total", Shape::Scalar), ("remaining", Shape::Scalar)],
+        &[
+            ("total", Shape::Scalar),
+            ("remaining", Shape::Nullable(&Shape::Scalar)),
+        ],
     )],
 };
 
@@ -819,12 +842,18 @@ static EDITS: Tags = Tags {
         &variant(
             "clear_tool_uses_20250919",
             &[
-                ("clear_at_least", Shape::Tagged(&INPUT_TOKENS)),
+                (
+                    "clear_at_least",
+                    Shape::Nullable(&Shape::Tagged(&INPUT_TOKENS)),
+                ),
                 (
                     "clear_tool_inputs",
-                    Shape::ScalarOr(&Shape::List(&Shape::Scalar)),
+                    Shape::Nullable(&Shape::ScalarOr(&Shape::List(&Shape::Scalar))),
                 ),
-                ("exclude_tools", Shape::List(&Shape::Scalar)),
+                (
+                    "exclude_tools",
+                    Shape::Nullable(&Shape::List(&Shape::Scalar)),
+                ),
                 ("keep", Shape::Tagged(&TOOL_USES)),
                 ("trigger", Shape::Tagged(&TRIGGER)),
             ],
@@ -867,7 +896,7 @@ static THINKING_TURNS: Tags = Tags {
 const CLIENT_TOOL: &[(&str, Shape)] = &[
     ("name", Shape::Scalar),
     ALLOWED_CALLERS,
-    ("cache_control", Shape::Tagged(&CACHE)),
+    CACHE_FIELD,
     ("defer_loading", Shape::Scalar),
     ("input_examples", Shape::Data),
     ("strict", Shape::Scalar),
@@ -877,14 +906,14 @@ const CLIENT_TOOL: &[(&str, Shape)] = &[
 pub(super) static CUSTOM_TOOL: Table = Table {
     place: "tools",
     fields: &[
-        ("type", Shape::OneOf(&["custom"])),
+        ("type", Shape::Nullable(&Shape::OneOf(&["custom"]))),
         ("name", Shape::Scalar),
         ("description", Shape::Scalar),
         ("input_schema", Shape::Data),
         ALLOWED_CALLERS,
-        ("cache_control", Shape::Tagged(&CACHE)),
+        CACHE_FIELD,
         ("defer_loading", Shape::Scalar),
-        ("eager_input_streaming", Shape::Scalar),
+        ("eager_input_streaming", Shape::Nullable(&Shape::Scalar)),
         ("input_examples", Shape::Data),
         ("strict", Shape::Scalar),
     ],
@@ -905,11 +934,11 @@ pub(super) static CLIENT_TOOLS: Tags = Tags {
             &[
                 ("name", Shape::Scalar),
                 ALLOWED_CALLERS,
-                ("cache_control", Shape::Tagged(&CACHE)),
+                CACHE_FIELD,
                 ("defer_loading", Shape::Scalar),
                 ("input_examples", Shape::Data),
                 ("strict", Shape::Scalar),
-                ("max_characters", Shape::Scalar),
+                ("max_characters", Shape::Nullable(&Shape::Scalar)),
             ],
         ),
         &variant("computer_20241022", COMPUTER),
@@ -919,13 +948,13 @@ pub(super) static CLIENT_TOOLS: Tags = Tags {
             &[
                 ("name", Shape::Scalar),
                 ALLOWED_CALLERS,
-                ("cache_control", Shape::Tagged(&CACHE)),
+                CACHE_FIELD,
                 ("defer_loading", Shape::Scalar),
                 ("input_examples", Shape::Data),
                 ("strict", Shape::Scalar),
                 ("display_height_px", Shape::Scalar),
                 ("display_width_px", Shape::Scalar),
-                ("display_number", Shape::Scalar),
+                ("display_number", Shape::Nullable(&Shape::Scalar)),
                 ("enable_zoom", Shape::Scalar),
             ],
         ),
@@ -936,13 +965,13 @@ pub(super) static CLIENT_TOOLS: Tags = Tags {
 const COMPUTER: &[(&str, Shape)] = &[
     ("name", Shape::Scalar),
     ALLOWED_CALLERS,
-    ("cache_control", Shape::Tagged(&CACHE)),
+    CACHE_FIELD,
     ("defer_loading", Shape::Scalar),
     ("input_examples", Shape::Data),
     ("strict", Shape::Scalar),
     ("display_height_px", Shape::Scalar),
     ("display_width_px", Shape::Scalar),
-    ("display_number", Shape::Scalar),
+    ("display_number", Shape::Nullable(&Shape::Scalar)),
 ];
 
 /// The tools the API runs on its own servers, each allowed only while the policy opens it, and
@@ -1004,29 +1033,47 @@ pub(super) static SERVER_TOOLS: Tags = Tags {
     ],
 };
 
+/// The domain lists of the web tools, each a list or `null`.
+const DOMAINS: ((&str, Shape), (&str, Shape)) = (
+    (
+        "allowed_domains",
+        Shape::Nullable(&Shape::List(&Shape::Scalar)),
+    ),
+    (
+        "blocked_domains",
+        Shape::Nullable(&Shape::List(&Shape::Scalar)),
+    ),
+);
+
 const WEB_SEARCH: &[(&str, Shape)] = &[
     ("name", Shape::OneOf(&["web_search"])),
     ALLOWED_CALLERS,
-    ("allowed_domains", Shape::List(&Shape::Scalar)),
-    ("blocked_domains", Shape::List(&Shape::Scalar)),
+    DOMAINS.0,
+    DOMAINS.1,
     CACHE_FIELD,
     ("defer_loading", Shape::Scalar),
-    ("max_uses", Shape::Scalar),
+    ("max_uses", Shape::Nullable(&Shape::Scalar)),
     ("strict", Shape::Scalar),
-    ("user_location", Shape::Tagged(&USER_LOCATION)),
+    (
+        "user_location",
+        Shape::Nullable(&Shape::Tagged(&USER_LOCATION)),
+    ),
 ];
 
 const WEB_SEARCH_20260318: &[(&str, Shape)] = &[
     ("name", Shape::OneOf(&["web_search"])),
     ALLOWED_CALLERS,
-    ("allowed_domains", Shape::List(&Shape::Scalar)),
-    ("blocked_domains", Shape::List(&Shape::Scalar)),
+    DOMAINS.0,
+    DOMAINS.1,
     CACHE_FIELD,
     ("defer_loading", Shape::Scalar),
-    ("max_uses", Shape::Scalar),
+    ("max_uses", Shape::Nullable(&Shape::Scalar)),
     ("response_inclusion", Shape::OneOf(&["full", "excluded"])),
     ("strict", Shape::Scalar),
-    ("user_location", Shape::Tagged(&USER_LOCATION)),
+    (
+        "user_location",
+        Shape::Nullable(&Shape::Tagged(&USER_LOCATION)),
+    ),
 ];
 
 static USER_LOCATION: Tags = Tags {
@@ -1034,10 +1081,10 @@ static USER_LOCATION: Tags = Tags {
     variants: &[&variant(
         "approximate",
         &[
-            ("city", Shape::Scalar),
-            ("country", Shape::Scalar),
-            ("region", Shape::Scalar),
-            ("timezone", Shape::Scalar),
+            ("city", Shape::Nullable(&Shape::Scalar)),
+            ("country", Shape::Nullable(&Shape::Scalar)),
+            ("region", Shape::Nullable(&Shape::Scalar)),
+            ("timezone", Shape::Nullable(&Shape::Scalar)),
         ],
     )],
 };
@@ -1045,45 +1092,54 @@ static USER_LOCATION: Tags = Tags {
 const WEB_FETCH: &[(&str, Shape)] = &[
     ("name", Shape::OneOf(&["web_fetch"])),
     ALLOWED_CALLERS,
-    ("allowed_domains", Shape::List(&Shape::Scalar)),
-    ("blocked_domains", Shape::List(&Shape::Scalar)),
+    DOMAINS.0,
+    DOMAINS.1,
     CACHE_FIELD,
-    ("citations", Shape::Object(&CITATIONS_CONFIG)),
+    (
+        "citations",
+        Shape::Nullable(&Shape::Object(&CITATIONS_CONFIG)),
+    ),
     ("defer_loading", Shape::Scalar),
-    ("max_content_tokens", Shape::Scalar),
-    ("max_uses", Shape::Scalar),
+    ("max_content_tokens", Shape::Nullable(&Shape::Scalar)),
+    ("max_uses", Shape::Nullable(&Shape::Scalar)),
     ("strict", Shape::Scalar),
-    ("url_sources", Shape::Object(&URL_SOURCES)),
+    ("url_sources", Shape::Nullable(&Shape::Object(&URL_SOURCES))),
 ];
 
 const WEB_FETCH_20260309: &[(&str, Shape)] = &[
     ("name", Shape::OneOf(&["web_fetch"])),
     ALLOWED_CALLERS,
-    ("allowed_domains", Shape::List(&Shape::Scalar)),
-    ("blocked_domains", Shape::List(&Shape::Scalar)),
+    DOMAINS.0,
+    DOMAINS.1,
     CACHE_FIELD,
-    ("citations", Shape::Object(&CITATIONS_CONFIG)),
+    (
+        "citations",
+        Shape::Nullable(&Shape::Object(&CITATIONS_CONFIG)),
+    ),
     ("defer_loading", Shape::Scalar),
-    ("max_content_tokens", Shape::Scalar),
-    ("max_uses", Shape::Scalar),
+    ("max_content_tokens", Shape::Nullable(&Shape::Scalar)),
+    ("max_uses", Shape::Nullable(&Shape::Scalar)),
     ("strict", Shape::Scalar),
-    ("url_sources", Shape::Object(&URL_SOURCES)),
+    ("url_sources", Shape::Nullable(&Shape::Object(&URL_SOURCES))),
     ("use_cache", Shape::Scalar),
 ];
 
 const WEB_FETCH_20260318: &[(&str, Shape)] = &[
     ("name", Shape::OneOf(&["web_fetch"])),
     ALLOWED_CALLERS,
-    ("allowed_domains", Shape::List(&Shape::Scalar)),
-    ("blocked_domains", Shape::List(&Shape::Scalar)),
+    DOMAINS.0,
+    DOMAINS.1,
     CACHE_FIELD,
-    ("citations", Shape::Object(&CITATIONS_CONFIG)),
+    (
+        "citations",
+        Shape::Nullable(&Shape::Object(&CITATIONS_CONFIG)),
+    ),
     ("defer_loading", Shape::Scalar),
-    ("max_content_tokens", Shape::Scalar),
-    ("max_uses", Shape::Scalar),
+    ("max_content_tokens", Shape::Nullable(&Shape::Scalar)),
+    ("max_uses", Shape::Nullable(&Shape::Scalar)),
     ("response_inclusion", Shape::OneOf(&["full", "excluded"])),
     ("strict", Shape::Scalar),
-    ("url_sources", Shape::Object(&URL_SOURCES)),
+    ("url_sources", Shape::Nullable(&Shape::Object(&URL_SOURCES))),
     ("use_cache", Shape::Scalar),
 ];
 
