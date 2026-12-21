@@ -1,0 +1,520 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://foldbots.dev/schema/foldies/motion.schema.json",
+  "title": "The Foldies' motion table",
+  "description": "Every state, reaction, modifier and temperament of the approved motion study. Times in ms; channel units in `units` and `channels`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "units",
+    "channels",
+    "eyeShapes",
+    "limits",
+    "curves",
+    "springs",
+    "flip",
+    "blink",
+    "smallAmp",
+    "guided",
+    "temperaments",
+    "states",
+    "reactions",
+    "modifiers"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "units": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "channels": {
+      "description": "Every numeric channel, in the order fixtures list them, with its unit and the range the engine clamps the summed value to.",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/name"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["unit", "min", "max", "about"],
+        "properties": {
+          "unit": {
+            "type": "string"
+          },
+          "min": {
+            "type": "number"
+          },
+          "max": {
+            "type": "number"
+          },
+          "about": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "eyeShapes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/name"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reactions"],
+      "properties": {
+        "reactions": {
+          "description": "How many reactions can play at once.",
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "curves": {
+      "description": "Cubic Bézier easing curves, as CSS cubic-bezier(x1, y1, x2, y2).",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/name"
+      },
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "minItems": 4,
+        "maxItems": 4
+      }
+    },
+    "springs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pose", "gaze", "jelly"],
+      "properties": {
+        "pose": {
+          "$ref": "#/$defs/spring"
+        },
+        "gaze": {
+          "$ref": "#/$defs/spring"
+        },
+        "jelly": {
+          "$ref": "#/$defs/spring"
+        }
+      }
+    },
+    "flip": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["track", "swapAt"],
+      "properties": {
+        "track": {
+          "$ref": "#/$defs/numberTrack"
+        },
+        "swapAt": {
+          "$ref": "#/$defs/ms"
+        }
+      }
+    },
+    "blink": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["interval", "tracks"],
+      "properties": {
+        "interval": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ms"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "tracks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/numberTrack"
+          }
+        }
+      }
+    },
+    "smallAmp": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "guided": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "longPressMs",
+        "longPressLean",
+        "tapWindowMs",
+        "dragThresholdPx",
+        "scrollThreshold",
+        "boredom"
+      ],
+      "properties": {
+        "longPressMs": {
+          "$ref": "#/$defs/ms"
+        },
+        "longPressLean": {
+          "type": "number"
+        },
+        "tapWindowMs": {
+          "$ref": "#/$defs/ms"
+        },
+        "dragThresholdPx": {
+          "type": "number",
+          "minimum": 0
+        },
+        "scrollThreshold": {
+          "type": "number",
+          "minimum": 0
+        },
+        "boredom": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["demo", "app"],
+          "properties": {
+            "demo": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ms"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "app": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ms"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            }
+          }
+        }
+      }
+    },
+    "temperaments": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/name"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["amp", "pace", "spring", "tapsToDizzy", "lean", "patience", "variants"],
+        "properties": {
+          "amp": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "pace": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "spring": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "tapsToDizzy": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "lean": {
+            "type": "number",
+            "minimum": 0
+          },
+          "patience": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "variants": {
+            "type": "object",
+            "propertyNames": {
+              "$ref": "#/$defs/name"
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/name"
+            }
+          }
+        }
+      }
+    },
+    "states": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/name"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pose", "eyes", "mouth", "fold", "cycle", "entry"],
+        "properties": {
+          "pose": {
+            "$ref": "#/$defs/pose"
+          },
+          "eyes": {
+            "$ref": "#/$defs/name"
+          },
+          "mouth": {
+            "enum": ["dot", null]
+          },
+          "fold": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["color", "sign"],
+            "properties": {
+              "color": {
+                "$ref": "#/$defs/name"
+              },
+              "sign": {
+                "oneOf": [{"$ref": "#/$defs/name"}, {"type": "null"}]
+              }
+            }
+          },
+          "cycle": {
+            "oneOf": [{"$ref": "#/$defs/cycle"}, {"type": "null"}]
+          },
+          "entry": {
+            "oneOf": [{"type": "array", "items": {"$ref": "#/$defs/track"}}, {"type": "null"}]
+          }
+        }
+      }
+    },
+    "reactions": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/name"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["group", "duration", "cooldown", "tracks", "reduced"],
+        "properties": {
+          "group": {
+            "$ref": "#/$defs/group"
+          },
+          "duration": {
+            "$ref": "#/$defs/ms"
+          },
+          "cooldown": {
+            "$ref": "#/$defs/ms"
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/track"
+            }
+          },
+          "reduced": {
+            "oneOf": [{"$ref": "#/$defs/reducedPose"}, {"type": "null"}]
+          },
+          "distance": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
+        }
+      }
+    },
+    "modifiers": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/name"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["group", "pose", "eyes", "cycle", "enter", "leave", "reduced"],
+        "properties": {
+          "group": {
+            "$ref": "#/$defs/group"
+          },
+          "pose": {
+            "$ref": "#/$defs/pose"
+          },
+          "eyes": {
+            "oneOf": [{"$ref": "#/$defs/name"}, {"type": "null"}]
+          },
+          "cycle": {
+            "oneOf": [{"$ref": "#/$defs/cycle"}, {"type": "null"}]
+          },
+          "enter": {
+            "$ref": "#/$defs/ms"
+          },
+          "leave": {
+            "$ref": "#/$defs/ms"
+          },
+          "reduced": {
+            "$ref": "#/$defs/reducedPose"
+          },
+          "onlyIn": {
+            "$ref": "#/$defs/name"
+          },
+          "fixedGaze": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "silencesStateCycle": {
+            "type": "boolean"
+          },
+          "statePace": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][A-Za-z0-9]*$"
+    },
+    "ms": {
+      "type": "number",
+      "minimum": 0
+    },
+    "group": {
+      "enum": ["base", "delight", "inform"]
+    },
+    "spring": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["k", "c"],
+      "properties": {
+        "k": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "c": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "pose": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/name"
+      },
+      "additionalProperties": {
+        "type": "number"
+      }
+    },
+    "numberKey": {
+      "description": "[time, value] or [time, value, curve]: the curve leads into this key.",
+      "oneOf": [
+        {"type": "array", "prefixItems": [{"$ref": "#/$defs/ms"}, {"type": "number"}], "minItems": 2, "maxItems": 2, "items": false},
+        {
+          "type": "array",
+          "prefixItems": [{"$ref": "#/$defs/ms"}, {"type": "number"}, {"$ref": "#/$defs/name"}],
+          "minItems": 3,
+          "maxItems": 3,
+          "items": false
+        }
+      ]
+    },
+    "numberTrack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["channel", "keys"],
+      "properties": {
+        "channel": {
+          "$ref": "#/$defs/name",
+          "not": {
+            "const": "eyeShape"
+          }
+        },
+        "keys": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/numberKey"
+          },
+          "minItems": 1
+        },
+        "ease": {
+          "$ref": "#/$defs/name"
+        },
+        "fixed": {
+          "description": "Not scaled by temperament or list size.",
+          "type": "boolean"
+        },
+        "minSize": {
+          "description": "Dropped below this size in px.",
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "shapeTrack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["channel", "keys"],
+      "properties": {
+        "channel": {
+          "const": "eyeShape"
+        },
+        "keys": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "prefixItems": [{"$ref": "#/$defs/ms"}, {"oneOf": [{"$ref": "#/$defs/name"}, {"type": "null"}]}],
+            "minItems": 2,
+            "maxItems": 2,
+            "items": false
+          }
+        }
+      }
+    },
+    "track": {
+      "oneOf": [{"$ref": "#/$defs/numberTrack"}, {"$ref": "#/$defs/shapeTrack"}]
+    },
+    "cycle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["period", "tracks"],
+      "properties": {
+        "period": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "reducedFrame": {
+          "$ref": "#/$defs/ms"
+        },
+        "tracks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/track"
+          }
+        }
+      }
+    },
+    "reducedPose": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pose"],
+      "properties": {
+        "pose": {
+          "$ref": "#/$defs/pose"
+        },
+        "eyes": {
+          "$ref": "#/$defs/name"
+        },
+        "duration": {
+          "$ref": "#/$defs/ms"
+        }
+      }
+    }
+  }
+}

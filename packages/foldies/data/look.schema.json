@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://foldbots.dev/schema/foldies/look.schema.json",
+  "title": "The closed sets of a Foldie's look",
+  "description": "Every value a stored look may hold, per part, in display order.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "parts", "maxJsonBytes"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "description": "The look's `version` field must equal this.",
+      "const": 1
+    },
+    "parts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["shape", "paint", "eyes", "mouth", "cheek", "temperament"],
+      "properties": {
+        "shape": {
+          "$ref": "#/$defs/set"
+        },
+        "paint": {
+          "$ref": "#/$defs/set"
+        },
+        "eyes": {
+          "$ref": "#/$defs/set"
+        },
+        "mouth": {
+          "$ref": "#/$defs/set"
+        },
+        "cheek": {
+          "$ref": "#/$defs/set"
+        },
+        "temperament": {
+          "$ref": "#/$defs/set"
+        }
+      }
+    },
+    "maxJsonBytes": {
+      "description": "A stored look larger than this many UTF-8 bytes is refused before parsing.",
+      "type": "integer",
+      "minimum": 64
+    }
+  },
+  "$defs": {
+    "set": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][A-Za-z0-9]*$"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    }
+  }
+}

@@ -1,11 +1,6 @@
-import type { TemperamentKey } from './motion/types.ts';
+import { cheeks, eyeStyles, mouths, paints, shapes, temperaments } from './generated/look.ts';
 
-export const shapes = ['sprout', 'cat', 'wave', 'flame', 'clover', 'bolt', 'curl'] as const;
-export const paints = ['iris', 'peach', 'mint', 'sky', 'leaf', 'sun', 'pitanga', 'sand', 'grape', 'ice'] as const;
-export const eyeStyles = ['sparkle', 'moon', 'star', 'seed'] as const;
-export const mouths = ['smile', 'double', 'dot', 'none'] as const;
-export const cheeks = ['dashes', 'freckles', 'spot', 'heart', 'plain'] as const;
-export const temperaments = ['calm', 'shy', 'lively', 'curious'] as const satisfies readonly TemperamentKey[];
+export { cheeks, eyeStyles, lookCount, mouths, paints, shapes, temperaments } from './generated/look.ts';
 
 export type Shape = (typeof shapes)[number];
 export type Paint = (typeof paints)[number];
@@ -80,6 +75,3 @@ export function lookToJson(look: FoldieLook): string {
     temperament: look.temperament,
   });
 }
-
-/** Every visual combination times every temperament. */
-export const lookCount = Object.values(lookParts).reduce((n, values) => n * values.length, 1);

@@ -1,36 +1,19 @@
-export const numericChannels = [
-  'bodyX', 'bodyY', 'bodyScaleX', 'bodyScaleY', 'bodyTilt', 'bodySpin',
-  'faceX', 'faceY', 'gazeX', 'gazeY', 'gazeAvert', 'rightEyeX', 'rightEyeY',
-  'eyeOpen', 'eyeSize', 'eyeSpin', 'mouthCurve', 'mouthOpen', 'mouthX', 'blush',
-  'foldOpen', 'foldPeek', 'foldClose', 'signTilt', 'signScale', 'signY', 'signPhase',
-  'pauseTint', 'fxSleep', 'fxSweat', 'fxHeart', 'fxSparkle',
-] as const;
+import type { geometryData } from '../generated/geometry.ts';
+import { eyeShapes, modifierKeys, numericChannels, reactionKeys, stateKeys } from '../generated/keys.ts';
+import type { temperaments } from '../generated/look.ts';
+import type { motionData } from '../generated/motion.ts';
+
+export { eyeShapes, modifierKeys, numericChannels, reactionKeys, stateKeys };
 export type NumericChannel = (typeof numericChannels)[number];
-
-export const stateKeys = [
-  'idle', 'thinking', 'working', 'writing', 'awaitingApproval', 'asking', 'done', 'paused', 'error', 'rateLimited',
-] as const;
 export type FoldieState = (typeof stateKeys)[number];
-
-export const reactionKeys = [
-  'arrive', 'arriveShy', 'tap', 'dizzy', 'shakeOff', 'released', 'typingPause', 'received', 'seek', 'wake',
-  'allCaps', 'erasedAll', 'pastedLong', 'attached', 'stroke', 'thanked', 'mentioned', 'approved', 'declined',
-  'failedAgain', 'streak', 'sendsNote', 'calledInChannel', 'wokeByRoutine', 'reconnected', 'welcomeBack',
-  'hasNews', 'noticesNeighbour',
-] as const;
 export type Reaction = (typeof reactionKeys)[number];
-
-export const modifierKeys = [
-  'typing', 'petting', 'pettingMelt', 'pettingGiggle', 'dragged', 'drowsy', 'asleep', 'forgotten', 'longTask',
-  'asksForHelp', 'contextFull',
-] as const;
 export type Modifier = (typeof modifierKeys)[number];
-
-export type EyeShape = 'open' | 'happy' | 'sleepy' | 'cross' | 'squeeze' | 'spiral';
-export type CurveName = 'linear' | 'smooth' | 'out' | 'in' | 'overshoot';
-export type FoldColor = 'cream' | 'lime' | 'green' | 'gray' | 'red';
-export type Sign = 'dots' | 'exclamation' | 'question' | 'check' | 'bars' | 'cross' | 'bubble' | 'lines' | 'hourglass';
-export type TemperamentKey = 'calm' | 'shy' | 'lively' | 'curious';
+export type EyeShape = (typeof eyeShapes)[number];
+export type CurveName = keyof typeof motionData.curves;
+/** The look's temperaments: the motion table must define each. */
+export type TemperamentKey = (typeof temperaments)[number];
+export type FoldColor = keyof typeof geometryData.foldColors;
+export type Sign = keyof typeof geometryData.signs;
 
 export type Pose = Partial<Record<NumericChannel, number>>;
 export type NumberKey = readonly [number, number] | readonly [number, number, CurveName];
@@ -96,11 +79,21 @@ export interface Temperament {
   readonly variants: Partial<Record<Reaction | Modifier, Reaction | Modifier>>;
 }
 
+export interface Channel {
+  readonly unit: string;
+  readonly min: number;
+  readonly max: number;
+  readonly about: string;
+}
+
 export interface MotionTable {
+  readonly units: Readonly<Record<string, string>>;
+  /** Every numeric channel with its unit and the range the engine clamps its sum to. */
+  readonly channels: Record<NumericChannel, Channel>;
+  readonly eyeShapes: readonly EyeShape[];
+  readonly limits: { readonly reactions: number };
   readonly curves: Record<CurveName, readonly [number, number, number, number]>;
   readonly springs: Record<'pose' | 'gaze' | 'jelly', { readonly k: number; readonly c: number }>;
-  readonly foldColors: Record<FoldColor, string>;
-  readonly fold: { readonly rest: readonly number[]; readonly open: readonly number[] };
   readonly flip: { readonly track: NumberTrack; readonly swapAt: number };
   readonly blink: { readonly interval: readonly [number, number]; readonly tracks: readonly NumberTrack[] };
   readonly smallAmp: number;

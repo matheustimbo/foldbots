@@ -24,7 +24,7 @@ if (look.ok) <Foldie look={look.look} state="working" name="Bento" size={48} />;
 
 ## Motion and performance
 
-`src/motion/table.ts` is the motion study as data: curves, springs, every state's pose and cycle, every reaction and modifier, and the four temperaments. `FoldieEngine` sums them per channel and is pure, so the unit tests drive it with a hand-made clock. One shared animation loop paints every avatar: it reads layout for all of them before any writes, writes only attributes that changed, skips avatars at rest, and stops for avatars off screen and while the tab is hidden. Under `prefers-reduced-motion`, or with `reducedMotion`, each state holds its still frame and only reactions with a still pose show.
+`data/motion.json` is the motion study as data: curves, springs, every channel with its unit and range, every state's pose and cycle, every reaction and modifier, and the four temperaments. `data/geometry.json` holds the shapes and colours and `data/look.json` the look's closed sets. Each has a JSON Schema beside it. TypeScript reads them through `src/generated/`, which `pnpm run data` writes and `pnpm run check` keeps in step. `FoldieEngine` sums them per channel and is pure, so the unit tests drive it with a hand-made clock. One shared animation loop paints every avatar: it reads layout for all of them before any writes, writes only attributes that changed, skips avatars at rest, and stops for avatars off screen and while the tab is hidden. Under `prefers-reduced-motion`, or with `reducedMotion`, each state holds its still frame and only reactions with a still pose show.
 
 ## Commands
 
