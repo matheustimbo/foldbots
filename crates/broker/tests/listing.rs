@@ -152,3 +152,21 @@ async fn an_unfiltered_listing_the_engine_fails_on_entirely_is_refused() {
     assert_eq!(verdicts, [Verdict::Refused(Reason::EngineFailed)]);
     assert_eq!(lab.engine.listed().len(), 2);
 }
+
+/// An unfiltered listing whose deadline passes on one project asks the engine for no other: no
+/// time is left for them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listing_past_its_deadline_asks_for_no_more_projects() {
+    let timing = broker::Timing {
+        call_deadline: std::time::Duration::from_millis(100),
+        ..broker::Timing::default()
+    };
+    let mut lab = Lab::with_timing(&strict_policy(1, 2), timing);
+    // Held and never released.
+    let _hold = lab.engine.hold_next_listing();
+    let bot = Client::new(&lab.exit_socket("green"));
+    assert_eq!(bot.tool("thread_list", json!({})).await.allowed(), None);
+    let verdicts: Vec<_> = lab.broker.decisions().iter().map(|d| d.verdict).collect();
+    assert_eq!(verdicts, [Verdict::Refused(Reason::Deadline)]);
+    assert_eq!(lab.engine.listed(), [project("p-common")]);
+}

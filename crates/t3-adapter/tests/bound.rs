@@ -19,9 +19,14 @@ use node::ToolsEndpoint;
 use serde_json::{Value, json};
 use t3_adapter::T3Client;
 use t3_adapter::cli::T3Cli;
+use t3_adapter::command::ModelSelection;
 use t3_adapter::engine::T3Engine;
+use t3_adapter::ids::ProviderInstanceId;
 use tokio::sync::{Notify, mpsc};
 use tokio_tungstenite::tungstenite::Message;
+
+type Request = http::Request<bytes::Bytes>;
+type MakeCall = fn() -> Request;
 
 /// What the stand-in spends on each request.
 const WORK: Duration = Duration::from_millis(50);
@@ -75,13 +80,18 @@ async fn server(serves: Serves) -> (T3Client, Seen) {
         let seen = shared.clone();
         async move {
             let (mut sink, mut source) = ws.split();
-            let (queue, mut work) = mpsc::unbounded_channel::<(String, Value)>();
+            let (queue, mut work) = mpsc::unbounded_channel::<Value>();
             let worker = {
                 let seen = seen.clone();
                 tokio::spawn(async move {
-                    while let Some((id, payload)) = work.recv().await {
+                    while let Some(frame) = work.recv().await {
                         tokio::time::sleep(WORK).await;
-                        let reply = success(&id, projection(&payload));
+                        let id = frame["id"].as_str().unwrap_or_default();
+                        let value = match frame["tag"].as_str() {
+                            Some("orchestration.dispatchCommand") => json!({ "sequence": 1 }),
+                            _ => projection(&frame["payload"]),
+                        };
+                        let reply = success(id, value);
                         seen.in_flight.fetch_sub(1, Ordering::SeqCst);
                         if sink.send(Message::text(reply.to_string())).await.is_err() {
                             return;
@@ -105,8 +115,7 @@ async fn server(serves: Serves) -> (T3Client, Seen) {
                 let now = seen.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
                 seen.most.fetch_max(now, Ordering::SeqCst);
                 if serves == Serves::Serially {
-                    let id = frame["id"].as_str().unwrap_or_default().to_owned();
-                    let _ = queue.send((id, frame["payload"].clone()));
+                    let _ = queue.send(frame);
                 }
             }
             worker.abort();
@@ -119,14 +128,15 @@ async fn server(serves: Serves) -> (T3Client, Seen) {
     (client, seen)
 }
 
-/// Green reads `p-green`, blue reads `p-blue`, and grey reads nothing and has no budget.
+/// Green reads and launches in `p-green`, blue reads `p-blue`, and grey reads nothing and has no
+/// budget.
 fn broker_over<E: Engine>(engine: E) -> (Broker<E>, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
     let policy = dir.path().join("policy.json");
     std::fs::write(
         &policy,
         r#"{"format":1,"revision":1,"bots":{
-            "green":{"launch_budget":0,"projects":{"p-green":["read"]}},
+            "green":{"launch_budget":1000,"projects":{"p-green":["read","launch"]}},
             "blue":{"launch_budget":0,"projects":{"p-blue":["read"]}},
             "grey":{"launch_budget":0,"projects":{"p-green":[]}}}}"#,
     )
@@ -137,15 +147,22 @@ fn broker_over<E: Engine>(engine: E) -> (Broker<E>, tempfile::TempDir) {
 }
 
 fn engine(client: T3Client) -> T3Engine {
-    // Reads use the socket only; this `t3` is never run.
+    let runs_as = HashMap::from([(
+        BotId::new("green"),
+        ModelSelection {
+            instance_id: ProviderInstanceId::new("claudeAgent_green"),
+            model: "claude-haiku-5-5".into(),
+        },
+    )]);
+    // Reads and launches use the socket only; this `t3` is never run.
     T3Engine::new(
         client,
         T3Cli::new("/nonexistent/t3", "/nonexistent"),
-        HashMap::new(),
+        runs_as,
     )
 }
 
-fn tool(name: &str, arguments: Value) -> http::Request<bytes::Bytes> {
+fn tool(name: &str, arguments: Value) -> Request {
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
                        "params": { "name": name, "arguments": arguments } });
     http::Request::post("/mcp")
@@ -155,23 +172,43 @@ fn tool(name: &str, arguments: Value) -> http::Request<bytes::Bytes> {
         .expect("request")
 }
 
-fn read(thread: &str) -> http::Request<bytes::Bytes> {
+fn read(thread: &str) -> Request {
     tool("thread_read", json!({ "threadId": thread }))
 }
 
-/// Sends `bot`'s read of `t-green` and hangs up once the server has its request. `false` when
-/// the call ended first, as a refusal before the engine does.
-async fn hang_up<E: Engine>(broker: &Broker<E>, bot: &BotId, seen: &Seen) -> bool {
+fn launch() -> Request {
+    tool(
+        "thread_launch",
+        json!({ "projectId": "p-green", "prompt": "x" }),
+    )
+}
+
+/// Sends `call` as `bot` and hangs up once the server has `requests` new requests from it:
+/// 1 hangs up at a read's locate or a launch's first command, 2 at the read's fetch or the
+/// launch's second command. `false` when the call ended first, as a refusal before the engine
+/// does.
+async fn hang_up_after<E: Engine>(
+    broker: &Broker<E>,
+    bot: &BotId,
+    seen: &Seen,
+    call: Request,
+    requests: usize,
+) -> bool {
     let before = seen.received();
-    let call = broker.call(bot, read("t-green"));
+    let call = broker.call(bot, call);
     tokio::select! {
         _ = call => false,
         () = async {
-            while seen.received() == before {
+            while seen.received() < before + requests {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
         } => true,
     }
+}
+
+/// Hangs up on a read of `t-green` once its first request reached the server.
+async fn hang_up<E: Engine>(broker: &Broker<E>, bot: &BotId, seen: &Seen) -> bool {
+    hang_up_after(broker, bot, seen, read("t-green"), 1).await
 }
 
 fn refused<E: Engine>(broker: &Broker<E>, bot: &str, reason: Reason) -> usize {
@@ -183,7 +220,11 @@ fn refused<E: Engine>(broker: &Broker<E>, bot: &str, reason: Reason) -> usize {
 }
 
 async fn until(what: &str, done: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    until_within(what, Duration::from_secs(10), done).await;
+}
+
+async fn until_within(what: &str, within: Duration, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + within;
     while !done() {
         assert!(Instant::now() < deadline, "never: {what}");
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -195,19 +236,33 @@ async fn hang_ups_never_put_more_than_the_bound_of_one_bot_in_flight() {
     let (client, seen) = server(Serves::Serially).await;
     let (broker, _dir) = broker_over(engine(client));
     let green = BotId::new("green");
-    for _ in 0..60 {
-        hang_up(&broker, &green, &seen).await;
+    let phases: [(&str, MakeCall, usize); 4] = [
+        ("a read's locate", || read("t-green"), 1),
+        ("a read's fetch", || read("t-green"), 2),
+        ("a launch's first command", launch, 1),
+        ("a launch's second command", launch, 2),
+    ];
+    for (phase, call, requests) in phases {
+        for _ in 0..30 {
+            hang_up_after(&broker, &green, &seen, call(), requests).await;
+        }
+        assert!(
+            seen.most() <= MAX_ENGINE_CALLS_PER_BOT,
+            "{} requests of one bot in flight at the server, hanging up at {phase}",
+            seen.most()
+        );
+        until("the server is idle", || seen.in_flight() == 0).await;
+        // Every answer is in: the bot has its slots back.
+        assert!(
+            hang_up(&broker, &green, &seen).await,
+            "a slot is still held after {phase}"
+        );
+        until("the server is idle", || seen.in_flight() == 0).await;
     }
-    assert!(
-        seen.most() <= MAX_ENGINE_CALLS_PER_BOT,
-        "{} requests of one bot in flight at the server",
-        seen.most()
-    );
     assert!(
         refused(&broker, "green", Reason::Busy) > 0,
         "the bound never held a call back"
     );
-    until("the server is idle", || seen.in_flight() == 0).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -295,7 +350,7 @@ async fn an_interrupt_never_answered_gives_its_slot_back_after_the_grace() {
     assert!(!hang_up(&broker, &green, &seen).await, "past the bound");
     assert_eq!(refused(&broker, "green", Reason::Busy), 1);
     assert_eq!(client.unanswered_interrupts(), 0);
-    until("the slots come back", || {
+    until_within("the slots come back", GRACE * 5, || {
         client.unanswered_interrupts() == 4
     })
     .await;

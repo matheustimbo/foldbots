@@ -40,6 +40,14 @@ fn names_the_engine(line: &str) -> bool {
     })
 }
 
+/// The paths of `list`, under `crates`, that are not files.
+fn missing<'a>(crates: &Path, list: &[&'a str]) -> Vec<&'a str> {
+    list.iter()
+        .copied()
+        .filter(|path| !crates.join(path).is_file())
+        .collect()
+}
+
 fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -89,6 +97,15 @@ fn the_rule_finds_the_engine_and_nothing_else() {
 }
 
 #[test]
+fn a_missing_path_on_the_list_is_found() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the crates directory");
+    let list = ["broker/src/lib.rs", "broker/src/gone.rs", "broker/src"];
+    assert_eq!(missing(crates, &list), ["broker/src/gone.rs", "broker/src"]);
+}
+
+#[test]
 fn no_neutral_crate_names_the_engine() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -99,10 +116,7 @@ fn no_neutral_crate_names_the_engine() {
     }
     assert!(!files.is_empty());
     // A stale entry would let a file of that name name the engine again unseen.
-    let missing: Vec<&str> = NAMED_BEFORE_THE_RULE
-        .into_iter()
-        .filter(|path| !crates.join(path).is_file())
-        .collect();
+    let missing = missing(crates, &NAMED_BEFORE_THE_RULE);
     assert!(
         missing.is_empty(),
         "on the list but missing, drop them: {missing:?}"
