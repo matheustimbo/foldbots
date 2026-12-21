@@ -215,20 +215,58 @@ fn timing_outside_its_range_is_refused_at_open() {
         let opened = broker::Broker::open(&path, support::FakeEngine::new(), timing);
         assert_eq!(opened.err().map(|e| e.field), Some(field), "{timing:?}");
     }
-    let longest = Timing {
-        call_deadline: broker::MAX_WAIT,
-        keep_alive: broker::MAX_WAIT,
-    };
-    assert!(broker::Broker::open(&path, support::FakeEngine::new(), longest).is_ok());
+    let just_over = broker::MAX_WAIT + Duration::from_nanos(1);
+    let just_under = broker::MIN_WAIT - Duration::from_nanos(1);
+    for wait in [just_over, just_under, Duration::from_nanos(1)] {
+        for (timing, field) in [
+            (
+                Timing {
+                    keep_alive: wait,
+                    ..ok
+                },
+                "keep_alive",
+            ),
+            (
+                Timing {
+                    call_deadline: wait,
+                    ..ok
+                },
+                "call_deadline",
+            ),
+        ] {
+            let opened = broker::Broker::open(&path, support::FakeEngine::new(), timing);
+            assert_eq!(opened.err().map(|e| e.field), Some(field), "{timing:?}");
+        }
+    }
+    for wait in [broker::MIN_WAIT, broker::MAX_WAIT] {
+        let edge = Timing {
+            call_deadline: wait,
+            keep_alive: wait,
+        };
+        assert!(
+            broker::Broker::open(&path, support::FakeEngine::new(), edge).is_ok(),
+            "{edge:?}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_authorization_too_long_for_the_clock_is_refused() {
+async fn an_authorization_too_long_for_the_clock_or_with_no_time_is_refused() {
     let lab = Lab::new(&strict_policy(1, 0));
+    let green = BotId::new("green");
+    assert_eq!(
+        lab.broker.authorize(&green, own_launch("x"), Duration::MAX),
+        Err(AuthorizeError::TooLong)
+    );
     assert_eq!(
         lab.broker
-            .authorize(&BotId::new("green"), own_launch("x"), Duration::MAX),
-        Err(AuthorizeError::TooLong)
+            .authorize(&green, own_launch("x"), Duration::ZERO),
+        Err(AuthorizeError::NoTime)
+    );
+    assert!(
+        lab.broker
+            .authorize(&green, own_launch("x"), Duration::from_nanos(1))
+            .is_ok()
     );
 }
 

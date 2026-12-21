@@ -42,17 +42,22 @@ pub struct Timing {
 
 /// The longest [`Timing::call_deadline`] and [`Timing::keep_alive`] a broker takes: one hour.
 pub const MAX_WAIT: Duration = Duration::from_secs(3600);
+/// The shortest [`Timing::call_deadline`] and [`Timing::keep_alive`] a broker takes: ten
+/// milliseconds. Shorter is a mistake, not a setting: a deadline under it fails engine calls
+/// that would have answered, and a keep-alive under it writes to each waiting socket hundreds of
+/// times a second.
+pub const MIN_WAIT: Duration = Duration::from_millis(10);
 
-/// A [`Timing`] field outside its range: more than zero and at most [`MAX_WAIT`].
+/// A [`Timing`] field outside its range: at least [`MIN_WAIT`] and at most [`MAX_WAIT`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("Timing::{field} must be more than zero and at most {MAX_WAIT:?}")]
+#[error("Timing::{field} must be at least {MIN_WAIT:?} and at most {MAX_WAIT:?}")]
 pub struct InvalidTiming {
     pub field: &'static str,
 }
 
 impl Timing {
     fn check(&self) -> Result<(), InvalidTiming> {
-        let fits = |wait: Duration| !wait.is_zero() && wait <= MAX_WAIT;
+        let fits = |wait: Duration| (MIN_WAIT..=MAX_WAIT).contains(&wait);
         if !fits(self.call_deadline) {
             return Err(InvalidTiming {
                 field: "call_deadline",
@@ -132,6 +137,8 @@ pub enum AuthorizeError {
     Full,
     #[error("the authorization's lifetime does not fit the clock")]
     TooLong,
+    #[error("the authorization's lifetime is zero")]
+    NoTime,
 }
 
 /// What a checked call still has to do once the lock is released.
@@ -219,7 +226,8 @@ impl<E: Engine> Broker<E> {
     }
 
     /// The owner allows `bot` one launch with exactly these values, until `valid_for` passes.
-    /// The bot must reach the project under the current policy. Hand the id to the bot.
+    /// The bot must reach the project under the current policy, and `valid_for` must not be zero.
+    /// Hand the id to the bot.
     pub fn authorize(
         &self,
         bot: &BotId,
@@ -233,6 +241,9 @@ impl<E: Engine> Broker<E> {
             .is_some_and(|policy| policy.reaches(bot, &launch.project));
         if !reaches {
             return Err(AuthorizeError::NoAccess);
+        }
+        if valid_for.is_zero() {
+            return Err(AuthorizeError::NoTime);
         }
         let until = Instant::now()
             .checked_add(valid_for)

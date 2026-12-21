@@ -122,7 +122,9 @@ pub use engine::{
     Engine, EngineError, InvalidId, Launch, MAX_ID_LEN, Message, ProjectId, Role, Slot,
     ThreadEntry, ThreadId, ThreadView,
 };
-pub use gate::{AuthorizeError, Broker, InvalidTiming, MAX_ENGINE_CALLS_PER_BOT, MAX_WAIT, Timing};
+pub use gate::{
+    AuthorizeError, Broker, InvalidTiming, MAX_ENGINE_CALLS_PER_BOT, MAX_WAIT, MIN_WAIT, Timing,
+};
 pub use grant::{AuthorizationId, MAX_PENDING_AUTHORIZATIONS};
 pub use log::{
     Asked, DECISIONS_KEPT_PER_BOT, Decision, LAUNCHES_KEPT_PER_BOT, Operation, Reason, Verdict,
