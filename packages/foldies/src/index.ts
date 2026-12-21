@@ -26,5 +26,6 @@ export {
 export { modifierKeys, reactionKeys, stateKeys, type FoldieState, type Modifier, type Reaction } from './motion/types.ts';
 export { paintHex } from './geometry.ts';
 export { fallbackState, isFoldieState, stateOrFallback } from './state.ts';
+export { boundedName, nameLimit } from './names.ts';
 export { boredom, composerEdit, emptyComposer, isLongPaste, isShouting, isThanks, mentionedNames, type BoredomStage, type ComposerMemory } from './signals.ts';
 export { ptBR, type FoldieStrings } from './strings.pt-BR.ts';

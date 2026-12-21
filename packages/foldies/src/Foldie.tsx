@@ -18,6 +18,7 @@ import { motion } from './motion/table.ts';
 import type { FoldieState, Modifier, Reaction } from './motion/types.ts';
 import { createPainter, firstPaint, FoldieSkeleton, type Painter } from './paint.tsx';
 import { defaultScheduler, systemReducedMotion, type Animated, type Point, type Scheduler } from './scheduler.ts';
+import { boundedName } from './names.ts';
 import { stateOrFallback } from './state.ts';
 import { ptBR, type FoldieStrings } from './strings.pt-BR.ts';
 
@@ -34,7 +35,7 @@ export interface FoldieProps {
   readonly look: FoldieLook;
   /** An unknown state, such as one a newer server sends, draws as fallbackState. */
   readonly state: FoldieState;
-  /** The bot's name, read by assistive technology with its state. */
+  /** The bot's name, read by assistive technology with its state. Empty reads as strings.unnamed; past nameLimit it is cut. */
   readonly name: string;
   /** Edge of the square, in px. */
   readonly size: number;
@@ -50,7 +51,7 @@ export interface FoldieProps {
   readonly hovered?: boolean;
   /** full: tap, long press, petting and drag. tap: taps only, so the page still scrolls. none. */
   readonly gestures?: 'full' | 'tap' | 'none';
-  readonly strings?: Pick<FoldieStrings, 'states' | 'label'>;
+  readonly strings?: Pick<FoldieStrings, 'states' | 'label' | 'unnamed'>;
   /** A separation outline around the body in this colour, for faces that overlap. */
   readonly outline?: string | undefined;
   readonly className?: string;
@@ -308,7 +309,7 @@ export function Foldie(props: FoldieProps): ReactElement {
     wake();
   };
 
-  const label = strings.label(name, strings.states[state].name);
+  const label = strings.label(boundedName(name, strings.unnamed), strings.states[state].name);
   return (
     <svg
       ref={svgRef}

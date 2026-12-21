@@ -2,7 +2,7 @@ import { act } from 'react';
 import { createRoot, hydrateRoot, type Root } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Foldie, FoldieStack, type FoldieLook, type FoldieState, type StackBot } from '../src/index.ts';
+import { boundedName, Foldie, FoldieStack, nameLimit, type FoldieLook, type FoldieState, type StackBot } from '../src/index.ts';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -70,6 +70,21 @@ describe('<Foldie>', () => {
   });
 });
 
+describe('the label', () => {
+  it('reads a fallback for an empty name and cuts a very long one', () => {
+    render(<Foldie look={look} state="idle" name="   " size={48} reducedMotion />);
+    expect(svg().getAttribute('aria-label')).toBe('Bot sem nome, Livre');
+    render(<Foldie look={look} state="idle" name={'Bentinho '.repeat(200)} size={48} reducedMotion />);
+    const label = svg().getAttribute('aria-label')!;
+    expect(label).toMatch(/^Bentinho Bentinho .*…, Livre$/);
+    expect([...label].length).toBeLessThanOrEqual(nameLimit + ', Livre'.length);
+  });
+
+  it('never cuts a character a reader sees as one', () => {
+    expect(boundedName('👩‍💻'.repeat(50), '?', 5)).toBe('👩‍💻'.repeat(4) + '…');
+  });
+});
+
 describe('<FoldieStack>', () => {
   const bots = (n: number): StackBot[] =>
     Array.from({ length: n }, (_, i) => ({ id: String(i), name: `Bot ${i}`, look, state: 'working' as const }));
@@ -78,6 +93,24 @@ describe('<FoldieStack>', () => {
     render(<FoldieStack bots={bots(9)} background="#0E0F11" reducedMotion />);
     expect(host.querySelectorAll('svg').length).toBe(7);
     expect(host.textContent).toBe('+2');
+  });
+
+  it('reads as one group naming each shown bot and its state, and +N in words', () => {
+    render(<FoldieStack bots={[{ ...bots(1)[0]!, name: 'Íris', state: 'asking' }, ...bots(8).slice(1)]} background="#0E0F11" reducedMotion />);
+    const group = host.querySelector('[role="group"]')!;
+    expect(group.getAttribute('aria-label')).toBe(
+      'Bots em atividade: Íris, Faz uma pergunta; Bot 1, Trabalhando; Bot 2, Trabalhando; Bot 3, Trabalhando; Bot 4, Trabalhando; Bot 5, Trabalhando; Bot 6, Trabalhando',
+    );
+    const more = host.querySelector('[role="img"]')!;
+    expect(more.getAttribute('aria-label')).toBe('e mais 1 bot');
+    render(<FoldieStack bots={bots(120)} background="#0E0F11" reducedMotion />);
+    expect(host.querySelector('[role="img"]')!.getAttribute('aria-label')).toBe('e mais 113 bots');
+  });
+
+  it('keeps the group’s name short whatever the names', () => {
+    const long = bots(7).map(b => ({ ...b, name: 'x'.repeat(5000) }));
+    render(<FoldieStack bots={long} background="#0E0F11" reducedMotion />);
+    expect(host.querySelector('[role="group"]')!.getAttribute('aria-label')!.length).toBeLessThan(400);
   });
 
   it('caps the count at 99+', () => {

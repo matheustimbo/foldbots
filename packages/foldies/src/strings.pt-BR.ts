@@ -22,7 +22,14 @@ export interface FoldieStrings {
   };
   readonly partTitles: Record<'shape' | 'paint' | 'temperament' | 'eyes' | 'mouth' | 'cheek', string>;
   readonly label: (name: string, state: string) => string;
+  /** What a label reads for a bot with no name. */
+  readonly unnamed: string;
+  /** The channel strip read as one group: each shown bot with its state. */
+  readonly stack: (bots: readonly { readonly name: string; readonly state: string }[]) => string;
+  /** The visible +N, as text. */
   readonly more: (count: number) => string;
+  /** What +N reads: the exact count of the bots not shown. */
+  readonly moreLabel: (count: number) => string;
 }
 
 export const ptBR: FoldieStrings = {
@@ -303,7 +310,10 @@ export const ptBR: FoldieStrings = {
   },
   partTitles: { shape: 'Forma', paint: 'Cor', temperament: 'Temperamento', eyes: 'Olhos', mouth: 'Boca', cheek: 'Bochecha' },
   label: (name, state) => `${name}, ${state}`,
+  unnamed: 'Bot sem nome',
+  stack: bots => `Bots em atividade: ${bots.map(b => `${b.name}, ${b.state}`).join('; ')}`,
   more: count => (count > 99 ? '99+' : `+${count}`),
+  moreLabel: count => (count === 1 ? 'e mais 1 bot' : `e mais ${count} bots`),
 };
 
 /** Copy of the dev-only gallery. */
