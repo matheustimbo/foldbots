@@ -213,6 +213,9 @@ fn a_credential_of_a_dropped_server_list_comes_back_in_no_argument() {
             assert_eq!(refused(&[&argument, list].concat()), rule);
         }
     }
+    // A server's own name says nothing of what is in it.
+    let named = json!({"mcpServers": {"env": {"command": "a-long-command-word"}}}).to_string();
+    passed(&["--mcp-config", &named, "--model", "a-long-command-word"]);
     // Nor as the name of an option.
     let short = config("Bearer shortpassword");
     for option in ["--shortpassword", "--word", "--x-shortpassword"] {
