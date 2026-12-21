@@ -135,6 +135,18 @@ fn rewriting_the_remote_needs_force() {
     assert_eq!(remote_tip(&lab, TARGET).as_deref(), Some(other.as_str()));
 }
 
+/// Whether process `pid` still runs: `/proc/<pid>/stat` exists and its state, the field after
+/// the name in parentheses, is not `Z` (a zombie, dead and not yet reaped).
+fn runs(pid: &str) -> bool {
+    std::fs::read_to_string(std::path::Path::new("/proc").join(pid).join("stat"))
+        .ok()
+        .and_then(|stat| {
+            stat.rsplit_once(')')
+                .map(|(_, rest)| rest.trim_start().to_owned())
+        })
+        .is_some_and(|rest| !rest.starts_with('Z'))
+}
+
 #[test]
 fn a_remote_that_hangs_meets_the_deadline() {
     let mut lab = Lab::new();
@@ -156,8 +168,12 @@ fn a_remote_that_hangs_meets_the_deadline() {
         started.elapsed()
     );
     let pid = std::fs::read_to_string(&pid_file).expect("the hook ran");
-    let proc = std::path::Path::new("/proc").join(pid.trim());
-    assert!(!proc.exists(), "the remote's hook outlived the deadline");
+    // SIGKILL lands, and the orphan is reaped, a moment after the call returns.
+    let settled = Instant::now() + Duration::from_secs(5);
+    while runs(pid.trim()) && Instant::now() < settled {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!runs(pid.trim()), "the remote's hook outlived the deadline");
     assert_eq!(remote_tip(&lab, TARGET), None);
     assert!(lab.work_is_empty());
 }
@@ -212,9 +228,15 @@ fn the_push_sees_only_what_the_owner_names() {
             "{{ echo \"probe=${{FOLDBOTS_PROBE:-unset}}\"; \
              [ -n \"${{SSH_AUTH_SOCK+x}}\" ] && echo ssh-agent=set || echo ssh-agent=unset; \
              [ -n \"${{GIT_CONFIG_PARAMETERS+x}}\" ] && echo params=set || echo params=unset; \
+             [ -n \"${{CARGO_MANIFEST_DIR+x}}\" ] && echo ours=set || echo ours=unset; \
              }} > '{}'",
             seen.display()
         ),
+    );
+    // A variable of this test's own process, which cargo sets: it must not reach the push.
+    assert!(
+        std::env::var_os("CARGO_MANIFEST_DIR").is_some(),
+        "run this under cargo: the test looks for a variable cargo sets"
     );
     let published = lab
         .publish_env(
@@ -228,5 +250,8 @@ fn the_push_sees_only_what_the_owner_names() {
         .expect("publish");
     assert!(published.accepted, "{}", published.remote_said);
     let seen = std::fs::read_to_string(&seen).expect("the hook ran");
-    assert_eq!(seen, "probe=named\nssh-agent=unset\nparams=unset\n");
+    assert_eq!(
+        seen,
+        "probe=named\nssh-agent=unset\nparams=unset\nours=unset\n"
+    );
 }

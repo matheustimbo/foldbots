@@ -406,60 +406,6 @@ fn a_loose_object_whose_name_is_not_its_id() {
 }
 
 #[test]
-fn a_blob_past_the_bound_on_size() {
-    let mut lab = Lab::new();
-    let big = vec![b'x'; 2 * 1024 * 1024];
-    lab.bot_commit("work", &[("big", &big)]);
-    lab.limits.object_bytes = 1024 * 1024;
-    let before = lab.snapshot();
-    assert_eq!(
-        lab.import("work", false),
-        Err(Error::Refused("an object past the bound on size"))
-    );
-    lab.assert_untouched(&before);
-    lab.limits.object_bytes = 4 * 1024 * 1024;
-    lab.import("work", false)
-        .expect("control: within the bound it goes through");
-}
-
-#[test]
-fn too_many_objects() {
-    let mut lab = Lab::new();
-    let files: Vec<(String, Vec<u8>)> = (0..12)
-        .map(|n| (format!("f{n}"), format!("{n}\n").into_bytes()))
-        .collect();
-    let borrowed: Vec<(&str, &[u8])> = files
-        .iter()
-        .map(|(p, c)| (p.as_str(), c.as_slice()))
-        .collect();
-    lab.bot_commit("work", &borrowed);
-    lab.limits.objects = 10;
-    let before = lab.snapshot();
-    assert!(matches!(
-        lab.import("work", false),
-        Err(Error::Refused("too many objects"))
-    ));
-    lab.assert_untouched(&before);
-    lab.limits.objects = 100;
-    lab.import("work", false)
-        .expect("control: within the bound it goes through");
-}
-
-#[test]
-fn objects_past_the_bound_on_bytes() {
-    let mut lab = Lab::new();
-    let big: Vec<u8> = (0..300_000u32).flat_map(|n| n.to_le_bytes()).collect();
-    lab.bot_commit("work", &[("noise", &big)]);
-    lab.limits.total_bytes = 64 * 1024;
-    let before = lab.snapshot();
-    assert!(matches!(lab.import("work", false), Err(Error::Refused(_))));
-    lab.assert_untouched(&before);
-    lab.limits.total_bytes = 16 * 1024 * 1024;
-    lab.import("work", false)
-        .expect("control: within the bound it goes through");
-}
-
-#[test]
 fn a_fifo_where_a_ref_should_be() {
     use std::time::{Duration, Instant};
     let lab = Lab::new();
@@ -497,4 +443,78 @@ fn a_fifo_where_a_ref_should_be() {
             .expect("writer"),
     );
     reader.join().expect("reader").expect("read");
+}
+
+/// `refs/heads` replaced by a symlink to a folder holding `work`, at `target` relative to `refs/`.
+fn heads_through_a_symlink(lab: &Lab, target: &std::path::Path) -> String {
+    let commit = lab.bot_commit("work", &[("a", b"a\n")]);
+    let heads = lab.bot.join("refs/heads");
+    let folder = lab.bot.join("refs").join(target);
+    std::fs::create_dir_all(&folder).expect("mkdir");
+    std::fs::rename(heads.join("work"), folder.join("work")).expect("move");
+    std::fs::remove_dir_all(&heads).expect("rm");
+    symlink(target, &heads).expect("symlink");
+    commit
+}
+
+#[test]
+fn a_symlink_at_a_folder_on_the_way_inside_the_bots_folder() {
+    let lab = Lab::new();
+    let commit = heads_through_a_symlink(&lab, std::path::Path::new("elsewhere"));
+    let before = lab.snapshot();
+    assert!(matches!(lab.tip("work"), Err(Error::Refused(_))));
+    lab.assert_untouched(&before);
+    let followed = lab.naive(&["rev-parse", "refs/heads/work"], &[]);
+    assert_eq!(
+        String::from_utf8_lossy(&followed.stdout).trim(),
+        commit,
+        "control"
+    );
+}
+
+#[test]
+fn a_symlink_at_a_folder_on_the_way_out_of_the_bots_folder() {
+    let lab = Lab::new();
+    let outside = lab.root.join("outside-refs");
+    let commit = heads_through_a_symlink(&lab, &outside);
+    let before = lab.snapshot();
+    assert!(matches!(lab.tip("work"), Err(Error::Refused(_))));
+    lab.assert_untouched(&before);
+    let followed = lab.naive(&["rev-parse", "refs/heads/work"], &[]);
+    assert_eq!(
+        String::from_utf8_lossy(&followed.stdout).trim(),
+        commit,
+        "control"
+    );
+}
+
+#[test]
+fn a_fifo_the_bot_feeds_with_a_valid_ref() {
+    let lab = Lab::new();
+    let commit = lab.bot_commit("work", &[("a", b"a\n")]);
+    let fifo = lab.bot.join("refs/heads/work");
+    std::fs::remove_file(&fifo).expect("rm");
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &fifo,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::from_raw_mode(0o644),
+        0,
+    )
+    .expect("mkfifo");
+    // Opened for reading and writing, the open does not wait for another end (Linux).
+    let mut feeder = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&fifo)
+        .expect("feeder");
+    std::io::Write::write_all(&mut feeder, format!("{commit}\n").as_bytes()).expect("feed");
+    let before = lab.snapshot();
+    assert!(matches!(lab.tip("work"), Err(Error::Refused(_))));
+    lab.assert_untouched(&before);
+    // Control: a naive reader gets the commit the bot fed it.
+    let mut naive = std::fs::File::open(&fifo).expect("reader");
+    let mut line = [0u8; 41];
+    std::io::Read::read_exact(&mut naive, &mut line).expect("read");
+    assert_eq!(&line[..40], commit.as_bytes(), "control");
 }

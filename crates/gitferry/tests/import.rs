@@ -98,3 +98,46 @@ fn a_git_older_than_the_one_measured_is_not_run() {
         broker::GitError::Unavailable
     );
 }
+
+#[test]
+fn a_commit_id_of_the_other_hash_is_refused() {
+    let lab = Lab::new();
+    lab.bot_commit("work", &[("a", b"a\n")]);
+    let import = broker::Import {
+        branch: broker::BranchName::parse("work").expect("branch"),
+        commit: broker::CommitId::parse(&"a".repeat(64)).expect("id"),
+        force: false,
+    };
+    let before = lab.snapshot();
+    let refused = gitferry::ferry::import(
+        &lab.settings(),
+        &node::BotId::new("green"),
+        &lab.bot,
+        &lab.owner_git,
+        &[],
+        &import,
+    );
+    assert_eq!(
+        refused,
+        Err(gitferry::Error::Refused("a commit id of another hash"))
+    );
+    lab.assert_untouched(&before);
+}
+
+#[test]
+fn a_branch_that_names_a_tree_is_refused() {
+    let lab = Lab::new();
+    let tree = lab.tree_plus("100644", "blob", &lab.blob(b"a\n"), "a");
+    lab.set_branch("work", &tree);
+    let before = lab.snapshot();
+    assert_eq!(
+        lab.import("work", false),
+        Err(gitferry::Error::Refused(
+            "the branch does not name a commit the bot holds"
+        ))
+    );
+    lab.assert_untouched(&before);
+    // Control: git puts a tree under a ref outside `refs/heads` with no complaint.
+    let landed = lab.naive(&["update-ref", "refs/foldbots/green/work", &tree], &[]);
+    assert!(landed.status.success(), "control");
+}

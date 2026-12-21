@@ -185,3 +185,91 @@ impl Owner<'_> {
             .run(None, deadline)?)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    struct Repo {
+        _dir: tempfile::TempDir,
+        base: Base,
+        git_dir: PathBuf,
+    }
+
+    fn deadline() -> Instant {
+        Instant::now() + Duration::from_secs(30)
+    }
+
+    fn repo() -> Repo {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for name in ["home", "hooks"] {
+            std::fs::create_dir(dir.path().join(name)).expect("mkdir");
+        }
+        let git = ["/usr/bin/git", "/usr/local/bin/git", "/bin/git"]
+            .iter()
+            .map(PathBuf::from)
+            .find(|p| p.is_file())
+            .expect("git in /usr/bin, /usr/local/bin or /bin");
+        let base = Base {
+            git,
+            path: "/usr/bin:/bin".into(),
+            home: dir.path().join("home"),
+            hooks: dir.path().join("hooks"),
+        };
+        let git_dir = dir.path().join("owner.git");
+        let init = Git::new(&base, &git_dir)
+            .args(["init", "--bare", "-q", "--object-format=sha1"])
+            .run(None, deadline())
+            .expect("init");
+        assert!(init.ok());
+        Repo {
+            _dir: dir,
+            base,
+            git_dir,
+        }
+    }
+
+    fn commit(repo: &Repo, message: &str) -> CommitId {
+        let ident: Vec<(OsString, OsString)> = [
+            ("GIT_AUTHOR_NAME", "lab"),
+            ("GIT_AUTHOR_EMAIL", "lab@example.invalid"),
+            ("GIT_COMMITTER_NAME", "lab"),
+            ("GIT_COMMITTER_EMAIL", "lab@example.invalid"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+        let tree = Git::new(&repo.base, &repo.git_dir)
+            .arg("mktree")
+            .run(Some(&mut &b""[..]), deadline())
+            .expect("mktree");
+        let tree = String::from_utf8(tree.stdout).expect("utf-8");
+        let made = Git::new(&repo.base, &repo.git_dir)
+            .args(["commit-tree", tree.trim(), "-m", message])
+            .envs(&ident)
+            .run(None, deadline())
+            .expect("commit-tree");
+        CommitId::parse(String::from_utf8(made.stdout).expect("utf-8").trim()).expect("id")
+    }
+
+    #[test]
+    fn the_ref_moves_only_from_the_value_it_was_read_at() {
+        let repo = repo();
+        let owner = Owner {
+            base: &repo.base,
+            git_dir: &repo.git_dir,
+        };
+        let [a, b, c] = ["a", "b", "c"].map(|m| commit(&repo, m));
+        let name = "refs/foldbots/green/work";
+        let set = |new: &CommitId, old: Option<&CommitId>| {
+            owner.update_ref(name, new, old, HashKind::Sha1, deadline())
+        };
+        set(&a, None).expect("create");
+        // Another import moved it from `a` to `b` after this one read `a`.
+        set(&b, Some(&a)).expect("move");
+        assert_eq!(set(&c, Some(&a)), Err(Error::Moved));
+        assert_eq!(set(&c, None), Err(Error::Moved));
+        assert_eq!(owner.read_ref(name, deadline()), Ok(Some(b)));
+    }
+}

@@ -1,6 +1,8 @@
-//! Bounds on memory, depth and time: a pack whose one delta grows to a gibibyte, a tree nested
-//! past the bound on depth, and an import past its deadline. Each control shows what git does
-//! with the same input when nothing bounds it.
+//! Bounds on memory, depth, time, size, count and bytes: a pack whose one delta grows to a
+//! gibibyte, a tree nested past the bound on depth, an import past its deadline, a blob past the
+//! bound on size, too many objects loose or packed, too many bytes in one object or in many. Each
+//! control shows what git does with the same input when nothing bounds it, or the import going
+//! through once the bound is raised.
 
 mod support;
 
@@ -173,4 +175,120 @@ fn an_import_past_its_deadline() {
     lab.limits.import_time = Duration::from_secs(60);
     lab.import("work", false)
         .expect("control: in time it goes through");
+}
+
+#[test]
+fn a_blob_past_the_bound_on_size() {
+    let mut lab = Lab::new();
+    let big = vec![b'x'; 2 * 1024 * 1024];
+    lab.bot_commit("work", &[("big", &big)]);
+    lab.limits.object_bytes = 1024 * 1024;
+    let before = lab.snapshot();
+    assert_eq!(
+        lab.import("work", false),
+        Err(Error::Refused("an object past the bound on size"))
+    );
+    lab.assert_untouched(&before);
+    lab.limits.object_bytes = 4 * 1024 * 1024;
+    lab.import("work", false)
+        .expect("control: within the bound it goes through");
+}
+
+#[test]
+fn too_many_objects() {
+    let mut lab = Lab::new();
+    let files: Vec<(String, Vec<u8>)> = (0..12)
+        .map(|n| (format!("f{n}"), format!("{n}\n").into_bytes()))
+        .collect();
+    let borrowed: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(p, c)| (p.as_str(), c.as_slice()))
+        .collect();
+    lab.bot_commit("work", &borrowed);
+    lab.limits.objects = 10;
+    let before = lab.snapshot();
+    assert!(matches!(
+        lab.import("work", false),
+        Err(Error::Refused("too many objects"))
+    ));
+    lab.assert_untouched(&before);
+    lab.limits.objects = 100;
+    lab.import("work", false)
+        .expect("control: within the bound it goes through");
+}
+
+#[test]
+fn objects_past_the_bound_on_bytes() {
+    let mut lab = Lab::new();
+    let big: Vec<u8> = (0..300_000u32).flat_map(|n| n.to_le_bytes()).collect();
+    lab.bot_commit("work", &[("noise", &big)]);
+    lab.limits.total_bytes = 64 * 1024;
+    let before = lab.snapshot();
+    assert!(matches!(lab.import("work", false), Err(Error::Refused(_))));
+    lab.assert_untouched(&before);
+    lab.limits.total_bytes = 16 * 1024 * 1024;
+    lab.import("work", false)
+        .expect("control: within the bound it goes through");
+}
+
+/// `len` bytes zlib cannot shrink, different for each `seed`.
+fn noise(seed: u32, len: usize) -> Vec<u8> {
+    let mut state = seed | 1;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state.to_le_bytes()[0]
+        })
+        .collect()
+}
+
+#[test]
+fn too_many_objects_in_a_pack() {
+    let mut lab = Lab::new();
+    let files: Vec<(String, Vec<u8>)> = (0..12)
+        .map(|n| (format!("f{n}"), format!("{n}\n").into_bytes()))
+        .collect();
+    let borrowed: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(p, c)| (p.as_str(), c.as_slice()))
+        .collect();
+    lab.bot_commit("work", &borrowed);
+    lab.pack_bot();
+    lab.limits.objects = 10;
+    let before = lab.snapshot();
+    assert_eq!(
+        lab.import("work", false),
+        Err(Error::Refused("too many objects"))
+    );
+    lab.assert_untouched(&before);
+    lab.limits.objects = 100;
+    lab.import("work", false)
+        .expect("control: within the bound it goes through");
+}
+
+#[test]
+fn loose_objects_each_small_and_too_many_bytes_together() {
+    let mut lab = Lab::new();
+    let files: Vec<(String, Vec<u8>)> = (0..12u32)
+        .map(|n| (format!("f{n}"), noise(n + 7, 2000)))
+        .collect();
+    let borrowed: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(p, c)| (p.as_str(), c.as_slice()))
+        .collect();
+    lab.bot_commit("work", &borrowed);
+    lab.limits.total_bytes = 8 * 1024;
+    let before = lab.snapshot();
+    assert_eq!(
+        lab.import("work", false),
+        Err(Error::Refused(
+            "the bot's objects are past the bound on bytes"
+        ))
+    );
+    lab.assert_untouched(&before);
+    lab.limits.total_bytes = 1024 * 1024;
+    lab.import("work", false)
+        .expect("control: within the bound it goes through");
 }
