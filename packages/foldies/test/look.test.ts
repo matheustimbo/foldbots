@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { lookCount, lookFromJson, lookParts, lookToJson, parseLook, type FoldieLook } from '../src/index.ts';
+import {
+  fallbackState,
+  isFoldieState,
+  lookCount,
+  lookFromJson,
+  lookJsonMaxBytes,
+  lookParts,
+  lookToJson,
+  parseLook,
+  stateKeys,
+  stateOrFallback,
+  type FoldieLook,
+} from '../src/index.ts';
 
 const bento: FoldieLook = { version: 1, shape: 'cat', paint: 'peach', eyes: 'sparkle', mouth: 'double', cheek: 'freckles', temperament: 'calm' };
 
@@ -61,5 +73,35 @@ describe('the look', () => {
     const shuffled = JSON.parse('{"temperament":"calm","cheek":"freckles","mouth":"double","eyes":"sparkle","paint":"peach","shape":"cat","version":1}');
     const parsed = parseLook(shuffled);
     expect(parsed.ok && lookToJson(parsed.look)).toBe(lookToJson(bento));
+  });
+});
+
+describe('reading a look once', () => {
+  it('returns what it checked, even from a getter that changes its answer', () => {
+    let reads = 0;
+    const tricky = { ...bento, get shape() { return reads++ === 0 ? 'cat' : 'glitter'; } };
+    const result = parseLook(tricky);
+    expect(result).toEqual({ ok: true, look: bento });
+    expect(reads).toBe(1);
+  });
+
+  it('refuses stored input over the byte limit before parsing it', () => {
+    const padded = lookToJson(bento).replace('{', '{' + ' '.repeat(lookJsonMaxBytes));
+    expect(lookFromJson(padded)).toEqual({ ok: false, error: `a stored look is at most ${lookJsonMaxBytes} bytes` });
+    const wide = lookToJson(bento).replace('{', '{' + 'é'.repeat(600));
+    expect(wide.length).toBeLessThan(lookJsonMaxBytes);
+    expect(lookFromJson(wide).ok).toBe(false);
+    expect(lookFromJson(' '.repeat(lookJsonMaxBytes - lookToJson(bento).length) + lookToJson(bento))).toEqual({ ok: true, look: bento });
+  });
+});
+
+describe('the state', () => {
+  it('knows every state and falls back to idle for anything else', () => {
+    for (const s of stateKeys) expect(stateOrFallback(s)).toBe(s);
+    for (const junk of ['sleeping', '', 'toString', null, 3, { state: 'idle' }]) {
+      expect(isFoldieState(junk)).toBe(false);
+      expect(stateOrFallback(junk)).toBe(fallbackState);
+    }
+    expect(fallbackState).toBe('idle');
   });
 });

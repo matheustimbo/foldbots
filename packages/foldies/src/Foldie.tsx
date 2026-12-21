@@ -16,6 +16,7 @@ import { motion } from './motion/table.ts';
 import type { FoldieState, Modifier, Reaction } from './motion/types.ts';
 import { createPainter, FoldieSkeleton, type Painter } from './paint.tsx';
 import { boxOf, now, pointer, register, systemReducedMotion, wake, type Animated, type Point } from './scheduler.ts';
+import { stateOrFallback } from './state.ts';
 import { ptBR, type FoldieStrings } from './strings.pt-BR.ts';
 
 export interface FoldieHandle {
@@ -29,6 +30,7 @@ export interface FoldieHandle {
 
 export interface FoldieProps {
   readonly look: FoldieLook;
+  /** An unknown state, such as one a newer server sends, draws as fallbackState. */
   readonly state: FoldieState;
   /** The bot's name, read by assistive technology with its state. */
   readonly name: string;
@@ -84,7 +86,8 @@ interface Press {
 }
 
 export function Foldie(props: FoldieProps): ReactElement {
-  const { look, state, name, size, decorative = false, ref } = props;
+  const { look, name, size, decorative = false, ref } = props;
+  const state = stateOrFallback(props.state);
   const strings = props.strings ?? ptBR;
   const attention = props.attention ?? (size > 64 ? 'pointer' : 'hover');
   const gestures = props.gestures ?? (size > 64 ? 'full' : 'tap');

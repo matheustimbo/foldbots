@@ -1,6 +1,6 @@
-import { cheeks, eyeStyles, mouths, paints, shapes, temperaments } from './generated/look.ts';
+import { cheeks, eyeStyles, lookJsonMaxBytes, mouths, paints, shapes, temperaments } from './generated/look.ts';
 
-export { cheeks, eyeStyles, lookCount, mouths, paints, shapes, temperaments } from './generated/look.ts';
+export { cheeks, eyeStyles, lookCount, lookJsonMaxBytes, mouths, paints, shapes, temperaments } from './generated/look.ts';
 
 export type Shape = (typeof shapes)[number];
 export type Paint = (typeof paints)[number];
@@ -32,29 +32,35 @@ export type LookPart = keyof typeof lookParts;
 
 export type LookResult = { readonly ok: true; readonly look: FoldieLook } | { readonly ok: false; readonly error: string };
 
-const fields = ['version', ...Object.keys(lookParts)] as const;
+const fields: readonly string[] = ['version', ...Object.keys(lookParts)];
 
+/** Validates a look from storage or the wire. Each field is read once, so what passes is what returns. */
 export function parseLook(input: unknown): LookResult {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return { ok: false, error: 'a look is an object' };
   const record = input as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    if (!(fields as readonly string[]).includes(key)) return { ok: false, error: `unknown field "${key}"` };
+    if (!fields.includes(key)) return { ok: false, error: `unknown field "${key}"` };
   }
   if (record['version'] !== 1) return { ok: false, error: 'version must be 1' };
+  const read: Record<string, unknown> = {};
   for (const [part, values] of Object.entries(lookParts)) {
     const value = record[part];
-    if (!(values as readonly unknown[]).includes(value)) {
-      return { ok: false, error: `${part} must be one of ${values.join(', ')}` };
-    }
+    if (!(values as readonly unknown[]).includes(value)) return { ok: false, error: `${part} must be one of ${values.join(', ')}` };
+    read[part] = value;
   }
-  const r = record as unknown as FoldieLook;
+  const r = read as Omit<FoldieLook, 'version'>;
   return {
     ok: true,
     look: { version: 1, shape: r.shape, paint: r.paint, eyes: r.eyes, mouth: r.mouth, cheek: r.cheek, temperament: r.temperament },
   };
 }
 
+/** Parses a stored look. Input over lookJsonMaxBytes UTF-8 bytes is refused before parsing. */
 export function lookFromJson(json: string): LookResult {
+  // A UTF-8 encoding is never shorter than its UTF-16 length, so long strings are refused unread.
+  if (json.length > lookJsonMaxBytes || new TextEncoder().encode(json).length > lookJsonMaxBytes) {
+    return { ok: false, error: `a stored look is at most ${lookJsonMaxBytes} bytes` };
+  }
   let value: unknown;
   try {
     value = JSON.parse(json);

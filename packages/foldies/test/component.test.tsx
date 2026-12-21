@@ -55,6 +55,12 @@ describe('<Foldie>', () => {
     expect(svg().querySelector('[data-part="skin"]')!.getAttribute('fill')).toBe('#858b95');
   });
 
+  it('draws an unknown state as idle instead of failing', () => {
+    render(<Foldie look={look} state={'sleeping' as FoldieState} name="Bento" size={48} reducedMotion />);
+    expect(svg().getAttribute('aria-label')).toBe('Bento, Livre');
+    expect(svg().getAttribute('data-state')).toBe('idle');
+  });
+
   it('draws at the size asked', () => {
     render(<Foldie look={look} state="idle" name="Bento" size={182} reducedMotion />);
     expect(svg().getAttribute('width')).toBe('182');

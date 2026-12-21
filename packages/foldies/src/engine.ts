@@ -55,6 +55,8 @@ interface SpringState {
 }
 
 interface ActiveReaction {
+  /** The reaction after the temperament's variant, or null for a state's entry. */
+  readonly name: Reaction | null;
   readonly def: { readonly tracks: readonly Track[]; readonly duration: number };
   readonly start: number;
   readonly amp: number;
@@ -73,6 +75,14 @@ interface ActiveModifier {
 
 const zeroChannels = (): Channels => Object.fromEntries(numericChannels.map(c => [c, 0])) as Channels;
 const clamp = (v: number, a: number, b: number): number => (v < a ? a : v > b ? b : v);
+
+/** Every summed channel ends inside the range data/motion.json states for it. */
+function clampChannels(out: Channels): void {
+  for (const c of numericChannels) {
+    const { min, max } = motion.channels[c];
+    out[c] = clamp(out[c], min, max);
+  }
+}
 
 export function stepSpring(s: SpringState, target: number, k: number, c: number, dt: number): void {
   const steps = Math.max(1, Math.ceil(dt / 0.016));
@@ -174,6 +184,7 @@ export class FoldieEngine {
     }
     if (this.def.entry && !reduced) {
       this.reactions.push({
+        name: null,
         def: { tracks: this.def.entry, duration: trackEnd(this.def.entry) },
         start: now,
         amp: this.amplitude(),
@@ -191,17 +202,37 @@ export class FoldieEngine {
     return (this.temperament.variants[name] as K | undefined) ?? name;
   }
 
-  /** Plays a reaction once on top of the state. Returns false when it is cooling down. */
+  /** How many reactions play now, the state's entry included. */
+  get reactionCount(): number {
+    return this.reactions.length;
+  }
+
+  private finished(r: ActiveReaction, now: number): boolean {
+    if (r.reduced) return now - r.start > (r.reduced.duration ?? r.def.duration);
+    return (now - r.start) * (r.entry ? 1 : this.temperament.pace) > r.def.duration;
+  }
+
+  /**
+   * Plays a reaction once on top of the state. Returns false when it is cooling down. A reaction of
+   * the same kind that is still playing starts over instead of playing twice. At most
+   * `limits.reactions` play at once besides the state's entry: a new kind replaces the one that
+   * started first.
+   */
   react(name: Reaction, now: number, reduced: boolean, opts: { amp?: number; force?: boolean } = {}): boolean {
     const resolved = this.variant(name);
     const def: ReactionDef = motion.reactions[resolved];
     if (!opts.force && (this.cooldowns.get(name) ?? 0) > now) return false;
     this.cooldowns.set(name, now + def.cooldown);
-    if (reduced) {
-      if (def.reduced) this.reactions.push({ def, start: now, amp: 1, entry: false, reduced: def.reduced });
-      return true;
-    }
-    this.reactions.push({ def, start: now, amp: this.amplitude(opts.amp ?? 1), entry: false, reduced: null });
+    if (reduced && !def.reduced) return true;
+    const kept = this.reactions.filter(r => r.name !== resolved && !this.finished(r, now));
+    const others = kept.filter(r => !r.entry);
+    if (others.length >= motion.limits.reactions) kept.splice(kept.indexOf(others[0]!), 1);
+    kept.push(
+      reduced
+        ? { name: resolved, def, start: now, amp: 1, entry: false, reduced: def.reduced }
+        : { name: resolved, def, start: now, amp: this.amplitude(opts.amp ?? 1), entry: false, reduced: null },
+    );
+    this.reactions = kept;
     return true;
   }
 
@@ -349,14 +380,13 @@ export class FoldieEngine {
 
     let reactionEyes: EyeShape | null = null;
     this.reactions = this.reactions.filter(r => {
+      if (this.finished(r, now)) return false;
       if (r.reduced) {
-        if (now - r.start > (r.reduced.duration ?? r.def.duration)) return false;
         for (const [c, v] of Object.entries(r.reduced.pose) as [NumericChannel, number][]) out[c] += v;
         if (r.reduced.eyes) reactionEyes = r.reduced.eyes;
         return true;
       }
       const at = (now - r.start) * (r.entry ? 1 : t.pace);
-      if (at > r.def.duration) return false;
       for (const track of r.def.tracks) {
         if (isShapeTrack(track)) {
           const shape = sampleShape(track, at);
@@ -471,10 +501,11 @@ export class FoldieEngine {
       if (at > trackEnd([motion.flip.track])) this.flip = null;
     }
 
+    clampChannels(out);
     const frame: Frame = {
       values: out,
-      gazeX: this.gaze.x,
-      gazeY: this.gaze.y,
+      gazeX: out.gazeX,
+      gazeY: out.gazeY,
       eyes,
       mouthDot: this.def.mouth === 'dot',
       foldColor: this.fold.color,

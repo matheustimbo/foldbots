@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { FoldieEngine, type Frame, type TickInput } from '../src/engine.ts';
 import { motion } from '../src/motion/table.ts';
-import { modifierKeys, reactionKeys, stateKeys, type FoldieState, type TemperamentKey } from '../src/motion/types.ts';
+import { modifierKeys, numericChannels, reactionKeys, stateKeys, type FoldieState, type NumericChannel, type TemperamentKey } from '../src/motion/types.ts';
 
 const still: TickInput = { reduced: false, target: null };
 const reducedInput: TickInput = { reduced: true, target: null };
@@ -244,6 +244,79 @@ describe('rest', () => {
     for (let i = 1; i < blinks.length; i++) {
       expect(blinks[i]! - blinks[i - 1]!).toBeGreaterThanOrEqual(3200 - step);
       expect(blinks[i]! - blinks[i - 1]!).toBeLessThanOrEqual(5200 + step);
+    }
+  });
+});
+
+describe('the reaction queue', () => {
+  const free = reactionKeys.filter(r => motion.reactions[r].cooldown === 0);
+
+  it('ends a reaction after its duration, so the avatar can rest', () => {
+    const e = engine('paused');
+    run(e, 0, 2000);
+    e.react('approved', 2000, false);
+    run(e, 2000, 3500);
+    expect(e.reactionCount).toBe(0);
+    expect(e.resting(still)).toBe(true);
+  });
+
+  it('plays at most four at once, one of each kind, replacing the one that started first', () => {
+    const e = engine('idle');
+    for (const r of free) e.react(r, 0, false);
+    expect(e.reactionCount).toBe(motion.limits.reactions);
+    const twice = engine('idle');
+    twice.react('tap', 0, false);
+    twice.react('tap', 100, false);
+    expect(twice.reactionCount).toBe(1);
+  });
+
+  it('forgets finished reactions when a new one comes, even without frames', () => {
+    const e = engine('idle');
+    e.react('tap', 0, false);
+    e.react('received', 0, false);
+    e.react('hasNews', 5000, false);
+    expect(e.reactionCount).toBe(1);
+  });
+
+  it('shows a hidden avatar that received a thousand reactions no more than a visible one', () => {
+    const hidden = engine('working', 'lively', 200);
+    const visible = engine('working', 'lively', 200);
+    const peaks = Object.fromEntries(numericChannels.map(c => [c, 0])) as Record<NumericChannel, number>;
+    const note = (f: Frame) => numericChannels.forEach(c => (peaks[c] = Math.max(peaks[c], Math.abs(f.values[c]))));
+    let t = 0;
+    let count = 0;
+    for (let round = 0; round < 1000; round++) {
+      t = round * 10;
+      for (const r of free) {
+        hidden.react(r, t, false);
+        visible.react(r, t, false);
+      }
+      count = Math.max(count, hidden.reactionCount);
+      if (round % 2) note(visible.tick(t, 0.02, still));
+    }
+    expect(count).toBeLessThanOrEqual(motion.limits.reactions);
+    for (const [, f] of run(visible, t, t + 3000)) note(f);
+    // The hidden one's springs wake from rest, so allow 1% of each channel's range.
+    const slack = (c: NumericChannel) => 0.01 * (motion.channels[c].max - motion.channels[c].min);
+    for (const [, f] of run(hidden, t, t + 3000)) {
+      for (const c of numericChannels) expect(Math.abs(f.values[c]), c).toBeLessThanOrEqual(peaks[c] + slack(c));
+    }
+  });
+
+  it('keeps every channel inside its stated range whatever the input', () => {
+    const e = engine('error', 'lively', 200);
+    e.hold('asksForHelp', true, 0, false);
+    e.hold('contextFull', true, 0, false);
+    e.setDrag({ dx: 1e9, dy: -1e9 });
+    e.setScroll(1e9, 1);
+    e.setFingerLean(1e9);
+    for (const r of reactionKeys) e.react(r, 0, false, { force: true, amp: 1e6 });
+    for (const [, f] of run(e, 0, 2000, { reduced: false, target: { dx: 1e9, dy: 1e9 } })) {
+      for (const c of numericChannels) {
+        expect(f.values[c], c).toBeGreaterThanOrEqual(motion.channels[c].min);
+        expect(f.values[c], c).toBeLessThanOrEqual(motion.channels[c].max);
+      }
+      expect([f.gazeX, f.gazeY]).toEqual([f.values.gazeX, f.values.gazeY]);
     }
   });
 });
