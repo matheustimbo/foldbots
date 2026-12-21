@@ -138,10 +138,11 @@
 //! - **The project's `.git` is not protected.** With [`ProjectSource::Folder`] the bot writes
 //!   the real project, `.git` included. Tools on the host, the engine's own git among them, run
 //!   programs that `.git/hooks`, `.git/config`, nested repositories and submodules name, as the
-//!   owner and outside the jail. Measured on Linux. The `.git` filter closes this by giving the
-//!   jail its own view of the project through [`ProjectSource`]; until then a jailed bot whose
-//!   project host tools touch is not contained. Other files that make host tools run programs,
-//!   such as `.envrc`, `.vscode/` or an engine's own project settings, stay writable too.
+//!   owner and outside the jail. Measured on Linux. [`ProjectSource::View`] binds the `.git`
+//!   filter's mount instead, and the `launch` crate starts the filter and says what that holds;
+//!   with [`ProjectSource::Folder`] a jailed bot whose project host tools touch is not
+//!   contained. Other files that make host tools run programs, such as `.envrc`, `.vscode/` or
+//!   an engine's own project settings, stay writable unless the filter protects them.
 //! - **The system call filter covers only the keyrings.** It refuses the calls above, and
 //!   `io_uring` with them. Every other call, socket family and `ioctl` is allowed, so the rest of
 //!   the kernel interface is reachable from inside, and a kernel bug is an escape.
@@ -210,12 +211,13 @@
 //!   paths bubblewrap binds are the paths [`Jail::new`] checked, and put no socket in a bound
 //!   path while a jail runs.
 //! - Show no read-only folder from below the project's host source: [`Jail::new`] refuses it,
-//!   since a plain folder project shows it writable. [`ReadOnlyAt`] says what a project source
-//!   that allows it must hold.
+//!   since a plain folder project shows it writable. [`View`] allows it in or below the
+//!   project's own `.git` only, and says why.
 //! - Start bubblewrap from a thread that outlives the jail, in a process group of its own, and
 //!   wait for it. Killing bubblewrap ends the jail.
-//! - Until [`ProjectSource`] carries the `.git` filter's view, run no host tool on a jailed
-//!   bot's project.
+//! - With [`ProjectSource::Folder`], run no host tool on a jailed bot's project. With
+//!   [`ProjectSource::View`], start bubblewrap in the mount namespace that holds the filter's
+//!   mount, as the `launch` crate does.
 
 mod argv;
 mod command;
@@ -232,5 +234,5 @@ pub use argv::HOSTNAME;
 pub use command::{JailCommand, bwrap_command};
 pub use entry::{ENTRY_FAILED, Entry, MAX_CONNECTIONS, PORT_ENV};
 pub use error::JailError;
-pub use spec::{Jail, Project, ProjectSource, ReadOnlyAt, Spec};
+pub use spec::{Jail, Project, ProjectSource, ReadOnlyAt, Spec, View};
 pub use system::SYSTEM;

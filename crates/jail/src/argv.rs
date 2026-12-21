@@ -98,7 +98,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::HOSTNAME;
-    use crate::spec::{Jail, Project, ProjectSource, ReadOnlyAt, Spec};
+    use crate::spec::{Jail, Project, ProjectSource, ReadOnlyAt, Spec, View};
     use crate::system::SYSTEM;
     use crate::test_support::Scratch;
 
@@ -327,6 +327,34 @@ mod tests {
         let ops = ops(&fixture);
         assert!(has(&ops, "--bind", &[os(&source), os(&inside)]));
         assert!(has(&ops, "--chdir", &[os(&inside)]));
+    }
+
+    #[test]
+    fn a_view_binds_its_mount_and_neither_folder_it_shows() {
+        let mut fixture = fixture();
+        let mount = fixture.scratch.dir("private/mnt");
+        let owner = fixture.scratch.dir("owner");
+        let git = fixture.scratch.dir("private/git");
+        let inside = PathBuf::from("/srv/project");
+        fixture.spec.project = Project {
+            inside: inside.clone(),
+            source: ProjectSource::View(View {
+                mount: mount.clone(),
+                project: owner.clone(),
+                git: git.clone(),
+            }),
+        };
+        let ops = ops(&fixture);
+        assert!(has(&ops, "--bind", &[os(&mount), os(&inside)]));
+        assert!(has(&ops, "--chdir", &[os(&inside)]));
+        for hidden in [&owner, &git] {
+            assert!(
+                !ops.iter()
+                    .any(|op| op.values.iter().any(|v| v == hidden.as_os_str())),
+                "{} is not bound",
+                hidden.display()
+            );
+        }
     }
 
     #[test]

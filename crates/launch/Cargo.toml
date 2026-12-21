@@ -1,0 +1,52 @@
+[package]
+name = "launch"
+version = "0.0.0"
+description = "Starts a bot's provider in the jail, over the .git filter's view of its project"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "foldbots-launch"
+path = "src/main.rs"
+
+[dependencies]
+# The jail's argument list, with the filter's view as the project.
+jail = { path = "../jail" }
+# The filter's stored name for HEAD, its file system name, and the check of a protected path, so
+# the launcher and the daemon agree on each. The daemon itself runs as its own binary.
+gitfilter = { path = "../gitfilter" }
+# Signals to a process and its group, the mount namespace's capabilities dropped before the
+# jail starts, and file modes.
+rustix = { version = "1.1.6", features = ["fs", "process", "thread"] }
+# SIGTERM, SIGINT and SIGHUP caught, so the filter is stopped and its unmount confirmed.
+signal-hook = "0.4.6"
+# Marks every descriptor above 2 that the launcher's caller left open close-on-exec, so none
+# reaches the namespace's bubblewrap, the inner half, the filter or the jail's bubblewrap. The
+# jail's entry uses it for the same; rustix has no safe close_range, and std none at all.
+close_fds = "0.3.2"
+# Hands the namespace's bubblewrap its options and the inner half its plan on descriptors of
+# their own, off every command line, as the jail does for its bubblewrap: the same crate and
+# version, already in the lock file through `jail`.
+command-fds = "0.3.4"
+# The settings file, the plan handed to the mount namespace, and `--mcp-config` values.
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+# The end-to-end tests need bubblewrap, FUSE and unprivileged user namespaces, so they run only
+# when asked: `mise run launch`.
+[[test]]
+name = "e2e"
+path = "tests/e2e/main.rs"
+harness = false
+
+[dev-dependencies]
+# The jail's probe lab, reused: its pseudo-terminal and its inherited canary.
+rustix = { version = "1.1.6", features = ["fs", "process", "pty", "termios"] }
+# Unit-test folders, removed when the test ends.
+tempfile = "3.27.0"

@@ -1,0 +1,462 @@
+//! The launcher's half on the host: everything it reads and makes before the bot starts, then
+//! the mount namespace, its stop, and the check that nothing is left mounted.
+
+use std::fs::{DirBuilder, File};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use jail::{Jail, Project, ProjectSource, ReadOnlyAt, Spec, View};
+use rustix::process::{Pid, Signal, kill_process, kill_process_group};
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+
+use crate::botgit::{self, OBJECTS_INSIDE};
+use crate::handoff::Outer;
+use crate::inner::{self, Plan, eventually, exit_code};
+use crate::mounts::holders;
+use crate::owner::{self, Error, error};
+use crate::settings::{LABEL_ENV, Settings};
+
+/// How long a stop may take before everything left in the namespace is killed.
+const STOP_GRACE: Duration = Duration::from_secs(30);
+
+/// What the launcher found and made before the bot starts.
+pub struct Prepared {
+    pub owner: Option<owner::Owner>,
+}
+
+/// Checks the `protect` paths for links ([`crate::protected`]), reads the owner's repository and
+/// makes the bot's git directory and the mount point. Runs nothing the bot has touched.
+pub fn prepare(settings: &Settings) -> Result<Prepared, Error> {
+    crate::protected::check(&settings.project, &settings.protect)?;
+    let git = settings.git();
+    let owner = owner::read(&git, &settings.project)?;
+    let private = settings.private();
+    if let Some(owner) = &owner {
+        crate::settings::apart_on_disk(private.root(), &owner.common_dir)?;
+    }
+    botgit::ensure(&private.git(), owner.as_ref())?;
+    let mount = private.mount();
+    if !mount.exists() {
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&mount)
+            .map_err(|e| error!("cannot make {}: {e}", mount.display()))?;
+    }
+    Ok(Prepared { owner })
+}
+
+/// Runs the bot's provider with `args` and returns the status to exit with.
+pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
+    let private = settings.private();
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(private.lock())
+        .map_err(|e| error!("cannot open {}: {e}", private.lock().display()))?;
+    lock.try_lock().map_err(|_| {
+        error!(
+            "another launcher runs this bot ({})",
+            private.root().display()
+        )
+    })?;
+    let left = holders(&private.mount())?;
+    if !left.is_empty() {
+        return Err(error!(
+            "{} is still mounted, in the mount namespace of process {left:?}. Stop it first",
+            private.mount().display()
+        ));
+    }
+    let args =
+        crate::mcp::strip_servers(args, &settings.strip_mcp_servers).map_err(|e| error!("{e}"))?;
+    let prepared = prepare(settings)?;
+    let jail = jail(settings, &prepared, &args)?;
+    let plan = Plan {
+        mount: private.mount(),
+        daemon: daemon_args(settings)?,
+        path: settings
+            .search_path()
+            .into_string()
+            .map_err(|p| error!("the search path {p:?} is not UTF-8"))?,
+        fusermount: settings.tools.fusermount(&settings.path)?,
+        label: settings.label.clone(),
+        bwrap: settings.tools.bwrap.clone(),
+        jail: text(jail.args())?,
+        launcher_namespaces: inner::namespaces()?,
+    };
+    let plan_json = serde_json::to_vec(&plan).map_err(|e| error!("the plan: {e}"))?;
+    let status = run_namespace(settings, &plan_json)?;
+    confirm_unmounted(settings)?;
+    drop(lock);
+    Ok(status)
+}
+
+fn text(args: Vec<std::ffi::OsString>) -> Result<Vec<String>, Error> {
+    args.into_iter()
+        .map(|a| {
+            a.into_string()
+                .map_err(|a| error!("the argument {a:?} is not UTF-8"))
+        })
+        .collect()
+}
+
+/// The filter's arguments: its folders, and the settings' `protect` paths, which it keeps
+/// read-only to the bot.
+fn daemon_args(settings: &Settings) -> Result<Vec<String>, Error> {
+    let private = settings.private();
+    let path = |p: &Path| {
+        p.to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| error!("the path {} is not UTF-8", p.display()))
+    };
+    let mut args = vec![
+        path(&settings.tools.gitfilter)?,
+        "--project".into(),
+        path(&settings.project)?,
+        "--bot-git".into(),
+        path(&private.git())?,
+        "--mount".into(),
+        path(&private.mount())?,
+    ];
+    for protect in &settings.protect {
+        args.extend(["--protect".into(), protect.clone()]);
+    }
+    Ok(args)
+}
+
+/// The jail over the filter's view, with the owner's objects read-only at [`OBJECTS_INSIDE`].
+fn jail(settings: &Settings, prepared: &Prepared, args: &[String]) -> Result<Jail, Error> {
+    let entry = &settings.tools.entry;
+    let mut read_only: Vec<ReadOnlyAt> = settings
+        .read_only
+        .iter()
+        .cloned()
+        .map(ReadOnlyAt::from)
+        .collect();
+    // The jail shows the system's folders itself, and refuses to bind a path below one. The
+    // settings keep the entry out of every read-only path.
+    if !jail::SYSTEM.iter().any(|p| entry.starts_with(p)) {
+        read_only.push(entry.clone().into());
+    }
+    if let Some(owner) = &prepared.owner {
+        read_only.push(ReadOnlyAt {
+            source: owner.objects(),
+            inside: OBJECTS_INSIDE.into(),
+        });
+    }
+    let socket_dir = settings
+        .socket
+        .parent()
+        .ok_or_else(|| error!("the socket has no folder"))?;
+    let mut entry_args = vec![
+        settings.socket.clone().into_os_string(),
+        settings.port.to_string().into(),
+        settings.provider.clone().into_os_string(),
+    ];
+    entry_args.extend(args.iter().map(Into::into));
+    let private = settings.private();
+    let spec = Spec {
+        project: Project {
+            inside: settings.inside().to_path_buf(),
+            source: ProjectSource::View(View {
+                mount: private.mount(),
+                project: settings.project.clone(),
+                git: private.git(),
+            }),
+        },
+        state: settings.state.clone(),
+        socket_dir: socket_dir.to_path_buf(),
+        read_only,
+        env: settings
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), v.into()))
+            .collect(),
+        program: entry.clone(),
+        args: entry_args,
+    };
+    Jail::new(spec, &settings.home).map_err(|e| error!("{e}"))
+}
+
+/// What the namespace's bubblewrap makes: a user, mount and PID namespace whose inner half
+/// holds `CAP_SYS_ADMIN` only there, over the host's whole file system.
+const NAMESPACE: &[&str] = &[
+    "--unshare-user",
+    "--unshare-pid",
+    "--die-with-parent",
+    "--cap-add",
+    "CAP_SYS_ADMIN",
+    "--dev-bind",
+    "/",
+    "/",
+    "--proc",
+    "/proc",
+];
+
+/// Starts this program's inner half in a new user, mount and PID namespace that holds
+/// `CAP_SYS_ADMIN` only inside it, and waits for it. Bubblewrap's options and the plan go on
+/// descriptors of their own, so its command line and the inner half's name only this program.
+/// A stop signal goes to the inner half, which stops the jail and the filter; past
+/// [`STOP_GRACE`] the namespace is killed whole. The thread that forwards signals ends here,
+/// with any kill still pending.
+fn run_namespace(settings: &Settings, plan: &[u8]) -> Result<i32, Error> {
+    let me = std::env::current_exe().map_err(|e| error!("this program's own path: {e}"))?;
+    let path = settings.search_path();
+    let mut env = vec![("PATH", path.as_os_str())];
+    if let Some(label) = &settings.label {
+        env.push((LABEL_ENV, label.as_ref()));
+    }
+    let outer = Outer::new(
+        &settings.tools.bwrap,
+        NAMESPACE,
+        &[me.clone().into_os_string(), "inner".into()],
+        plan,
+        &env,
+    )
+    .map_err(|e| error!("the namespace's command: {e}"))?;
+    let mut outer = outer
+        .spawn()
+        .map_err(|e| error!("cannot start {}: {e}", settings.tools.bwrap.display()))?;
+    let group = Pid::from_raw(outer.id() as i32).ok_or_else(|| error!("no process ID"))?;
+    let signalled = Arc::new(AtomicI32::new(0));
+    let forwarder = Forwarder::start(Arc::clone(&signalled), group, me)?;
+    let status = outer.wait();
+    forwarder.stop();
+    let status = status.map_err(|e| error!("wait for the namespace: {e}"))?;
+    match signalled.load(Ordering::SeqCst) {
+        0 => Ok(exit_code(status)),
+        signal => Ok(128 + signal),
+    }
+}
+
+/// The thread that forwards stop signals to the namespace, until [`Forwarder::stop`].
+struct Forwarder {
+    handle: signal_hook::iterator::Handle,
+    thread: std::thread::JoinHandle<()>,
+    /// Dropped on stop: a kill still waiting out [`STOP_GRACE`] then kills nothing, since the
+    /// group's ID may name other processes once the namespace has ended.
+    running: mpsc::Sender<()>,
+}
+
+impl Forwarder {
+    fn start(signalled: Arc<AtomicI32>, group: Pid, me: PathBuf) -> Result<Forwarder, Error> {
+        let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP])
+            .map_err(|e| error!("cannot watch signals: {e}"))?;
+        let handle = signals.handle();
+        let (running, ended) = mpsc::channel::<()>();
+        let mut ended = Some(ended);
+        let thread = std::thread::Builder::new()
+            .name(SIGNAL_THREAD.into())
+            .spawn(move || {
+                for signal in signals.forever() {
+                    signalled.store(signal, Ordering::SeqCst);
+                    match inner_pid(&me, group) {
+                        Some(inner) => {
+                            let _ = kill_process(inner, Signal::TERM);
+                        }
+                        None => {
+                            let _ = kill_process_group(group, Signal::KILL);
+                        }
+                    }
+                    if let Some(ended) = ended.take() {
+                        std::thread::spawn(move || {
+                            let waited = ended.recv_timeout(STOP_GRACE);
+                            if waited == Err(mpsc::RecvTimeoutError::Timeout) {
+                                let _ = kill_process_group(group, Signal::KILL);
+                            }
+                        });
+                    }
+                }
+            })
+            .map_err(|e| error!("cannot start the signal thread: {e}"))?;
+        Ok(Forwarder {
+            handle,
+            thread,
+            running,
+        })
+    }
+
+    /// Ends the thread and any kill still pending, and unregisters its handlers.
+    fn stop(self) {
+        drop(self.running);
+        self.handle.close();
+        let _ = self.thread.join();
+    }
+}
+
+/// The name of the thread that forwards signals.
+const SIGNAL_THREAD: &str = "launch-signals";
+
+/// The inner half's host process ID: the process of the namespace's group that runs this
+/// program as `inner`. The namespace has its own `/proc`, so the inner half cannot tell it.
+fn inner_pid(me: &Path, group: Pid) -> Option<Pid> {
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse().ok())
+            .and_then(Pid::from_raw)
+        else {
+            continue;
+        };
+        if group_of(&entry.path()) != Some(group.as_raw_nonzero().get()) {
+            continue;
+        }
+        let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        let mut args = cmdline.split(|b| *b == 0);
+        if args.next() == Some(me.as_os_str().as_encoded_bytes()) && args.next() == Some(b"inner") {
+            return Some(pid);
+        }
+    }
+    None
+}
+
+/// A process's group, from its `stat`: the third field after the command name, which ends at the
+/// last `)`. Kernel threads have group 0, which `getpgid` cannot return.
+fn group_of(proc_dir: &Path) -> Option<i32> {
+    let stat = std::fs::read_to_string(proc_dir.join("stat")).ok()?;
+    let (_, after) = stat.rsplit_once(')')?;
+    after.split_whitespace().nth(2)?.parse().ok()
+}
+
+/// The mount namespace ends with its last process. Waits until no process of this machine keeps
+/// a mount at the mount point.
+fn confirm_unmounted(settings: &Settings) -> Result<(), Error> {
+    let mount = settings.private().mount();
+    // A `proc` that cannot be read confirms nothing.
+    if eventually(Instant::now() + inner::STOP_DEADLINE, || {
+        holders(&mount).is_ok_and(|left| left.is_empty())
+    }) {
+        Ok(())
+    } else {
+        Err(error!(
+            "{} is still mounted in process {:?}",
+            mount.display(),
+            holders(&mount)?
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    use std::os::unix::process::CommandExt;
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicI32;
+
+    use rustix::process::Pid;
+
+    use super::{Forwarder, Prepared, SIGNAL_THREAD, jail};
+    use crate::settings::Settings;
+
+    /// This process's threads named `name`, by thread ID.
+    fn threads_named(name: &str) -> std::collections::BTreeSet<String> {
+        std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .flatten()
+            .filter(|t| {
+                std::fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c.trim() == name)
+            })
+            .map(|t| t.file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// `run` called as a library returns with its signal thread ended, so it leaves no thread
+    /// behind that would forward a later signal to a namespace that is gone. Other tests run
+    /// `run` alongside, each with a signal thread of its own, so this one follows its own by ID.
+    #[test]
+    fn the_signal_thread_ends_when_the_run_does() {
+        let mut group = Command::new("/usr/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = Pid::from_raw(group.id() as i32).unwrap();
+        let before = threads_named(SIGNAL_THREAD);
+        let forwarder = Forwarder::start(
+            Arc::new(AtomicI32::new(0)),
+            pid,
+            PathBuf::from("/nonexistent"),
+        )
+        .unwrap();
+        let deadline = || std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // A thread takes its name once it runs.
+        let mut own = Vec::new();
+        let named = crate::inner::eventually(deadline(), || {
+            own = threads_named(SIGNAL_THREAD)
+                .difference(&before)
+                .cloned()
+                .collect();
+            !own.is_empty()
+        });
+        assert!(named, "control: the thread runs");
+        forwarder.stop();
+        // A joined thread can stay listed a moment while the kernel reaps it.
+        let gone = crate::inner::eventually(deadline(), || {
+            let now = threads_named(SIGNAL_THREAD);
+            own.iter().all(|tid| !now.contains(tid))
+        });
+        let _ = group.kill();
+        let _ = group.wait();
+        assert!(gone, "the signal thread outlived the run: {own:?}");
+    }
+
+    /// Settings for a lab at `root` whose jail entry is `entry`.
+    fn settings(root: &Path, entry: &Path) -> Settings {
+        for dir in ["project", "private", "state", "exit", "home", "tools"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::set_permissions(root.join("private"), PermissionsExt::from_mode(0o700)).unwrap();
+        std::fs::create_dir_all(root.join("private/mnt")).unwrap();
+        std::fs::create_dir_all(root.join("private/git")).unwrap();
+        let file = root.join("settings.json");
+        let mut tools = crate::tools::lab::json(root);
+        tools["entry"] = serde_json::json!(entry);
+        let json = serde_json::json!({
+            "project": root.join("project"),
+            "private": root.join("private"),
+            "state": root.join("state"),
+            "socket": root.join("exit/sock"),
+            "home": root.join("home"),
+            "provider": "/usr/bin/true",
+            "tools": tools,
+        });
+        std::fs::write(&file, json.to_string()).unwrap();
+        Settings::load(&file).unwrap()
+    }
+
+    /// An entry installed with the system, below `/usr`, is already in the jail: binding it again
+    /// would be refused by the jail, so every start would fail. One elsewhere is bound read-only.
+    #[test]
+    fn an_entry_below_the_system_folders_is_not_bound_again() {
+        let lab = tempfile::tempdir().unwrap();
+        let root = lab.path().canonicalize().unwrap();
+        let prepared = Prepared { owner: None };
+        let system = settings(&root, Path::new("/usr/bin/true"));
+        jail(&system, &prepared, &[]).expect("a jail with the system's entry");
+        let tool = root.join("tools/entry");
+        std::fs::write(&tool, "").unwrap();
+        let own = settings(&root, &tool);
+        let args = jail(&own, &prepared, &[]).expect("a jail").args();
+        assert!(args.iter().any(|a| Path::new(a) == tool), "bound read-only");
+    }
+
+    #[test]
+    fn a_process_group_comes_from_its_stat_even_for_a_kernel_thread() {
+        let own = rustix::process::getpgrp().as_raw_nonzero().get();
+        assert_eq!(super::group_of(Path::new("/proc/self")), Some(own));
+        // kthreadd: group 0, which `getpgid` asserts never happens.
+        assert_eq!(super::group_of(Path::new("/proc/2")), Some(0));
+    }
+}

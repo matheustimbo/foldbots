@@ -21,7 +21,7 @@ const NAMED_BEFORE_THE_RULE: &[(&str, &[&str])] = &[
     (
         "gitfilter/src/lib.rs",
         &[
-            r#"//! - change, replace or remove a path the caller protected (the launcher passes `t3.json`) or"#,
+            r#"//!   `protect` entries, such as an engine's `t3.json`) or anything below it, or remove, move or"#,
         ],
     ),
     (

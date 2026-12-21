@@ -1,0 +1,562 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://foldbots.dev/schema/foldies/geometry.schema.json",
+  "title": "The Foldies' shapes and colours",
+  "description": "Every shape in a 100 × 100 box with y down, as SVG path data, and every colour as #RRGGBB. Colour fields in marks name a key of `colors`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "box",
+    "colors",
+    "paints",
+    "foldColors",
+    "fold",
+    "outlines",
+    "eyeCentres",
+    "eyes",
+    "drawnEyes",
+    "mouths",
+    "mouthDot",
+    "mouthOpen",
+    "cheeks",
+    "blush",
+    "signs",
+    "signOffset",
+    "smallSigns",
+    "separation",
+    "fx"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "box": {
+      "const": 100
+    },
+    "colors": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/hex"
+      }
+    },
+    "paints": {
+      "description": "The hex of each paint of the look.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/hex"
+      }
+    },
+    "foldColors": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/hex"
+      }
+    },
+    "fold": {
+      "description": "The folded corner: M p0 Q p1 p2 Q p3 p4 Q p5 p6 Q p7 p8 Z, with each coordinate rest + (open − rest) × opening.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rest", "open"],
+      "properties": {
+        "rest": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 18,
+          "maxItems": 18
+        },
+        "open": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 18,
+          "maxItems": 18
+        }
+      }
+    },
+    "outlines": {
+      "description": "The body outline of each shape.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/path"
+      }
+    },
+    "eyeCentres": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/point"
+      },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "eyes": {
+      "description": "Each eye style in its own coordinates, centred on the eye.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pupil", "highlight"],
+        "properties": {
+          "pupil": {
+            "$ref": "#/$defs/mark"
+          },
+          "highlight": {
+            "$ref": "#/$defs/mark"
+          }
+        }
+      }
+    },
+    "drawnEyes": {
+      "description": "Eye shapes drawn as an ink stroke in place of the pupil, left eye then right eye.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 2,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["d", "width"],
+          "properties": {
+            "d": {
+              "$ref": "#/$defs/path"
+            },
+            "width": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          }
+        }
+      }
+    },
+    "mouths": {
+      "type": "object",
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "description": "M from Q (control.x, control.y + bend × (1 + curve)) to.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "from", "control", "to", "bend", "width"],
+            "properties": {
+              "kind": {
+                "const": "arc"
+              },
+              "from": {
+                "$ref": "#/$defs/point"
+              },
+              "control": {
+                "$ref": "#/$defs/point"
+              },
+              "to": {
+                "$ref": "#/$defs/point"
+              },
+              "bend": {
+                "type": "number"
+              },
+              "width": {
+                "type": "number"
+              }
+            }
+          },
+          {
+            "description": "M from q (span/2, h) (span, 0) q (span/2, h) (span, 0), with h = bend × (1 + curve).",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "from", "span", "bend", "width"],
+            "properties": {
+              "kind": {
+                "const": "double"
+              },
+              "from": {
+                "$ref": "#/$defs/point"
+              },
+              "span": {
+                "type": "number"
+              },
+              "bend": {
+                "type": "number"
+              },
+              "width": {
+                "type": "number"
+              }
+            }
+          },
+          {
+            "description": "Drawn only while curve < below: M from Q (control.x, control.y + bend × curve) to.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "from", "control", "to", "bend", "below", "width"],
+            "properties": {
+              "kind": {
+                "const": "frown"
+              },
+              "from": {
+                "$ref": "#/$defs/point"
+              },
+              "control": {
+                "$ref": "#/$defs/point"
+              },
+              "to": {
+                "$ref": "#/$defs/point"
+              },
+              "bend": {
+                "type": "number"
+              },
+              "below": {
+                "type": "number"
+              },
+              "width": {
+                "type": "number"
+              }
+            }
+          },
+          {
+            "description": "The mouth dot, always.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind"],
+            "properties": {
+              "kind": {
+                "const": "dot"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "mouthDot": {
+      "$ref": "#/$defs/circle"
+    },
+    "mouthOpen": {
+      "description": "The open mouth: an ellipse with rx = rx[0] + rx[1] × mouthOpen and ry = ry[0] + ry[1] × mouthOpen, shown above threshold.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cx", "cy", "rx", "ry", "threshold"],
+      "properties": {
+        "cx": {
+          "type": "number"
+        },
+        "cy": {
+          "type": "number"
+        },
+        "rx": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "ry": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "threshold": {
+          "type": "number"
+        }
+      }
+    },
+    "cheeks": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/mark"
+        }
+      }
+    },
+    "blush": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cx", "cy", "rx", "ry", "opacity"],
+      "properties": {
+        "cx": {
+          "type": "number"
+        },
+        "cy": {
+          "type": "number"
+        },
+        "rx": {
+          "type": "number"
+        },
+        "ry": {
+          "type": "number"
+        },
+        "opacity": {
+          "type": "number"
+        }
+      }
+    },
+    "signs": {
+      "description": "The marks drawn on the open fold for each sign, before translate(signOffset), with its pivot. A sequence animates the marks by signPhase: bubble grows the ring radius, lines draw each line in turn. small replaces the marks at and below smallSigns px.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pivot", "marks"],
+        "properties": {
+          "pivot": {
+            "$ref": "#/$defs/point"
+          },
+          "marks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/mark"
+            },
+            "minItems": 1
+          },
+          "sequence": {
+            "enum": ["bubble", "lines"]
+          },
+          "small": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/mark"
+            },
+            "minItems": 1
+          }
+        }
+      }
+    },
+    "signOffset": {
+      "$ref": "#/$defs/point"
+    },
+    "smallSigns": {
+      "description": "At and below this size in px, a sign with small marks draws those instead: the same shapes, heavier, so the signs stay apart on a 1x screen.",
+      "type": "number"
+    },
+    "separation": {
+      "description": "Stroke width of the separation outline drawn behind overlapping faces.",
+      "type": "number"
+    },
+    "fx": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sleep", "sweat", "heart", "sparkle"],
+      "properties": {
+        "sleep": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/mark"
+          }
+        },
+        "sweat": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["d", "fill", "stroke", "width"],
+          "properties": {
+            "d": {
+              "$ref": "#/$defs/path"
+            },
+            "fill": {
+              "$ref": "#/$defs/color"
+            },
+            "stroke": {
+              "$ref": "#/$defs/color"
+            },
+            "width": {
+              "type": "number"
+            }
+          }
+        },
+        "heart": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["d", "fill"],
+          "properties": {
+            "d": {
+              "$ref": "#/$defs/path"
+            },
+            "fill": {
+              "$ref": "#/$defs/color"
+            }
+          }
+        },
+        "sparkle": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["count", "r", "fills", "stroke", "width"],
+          "properties": {
+            "count": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "r": {
+              "type": "number"
+            },
+            "fills": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/color"
+              },
+              "minItems": 1
+            },
+            "stroke": {
+              "$ref": "#/$defs/color"
+            },
+            "width": {
+              "type": "number"
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "hex": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
+    "color": {
+      "type": "string",
+      "pattern": "^[a-z][A-Za-z0-9]*$"
+    },
+    "path": {
+      "type": "string",
+      "pattern": "^M"
+    },
+    "point": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "circle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cx", "cy", "r"],
+      "properties": {
+        "cx": {
+          "type": "number"
+        },
+        "cy": {
+          "type": "number"
+        },
+        "r": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "mark": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "cx", "cy", "r", "fill"],
+          "properties": {
+            "kind": {
+              "const": "circle"
+            },
+            "cx": {
+              "type": "number"
+            },
+            "cy": {
+              "type": "number"
+            },
+            "r": {
+              "type": "number"
+            },
+            "fill": {
+              "$ref": "#/$defs/color"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "d", "fill"],
+          "properties": {
+            "kind": {
+              "const": "fill"
+            },
+            "d": {
+              "$ref": "#/$defs/path"
+            },
+            "fill": {
+              "$ref": "#/$defs/color"
+            }
+          }
+        },
+        {
+          "description": "Round caps and joins.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "d", "width", "color"],
+          "properties": {
+            "kind": {
+              "const": "stroke"
+            },
+            "d": {
+              "$ref": "#/$defs/path"
+            },
+            "width": {
+              "type": "number"
+            },
+            "color": {
+              "$ref": "#/$defs/color"
+            }
+          }
+        },
+        {
+          "description": "An ink circle outline.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "cx", "cy", "r", "width"],
+          "properties": {
+            "kind": {
+              "const": "ring"
+            },
+            "cx": {
+              "type": "number"
+            },
+            "cy": {
+              "type": "number"
+            },
+            "r": {
+              "type": "number"
+            },
+            "width": {
+              "type": "number"
+            }
+          }
+        },
+        {
+          "description": "A horizontal stroke from (x, y) to (x + length, y), round caps.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "x", "y", "length", "width", "color"],
+          "properties": {
+            "kind": {
+              "const": "line"
+            },
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            },
+            "length": {
+              "type": "number"
+            },
+            "width": {
+              "type": "number"
+            },
+            "color": {
+              "$ref": "#/$defs/color"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

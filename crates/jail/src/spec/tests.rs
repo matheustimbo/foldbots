@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use super::{Jail, Project, ProjectSource, ReadOnlyAt, Spec};
+use super::{Jail, Project, ProjectSource, ReadOnlyAt, Spec, View};
 use crate::error::JailError;
 use crate::test_support::Scratch;
 
@@ -535,4 +535,157 @@ fn a_link_that_does_not_resolve_at_the_top_of_the_project_or_the_state_is_no_soc
     let made = check(&scratch, |_| {});
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("unlock");
     made.expect("links that lead nowhere hold no socket");
+}
+
+/// A view of `owner` shown at `/srv/project`, with the bot's git directory and the mount point in
+/// `private`.
+fn view_of(scratch: &Scratch, owner: &str) -> ProjectSource {
+    ProjectSource::View(View {
+        mount: scratch.dir("private/mnt"),
+        project: scratch.dir(owner),
+        git: scratch.dir("private/git"),
+    })
+}
+
+fn at_srv(spec: &mut Spec, source: ProjectSource) {
+    spec.project = Project {
+        inside: "/srv/project".into(),
+        source,
+    };
+}
+
+#[test]
+fn a_view_may_show_its_projects_own_git_objects_read_only() {
+    let scratch = Scratch::new();
+    let objects = scratch.dir("owner/.git/objects");
+    check(&scratch, |s| {
+        at_srv(s, view_of(&scratch, "owner"));
+        s.read_only = vec![shown_at(objects.clone(), "/run/owner-objects")];
+    })
+    .expect("the view never shows the project's own .git");
+}
+
+#[test]
+fn only_a_view_and_only_its_projects_git_lift_the_nesting_rule() {
+    let scratch = Scratch::new();
+    let owner = scratch.dir("owner");
+    let objects = scratch.dir("owner/.git/objects");
+    let work = scratch.dir("owner/src");
+    let error = check(&scratch, |s| {
+        at_srv(s, ProjectSource::Folder(owner.clone()));
+        s.read_only = vec![shown_at(objects.clone(), "/run/owner-objects")];
+    })
+    .expect_err("a plain folder shows its .git writable");
+    assert!(matches!(error, JailError::Nested { .. }), "{error}");
+    for (source, why) in [
+        (&work, "the view shows src writable"),
+        (&owner, "the project"),
+    ] {
+        let error = check(&scratch, |s| {
+            at_srv(s, view_of(&scratch, "owner"));
+            s.read_only = vec![shown_at(source.clone(), "/run/owner-objects")];
+        })
+        .expect_err(why);
+        assert!(matches!(error, JailError::Nested { .. }), "{why}: {error}");
+    }
+    let error = check(&scratch, |s| {
+        at_srv(s, view_of(&scratch, "owner"));
+        s.socket_dir = scratch.dir("owner/.git/exit");
+    })
+    .expect_err("only a read-only path");
+    assert!(matches!(error, JailError::Nested { .. }), "{error}");
+}
+
+#[test]
+fn a_views_folders_are_held_to_the_rules_of_a_writable_host_folder() {
+    let scratch = Scratch::new();
+    let error = check(&scratch, |s| {
+        at_srv(
+            s,
+            ProjectSource::View(View {
+                mount: scratch.dir("owner/mnt"),
+                project: scratch.dir("owner"),
+                git: scratch.dir("private/git"),
+            }),
+        );
+    })
+    .expect_err("mount point inside the project");
+    assert!(matches!(error, JailError::Nested { .. }), "{error}");
+    let error = check(&scratch, |s| {
+        at_srv(
+            s,
+            ProjectSource::View(View {
+                mount: scratch.dir("private/mnt"),
+                project: scratch.dir("owner"),
+                git: scratch.dir("owner/.git"),
+            }),
+        );
+    })
+    .expect_err("bot's git directory inside the project");
+    assert!(matches!(error, JailError::Nested { .. }), "{error}");
+    let etc = std::fs::canonicalize("/etc").expect("exists");
+    let error = check(&scratch, |s| {
+        at_srv(
+            s,
+            ProjectSource::View(View {
+                mount: scratch.dir("private/mnt"),
+                project: etc.clone(),
+                git: scratch.dir("private/git"),
+            }),
+        );
+    })
+    .expect_err("a trusted folder written through the mount");
+    assert!(
+        matches!(
+            error,
+            JailError::Trusted {
+                what: "project source",
+                ..
+            }
+        ),
+        "{error}"
+    );
+    let file = scratch.file("a-file");
+    let error = check(&scratch, |s| {
+        at_srv(
+            s,
+            ProjectSource::View(View {
+                mount: scratch.dir("private/mnt"),
+                project: scratch.dir("owner"),
+                git: file.clone(),
+            }),
+        );
+    })
+    .expect_err("not a folder");
+    assert!(
+        matches!(
+            error,
+            JailError::NotADirectory {
+                what: "bot's git directory",
+                ..
+            }
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_socket_at_the_top_of_a_views_folders_is_refused() {
+    let scratch = Scratch::new();
+    for (folder, what) in [
+        ("owner", "project source"),
+        ("private/git", "bot's git directory"),
+    ] {
+        let socket = scratch.dir(folder).join("host.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).expect("a socket");
+        let error =
+            check(&scratch, |s| at_srv(s, view_of(&scratch, "owner"))).expect_err("a socket");
+        assert!(
+            matches!(error, JailError::HoldsSocket { what: w, .. } if w == what),
+            "{folder}: {error}"
+        );
+        drop(listener);
+        std::fs::remove_file(&socket).expect("remove the socket");
+    }
+    check(&scratch, |s| at_srv(s, view_of(&scratch, "owner"))).expect("no socket left");
 }
