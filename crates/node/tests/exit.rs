@@ -435,7 +435,7 @@ async fn a_body_at_its_routes_cap_goes_through() {
     let exit = lab.exit("bot-a", &upstream.origin, &tools);
 
     for (target, cap) in CAPS {
-        let (status, _) = text(send(exit.socket(), post(target, vec![b'x'; cap])).await).await;
+        let (status, _) = text(send(exit.socket(), post(target, json_of_len(cap))).await).await;
         assert_eq!(status, StatusCode::OK, "{target}");
     }
     assert_eq!(upstream.seen()[0].body.len(), MAX_MODEL_BODY);
@@ -447,6 +447,7 @@ fn decision(route: Route, method: &str, path: &str) -> Decision {
         route,
         method: method.into(),
         path: path.into(),
+        refusal: None,
     }
 }
 
@@ -614,7 +615,7 @@ async fn framing_tricks_reach_only_what_they_frame() {
     assert_eq!(answer.matches("HTTP/1.1 ").count(), 1, "{answer}");
     assert_eq!(status_of(&answer), 200, "{answer}");
 
-    // A body that holds a second request is only a body.
+    // A body that holds a second request is only a body: one that is not JSON, refused.
     let inner = "GET /api/auth/session HTTP/1.1\r\nhost: x\r\n\r\n";
     let answer = exchange(
         &exit,
@@ -627,6 +628,7 @@ async fn framing_tricks_reach_only_what_they_frame() {
     )
     .await;
     assert_eq!(answer.matches("HTTP/1.1 ").count(), 1, "{answer}");
+    assert_eq!(status_of(&answer), 403, "{answer}");
 
     // Three requests pipelined on one connection are three requests, routed one by one.
     let answer = exchange(
@@ -647,7 +649,7 @@ POST /mcp HTTP/1.1\r\nhost: x\r\ncontent-length: 2\r\n\r\n[]",
     // HTTP/1.0 is served and forwarded as HTTP/1.1.
     let answer = exchange(
         &exit,
-        b"POST /v1/messages HTTP/1.0\r\ncontent-length: 7\r\n\r\n{\"v\":0}",
+        b"POST /v1/messages HTTP/1.0\r\ncontent-length: 11\r\n\r\n{\"top_k\":0}",
         2,
     )
     .await;
@@ -656,7 +658,7 @@ POST /mcp HTTP/1.1\r\nhost: x\r\ncontent-length: 2\r\n\r\n[]",
     // `Expect: 100-continue` is answered by the exit and goes no further.
     let answer = exchange(
         &exit,
-        b"POST /v1/messages HTTP/1.1\r\nhost: x\r\nexpect: 100-continue\r\ncontent-length: 7\r\n\r\n{\"e\":1}",
+        b"POST /v1/messages HTTP/1.1\r\nhost: x\r\nexpect: 100-continue\r\ncontent-length: 11\r\n\r\n{\"top_p\":1}",
         1,
     )
     .await;
@@ -670,7 +672,7 @@ POST /mcp HTTP/1.1\r\nhost: x\r\ncontent-length: 2\r\n\r\n[]",
         .iter()
         .map(|seen| String::from_utf8_lossy(&seen.body).into_owned())
         .collect();
-    assert_eq!(bodies, ["{}", inner, "{}", r#"{"v":0}"#, r#"{"e":1}"#]);
+    assert_eq!(bodies, ["{}", "{}", r#"{"top_k":0}"#, r#"{"top_p":1}"#]);
     for seen in upstream.seen() {
         assert_eq!(
             (seen.method.as_str(), seen.target.as_str()),
@@ -745,7 +747,7 @@ async fn a_fragment_never_goes_upstream() {
 }
 
 #[tokio::test]
-async fn the_query_reaches_the_upstream_with_some_characters_percent_encoded() {
+async fn a_query_with_odd_characters_never_reaches_the_upstream() {
     let lab = Lab::new();
     let upstream = FakeUpstream::ok().await;
     let tools = Tools::default();
@@ -757,18 +759,18 @@ async fn the_query_reaches_the_upstream_with_some_characters_percent_encoded() {
         bytes
     };
 
-    // `Url` percent-encodes `'` and every byte above 0x7F in a query. What was already
-    // percent-encoded, and the other characters hyper accepts, pass as sent.
+    // A model call carries no query or exactly `beta=true`. Every other character hyper
+    // accepts is refused by the judge.
     let answer = exchange(
         &exit,
         &request(b"a='b'&g=\xc3\xa9&h=%2F&i=%27&j=`{|}^\\"),
         1,
     )
     .await;
-    assert_eq!(status_of(&answer), 200, "{answer}");
+    assert_eq!(status_of(&answer), 403, "{answer}");
     assert_eq!(
-        upstream.seen()[0].target,
-        "/v1/messages?a=%27b%27&g=%C3%A9&h=%2F&i=%27&j=`{|}^\\"
+        exit.decisions().last().and_then(|d| d.refusal),
+        Some(node::Refusal::Query)
     );
     // hyper refuses `"`, `<`, `>` and DEL in a target before any route.
     for query in [&b"c=\"d\""[..], b"e=<f>", b"x=\x7f"] {
@@ -780,7 +782,7 @@ async fn the_query_reaches_the_upstream_with_some_characters_percent_encoded() {
             String::from_utf8_lossy(query)
         );
     }
-    assert_eq!(upstream.seen().len(), 1);
+    assert!(upstream.seen().is_empty());
 }
 
 #[tokio::test]
@@ -950,7 +952,9 @@ async fn a_model_call_carries_only_allowed_headers_and_the_answer_no_credential(
         .header("user-agent", "claude-cli/2.0")
         .header("x-app", "cli")
         .header("anthropic-version", "2023-06-01")
-        .header("anthropic-beta", "a,b")
+        .header("anthropic-beta", "interleaved-thinking-2025-05-14")
+        .header("anthropic-beta", " effort-2025-11-24 ")
+        .header("anthropic-dangerous-direct-browser-access", "true")
         .header("x-stainless-retry-count", "0");
     request = request.header("accept-encoding", "identity");
     let request = request
@@ -981,7 +985,11 @@ async fn a_model_call_carries_only_allowed_headers_and_the_answer_no_credential(
     let expected: Vec<(String, String)> = [
         ("accept", "text/event-stream"),
         ("accept-encoding", "identity"),
-        ("anthropic-beta", "a,b"),
+        // Two headers become one value, the judged items in the order sent.
+        (
+            "anthropic-beta",
+            "interleaved-thinking-2025-05-14,effort-2025-11-24",
+        ),
         ("anthropic-version", "2023-06-01"),
         ("content-length", "2"),
         ("content-type", "application/json"),
@@ -989,7 +997,6 @@ async fn a_model_call_carries_only_allowed_headers_and_the_answer_no_credential(
         ("user-agent", "claude-cli/2.0"),
         ("x-api-key", "<host credential>"),
         ("x-app", "cli"),
-        ("x-stainless-retry-count", "0"),
     ]
     .iter()
     .map(|(name, value)| (name.to_string(), value.to_string()))
