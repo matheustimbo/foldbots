@@ -1,6 +1,7 @@
 // What a bot's faces react to. One bot may show several faces at once (its row, the conversation's
 // header, the panel); each plays what is meant for its bot.
 import type { BotId } from "@foldbots/client-contract";
+import { isThanks } from "@foldbots/foldies";
 import type { Modifier, Reaction } from "@foldbots/foldies/description";
 import { createContext, useContext, useEffect, useRef } from "react";
 import type { ClientState } from "../core/state.ts";
@@ -52,8 +53,9 @@ export function botReactions(): BotReactions {
 export const BotReactionsContext = createContext<BotReactions>(botReactions());
 
 /**
- * What the faces react to between two states: a message from a bot arriving (`hasNews`), and the
- * service accepting the owner's answer to a request (`approved` or `declined`). Each bot reacts
+ * What the faces react to between two states: a message from a bot arriving (`hasNews`), the
+ * service accepting the owner's message to the bot (`received`, or `thanked` when it thanks), and
+ * the service accepting the owner's answer to a request (`approved` or `declined`). Each bot reacts
  * once to each, however many arrive together. The first state read brings nothing new.
  */
 export function reactionsBetween(before: ClientState, after: ClientState): { botId: BotId; reaction: Reaction }[] {
@@ -66,6 +68,13 @@ export function reactionsBetween(before: ClientState, after: ClientState): { bot
     for (const { message } of list) {
       if (message.author.kind === "bot" && !known.has(message.messageId)) add(message.author.botId, "hasNews");
     }
+  }
+
+  // A message on its way leaves the outgoing list only when the service accepts it; refused, it stays as failed.
+  for (const sent of before.outgoing) {
+    if (sent.status !== "sending" || after.outgoing.some((o) => o.commandId === sent.commandId)) continue;
+    const botId = after.channels.find((c) => c.channelId === sent.channelId)?.botId;
+    if (botId !== undefined) add(botId, isThanks(sent.text) ? "thanked" : "received");
   }
 
   for (const [id, answer] of after.answers) {

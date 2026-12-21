@@ -1,7 +1,7 @@
 // One bot's channel: every stretch's messages as one scroll, the requests in place, and the field.
 import { memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type SubmitEvent } from "react";
 import type { BotId, ChannelId, CommandId, Timestamp } from "@foldbots/client-contract";
-import { composerEdit, emptyComposer, isLongPaste, isThanks } from "@foldbots/foldies";
+import { composerEdit, emptyComposer, isLongPaste } from "@foldbots/foldies";
 import { retryable, type BotProfile, type TimedAuthorization, type TimedMessage } from "../core/gaps.ts";
 import { botById, bySeq, pendingAuthorizations, type ClientState, type Outgoing } from "../core/state.ts";
 import { t } from "../i18n/index.ts";
@@ -335,8 +335,8 @@ function Composer({ botId, botName, onSend }: { botId: BotId; botName: string; o
     e.preventDefault();
     const trimmed = text.trim();
     if (trimmed === "") return;
+    // The face takes the message when the service accepts it: see reactionsBetween.
     onSend(trimmed);
-    reactions.play(botId, isThanks(trimmed) ? "thanked" : "received");
     memory.current = emptyComposer;
     setText("");
   };

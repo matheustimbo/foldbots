@@ -71,6 +71,29 @@ describe("what a bot's face reacts to", () => {
   });
 });
 
+describe("what a bot's face reacts to in the owner's own messages", () => {
+  const sending = (text: string, id = "command-9"): ClientState => ({
+    ...live,
+    channels: [{ channelId: CHANNEL, botId: NILO, unread: 0 }],
+    outgoing: [{ commandId: CommandId(id), channelId: CHANNEL, text, status: "sending" }],
+  });
+  const settled = (state: ClientState): ClientState => ({ ...state, outgoing: [] });
+
+  it("the service accepting it: received, or thanked when it thanks", () => {
+    expect(reactionsBetween(sending("Pode seguir"), settled(sending("Pode seguir")))).toEqual([{ botId: NILO, reaction: "received" }]);
+    expect(reactionsBetween(sending("Valeu!"), settled(sending("Valeu!")))).toEqual([{ botId: NILO, reaction: "thanked" }]);
+  });
+
+  it("not one still on its way, refused, or dropped after a refusal", () => {
+    const before = sending("oi");
+    expect(reactionsBetween(live, before)).toEqual([]);
+    expect(reactionsBetween(before, { ...before, seq: 9n })).toEqual([]);
+    const refused: ClientState = { ...before, outgoing: [{ commandId: CommandId("command-9"), channelId: CHANNEL, text: "oi", status: "failed", refusal: "notAllowed" }] };
+    expect(reactionsBetween(before, refused)).toEqual([]);
+    expect(reactionsBetween(refused, settled(refused))).toEqual([]);
+  });
+});
+
 describe("the bots' reactions", () => {
   it("reach every face of the bot they are for, and no other", () => {
     const reactions = botReactions();

@@ -268,11 +268,44 @@ describe("bot faces", () => {
     await user.paste("x".repeat(181));
     expect(played).toHaveBeenLastCalledWith(BENTO, "pastedLong");
     await user.clear(field);
-    await user.type(field, "Valeu!{Enter}");
-    expect(played).toHaveBeenLastCalledWith(BENTO, "thanked");
-    await user.type(field, "Pode seguir{Enter}");
-    expect(played).toHaveBeenLastCalledWith(BENTO, "received");
     expect(held).toHaveBeenLastCalledWith(BENTO, "typing", false);
+  });
+
+  it("takes the owner's message when the service accepts it, and thanks when it thanks", async () => {
+    const user = userEvent.setup();
+    const { service, played } = await mount("away", { hash: `#/c/${channelOf(BENTO)}` });
+    const field = screen.getByRole("textbox", { name: "Mensagem para Bento" });
+    await user.type(field, "Valeu!{Enter}");
+    await vi.waitFor(() => expect(service.appliedCount(CommandId("command-1"))).toBe(1));
+    await vi.waitFor(() => expect(played).toHaveBeenLastCalledWith(BENTO, "thanked"));
+    await user.type(field, "Pode seguir{Enter}");
+    await vi.waitFor(() => expect(played).toHaveBeenLastCalledWith(BENTO, "received"));
+    expect(played.mock.calls.filter(([, reaction]) => reaction === "received" || reaction === "thanked")).toHaveLength(2);
+  });
+
+  it("does not take a message the service refused", async () => {
+    const user = userEvent.setup();
+    const { service, played } = await mount("away", { hash: `#/c/${channelOf(BENTO)}` });
+    service.refuseNext("notAllowed");
+    await user.type(screen.getByRole("textbox", { name: "Mensagem para Bento" }), "oi{Enter}");
+    await screen.findByText(/^Não enviada\./);
+    expect(played.mock.calls.filter(([, reaction]) => reaction === "received" || reaction === "thanked")).toEqual([]);
+  });
+
+  it("takes a message queued while offline only when the service accepts it", async () => {
+    const user = userEvent.setup();
+    const { service, played } = await mount("away", { hash: `#/c/${channelOf(BENTO)}` });
+    act(() => {
+      service.refuseConnections(true);
+      service.dropConnections();
+    });
+    await user.type(screen.getByRole("textbox", { name: "Mensagem para Bento" }), "oi{Enter}");
+    await screen.findByText(t.conversation.sending);
+    const taken = () => played.mock.calls.filter(([, reaction]) => reaction === "received" || reaction === "thanked");
+    expect(taken()).toEqual([]);
+    service.refuseConnections(false);
+    await vi.waitFor(() => expect(taken()).toEqual([[BENTO, "received"]]), { timeout: 5000 });
+    expect(service.appliedCount(CommandId("command-1"))).toBe(1);
   });
 
   it("drops the owner's typing when the conversation closes", async () => {
