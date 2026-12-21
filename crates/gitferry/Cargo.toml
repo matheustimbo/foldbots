@@ -1,0 +1,31 @@
+[package]
+name = "gitferry"
+version = "0.0.0"
+description = "Brings a bot's commits from its own git directory to its owner's repository, and from there to a remote, treating every byte of the bot's directory as hostile"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Every dependency here is already in the workspace's lock file.
+[dependencies]
+# The port this crate implements, and its names.
+broker = { path = "../broker" }
+node = { path = "../node" }
+# Opening the bot's files below a directory handle with no symlink followed (`openat2`), reading
+# folders from a handle, and stopping a git's whole process group or bounding its memory.
+rustix = { version = "1.1.6", features = ["fs", "process"] }
+# Quarantines and empty folders with names nobody can guess, gone when dropped.
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+# Running the blocking git work off the broker's threads.
+tokio = { version = "1.54.2", features = ["rt"] }
+
+[dev-dependencies]
+# A pack's trailing checksum, for the crafted packs of the hostile suite.
+sha1 = "0.11.0"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros"] }

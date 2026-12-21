@@ -445,6 +445,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "gitferry"
+version = "0.0.0"
+dependencies = [
+ "broker",
+ "node",
+ "rustix",
+ "sha1",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "gitfilter"
 version = "0.0.0"
 dependencies = [
