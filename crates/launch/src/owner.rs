@@ -2,8 +2,14 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Weak, mpsc};
+use std::time::Duration;
+
+use rustix::process::{Pid, Signal, kill_process_group};
 
 /// A launcher failure, with what went wrong in words.
 #[derive(Debug, PartialEq, Eq)]
@@ -34,6 +40,78 @@ pub const NOTHING_RUNS: [&str; 4] = [
     "core.askPass=",
 ];
 
+/// Kept by whoever waits for a git run. Dropped, it ends that git with its process group.
+#[derive(Debug, Default)]
+pub struct Waiting(Arc<()>);
+
+impl Waiting {
+    pub fn caller(&self) -> Caller {
+        Caller(Arc::downgrade(&self.0))
+    }
+}
+
+/// What a git run watches: whether its [`Waiting`] is still kept.
+#[derive(Debug, Clone)]
+pub struct Caller(Weak<()>);
+
+/// How often a git run looks at its [`Caller`].
+const LOOK: Duration = Duration::from_millis(5);
+
+impl Caller {
+    /// [`Command::output`] in a process group of its own, killed whole once the caller is gone.
+    fn output(&self, command: &mut Command) -> std::io::Result<Output> {
+        let mut child = command
+            .process_group(0)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let (stdout, stderr) = (reader(child.stdout.take()), reader(child.stderr.take()));
+        let ended = (|| {
+            let stdout = self.wait(|| stdout.try_recv().ok())??;
+            let stderr = self.wait(|| stderr.try_recv().ok())??;
+            // The child is reaped only here, so until then its ID names its group and no other.
+            let status = self.wait(|| child.try_wait().transpose())??;
+            Ok(Output {
+                status,
+                stdout,
+                stderr,
+            })
+        })();
+        if ended.is_err() {
+            if let Some(group) = Pid::from_raw(child.id() as i32) {
+                let _ = kill_process_group(group, Signal::KILL);
+            }
+            let _ = child.wait();
+        }
+        ended
+    }
+
+    /// Asks `ready` until it answers, or fails once the caller is gone.
+    fn wait<T>(&self, mut ready: impl FnMut() -> Option<T>) -> std::io::Result<T> {
+        loop {
+            if self.0.strong_count() == 0 {
+                return Err(std::io::Error::other("stopped: its caller no longer waits"));
+            }
+            if let Some(found) = ready() {
+                return Ok(found);
+            }
+            std::thread::sleep(LOOK);
+        }
+    }
+}
+
+/// Reads `pipe` to its end on a thread of its own, which a process that keeps the pipe open
+/// holds without holding the caller.
+fn reader(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<std::io::Result<Vec<u8>>> {
+    let (say, read) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut all = Vec::new();
+        let ended = pipe.map_or(Ok(0), |mut pipe| pipe.read_to_end(&mut all));
+        let _ = say.send(ended.map(|_| all));
+    });
+    read
+}
+
 /// The owner's git, run by an absolute path.
 #[derive(Debug, Clone)]
 pub struct Git {
@@ -42,6 +120,8 @@ pub struct Git {
     pub home: PathBuf,
     /// The search path git runs with.
     pub path: OsString,
+    /// Whom each run ends with. With none, a run takes as long as git does.
+    pub caller: Option<Caller>,
 }
 
 impl Git {
@@ -68,13 +148,12 @@ impl Git {
         for setting in NOTHING_RUNS {
             command.args(["-c", setting]);
         }
-        command
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| error!("cannot run {}: {e}", self.program.display()))
+        command.arg("-C").arg(dir).args(args).stdin(Stdio::null());
+        match &self.caller {
+            None => command.output(),
+            Some(caller) => caller.output(&mut command),
+        }
+        .map_err(|e| error!("cannot run {}: {e}", self.program.display()))
     }
 
     /// [`Git::run`], failing unless git exits 0, with its output as text.
@@ -282,6 +361,7 @@ pub(crate) mod tests {
             program: "/usr/bin/git".into(),
             home: home.to_path_buf(),
             path: "/usr/bin:/bin".into(),
+            caller: None,
         }
     }
 
@@ -426,6 +506,7 @@ pub(crate) mod tests {
             program: recorder,
             home: "/lab/home".into(),
             path: "/usr/bin:/bin".into(),
+            caller: None,
         };
         // Another test's fork can hold the script open for writing until it execs.
         let busy = |e: &super::Error| e.0.contains("Text file busy");

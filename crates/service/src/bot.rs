@@ -7,8 +7,10 @@ use std::fs::{DirBuilder, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use broker::{ProviderStart, Provision, ToolServerChannel};
+use launch::owner::Waiting;
 use node::{
     Credential, Exit, ExitConfig, Limits, ModelPolicy, SOCKET_NAME, ToolsEndpoint, Upstream,
     UpstreamAuth,
@@ -62,6 +64,11 @@ const PLACEHOLDER_KEY: &str = "foldbots-the-exit-sets-the-key";
 const SETTINGS: &str = "launch.json";
 const PROGRAM: &str = "provider";
 const OWN_FILES: [&str; 4] = ["launch.json", "provider", "launch.json.new", "provider.new"];
+
+/// The longest the launcher's checks of one bot may take at start. They run the owner's git four
+/// times, each of which reads a few small files. Bots start one after another, so this is also the
+/// most one bot delays the next.
+pub const CHECK_LIMIT: Duration = Duration::from_secs(10);
 
 /// A bot that runs: its exit is open and the engine starts its provider through the launcher.
 pub struct Running {
@@ -128,13 +135,7 @@ pub async fn start<T: ToolsEndpoint, E: Provision>(
     // Dropped on any failure below, it takes its socket with it.
     let exit = Exit::open(exit_config(bot, config, credential)?, tools)
         .map_err(|e| format!("the exit: {e}"))?;
-    // The launcher's own checks, the jail's among them, so nothing is registered that would fail
-    // at every launch. They run the owner's git, so not on the runtime's own threads.
-    let loaded = launch::settings::Settings::load(&settings_path).map_err(|e| e.to_string())?;
-    tokio::task::spawn_blocking(move || launch::run::check(&loaded))
-        .await
-        .map_err(|e| format!("the launcher's checks: {e}"))?
-        .map_err(|e| e.to_string())?;
+    check(settings_path.clone()).await?;
     write(
         folder,
         PROGRAM,
@@ -149,6 +150,30 @@ pub async fn start<T: ToolsEndpoint, E: Provision>(
         id: bot.id.clone(),
         exit,
     })
+}
+
+/// The launcher's own checks of the settings at `path`, the jail's among them, so nothing is
+/// registered that would fail at every launch. They make nothing on disk. They run the owner's
+/// git, so not on the runtime's own threads, and for [`CHECK_LIMIT`] at most: past it, or once
+/// this is dropped, as when a stop signal cuts the start short, that git is killed with its
+/// process group.
+async fn check(path: PathBuf) -> Result<(), String> {
+    let waiting = Waiting::default();
+    let caller = waiting.caller();
+    let checks = tokio::task::spawn_blocking(move || {
+        launch::run::check(&launch::settings::Settings::load(&path)?, caller)
+    });
+    tokio::time::timeout(CHECK_LIMIT, checks)
+        .await
+        .map_err(|_| {
+            format!(
+                "the launcher's checks did not end within {} s: the owner's git, or a file of the \
+                 project's repository, does not answer",
+                CHECK_LIMIT.as_secs()
+            )
+        })?
+        .map_err(|e| format!("the launcher's checks: {e}"))?
+        .map_err(|e| e.to_string())
 }
 
 /// The bot's launcher settings, or why the engine cannot run it confined.

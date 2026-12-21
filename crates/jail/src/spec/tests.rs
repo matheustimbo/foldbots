@@ -689,3 +689,47 @@ fn a_socket_at_the_top_of_a_views_folders_is_refused() {
     }
     check(&scratch, |s| at_srv(s, view_of(&scratch, "owner"))).expect("no socket left");
 }
+
+/// Before the launch a view's mount point and git directory may be missing, and nothing makes
+/// them; every other rule holds, and one that is there is judged as it is.
+#[test]
+fn before_a_view_exists_only_its_own_folders_may_be_missing() {
+    let scratch = Scratch::new();
+    let home = scratch.dir("home");
+    let private = scratch.dir("private");
+    let (mount, git) = (private.join("mnt"), private.join("git"));
+    let view = |mount: &Path, git: &Path| {
+        let mut spec = spec(&scratch);
+        spec.project.source = ProjectSource::View(View {
+            mount: mount.to_path_buf(),
+            project: scratch.dir("project"),
+            git: git.to_path_buf(),
+        });
+        spec
+    };
+    Jail::new(view(&mount, &git), &home).expect_err("a launch needs both");
+    Jail::before_view(view(&mount, &git), &home).expect("both missing");
+    assert!(!mount.exists() && !git.exists(), "made on disk");
+
+    let refused = |spec| Jail::before_view(spec, &home).expect_err("refused");
+    let mut gone = view(&mount, &git);
+    gone.state = private.join("gone");
+    assert!(matches!(
+        refused(gone),
+        JailError::Missing { what: "state", .. }
+    ));
+    let below_state = scratch.dir("state").join("git");
+    assert!(matches!(
+        refused(view(&mount, &below_state)),
+        JailError::Nested { .. }
+    ));
+    assert!(matches!(
+        refused(view(&mount, &private.join("gone/git"))),
+        JailError::Missing { .. }
+    ));
+    std::os::unix::fs::symlink("/nonexistent", &mount).expect("symlink");
+    assert!(matches!(
+        refused(view(&mount, &git)),
+        JailError::Missing { .. }
+    ));
+}

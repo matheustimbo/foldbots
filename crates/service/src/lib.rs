@@ -50,6 +50,10 @@
 //! - **The owner's settings cannot redirect the provider.** The socket, the port, the servers to
 //!   strip and the variables of [`SERVICE_VARIABLES`] are the service's; `launch.env` may name
 //!   only the variables of [`OWNER_VARIABLES`].
+//! - **One bot's checks hold the others back for a bounded time.** At start the service runs the
+//!   launcher's checks for each bot, the owner's git among them, for [`bot::CHECK_LIMIT`] at most.
+//!   Past it the bot is refused, its git is killed with its process group, and the next bot
+//!   starts. The checks make nothing on disk: the bot's git directory is made at its first launch.
 //! - **Stopping leaves no socket.** SIGTERM and SIGINT close every exit, which removes its
 //!   socket, also while the node starts: then the programs this start wrote go too. SIGHUP
 //!   reloads the policy.
@@ -111,6 +115,7 @@ pub mod fds;
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use broker::{
     BotId, Broker, Engine, EngineError, Launch, PolicyError, ProjectId, ProviderStart, Provision,
@@ -120,6 +125,9 @@ use broker::{
 /// A kind of request an exit refused: its method, its path as the exit logs it, and how many
 /// times.
 pub type Refused = (String, String, usize);
+
+/// How long [`run`] waits, once it has stopped, for a bot's checks that still run.
+const STOP_GRACE: Duration = Duration::from_secs(2);
 
 /// How many kinds of refused request [`run`] reports per bot when it stops.
 pub const REFUSALS_SHOWN: usize = 20;
@@ -544,7 +552,7 @@ where
             return ExitCode::from(2);
         }
     };
-    runtime.block_on(async {
+    let code = runtime.block_on(async {
         use tokio::signal::unix::{SignalKind, signal};
         let (Ok(mut term), Ok(mut int), Ok(mut hup)) = (
             signal(SignalKind::terminate()),
@@ -639,5 +647,8 @@ where
         drop(node);
         say("stopped");
         ExitCode::SUCCESS
-    })
+    });
+    // A bot's checks may still wait on a file that never answers: the process ends without them.
+    runtime.shutdown_timeout(STOP_GRACE);
+    code
 }

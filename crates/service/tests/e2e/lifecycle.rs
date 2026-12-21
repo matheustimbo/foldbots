@@ -9,7 +9,7 @@ use std::time::Duration;
 use rustix::process::Signal;
 
 use crate::world::{
-    World, decoy_status, eventually, kill_group, next_decoy_outcome, nonce, processes_naming,
+    World, decoy_status, eventually, git, kill_group, next_decoy_outcome, nonce, processes_naming,
 };
 
 fn decoys(world: &World) -> Vec<Child> {
@@ -113,6 +113,33 @@ fn lifecycle(signal: Signal) {
     );
     let status = world.stop_service(Signal::TERM);
     assert!(status.success());
+}
+
+/// The owner commits on a new branch after the node started: the bot's first launch, through the
+/// program the service registered, starts from that commit.
+pub fn first_launch_after_a_commit() {
+    let world = World::new(["green", "blue"]);
+    let bot = &world.bots[0];
+    let made = || -> Vec<_> {
+        std::fs::read_dir(&bot.private)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect()
+    };
+    assert!(made().is_empty(), "the start made {:?}", made());
+    let (project, home) = (&bot.lab.project, &bot.lab.home);
+    git(project, home, &["checkout", "-q", "-b", "later"]);
+    git(
+        project,
+        home,
+        &["commit", "-q", "--allow-empty", "-m", "later"],
+    );
+    let status = bot.command(&["argv", "first"]).status().unwrap();
+    assert!(status.success(), "{status}");
+    let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap();
+    let owners = read(project.join(".git/refs/heads/later"));
+    assert_eq!(read(bot.private.join("git/refs/heads/later")), owners);
 }
 
 pub fn sigterm() {

@@ -1,18 +1,88 @@
 //! A stop signal while the node starts: the start stops, every exit it opened closes, the
 //! programs it wrote go, and the service exits. Its own test binary, since it signals its own
-//! process.
+//! process, one test at a time.
 
 #![allow(clippy::unwrap_used)]
 
 mod support;
 
 use std::process::ExitCode;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use support::*;
 
+/// Held by the test whose service takes the process's signals.
+static SIGNALS: Mutex<()> = Mutex::new(());
+
+/// Runs the service on `lab`'s configuration, sends this process SIGTERM once `reached`, and
+/// returns the service's code and how long it took to end. Fails rather than wait on a start that
+/// does not honour the signal, after `release`.
+fn stopped_once(
+    lab: &Lab,
+    engine: LabEngine,
+    reached: impl Fn() -> bool,
+    release: impl Fn(),
+) -> (ExitCode, Duration) {
+    let path = lab.root.join("node.json");
+    let service =
+        std::thread::spawn(move || service::run(&path, |_, _, _| async move { Ok(engine) }));
+    assert!(soon(reached), "the start never got there");
+    let signalled = Instant::now();
+    rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::TERM)
+        .unwrap();
+    let ended = soon(|| service.is_finished());
+    let took = signalled.elapsed();
+    release();
+    assert!(ended, "the start did not stop on SIGTERM");
+    (service.join().unwrap(), took)
+}
+
+/// SIGTERM while a bot's git never returns ends the service, and the git with its child.
+#[test]
+fn sigterm_while_a_bots_git_never_returns_ends_the_service() {
+    let _signals = SIGNALS.lock().unwrap_or_else(PoisonError::into_inner);
+    let lab = Lab::new();
+    let mut a = lab.bot("a");
+    lab.hanging_git(&mut a);
+    lab.config(&lab.file(vec![a], "http://127.0.0.1:9"));
+    let hung = || lab.hung().is_some();
+    let alive = std::cell::Cell::new(true);
+    let (code, took) = stopped_once(&lab, LabEngine::default(), hung, || {
+        let pids = lab.hung().unwrap();
+        alive.set(pids.iter().any(|pid| runs(*pid)));
+        pids.into_iter().for_each(kill);
+    });
+    assert_eq!(code, ExitCode::from(143));
+    assert!(took < Duration::from_secs(1), "the stop took {took:?}");
+    assert!(!alive.get(), "the git or its child outlived the service");
+    assert!(!lab.socket("a").exists() && !lab.program("a").exists());
+}
+
+/// SIGTERM while the checks wait on a file that never answers ends the service too.
+#[test]
+fn sigterm_while_a_file_never_answers_ends_the_service() {
+    let _signals = SIGNALS.lock().unwrap_or_else(PoisonError::into_inner);
+    let lab = Lab::new();
+    let a = lab.bot("a");
+    let fifo = lab.silent_file(&a);
+    lab.config(&lab.file(vec![a], "http://127.0.0.1:9"));
+    // The exit opens right before the checks; the FIFO is reached a moment later.
+    let reached = || {
+        let open = lab.socket("a").exists();
+        if open {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        open
+    };
+    let (code, _) = stopped_once(&lab, LabEngine::default(), reached, || release(&fifo));
+    assert_eq!(code, ExitCode::from(143));
+    assert!(!lab.socket("a").exists() && !lab.program("a").exists());
+}
+
 #[test]
 fn sigterm_while_the_engine_never_answers_stops_the_start() {
+    let _signals = SIGNALS.lock().unwrap_or_else(PoisonError::into_inner);
     let lab = Lab::new();
     let engine = LabEngine {
         hang_register: true,

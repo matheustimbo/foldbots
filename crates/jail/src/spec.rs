@@ -194,9 +194,41 @@ impl Jail {
     /// duty. The project's source, the state and each read-only path may not be a socket or
     /// hold one at their top level, directly or through a symlink.
     pub fn new(spec: Spec, home: &Path) -> Result<Jail, JailError> {
+        Jail::judge(spec, home, |_| false)
+    }
+
+    /// [`Jail::new`] for a caller that asks before the launch whether it would pass: a [`View`]'s
+    /// mount point and git directory may be missing, each then judged by its name and the folder
+    /// that will hold it. Every other rule is the same one. It makes nothing on disk, and
+    /// bubblewrap does not start on a jail whose folders are still missing.
+    pub fn before_view(spec: Spec, home: &Path) -> Result<Jail, JailError> {
+        let made_later: Vec<PathBuf> = match &spec.project.source {
+            ProjectSource::Folder(_) => Vec::new(),
+            ProjectSource::View(view) => [&view.mount, &view.git]
+                .into_iter()
+                .filter(|path| {
+                    std::fs::symlink_metadata(path)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                })
+                .cloned()
+                .collect(),
+        };
+        Jail::judge(spec, home, |path| made_later.iter().any(|p| p == path))
+    }
+
+    fn judge(
+        spec: Spec,
+        home: &Path,
+        made_later: impl Fn(&Path) -> bool,
+    ) -> Result<Jail, JailError> {
         let home = canonical(home, "home")?;
         for bound in spec.project.source.host() {
-            folder(bound.path, bound.what)?;
+            if made_later(bound.path) {
+                lexically_normal(bound.path, bound.what)?;
+                folder(bound.path.parent().unwrap_or(bound.path), bound.what)?;
+            } else {
+                folder(bound.path, bound.what)?;
+            }
         }
         lexically_normal(&spec.project.inside, "project")?;
         folder(&spec.state, "state")?;
@@ -217,7 +249,9 @@ impl Jail {
         apart(&inside, |_, _| false)?;
         // The socket folder holds the exit's socket: it is there to be reached.
         for bound in spec.project.source.host() {
-            no_socket(bound.path, bound.what)?;
+            if !made_later(bound.path) {
+                no_socket(bound.path, bound.what)?;
+            }
         }
         no_socket(&spec.state, "state")?;
         for path in &spec.read_only {

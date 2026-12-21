@@ -35,6 +35,10 @@ const TESTS: &[(&str, fn())] = &[
         "one_bot_cannot_see_the_others",
         peek::one_bot_cannot_see_the_others,
     ),
+    (
+        "first_launch_after_a_commit",
+        lifecycle::first_launch_after_a_commit,
+    ),
     ("lifecycle_sigterm", lifecycle::sigterm),
     ("lifecycle_sigkill", lifecycle::sigkill),
     ("binds_are_judged_on_disk", bound::binds_are_judged_on_disk),

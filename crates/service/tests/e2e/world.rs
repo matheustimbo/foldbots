@@ -94,7 +94,7 @@ pub struct World {
     pub provider: PathBuf,
 }
 
-fn git(dir: &Path, home: &Path, args: &[&str]) {
+pub fn git(dir: &Path, home: &Path, args: &[&str]) {
     let out = Command::new(GIT)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")

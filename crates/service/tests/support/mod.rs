@@ -334,6 +334,82 @@ impl Lab {
         self.root.join("run").join(bot).join("provider")
     }
 
+    /// Makes `bot`'s project a repository with one commit, and `bot`'s git a stand-in that starts
+    /// a child in its own group and never returns, as [`hung`] finds them.
+    pub fn hanging_git(&self, bot: &mut Value) {
+        let project = PathBuf::from(bot["launch"]["project"].as_str().unwrap());
+        self.repository(&project);
+        let tools = self.root.join("tools");
+        private(&tools);
+        let git = tools.join("hanging-git");
+        std::fs::write(
+            &git,
+            format!(
+                "#!/bin/sh\n/usr/bin/sleep 600 &\necho $$ $! > '{}'\nwait\n",
+                self.root.join("hung").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&git, PermissionsExt::from_mode(0o700)).unwrap();
+        bot["launch"]["tools"]["git"] = json!(git);
+    }
+
+    /// The stand-in git of [`Lab::hanging_git`] and its child, once both run.
+    pub fn hung(&self) -> Option<Vec<i32>> {
+        let text = std::fs::read_to_string(self.root.join("hung")).ok()?;
+        text.ends_with('\n').then(|| {
+            text.split_whitespace()
+                .map(|p| p.parse().unwrap())
+                .collect()
+        })
+    }
+
+    /// Makes `bot`'s project a repository whose list of borrowed object stores is a FIFO nobody
+    /// writes: a file the launcher's checks read themselves, which never answers.
+    pub fn silent_file(&self, bot: &Value) -> PathBuf {
+        let project = PathBuf::from(bot["launch"]["project"].as_str().unwrap());
+        self.repository(&project);
+        let fifo = project.join(".git/objects/info/alternates");
+        let made = std::process::Command::new("/usr/bin/mkfifo")
+            .env_clear()
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        fifo
+    }
+
+    /// A repository with one commit at `project`.
+    pub fn repository(&self, project: &Path) {
+        std::fs::write(project.join("file"), "one\n").unwrap();
+        self.git(project, &["init", "-q", "-b", "main"]);
+        self.git(project, &["add", "file"]);
+        self.git(project, &["commit", "-qm", "one"]);
+    }
+
+    /// Runs git in `project` as the lab's owner and returns what it prints.
+    pub fn git(&self, project: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("/usr/bin/git")
+            .env_clear()
+            .env("HOME", &self.root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "user.name=lab",
+                "-c",
+                "user.email=lab@example.invalid",
+            ])
+            // A commit would start a detached git that changes the repository behind the test.
+            .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
+            .arg("-C")
+            .arg(project)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
     /// Files an earlier run of the service left for `bot`, and its registration in `engine`.
     pub fn earlier_run(&self, bot: &str, engine: &LabEngine) {
         private(&self.root.join("run").join(bot));
@@ -352,6 +428,41 @@ impl Lab {
     pub fn socket(&self, bot: &str) -> PathBuf {
         self.root.join("exits").join(bot).join(node::SOCKET_NAME)
     }
+}
+
+/// Whether process `pid` runs: one that ended and waits for its parent does not.
+pub fn runs(pid: i32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        !stat
+            .rsplit_once(") ")
+            .is_some_and(|(_, s)| s.starts_with('Z'))
+    })
+}
+
+pub fn kill(pid: i32) {
+    let pid = rustix::process::Pid::from_raw(pid).unwrap();
+    let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+}
+
+/// Opens and closes the writing end of `fifo`, so whoever waits to read it goes on.
+pub fn release(fifo: &Path) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let _ = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .open(fifo);
+}
+
+/// Waits up to 5 s for `check`.
+pub fn soon(mut check: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if check() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
 }
 
 /// What came back for one request.

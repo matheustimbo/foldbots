@@ -871,3 +871,120 @@ async fn each_exits_refusals_are_reported_as_that_bots() {
     assert!(of("b").is_empty(), "{:?}", of("b"));
     drop(node);
 }
+
+/// Every path below `at`, with its kind, size and content or link.
+fn everything(at: &std::path::Path) -> Vec<String> {
+    let mut all = Vec::new();
+    let mut pending = vec![at.to_owned()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            let held = if meta.is_dir() {
+                pending.push(path.clone());
+                Vec::new()
+            } else {
+                std::fs::read(&path).unwrap()
+            };
+            all.push(format!("{} {:?} {held:?}", path.display(), meta.modified()));
+        }
+    }
+    all.sort();
+    all
+}
+
+/// The node's start judges a bot's launch and makes nothing of it: nothing new and nothing
+/// changed in the bot's places. The first launch then takes the owner's repository as it is at
+/// that moment, a commit and a branch made after the node started among it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_makes_nothing_in_a_bots_places_and_a_launch_sees_the_owners_last_commit() {
+    let lab = Lab::new();
+    let bot = lab.bot("a");
+    let project = lab.root.join("a-project");
+    lab.repository(&project);
+    let places = ["a-project", "a-private", "a-state"].map(|p| lab.root.join(p));
+    let held = || -> Vec<String> { places.iter().flat_map(|p| everything(p)).collect() };
+    let before = held();
+    let node = start(&lab, LabEngine::default(), vec![bot]).await;
+    assert_eq!(node.serving().len(), 1, "{:?}", node.refused());
+    let mut changed = held();
+    changed.retain(|entry| !before.contains(entry));
+    assert!(changed.is_empty(), "{changed:#?}");
+    assert_eq!(held().len(), before.len(), "something is gone");
+
+    lab.git(&project, &["checkout", "-qb", "later"]);
+    lab.git(&project, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    let last = lab.git(&project, &["rev-parse", "HEAD"]);
+    let settings = launch::settings::Settings::load(&lab.root.join("run/a/launch.json")).unwrap();
+    launch::run::prepare(&settings).unwrap();
+    let branch = lab.root.join("a-private/git/refs/heads/later");
+    assert_eq!(std::fs::read_to_string(branch).unwrap().trim(), last);
+    drop(node);
+}
+
+/// The checks still judge what a first launch would make: a bot whose owner's index is split, or
+/// whose launcher folder holds something else where its git directory or its mount goes, never
+/// registers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_launch_that_would_fail_never_registers() {
+    let lab = Lab::new();
+    let bots = ["a", "b", "c", "d"].map(|id| lab.bot(id));
+    let split = lab.root.join("b-project");
+    lab.repository(&split);
+    lab.git(&split, &["update-index", "--split-index"]);
+    std::fs::write(lab.root.join("c-private/git"), "").unwrap();
+    std::os::unix::fs::symlink("/nonexistent", lab.root.join("d-private/mnt")).unwrap();
+    let node = start(&lab, LabEngine::default(), bots.to_vec()).await;
+    let [serving, refused, _] = listed(&node);
+    assert_eq!(serving, ["a"], "{:?}", node.refused());
+    assert_eq!(refused, ["b", "c", "d"]);
+    drop(node);
+}
+
+/// Starts `bots`, of which `a` can never pass its checks, and `c`, then calls `release`. Only `a`
+/// is refused, at the limit, and never registers.
+async fn refused_at_the_limit(lab: &Lab, a: Value, release: impl FnOnce()) {
+    let engine = LabEngine::default();
+    // Room for a slow machine past the limit.
+    let limit = service::bot::CHECK_LIMIT + Duration::from_secs(20);
+    let bots = vec![a, lab.bot("c")];
+    let node = tokio::time::timeout(limit, start(lab, engine.clone(), bots)).await;
+    release();
+    let node = node.expect("the start never ended");
+    let [serving, refused, _] = listed(&node);
+    assert_eq!(serving, ["c"], "{:?}", node.refused());
+    assert_eq!(refused, ["a"]);
+    let reason = &node.refused()[0].reason;
+    assert!(reason.contains("did not end within"), "{reason}");
+    assert!(!engine.seen.all().contains(&"register a".to_owned()));
+    drop(node);
+}
+
+/// A bot whose git never returns is refused at the limit, that git is killed with its child, and
+/// the next bot runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_whose_git_never_returns_is_refused_and_the_next_runs() {
+    let lab = Lab::new();
+    let mut a = lab.bot("a");
+    lab.hanging_git(&mut a);
+    let mut outlived = Vec::new();
+    refused_at_the_limit(&lab, a, || {
+        let pids = lab.hung().expect("control: the stand-in ran");
+        if !soon(|| pids.iter().all(|pid| !runs(*pid))) {
+            pids.iter().for_each(|pid| kill(*pid));
+            outlived = pids;
+        }
+    })
+    .await;
+    assert!(outlived.is_empty(), "{outlived:?} outlived the limit");
+}
+
+/// A bot whose repository holds a file that never answers is refused at the limit, and the next
+/// bot runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_whose_repository_never_answers_is_refused_and_the_next_runs() {
+    let lab = Lab::new();
+    let a = lab.bot("a");
+    let fifo = lab.silent_file(&a);
+    refused_at_the_limit(&lab, a, || release(&fifo)).await;
+}

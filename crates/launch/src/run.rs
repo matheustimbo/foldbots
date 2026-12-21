@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use jail::{Jail, Project, ProjectSource, ReadOnlyAt, Spec, View};
+use jail::{Jail, JailError, Project, ProjectSource, ReadOnlyAt, Spec, View};
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
@@ -16,7 +16,7 @@ use crate::botgit::{self, OBJECTS_INSIDE};
 use crate::handoff::Outer;
 use crate::inner::{self, Plan, eventually, exit_code};
 use crate::mounts::holders;
-use crate::owner::{self, Error, error};
+use crate::owner::{self, Caller, Error, Git, error};
 use crate::settings::{LABEL_ENV, Settings};
 
 /// How long a stop may take before everything left in the namespace is killed.
@@ -27,17 +27,23 @@ pub struct Prepared {
     pub owner: Option<owner::Owner>,
 }
 
-/// Checks the `protect` paths for links ([`crate::protected`]), reads the owner's repository and
-/// makes the bot's git directory and the mount point. Runs nothing the bot has touched.
-pub fn prepare(settings: &Settings) -> Result<Prepared, Error> {
+/// Checks the `protect` paths for links ([`crate::protected`]) and reads the owner's repository
+/// with `git`. Makes nothing and runs nothing the bot has touched.
+fn read(settings: &Settings, git: &Git) -> Result<Prepared, Error> {
     crate::protected::check(&settings.project, &settings.protect)?;
-    let git = settings.git();
-    let owner = owner::read(&git, &settings.project)?;
-    let private = settings.private();
+    let owner = owner::read(git, &settings.project)?;
     if let Some(owner) = &owner {
-        crate::settings::apart_on_disk(private.root(), &owner.common_dir)?;
+        crate::settings::apart_on_disk(settings.private().root(), &owner.common_dir)?;
     }
-    botgit::ensure(&private.git(), owner.as_ref())?;
+    Ok(Prepared { owner })
+}
+
+/// Reads the owner's repository after the checks of `protect`, and makes the bot's git directory
+/// and the mount point. Runs nothing the bot has touched.
+pub fn prepare(settings: &Settings) -> Result<Prepared, Error> {
+    let prepared = read(settings, &settings.git())?;
+    let private = settings.private();
+    botgit::ensure(&private.git(), prepared.owner.as_ref())?;
     let mount = private.mount();
     if !mount.exists() {
         DirBuilder::new()
@@ -45,24 +51,36 @@ pub fn prepare(settings: &Settings) -> Result<Prepared, Error> {
             .create(&mount)
             .map_err(|e| error!("cannot make {}: {e}", mount.display()))?;
     }
-    Ok(Prepared { owner })
+    Ok(prepared)
 }
 
 /// Everything [`run`] checks of the settings before it starts a process of the bot's, for a
-/// caller that wants to know a launch would fail before one is asked for. It makes what [`prepare`]
-/// makes, the bot's git directory among it, starts nothing of the bot's and mounts nothing. A
-/// launcher may be running for the bot meanwhile: what it made is kept.
-pub fn check(settings: &Settings) -> Result<(), Error> {
-    plan(settings, &[]).map(drop)
+/// caller that wants to know a launch would fail before one is asked for. It makes and changes
+/// nothing on disk: the bot's git directory is made at the first launch, from the owner's
+/// repository as it is then. It starts nothing of the bot's and mounts nothing. It does run the
+/// owner's git, which ends when `caller` is gone.
+pub fn check(settings: &Settings, caller: Caller) -> Result<(), Error> {
+    let git = Git {
+        caller: Some(caller),
+        ..settings.git()
+    };
+    let prepared = read(settings, &git)?;
+    botgit::missing(&settings.private().git(), prepared.owner.as_ref())?;
+    plan(settings, &prepared, &[], Jail::before_view).map(drop)
 }
 
-/// Prepares the launch and says all the inner half will run, the jail's arguments among it.
-fn plan(settings: &Settings, args: &[String]) -> Result<Plan, Error> {
+/// The jail's own check of a [`Spec`], with the owner's home.
+type JailCheck = fn(Spec, &Path) -> Result<Jail, JailError>;
+
+/// All the inner half will run, the jail's arguments among it.
+fn plan(
+    settings: &Settings,
+    prepared: &Prepared,
+    args: &[String],
+    checked: JailCheck,
+) -> Result<Plan, Error> {
     let private = settings.private();
-    let args =
-        crate::mcp::strip_servers(args, &settings.strip_mcp_servers).map_err(|e| error!("{e}"))?;
-    let prepared = prepare(settings)?;
-    let jail = jail(settings, &prepared, &args)?;
+    let jail = jail(settings, prepared, args, checked)?;
     Ok(Plan {
         mount: private.mount(),
         daemon: daemon_args(settings)?,
@@ -100,7 +118,9 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
             private.mount().display()
         ));
     }
-    let plan = plan(settings, args)?;
+    let args =
+        crate::mcp::strip_servers(args, &settings.strip_mcp_servers).map_err(|e| error!("{e}"))?;
+    let plan = plan(settings, &prepare(settings)?, &args, Jail::new)?;
     let plan_json = serde_json::to_vec(&plan).map_err(|e| error!("the plan: {e}"))?;
     let status = run_namespace(settings, &plan_json)?;
     confirm_unmounted(settings)?;
@@ -142,7 +162,12 @@ fn daemon_args(settings: &Settings) -> Result<Vec<String>, Error> {
 }
 
 /// The jail over the filter's view, with the owner's objects read-only at [`OBJECTS_INSIDE`].
-fn jail(settings: &Settings, prepared: &Prepared, args: &[String]) -> Result<Jail, Error> {
+fn jail(
+    settings: &Settings,
+    prepared: &Prepared,
+    args: &[String],
+    checked: JailCheck,
+) -> Result<Jail, Error> {
     let entry = &settings.tools.entry;
     let mut read_only: Vec<ReadOnlyAt> = settings
         .read_only
@@ -192,7 +217,7 @@ fn jail(settings: &Settings, prepared: &Prepared, args: &[String]) -> Result<Jai
         program: entry.clone(),
         args: entry_args,
     };
-    Jail::new(spec, &settings.home).map_err(|e| error!("{e}"))
+    checked(spec, &settings.home).map_err(|e| error!("{e}"))
 }
 
 /// What the namespace's bubblewrap makes: a user, mount and PID namespace whose inner half
@@ -371,7 +396,7 @@ mod tests {
 
     use rustix::process::Pid;
 
-    use super::{Forwarder, Prepared, SIGNAL_THREAD, jail};
+    use super::{Forwarder, Jail, Prepared, SIGNAL_THREAD, jail};
     use crate::settings::Settings;
 
     /// This process's threads named `name`, by thread ID.
@@ -458,11 +483,13 @@ mod tests {
         let root = lab.path().canonicalize().unwrap();
         let prepared = Prepared { owner: None };
         let system = settings(&root, Path::new("/usr/bin/true"));
-        jail(&system, &prepared, &[]).expect("a jail with the system's entry");
+        jail(&system, &prepared, &[], Jail::new).expect("a jail with the system's entry");
         let tool = root.join("tools/entry");
         std::fs::write(&tool, "").unwrap();
         let own = settings(&root, &tool);
-        let args = jail(&own, &prepared, &[]).expect("a jail").args();
+        let args = jail(&own, &prepared, &[], Jail::new)
+            .expect("a jail")
+            .args();
         assert!(args.iter().any(|a| Path::new(a) == tool), "bound read-only");
     }
 
