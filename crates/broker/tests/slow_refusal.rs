@@ -18,6 +18,7 @@ async fn a_slow_refusal_is_keep_alives_then_the_same_refusal() {
         let timing = Timing {
             call_deadline: Duration::from_millis(300),
             keep_alive: Duration::from_millis(20),
+            ..broker::Timing::default()
         };
         let mut lab = Lab::with_timing(&strict_policy(1, 2), timing);
         let green = Client {

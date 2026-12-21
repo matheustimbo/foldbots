@@ -26,6 +26,9 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["rt"] }
 
 [dev-dependencies]
+# A tool call to the real broker, in the test that wires it to the real ferry.
+bytes = "1.12.2"
+http = "1.6.0"
 # A pack's trailing checksum, for the crafted packs of the hostile suite.
 sha1 = "0.11.0"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros"] }

@@ -9,7 +9,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use broker::{
     BranchName, CommitId, Git, GitError, Import, Imported, Namespace, ProjectId, Publish,
@@ -65,12 +65,36 @@ impl Drop for Leaving {
     }
 }
 
+/// The broker's deadline for a git call leaves an import no time for its checks before the owner's
+/// window ([`crate::Limits::owner_time`] and [`crate::limits::CHECKS_MARGIN`]): every import
+/// would end with [`GitError::Deadline`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("a git call's deadline of {given:?} is shorter than the {needed:?} an import needs")]
+pub struct ShortDeadline {
+    pub given: Duration,
+    pub needed: Duration,
+}
+
 impl Ferry {
-    pub fn new(settings: Settings, places: HashMap<(BotId, ProjectId), Place>) -> Self {
-        Self {
+    /// The port, for a broker whose deadline for a git call is `call_deadline`
+    /// (`broker::Timing::git_deadline`). A deadline that does not exceed the owner's window by
+    /// [`crate::limits::CHECKS_MARGIN`] is refused.
+    pub fn new(
+        settings: Settings,
+        places: HashMap<(BotId, ProjectId), Place>,
+        call_deadline: Duration,
+    ) -> Result<Self, ShortDeadline> {
+        let needed = settings.limits.owner_time + crate::limits::CHECKS_MARGIN;
+        if call_deadline < needed {
+            return Err(ShortDeadline {
+                given: call_deadline,
+                needed,
+            });
+        }
+        Ok(Self {
             settings: Arc::new(settings),
             places: Arc::new(places),
-        }
+        })
     }
 
     /// Runs `work` for the bot's place on a blocking thread that holds `slot` until it ends.

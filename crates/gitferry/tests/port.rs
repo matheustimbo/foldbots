@@ -18,7 +18,7 @@ fn ferry(lab: &Lab) -> Ferry {
         push_env: Vec::new(),
     };
     let places = HashMap::from([((BotId::new("green"), project("site")), place)]);
-    Ferry::new(lab.settings(), places)
+    Ferry::new(lab.settings(), places, Duration::from_secs(60)).expect("deadline")
 }
 
 fn soon() -> Instant {

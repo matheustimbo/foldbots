@@ -43,6 +43,9 @@ pub const IMPORT_TIME: Duration = Duration::from_secs(300);
 /// The part of an import's time kept for the owner's repository: an import that has less left
 /// when its checks end stops before it writes there.
 pub const OWNER_TIME: Duration = Duration::from_secs(30);
+/// The least time an import's checks must have before the owner's window: a port is not built
+/// for a broker whose deadline for a git call is shorter than [`Limits::owner_time`] and this.
+pub const CHECKS_MARGIN: Duration = Duration::from_secs(30);
 /// The longest a push may take.
 pub const PUSH_TIME: Duration = Duration::from_secs(120);
 /// How long a git that writes to the owner's repository or a remote has to end once asked, before

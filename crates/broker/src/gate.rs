@@ -36,14 +36,25 @@ pub struct Timing {
     /// The most one tool call may wait on the engine. Past it the call is refused, and a launch
     /// is logged as [`Verdict::Unknown`].
     pub call_deadline: Duration,
+    /// The most one git call may take, every call to the git port it makes together: finding the
+    /// commit, what the rule needs to know, and the import or publish. A git port's own limits
+    /// must fit in it (`gitferry`'s refuses a shorter one when it is built).
+    pub git_deadline: Duration,
     /// How often a tool call answered as an event stream sends a keep-alive while it waits, so a
     /// bot that hung up is noticed at the next write.
     pub keep_alive: Duration,
 }
 
-/// The longest [`Timing::call_deadline`] and [`Timing::keep_alive`] a broker takes: one hour.
+/// The default [`Timing::git_deadline`]: six minutes, room for an import of up to five minutes
+/// (the time `gitferry`'s default limits give one, its owner-side window included) after the
+/// calls that find the commit and what the rule needs, and for a push of up to two.
+pub const DEFAULT_GIT_DEADLINE: Duration = Duration::from_secs(360);
+
+/// The longest [`Timing::call_deadline`], [`Timing::git_deadline`] and [`Timing::keep_alive`] a
+/// broker takes: one hour.
 pub const MAX_WAIT: Duration = Duration::from_secs(3600);
-/// The shortest [`Timing::call_deadline`] and [`Timing::keep_alive`] a broker takes: ten
+/// The shortest [`Timing::call_deadline`], [`Timing::git_deadline`] and [`Timing::keep_alive`] a
+/// broker takes: ten
 /// milliseconds. Shorter is a mistake, not a setting: a deadline under it fails engine calls
 /// that would have answered, and a keep-alive under it writes to each waiting socket hundreds of
 /// times a second.
@@ -64,6 +75,11 @@ impl Timing {
                 field: "call_deadline",
             });
         }
+        if !fits(self.git_deadline) {
+            return Err(InvalidTiming {
+                field: "git_deadline",
+            });
+        }
         if !fits(self.keep_alive) {
             return Err(InvalidTiming {
                 field: "keep_alive",
@@ -77,6 +93,7 @@ impl Default for Timing {
     fn default() -> Self {
         Self {
             call_deadline: Duration::from_secs(30),
+            git_deadline: DEFAULT_GIT_DEADLINE,
             keep_alive: Duration::from_secs(10),
         }
     }

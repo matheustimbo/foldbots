@@ -449,6 +449,8 @@ name = "gitferry"
 version = "0.0.0"
 dependencies = [
  "broker",
+ "bytes",
+ "http",
  "node",
  "rustix",
  "sha1",

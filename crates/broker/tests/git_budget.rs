@@ -207,7 +207,7 @@ async fn the_owners_log_shows_no_hidden_character_and_stays_bounded() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_port_gets_the_calls_deadline_and_its_answer_within_the_grace_counts() {
     let timing = broker::Timing {
-        call_deadline: Duration::from_millis(300),
+        git_deadline: Duration::from_millis(300),
         ..broker::Timing::default()
     };
     let mut lab = Lab::with_timing(&policy(Some(Mode::OwnBranches.rule())), timing);

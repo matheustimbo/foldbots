@@ -83,7 +83,7 @@ impl<E: Engine, G: Git> Broker<E, G> {
         slot: Slot,
         entry: &mut Entry<'_>,
     ) -> Option<Value> {
-        let deadline = Instant::now() + self.0.timing.call_deadline;
+        let deadline = Instant::now() + self.0.timing.git_deadline;
         let until = deadline.into_std();
         let git = &self.0.git;
         let project = &call.project;

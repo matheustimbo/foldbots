@@ -11,6 +11,9 @@
 //!   [`Settings::work`], nor the git program [`Settings::git`] names, is writable by a bot. The
 //!   crate opens the bot's directory below one handle and trusts the path to it.
 //! - [`Settings::path`] names folders no bot writes: git and what it starts are found there.
+//! - [`Ferry::new`] is given the broker's deadline for a git call (`broker::Timing::git_deadline`,
+//!   six minutes by default) and refuses one that leaves an import less than
+//!   [`limits::CHECKS_MARGIN`] before [`Limits::owner_time`].
 //! - [`Place::push_env`] is how the caller hands a push what the owner's setup needs, such as the
 //!   variable that reaches an SSH agent or names a credential helper's socket. Nothing else of the
 //!   caller's environment reaches git. The suite pushes only to a local bare repository: a push
@@ -195,4 +198,4 @@ pub use botdir::HashKind;
 pub use error::Error;
 pub use ferry::{Caller, Settings, namespaced_ref};
 pub use limits::Limits;
-pub use port::{Ferry, Place};
+pub use port::{Ferry, Place, ShortDeadline};

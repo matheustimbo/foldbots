@@ -66,7 +66,8 @@
 //!   engine's work for it has ended, also when the broker dropped the call first, so the bound
 //!   counts what the engine is doing. Four lets a model's parallel tool calls through, where its
 //!   exit allows 32 connections.
-//! - **Every call is bounded.** Each engine call has [`Timing::call_deadline`]. A tool call
+//! - **Every call is bounded.** Each engine call has [`Timing::call_deadline`], each git call
+//!   [`Timing::git_deadline`]. A tool call
 //!   answered as an event stream sends a keep-alive every [`Timing::keep_alive`], so a bot that
 //!   hung up is noticed at the next write and its call is dropped. Listings, reads, titles and
 //!   message texts are cut to the bounds in [`gate`]; prompts, titles and ids in arguments are
@@ -156,7 +157,8 @@ pub use engine::{
     ThreadEntry, ThreadId, ThreadView,
 };
 pub use gate::{
-    AuthorizeError, Broker, InvalidTiming, MAX_ENGINE_CALLS_PER_BOT, MAX_WAIT, MIN_WAIT, Timing,
+    AuthorizeError, Broker, DEFAULT_GIT_DEADLINE, InvalidTiming, MAX_ENGINE_CALLS_PER_BOT,
+    MAX_WAIT, MIN_WAIT, Timing,
 };
 pub use git::{
     BranchName, CommitId, Git, GitAction, GitError, Import, Imported, InvalidName, Namespace,

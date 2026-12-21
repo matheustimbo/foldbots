@@ -211,6 +211,20 @@ fn timing_outside_its_range_is_refused_at_open() {
             },
             "call_deadline",
         ),
+        (
+            Timing {
+                git_deadline: Duration::ZERO,
+                ..ok
+            },
+            "git_deadline",
+        ),
+        (
+            Timing {
+                git_deadline: Duration::MAX,
+                ..ok
+            },
+            "git_deadline",
+        ),
     ] {
         let opened = broker::Broker::open(&path, support::FakeEngine::new(), timing);
         assert_eq!(opened.err().map(|e| e.field), Some(field), "{timing:?}");
@@ -233,6 +247,13 @@ fn timing_outside_its_range_is_refused_at_open() {
                 },
                 "call_deadline",
             ),
+            (
+                Timing {
+                    git_deadline: wait,
+                    ..ok
+                },
+                "git_deadline",
+            ),
         ] {
             let opened = broker::Broker::open(&path, support::FakeEngine::new(), timing);
             assert_eq!(opened.err().map(|e| e.field), Some(field), "{timing:?}");
@@ -241,6 +262,7 @@ fn timing_outside_its_range_is_refused_at_open() {
     for wait in [broker::MIN_WAIT, broker::MAX_WAIT] {
         let edge = Timing {
             call_deadline: wait,
+            git_deadline: wait,
             keep_alive: wait,
         };
         assert!(
@@ -298,6 +320,7 @@ async fn work_that_outlives_a_dropped_call_keeps_its_slot() {
     let timing = Timing {
         call_deadline: Duration::from_millis(40),
         keep_alive: Duration::from_secs(10),
+        ..broker::Timing::default()
     };
     let lab = Lab::with_timing(&strict_policy(1, 1000), timing);
     lab.engine
@@ -343,6 +366,7 @@ async fn a_slot_comes_back_after_a_hang_up_a_deadline_and_a_panic() {
     let timing = Timing {
         call_deadline: Duration::from_millis(40),
         keep_alive: Duration::from_secs(10),
+        ..broker::Timing::default()
     };
     let lab = Lab::with_timing(&strict_policy(1, 1000), timing);
     let green = BotId::new("green");
