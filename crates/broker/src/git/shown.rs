@@ -16,20 +16,26 @@ const CUT: char = '\u{2026}';
 /// Whether `c` is a character a log line must not carry as itself: a control character, a line
 /// or paragraph separator, or one that changes how the text around it reads without showing
 /// (bidirectional marks and isolates, zero-width characters, the byte order mark, tag characters,
-/// variation selectors, and the Hangul fillers, which show as blank).
+/// variation selectors, and the Hangul fillers, which show as blank), or a space other than
+/// U+0020 (the no-break and typographic spaces, the ideographic one, and the blank Braille
+/// pattern), which shows as one or as nothing, so two names never look alike.
 fn hidden(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
-            '\u{00ad}'
+            '\u{00a0}'
+                | '\u{00ad}'
                 | '\u{061c}'
                 | '\u{115f}'
                 | '\u{1160}'
+                | '\u{1680}'
                 | '\u{180e}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{2064}'
+                | '\u{2000}'..='\u{200f}'
+                | '\u{2028}'..='\u{202f}'
+                | '\u{205f}'..='\u{2064}'
                 | '\u{2066}'..='\u{206f}'
+                | '\u{2800}'
+                | '\u{3000}'
                 | '\u{3164}'
                 | '\u{fe00}'..='\u{fe0f}'
                 | '\u{feff}'
@@ -143,6 +149,25 @@ mod tests {
         let text = "a\u{2028}b\u{2029}c\u{e0041}d\u{e007f}e\u{fe0f}f\u{e0100}g\u{115f}h\u{1160}i\u{3164}j\u{ffa0}k";
         assert_eq!(for_owner(text, 100, true), "a?b?c?d?e?f?g?h?i?j?k");
         assert_eq!(reported_paths([text]), ["a?b?c?d?e?f?g?h?i?j?k"]);
+    }
+
+    #[test]
+    fn spaces_that_look_like_a_space_or_nothing_are_masked() {
+        let spaces = [
+            '\u{a0}', '\u{1680}', '\u{2000}', '\u{2005}', '\u{200a}', '\u{202f}', '\u{205f}',
+            '\u{2800}', '\u{3000}',
+        ];
+        for c in spaces {
+            let text = format!(".husky{c}/pre-commit");
+            assert_eq!(for_owner(&text, 100, false), ".husky?/pre-commit", "{c:?}");
+            assert_eq!(reported_paths([&text]), [".husky?/pre-commit"], "{c:?}");
+        }
+        // Two names that differ only by such a space never look alike to the owner.
+        assert_ne!(
+            reported_paths([".husky\u{2002}x"]),
+            reported_paths([".husky x"])
+        );
+        assert_eq!(for_owner("a b", 10, false), "a b");
     }
 
     #[test]
