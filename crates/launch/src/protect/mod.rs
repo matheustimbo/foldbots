@@ -47,9 +47,9 @@ pub use derive::{is_bool, pathname};
 pub use inert::{Reason, is_program_name};
 pub use keys::Kind;
 
-/// The version of `protected.json`'s shape. 2: unresolved values, no values, `changed`. 3:
-/// `changed_unresolved`. 4: `reported` and `changed_reported` in their place: every value the
-/// launcher cannot prove inert, with a reason from a closed set.
+/// The version of `protected.json`'s shape. 2: no values, `changed`. 3: `changed_unresolved`.
+/// 4: `reported` and `changed_reported` in place of `unresolved` and `changed_unresolved`:
+/// every value the launcher cannot prove inert, with a reason from a closed set.
 pub const FORMAT: u32 = 4;
 
 /// One protected path, relative to the project root, and why.

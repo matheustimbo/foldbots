@@ -33,7 +33,7 @@ const CASES: &[Case] = &[
     Case("gpg.program", "./my sign", &["my sign"]),
     Case("svn.authorsprog", "./authors", &["authors"]),
     Case("core.fsmonitor", "./fsm", &["fsm"]),
-    // Round 2: the forms the reader resolved.
+    // Round 2: the forms the earlier reader called followed.
     Case("core.pager", r#"/bin/sh -c "./tool --x""#, &["tool"]),
     Case("core.pager", r#"env sh -c "./tool --x""#, &["tool"]),
     Case("alias.x", "!exec sh -c './evil arg'", &["evil"]),

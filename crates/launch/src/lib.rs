@@ -8,9 +8,9 @@
 //! 2. removes the named MCP servers from `--mcp-config` in `ARGS`;
 //! 3. reads the owner's repository with `git rev-parse` and `git config -z --show-origin
 //!    --includes --list` (and each include file, ten deep, as git reads them: measured), and
-//!    writes the paths to protect, with why, and the values it could not follow, to
-//!    `<private>/protected.json` (see [`protect`]); with `refuse_unresolved` set, any such
-//!    value stops the start here;
+//!    writes to `<private>/protected.json` (see [`protect`]) every value it cannot prove inert,
+//!    by key and origin, and the paths it protects, with why; with `refuse_reported` set, any
+//!    reported value stops the start here;
 //! 4. makes the bot's git directory at `<private>/git` if it is missing, and the mount point;
 //! 5. starts its own inner half in a new user, mount and PID namespace (an outer bubblewrap
 //!    that holds `CAP_SYS_ADMIN` only there), which starts the filter, waits for its ready line
@@ -19,8 +19,9 @@
 //! 6. when the provider ends, or on SIGTERM, SIGINT or SIGHUP, stops the jail and the filter,
 //!    and confirms that no process of the machine keeps a mount at the mount point;
 //! 7. reads the owner's config again and records in `protected.json`, as `changed`, the paths
-//!    it names now and did not at the start, and as `changed_unresolved`, the values it cannot
-//!    follow now and could at the start, or that are new.
+//!    it names now and did not at the start, and as `changed_reported`, each value reported now
+//!    whose key and origin are new, that was quiet at the start, or whose bytes changed (compared
+//!    by a digest kept in memory, never written).
 //!
 //! It exits with:
 //!
@@ -40,14 +41,14 @@
 //! 129, 130 or 143 itself; a stop signal the launcher got and a signal that ended the provider both
 //! read as 128 plus its number. What the caller can rely on is the report the launcher writes in
 //! its own folder, which the bot cannot reach: `protected.json` is written before the provider
-//! starts, and gains `changed` and `changed_unresolved`, or `changed_unknown`, only once the
+//! starts, and gains `changed` and `changed_reported`, or `changed_unknown`, only once the
 //! provider has ended, the unmount is confirmed and the config was read again. A caller that
 //! removes the report before each start reads no report as a start the launcher refused, and a
 //! report without those fields as a run cut short. A provider's own 124 and the filter's death both
 //! reach the end, and nothing the launcher writes tells them apart.
 //!
-//! `foldbots-launch plan SETTINGS` prints the protected paths as JSON and changes nothing; it
-//! exits 0 whether or not values are unresolved.
+//! `foldbots-launch plan SETTINGS` prints the report as JSON and changes nothing; it exits 0
+//! whether or not values are reported.
 //!
 //! # Guarantees
 //!
@@ -103,19 +104,20 @@
 //!   tree, and commits and branches land in the bot's git directory; the owner's git is byte
 //!   for byte as it was. For a repository, a linked worktree and a folder with no `.git`
 //!   (`history_inside_*`).
-//! - Paths the owner's git config names as programs or includes, as far as [`protect`] can
-//!   follow them (the forms below), and the engine's own files are read-only inside and listed;
-//!   every value it cannot follow is listed as unresolved. The second review's cases, six of
-//!   them with the owner's git running a canary (`protect::tests::table`, `landing`), and a
-//!   grammar of the forms it does not model (`protect::shell::unmodeled`), are unit tests. And
-//!   end to end, for husky 9's
-//!   real layout, its hooks folder, the parent where the owner's hooks live, and what its `h`
-//!   puts in `PATH` (`husky_hooks_path_is_protected_and_listed`). Values it cannot follow are
-//!   listed by key and origin, and stop the start when the settings ask
-//!   (`unresolved_values_stop_the_start_only_when_asked`); what the config names after the run
-//!   and did not before is listed as changed (`a_config_changed_during_the_run_is_reported`).
+//! - Every value of the owner's git config that names a program, a command line, a hooks folder,
+//!   an include or a URL is reported unless the launcher proves it inert, and the proof is a short
+//!   list of strict forms read on the raw value ([`protect`]'s `inert`): an inert program from a
+//!   short list, alone or with the option words it takes, or a path that ends outside the
+//!   project. Every reviewer case of three rounds is reported, five of them with the owner's git
+//!   running a canary from a cleared environment, and a generator checks that quiet implies the
+//!   strict form (unit tests in `protect`). End to end: husky 9's real layout is reported
+//!   (`husky_hooks_path_is_protected_and_listed`), reported values stop the start when the
+//!   settings ask (`reported_values_stop_the_start_only_when_asked`), and values reported or
+//!   paths named after the run and not before are listed as changed
+//!   (`a_config_changed_during_the_run_is_reported`).
 //! - Named MCP servers never reach the jail: not in the provider's arguments, not in any command
-//!   line it can read (`mcp_servers_are_stripped`).
+//!   line it can read (`mcp_servers_are_stripped`). Every `--mcp-config` in the arguments is read,
+//!   after `--` too (unit tests in `mcp`).
 //! - The filter stops and its unmount is confirmed when the provider exits or is killed, and
 //!   when the launcher gets SIGTERM, SIGINT or SIGHUP. A filter that ends while the provider
 //!   runs ends the provider, with status 124 (`lifecycle_filter_killed`). No thread of the
@@ -132,10 +134,12 @@
 //!   folders are compared by filesystem and path within it, from `mountinfo`
 //!   (`private_bound_from_the_project`).
 //! - The launcher runs no tool the bot can change: a tool whose folder is a bind mount of a
-//!   project folder, or a tool of the launcher's user with a second name in the project, is
-//!   refused before the provider starts, so the launcher's own git after the run runs nothing the
-//!   bot wrote (`a_tool_bound_from_the_project_is_refused`,
-//!   `a_tool_hard_linked_into_the_project_is_refused`; the rules are in [`tools`]).
+//!   project folder, a tool of the launcher's user with a second name in the project, a mount at
+//!   or below a folder the bot writes, and such a folder on an overlay, are refused before the
+//!   provider starts, so the launcher's own git after the run runs nothing the bot wrote
+//!   (`a_tool_bound_from_the_project_is_refused`, `a_tool_hard_linked_into_the_project_is_refused`,
+//!   `a_tool_bound_below_the_state_is_refused`, `a_tool_under_an_overlay_of_the_state_is_refused`;
+//!   the rules are in [`tools`]).
 //! - The launcher never runs git in the bot's git directory: a second start and `plan` after the
 //!   bot named programs there run none of them (`restart_runs_nothing_of_the_bot`).
 //! - An owner whose index is split (`core.splitIndex`), whose objects live behind its own
@@ -144,20 +148,27 @@
 //!
 //! # Not guaranteed
 //!
-//! - The protected list is best effort, and a snapshot. [`protect`] says what it follows, what
-//!   it over-protects and what it leaves unresolved; settings of tools not installed where its
-//!   key table was surveyed are not covered beyond the rows it lists. Between the start and the
-//!   end the bot writes everything else; `changed` names what the config named by the end, not
-//!   what the bot did with it.
+//! - That a reported value runs nothing. Protected paths are a best effort on top of the report:
+//!   a reported value may run project files that are not protected (an interpreter's imports, a
+//!   task runner's tasks, a hook that runs `npm run lint` and so `package.json`, a line the reader
+//!   does not model). The owner chooses to let the bot into such a project knowing that, or turns
+//!   on `refuse_reported`. The list is a snapshot: between the start and the end the bot writes
+//!   everything else, and `changed` names what the config named by the end, not what the bot did
+//!   with it. Settings of tools not installed where the key table was surveyed are not covered
+//!   beyond the rows it lists.
+//! - That a quiet value runs no project file in every environment. A bare program name is looked
+//!   up in the owner's own `PATH`, which the launcher does not see: a `PATH` holding a project
+//!   folder runs a project file under an inert name. An inert program that the owner's own
+//!   settings make read project files (vim's `exrc`, a `LESSOPEN` the owner set) is the owner's
+//!   choice, not read here.
+//! - Another `/bin/sh`. Git hands command lines to `/bin/sh`, which was bash 5.3 on the machine
+//!   this was tested on; dash was not tested. The quiet forms hold no shell character, so the
+//!   report does not depend on it; the protected paths may.
 //! - The owner's objects, all of them. The provider reads every object of the owner's store
 //!   through the read-only alternates, unreachable ones included: a secret committed and then
 //!   reset away, a dropped stash. A caller that wants them gone runs, before the start, `git
 //!   reflog expire --expire=now --all` and `git gc --prune=now` in the owner's repository, or
 //!   gives the bot a fresh clone to work on.
-//! - What a resolved command goes on to run. Interpreters and build tools are reported, never
-//!   followed: `python3 tools/run.py` protects `tools/run.py`, not what it imports, and `make`,
-//!   `npx`, `npm` and the like are unresolved (`make` protects its makefiles first). A hook
-//!   that runs `npm run lint` runs what `package.json` says, and `package.json` stays writable.
 //! - Filesystems that fold case beyond ASCII or normalise Unicode (casefold ext4 or f2fs, APFS,
 //!   ZFS with `normalization`). The filter compares a protected name with the bot's byte for
 //!   byte, folding ASCII case only; there another spelling of a protected name can reach the
@@ -219,55 +230,26 @@
 //! - Never run git in the bot's git directory outside the sandbox: met by construction (the
 //!   launcher runs git in the project only, without `GIT_DIR` and the other redirecting
 //!   variables); `restart_runs_nothing_of_the_bot`.
-//! - Protect every path the owner's config names: met where [`protect`] can follow a value, and
-//!   each value it cannot is listed as unresolved, never dropped. For the keys of
-//!   `protect::keys` (the manual pages of git 2.56.1), a pathname is protected where it leads,
-//!   with every link met on the way, and an include is read in turn, ten deep (git's own limit,
-//!   measured). A command line resolves only when every part of it is one of these forms, and
-//!   is unresolved otherwise, by construction (`protect::shell`, `protect::shell::classify`):
-//!   - words of plain characters, single quotes, double quotes of plain text and the
-//!     expansions below, a backslash before a character or a newline, and comments;
-//!   - the operators `;`, `&&`, `||`, `|`, a newline, `( )` for a subshell or in `name()`, the
-//!     redirections `<`, `>` and `>>` to a file, with or without a descriptor's number, and
-//!     `<&` and `>&` to a number or `-`;
-//!   - the reserved words `if then elif else fi while until do done ! { }` before a command;
-//!   - `$PWD`, `${PWD}`, `$(pwd)`, `$(git rev-parse --show-toplevel)`, `$GIT_WORK_TREE` (the
-//!     project root), `$GIT_PREFIX` (empty), `$HOME`, `${HOME}`, `~`, `~user`, a key's data
-//!     variables (difftool's `$LOCAL`), `$(dirname "$0")` in a hook file, `$PATH` in an
-//!     assignment;
-//!   - `NAME=value` before a command, and `export`, `readonly` and `local` with `NAME` or
-//!     `NAME=value` words, quoted or not; a value's parts between `:` or blanks are paths, and an
-//!     empty part of `PATH` is unresolved;
-//!   - the wrappers `env` with `NAME=value` words, `exec`, `command`, `nohup`, `nice`, `time`
-//!     and `timeout DURATION`, with no option;
-//!   - `cd` to the project root; `.` or `source` with one plain path, read like a hook file;
-//!   - the builtins `: true false echo printf exit return shift set test [ read wait break
-//!     continue umask pwd`, whose arguments are data;
-//!   - `PROGRAM FILE [ARGS]` for `sh bash dash ksh mksh zsh ash python pypy node nodejs perl
-//!     ruby php lua luajit tclsh`, a version after the name allowed, and `sh`, `bash` or `dash`
-//!     `-c LINE [ARGS]`, whose line is read in turn;
-//!   - `git` with `-c key[=value]` options only, each setting read as a value of that key, then
-//!     its subcommand and arguments;
-//!   - any other program with arguments that are plain words, `--option=value`, `name=value`, or
-//!     short options with no `/` or `.` after the dash.
-//!
-//!   Lines inside lines (`sh -c`, a `git -c` command) are read four deep. A command of any
-//!   other form leaves the value unresolved, and the commands after it are still read, for
-//!   more protection, never less (husky's `h` sources a file it computes, then puts
-//!   `node_modules/.bin` first in `PATH`, and `node_modules` is protected). What a resolved line
-//!   names is protected whether or not it exists: its program words but absolute ones, its
-//!   plain arguments, option values, assignment parts, redirection files and sourced files; for
-//!   `core.hooksPath`, its hook files, walked like any path, and what they source, one file
-//!   deep. Tests: the unit tests of `protect`, and `husky_hooks_path_is_protected_and_listed`.
+//! - Protect every path the owner's config names: a best effort, and every value the launcher
+//!   cannot prove inert is reported, never dropped. For the keys of `protect::keys` (the manual
+//!   pages of git 2.56.1), a pathname is protected where it leads, with every link met on the
+//!   way, and an include is read in turn, ten deep (git's own limit, measured). In a command line,
+//!   every word that may be a path is protected, whether or not it exists: program words but
+//!   absolute ones, plain arguments, option values, assignments whole and in parts, redirection
+//!   files, sourced files, a quoted word with a blank read again as a line; for
+//!   `core.hooksPath`, its hook files, walked like any path, and what they source, one file deep.
+//!   The reader stops at a form it does not model, and nothing it finds or misses changes
+//!   whether the value is reported. Tests: the unit tests of `protect`, and
+//!   `husky_hooks_path_is_protected_and_listed`.
 //!
 //! Of its "What stays open", the part the launcher can act on:
 //!
 //! - Config included from the work tree: closed for the include files the config names
 //!   (protected and listed), ten deep, git's own limit: one past it makes git fail, which stops
 //!   the start.
-//! - Programs the owner's config names in the work tree: closed where the line resolves (the
-//!   file it runs and its plain arguments are protected), listed as unresolved where it does
-//!   not. What a program then runs or reads from the work tree (a hook that runs `npm run
+//! - Programs the owner's config names in the work tree: reported, unless an inert program from
+//!   the short list outside the project; the paths the line may name are protected as a best
+//!   effort. What a program then runs or reads from the work tree (a hook that runs `npm run
 //!   lint`, a script's imports) stays open: no launcher can read that from a shell string.
 //! - Drivers in the owner's global config that a bot-written `.gitattributes` switches on: open.
 //!
@@ -275,14 +257,20 @@
 //!
 //! - Write the settings with absolute paths, one `private` folder per bot, mode `0700`, owned by
 //!   the user the launcher runs as, apart from every folder the jail shows.
-//! - For a project whose owner config runs code from the work tree (see above), either refuse
-//!   the project or run the owner's git there with hooks and drivers off. `plan` and
-//!   `protected.json` list what the config names.
+//! - Keep the state, the private folder, the socket folder and the tools' folders off overlay
+//!   and FUSE filesystems, with no mount below them: the launcher refuses such a start, so it
+//!   does not run in a container whose root is an overlay.
+//! - Tell the owner about every value in `reported` (and `changed_reported` after a run): each
+//!   is a config value the launcher could not prove inert, and may run project files the bot
+//!   wrote. Either let the bot in with the owner's consent, set `refuse_reported`, or run the
+//!   owner's git there with hooks and drivers off. An owner adds an inert program by name in
+//!   `inert_programs`.
 //! - Pass MCP config inline: with servers to strip, a `--mcp-config` value that is not a JSON
-//!   object (a file path) stops the launcher. A provider that takes its config over standard
-//!   input, as JSON-RPC, would need a proxy on that input that parses every message, removes
-//!   the named servers from the config it carries, and ends the run on anything it cannot
-//!   parse. The launcher does not do that.
+//!   object (a file path) stops the launcher, and so does a provider argument that is literally
+//!   `--mcp-config` with no inline config after it, such as a prompt, wherever it stands. A
+//!   provider that takes its config over standard input, as JSON-RPC, would need a proxy on
+//!   that input that parses every message, removes the named servers from the config it
+//!   carries, and ends the run on anything it cannot parse. The launcher does not do that.
 //! - Point the engine's provider binary at a wrapper that calls `foldbots-launch run`, so the
 //!   engine's arguments reach the launcher, not the provider. Put no secret in those arguments:
 //!   any local user reads the launcher's command line. Values go in the settings' `env`.

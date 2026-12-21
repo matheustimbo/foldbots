@@ -1,7 +1,7 @@
 //! The third review's cases end to end in a lab: the owner's git, from a cleared environment,
 //! runs a canary at a path in the project, and the report lists the value. On the earlier code
-//! (`65a0034`) each value was resolved with nothing unresolved: the canary ran from a file the
-//! bot could write, with no warning.
+//! (`65a0034`) the reader called each value followed and listed none: the canary ran from a
+//! file the bot could write, with no warning.
 
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::Command;
