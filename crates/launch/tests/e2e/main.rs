@@ -12,6 +12,7 @@
 
 #![allow(clippy::unwrap_used)]
 
+mod chain;
 #[path = "../../../gitfilter/tests/support/disk.rs"]
 mod disk;
 mod escape;
@@ -39,6 +40,7 @@ const TESTS: &[(&str, fn())] = &[
     ("history_inside_a_plain_folder", inside::history_plain),
     ("husky_hooks_path_is_protected_and_listed", inside::husky),
     ("mcp_servers_are_stripped", inside::mcp_strip),
+    ("stdio_passes_through", chain::stdio_passes_through),
     ("bot_git_reached_through_a_symlink", routes::botgit_link),
     ("crafted_index", routes::index),
     ("lifecycle_provider_exits", lifecycle::provider_exits),
