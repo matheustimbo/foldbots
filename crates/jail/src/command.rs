@@ -194,7 +194,7 @@ mod tests {
                  then echo dirty; else echo clean; fi > {o}.env\n\
                  /usr/bin/timeout 3 /usr/bin/cat > {o}.stdin\n\
                  out=$(/usr/bin/readlink /proc/$$/fd/1)\nerr=$(/usr/bin/readlink /proc/$$/fd/2)\n\
-                 printf '%s\\n%s\\n' "$out" "$err" > {o}.stdio\necho to-stdout\n",
+                 printf '%s\\n%s\\n' \"$out\" \"$err\" > {o}.stdio\necho to-stdout\n",
                 o = scratch.path("recorded").display()
             ),
         )
