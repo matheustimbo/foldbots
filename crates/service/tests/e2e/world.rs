@@ -193,7 +193,8 @@ impl World {
                 "state": lab.state,
                 "home": lab.home,
                 "read_only": [lab.tools, this_exe()],
-                "env": [["HOME", lab.state]],
+                // The named value rides in an allowed variable, for the peek's environment control.
+                "env": [["HOME", lab.state], ["TERM", lab.named]],
                 "provider": self.provider,
                 "label": format!("{}{}", lab_prefix(), bot.name),
                 "tools": {

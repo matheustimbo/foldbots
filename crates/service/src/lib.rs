@@ -35,9 +35,12 @@
 //! - **Identity is the exit's.** Each bot has its own exit, opened with its own id, and one
 //!   broker serves them all, as `node` and `broker` require.
 //! - **The engine's tool servers never reach a confined provider.** Every bot's settings strip
-//!   the servers the engine names ([`broker::Provision::tool_servers`]); an engine that names
-//!   none runs no bot; and only a provider that takes them in an argument is configured
-//!   ([`config::ProviderKind`]).
+//!   the servers the engine names ([`broker::Provision::tool_servers`]) from the provider's
+//!   `--mcp-config`; an engine that names none, or hands them another way
+//!   ([`broker::Provision::tool_server_channel`]), runs no bot; and only a provider that takes
+//!   them in an argument is configured ([`config::ProviderKind`]). The node suite passes a
+//!   `--mcp-config` through each bot's registered program and sees the engine's server gone
+//!   and another kept (`two_bots_at_once`).
 //! - **The owner's settings cannot redirect the provider.** The socket, the port, the servers to
 //!   strip and the variables of [`SERVICE_VARIABLES`] are the service's; `launch.env` may name
 //!   only the variables of [`OWNER_VARIABLES`].
@@ -48,6 +51,15 @@
 //!   replaces or removes only its own names (`launch.json`, `provider` and their `.new`), each
 //!   only when it is a regular file of this user's with one name. A bot whose folder holds
 //!   anything else is refused, and that entry stays.
+//!
+//! # Known limits of the MVP
+//!
+//! - **One project, one bot.** Two bots never share a project folder, so two bots on one
+//!   repository need a checkout each. Sharing would let one bot plant scripts, hooks and
+//!   settings the other then runs inside its own jail, with its own identity.
+//! - **No project inside the engine's own folders.** The engine's base folder is an owner's
+//!   path, apart from every place, so a project in a worktree the engine keeps under it is
+//!   refused.
 //!
 //! # What it does not guarantee
 //!

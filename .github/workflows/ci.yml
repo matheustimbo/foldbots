@@ -311,13 +311,15 @@ jobs:
       # /usr/local/bin is not, so the helper replaces the system's in /usr/bin, and none may be
       # in /usr/local/bin ahead of it.
       - name: Install fusermount3 from libfuse 3.18.3
+        if: runner.environment == 'github-hosted'
         env:
           LIBFUSE_URL: https://github.com/libfuse/libfuse/releases/download/fuse-3.18.3/fuse-3.18.3.tar.gz
           LIBFUSE_SHA256: bcd19582c5e30f7fe45dd86a5540e998590aa01903afc7ebcbeea6c8ac5421ee
         run: |
           sudo apt-get update
           # keyutils: the jail's probe lab, which this suite reuses, runs in its own keyring.
-          sudo apt-get install -y --no-install-recommends meson ninja-build bubblewrap keyutils
+          # python3: the jail's probe lab runs its kernel probes with /usr/bin/python3.
+          sudo apt-get install -y --no-install-recommends meson ninja-build bubblewrap keyutils python3
           cd "$RUNNER_TEMP"
           curl -fsSL -o libfuse.tar.gz "$LIBFUSE_URL"
           echo "${LIBFUSE_SHA256}  libfuse.tar.gz" | sha256sum -c -
@@ -332,6 +334,7 @@ jobs:
       # namespaces, which Ubuntu's AppArmor restricts. This turns off a host-wide protection. Only
       # on hosted, single-use runners, never on a self-hosted one.
       - name: Allow unprivileged user namespaces
+        if: runner.environment == 'github-hosted'
         run: |
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

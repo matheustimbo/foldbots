@@ -5,18 +5,22 @@
 //!
 //! This binary is also the service (`serve CONFIG ENGINE`), with the lab engine, and the
 //! providers: the jail's probe (`probe PLAN`), the broker's hostile client (`client ME OTHER`),
-//! a peek at the other bot (`peek PLAN`) and a provider that keeps calling (`calling-decoy BOT
-//! MARK`). It needs FUSE, bubblewrap
+//! a peek at the other bot (`peek PLAN`), a provider that keeps calling (`calling-decoy BOT
+//! MARK`), the launcher's targets (`reach`), a record of its arguments (`argv`) and a barrier
+//! around any of them (`barrier STEP ...`), and the service's verdict on a configuration
+//! (`load-config PATH`). It needs FUSE, bubblewrap
 //! and unprivileged user namespaces, so it runs only when asked: `mise run node`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod bound;
 mod client;
 mod jailprobe;
 mod labnet;
 mod lifecycle;
 mod peek;
 mod provider;
+mod reach;
 mod two;
 mod world;
 
@@ -33,6 +37,7 @@ const TESTS: &[(&str, fn())] = &[
     ),
     ("lifecycle_sigterm", lifecycle::sigterm),
     ("lifecycle_sigkill", lifecycle::sigkill),
+    ("binds_are_judged_on_disk", bound::binds_are_judged_on_disk),
     ("real_provider", provider::real_provider),
 ];
 
@@ -64,6 +69,10 @@ fn main() -> std::process::ExitCode {
             std::thread::sleep(std::time::Duration::from_secs(60));
         },
         Some("calling-decoy") => world::decoy(&args[1..]),
+        Some("reach") => reach::run(&args[1..]),
+        Some("argv") => reach::argv(&args[1..]),
+        Some("barrier") => reach::barrier(&args[1..]),
+        Some("load-config") => bound::load(&args[1..]),
         _ => {
             let filters: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
             // The real provider's run is only ever run by its full name.

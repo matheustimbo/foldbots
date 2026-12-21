@@ -66,9 +66,34 @@ pub struct LabEngine {
     /// A file whose presence it records, as `present` or `absent`, when the node first asks it
     /// for its tool servers.
     pub watch: Option<PathBuf>,
+    /// Per thread id: the locate calls running now, and the most that ever ran at once.
+    pub in_flight: Arc<Mutex<HashMap<String, (usize, usize)>>>,
 }
 
 impl LabEngine {
+    /// The most locate calls for `thread` that ran at once.
+    pub fn most_at_once(&self, thread: &str) -> usize {
+        self.in_flight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(thread)
+            .map_or(0, |(_, most)| *most)
+    }
+
+    fn count(&self, thread: &str, up: bool) {
+        let mut all = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (now, most) = all.entry(thread.to_owned()).or_default();
+        if up {
+            *now += 1;
+            *most = (*most).max(*now);
+        } else {
+            *now -= 1;
+        }
+    }
+
     pub fn registered(&self) -> HashMap<String, PathBuf> {
         self.registered
             .lock()
@@ -97,7 +122,9 @@ impl Engine for LabEngine {
         _slot: Slot,
     ) -> Result<Option<ProjectId>, EngineError> {
         self.seen.push(format!("locate {thread}"));
+        self.count(thread.as_str(), true);
         tokio::time::sleep(self.delay).await;
+        self.count(thread.as_str(), false);
         Ok(thread
             .as_str()
             .strip_prefix("t-")
