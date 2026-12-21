@@ -6,8 +6,9 @@
 //! and the client as a network that loses and repeats what the recording lost and repeated. And
 //! it compares each frame of the service with the recorded one, member by member: ids, tokens and
 //! numbers through a map that must stay one to one, everything else as it is. Where the two
-//! differ, the difference is in the sequence's `differs` list with its reason, and the test fails
-//! when one is missing from it or no longer there. At the end, the client's state must be the
+//! differ, the difference is in the sequence's `differs` list with its reason and the value this
+//! service gives there, and the test fails when one is missing from it, is another value, or is
+//! no longer there. At the end, the client's state must be the
 //! recorded one.
 
 mod support;
@@ -114,8 +115,34 @@ impl Names {
         }
     }
 
-    /// Compares a recorded value with the service's, and lists the places where they differ.
-    fn compare(&mut self, at: &str, recorded: &Value, actual: &Value, differ: &mut Vec<String>) {
+    /// A value of the service with the recorded names in it, where the recording has one.
+    fn back(&self, value: &Value) -> Value {
+        let named = |kind: &'static str, actual: &str| {
+            let mut known = self.0.iter();
+            let found = known.find(|((k, _), a)| *k == kind && *a == actual);
+            found.map(|((_, recorded), _)| recorded.clone())
+        };
+        match value {
+            Value::Object(members) => members
+                .iter()
+                .map(|(key, value)| {
+                    let value = match (names(key), value) {
+                        (Some(kind), Value::String(name)) => {
+                            named(kind, name).unwrap_or(name.clone()).into()
+                        }
+                        _ => self.back(value),
+                    };
+                    (key.clone(), value)
+                })
+                .collect(),
+            Value::Array(items) => items.iter().map(|v| self.back(v)).collect(),
+            other => other.clone(),
+        }
+    }
+
+    /// Compares a recorded value with the service's, and lists the places where they differ with
+    /// what the service has there: null where it has nothing.
+    fn compare(&mut self, at: &str, recorded: &Value, actual: &Value, differ: &mut Differences) {
         match (recorded, actual) {
             (Value::Object(r), Value::Object(a)) => {
                 let keys: BTreeSet<&String> = r.keys().chain(a.keys()).collect();
@@ -139,20 +166,35 @@ impl Names {
                         _ => false,
                     };
                     if !same {
-                        differ.push(place);
+                        let member = json!({ key: a });
+                        differ.push((place, self.back(&member)[key].clone()));
                     }
                 }
             }
-            (Value::Array(r), Value::Array(a)) if r.len() == a.len() => {
-                for (n, (r, a)) in r.iter().zip(a).enumerate() {
-                    self.compare(&format!("{at}/{n}"), r, a, differ);
+            (Value::Array(r), Value::Array(a)) => {
+                let most = r.len().max(a.len());
+                // Two pages end at the same message. Any other two lists start at the same item.
+                let ends = at.ends_with("/messages");
+                let item = |list: &[Value], n: usize| {
+                    let missing = if ends { most - list.len() } else { 0 };
+                    n.checked_sub(missing).and_then(|n| list.get(n).cloned())
+                };
+                for n in 0..most {
+                    let place = format!("{at}/{n}");
+                    match (item(r, n), item(a, n)) {
+                        (Some(r), Some(a)) => self.compare(&place, &r, &a, differ),
+                        (_, a) => differ.push((place, self.back(&a.unwrap_or(Value::Null)))),
+                    }
                 }
             }
             (r, a) if r == a => {}
-            _ => differ.push(at.to_owned()),
+            (_, a) => differ.push((at.to_owned(), self.back(a))),
         }
     }
 }
+
+/// Where the service's frames differ from the recorded ones, and what it has there.
+type Differences = Vec<(String, Value)>;
 
 // ---------- one run ----------
 
@@ -170,7 +212,7 @@ struct Run {
     early: VecDeque<ServiceFrame>,
     /// What happened to the client, in the form of the contract's sequences.
     steps: Vec<Value>,
-    differ: Vec<String>,
+    differ: Differences,
     lost: Vec<String>,
 }
 
@@ -441,8 +483,9 @@ impl Run {
 
 /// What this service does otherwise than the one the recording imagines, and why that is right.
 struct Known {
-    /// Where the service's frames differ, as `<step>/<member>`.
-    differs: &'static [&'static str],
+    /// Where the service's frames differ, as `<step>/<member>`, and what it has there, in the
+    /// recorded names.
+    differs: Vec<(&'static str, Value)>,
     /// Events the recording does not have, lost on the way so that the client is where the
     /// recorded one is.
     lost: &'static [&'static str],
@@ -451,26 +494,27 @@ struct Known {
 }
 
 fn known(sequence: &str) -> Known {
+    // Lola is in this space from the start; no event of version 2 adds a bot unseen.
+    let lola = json!(a_bot("bot_lola", "Lola", BotActivity::Idle));
     match sequence {
         "reconnect_mid_stream" => Known {
-            differs: &[
-                // Lola is in this space from the start; no event of version 2 adds a bot unseen.
-                "state-1/reply/bots",
+            differs: vec![
+                ("state-1/reply/bots/1", lola.clone()),
                 // The recording counts a message as unread while it is written, this service
                 // once it ends; and its notice counts that message, this one the request.
-                "state-2/reply/away/counts/0/kind",
-                "state-2/reply/bots",
-                "state-2/reply/channels/0/unread",
-                "state-3/reply/away/counts/0/kind",
+                ("state-2/reply/away/counts/0/kind", json!("requests")),
+                ("state-2/reply/bots/1", lola),
+                ("state-2/reply/channels/0/unread", json!(0)),
+                ("state-3/reply/away/counts/0/kind", json!("requests")),
                 // The recording's marker is at m_1 after it accepted a mark at m_2.
-                "state-3/reply/channels/0/readUpTo",
+                ("state-3/reply/channels/0/readUpTo", json!("m_2")),
             ],
             // The message counts as unread when it ends.
             lost: &["unreadChanged"],
             ends: &[("/channels/ch_bento/readUpTo", "m_2")],
         },
         "lost_piece" => Known {
-            differs: &[],
+            differs: vec![],
             lost: &[
                 "messageAppended",
                 "botActivityChanged",
@@ -480,20 +524,20 @@ fn known(sequence: &str) -> Known {
             ends: &[],
         },
         "approve_with_token" => Known {
-            differs: &[],
+            differs: vec![],
             lost: &[],
             ends: &[],
         },
         // The recorded pages hold two messages, then one. This service's pages here hold one.
         "older_page_after_state" => Known {
-            differs: &[
-                "state-1/reply/bots",
-                "page-1/reply/hasOlder",
-                "page-1/reply/messages",
-                "page-2/reply/hasOlder",
+            differs: vec![
+                ("state-1/reply/bots/1", lola),
+                ("page-1/reply/hasOlder", json!(true)),
+                ("page-1/reply/messages/0", Value::Null),
+                ("page-2/reply/hasOlder", json!(true)),
                 // The service answers a connection's commands in order. This reply is late on the
                 // way, so it was read before the event at 401.
-                "older-1/reply/position",
+                ("older-1/reply/position", json!("400")),
             ],
             lost: &[],
             ends: &[],
@@ -575,7 +619,12 @@ async fn play(path: &Path) -> (Value, Value) {
         run.step(step).await;
     }
     let known = known(&name);
-    assert_eq!(run.differ, known.differs, "{name}: other differences");
+    let differs: Differences = known
+        .differs
+        .into_iter()
+        .map(|(place, value)| (place.to_owned(), value))
+        .collect();
+    assert_eq!(run.differ, differs, "{name}: other differences");
     assert_eq!(run.lost, known.lost, "{name}: other events");
     let mut expected = run.names.translate(&recorded["expected"]);
     for (member, value) in known.ends {

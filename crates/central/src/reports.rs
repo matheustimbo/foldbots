@@ -112,6 +112,12 @@ fn wrote(
         .nth(usize::try_from(known).unwrap_or(usize::MAX))
         .map_or(text.len(), |(at, _)| at);
     let mut rest = &text[start..];
+    if !rest.is_empty() && tx.is_full(limits.stored_bytes)? {
+        if held.is_some() {
+            end_writing(tx, bot, key, MessageState::Failed)?.ok();
+        }
+        return Ok(Err(Refused::Full));
+    }
     while !rest.is_empty() {
         let full = length == MESSAGE_TEXT_MAX;
         if held.is_none() {
@@ -172,7 +178,7 @@ fn wrote(
                         ord,
                         signed(before),
                         parts as i64,
-                        tx.now.0
+                        tx.age
                     ],
                 )?;
                 held = Some(Writing {
@@ -188,7 +194,7 @@ fn wrote(
     if held.is_some() {
         tx.sql.execute(
             "UPDATE writings SET touched = ?3 WHERE bot_id = ?1 AND key = ?2",
-            params![bot.0, key.as_str(), tx.now.0],
+            params![bot.0, key.as_str(), tx.age],
         )?;
     }
     Ok(Ok(()))
@@ -273,8 +279,8 @@ fn end_writing(
     Ok(Ok(()))
 }
 
-/// Fails every message whose last piece came before `limit`, or every one being written when
-/// there is no limit.
+/// Fails every message whose last piece came before `limit`, by the space's age, or every one
+/// being written when there is no limit.
 pub(crate) fn fail_silent(tx: &mut Tx<'_>, limit: Option<i64>) -> Sql<()> {
     let silent: Vec<(String, String)> = tx
         .sql
@@ -354,6 +360,9 @@ fn ask(tx: &mut Tx<'_>, limits: &Limits, bot: &BotId, asked: &Asked) -> Sql<Resu
     {
         return Ok(Err(Refused::Denied(Denial::TooManyOpen)));
     }
+    if tx.is_full(limits.stored_bytes)? {
+        return Ok(Err(Refused::Full));
+    }
     use crate::space::fits;
     let request = BotRequest {
         request_id: BotRequestId(new_id("req")),
@@ -368,12 +377,13 @@ fn ask(tx: &mut Tx<'_>, limits: &Limits, bot: &BotId, asked: &Asked) -> Sql<Resu
         approvals: fits(List::new(approvals))?,
         refusals: fits(List::new(refusals))?,
     };
-    let seq = tx.emit(Event::BotRequestOpened(BotRequestOpened {
-        request: summary(&request),
-    }))?;
+    let short = summary(&request);
+    let shown = json(&short)?;
+    let seq = tx.emit(Event::BotRequestOpened(BotRequestOpened { request: short }))?;
     tx.sql.execute(
-        "INSERT INTO requests (request_id, bot_id, key, channel_id, opened_seq, digest, request)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO requests
+           (request_id, bot_id, key, channel_id, opened_seq, digest, request, summary)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             request.request_id.0,
             bot.0,
@@ -381,7 +391,8 @@ fn ask(tx: &mut Tx<'_>, limits: &Limits, bot: &BotId, asked: &Asked) -> Sql<Resu
             asked.channel.0,
             signed(seq),
             content,
-            json(&request)?
+            json(&request)?,
+            shown
         ],
     )?;
     Ok(Ok(()))

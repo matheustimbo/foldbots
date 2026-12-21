@@ -97,6 +97,11 @@ impl Client {
         soon(self.socket.send(Ws::text(text))).await
     }
 
+    /// Sends a frame without a word on how that went: the other side may be gone, or not reading.
+    pub async fn send_frame(&mut self, frame: Ws) {
+        self.socket.send(frame).await.ok();
+    }
+
     pub async fn send_raw(&mut self, frame: Ws) {
         soon(self.socket.send(frame)).await.expect("sent");
     }

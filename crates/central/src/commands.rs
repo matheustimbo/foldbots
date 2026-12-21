@@ -18,6 +18,8 @@ pub(crate) struct Sender {
     pub key_hash: [u8; 32],
     /// The connection said `hello`, and was welcomed.
     pub greeted: bool,
+    /// How long its commands are remembered, in milliseconds.
+    pub remember: i64,
 }
 
 pub(crate) struct Answered {
@@ -66,7 +68,7 @@ pub(crate) fn answer(
     let Some(client) = client(tx, sender, limits)? else {
         return done(rejected(CommandRejection::Busy));
     };
-    let content = digest(json(command)?.as_bytes());
+    let content = content(command)?;
     let before: Option<([u8; 32], String)> = tx
         .sql
         .query_row(
@@ -75,76 +77,85 @@ pub(crate) fn answer(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    if early {
-        if before.is_none() {
-            // Rejected for good under this id, like any other rejection.
-            return done(remember(
-                tx,
-                limits,
-                &client,
-                command_id,
-                &content,
-                rejected(CommandRejection::HelloFirst),
-            )?);
-        }
-        return done(rejected(CommandRejection::HelloFirst));
+    // A read changes nothing, so there is nothing to remember it by: it takes no place in the
+    // memory, and a client whose memory is full still reads.
+    let known = before.is_some();
+    let read = matches!(
+        command,
+        Command::Hello(_) | Command::ReadState | Command::ReadMessages(_) | Command::ReadRequest(_)
+    );
+    let reply = match before {
+        _ if early => rejected(CommandRejection::HelloFirst),
+        Some((digest, _)) if digest != content => rejected(CommandRejection::IdReused),
+        Some((_, outcome)) if outcome == "accepted" => accepted(true),
+        Some((_, reason)) => rejected(parse(&json(&reason)?)?),
+        None => apply(tx, &client, limits, command_id, command)?,
+    };
+    if read || known {
+        return done(reply);
     }
-    match before {
-        Some((digest, _)) if digest != content => done(rejected(CommandRejection::IdReused)),
-        Some((_, outcome)) => match outcome.as_str() {
-            "accepted" => done(accepted(true)),
-            "read" => done(apply(tx, &client, limits, command_id, command)?),
-            reason => done(rejected(parse(&json(&reason)?)?)),
-        },
-        None => {
-            let reply = apply(tx, &client, limits, command_id, command)?;
-            done(remember(tx, limits, &client, command_id, &content, reply)?)
-        }
-    }
+    let remembered = remember(tx, limits, &client, command_id, &content, &reply)?;
+    // Past the memory's bound, what could take effect a second time does not take it once.
+    let twice = matches!(command, Command::PostMessage(_) | Command::RenameBot(_));
+    done(if remembered || !twice || reply != accepted(false) {
+        reply
+    } else {
+        rejected(CommandRejection::Busy)
+    })
 }
 
-/// Records how the command was answered, for a resend. `busy` is not recorded, and a client
-/// whose memory is full gets it.
+/// What tells a command from another under the same id: the SHA-256 of the command written as
+/// JSON, members in the contract's order, and those of an unknown command as they came. The
+/// contract defines no canonical form. The store keeps this across versions of the service, so how
+/// it is made must not change.
+fn content(command: &Command) -> Sql<[u8; 32]> {
+    Ok(digest(json(command)?.as_bytes()))
+}
+
+/// Records how the command was answered, for a resend. Says whether it did: a client's memory
+/// holds so many.
 fn remember(
     tx: &Tx<'_>,
     limits: &Limits,
     client: &ClientId,
     command: &CommandId,
     content: &[u8; 32],
-    reply: Reply,
-) -> Sql<Reply> {
-    let outcome = match &reply {
-        Reply::CommandRejected(r) if r.reason == CommandRejection::Busy => return Ok(reply),
+    reply: &Reply,
+) -> Sql<bool> {
+    let outcome = match reply {
         Reply::CommandRejected(r) => parse(&json(&r.reason)?)?,
-        Reply::CommandAccepted(_) => "accepted".to_owned(),
-        _ => "read".to_owned(),
+        _ => "accepted".to_owned(),
     };
     let room = tx.sql.execute(
         "UPDATE clients SET remembered = remembered + 1 WHERE client_id = ?1 AND remembered < ?2",
         params![client.0, limits.commands_remembered as i64],
     )?;
-    if room == 0 {
-        return Ok(rejected(CommandRejection::Busy));
+    if room > 0 {
+        tx.sql.execute(
+            "INSERT INTO commands (client_id, command_id, digest, outcome, at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![client.0, command.0, content, outcome, tx.age],
+        )?;
     }
-    tx.sql.execute(
-        "INSERT INTO commands (client_id, command_id, digest, outcome, at)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![client.0, command.0, content, outcome, tx.now.0],
-    )?;
-    Ok(reply)
+    Ok(room > 0)
 }
 
-/// Forgets the commands sent before `limit`.
+/// Forgets the commands older than `limit`, by the space's age.
 pub(crate) fn forget(tx: &Tx<'_>, limit: i64) -> Sql<()> {
-    let forgotten = tx
+    let forgotten: Vec<(String, i64)> = tx
         .sql
-        .execute("DELETE FROM commands WHERE at < ?1", [limit])?;
-    if forgotten > 0 {
+        .prepare("SELECT client_id, count(*) FROM commands WHERE at < ?1 GROUP BY client_id")?
+        .query_map([limit], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Sql<_>>()?;
+    for (client, count) in &forgotten {
         tx.sql.execute(
-            "UPDATE clients SET remembered =
-               (SELECT count(*) FROM commands WHERE client_id = clients.client_id)",
-            [],
+            "UPDATE clients SET remembered = remembered - ?2 WHERE client_id = ?1",
+            params![client, count],
         )?;
+    }
+    if !forgotten.is_empty() {
+        tx.sql
+            .execute("DELETE FROM commands WHERE at < ?1", [limit])?;
     }
     Ok(())
 }
@@ -156,7 +167,7 @@ fn client(tx: &Tx<'_>, sender: &Sender, limits: &Limits) -> Sql<Option<ClientId>
         .sql
         .query_row(
             "UPDATE clients SET last_seen = ?2 WHERE key_hash = ?1 RETURNING client_id",
-            params![sender.key_hash, tx.now.0],
+            params![sender.key_hash, tx.age],
             |r| r.get(0),
         )
         .optional()?;
@@ -167,12 +178,13 @@ fn client(tx: &Tx<'_>, sender: &Sender, limits: &Limits) -> Sql<Option<ClientId>
         .sql
         .query_row("SELECT count(*) FROM clients", [], |r| r.get(0))?;
     if count >= limits.clients_known as i64 {
-        // The one seen longest ago with no command left to remember. It gets a new id if it
-        // comes back, and loses nothing else but its approval tokens.
+        // The one seen longest ago, when that is longer than a command is remembered. It gets a
+        // new id if it comes back, and loses nothing else but its approval tokens.
         let forgotten = tx.sql.execute(
             "DELETE FROM clients WHERE client_id =
-               (SELECT client_id FROM clients WHERE remembered = 0 ORDER BY last_seen LIMIT 1)",
-            [],
+               (SELECT client_id FROM clients WHERE remembered = 0 AND last_seen < ?1
+                ORDER BY last_seen LIMIT 1)",
+            [tx.age.saturating_sub(sender.remember)],
         )?;
         if forgotten == 0 {
             return Ok(None);
@@ -181,7 +193,7 @@ fn client(tx: &Tx<'_>, sender: &Sender, limits: &Limits) -> Sql<Option<ClientId>
     let id = ClientId(new_id("client"));
     tx.sql.execute(
         "INSERT INTO clients (client_id, key_hash, last_seen) VALUES (?1, ?2, ?3)",
-        params![id.0, sender.key_hash, tx.now.0],
+        params![id.0, sender.key_hash, tx.age],
     )?;
     Ok(Some(id))
 }
@@ -496,7 +508,7 @@ pub(crate) fn end_request(
     resolution: Resolution,
 ) -> Sql<()> {
     tx.sql.execute(
-        "UPDATE requests SET request = NULL, resolution = ?2 WHERE request_id = ?1",
+        "UPDATE requests SET request = NULL, summary = NULL, resolution = ?2 WHERE request_id = ?1",
         [&request_id.0, &json(&resolution)?],
     )?;
     tx.emit(Event::BotRequestResolved(BotRequestResolved {
@@ -532,4 +544,110 @@ fn replies_fit(detail: &RequestDetail, replies: &[QuestionReply]) -> bool {
             && (!question.required || words || !chosen.is_empty())
     };
     replies.len() == questions.len() && questions.iter().zip(replies).all(fits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Clock, Seed, Store};
+
+    #[test]
+    fn what_a_command_is_known_by_never_changes() {
+        let read = |command: &str| {
+            let text = format!(
+                r#"{{"commandId":"{}","command":{command}}}"#,
+                "x".repeat(22)
+            );
+            CommandEnvelope::from_text(&text)
+                .expect("a command")
+                .command
+        };
+        // Written with its members out of order: what is digested has them in the contract's.
+        for (sent, digested) in [
+            (
+                r#"{"text":"Olá \u0001/\u00e9","channelId":"ch_1","attachments":[],"type":"postMessage"}"#,
+                r#"{"type":"postMessage","channelId":"ch_1","text":"Olá \u0001/é","attachments":[]}"#,
+            ),
+            (
+                r#"{"upTo":"m_1","type":"markRead","channelId":"ch_1"}"#,
+                r#"{"type":"markRead","channelId":"ch_1","upTo":"m_1"}"#,
+            ),
+            (
+                r#"{"name":"Benny","botId":"b","type":"renameBot"}"#,
+                r#"{"type":"renameBot","botId":"b","name":"Benny"}"#,
+            ),
+            (
+                r#"{"type":"answerBotRequest","reply":{"note":"no","answer":"denyWithNote"},"requestId":"r"}"#,
+                r#"{"type":"answerBotRequest","requestId":"r","reply":{"answer":"denyWithNote","note":"no"}}"#,
+            ),
+            (
+                r#"{"since":"2026-12-21T07:30:00Z","type":"dismissAway"}"#,
+                r#"{"type":"dismissAway","since":"2026-12-21T07:30:00Z"}"#,
+            ),
+            (
+                r#"{"z":{"b":1,"a":[2,1]},"type":"x-later","a":null}"#,
+                r#"{"z":{"b":1,"a":[2,1]},"type":"x-later","a":null}"#,
+            ),
+        ] {
+            let command = read(sent);
+            assert_eq!(json(&command).expect("json"), digested);
+            assert_eq!(
+                content(&command).expect("json"),
+                digest(digested.as_bytes())
+            );
+        }
+    }
+
+    #[test]
+    fn forgetting_counts_only_the_clients_it_forgot_a_command_of() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let mut store = Store::open(&dir.path().join("s/c.db"), Clock::system()).expect("a store");
+        let name = |s| Text::new(s).expect("short");
+        store
+            .seed(&Seed::empty(name("s"), Text::new("m").expect("short")))
+            .expect("seeded");
+        let facts = store.facts().expect("a space");
+        let tx = Tx::begin(&mut store, &facts).expect("begun");
+        for client in 0..50 {
+            tx.sql
+                .execute(
+                    "INSERT INTO clients VALUES (?1, CAST(?1 AS BLOB), 0, 3)",
+                    params![format!("c{client}")],
+                )
+                .expect("a client");
+            for at in [10, 20, 30] {
+                // Only the first client has one old enough.
+                let at = if client == 0 { at } else { at + 100 };
+                tx.sql
+                    .execute(
+                        "INSERT INTO commands VALUES (?1, CAST(?2 AS TEXT), x'00', 'accepted', ?2)",
+                        params![format!("c{client}"), at],
+                    )
+                    .expect("a command");
+            }
+        }
+        let before = tx.sql.total_changes();
+        forget(&tx, 20).expect("forgotten");
+        // One command, and its client. The 49 others cost nothing.
+        assert_eq!(tx.sql.total_changes() - before, 2);
+        let wrong: i64 = tx
+            .sql
+            .query_row(
+                "SELECT count(*) FROM clients WHERE remembered <>
+                   (SELECT count(*) FROM commands WHERE client_id = clients.client_id)",
+                [],
+                |r| r.get(0),
+            )
+            .expect("a count");
+        assert_eq!(wrong, 0);
+        let left: i64 = tx
+            .sql
+            .query_row(
+                "SELECT remembered FROM clients WHERE client_id = 'c0'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("a count");
+        assert_eq!(left, 2);
+    }
 }

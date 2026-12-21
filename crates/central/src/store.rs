@@ -4,11 +4,12 @@
 //! `space.rs` and the modules beside it.
 
 use crate::clock::Clock;
+use crate::private::{self, NotPrivate};
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
-use rustix::fs::OFlags;
-use std::fs::{DirBuilder, OpenOptions};
-use std::io;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
+use std::io::{self, Read};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 /// Marks the file as this service's, in SQLite's `application_id`: "FBct".
@@ -16,15 +17,18 @@ const APPLICATION_ID: i32 = 0x4642_6374;
 
 /// The schema, one step per version. A step that shipped never changes: a change to the schema
 /// is a new step at the end. `user_version` holds how many a file has had.
-const MIGRATIONS: &[&str] = &[include_str!("schema/001.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("schema/001.sql"),
+    include_str!("schema/002.sql"),
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("the store's path must be absolute: {0}")]
     NotAbsolute(PathBuf),
-    #[error("{path}: {why}")]
-    Unsafe { path: PathBuf, why: &'static str },
-    #[error("{0}: another process has the store open")]
+    #[error(transparent)]
+    NotPrivate(#[from] NotPrivate),
+    #[error("{0}: another process has the store open, or this one has")]
     InUse(PathBuf),
     #[error("{0} is not a store of this service")]
     NotAStore(PathBuf),
@@ -42,10 +46,12 @@ pub enum StoreError {
     Io(#[from] io::Error),
 }
 
-/// The open store. Whoever holds it is the only one: the file stays locked until it drops.
+/// The open store. Whoever holds it is the only one: it stays locked until it drops.
 pub struct Store {
     pub(crate) sql: Connection,
     pub(crate) clock: Clock,
+    /// The lock on the store's folder. It goes last, after SQLite closed the file.
+    _folder: File,
 }
 
 impl Store {
@@ -55,9 +61,31 @@ impl Store {
     /// The file and its folder belong to this process's user and are closed to everyone else;
     /// a folder that is missing is created so. A file that is a symlink, a file or a folder of
     /// someone else, or one open to others, is refused. The way to the folder may pass a link:
-    /// it is resolved once, and the rules hold for the folder it ends at.
+    /// it is resolved once, and the rules hold for the folder it ends at. A folder holds one open
+    /// store at a time.
+    ///
+    /// A file that is not a store, or a store of a newer version, is refused and left as it was:
+    /// what it is is read before anything is written.
     pub fn open(path: &Path, clock: Clock) -> Result<Self, StoreError> {
-        let path = &prepare_file(path)?;
+        let (true, Some(folder), Some(name)) =
+            (path.is_absolute(), path.parent(), path.file_name())
+        else {
+            return Err(StoreError::NotAbsolute(path.to_owned()));
+        };
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(folder)?;
+        let path = &private::within(folder, name)?;
+        // SQLite's own locks belong to the process, and closing any descriptor of the file in it
+        // drops them all. So a second open must stop here, before it touches the file.
+        let folder = File::open(path.parent().unwrap_or(path))?;
+        folder.try_lock().map_err(|e| match e {
+            TryLockError::WouldBlock => StoreError::InUse(path.to_owned()),
+            TryLockError::Error(e) => StoreError::Io(e),
+        })?;
+        identify(path)?;
+
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_NOFOLLOW;
@@ -71,10 +99,27 @@ impl Store {
             Some(rusqlite::ErrorCode::NotADatabase) => StoreError::NotAStore(path.to_owned()),
             _ => StoreError::Sql(e),
         };
-        // Exclusive before WAL: the lock is then held from the first read until the connection
-        // closes, and SQLite keeps the WAL's index in memory instead of a shared file.
+        // The write-ahead log may say more than the file does. Until that is read too, closing
+        // must not write the log into the file.
+        sql.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+        // Exclusive before anything is read: the lock is then held from the first read until the
+        // connection closes, and SQLite keeps the log's index in memory instead of a shared file.
         sql.pragma_update_and_check(None, "locking_mode", "exclusive", |_| Ok(()))
             .map_err(named)?;
+        let application: i32 = sql
+            .pragma_query_value(None, "application_id", |r| r.get(0))
+            .map_err(named)?;
+        let tables: i64 = sql.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
+        match (application, tables) {
+            (APPLICATION_ID, _) => {
+                let found = sql.pragma_query_value(None, "user_version", |r| r.get(0))?;
+                known(found, MIGRATIONS.len())?;
+            }
+            // Before the log exists, so the mark is in the file itself whatever happens next.
+            (0, 0) => sql.pragma_update(None, "application_id", APPLICATION_ID)?,
+            _ => return Err(StoreError::NotAStore(path.to_owned())),
+        }
+        sql.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
         sql.pragma_update_and_check(None, "journal_mode", "wal", |_| Ok(()))
             .map_err(named)?;
         // A commit is on the disk before the service answers for it.
@@ -83,16 +128,12 @@ impl Store {
         sql.pragma_update(None, "trusted_schema", false)?;
         sql.execute_batch("BEGIN EXCLUSIVE; COMMIT")
             .map_err(named)?;
-
-        let application: i32 = sql.pragma_query_value(None, "application_id", |r| r.get(0))?;
-        let tables: i64 = sql.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
-        match (application, tables) {
-            (APPLICATION_ID, _) => {}
-            (0, 0) => sql.pragma_update(None, "application_id", APPLICATION_ID)?,
-            _ => return Err(StoreError::NotAStore(path.to_owned())),
-        }
         migrate(&mut sql, MIGRATIONS)?;
-        Ok(Self { sql, clock })
+        Ok(Self {
+            sql,
+            clock,
+            _folder: folder,
+        })
     }
 
     pub(crate) fn begin(&mut self) -> rusqlite::Result<Transaction<'_>> {
@@ -112,12 +153,9 @@ impl Store {
 /// Runs the steps the file has not had, each with its version in one transaction, so a crash
 /// leaves the file at a whole version.
 fn migrate(sql: &mut Connection, steps: &[&str]) -> Result<(), StoreError> {
-    let newest = steps.len() as i64;
     let found: i64 = sql.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    let Some(rest) = usize::try_from(found).ok().and_then(|n| steps.get(n..)) else {
-        return Err(StoreError::Newer { found, newest });
-    };
-    for (version, step) in (found + 1..).zip(rest) {
+    let done = known(found, steps.len())?;
+    for (version, step) in (found + 1..).zip(&steps[done..]) {
         let tx = sql.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(step)?;
         tx.pragma_update(None, "user_version", version)?;
@@ -126,57 +164,55 @@ fn migrate(sql: &mut Connection, steps: &[&str]) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Makes the folder and the file when they are missing, and refuses ones that are not this
-/// user's alone. Returns the path with no link in it. SQLite gives its WAL the file's own mode.
-fn prepare_file(path: &Path) -> Result<PathBuf, StoreError> {
-    let (true, Some(folder), Some(name)) = (path.is_absolute(), path.parent(), path.file_name())
-    else {
-        return Err(StoreError::NotAbsolute(path.to_owned()));
-    };
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(folder)?;
-    let owned = |path: &Path, found: &std::fs::Metadata| {
-        let why = if found.uid() != rustix::process::geteuid().as_raw() {
-            "belongs to another user"
-        } else if found.mode() & 0o077 != 0 {
-            "is open to other users: allow it to its owner alone (chmod go=)"
-        } else {
-            return Ok(());
-        };
-        Err(StoreError::Unsafe {
-            path: path.to_owned(),
-            why,
+/// How many steps a file of version `found` has had, when this build knows them all.
+fn known(found: i64, steps: usize) -> Result<usize, StoreError> {
+    usize::try_from(found)
+        .ok()
+        .filter(|done| *done <= steps)
+        .ok_or(StoreError::Newer {
+            found,
+            newest: steps as i64,
         })
-    };
-    let folder = &std::fs::canonicalize(folder)?;
-    owned(folder, &std::fs::metadata(folder)?)?;
-    let path = &folder.join(name);
-    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
-    let file = OpenOptions::new()
-        .read(true)
+}
+
+/// Makes the file when it is missing, and reads what it is from its first bytes, without SQLite:
+/// SQLite may write to a file it opens, or beside it. An empty file is a new store. SQLite gives
+/// its log the file's own mode.
+fn identify(path: &Path) -> Result<(), StoreError> {
+    let created = OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(false)
+        .create_new(true)
         .mode(0o600)
-        .custom_flags(flags.bits() as i32)
-        .open(path)?;
-    let found = file.metadata()?;
-    if !found.is_file() {
-        return Err(StoreError::Unsafe {
-            path: path.to_owned(),
-            why: "is not a regular file",
-        });
+        .open(path);
+    match created {
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e.into()),
     }
-    owned(path, &found)?;
-    Ok(path.clone())
+    let mut start = Vec::new();
+    private::open(path, OpenOptions::new().read(true))?
+        .take(100)
+        .read_to_end(&mut start)?;
+    if start.is_empty() {
+        return Ok(());
+    }
+    // SQLite's file format, section 1.3: the header's numbers are big-endian.
+    let number = |at: usize| {
+        let bytes = start.get(at..at + 4)?.try_into().ok()?;
+        Some(i32::from_be_bytes(bytes))
+    };
+    match (number(68), number(60)) {
+        (Some(APPLICATION_ID), Some(version)) if start.starts_with(b"SQLite format 3\0") => {
+            known(version.into(), MIGRATIONS.len()).map(drop)
+        }
+        _ => Err(StoreError::NotAStore(path.to_owned())),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
     struct Lab(tempfile::TempDir);
 
@@ -225,11 +261,17 @@ mod tests {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
         };
         chmod(&lab.path(), 0o640);
-        assert!(matches!(lab.open(), Err(StoreError::Unsafe { .. })));
+        assert!(matches!(
+            lab.open(),
+            Err(StoreError::NotPrivate(NotPrivate::Unsafe(..)))
+        ));
         chmod(&lab.path(), 0o600);
         let folder = lab.path().parent().expect("a folder").to_owned();
         chmod(&folder, 0o755);
-        assert!(matches!(lab.open(), Err(StoreError::Unsafe { .. })));
+        assert!(matches!(
+            lab.open(),
+            Err(StoreError::NotPrivate(NotPrivate::Unsafe(..)))
+        ));
         chmod(&folder, 0o700);
         let link = folder.join("link.db");
         symlink(lab.path(), &link).expect("link");
@@ -241,33 +283,156 @@ mod tests {
         lab.open().expect("closed to others again");
     }
 
+    /// Every file of a folder, with its bytes.
+    fn contents(folder: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        std::fs::read_dir(folder)
+            .expect("the folder")
+            .map(|entry| entry.expect("an entry").path())
+            .map(|path| (path.clone(), std::fs::read(&path).expect("read")))
+            .collect()
+    }
+
+    fn alone(path: &Path) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    }
+
     #[test]
     fn a_file_that_is_not_a_store_is_refused_and_left_as_it_was() {
         let lab = Lab::new();
         drop(lab.open().expect("a new store"));
         let folder = lab.path().parent().expect("a folder").to_owned();
-        let other = folder.join("other.db");
-        let sql = Connection::open(&other).expect("another database");
-        sql.execute_batch("CREATE TABLE theirs(x)")
-            .expect("a table");
-        drop(sql);
-        let text = folder.join("notes.txt");
-        std::fs::write(&text, "x".repeat(4096)).expect("write");
-        for path in [&other, &text] {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        std::fs::remove_file(lab.path()).expect("removed");
+        for (name, setup) in [
+            ("rollback.db", "CREATE TABLE theirs(x)"),
+            (
+                "wal.db",
+                "PRAGMA journal_mode = wal; CREATE TABLE theirs(x)",
+            ),
+            (
+                "marked.db",
+                "PRAGMA application_id = 7; PRAGMA user_version = 1",
+            ),
+        ] {
+            let path = folder.join(name);
+            let sql = Connection::open(&path).expect("another database");
+            sql.execute_batch(setup).expect("made");
+            drop(sql);
+            alone(&path);
+        }
+        for (name, bytes) in [
+            ("notes.txt", "x".repeat(4096).into_bytes()),
+            ("short.txt", b"x".to_vec()),
+            ("cut.db", b"SQLite format 3\0".to_vec()),
+            ("zeros", vec![0; 200]),
+        ] {
+            std::fs::write(folder.join(name), bytes).expect("written");
+            alone(&folder.join(name));
+        }
+        let before = contents(&folder);
+        assert_eq!(before.len(), 7);
+        for path in before.keys() {
+            let refused = Store::open(path, Clock::system());
             assert!(
-                matches!(
-                    Store::open(path, Clock::system()),
-                    Err(StoreError::NotAStore(_))
-                ),
+                matches!(refused, Err(StoreError::NotAStore(_))),
                 "{}",
                 path.display()
             );
+            // Not a byte of it, and no journal or log beside it.
+            assert!(contents(&folder) == before, "{} changed", path.display());
         }
-        assert_eq!(std::fs::read(&text).expect("read").len(), 4096);
-        let sql = Connection::open(&other).expect("still theirs");
-        sql.execute("INSERT INTO theirs VALUES (1)", [])
-            .expect("still there");
+    }
+
+    #[test]
+    fn a_store_of_a_newer_version_is_refused_and_left_as_it_was() {
+        // The version in the file itself, and only in the log a crash left beside it.
+        for in_log in [false, true] {
+            let lab = Lab::new();
+            drop(lab.open().expect("a new store"));
+            let sql = Connection::open(lab.path()).expect("the file");
+            sql.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, in_log)
+                .expect("set");
+            sql.pragma_update_and_check(None, "locking_mode", "exclusive", |_| Ok(()))
+                .expect("set");
+            sql.pragma_update(None, "user_version", 99).expect("set");
+            drop(sql);
+            let folder = lab.path().parent().expect("a folder").to_owned();
+            let before = contents(&folder);
+            assert_eq!(before.len(), 1 + usize::from(in_log));
+            for _ in 0..2 {
+                let refused = lab.open();
+                assert!(matches!(refused, Err(StoreError::Newer { found: 99, .. })));
+                assert!(contents(&folder) == before, "it changed (log: {in_log})");
+            }
+        }
+    }
+
+    #[test]
+    fn a_store_a_crash_left_empty_or_unmarked_is_taken_up_again() {
+        let lab = Lab::new();
+        drop(lab.open().expect("a new store"));
+        std::fs::write(lab.path(), b"").expect("cut to nothing");
+        let store = lab.open().expect("a new store again");
+        assert!(!store.has_space().expect("asked"));
+        // The mark is in the file before anything is in the log.
+        let start = std::fs::read(lab.path()).expect("read");
+        assert_eq!(start[68..72], APPLICATION_ID.to_be_bytes());
+    }
+
+    #[test]
+    fn a_store_of_the_first_version_keeps_what_it_held() {
+        use crate::space::{json, parse, summary};
+        use client_contract::*;
+        let id = |s: &str| s.to_owned();
+        let request = BotRequest {
+            request_id: BotRequestId(id("req_1")),
+            bot_id: BotId(id("bot_1")),
+            channel_id: ChannelId(id("ch_1")),
+            opened_at: Timestamp(id("2026-12-21T07:30:00Z")),
+            machine: Text::new("torre").expect("short"),
+            title: Text::new("May I \"run\" this?").expect("short"),
+            summary: ClaimedSummary(id("Olá \u{1}\u{1f600}")),
+            reason: None,
+            detail: RequestDetail::ReadFiles(ReadFiles {
+                paths: List::new(vec![FilePath(id("/a"))]).expect("one"),
+            }),
+            approvals: List::new(vec![Approval::ApproveOnce]).expect("one"),
+            refusals: List::new(vec![Refusal::Deny]).expect("one"),
+        };
+        let mut sql = Connection::open_in_memory().expect("memory");
+        migrate(&mut sql, &MIGRATIONS[..1]).expect("the first version");
+        sql.execute_batch(
+            "INSERT INTO space (id, name, owner, machine, secret, seq)
+               VALUES (1, 's', 'p', 'm', x'00', 5);
+             INSERT INTO bots VALUES (1, 'bot_1', 'b', 'r', '{}', 0, '{}');
+             INSERT INTO channels (channel_id) VALUES ('ch_1');
+             INSERT INTO clients VALUES ('c', x'01', 1797839100000, 2);
+             INSERT INTO commands VALUES ('c', 'post', x'02', 'accepted', 1797839100000);
+             INSERT INTO commands VALUES ('c', 'read', x'03', 'read', 1797839100000);
+             INSERT INTO requests (request_id, bot_id, key, channel_id, opened_seq, digest, resolution)
+               VALUES ('req_0', 'bot_1', 'k0', 'ch_1', 1, x'04', '{}')",
+        )
+        .expect("filled");
+        sql.execute(
+            "INSERT INTO requests (request_id, bot_id, key, channel_id, opened_seq, digest, request)
+             VALUES ('req_1', 'bot_1', 'k1', 'ch_1', 2, x'05', ?1)",
+            [json(&request).expect("json")],
+        )
+        .expect("a request");
+        migrate(&mut sql, MIGRATIONS).expect("this version");
+        let text =
+            |of: &str| -> Option<String> { sql.query_row(of, [], |r| r.get(0)).expect("a row") };
+        let held = text("SELECT summary FROM requests WHERE request_id = 'req_1'");
+        let held: RequestSummary = parse(&held.expect("a summary")).expect("the contract's");
+        assert_eq!(held, summary(&request));
+        assert_eq!(
+            text("SELECT summary FROM requests WHERE request_id = 'req_0'"),
+            None
+        );
+        // The command that did something is remembered as if it came now.
+        let kept = text("SELECT group_concat(command_id || ' ' || at) FROM commands");
+        assert_eq!(kept.as_deref(), Some("post 0"));
+        let client = text("SELECT remembered || ' ' || last_seen FROM clients");
+        assert_eq!(client.as_deref(), Some("1 0"));
     }
 
     #[test]

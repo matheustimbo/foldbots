@@ -202,6 +202,89 @@ async fn a_bot_writes_only_in_its_own_channels_and_a_few_messages_at_once() {
     assert_eq!(world.report(moved).await, Err(Refused::Unknown));
 }
 
+#[tokio::test]
+async fn setting_the_clock_ahead_fails_no_message() {
+    let timing = Timing {
+        tick: Duration::from_millis(5),
+        ..Timing::default()
+    };
+    let world = World::with(seed(), Limits::default(), timing).await;
+    let mut client = world.client("web").await;
+    world.wrote("a", 0, "Let me").await;
+    world.set_ahead(Duration::from_secs(3600));
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    world.wrote("a", 6, " think").await;
+    world.finished("a").await;
+    let message = last_message(&mut client).await;
+    assert_eq!(message.state, MessageState::Complete);
+    assert_eq!(message.text.as_str(), "Let me think");
+}
+
+// ---------- a full space ----------
+
+/// Bytes in the store's file, its log apart.
+fn on_disk(world: &World) -> u64 {
+    std::fs::metadata(world.path()).expect("the store").len()
+}
+
+#[tokio::test]
+async fn a_bot_that_writes_without_end_fills_the_space_and_no_more() {
+    let most = 1 << 20;
+    let limits = Limits {
+        stored_bytes: most,
+        reports_per_second: 100_000,
+        ..Limits::default()
+    };
+    let mut world = World::with(seed(), limits, Timing::default()).await;
+    let mut client = world.client("web").await;
+    world.asks(push_request("before")).await;
+    let piece = "x".repeat(MESSAGE_TEXT_MAX);
+    world.wrote("open", 0, "Let me").await;
+    let mut full = None;
+    for n in 0..200 {
+        let name = format!("m{n}");
+        if let Err(why) = world.report(piece_of(&name, 0, piece.as_str())).await {
+            full = Some((n, why));
+            break;
+        }
+        world.finished(&name).await;
+    }
+    let (count, why) = full.expect("it never filled");
+    assert_eq!(why, Refused::Full);
+    println!("full after {count} messages of {MESSAGE_TEXT_MAX} characters");
+
+    // The message that was being written ends as failed, and what it had stays.
+    let more = world.report(piece_of("open", 6, " think")).await;
+    assert_eq!(more, Err(Refused::Full));
+    let failed = client.event(|e| match e {
+        Event::MessageFailed(f) => Some(f.length),
+        _ => None,
+    });
+    assert_eq!(failed.await, 6);
+    assert_eq!(world.report(finished("open")).await, Err(Refused::Ended));
+    let ask = Report::Asked(Box::new(push_request("after")));
+    assert_eq!(world.report(ask).await, Err(Refused::Full));
+    // A report of what the service has, and one that adds no text, are taken as ever.
+    let known = Report::Asked(Box::new(push_request("before")));
+    world.report(known).await.expect("taken");
+    let done = Report::Activity(BotActivity::Done);
+    world.report(done).await.expect("taken");
+
+    // The owner still reads, answers and writes.
+    let state = client.state().await;
+    let no = answer(&state.requests[0].request_id, RequestReply::Deny);
+    assert_eq!(client.ask(no).await, ACCEPTED);
+    assert_eq!(client.ask(post("ch_bento", "Stop")).await, ACCEPTED);
+    assert_eq!(last_message(&mut client).await.text.as_str(), "Stop");
+
+    // One report may go past the bound, and no more than that.
+    world.stop().await;
+    assert!(on_disk(&world) < most + (64 << 10), "{}", on_disk(&world));
+    world.limits.stored_bytes = 2 * most;
+    world.start().await;
+    world.wrote("later", 0, "Room again").await;
+}
+
 // ---------- hostile text ----------
 
 #[tokio::test]
@@ -315,6 +398,8 @@ async fn a_request_past_a_bound_is_denied_and_the_owner_never_sees_it() {
         ..ask(Ask::Questions(questions))
     };
     let action = |action: RawText| Ask::AppAccess { app: None, action };
+    let labels: Vec<String> = (0..=OPTIONS_MAX).map(|n| n.to_string()).collect();
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
     use Denial::*;
     let cases: Vec<(&str, Asked, Denial)> = vec![
         ("command", ask(run(long(COMMAND_LINE_MAX))), PastABound),
@@ -391,7 +476,7 @@ async fn a_request_past_a_bound_is_denied_and_the_owner_never_sees_it() {
             ask_q(vec![question(&[]); QUESTIONS_MAX + 1]),
             PastABound,
         ),
-        ("options", ask_q(vec![question(&["x"; 17])]), LabelTwice),
+        ("options", ask_q(vec![question(&labels)]), PastABound),
         (
             "label twice",
             ask_q(vec![question(&["a", "b", "a"])]),
@@ -474,6 +559,128 @@ async fn a_request_past_a_bound_is_denied_and_the_owner_never_sees_it() {
         assert_eq!(taken, Err(Refused::Denied(denial)), "{name}");
     }
     assert_eq!(client.state().await.position, position);
+}
+
+#[tokio::test]
+async fn a_request_with_endless_lists_is_denied_without_the_core() {
+    let world = World::new().await;
+    let mut client = world.client("web").await;
+    // Whatever is refused now, the core did not see it.
+    world.gate.freeze();
+    client.send(&envelope(Command::ReadState)).await;
+    let many = 500_000;
+    let approvals = || (0..many).map(|n| Approval::Unknown(text(&format!("x-{n}"))));
+    let refusals = || (0..many).map(|n| Refusal::Unknown(text(&format!("x-{n}"))));
+    let nothing = || RawText::from("");
+    let options = (0..many).map(|n| (n.to_string().into(), nothing()));
+    let question = AskedQuestion {
+        header: nothing(),
+        prompt: nothing(),
+        options: vec![],
+        multiple: false,
+        own_words: true,
+        required: false,
+    };
+    let change = AskedChange {
+        path: nothing(),
+        added: 0,
+        removed: 0,
+    };
+    let asked = |ask: Ask| Asked {
+        ask,
+        ..push_request("r")
+    };
+    let cases = [
+        (
+            "approvals",
+            Asked {
+                approvals: approvals().collect(),
+                ..push_request("r")
+            },
+        ),
+        (
+            "refusals",
+            Asked {
+                refusals: refusals().collect(),
+                ..push_request("r")
+            },
+        ),
+        (
+            "paths",
+            asked(Ask::ReadFiles {
+                paths: vec![nothing(); many],
+            }),
+        ),
+        (
+            "files",
+            asked(Ask::ChangeFiles {
+                files: vec![change; many],
+            }),
+        ),
+        (
+            "destination",
+            asked(Ask::RunCommand {
+                command: "ls".into(),
+                directory: None,
+                destination: vec![nothing(); many],
+            }),
+        ),
+        (
+            "questions",
+            asked(Ask::Questions(vec![question.clone(); many])),
+        ),
+        (
+            "options",
+            asked(Ask::Questions(vec![AskedQuestion {
+                options: options.collect(),
+                ..question
+            }])),
+        ),
+    ];
+    let denied = Err(Refused::Denied(Denial::PastABound));
+    for (name, asked) in cases {
+        let report = Report::Asked(Box::new(asked));
+        assert_eq!(world.report(report).await, denied, "{name}");
+    }
+    let elsewhere = Report::Wrote {
+        channel: ch(&"c".repeat(1 << 20)),
+        message: key("m"),
+        offset: 0,
+        text: "x".into(),
+    };
+    assert_eq!(world.report(elsewhere).await, Err(Refused::Unknown));
+    world.gate.thaw();
+}
+
+#[tokio::test]
+async fn a_space_has_only_so_many_requests_open_whoever_asked() {
+    let limits = Limits {
+        requests_open: 1_000,
+        ..Limits::default()
+    };
+    let world = World::with(seed(), limits, Timing::default()).await;
+    let reports = world.reports();
+    let ask = async |bot: BotId, n: usize| {
+        let asked = Asked {
+            channel: ch(if bot == bento() {
+                "ch_bento"
+            } else {
+                "ch_lola"
+            }),
+            ..push_request(&format!("r{n}"))
+        };
+        soon(reports.report(&bot, Report::Asked(Box::new(asked)))).await
+    };
+    for n in 0..OPEN_REQUESTS_MAX {
+        let bot = if n % 2 == 0 { bento() } else { lola() };
+        assert_eq!(ask(bot, n).await, Ok(()), "{n}");
+    }
+    let denied = Err(Refused::Denied(Denial::TooManyOpen));
+    assert_eq!(ask(bento(), 99).await, denied);
+    assert_eq!(ask(lola(), 99).await, denied);
+    // The state that shows them all is a frame every client takes.
+    let mut client = world.client("web").await;
+    assert_eq!(client.state().await.requests.len(), OPEN_REQUESTS_MAX);
 }
 
 #[tokio::test]
@@ -623,6 +830,31 @@ async fn an_engine_that_is_down_or_hangs_gets_every_delivery_later_in_order() {
 }
 
 // ---------- floods ----------
+
+#[tokio::test]
+async fn an_engine_that_stops_waiting_queues_no_more_than_it_may() {
+    let limits = Limits {
+        reports_in_flight: 3,
+        ..Limits::default()
+    };
+    let world = World::with(seed(), limits, Timing::default()).await;
+    let mut client = world.client("web").await;
+    world.gate.freeze();
+    client.send(&envelope(Command::ReadState)).await;
+    for n in 0..30 {
+        let report = Report::Activity([BotActivity::Thinking, BotActivity::Working][n % 2].clone());
+        let reports = world.reports();
+        let bot = bento();
+        let asked = reports.report(&bot, report);
+        let waited = tokio::time::timeout(Duration::from_millis(10), asked).await;
+        assert!(waited.is_err(), "the core answered");
+    }
+    let (_, jobs) = world.queued();
+    assert!((1..=3 + 1).contains(&jobs), "{jobs} jobs wait");
+    world.gate.thaw();
+    let working = Report::Activity(BotActivity::Working);
+    world.report(working).await.expect("room again");
+}
 
 #[tokio::test]
 async fn a_bot_that_floods_is_slowed_to_its_rate_and_loses_nothing() {

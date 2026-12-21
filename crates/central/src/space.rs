@@ -26,6 +26,18 @@ pub(crate) struct Facts {
     pub owner: PersonId,
     pub machine: String,
     pub secret: Vec<u8>,
+    /// The space's age when it was opened, and the steady clock's reading then.
+    opened: (i64, i64),
+}
+
+impl Facts {
+    /// How long the space has been served, in milliseconds, over every run of the service. It
+    /// never goes back but for what a crash did not record, and never jumps: what is measured by
+    /// it may last longer than it should by the wall clock, never less.
+    pub fn age(&self, store: &Store) -> i64 {
+        let (age, reading) = self.opened;
+        age.saturating_add(store.clock.steady().saturating_sub(reading).max(0))
+    }
 }
 
 /// One unit of work on the space.
@@ -33,6 +45,8 @@ pub(crate) struct Tx<'a> {
     pub sql: Transaction<'a>,
     pub facts: &'a Facts,
     pub now: Now,
+    /// The space's [age](Facts::age).
+    pub age: i64,
     /// The events caused so far, in order.
     pub events: Vec<EventEnvelope>,
     /// The bots that have a new delivery waiting.
@@ -48,11 +62,12 @@ pub(crate) struct Done {
 
 impl<'a> Tx<'a> {
     pub fn begin(store: &'a mut Store, facts: &'a Facts) -> Sql<Self> {
-        let now = store.clock.now();
+        let (now, age) = (store.clock.now(), facts.age(store));
         Ok(Self {
             sql: store.begin()?,
             facts,
             now,
+            age,
             events: Vec::new(),
             wake: BTreeSet::new(),
         })
@@ -68,11 +83,11 @@ impl<'a> Tx<'a> {
 
     /// Records an event under the next `seq`.
     pub fn emit(&mut self, event: Event) -> Sql<u64> {
-        let seq: i64 =
-            self.sql
-                .query_row("UPDATE space SET seq = seq + 1 RETURNING seq", [], |r| {
-                    r.get(0)
-                })?;
+        let seq: i64 = self.sql.query_row(
+            "UPDATE space SET seq = seq + 1, age = ?1 RETURNING seq",
+            [self.age],
+            |r| r.get(0),
+        )?;
         let at = self.now.timestamp();
         self.sql.execute(
             "INSERT INTO events (seq, at, event) VALUES (?1, ?2, ?3)",
@@ -96,6 +111,22 @@ impl<'a> Tx<'a> {
         )?;
         self.wake.insert(bot.clone());
         Ok(())
+    }
+
+    /// Records the space's age, for the next run.
+    pub fn grow(&self) -> Sql<()> {
+        self.sql
+            .execute("UPDATE space SET age = ?1", [self.age])
+            .map(drop)
+    }
+
+    /// Whether the store holds as many bytes as it may. SQLite keeps these counts in the file's
+    /// header, so asking costs the same however much is stored. Pages that are free again do not
+    /// count: the store fills them first.
+    pub fn is_full(&self, most: u64) -> Sql<bool> {
+        let count = |name| -> Sql<i64> { self.sql.pragma_query_value(None, name, |r| r.get(0)) };
+        let pages = count("page_count")? - count("freelist_count")?;
+        Ok(pages.unsigned_abs() * count("page_size")?.unsigned_abs() >= most)
     }
 
     /// The last `seq` given.
@@ -283,11 +314,8 @@ impl<'a> Tx<'a> {
             .collect::<Sql<Vec<_>>>()?;
         let requests: Vec<RequestSummary> = self
             .sql
-            .prepare("SELECT request FROM requests WHERE resolution IS NULL ORDER BY ord")?
-            .query_map([], |r| {
-                let request: BotRequest = parse(&r.get::<_, String>(0)?)?;
-                Ok(summary(&request))
-            })?
+            .prepare("SELECT summary FROM requests WHERE resolution IS NULL ORDER BY ord")?
+            .query_map([], |r| parse(&r.get::<_, String>(0)?))?
             .collect::<Sql<_>>()?;
         Ok(StateRead {
             position: Uint64(position),
@@ -676,8 +704,9 @@ impl Store {
 
     pub(crate) fn facts(&self) -> Result<Facts, StoreError> {
         self.sql
-            .query_row("SELECT owner, machine, secret FROM space", [], |r| {
+            .query_row("SELECT owner, machine, secret, age FROM space", [], |r| {
                 Ok(Facts {
+                    opened: (r.get(3)?, self.clock.steady()),
                     owner: PersonId(r.get(0)?),
                     machine: r.get(1)?,
                     secret: r.get(2)?,

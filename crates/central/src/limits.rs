@@ -22,18 +22,20 @@ pub struct Limits {
     pub busy_past_bytes: usize,
     /// Bytes waiting for a connection past which it is closed, with the reason `slowReader`.
     pub bytes_per_connection: usize,
-    /// Bytes waiting for all connections. Past it, the one with most waiting is closed.
+    /// Bytes waiting for all connections. Past it, those whose bytes waited the most are closed.
     pub bytes_in_total: usize,
-    /// Commands remembered for one client. Past it, a new command is answered `busy`.
+    /// Commands remembered for one client. Past it, a new one that could take effect twice is
+    /// answered `busy`. A read is not remembered.
     pub commands_remembered: usize,
-    /// Clients known. Past it, the service forgets one with no command left to remember.
+    /// Clients known. Past it, the service forgets one not seen for as long as it remembers a
+    /// command.
     pub clients_known: usize,
     /// Messages in one page of history, at most the contract's `PAGE_MAX`.
     pub page_messages: usize,
     /// The owner's messages and answers waiting for one bot's engine. A message past it is
     /// answered `busy`.
     pub deliveries_waiting: usize,
-    /// Reports of one bot not taken yet. The next one waits.
+    /// Reports of one bot queued and not taken yet. The next one waits.
     pub reports_in_flight: usize,
     /// Reports one bot may make at once, and then per second. The next one waits.
     pub reports_per_second: u32,
@@ -45,6 +47,8 @@ pub struct Limits {
     pub message_parts: usize,
     /// Requests one bot may have open.
     pub requests_open: usize,
+    /// Bytes the store may hold. At it, no more text of a bot and no new request is taken.
+    pub stored_bytes: u64,
 }
 
 impl Default for Limits {
@@ -69,6 +73,7 @@ impl Default for Limits {
             messages_writing: 4,
             message_parts: 64,
             requests_open: 8,
+            stored_bytes: 4 << 30,
         }
     }
 }
@@ -76,9 +81,11 @@ impl Default for Limits {
 /// How long the service waits, and how long it remembers.
 #[derive(Clone, Debug)]
 pub struct Timing {
-    /// How long a command id is remembered. The contract asks for at least 24 hours.
+    /// How long a command id is remembered, counted while the service runs. The contract asks for
+    /// at least 24 hours.
     pub remember_commands: Duration,
-    /// A message being written fails when no piece of it arrives for this long.
+    /// A message being written fails when no piece of it arrives for this long, counted while the
+    /// service runs.
     pub silence: Duration,
     /// The owner was away when no client was connected for at least this long.
     pub away: Duration,

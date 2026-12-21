@@ -75,6 +75,13 @@ impl<L: Clone + Eq + Hash, J> Queue<L, J> {
         }
     }
 
+    /// How many lanes hold a job, and how many jobs they hold.
+    pub fn size(&self) -> (usize, usize) {
+        let inner = self.lock();
+        let jobs = inner.lanes.values().map(VecDeque::len).sum();
+        (inner.lanes.len(), jobs)
+    }
+
     /// Takes no more jobs. The ones queued are still served.
     pub fn close(&self) {
         self.lock().closed = true;

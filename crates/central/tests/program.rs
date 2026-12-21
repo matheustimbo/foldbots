@@ -84,6 +84,8 @@ async fn a_configuration_that_is_not_safe_and_whole_stops_the_program() {
         let (ok, said) = install.refused(&[]).await;
         assert!(!ok, "{name} was taken");
         assert!(said.contains(why), "{name}: {said}");
+        let folder = install.store().parent().expect("a folder").to_owned();
+        assert!(!folder.exists(), "{name}: it touched the store first");
     }
     install.write_config(&config(&install, |_| {}), 0o600);
     let link = install.config().with_extension("link");
@@ -120,6 +122,80 @@ async fn without_the_lab_the_space_is_empty_and_one_process_holds_it() {
     let mut client = Client::connect(again.addr(), "web").await;
     client.hello().await;
     assert_eq!(client.state().await.owner, state.owner);
+}
+
+/// The locks this process holds on a file through SQLite, as the kernel lists them.
+fn own_locks(path: &std::path::Path) -> usize {
+    use std::os::unix::fs::MetadataExt;
+    let inode = std::fs::metadata(path).expect("the file").ino();
+    let (own, file) = (std::process::id().to_string(), format!(":{inode}"));
+    let locks = std::fs::read_to_string("/proc/locks").expect("the kernel's list");
+    locks
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .filter(|l| l.get(1) == Some(&"POSIX") && l.get(4) == Some(&&*own))
+        .filter(|l| l.get(5).is_some_and(|on| on.ends_with(&file)))
+        .count()
+}
+
+#[tokio::test]
+async fn a_second_open_in_one_process_lets_no_third_from_another_in() {
+    let install = Install::new();
+    let store = install.store();
+    let held = central::Store::open(&store, central::Clock::system()).expect("a new store");
+    let locks = own_locks(&store);
+    assert!(locks > 0, "SQLite holds no lock");
+    for _ in 0..2 {
+        let second = central::Store::open(&store, central::Clock::system());
+        assert!(matches!(second, Err(central::StoreError::InUse(_))));
+    }
+    // SQLite's own are still there, for a program that knows no other.
+    assert_eq!(own_locks(&store), locks, "the second open let them go");
+    let (ok, said) = install.refused(&[]).await;
+    assert!(!ok && said.contains("another process"), "{said}");
+    drop(held);
+    let service = install.start(&[]).await;
+    service.addr();
+}
+
+#[tokio::test]
+async fn a_full_space_is_said_once_and_the_program_serves_on() {
+    let install = Install::new();
+    let small = config(&install, |c| c["storedBytes"] = json!(300_000));
+    install.write_config(&small, 0o600);
+    let mut child = install
+        .command(&["--lab", "--lab-kill-at", "18446744073709551615"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("it starts");
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    let mut line = String::new();
+    let stdout = child.stdout.take().expect("piped");
+    soon(BufReader::new(stdout).read_line(&mut line))
+        .await
+        .expect("read");
+    let addr = line.trim_end().strip_prefix("listening on ws://");
+    let addr = addr.expect("it listens").parse().expect("an address");
+    let mut client = Client::connect(addr, "web").await;
+    client.hello().await;
+    client.state().await;
+    let mut failures = 0;
+    for _ in 0..20 {
+        client.ask(post("ch_bento", "long")).await;
+        client.ask(post("ch_bento", "hello")).await;
+        let state = client.state().await;
+        assert_eq!(state.bots.len(), 3);
+        failures = state.channels[0].unread;
+    }
+    assert!(failures > 0, "the bot never wrote");
+    let pid = rustix::process::Pid::from_raw(child.id().expect("it runs") as i32);
+    rustix::process::kill_process(pid.expect("a pid"), Signal::TERM).expect("signalled");
+    let mut said = String::new();
+    let mut stderr = child.stderr.take().expect("piped");
+    soon(stderr.read_to_string(&mut said)).await.expect("read");
+    assert!(soon(child.wait()).await.expect("ended").success(), "{said}");
+    assert_eq!(said.matches("the space is full").count(), 1, "{said}");
 }
 
 async fn ended(client: &mut Client) -> (MessageId, bool) {

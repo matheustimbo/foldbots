@@ -1,9 +1,10 @@
 //! Hands the owner's messages and answers to the engine, and the engine's reports to the core.
 
 use crate::core::{Job, Lane, Shared};
-use crate::engine::{Asked, Denial, Engine, Refused, Report};
+use crate::engine::{Denial, Engine, Refused, Report};
 use crate::limits::Bucket;
 use client_contract::BotId;
+use client_contract::bounds::ID_MAX;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,7 +19,7 @@ pub struct Reports {
 
 /// What one bot may have in flight. A bot past it waits, and no other does.
 struct Gate {
-    room: Semaphore,
+    room: Arc<Semaphore>,
     rate: Mutex<Bucket>,
 }
 
@@ -29,7 +30,7 @@ impl Reports {
             .keys()
             .map(|bot| {
                 let gate = Gate {
-                    room: Semaphore::new(shared.limits.reports_in_flight),
+                    room: Arc::new(Semaphore::new(shared.limits.reports_in_flight)),
                     rate: Mutex::new(Bucket::new(shared.limits.reports_per_second)),
                 };
                 (bot.clone(), gate)
@@ -45,19 +46,22 @@ impl Reports {
     ///
     /// Waits while the bot is past its rate or its reports in flight. An engine sends a bot's
     /// reports in order, each after the one before it was answered. A report sent again, because
-    /// its answer was lost, changes nothing the second time.
+    /// its answer was lost, changes nothing the second time. An engine that stops waiting for the
+    /// answer takes nothing back: a report that was queued is recorded, and holds its place among
+    /// those in flight until then.
     pub async fn report(&self, bot: &BotId, report: Report) -> Result<(), Refused> {
         let gate = self.bots.get(bot).ok_or(Refused::Unknown)?;
-        let _room = gate
+        let place = gate
             .room
-            .acquire()
+            .clone()
+            .acquire_owned()
             .await
             .map_err(|_| Refused::Unavailable)?;
         let wait = gate.rate.lock().await.take(1.0);
         tokio::time::sleep(wait).await;
         let report = self.within_size(report)?;
         let (answer, answered) = oneshot::channel();
-        let job = Job::Report(bot.clone(), Box::new(report), answer);
+        let job = Job::Report(bot.clone(), Box::new(report), place, answer);
         self.shared
             .queue
             .push(Lane::Bot(bot.clone()), job)
@@ -65,12 +69,15 @@ impl Reports {
         answered.await.unwrap_or(Err(Refused::Unavailable))
     }
 
-    /// Drops the text of a report past its bound before it is queued, so what waits for the core
-    /// is bounded. The core then refuses it as it would the whole: an empty piece past the bound
-    /// has no form, so the message fails here.
+    /// Refuses a report past its bounds, or drops its text, before it is queued: so what waits for
+    /// the core is bounded, and so is what one report costs it.
     fn within_size(&self, report: Report) -> Result<Report, Refused> {
         match report {
-            Report::Asked(asked) if oversize(&asked) => Err(Refused::Denied(Denial::PastABound)),
+            Report::Asked(asked) if !crate::admit::within_size(&asked) => {
+                Err(Refused::Denied(Denial::PastABound))
+            }
+            // No channel has such an id.
+            Report::Wrote { channel, .. } if channel.0.len() > ID_MAX => Err(Refused::Unknown),
             Report::Wrote {
                 channel,
                 message,
@@ -80,16 +87,12 @@ impl Reports {
                 channel,
                 message,
                 offset,
-                // Not Unicode, which the core refuses the same way: the message fails.
+                // Not Unicode, which the core refuses as it would the whole: the message fails.
                 text: vec![0xff].into(),
             }),
             report => Ok(report),
         }
     }
-}
-
-fn oversize(asked: &Asked) -> bool {
-    crate::admit::weight(asked) > crate::admit::ASKED_BYTES_MAX
 }
 
 /// Hands one bot's deliveries over, one at a time and in order, for as long as the service runs.
@@ -110,15 +113,22 @@ pub(crate) async fn carry<E: Engine>(shared: Arc<Shared>, engine: Arc<E>, bot: B
         {
             return;
         }
-        let Some(delivery) = next.await.ok().flatten() else {
-            waiting.notified().await;
-            continue;
-        };
-        let id = delivery.id;
-        let handed = tokio::time::timeout(shared.timing.delivery, engine.deliver(delivery)).await;
-        if matches!(handed, Ok(Ok(()))) && forget(&shared, &bot, id).await {
-            wait = shared.timing.retry;
-            continue;
+        match next.await {
+            Ok(Some(delivery)) => {
+                let id = delivery.id;
+                let handed = engine.deliver(delivery);
+                let handed = tokio::time::timeout(shared.timing.delivery, handed).await;
+                if matches!(handed, Ok(Ok(()))) && forget(&shared, &bot, id).await {
+                    wait = shared.timing.retry;
+                    continue;
+                }
+            }
+            Ok(None) => {
+                waiting.notified().await;
+                continue;
+            }
+            // The store could not be read. There may be a delivery, and no one will say so.
+            Err(_) => {}
         }
         tokio::time::sleep(wait).await;
         wait = (wait * 2)
@@ -131,4 +141,108 @@ async fn forget(shared: &Shared, bot: &BotId, id: u64) -> bool {
     let (answer, forgotten) = oneshot::channel();
     let job = Job::Delivered(id, answer);
     shared.queue.push(Lane::Bot(bot.clone()), job).is_ok() && forgotten.await.unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{Body, Delivery, EngineError, Key};
+    use crate::limits::{Limits, Timing};
+    use crate::outbox::Total;
+    use crate::queue::Queue;
+    use client_contract::{ChannelId, MessageId};
+    use std::sync::atomic::AtomicUsize;
+    use tokio::sync::{Notify, mpsc};
+
+    fn bot() -> BotId {
+        BotId("b".into())
+    }
+
+    /// A service whose core is the test: it takes the jobs itself.
+    fn shared() -> Arc<Shared> {
+        let timing = Timing {
+            retry: Duration::from_millis(1),
+            ..Timing::default()
+        };
+        Arc::new(Shared {
+            queue: Queue::new(),
+            limits: Limits::default(),
+            timing,
+            waiting: Total::new(1),
+            welcomed: AtomicUsize::new(0),
+            deliveries: HashMap::from([(bot(), Notify::new())]),
+        })
+    }
+
+    async fn job(shared: &Shared) -> Job {
+        for _ in 0..5_000 {
+            if shared.queue.size().1 > 0 {
+                return shared.queue.pop().expect("a job");
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        panic!("no job came");
+    }
+
+    #[tokio::test]
+    async fn a_piece_past_its_bound_is_not_queued_whole() {
+        let shared = shared();
+        let reports = Reports::new(shared.clone());
+        let most = shared.limits.piece_bytes;
+        for (size, queued) in [(most, most), (most + 1, 1), (64 << 20, 1)] {
+            let report = Report::Wrote {
+                channel: ChannelId("c".into()),
+                message: Key::parse("m").expect("a key"),
+                offset: 0,
+                text: vec![b'x'; size].into(),
+            };
+            let reports = reports.clone();
+            let asked = tokio::spawn(async move { reports.report(&bot(), report).await });
+            let Job::Report(_, report, _place, answer) = job(&shared).await else {
+                panic!("not a report");
+            };
+            let Report::Wrote { text, .. } = *report else {
+                panic!("not a piece");
+            };
+            assert_eq!(text.bytes().len(), queued);
+            assert_eq!(text.text().is_some(), size <= most);
+            answer.send(Ok(())).ok();
+            assert_eq!(asked.await.expect("joined"), Ok(()));
+        }
+    }
+
+    struct Takes(mpsc::UnboundedSender<u64>);
+
+    impl Engine for Takes {
+        async fn deliver(&self, delivery: Delivery) -> Result<(), EngineError> {
+            self.0.send(delivery.id).map_err(|_| EngineError)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_delivery_the_store_could_not_give_is_asked_for_again() {
+        let shared = shared();
+        let (sent, mut taken) = mpsc::unbounded_channel();
+        let carrying = tokio::spawn(carry(shared.clone(), Arc::new(Takes(sent)), bot()));
+        for _ in 0..3 {
+            // The store fails, and nothing wakes the courier.
+            assert!(matches!(job(&shared).await, Job::NextDelivery(..)));
+        }
+        let Job::NextDelivery(_, answer) = job(&shared).await else {
+            panic!("not a delivery");
+        };
+        let delivery = Delivery {
+            id: 7,
+            bot: bot(),
+            body: Body::Message {
+                channel: ChannelId("c".into()),
+                message: MessageId("m".into()),
+                text: "hi".into(),
+            },
+        };
+        answer.send(Some(delivery)).ok();
+        assert_eq!(taken.recv().await, Some(7));
+        assert!(matches!(job(&shared).await, Job::Delivered(7, _)));
+        carrying.abort();
+    }
 }

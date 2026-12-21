@@ -150,6 +150,8 @@ impl Hand {
 pub struct Gate {
     frozen: Mutex<bool>,
     changed: Condvar,
+    /// The core stands at the gate.
+    holds: AtomicBool,
 }
 
 impl Gate {
@@ -166,11 +168,18 @@ impl Gate {
         *self.frozen.lock().unwrap_or_else(|e| panic!("{e}"))
     }
 
+    /// Whether a unit of work began, and waits here.
+    pub fn holds(&self) -> bool {
+        self.holds.load(Ordering::SeqCst)
+    }
+
     fn pass(&self) {
         let mut frozen = self.frozen.lock().unwrap_or_else(|e| panic!("{e}"));
         while *frozen {
+            self.holds.store(true, Ordering::SeqCst);
             frozen = self.changed.wait(frozen).unwrap_or_else(|e| panic!("{e}"));
         }
+        self.holds.store(false, Ordering::SeqCst);
     }
 }
 
@@ -182,6 +191,8 @@ pub struct World {
     pub timing: Timing,
     /// Milliseconds since 1970, which only the test moves.
     pub now: Arc<AtomicI64>,
+    /// How far someone set the wall clock from it.
+    pub set_by: Arc<AtomicI64>,
     pub gate: Arc<Gate>,
     central: Option<Central>,
 }
@@ -201,6 +212,7 @@ impl World {
             limits,
             timing,
             now: Arc::new(AtomicI64::new(START)),
+            set_by: Arc::default(),
             gate: Arc::default(),
             central: None,
         };
@@ -216,11 +228,17 @@ impl World {
     }
 
     fn store(&self) -> Store {
-        let now = self.now.clone();
-        let clock = Clock::new(move || {
-            UNIX_EPOCH + Duration::from_millis(now.load(Ordering::SeqCst).unsigned_abs())
-        });
-        Store::open(&self.path(), clock).expect("the store opens")
+        Store::open(&self.path(), self.clock()).expect("the store opens")
+    }
+
+    fn clock(&self) -> Clock {
+        let (now, steady) = (self.now.clone(), self.now.clone());
+        let set_by = self.set_by.clone();
+        let millis = |ms: i64| Duration::from_millis(ms.unsigned_abs());
+        Clock::new(
+            move || UNIX_EPOCH + millis(now.load(Ordering::SeqCst) + set_by.load(Ordering::SeqCst)),
+            move || millis(steady.load(Ordering::SeqCst)),
+        )
     }
 
     pub fn connected(&self) -> usize {
@@ -230,6 +248,17 @@ impl World {
     /// Bytes waiting for all connections.
     pub fn waiting(&self) -> usize {
         self.central.as_ref().expect("running").waiting()
+    }
+
+    /// How many lanes wait for the core, and the jobs in them.
+    pub fn queued(&self) -> (usize, usize) {
+        self.central.as_ref().expect("running").queued()
+    }
+
+    /// Someone sets the wall clock this far ahead. No time passes.
+    pub fn set_ahead(&self, by: Duration) {
+        self.set_by
+            .fetch_add(by.as_millis() as i64, Ordering::SeqCst);
     }
 
     /// Waits until the service noticed that its last client left.
@@ -249,7 +278,7 @@ impl World {
 
     pub async fn start(&mut self) {
         let mut options = Options::new(([127, 0, 0, 1], 0).into());
-        options.origins = vec![ORIGIN.into()];
+        options.origins = vec![ORIGIN.parse().expect("an origin")];
         options.limits = self.limits.clone();
         options.timing = self.timing.clone();
         let gate = self.gate.clone();
@@ -324,8 +353,7 @@ impl World {
 
 /// The time of the test's clock, as the service writes it.
 pub fn timestamp(world: &World) -> Timestamp {
-    let now = world.now.load(Ordering::SeqCst);
-    Clock::new(move || UNIX_EPOCH + Duration::from_millis(now.unsigned_abs())).timestamp()
+    world.clock().timestamp()
 }
 
 pub fn count(path: &std::path::Path, sql: &str) -> i64 {

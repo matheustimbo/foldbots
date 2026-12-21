@@ -5,7 +5,8 @@ use crate::core::{Conn, Core, Job, Lane, OnStep, Shared, Step, busy, reply_frame
 use crate::courier::{Reports, carry};
 use crate::engine::Engine;
 use crate::limits::{Bucket, Limits, Timing};
-use crate::outbox::{CloseReason, Next, Outbox};
+use crate::origin::{self, Origin};
+use crate::outbox::{CloseReason, Next, Outbox, PONGS_MAX};
 use crate::space::digest;
 use crate::store::{Store, StoreError};
 use client_contract::bounds::FRAME_BYTES_MAX;
@@ -44,9 +45,9 @@ const CLOSE_WITHIN: Duration = Duration::from_secs(2);
 pub struct Options {
     /// A loopback address. Port 0 takes a free one.
     pub listen: SocketAddr,
-    /// The web origins whose pages may connect, each as a browser writes it, such as
-    /// `http://127.0.0.1:5173`. A client that is not a browser sends no origin, and may connect.
-    pub origins: Vec<String>,
+    /// The web origins whose pages may connect. A client that is not a browser sends none, and may
+    /// connect.
+    pub origins: Vec<Origin>,
     pub limits: Limits,
     pub timing: Timing,
     /// Called on the core's thread at each step of each unit of work, for tests of crashes.
@@ -177,7 +178,12 @@ impl Central {
 
     /// Bytes waiting to be written to all connections.
     pub fn waiting(&self) -> usize {
-        self.shared.waiting.load(Ordering::Relaxed)
+        self.shared.waiting.bytes()
+    }
+
+    /// How many lanes wait for the core, and how many jobs they hold.
+    pub fn queued(&self) -> (usize, usize) {
+        self.shared.queue.size()
     }
 
     /// Resolves when the core's thread ended on its own, which only a bug makes it do.
@@ -185,7 +191,9 @@ impl Central {
         (&mut self.core_ended).await.ok();
     }
 
-    /// Closes every connection, finishes what was queued, and closes the store.
+    /// Closes every connection, and then the store. The core finishes the job it is at and the
+    /// reports already queued; the commands still queued are dropped, so a full queue does not
+    /// hold the stop up, and their clients send them again to the next run.
     pub async fn stop(mut self) {
         self.stop.send_replace(true);
         (&mut self.listening).await.ok();
@@ -204,27 +212,33 @@ struct Door {
     by_client: Mutex<HashMap<[u8; 32], usize>>,
     next_id: AtomicU64,
     shared: Arc<Shared>,
-    origins: Vec<String>,
+    origins: Vec<Origin>,
     clock: Clock,
     stopped: watch::Receiver<bool>,
 }
 
 /// One client's place among the open connections, given back when it drops.
-struct Seat {
+pub(crate) struct Seat {
     door: Arc<Door>,
-    key_hash: [u8; 32],
+    pub key_hash: [u8; 32],
     _permit: OwnedSemaphorePermit,
 }
 
 impl Door {
     /// Judges an upgrade request. A client is known by the key it offers, never by its address.
     fn admit(self: &Arc<Self>, request: &Request) -> Result<Seat, (StatusCode, &'static str)> {
+        // A page can make a name of its own lead here, and the browser then names that host.
+        let mut hosts = request.headers().get_all(header::HOST).iter();
+        let host = hosts.next().and_then(|host| host.to_str().ok());
+        if !host.is_some_and(origin::is_loopback_host) || hosts.next().is_some() {
+            return Err((StatusCode::FORBIDDEN, "this host is not the service's"));
+        }
         let mut origins = request.headers().get_all(header::ORIGIN).iter();
         if let Some(origin) = origins.next() {
             let known = self
                 .origins
                 .iter()
-                .any(|o| o.as_bytes() == origin.as_bytes());
+                .any(|o| o.as_str().as_bytes() == origin.as_bytes());
             if !known || origins.next().is_some() {
                 return Err((StatusCode::FORBIDDEN, "this origin may not connect"));
             }
@@ -340,6 +354,8 @@ async fn connection(stream: TcpStream, door: Arc<Door>, slot: OwnedSemaphorePerm
     let config = WebSocketConfig::default()
         .read_buffer_size(16 << 10)
         .write_buffer_size(0)
+        // The library keeps its pongs here too, whether or not the client reads them.
+        .max_write_buffer_size(FRAME_BYTES_MAX + 2 * PONGS_MAX)
         .max_message_size(Some(FRAME_BYTES_MAX))
         .max_frame_size(Some(FRAME_BYTES_MAX));
     let upgraded = tokio::select! {
@@ -354,8 +370,8 @@ async fn connection(stream: TcpStream, door: Arc<Door>, slot: OwnedSemaphorePerm
     let shared = &door.shared;
     let conn = Arc::new(Conn {
         id: door.next_id.fetch_add(1, Ordering::Relaxed),
-        key_hash: seat.key_hash,
-        out: Outbox::new(shared.limits.bytes_per_connection, shared.waiting.clone()),
+        seat,
+        out: shared.waiting.outbox(shared.limits.bytes_per_connection),
         in_flight: AtomicUsize::new(0),
         greeted: AtomicBool::new(false),
     });
@@ -375,18 +391,32 @@ async fn connection(stream: TcpStream, door: Arc<Door>, slot: OwnedSemaphorePerm
             _ = stopped.wait_for(|stop| *stop) => Some(CloseReason::GoingAway),
             () = &mut writing => None,
         };
-        if why == Some(CloseReason::Gone) {
-            conn.out.cut(CloseReason::Gone);
+        match why {
+            // No one is there to answer.
+            None | Some(CloseReason::Gone) => conn.out.cut(CloseReason::Gone),
+            Some(CloseReason::GoingAway) => conn.out.end(CloseReason::GoingAway),
+            // The commands before what ended the connection are still answered.
+            Some(_) => {}
         }
         end(why.unwrap_or(CloseReason::Gone));
+        // However long the core takes to answer those, the client then has this long to read.
+        let read_out = async {
+            tokio::select! {
+                () = conn.out.ended() => {}
+                _ = stopped.wait_for(|stop| *stop) => conn.out.end(CloseReason::GoingAway),
+            }
+            sleep(CLOSE_WITHIN).await;
+        };
         if why.is_some() {
-            timeout(CLOSE_WITHIN, writing).await.ok();
+            tokio::select! {
+                () = writing => {}
+                () = read_out => {}
+            }
         }
     }
     if let Ok(socket) = sink.reunite(frames) {
         linger(socket.into_inner()).await;
     }
-    drop(seat);
 }
 
 /// Reads and throws away what the client still sends, for a moment. Closing a socket with bytes
@@ -407,6 +437,7 @@ async fn read(
 ) -> CloseReason {
     let shared = &door.shared;
     let mut bucket = Bucket::new(shared.limits.frames_per_second);
+    let mut said_hello = false;
     loop {
         let next = if conn.greeted.load(Ordering::Relaxed) {
             frames.next().await
@@ -422,7 +453,11 @@ async fn read(
                 let size = text.len();
                 (Some(text), size)
             }
-            Some(Ok(Message::Ping(_) | Message::Pong(_))) => (None, 0),
+            Some(Ok(Message::Ping(ping))) => {
+                conn.out.pong(ping.len());
+                (None, 0)
+            }
+            Some(Ok(Message::Pong(_))) => (None, 0),
             Some(Ok(Message::Binary(_) | Message::Frame(_))) => {
                 return CloseReason::UndecodableFrame;
             }
@@ -434,17 +469,20 @@ async fn read(
                 return CloseReason::UndecodableFrame;
             };
             drop(text);
-            queue(conn, door, envelope);
+            let first_hello = !said_hello && matches!(envelope.command, Command::Hello(_));
+            said_hello |= first_hello;
+            queue(conn, door, envelope, first_hello);
         }
         sleep(bucket.take(1.0 + size as f64 / 65_536.0)).await;
     }
 }
 
-fn queue(conn: &Arc<Conn>, door: &Door, envelope: CommandEnvelope) {
+/// Queues a command, or answers `busy` when as many as may be are in flight. A connection's first
+/// `hello` always has room: without it the connection is good for nothing.
+fn queue(conn: &Arc<Conn>, door: &Door, envelope: CommandEnvelope, first_hello: bool) {
     let shared = &door.shared;
     let taken = conn.in_flight.fetch_add(1, Ordering::Relaxed);
-    let hello = matches!(envelope.command, Command::Hello(_));
-    if taken >= shared.limits.commands_in_flight && !hello {
+    if taken >= shared.limits.commands_in_flight && !first_hello {
         conn.in_flight.fetch_sub(1, Ordering::Relaxed);
         let reply = reply_frame(&door.clock, &envelope.command_id, busy());
         return conn.out.push(reply);
@@ -466,22 +504,12 @@ fn broken(error: &Error) -> CloseReason {
 
 /// Writes what waits for the connection, then its close frame.
 async fn write(sink: &mut SplitSink<Socket, Message>, out: &Outbox) {
+    // What was being written when the connection was cut: the library may still hold it.
+    let mut held = 0;
     loop {
-        match out.next().await {
-            Next::Frame(frame) => {
-                let len = frame.len();
-                let sent = tokio::select! {
-                    sent = sink.send(Message::Text(frame)) => sent.is_ok(),
-                    () = out.is_cut() => {
-                        out.written(len);
-                        continue;
-                    }
-                };
-                out.written(len);
-                if !sent {
-                    return;
-                }
-            }
+        let (cost, message) = match out.next().await {
+            Next::Frame(frame) => (frame.len(), Some(Message::Text(frame))),
+            Next::Pong(cost) => (cost, None),
             Next::Close(why) => {
                 let (code, reason) = why.code();
                 let close = Message::Close(Some(CloseFrame {
@@ -490,8 +518,26 @@ async fn write(sink: &mut SplitSink<Socket, Message>, out: &Outbox) {
                 }));
                 // The client may be gone, or not reading: it learns the reason if it can.
                 timeout(CLOSE_WITHIN, sink.send(close)).await.ok();
+                out.written(held);
                 return;
             }
+        };
+        let write = async {
+            match message {
+                Some(message) => sink.send(message).await,
+                None => sink.flush().await,
+            }
+        };
+        let sent = tokio::select! {
+            sent = write => sent.is_ok(),
+            () = out.is_cut() => {
+                held += cost;
+                continue;
+            }
+        };
+        out.written(cost);
+        if !sent {
+            return;
         }
     }
 }

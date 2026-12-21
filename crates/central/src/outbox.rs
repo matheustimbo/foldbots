@@ -2,7 +2,8 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Instant;
 use tokio::sync::Notify;
 use tokio_tungstenite::tungstenite::Utf8Bytes;
 
@@ -37,71 +38,183 @@ impl CloseReason {
     }
 }
 
+/// Bytes of pongs waiting for one connection past which it is closed. A client that reads takes
+/// each at once.
+pub(crate) const PONGS_MAX: usize = 64 << 10;
+/// What a waiting pong costs beside its payload: its frame's header, and its place in the queue.
+const PONG_COST: usize = 64;
+
+/// What waits for all connections together, and the bound on it.
+pub(crate) struct Total {
+    bytes: AtomicUsize,
+    max: usize,
+    /// Every connection's, its client greeted or not, until its task ends.
+    outboxes: Mutex<Vec<Weak<Outbox>>>,
+}
+
+impl Total {
+    pub fn new(max: usize) -> Arc<Self> {
+        Arc::new(Self {
+            bytes: AtomicUsize::new(0),
+            max,
+            outboxes: Mutex::default(),
+        })
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.bytes.load(Ordering::Relaxed)
+    }
+
+    /// The outbox of a new connection, which holds at most `max` bytes.
+    pub fn outbox(self: &Arc<Self>, max: usize) -> Arc<Outbox> {
+        let outbox = Arc::new(Outbox {
+            inner: Mutex::new(Inner {
+                items: VecDeque::new(),
+                bytes: 0,
+                pongs: 0,
+                moved: Instant::now(),
+                ending: None,
+                cut: false,
+            }),
+            changed: Notify::new(),
+            ended: Notify::new(),
+            max,
+            total: self.clone(),
+        });
+        let mut outboxes = self.lock();
+        outboxes.retain(|known| known.strong_count() > 0);
+        outboxes.push(Arc::downgrade(&outbox));
+        outbox
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<Weak<Outbox>>> {
+        self.outboxes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Past the bound, cuts connections until it holds. The first is the one whose bytes waited
+    /// the most: how many they are, times how long since its client last took a frame. A client
+    /// that reads may have as much waiting as one that does not, just after it asked for it, but
+    /// not for long. What a cut connection still holds is on its way out, and counts against no
+    /// one else.
+    fn keep(&self) {
+        if self.bytes() <= self.max {
+            return;
+        }
+        let outboxes = self.lock();
+        let mut holding: Vec<(u128, usize, Arc<Outbox>)> = outboxes
+            .iter()
+            .filter_map(Weak::upgrade)
+            .filter_map(|out| {
+                let inner = out.lock();
+                let waited = 1 + inner.moved.elapsed().as_micros();
+                let held = (inner.bytes as u128 * waited, inner.bytes);
+                let holds = !inner.cut && inner.bytes > 0;
+                drop(inner);
+                holds.then_some((held.0, held.1, out))
+            })
+            .collect();
+        holding.sort_unstable_by_key(|(waited, ..)| std::cmp::Reverse(*waited));
+        let mut left: usize = holding.iter().map(|(_, bytes, _)| bytes).sum();
+        for (_, bytes, out) in holding {
+            if left <= self.max {
+                return;
+            }
+            out.cut(CloseReason::SlowReader);
+            left -= bytes;
+        }
+    }
+}
+
 pub(crate) struct Outbox {
     inner: Mutex<Inner>,
     changed: Notify,
+    ended: Notify,
     max: usize,
-    /// Bytes waiting for every connection.
-    total: Arc<AtomicUsize>,
+    total: Arc<Total>,
 }
 
 struct Inner {
-    frames: VecDeque<Utf8Bytes>,
-    /// Bytes waiting, the frame being written included.
+    items: VecDeque<Item>,
+    /// Bytes waiting, the item being written included.
     bytes: usize,
-    /// Why the connection ends, once the frames before it are written.
+    /// How many of them are pongs.
+    pongs: usize,
+    /// When the client last took something, or when the oldest byte came if that was later.
+    moved: Instant,
+    /// Why the connection ends, once the items before it are written.
     ending: Option<CloseReason>,
     /// The connection ends now, whatever waits.
     cut: bool,
 }
 
+enum Item {
+    Frame(Utf8Bytes),
+    Pong(usize),
+}
+
+impl Item {
+    fn cost(&self) -> usize {
+        match self {
+            Self::Frame(frame) => frame.len(),
+            Self::Pong(cost) => *cost,
+        }
+    }
+}
+
 pub(crate) enum Next {
     Frame(Utf8Bytes),
+    /// The WebSocket library holds a pong of this cost: flush it out.
+    Pong(usize),
     Close(CloseReason),
 }
 
 impl Outbox {
-    pub fn new(max: usize, total: Arc<AtomicUsize>) -> Self {
-        Self {
-            inner: Mutex::new(Inner {
-                frames: VecDeque::new(),
-                bytes: 0,
-                ending: None,
-                cut: false,
-            }),
-            changed: Notify::new(),
-            max,
-            total,
-        }
-    }
-
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Adds a frame. Past the bound the connection is cut instead: a client that lost a frame
+    /// Adds a frame. Past the connection's bound it is cut instead: a client that lost a frame
     /// must not go on, and one that comes back reads the state.
     pub fn push(&self, frame: Utf8Bytes) {
+        self.add(Item::Frame(frame));
+    }
+
+    /// Counts the pong the WebSocket library owes for a ping of `len` bytes.
+    pub fn pong(&self, len: usize) {
+        self.add(Item::Pong(len + PONG_COST));
+    }
+
+    fn add(&self, item: Item) {
         let mut inner = self.lock();
         if inner.ending.is_some() {
             return;
         }
-        let len = frame.len();
-        if inner.bytes + len > self.max {
+        let cost = item.cost();
+        let pongs = match item {
+            Item::Pong(_) => cost,
+            Item::Frame(_) => 0,
+        };
+        if inner.bytes + cost > self.max || inner.pongs + pongs > PONGS_MAX {
             drop(inner);
             return self.cut(CloseReason::SlowReader);
         }
-        inner.bytes += len;
-        inner.frames.push_back(frame);
-        self.total.fetch_add(len, Ordering::Relaxed);
+        if inner.bytes == 0 {
+            inner.moved = Instant::now();
+        }
+        inner.bytes += cost;
+        inner.pongs += pongs;
+        inner.items.push_back(item);
+        self.total.bytes.fetch_add(cost, Ordering::Relaxed);
         drop(inner);
         self.changed.notify_one();
+        self.total.keep();
     }
 
     /// Ends the connection once what waits is written. The first reason holds.
     pub fn end(&self, why: CloseReason) {
         self.lock().ending.get_or_insert(why);
         self.changed.notify_one();
+        self.ended.notify_one();
     }
 
     /// Ends the connection now, and frees what waits.
@@ -109,30 +222,43 @@ impl Outbox {
         let mut inner = self.lock();
         inner.ending.get_or_insert(why);
         inner.cut = true;
-        let freed: usize = inner.frames.drain(..).map(|f| f.len()).sum();
+        let freed: usize = inner.items.drain(..).map(|item| item.cost()).sum();
         inner.bytes -= freed;
-        self.total.fetch_sub(freed, Ordering::Relaxed);
+        self.total.bytes.fetch_sub(freed, Ordering::Relaxed);
         drop(inner);
         self.changed.notify_one();
+        self.ended.notify_one();
     }
 
-    /// Bytes waiting, the frame being written included.
+    /// Bytes waiting, the item being written included.
     pub fn waiting(&self) -> usize {
         self.lock().bytes
     }
 
-    /// Bytes that cutting the connection would free at once.
-    pub fn queued(&self) -> usize {
-        self.lock().frames.iter().map(|f| f.len()).sum()
+    /// Whether the connection takes nothing more: what is pushed now reaches no one.
+    pub fn is_ending(&self) -> bool {
+        self.lock().ending.is_some()
     }
 
-    /// The next thing to write. One task calls it, and [`Outbox::written`] after each frame.
+    /// Resolves once [`Outbox::is_ending`]. One task awaits it.
+    pub async fn ended(&self) {
+        while !self.is_ending() {
+            self.ended.notified().await;
+        }
+    }
+
+    /// The next thing to write. One task calls it, and [`Outbox::written`] after each item.
     pub async fn next(&self) -> Next {
         loop {
             {
                 let mut inner = self.lock();
-                if let Some(frame) = inner.frames.pop_front() {
-                    return Next::Frame(frame);
+                match inner.items.pop_front() {
+                    Some(Item::Frame(frame)) => return Next::Frame(frame),
+                    Some(Item::Pong(cost)) => {
+                        inner.pongs -= cost;
+                        return Next::Pong(cost);
+                    }
+                    None => {}
                 }
                 if let Some(why) = inner.ending {
                     return Next::Close(why);
@@ -142,10 +268,12 @@ impl Outbox {
         }
     }
 
-    /// The frame from [`Outbox::next`] left, or never will.
-    pub fn written(&self, len: usize) {
-        self.lock().bytes -= len;
-        self.total.fetch_sub(len, Ordering::Relaxed);
+    /// An item from [`Outbox::next`] left memory, sent or not.
+    pub fn written(&self, cost: usize) {
+        let mut inner = self.lock();
+        inner.bytes -= cost;
+        inner.moved = Instant::now();
+        self.total.bytes.fetch_sub(cost, Ordering::Relaxed);
     }
 
     /// Resolves once the connection is cut. The task that writes awaits it beside a write.
@@ -162,7 +290,7 @@ impl Outbox {
 impl Drop for Outbox {
     fn drop(&mut self) {
         let left = self.lock().bytes;
-        self.total.fetch_sub(left, Ordering::Relaxed);
+        self.total.bytes.fetch_sub(left, Ordering::Relaxed);
     }
 }
 
@@ -170,37 +298,34 @@ impl Drop for Outbox {
 mod tests {
     use super::*;
 
-    fn outbox(max: usize) -> (Outbox, Arc<AtomicUsize>) {
-        let total = Arc::new(AtomicUsize::new(0));
-        (Outbox::new(max, total.clone()), total)
-    }
-
     #[tokio::test]
     async fn an_outbox_past_its_bound_frees_what_it_holds_and_closes() {
-        let (out, total) = outbox(10);
+        let total = Total::new(1_000);
+        let out = total.outbox(10);
         out.push("12345".into());
         out.push("67890".into());
-        assert_eq!((out.waiting(), total.load(Ordering::Relaxed)), (10, 10));
+        assert_eq!((out.waiting(), total.bytes()), (10, 10));
         let Next::Frame(first) = out.next().await else {
             panic!("a frame waits");
         };
         // The one being written still counts: it is still in memory.
         out.push("x".into());
         out.is_cut().await;
-        assert_eq!(total.load(Ordering::Relaxed), first.len());
+        assert_eq!(total.bytes(), first.len());
         out.written(first.len());
-        assert_eq!((out.waiting(), total.load(Ordering::Relaxed)), (0, 0));
+        assert_eq!((out.waiting(), total.bytes()), (0, 0));
         assert!(matches!(
             out.next().await,
             Next::Close(CloseReason::SlowReader)
         ));
         out.push("late".into());
-        assert_eq!(total.load(Ordering::Relaxed), 0);
+        assert_eq!(total.bytes(), 0);
     }
 
     #[tokio::test]
     async fn an_end_waits_for_the_frames_before_it() {
-        let (out, total) = outbox(100);
+        let total = Total::new(1_000);
+        let out = total.outbox(100);
         out.push("reply".into());
         out.end(CloseReason::UndecodableFrame);
         out.end(CloseReason::GoingAway);
@@ -210,6 +335,28 @@ mod tests {
             Next::Close(CloseReason::UndecodableFrame)
         ));
         drop(out);
-        assert_eq!(total.load(Ordering::Relaxed), 0);
+        assert_eq!(total.bytes(), 0);
+    }
+
+    #[tokio::test]
+    async fn past_the_total_the_one_that_does_not_read_goes_whatever_the_others_hold() {
+        let total = Total::new(100);
+        let (deaf, draining, quiet) = (total.outbox(100), total.outbox(100), total.outbox(100));
+        deaf.push("x".repeat(45).into());
+        draining.push("x".repeat(40).into());
+        // Both are being written, and one of the two is closing.
+        assert!(matches!(deaf.next().await, Next::Frame(_)));
+        assert!(matches!(draining.next().await, Next::Frame(_)));
+        draining.end(CloseReason::UndecodableFrame);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        // As much as the largest, and only now.
+        quiet.push("x".repeat(45).into());
+        deaf.is_cut().await;
+        assert!(!quiet.is_ending());
+        assert!(!draining.lock().cut, "one cut was enough");
+        // The next one over goes too, though the first has not let its frame go yet.
+        quiet.push("x".repeat(30).into());
+        draining.is_cut().await;
+        assert!(!quiet.is_ending());
     }
 }

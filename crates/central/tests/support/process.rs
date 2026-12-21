@@ -2,7 +2,7 @@
 
 use std::io::Write;
 use std::net::SocketAddr;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
@@ -18,7 +18,9 @@ pub struct Process {
 
 impl Install {
     pub fn new() -> Self {
-        let install = Self(tempfile::tempdir().expect("a scratch folder"));
+        let alone = std::fs::Permissions::from_mode(0o700);
+        let folder = tempfile::Builder::new().permissions(alone).tempdir();
+        let install = Self(folder.expect("a scratch folder"));
         let config = serde_json::json!({
             "store": install.store(),
             "listen": "127.0.0.1:0",

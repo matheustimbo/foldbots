@@ -6,12 +6,14 @@
 //! So on one connection everything before a state read or a page is at or below its position, and
 //! everything after is above.
 
+use crate::clock::millis;
 use crate::commands::{self, Answered, Sender};
 use crate::engine::{Body, Delivery, Refused, Report};
 use crate::limits::{Limits, Timing};
-use crate::outbox::{CloseReason, Outbox};
+use crate::outbox::{CloseReason, Outbox, Total};
 use crate::queue::Queue;
 use crate::reports;
+use crate::server::Seat;
 use crate::space::{Done, Facts, Tx, parse};
 use crate::store::{Store, StoreError};
 use client_contract::{
@@ -22,8 +24,7 @@ use rusqlite::OptionalExtension;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{Notify, OwnedSemaphorePermit, oneshot};
 use tokio_tungstenite::tungstenite::Utf8Bytes;
 
 /// Where the service is in one unit of work. A test stops the process at each.
@@ -41,11 +42,13 @@ pub enum Step {
 
 pub(crate) type OnStep = Box<dyn Fn(Step) + Send>;
 
-/// One client's connection, as the core sees it.
+/// One client's connection, as the core sees it. Its own task holds it, and every job it queued,
+/// so its seat is free again only when that task is over and the core has seen the last of its
+/// jobs.
 pub(crate) struct Conn {
     pub id: u64,
-    pub key_hash: [u8; 32],
-    pub out: Outbox,
+    pub seat: Seat,
+    pub out: Arc<Outbox>,
     /// Commands queued and not answered.
     pub in_flight: AtomicUsize,
     /// It said `hello` and was welcomed.
@@ -64,8 +67,14 @@ pub(crate) enum Job {
     Command(Arc<Conn>, Box<CommandEnvelope>),
     /// The connection ends once every command before this one is answered.
     End(Arc<Conn>, CloseReason),
-    Report(BotId, Box<Report>, oneshot::Sender<Result<(), Refused>>),
-    /// The bot's oldest delivery.
+    /// A report, with its place among those the bot may have in flight.
+    Report(
+        BotId,
+        Box<Report>,
+        OwnedSemaphorePermit,
+        oneshot::Sender<Result<(), Refused>>,
+    ),
+    /// The bot's oldest delivery. No answer when the store cannot be read.
     NextDelivery(BotId, oneshot::Sender<Option<Delivery>>),
     /// The engine has this delivery for good.
     Delivered(u64, oneshot::Sender<bool>),
@@ -77,8 +86,8 @@ pub(crate) struct Shared {
     pub queue: Queue<Lane, Job>,
     pub limits: Limits,
     pub timing: Timing,
-    /// Bytes waiting for every connection.
-    pub waiting: Arc<AtomicUsize>,
+    /// What waits for every connection.
+    pub waiting: Arc<Total>,
     /// Connections welcomed and not ended.
     pub welcomed: AtomicUsize,
     /// Told when a bot has a new delivery. The bots never change while the store is open.
@@ -92,11 +101,10 @@ pub(crate) struct Core {
     /// The connections that were welcomed.
     conns: HashMap<u64, Arc<Conn>>,
     on_step: Option<OnStep>,
+    /// The space's age when the store last noted that the owner is here.
     last_here: i64,
-}
-
-fn millis(d: Duration) -> i64 {
-    i64::try_from(d.as_millis()).unwrap_or(i64::MAX)
+    /// Said once that the space is full.
+    said_full: bool,
 }
 
 /// How often the store notes that the owner is still here, for a crash.
@@ -120,9 +128,9 @@ impl Core {
             .collect::<rusqlite::Result<_>>()?;
         let shared = Arc::new(Shared {
             queue: Queue::new(),
+            waiting: Total::new(limits.bytes_in_total),
             limits,
             timing,
-            waiting: Arc::new(AtomicUsize::new(0)),
             welcomed: AtomicUsize::new(0),
             deliveries: bots.iter().map(|b| (b.clone(), Notify::new())).collect(),
         });
@@ -132,7 +140,8 @@ impl Core {
             shared,
             conns: HashMap::new(),
             on_step,
-            last_here: 0,
+            last_here: i64::MIN,
+            said_full: false,
         };
         core.run_tx(|tx, _| {
             reports::fail_silent(tx, None)?;
@@ -157,15 +166,26 @@ impl Core {
         while let Some(job) = self.shared.queue.pop() {
             self.serve(job);
         }
-        if !self.conns.is_empty() {
-            self.note_here();
-        }
+        let here = !self.conns.is_empty();
+        // A failure is logged. The space is then a little younger, and remembers for longer.
+        self.run_tx(|tx, _| {
+            if here {
+                tx.here()?;
+            }
+            Ok((tx.grow()?, true))
+        })
+        .ok();
     }
 
     fn serve(&mut self, job: Job) {
         match job {
             Job::Command(conn, envelope) => {
-                self.command(&conn, &envelope);
+                // The one rule for a connection that is ending, whoever ends it: what it still had
+                // queued is dropped, and nothing of it applies. Nothing it sent now could be
+                // answered, so its client sends it again on its next connection.
+                if !conn.out.is_ending() {
+                    self.command(&conn, &envelope);
+                }
                 conn.in_flight.fetch_sub(1, Ordering::Relaxed);
             }
             Job::End(conn, why) => {
@@ -175,21 +195,25 @@ impl Core {
                 }
                 self.count();
             }
-            Job::Report(bot, report, answer) => {
+            Job::Report(bot, report, _place, answer) => {
                 let taken =
                     self.run_tx(|tx, limits| Ok((reports::take(tx, limits, &bot, &report)?, true)));
                 let taken = taken.unwrap_or(Err(Refused::Unavailable));
+                if taken == Err(Refused::Full) && !self.said_full {
+                    self.said_full = true;
+                    eprintln!(
+                        "foldbots-central: the space is full: its store holds {} bytes, and no more text of a bot is taken",
+                        self.shared.limits.stored_bytes
+                    );
+                }
                 self.step(Step::Told);
                 // An engine that stopped waiting for the answer changes nothing.
                 answer.send(taken).ok();
             }
-            Job::NextDelivery(bot, answer) => {
-                let next = next_delivery(&self.store, &bot).unwrap_or_else(|e| {
-                    log(&e);
-                    None
-                });
-                answer.send(next).ok();
-            }
+            Job::NextDelivery(bot, answer) => match next_delivery(&self.store, &bot) {
+                Ok(next) => drop(answer.send(next)),
+                Err(e) => log(&e),
+            },
             Job::Delivered(id, answer) => {
                 let forgotten = self.run_tx(|tx, _| {
                     tx.sql.execute(
@@ -214,8 +238,9 @@ impl Core {
             busy
         } else {
             let sender = Sender {
-                key_hash: conn.key_hash,
+                key_hash: conn.seat.key_hash,
                 greeted: self.conns.contains_key(&conn.id),
+                remember: millis(self.shared.timing.remember_commands),
             };
             let first = self.conns.is_empty();
             let away = millis(self.shared.timing.away);
@@ -249,7 +274,6 @@ impl Core {
         if refused {
             conn.out.end(CloseReason::UnsupportedVersion);
         }
-        self.keep_total();
         self.step(Step::Told);
     }
 
@@ -259,10 +283,12 @@ impl Core {
     }
 
     fn tick(&mut self) {
-        let now = self.store.clock.now().0;
-        let silent = now.saturating_sub(millis(self.shared.timing.silence));
-        let old = now.saturating_sub(millis(self.shared.timing.remember_commands));
-        let here = !self.conns.is_empty() && now.saturating_sub(self.last_here) >= HERE_EVERY;
+        // By the space's age, never by the wall clock: someone may set that one, or the machine
+        // may sleep, and neither makes a bot silent or a command old.
+        let age = self.facts.age(&self.store);
+        let silent = age.saturating_sub(millis(self.shared.timing.silence));
+        let old = age.saturating_sub(millis(self.shared.timing.remember_commands));
+        let here = !self.conns.is_empty() && age.saturating_sub(self.last_here) >= HERE_EVERY;
         let due = self.store.sql.query_row(
             "SELECT EXISTS (SELECT 1 FROM writings WHERE touched <= ?1)
                  OR EXISTS (SELECT 1 FROM commands WHERE at < ?2)",
@@ -279,10 +305,10 @@ impl Core {
             if here {
                 tx.here()?;
             }
-            Ok(((), true))
+            Ok((tx.grow()?, true))
         });
         if done.is_ok() && here {
-            self.last_here = now;
+            self.last_here = age;
         }
     }
 
@@ -334,28 +360,10 @@ impl Core {
                 conn.out.push(frame.clone());
             }
         }
-        self.keep_total();
         for bot in done.wake {
             if let Some(waiting) = self.shared.deliveries.get(&bot) {
                 waiting.notify_one();
             }
-        }
-    }
-
-    /// Past the total bound, cuts the connection with the most waiting, until it holds. A client
-    /// that reads what it is sent has little waiting, so it is not the one.
-    fn keep_total(&self) {
-        while self.shared.waiting.load(Ordering::Relaxed) > self.shared.limits.bytes_in_total {
-            let most = self
-                .conns
-                .values()
-                .map(|conn| (conn.out.queued(), conn))
-                .filter(|(queued, _)| *queued > 0)
-                .max_by_key(|(queued, _)| *queued);
-            let Some((_, conn)) = most else {
-                return;
-            };
-            conn.out.cut(CloseReason::SlowReader);
         }
     }
 

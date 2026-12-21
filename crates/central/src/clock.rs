@@ -3,22 +3,35 @@
 use client_contract::Timestamp;
 use std::fmt;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-/// Where the service reads the time.
+/// Where the service reads the time: the wall clock, which says when something happened and which
+/// a person or a time server may set, and a steady one, which only counts on and says how long
+/// something took.
 #[derive(Clone)]
-pub struct Clock(Arc<dyn Fn() -> SystemTime + Send + Sync>);
+pub struct Clock {
+    wall: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+    steady: Arc<dyn Fn() -> Duration + Send + Sync>,
+}
 
 impl Clock {
     pub fn system() -> Self {
-        Self(Arc::new(SystemTime::now))
+        let started = Instant::now();
+        Self::new(SystemTime::now, move || started.elapsed())
     }
 
-    /// A clock that says what `now` says.
-    pub fn new(now: impl Fn() -> SystemTime + Send + Sync + 'static) -> Self {
-        Self(Arc::new(now))
+    /// A clock whose wall says what `wall` says. `steady` gives the time since any fixed moment,
+    /// and never goes back.
+    pub fn new(
+        wall: impl Fn() -> SystemTime + Send + Sync + 'static,
+        steady: impl Fn() -> Duration + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            wall: Arc::new(wall),
+            steady: Arc::new(steady),
+        }
     }
 
     /// The time now, as the service writes it on the wire.
@@ -27,11 +40,18 @@ impl Clock {
     }
 
     pub(crate) fn now(&self) -> Now {
-        let since = (self.0)().duration_since(UNIX_EPOCH).unwrap_or_default();
-        Now(i64::try_from(since.as_millis())
-            .unwrap_or(i64::MAX)
-            .min(LAST))
+        let since = (self.wall)().duration_since(UNIX_EPOCH).unwrap_or_default();
+        Now(millis(since).min(LAST))
     }
+
+    /// Milliseconds on the steady clock.
+    pub(crate) fn steady(&self) -> i64 {
+        millis((self.steady)())
+    }
+}
+
+pub(crate) fn millis(d: Duration) -> i64 {
+    i64::try_from(d.as_millis()).unwrap_or(i64::MAX)
 }
 
 impl fmt::Debug for Clock {

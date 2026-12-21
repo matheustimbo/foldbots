@@ -167,14 +167,153 @@ async fn a_command_id_is_remembered_past_a_day_and_then_forgotten() {
     .await;
 }
 
+fn quick_ticks() -> Timing {
+    Timing {
+        tick: Duration::from_millis(5),
+        ..Timing::default()
+    }
+}
+
+/// Long enough for the service to look at the time more than once.
+async fn a_few_ticks() {
+    tokio::time::sleep(Duration::from_millis(60)).await;
+}
+
+const HOUR: Duration = Duration::from_secs(3600);
+
+#[tokio::test]
+async fn setting_the_clock_ahead_makes_no_command_apply_twice() {
+    let mut world = World::with(seed(), Limits::default(), quick_ticks()).await;
+    let mut client = world.client("web").await;
+    let post = with_id("post", post("ch_bento", "Once"));
+    assert_eq!(client.ask_with(&post).await, ACCEPTED);
+    world.set_ahead(49 * HOUR);
+    a_few_ticks().await;
+    assert_eq!(client.ask_with(&post).await, ALREADY);
+    // Nor across a restart.
+    world.stop().await;
+    world.set_ahead(49 * HOUR);
+    world.start().await;
+    a_few_ticks().await;
+    let mut client = world.client("web").await;
+    assert_eq!(client.ask_with(&post).await, ALREADY);
+    assert_eq!(client.page("ch_bento", None).await.messages.len(), 2);
+}
+
+#[tokio::test]
+async fn the_time_a_command_is_remembered_adds_up_over_restarts() {
+    let mut world = World::with(seed(), Limits::default(), quick_ticks()).await;
+    let mut client = world.client("web").await;
+    let first = with_id("first", post("ch_bento", "One"));
+    assert_eq!(client.ask_with(&first).await, ACCEPTED);
+    world.pass(30 * HOUR);
+    world.stop().await;
+    world.start().await;
+    let mut client = world.client("web").await;
+    a_few_ticks().await;
+    assert_eq!(client.ask_with(&first).await, ALREADY);
+    world.pass(19 * HOUR);
+    let forgotten = async {
+        while client.ask_with(&first).await == ALREADY {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    soon(forgotten).await;
+}
+
+#[tokio::test]
+async fn a_client_whose_memory_is_full_still_reads_and_says_no() {
+    let limits = Limits {
+        commands_remembered: 2,
+        ..Limits::default()
+    };
+    let world = World::with(seed(), limits, Timing::default()).await;
+    world.wrote("a", 0, "Read me").await;
+    world.finished("a").await;
+    world.asks(push_request("one")).await;
+    world.asks(push_request("two")).await;
+    let mut client = world.client("web").await;
+    assert_eq!(client.ask(post("ch_bento", "1")).await, ACCEPTED);
+    assert_eq!(client.ask(post("ch_bento", "2")).await, ACCEPTED);
+    // What could take effect twice is not taken once.
+    let rename = Command::RenameBot(RenameBot {
+        bot_id: bento(),
+        name: text("Benny"),
+    });
+    let busy = rejected(Why::Busy);
+    assert_eq!(client.ask(post("ch_bento", "3")).await, busy);
+    assert_eq!(client.ask(rename).await, busy);
+    // A refusal says what is wrong all the same.
+    let nowhere = client.ask(post("ch_x", "3")).await;
+    assert_eq!(nowhere, rejected(Why::NotFound));
+
+    // On this connection and on a new one, everything is read.
+    let mut again = world.client("web").await;
+    for client in [&mut client, &mut again] {
+        client.hello().await;
+        assert_eq!(client.state().await.requests.len(), 2);
+        assert_eq!(client.page("ch_bento", None).await.messages.len(), 4);
+    }
+    let requests = again.state().await.requests;
+    let (one, two) = (&requests[0].request_id, &requests[1].request_id);
+    let no = with_id("no", answer(one, RequestReply::Deny));
+    assert_eq!(again.ask_with(&no).await, ACCEPTED);
+    // Not remembered, so sent again it finds the request ended, and the bot hears it once.
+    assert_eq!(again.ask_with(&no).await, rejected(Why::RequestEnded));
+    let token = again.read_request(two).await.approval_token;
+    assert_eq!(again.ask(answer(two, approve(&token))).await, ACCEPTED);
+    assert_eq!(world.hand.wait(4).await.len(), 4);
+    let newest = again.page("ch_bento", None).await.messages;
+    let newest = &newest.last().expect("a message").message_id;
+    assert_eq!(again.ask(mark("ch_bento", newest)).await, ACCEPTED);
+    assert_eq!(again.state().await.channels[0].unread, 0);
+}
+
+#[tokio::test]
+async fn reads_take_no_place_in_a_clients_memory() {
+    let mut world = World::new().await;
+    let mut client = world.client("web").await;
+    for _ in 0..20 {
+        client.state().await;
+        client.page("ch_bento", None).await;
+    }
+    assert_eq!(client.ask(post("ch_bento", "one")).await, ACCEPTED);
+    world.stop().await;
+    assert_eq!(world.count("SELECT count(*) FROM commands"), 1);
+    assert_eq!(world.count("SELECT remembered FROM clients"), 1);
+}
+
+#[tokio::test]
+async fn a_known_client_is_forgotten_only_after_as_long_as_its_commands() {
+    let limits = Limits {
+        clients_known: 2,
+        ..Limits::default()
+    };
+    let world = World::with(seed(), limits, Timing::default()).await;
+    // Both only read, so neither has a command to remember.
+    let web = world.stranger("web").await.hello().await;
+    world.pass(HOUR);
+    world.stranger("phone").await.hello().await;
+    let mut third = world.stranger("third").await;
+    assert_eq!(third.ask(hello(2)).await, rejected(Why::Busy));
+    world.pass(HOUR);
+    assert_eq!(world.stranger("web").await.hello().await, web);
+    world.pass(47 * HOUR + Duration::from_secs(60));
+    assert!(matches!(third.ask(hello(2)).await, Reply::Welcome(_)));
+    // The one that went is the phone, which 48 hours passed for. The web came back since.
+    assert_eq!(world.stranger("web").await.hello().await, web);
+    let mut phone = world.stranger("phone").await;
+    assert_eq!(phone.ask(hello(2)).await, rejected(Why::Busy));
+}
+
 #[tokio::test]
 async fn a_client_whose_memory_is_full_hears_busy_and_nothing_is_recorded() {
     let limits = Limits {
-        commands_remembered: 3,
+        commands_remembered: 2,
         ..Limits::default()
     };
     let mut world = World::with(seed(), limits, Timing::default()).await;
-    let mut client = world.client("web").await; // The hello is one.
+    let mut client = world.client("web").await;
     assert_eq!(client.ask(post("ch_bento", "a")).await, ACCEPTED);
     assert_eq!(client.ask(post("ch_bento", "b")).await, ACCEPTED);
     let full = with_id("full", post("ch_bento", "c"));
@@ -423,15 +562,9 @@ async fn an_approval_needs_the_token_of_a_read_this_client_made_of_this_request(
     let read = web.read_request(one).await;
     assert_eq!(read.request.summary, state.requests[0].summary);
     assert_eq!(read.request.machine.as_str(), "torre");
-    let tokens = [
-        phone.read_request(one).await.approval_token,
-        web.read_request(two).await.approval_token,
-        ApprovalToken("x".repeat(22)),
-        ApprovalToken("A".repeat(64)),
-    ];
-    for token in &tokens {
-        let reply = web.ask(answer(one, approve(token))).await;
-        assert_eq!(reply, rejected(Why::NotShown));
+    for token in wrong_tokens(&mut web, &mut phone, one, two).await {
+        let reply = web.ask(answer(one, approve(&token))).await;
+        assert_eq!(reply, rejected(Why::NotShown), "{}", token.0);
     }
     // A later read does not end an earlier one's token.
     let again = web.read_request(one).await.approval_token;
@@ -442,6 +575,88 @@ async fn an_approval_needs_the_token_of_a_read_this_client_made_of_this_request(
         answer_in(&world.hand.wait(1).await[0]),
         ("one".into(), Answer::ApproveOnce)
     );
+}
+
+/// Every token that is not one of `web`'s for the request `one`: another client's, another
+/// request's, made up, and its own cut short or longer.
+async fn wrong_tokens(
+    web: &mut Client,
+    phone: &mut Client,
+    one: &BotRequestId,
+    two: &BotRequestId,
+) -> Vec<ApprovalToken> {
+    let own = web.read_request(one).await.approval_token.0;
+    assert_eq!(own.len(), 64);
+    let mut tokens = vec![
+        phone.read_request(one).await.approval_token.0,
+        web.read_request(two).await.approval_token.0,
+        "x".repeat(22),
+        "A".repeat(64),
+        format!("{own}AAAA"),
+    ];
+    tokens.extend([22, 24, 32, 60, 63].map(|n| own[..n].to_owned()));
+    tokens.into_iter().map(ApprovalToken).collect()
+}
+
+#[tokio::test]
+async fn every_answer_that_lets_a_bot_go_on_needs_such_a_token() {
+    let world = World::new().await;
+    for name in ["one", "two"] {
+        let asked = Asked {
+            approvals: vec![Approval::ApproveForSession],
+            ..push_request(name)
+        };
+        world.asks(asked).await;
+    }
+    world.asks(questions("three")).await;
+    world.asks(questions("four")).await;
+    let mut web = world.client("web").await;
+    let mut phone = world.client("phone").await;
+    let requests = web.state().await.requests;
+    let session =
+        |approval_token| RequestReply::ApproveForSession(SessionApproval { approval_token });
+    let labels = QuestionReply {
+        chosen: list(vec![text("bug")]),
+        own_words: None,
+    };
+    let nothing = QuestionReply {
+        chosen: list(vec![]),
+        own_words: None,
+    };
+    let replies = |approval_token| {
+        RequestReply::Reply(Replies {
+            approval_token,
+            replies: list(vec![labels.clone(), nothing.clone()]),
+        })
+    };
+    let ways: [(usize, &dyn Fn(ApprovalToken) -> RequestReply); 2] = [(0, &session), (2, &replies)];
+    for (at, with) in ways {
+        let (this, other) = (&requests[at].request_id, &requests[at + 1].request_id);
+        for token in wrong_tokens(&mut web, &mut phone, this, other).await {
+            let shown = token.0.clone();
+            let reply = web.ask(answer(this, with(token))).await;
+            assert_eq!(reply, rejected(Why::NotShown), "{at}: {shown}");
+        }
+        let token = web.read_request(this).await.approval_token;
+        assert_eq!(web.ask(answer(this, with(token))).await, ACCEPTED);
+    }
+    assert_eq!(world.hand.wait(2).await.len(), 2);
+}
+
+#[tokio::test]
+async fn the_state_reads_no_request_whole() {
+    let mut world = World::new().await;
+    world.asks(push_request("one")).await;
+    let mut web = world.client("web").await;
+    let before = web.state().await.requests;
+    world.stop().await;
+    let sql = rusqlite::Connection::open(world.path()).expect("the store");
+    let spoilt = sql.execute("UPDATE requests SET request = 'not a request'", []);
+    assert_eq!(spoilt, Ok(1));
+    drop(sql);
+    world.start().await;
+    let mut web = world.client("web").await;
+    assert_eq!(web.state().await.requests, before);
 }
 
 #[tokio::test]

@@ -67,6 +67,9 @@ async fn start(args: Args) -> Result<Central, Box<dyn Error>> {
     }
     let mut options = Options::new(config.listen);
     options.origins = config.origins;
+    if let Some(most) = config.stored_bytes {
+        options.limits.stored_bytes = most;
+    }
     if let Some(at) = args.kill_at {
         let steps = AtomicU64::new(0);
         options.on_step = Some(Box::new(move |_| {

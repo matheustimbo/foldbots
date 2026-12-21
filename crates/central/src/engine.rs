@@ -265,6 +265,11 @@ pub enum Refused {
     /// An activity or an answer the service does not know.
     #[error("a value the service does not know")]
     Invalid,
+    /// The space holds as many bytes as it may, so the service takes no more text and no new
+    /// request. A message being written ends as failed. Room comes back only when someone raises
+    /// the bound: the service deletes nothing on its own.
+    #[error("the space is full")]
+    Full,
     /// The service could not record it, or is stopping. The same report can be sent again.
     #[error("not taken now")]
     Unavailable,

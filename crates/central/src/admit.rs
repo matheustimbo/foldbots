@@ -2,7 +2,10 @@
 //! not fit is denied whole: what an owner approves is never cut.
 
 use crate::engine::{Ask, Asked, Denial, RawText};
-use client_contract::bounds::{COMMAND_LINE_MAX, NAME_MAX, PATH_MAX, REASON_MAX, SUMMARY_MAX};
+use client_contract::bounds::{
+    APPROVALS_MAX, COMMAND_LINE_MAX, DESTINATION_PARTS_MAX, ID_MAX, NAME_MAX, OPTIONS_MAX,
+    PATH_MAX, PATHS_MAX, QUESTIONS_MAX, REASON_MAX, REFUSALS_MAX, SUMMARY_MAX,
+};
 use client_contract::{
     AppAccess, AppPermission, Approval, ChangeFiles, ClaimedAction, ClaimedName, ClaimedPath,
     ClaimedReason, ClaimedSummary, CommandLine, FileChange, FilePath, List, Question,
@@ -12,7 +15,7 @@ use std::collections::HashSet;
 
 /// The most bytes one report of a request may carry. More than every bound of the contract
 /// allows at once, so a larger one is past some bound and is denied before it is queued.
-pub(crate) const ASKED_BYTES_MAX: usize = 4 * 1024 * 1024;
+const ASKED_BYTES_MAX: usize = 4 * 1024 * 1024;
 
 /// A request within the contract's bounds.
 pub(crate) struct Admitted {
@@ -24,7 +27,29 @@ pub(crate) struct Admitted {
     pub refusals: Vec<Refusal>,
 }
 
+/// Whether a request is small enough to queue: every list within its bound, and the text within
+/// [`ASKED_BYTES_MAX`]. The lists are counted first, so what this costs, and what [`admit`] then
+/// costs the core, is bounded however much the engine sent.
+pub(crate) fn within_size(asked: &Asked) -> bool {
+    let lists = asked.approvals.len() <= APPROVALS_MAX
+        && asked.refusals.len() <= REFUSALS_MAX
+        && match &asked.ask {
+            Ask::RunCommand { destination, .. } => destination.len() <= DESTINATION_PARTS_MAX,
+            Ask::ReadFiles { paths } => paths.len() <= PATHS_MAX,
+            Ask::ChangeFiles { files } => files.len() <= PATHS_MAX,
+            Ask::AppPermission { .. } | Ask::AppAccess { .. } => true,
+            Ask::Questions(questions) => {
+                questions.len() <= QUESTIONS_MAX
+                    && questions.iter().all(|q| q.options.len() <= OPTIONS_MAX)
+            }
+        };
+    lists && asked.channel.0.len() <= ID_MAX && weight(asked) <= ASKED_BYTES_MAX
+}
+
 pub(crate) fn admit(asked: &Asked) -> Result<Admitted, Denial> {
+    if !within_size(asked) {
+        return Err(Denial::PastABound);
+    }
     let (title, detail) = detail(&asked.ask)?;
     answers(asked, matches!(asked.ask, Ask::Questions(_)))?;
     Ok(Admitted {
@@ -153,7 +178,7 @@ fn answers(asked: &Asked, questions: bool) -> Result<(), Denial> {
 }
 
 /// How many bytes of text the engine sent.
-pub(crate) fn weight(asked: &Asked) -> usize {
+fn weight(asked: &Asked) -> usize {
     let len = |t: &RawText| t.bytes().len();
     let maybe = |t: &Option<RawText>| t.as_ref().map_or(0, len);
     let ask = match &asked.ask {
