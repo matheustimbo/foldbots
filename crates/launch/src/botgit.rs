@@ -27,13 +27,22 @@ pub enum Made {
 /// the owner's `HEAD` (as [`STORED_HEAD`]) and branch, a copy of the owner's index, and
 /// alternates that name [`OBJECTS_INSIDE`]; for a project with no repository, an unborn `main`.
 /// Its config sets `core.checkStat = minimal`, since the copied index holds the host's inode and
-/// device numbers and the mount shows others.
+/// device numbers and the mount shows others. A split owner index is refused: its entries live in
+/// a shared index that is not copied.
 pub fn ensure(dir: &Path, owner: Option<&Owner>) -> Result<Made, Error> {
     match fs::symlink_metadata(dir) {
         Ok(meta) if meta.is_dir() => return Ok(Made::Kept),
         Ok(_) => return Err(error!("{} is not a folder", dir.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(error!("cannot read {}: {e}", dir.display())),
+    }
+    if let Some(shared) = owner.and_then(|o| o.shared_index.as_ref()) {
+        return Err(error!(
+            "the owner's index is split (core.splitIndex), with its entries in {}. The bot's git \
+             directory gets a copy of the index alone. Run `git update-index --no-split-index` \
+             in the project first",
+            shared.display()
+        ));
     }
     let name = dir
         .file_name()
@@ -114,6 +123,7 @@ mod tests {
             index: Some(index),
             head,
             object_format: "sha1".into(),
+            shared_index: None,
         }
     }
 
@@ -183,6 +193,24 @@ mod tests {
             fs::read_to_string(dir.join("config")).unwrap(),
             "[core]\n\tfsmonitor = /evil\n"
         );
+    }
+
+    #[test]
+    fn a_split_owner_index_is_refused_and_leaves_nothing() {
+        let lab = tempfile::tempdir().unwrap();
+        let dir = lab.path().join("git");
+        let mut split = owner(
+            lab.path(),
+            Head::Branch {
+                name: "main".into(),
+                commit: Some("a".repeat(40)),
+            },
+        );
+        split.shared_index = Some(lab.path().join("owner/sharedindex.1234"));
+        let error = ensure(&dir, Some(&split)).unwrap_err();
+        assert!(error.0.contains("core.splitIndex"), "{error}");
+        assert!(!dir.exists());
+        assert!(!lab.path().join(".git.building").exists());
     }
 
     #[test]

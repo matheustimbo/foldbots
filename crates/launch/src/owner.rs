@@ -116,6 +116,8 @@ pub struct Owner {
     pub head: Head,
     /// `sha1` or `sha256`.
     pub object_format: String,
+    /// The shared index a split index names (`core.splitIndex`), if the index is split.
+    pub shared_index: Option<PathBuf>,
 }
 
 impl Owner {
@@ -170,14 +172,41 @@ pub fn read(git: &Git, project: &Path) -> Result<Option<Owner>, Error> {
             "the owner's repository has no objects folder in {common}"
         ));
     }
+    borrows_nothing(&common_dir)?;
     let index = Some(PathBuf::from(index)).filter(|p| p.is_file());
+    let shared = git.text(
+        project,
+        &["rev-parse", "--path-format=absolute", "--shared-index-path"],
+    )?;
+    let shared_index = Some(shared.trim_end_matches('\n'))
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from);
     let head = read_head(git, project)?;
     Ok(Some(Owner {
         common_dir,
         index,
         head,
         object_format: format.to_owned(),
+        shared_index,
     }))
+}
+
+/// The jail shows the owner's own `objects` folder alone, so objects it borrows from another
+/// store through `objects/info/alternates` would be missing inside. Any byte but white space in
+/// that file refuses the start.
+fn borrows_nothing(common_dir: &Path) -> Result<(), Error> {
+    let file = common_dir.join("objects/info/alternates");
+    match std::fs::read(&file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(error!("cannot read {}: {e}", file.display())),
+        Ok(text) if text.iter().all(u8::is_ascii_whitespace) => Ok(()),
+        Ok(_) => Err(error!(
+            "the owner's repository borrows objects from other stores, named in {}. The jail \
+             shows only its own objects folder, so the bot's git could not read them. Copy them \
+             in with `git repack -a -d` and empty that file",
+            file.display()
+        )),
+    }
 }
 
 fn read_head(git: &Git, project: &Path) -> Result<Head, Error> {
@@ -213,7 +242,134 @@ pub fn plain_ref_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::plain_ref_name;
+    #![allow(clippy::unwrap_used)]
+
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    use super::{Git, plain_ref_name, read};
+
+    /// A repository with one commit in a fresh folder, and the git that reads it, both with a
+    /// home of their own and an empty environment.
+    fn repo(lab: &Path) -> (PathBuf, Git) {
+        let home = lab.join("home");
+        let project = lab.join("project");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("f"), "x\n").unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["add", "f"],
+            &[
+                "-c",
+                "user.name=lab",
+                "-c",
+                "user.email=lab@example.invalid",
+                "commit",
+                "-qm",
+                "i",
+            ],
+        ] {
+            run(&home, &project, args);
+        }
+        let git = Git {
+            program: "/usr/bin/git".into(),
+            env: vec![
+                ("HOME".into(), home.to_str().unwrap().into()),
+                ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            ],
+        };
+        (project, git)
+    }
+
+    fn run(home: &Path, dir: &Path, args: &[&str]) {
+        let status = Command::new("/usr/bin/git")
+            .env_clear()
+            .env("HOME", home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{args:?}");
+    }
+
+    #[test]
+    fn a_plain_repository_has_no_shared_index() {
+        let lab = tempfile::tempdir().unwrap();
+        let (project, git) = repo(lab.path());
+        let owner = read(&git, &project).unwrap().unwrap();
+        assert_eq!(owner.shared_index, None);
+    }
+
+    #[test]
+    fn a_split_index_is_found_with_its_shared_index() {
+        let lab = tempfile::tempdir().unwrap();
+        let (project, git) = repo(lab.path());
+        run(
+            &lab.path().join("home"),
+            &project,
+            &["update-index", "--split-index"],
+        );
+        let owner = read(&git, &project).unwrap().unwrap();
+        let shared = owner.shared_index.expect("a shared index");
+        assert!(
+            shared.is_absolute() && shared.is_file(),
+            "{}",
+            shared.display()
+        );
+        assert!(shared.starts_with(&owner.common_dir));
+    }
+
+    #[test]
+    fn an_owner_that_borrows_objects_is_refused() {
+        let lab = tempfile::tempdir().unwrap();
+        let (source, _) = repo(&lab.path().join("source"));
+        let home = lab.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let project = lab.path().join("project");
+        let shared = [
+            "clone",
+            "-q",
+            "--shared",
+            source.to_str().unwrap(),
+            project.to_str().unwrap(),
+        ];
+        run(&home, lab.path(), &shared);
+        let git = Git {
+            program: "/usr/bin/git".into(),
+            env: vec![
+                ("HOME".into(), home.to_str().unwrap().into()),
+                ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            ],
+        };
+        let error = read(&git, &project).unwrap_err();
+        assert!(error.0.contains("objects/info/alternates"), "{error}");
+        std::fs::write(project.join(".git/objects/info/alternates"), "").unwrap();
+        assert!(
+            read(&git, &project).is_ok(),
+            "an empty alternates file borrows nothing"
+        );
+    }
+
+    #[test]
+    fn a_core_worktree_elsewhere_is_refused_and_one_naming_the_project_is_not() {
+        let lab = tempfile::tempdir().unwrap();
+        let (project, git) = repo(lab.path());
+        let elsewhere = lab.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let home = lab.path().join("home");
+        run(
+            &home,
+            &project,
+            &["config", "core.worktree", elsewhere.to_str().unwrap()],
+        );
+        let error = read(&git, &project).unwrap_err();
+        assert!(error.0.contains("belongs to the work tree"), "{error}");
+        run(&home, &project, &["config", "core.worktree", ".."]);
+        assert!(read(&git, &project).unwrap().is_some());
+    }
 
     #[test]
     fn a_ref_name_that_would_leave_its_folder_is_refused() {
