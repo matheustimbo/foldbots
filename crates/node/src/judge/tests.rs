@@ -17,11 +17,11 @@ fn nesting_is_bounded_at_its_limit() {
     // `user_id` is a scalar, so an allowed depth is refused for its shape, not its depth.
     assert_eq!(
         body(&policy, &nested(MAX_JSON_DEPTH)),
-        Err(Refusal::Shape { place: "metadata" })
+        Err(Stop::Refused(Refusal::Shape { place: "metadata" }))
     );
     assert_eq!(
         body(&policy, &nested(MAX_JSON_DEPTH + 1)),
-        Err(Refusal::TooDeep)
+        Err(Stop::Refused(Refusal::TooDeep))
     );
 }
 
@@ -38,7 +38,7 @@ fn values_are_bounded_at_their_limit() {
     assert_eq!(body(&policy, &list(MAX_JSON_VALUES - 2)), Ok(None));
     assert_eq!(
         body(&policy, &list(MAX_JSON_VALUES - 1)),
-        Err(Refusal::TooManyValues)
+        Err(Stop::Refused(Refusal::TooManyValues))
     );
 }
 
@@ -62,6 +62,76 @@ fn a_compact_body_is_forwarded_as_sent_and_any_other_is_written() {
         let out = body(&policy, sent.as_bytes()).expect(sent);
         assert_eq!(out.as_deref(), Some(written.as_bytes()), "{sent}");
     }
+}
+
+#[test]
+fn a_number_written_anew_grows_by_at_most_its_bound() {
+    // Every number token of up to five bytes.
+    let alphabet = b"0123456789eE.-+";
+    let mut tokens: Vec<Vec<u8>> = vec![Vec::new()];
+    let mut widest = 0;
+    for _ in 0..5 {
+        tokens = tokens
+            .iter()
+            .flat_map(|t| alphabet.iter().map(move |c| [t.as_slice(), &[*c]].concat()))
+            .collect();
+        for token in &tokens {
+            let sent = [b"[".as_slice(), token, b"]"].concat();
+            if let Ok(value) = json::parse(&sent)
+                && let Ok(Some(out)) = json::written(&value, &sent, usize::MAX)
+            {
+                widest = widest.max(out.len().saturating_sub(sent.len()));
+            }
+        }
+    }
+    assert!(widest <= json::NUMBER_GROWTH, "{widest}");
+    // The longest a number is written: a million f64 bit patterns spread over the whole range,
+    // and the integers at the ends of 64 bits.
+    let mut bits: u64 = 0x9e37_79b9_7f4a_7c15;
+    let longest = (0..1_000_000)
+        .filter_map(|_| {
+            bits = bits
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let n = f64::from_bits(bits);
+            n.is_finite()
+                .then(|| serde_json::to_string(&n).expect("number").len())
+        })
+        .chain([i64::MIN.to_string().len(), u64::MAX.to_string().len()])
+        .max()
+        .expect("lengths");
+    assert_eq!(longest, json::NUMBER_GROWTH + 1);
+}
+
+#[test]
+fn a_body_written_anew_past_the_cap_is_too_large() {
+    let policy = ModelPolicy::default();
+    // Four bytes each, eighteen once written anew.
+    let numbers = vec!["1e15"; 1000].join(",");
+    let sent = format!(r#"{{"stop_sequences":[{numbers}]}}"#);
+    let value = json::parse(sent.as_bytes()).expect("json");
+    let grown = json::written(&value, sent.as_bytes(), usize::MAX)
+        .expect("written")
+        .expect("anew");
+    assert_eq!(grown.len(), sent.len() + 14 * 1000);
+    assert_eq!(
+        json::written(&value, sent.as_bytes(), grown.len()),
+        Ok(Some(grown.clone()))
+    );
+    assert_eq!(
+        json::written(&value, sent.as_bytes(), grown.len() - 1),
+        Err(json::TooLarge)
+    );
+    assert!(body(&policy, sent.as_bytes()).is_ok());
+}
+
+#[test]
+fn the_largest_judgment_fits_the_process_budget() {
+    let largest = cost(crate::MAX_MODEL_BODY);
+    assert!(largest <= crate::JUDGING_BUDGET, "{largest}");
+    assert!(u32::try_from(largest).is_ok());
+    // Two of the largest at once.
+    assert!(2 * largest <= crate::JUDGING_BUDGET, "{largest}");
 }
 
 #[test]
@@ -145,10 +215,14 @@ fn bodies_at_the_cap() -> Vec<(&'static str, Vec<u8>)> {
     let mut spaced = image.clone();
     spaced.remove(spaced.len() - image_close.len() - 1);
     spaced.insert(1, b' ');
+    let mut text_spaced = text.clone();
+    text_spaced.remove(text_spaced.len() - 8);
+    text_spaced.insert(1, b' ');
     vec![
         ("one image", image),
         ("text blocks", text),
         ("image, rewritten", spaced),
+        ("text blocks, rewritten", text_spaced),
     ]
 }
 
@@ -164,7 +238,7 @@ fn cost_at_the_cap() {
             let start = std::time::Instant::now();
             let judged = std::hint::black_box(body(&policy, std::hint::black_box(bytes)));
             times[i].push(start.elapsed());
-            let written = judged.unwrap_or_else(|refusal| panic!("{what}: {refusal:?}"));
+            let written = judged.unwrap_or_else(|stop| panic!("{what}: {stop:?}"));
             assert!(
                 written.as_ref().is_none_or(|w| w.len() + 2 >= bytes.len()),
                 "{what}"

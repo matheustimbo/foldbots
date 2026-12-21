@@ -11,6 +11,9 @@ use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UnixStream};
 
+/// Held by each test while it reads the peak, which belongs to the whole process.
+static PEAK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The process's peak resident memory since it was last reset, in bytes.
 fn peak() -> usize {
     let status = std::fs::read_to_string("/proc/self/status").expect("read /proc/self/status");
@@ -120,6 +123,7 @@ async fn peak_growth(socket: &std::path::Path, len: usize, chunked: bool) -> usi
 
 #[tokio::test]
 async fn a_model_body_takes_memory_once_and_only_for_what_arrives() {
+    let _peak = PEAK.lock().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let origin = format!("http://{}", listener.local_addr().expect("addr"));
     let _upstream = draining_upstream(listener);
@@ -154,4 +158,118 @@ async fn a_model_body_takes_memory_once_and_only_for_what_arrives() {
         "the peak grew by {:.1} MiB for a 13-byte body",
         mib(grew)
     );
+}
+
+/// Bodies with as many values as the rule allows, so the judge's tree is as large as it gets for
+/// its bytes: numbers in a list, and keys of an object in a tool's schema.
+fn dense(kind: &str) -> Vec<u8> {
+    let values = node::MAX_JSON_VALUES - 16;
+    match kind {
+        "list" => format!(r#"{{"stop_sequences":[{}]}}"#, vec!["0"; values].join(",")),
+        _ => {
+            let keys: Vec<String> = (0..values).map(|i| format!(r#""k{i}":0"#)).collect();
+            format!(
+                r#"{{"tools":[{{"name":"t","input_schema":{{{}}}}}]}}"#,
+                keys.join(",")
+            )
+        }
+    }
+    .into_bytes()
+}
+
+/// How much the process's peak memory grows while `bodies` are sent at once, each on its own
+/// connection, written whole and then, with `hang_up`, abandoned one after another.
+async fn peak_during(socket: &std::path::Path, bodies: Vec<Vec<u8>>, hang_up: bool) -> usize {
+    reset_peak();
+    let before = peak();
+    let mut calls = Vec::new();
+    for (i, body) in bodies.into_iter().enumerate() {
+        let socket = socket.to_owned();
+        calls.push(tokio::spawn(async move {
+            let mut bot = UnixStream::connect(&socket).await.expect("connect");
+            let head = format!(
+                "POST /v1/messages HTTP/1.1\r\nhost: x\r\ncontent-length: {}\r\n\r\n",
+                body.len()
+            );
+            bot.write_all(head.as_bytes()).await.expect("head");
+            bot.write_all(&body).await.expect("body");
+            drop(body);
+            if hang_up {
+                tokio::time::sleep(std::time::Duration::from_millis(i as u64 + 1)).await;
+            } else {
+                let mut answer = [0u8; 256];
+                let _ = bot.read(&mut answer).await;
+            }
+        }));
+    }
+    for call in calls {
+        call.await.expect("call");
+    }
+    // Whatever is still judged after the last hang-up.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    peak().saturating_sub(before)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_judgment_holds_at_most_its_cost_and_one_exit_judges_one_body_at_a_time() {
+    let _peak = PEAK.lock().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let origin = format!("http://{}", listener.local_addr().expect("addr"));
+    let _upstream = draining_upstream(listener);
+    let lab = Lab::new();
+    let tools = Tools::default();
+    let exit = lab.exit("bot-a", &origin, &tools);
+    let mib = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
+
+    // One judgment of each dense body: its growth is the body, its tree, and buffers.
+    let mut tree = 0;
+    for kind in ["list", "object"] {
+        let body = dense(kind);
+        let len = body.len();
+        let grew = peak_during(exit.socket(), vec![body], false).await;
+        let per_value = grew.saturating_sub(len) / node::MAX_JSON_VALUES;
+        eprintln!(
+            "{kind}: {:.1} MiB body, peak grew {:.1} MiB, {per_value} bytes per value beyond the body",
+            mib(len),
+            mib(grew)
+        );
+        assert!(per_value <= 160, "{kind}: {per_value} bytes per value");
+        tree = tree.max(grew.saturating_sub(len));
+    }
+
+    // Then sixteen at once on one exit, abandoned one after another while judged. The calls
+    // before left room for one body and one tree; judged one at a time, the sixteen need less
+    // than one more tree. Judged side by side, as many as the budget allows, they need more.
+    let bodies: Vec<Vec<u8>> = (0..16).map(|_| dense("list")).collect();
+    let held: usize = bodies.iter().map(Vec::len).sum();
+    let grew = peak_during(exit.socket(), bodies, true).await;
+    eprintln!(
+        "sixteen abandoned: {:.1} MiB of bodies, peak grew {:.1} MiB, one tree {:.1} MiB",
+        mib(held),
+        mib(grew),
+        mib(tree)
+    );
+    assert!(
+        grew < tree,
+        "the peak grew {:.1} MiB for {:.1} MiB of bodies and trees of {:.1} MiB",
+        mib(grew),
+        mib(held),
+        mib(tree)
+    );
+
+    // The most one judgment holds: text blocks at the cap, written anew for one space.
+    let block = format!(r#"{{"type":"text","text":"{}"}}"#, "a".repeat(400));
+    let head = r#"{ "model":"m","max_tokens":1,"messages":[{"role":"user","content":["#;
+    let count = (MAX_MODEL_BODY - head.len() - 8) / (block.len() + 1);
+    let mut body = head.as_bytes().to_vec();
+    body.extend_from_slice(vec![block.as_str(); count].join(",").as_bytes());
+    body.extend_from_slice(b"]}]}");
+    let len = body.len();
+    let grew = peak_during(exit.socket(), vec![body], false).await;
+    eprintln!(
+        "text blocks written anew: {:.1} MiB body, peak grew {:.1} MiB",
+        mib(len),
+        mib(grew)
+    );
+    assert!(grew < 4 * MAX_MODEL_BODY, "{:.1} MiB", mib(grew));
 }

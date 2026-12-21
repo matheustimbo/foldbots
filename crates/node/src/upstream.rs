@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use http::header::{AUTHORIZATION, CONNECTION, CONTENT_TYPE, HeaderName};
-use http::{HeaderMap, HeaderValue, Uri};
+use http::{HeaderMap, HeaderValue};
 use rustix::fs::OFlags;
 use url::{Host, Url};
 
@@ -229,13 +229,12 @@ impl Upstream {
         })
     }
 
-    /// The URL a model call goes to: the origin, then the path and query as the bot sent them,
-    /// except that `Url` percent-encodes `'` and every byte above 0x7F in the query. A fragment
-    /// never gets this far: `http` drops it when it parses the request line.
-    pub(crate) fn target(&self, uri: &Uri) -> Url {
+    /// The URL a model call goes to: the origin, then `path`, one of the model paths the route
+    /// allows, and `query`, the one the judge allows or none.
+    pub(crate) fn target(&self, path: &str, query: Option<&'static str>) -> Url {
         let mut url = self.origin.clone();
-        url.set_path(uri.path());
-        url.set_query(uri.query());
+        url.set_path(path);
+        url.set_query(query);
         url
     }
 
@@ -548,22 +547,22 @@ mod tests {
     }
 
     #[test]
-    fn the_target_is_the_origin_with_the_path_and_query() {
+    fn the_target_is_the_origin_with_the_path_and_the_judged_query() {
         let upstream = Upstream::new("https://api.example.com:8444", UpstreamAuth::BotSupplied)
             .expect("upstream");
-        for (sent, expected) in [
-            ("/v1/messages", "https://api.example.com:8444/v1/messages"),
+        for (path, query, expected) in [
             (
-                "/v1/messages?beta=true&x=%2F..%2F",
-                "https://api.example.com:8444/v1/messages?beta=true&x=%2F..%2F",
+                "/v1/messages",
+                None,
+                "https://api.example.com:8444/v1/messages",
             ),
             (
-                "/v1/messages/count_tokens?",
-                "https://api.example.com:8444/v1/messages/count_tokens?",
+                "/v1/messages/count_tokens",
+                Some("beta=true"),
+                "https://api.example.com:8444/v1/messages/count_tokens?beta=true",
             ),
         ] {
-            let uri: Uri = sent.parse().expect("uri");
-            assert_eq!(upstream.target(&uri).as_str(), expected);
+            assert_eq!(upstream.target(path, query).as_str(), expected);
         }
     }
 

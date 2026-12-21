@@ -24,6 +24,30 @@ pub const MAX_JSON_DEPTH: usize = 64;
 /// thousands; the bound keeps the tree the exit builds within a few dozen MiB whatever the body.
 pub const MAX_JSON_VALUES: usize = 1 << 18;
 
+/// The most memory the tree of one value takes, its share of the arrays and objects that hold
+/// it included: a [`Json`] and an object key's place, twice over for the room a growing `Vec`
+/// keeps, plus the set that finds a duplicate key. Measured against a body of nothing but
+/// values in `tests/memory.rs`.
+pub(crate) const TREE_BYTES_PER_VALUE: usize = 160;
+
+/// What judging a body of `len` bytes may hold at most besides the body: its tree, the strings
+/// of the tree that are copies (at most the body), and the body written anew, at most `cap`.
+pub(crate) fn cost(len: usize, cap: usize) -> usize {
+    let values = len.min(MAX_JSON_VALUES);
+    values * TREE_BYTES_PER_VALUE + len + cap.min(written_bound(len))
+}
+
+/// The most a number grows when written anew: a token is at least one byte, and the longest
+/// number serde_json writes is 24, such as `-1.0000000000000001e-300`. `1e15` becomes
+/// `1000000000000000.0`, and `10e24` becomes `9.999999999999999e+24`.
+pub(crate) const NUMBER_GROWTH: usize = 23;
+
+/// The longest a body of `len` bytes can be once written anew: strings, literals and structure
+/// never grow, and each number by at most [`NUMBER_GROWTH`].
+fn written_bound(len: usize) -> usize {
+    len + NUMBER_GROWTH * len.min(MAX_JSON_VALUES)
+}
+
 /// A JSON value read from a body. Strings borrow from the body where they hold no escape.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Json<'a> {
@@ -72,15 +96,52 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Json<'_>, Broken> {
 }
 
 /// The compact bytes of `value`, or `None` when they are `sent` already. A provider's SDK sends
-/// compact JSON, so the body it sent is usually the body to forward, and is not copied.
-pub(crate) fn written(value: &Json<'_>, sent: &[u8]) -> Option<Vec<u8>> {
+/// compact JSON, so the body it sent is usually the body to forward, and is not copied. Bytes
+/// longer than `cap` are [`TooLarge`]: a number can grow when written anew, by up to
+/// [`NUMBER_GROWTH`] bytes.
+pub(crate) fn written(
+    value: &Json<'_>,
+    sent: &[u8],
+    cap: usize,
+) -> Result<Option<Vec<u8>>, TooLarge> {
     let mut same = Same { sent, at: 0 };
     // Writing fails only where the bytes part from `sent`, or on a map key that is not a string,
     // and every key here is.
     if serde_json::to_writer(&mut same, value).is_ok() && same.at == sent.len() {
-        return None;
+        return Ok(None);
     }
-    Some(serde_json::to_vec(value).unwrap_or_default())
+    let mut capped = Capped {
+        bytes: Vec::new(),
+        cap,
+    };
+    match serde_json::to_writer(&mut capped, value) {
+        Ok(()) => Ok(Some(capped.bytes)),
+        Err(_) => Err(TooLarge),
+    }
+}
+
+/// The bytes a body is written anew into would pass the cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TooLarge;
+
+/// A writer that fails rather than hold more than `cap` bytes.
+struct Capped {
+    bytes: Vec<u8>,
+    cap: usize,
+}
+
+impl std::io::Write for Capped {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > self.cap - self.bytes.len() {
+            return Err(std::io::ErrorKind::FileTooLarge.into());
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// A writer that only checks that what it is given is `sent`, in order.

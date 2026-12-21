@@ -747,7 +747,7 @@ async fn a_fragment_never_goes_upstream() {
 }
 
 #[tokio::test]
-async fn the_query_reaches_the_upstream_with_some_characters_percent_encoded() {
+async fn a_query_with_odd_characters_never_reaches_the_upstream() {
     let lab = Lab::new();
     let upstream = FakeUpstream::ok().await;
     let tools = Tools::default();
@@ -759,18 +759,18 @@ async fn the_query_reaches_the_upstream_with_some_characters_percent_encoded() {
         bytes
     };
 
-    // `Url` percent-encodes `'` and every byte above 0x7F in a query. What was already
-    // percent-encoded, and the other characters hyper accepts, pass as sent.
+    // A model call carries no query or exactly `beta=true`. Every other character hyper
+    // accepts is refused by the judge.
     let answer = exchange(
         &exit,
         &request(b"a='b'&g=\xc3\xa9&h=%2F&i=%27&j=`{|}^\\"),
         1,
     )
     .await;
-    assert_eq!(status_of(&answer), 200, "{answer}");
+    assert_eq!(status_of(&answer), 403, "{answer}");
     assert_eq!(
-        upstream.seen()[0].target,
-        "/v1/messages?a=%27b%27&g=%C3%A9&h=%2F&i=%27&j=`{|}^\\"
+        exit.decisions().last().and_then(|d| d.refusal),
+        Some(node::Refusal::Query)
     );
     // hyper refuses `"`, `<`, `>` and DEL in a target before any route.
     for query in [&b"c=\"d\""[..], b"e=<f>", b"x=\x7f"] {
@@ -782,7 +782,7 @@ async fn the_query_reaches_the_upstream_with_some_characters_percent_encoded() {
             String::from_utf8_lossy(query)
         );
     }
-    assert_eq!(upstream.seen().len(), 1);
+    assert!(upstream.seen().is_empty());
 }
 
 #[tokio::test]

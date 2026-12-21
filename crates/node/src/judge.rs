@@ -9,8 +9,9 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::OnceLock;
 
 use http::header::CONTENT_ENCODING;
-use http::{HeaderMap, HeaderValue};
+use http::{HeaderMap, HeaderValue, Uri};
 
+use crate::limits::MAX_MODEL_BODY;
 use grammar::{BODY, CLIENT_TOOLS, CUSTOM_TOOL, Gate, REFUSED_NAMES, Shape, Table, Tags, Variant};
 use json::{Broken, Json};
 
@@ -254,6 +255,21 @@ pub enum Refusal {
     Beta { name: &'static str },
     /// An `anthropic-version` other than [`API_VERSION`], or more than one.
     Version,
+    /// A query other than none or exactly [`QUERY`].
+    Query,
+}
+
+/// The only query a model call may carry, as the provider's SDK sends it on its beta calls.
+pub const QUERY: &str = "beta=true";
+
+/// Judges a model call's query: none, or exactly [`QUERY`]. Returns what goes upstream, one of
+/// the exit's own constants, so nothing else of the bot's target does.
+pub(crate) fn query(uri: &Uri) -> Result<Option<&'static str>, Refusal> {
+    match uri.query() {
+        None => Ok(None),
+        Some(QUERY) => Ok(Some(QUERY)),
+        Some(_) => Err(Refusal::Query),
+    }
 }
 
 impl From<Broken> for Refusal {
@@ -306,9 +322,36 @@ pub(crate) fn headers(
         .map_err(|_| Refusal::Beta { name: "unknown" })
 }
 
+/// Why a model call's body does not go upstream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stop {
+    /// The rule refuses it: 403.
+    Refused(Refusal),
+    /// Written anew it would pass [`MAX_MODEL_BODY`]: 413, as for a body sent that large.
+    TooLarge,
+}
+
+impl From<Refusal> for Stop {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
+impl From<Broken> for Stop {
+    fn from(broken: Broken) -> Self {
+        Self::Refused(broken.into())
+    }
+}
+
+/// What judging a body of `len` bytes may hold at most besides the body itself: the bytes the
+/// exit reserves from the process's [`JUDGING_BUDGET`](crate::JUDGING_BUDGET) before it starts.
+pub(crate) fn cost(len: usize) -> usize {
+    json::cost(len, MAX_MODEL_BODY)
+}
+
 /// Judges a model call's body. Returns the bytes to send upstream in its place, the compact JSON
 /// of what was judged, or `None` when the body is those bytes already.
-pub(crate) fn body(policy: &ModelPolicy, bytes: &[u8]) -> Result<Option<Vec<u8>>, Refusal> {
+pub(crate) fn body(policy: &ModelPolicy, bytes: &[u8]) -> Result<Option<Vec<u8>>, Stop> {
     let value = json::parse(bytes)?;
     let mut judge = Judge {
         policy,
@@ -317,7 +360,7 @@ pub(crate) fn body(policy: &ModelPolicy, bytes: &[u8]) -> Result<Option<Vec<u8>>
     };
     judge.object(&BODY, &value)?;
     judge.references_are_declared()?;
-    Ok(json::written(&value, bytes))
+    json::written(&value, bytes, MAX_MODEL_BODY).map_err(|json::TooLarge| Stop::TooLarge)
 }
 
 struct Judge<'a, 'v> {

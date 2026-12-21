@@ -70,6 +70,8 @@ struct Shape {
     body: Vec<u8>,
     /// Sent chunked, split at these offsets, instead of with a length.
     chunks: Option<Vec<usize>>,
+    /// Sent with this after the path in place of the query the test names.
+    query: Option<String>,
 }
 
 impl Shape {
@@ -86,7 +88,13 @@ impl Shape {
             ],
             body,
             chunks: None,
+            query: None,
         }
+    }
+
+    fn query(mut self, query: &str) -> Self {
+        self.query = Some(query.into());
+        self
     }
 
     fn header(mut self, name: &str, value: &str) -> Self {
@@ -100,7 +108,11 @@ impl Shape {
     }
 
     fn wire(&self, path: &str) -> Vec<u8> {
-        let mut wire = format!("POST {path} HTTP/1.1\r\nhost: x\r\n").into_bytes();
+        let target = match &self.query {
+            Some(query) => format!("{}{query}", path.split('?').next().unwrap_or(path)),
+            None => path.to_owned(),
+        };
+        let mut wire = format!("POST {target} HTTP/1.1\r\nhost: x\r\n").into_bytes();
         for (name, value) in &self.headers {
             wire.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
         }
@@ -508,8 +520,26 @@ fn hostile() -> Vec<Shape> {
             .header("anthropic-version", "2023-06-01")
             .header("anthropic-version", "2023-06-01"),
     );
+
+    // The query: none, or exactly `beta=true`. Anything else could carry a switch upstream.
+    for (what, query) in QUERIES {
+        shapes.push(Shape::json(*what, plain()).query(query));
+    }
     shapes
 }
+
+/// Queries a model call may not carry, each refused as `Refusal::Query`.
+const QUERIES: &[(&str, &str)] = &[
+    ("empty query", "?"),
+    ("another value", "?beta=false"),
+    ("a second parameter", "?beta=true&x=1"),
+    ("a parameter that climbs", "?beta=true&x=%2F..%2F"),
+    ("the parameter twice", "?beta=true&beta=true"),
+    ("the parameter in capitals", "?BETA=true"),
+    ("the value percent-encoded", "?beta=%74rue"),
+    ("a semicolon", "?beta=true;x"),
+    ("another parameter alone", "?x=1"),
+];
 
 /// Why each shape of [`hostile`] is refused: the rule it breaks, as the decision log says it.
 const REASONS: &[(&str, Refusal)] = &[
@@ -1066,6 +1096,15 @@ const REASONS: &[(&str, Refusal)] = &[
     ),
     ("another API version", Refusal::Version),
     ("two API versions", Refusal::Version),
+    ("empty query", Refusal::Query),
+    ("another value", Refusal::Query),
+    ("a second parameter", Refusal::Query),
+    ("a parameter that climbs", Refusal::Query),
+    ("the parameter twice", Refusal::Query),
+    ("the parameter in capitals", Refusal::Query),
+    ("the value percent-encoded", Refusal::Query),
+    ("a semicolon", Refusal::Query),
+    ("another parameter alone", Refusal::Query),
 ];
 
 #[tokio::test]
@@ -1324,6 +1363,64 @@ async fn the_body_sent_is_the_body_judged() {
     assert_eq!(
         shown(&seen[0].headers, "content-type"),
         ["application/json"]
+    );
+}
+
+#[tokio::test]
+async fn a_body_that_would_grow_past_the_cap_gets_413() {
+    let lab = Lab::new();
+    let upstream = FakeUpstream::ok().await;
+    let tools = Tools::default();
+    let exit = lab.exit("bot-a", &upstream.origin, &tools);
+
+    // Numbers four bytes long that are eighteen once written anew, and a model name that fills
+    // the body to just under the cap.
+    let numbers = vec!["1e15"; 260_000].join(",");
+    let open = r#"{"stop_sequences":["#;
+    let middle = r#"],"model":""#;
+    let close = r#""}"#;
+    let fill = node::MAX_MODEL_BODY - open.len() - numbers.len() - middle.len() - close.len() - 1;
+    let body = format!("{open}{numbers}{middle}{}{close}", "m".repeat(fill));
+    assert!(body.len() < node::MAX_MODEL_BODY);
+    let (status, answer) = text(send(exit.socket(), post("/v1/messages", body)).await).await;
+    assert_eq!(status, http::StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(answer.is_empty());
+    assert!(upstream.seen().is_empty());
+
+    // The same numbers in a small body grow too, and go upstream written anew.
+    let small = r#"{"stop_sequences":[1e15],"model":"m"}"#;
+    let (status, _) = text(send(exit.socket(), post("/v1/messages", small)).await).await;
+    assert_eq!(status, http::StatusCode::OK);
+    assert_eq!(
+        upstream.seen()[0].body,
+        br#"{"stop_sequences":[1000000000000000.0],"model":"m"}"#.as_slice()
+    );
+}
+
+#[tokio::test]
+async fn the_upstream_gets_the_judged_query_and_nothing_else_of_the_target() {
+    let lab = Lab::new();
+    let upstream = FakeUpstream::ok().await;
+    let tools = Tools::default();
+    let exit = lab.exit("bot-a", &upstream.origin, &tools);
+    for target in [
+        "/v1/messages",
+        "/v1/messages?beta=true",
+        "/v1/messages/count_tokens",
+        "/v1/messages/count_tokens?beta=true",
+    ] {
+        let (status, _) = text(send(exit.socket(), post(target, plain().to_string())).await).await;
+        assert_eq!(status, http::StatusCode::OK, "{target}");
+    }
+    let targets: Vec<String> = upstream.seen().into_iter().map(|s| s.target).collect();
+    assert_eq!(
+        targets,
+        [
+            "/v1/messages",
+            "/v1/messages?beta=true",
+            "/v1/messages/count_tokens",
+            "/v1/messages/count_tokens?beta=true",
+        ]
     );
 }
 

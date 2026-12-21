@@ -18,15 +18,15 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::UnixListener;
-use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
 use crate::error::ExitError;
-use crate::judge::{self, ModelPolicy, Refusal};
+use crate::judge::{self, ModelPolicy, Refusal, Stop};
 use crate::limits::{
-    ACCEPT_ERROR_PAUSE, BODY_READ_TIMEOUT, BUDGET_WAIT, HEADER_READ_TIMEOUT, Limits, MAX_HEAD,
-    MAX_MODEL_BODY, MAX_TOOLS_BODY,
+    ACCEPT_ERROR_PAUSE, BODY_READ_TIMEOUT, BUDGET_WAIT, HEADER_READ_TIMEOUT, JUDGING_BUDGET,
+    Limits, MAX_HEAD, MAX_MODEL_BODY, MAX_TOOLS_BODY,
 };
 use crate::log::{Decision, DecisionLog, Entry};
 use crate::route::{Route, route};
@@ -147,9 +147,10 @@ struct Shared<T> {
     client: reqwest::Client,
     /// Request-body bytes this exit may still hold, one permit per byte.
     budget: Arc<Semaphore>,
-    policy: ModelPolicy,
-    /// Held while a model call's body is judged, so one exit builds one tree at a time.
-    judging: Mutex<()>,
+    policy: Arc<ModelPolicy>,
+    /// One permit, held from before a model call's body waits for the process's judging budget
+    /// until its judgment ends: the exit's one place in that queue.
+    judging: Arc<Semaphore>,
     tools: T,
 }
 
@@ -171,8 +172,8 @@ impl Exit {
             upstream: config.upstream,
             client,
             budget: Arc::new(Semaphore::new(limits.body_budget)),
-            policy: config.policy,
-            judging: Mutex::new(()),
+            policy: Arc::new(config.policy),
+            judging: Arc::new(Semaphore::new(1)),
             tools,
         });
         Ok(Self {
@@ -286,7 +287,11 @@ async fn forward<T>(
         status(StatusCode::FORBIDDEN)
     };
     let (parts, incoming) = request.into_parts();
-    // The headers first: a body that will be refused anyway is not read.
+    // The target and the headers first: a body that will be refused anyway is not read.
+    let query = match judge::query(&parts.uri) {
+        Ok(query) => query,
+        Err(refusal) => return refuse(refusal),
+    };
     let beta = match judge::headers(&shared.policy, &parts.headers) {
         Ok(beta) => beta,
         Err(refusal) => return refuse(refusal),
@@ -307,7 +312,7 @@ async fn forward<T>(
     }
     let sent = shared
         .client
-        .request(parts.method, upstream.target(&parts.uri))
+        .request(parts.method, upstream.target(parts.uri.path(), query))
         .headers(headers)
         .body(bytes)
         .send()
@@ -337,22 +342,48 @@ fn without_trailers(frame: Frame<Bytes>) -> Frame<Bytes> {
     }
 }
 
-/// Judges a model call's body under the exit's judging lock, and gives the bytes to send: the
-/// body itself when it is the compact JSON of what was judged, or else that JSON, which takes
-/// over the body's budget. When it is longer than the body, as a number written `1e5` becomes
-/// `100000.0`, the difference is taken from the budget at once, or the call gets 503.
+/// What every exit of the process may hold at once for judging, one permit per byte.
+static JUDGING: Semaphore = Semaphore::const_new(JUDGING_BUDGET);
+
+/// Judges a model call's body on the blocking pool, and gives the bytes to send: the body itself
+/// when it is the compact JSON of what was judged, or else that JSON, which takes over the
+/// body's budget. When it is longer than the body, as a number written `1e5` becomes
+/// `100000.0`, the difference is taken from the budget at once, or the call gets 503. Written
+/// anew past [`MAX_MODEL_BODY`], it gets 413.
+///
+/// The judgment first takes its exit's turn, then reserves its [`judge::cost`] from the
+/// process's [`JUDGING_BUDGET`], waiting at most [`BUDGET_WAIT`]. Both are held until the
+/// judgment ends, even when the bot hangs up meanwhile, so an exit never has two judgments
+/// running or queued for the budget.
 async fn judged<T>(
     shared: &Shared<T>,
     held: Held,
 ) -> Result<Result<Bytes, Refusal>, Response<ExitBody>> {
-    let written = {
-        let _turn = shared.judging.lock().await;
-        judge::body(&shared.policy, &held.bytes)
+    // The semaphore is never closed.
+    let Ok(turn) = shared.judging.clone().acquire_owned().await else {
+        return Err(status(StatusCode::SERVICE_UNAVAILABLE));
+    };
+    // At most `judge::cost(MAX_MODEL_BODY)`, which a test keeps within the budget and a u32.
+    let cost = u32::try_from(judge::cost(held.bytes.len())).unwrap_or(u32::MAX);
+    let reserved = match timeout(BUDGET_WAIT, JUDGING.acquire_many(cost)).await {
+        Ok(Ok(reserved)) => reserved,
+        _ => return Err(status(StatusCode::SERVICE_UNAVAILABLE)),
+    };
+    let policy = shared.policy.clone();
+    let judging = tokio::task::spawn_blocking(move || {
+        let verdict = judge::body(&policy, &held.bytes);
+        drop((reserved, turn));
+        (held, verdict)
+    });
+    let (held, written) = match judging.await {
+        Ok(judged) => judged,
+        Err(_) => return Err(status(StatusCode::INTERNAL_SERVER_ERROR)),
     };
     let written = match written {
         Ok(None) => return Ok(Ok(held.into_bytes())),
         Ok(Some(written)) => written,
-        Err(refusal) => return Ok(Err(refusal)),
+        Err(Stop::Refused(refusal)) => return Ok(Err(refusal)),
+        Err(Stop::TooLarge) => return Err(status(StatusCode::PAYLOAD_TOO_LARGE)),
     };
     let Held {
         bytes,

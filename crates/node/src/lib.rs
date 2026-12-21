@@ -11,9 +11,11 @@
 //!   the bot's headers the endpoint gets only [`TOOLS_HEADERS`]. Two exits share no mutable
 //!   state: each has its own socket, upstream client, budgets, and log.
 //! - **Three routes, decided by [`route()`].** `POST /v1/messages` and
-//!   `POST /v1/messages/count_tokens` go to the model upstream with their query. The query keeps
-//!   its bytes, except that `'` and bytes above 0x7F are percent-encoded on the way. `POST`, `GET`
-//!   and `DELETE /mcp` with no query go to the tools endpoint. Everything else gets 403 and an empty body. Paths
+//!   `POST /v1/messages/count_tokens` go to the model upstream. A model call carries no query or
+//!   exactly [`QUERY`], and any other is refused as [`Refusal::Query`]; the upstream gets the
+//!   path and that query as the exit's own constants, and nothing else of the bot's target.
+//!   `POST`, `GET` and `DELETE /mcp` with no query go to the tools endpoint. Everything else gets
+//!   403 and an empty body. Paths
 //!   compare byte for byte, so a path that only decodes or normalizes to an allowed one is
 //!   refused, as are absolute-form and `CONNECT` targets and upgrade requests.
 //! - **The credential stays on the host.** With [`UpstreamAuth::HostCredential`], the exit removes the
@@ -109,9 +111,15 @@
 //!   lasts until the last copy of the bytes drops: for a model call, until the answer's head
 //!   arrives; for a tool call, until the endpoint drops the request, so an endpoint that keeps a
 //!   body keeps its budget.
-//! - **Judging.** An exit judges one model call's body at a time, so the tree it builds and a
-//!   body written anew exist once per exit. The tree is bounded by [`MAX_JSON_VALUES`] and
-//!   borrows the body's strings wherever they hold no escape.
+//! - **Judging.** A model call's body is judged on Tokio's blocking pool, never on the threads
+//!   that serve connections. Every exit of the process shares one [`JUDGING_BUDGET`]: before it
+//!   starts, a judgment reserves the most it may hold besides the body, its tree at 160 bytes a
+//!   value, the strings it copies and the body written anew, 104 MiB for a body at
+//!   [`MAX_MODEL_BODY`]; one waiting past [`BUDGET_WAIT`] gets 503. An exit judges one body at a
+//!   time and holds one place in the budget's queue, which serves in order, so another bot's
+//!   call waits for at most one judgment of each exit ahead of it. The place is held until the
+//!   judgment ends, even when the bot hangs up meanwhile. A body written anew longer than
+//!   [`MAX_MODEL_BODY`] gets 413 and goes nowhere.
 //! - **Deadlines.** A request head must arrive within [`HEADER_READ_TIMEOUT`], and the same
 //!   timer closes a kept-alive connection that idles that long, both without an answer. A body
 //!   must arrive within [`BODY_READ_TIMEOUT`] once its read starts. An upstream silent for
@@ -126,11 +134,11 @@
 //! 64 MiB of bodies, plus about 0.5 MiB per connection (16 KiB of head buffer, up to 16 KiB
 //! queued for the bot, hyper's default 408 KiB read buffer on the upstream side, and TLS
 //! buffers), so about 16 MiB for 32 connections, plus about 2 MiB for the idle upstream
-//! connections, plus the one body being judged: a tree of at most [`MAX_JSON_VALUES`] values
-//! at about 100 bytes each, 26 MiB, and the strings of the body it copies, which with the new
-//! bytes of a body written anew are at most twice [`MAX_MODEL_BODY`], 64 MiB: about 170 MiB in
-//! all. A compact body at the cap measured 31.5 MiB of growth in the process's peak, so it is
-//! held once. In descriptors, at most 32 for the bot, 36 upstream and the listener.
+//! connections: about 82 MiB. Judging adds at most [`JUDGING_BUDGET`], 256 MiB, for the whole
+//! process however many exits it runs. Measured in a release build: a compact body at the cap
+//! grows the process's peak by 32 MiB, so it is held once, and text blocks at the cap written
+//! anew, the costliest judgment, by 87 MiB. In descriptors, at most 32 for the bot, 36
+//! upstream and the listener.
 //!
 //! # TLS
 //!
@@ -161,10 +169,12 @@
 //!   output format's schema and text anywhere are data; only the places the API acts on are
 //!   judged.
 //! - **A body written anew is the same JSON, not the same bytes.** Numbers go through serde_json:
-//!   `1e3` becomes `1000.0`, and an integer beyond 64 bits becomes the nearest float.
-//! - **Judging takes a worker thread.** It runs on the task that serves the call, measured at
-//!   15 to 36 ms for a body at [`MAX_MODEL_BODY`] in a release build, and the exit's other model
-//!   calls wait for it meanwhile.
+//!   `1e3` becomes `1000.0`, an integer beyond 64 bits becomes a float, and a float can come out
+//!   as a neighbour of the one written, `10e24` as `9.999999999999999e+24`. The upstream reads
+//!   the number the exit judged, not the one the bot wrote.
+//! - **Judging costs time.** Measured in a release build at 12 to 35 ms, median by shape, and
+//!   up to 68 ms for a body at [`MAX_MODEL_BODY`], before the call goes upstream. The exit's
+//!   other model calls wait for it, and every bot's calls wait for the budget when it is spent.
 //! - **With [`UpstreamAuth::BotSupplied`]**, the bot's own `authorization` and `x-api-key` go
 //!   upstream as sent. The key then lives in the sandbox, where the model can read it and copy it
 //!   anywhere it can send text, and the exit can neither see nor revoke it.
@@ -230,12 +240,12 @@ pub use exit::{
     BotId, Exit, ExitBody, ExitConfig, SOCKET_NAME, TOOLS_HEADERS, ToolsEndpoint, body,
 };
 pub use judge::{
-    API_VERSION, BETAS, MAX_JSON_DEPTH, MAX_JSON_VALUES, ModelPolicy, Refusal, ServerTool,
+    API_VERSION, BETAS, MAX_JSON_DEPTH, MAX_JSON_VALUES, ModelPolicy, QUERY, Refusal, ServerTool,
 };
 pub use limits::{
     ACCEPT_ERROR_PAUSE, BODY_BUDGET, BODY_READ_TIMEOUT, BUDGET_WAIT, HEADER_READ_TIMEOUT,
-    IDLE_UPSTREAM_CONNECTIONS, Limits, MAX_CONNECTIONS, MAX_HEAD, MAX_MODEL_BODY, MAX_TOOLS_BODY,
-    MAX_UPSTREAM_SILENCE, UPSTREAM_SILENCE,
+    IDLE_UPSTREAM_CONNECTIONS, JUDGING_BUDGET, Limits, MAX_CONNECTIONS, MAX_HEAD, MAX_MODEL_BODY,
+    MAX_TOOLS_BODY, MAX_UPSTREAM_SILENCE, UPSTREAM_SILENCE,
 };
 pub use log::{DECISIONS_KEPT, Decision, LOGGED_PATH_LEN};
 pub use route::{Route, route};
