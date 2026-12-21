@@ -70,7 +70,7 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
             private.root().display()
         )
     })?;
-    let left = holders(&private.mount());
+    let left = holders(&private.mount())?;
     if !left.is_empty() {
         return Err(error!(
             "{} is still mounted, in the mount namespace of process {left:?}. Stop it first",
@@ -291,15 +291,16 @@ fn group_of(proc_dir: &Path) -> Option<i32> {
 /// a mount at the mount point.
 fn confirm_unmounted(settings: &Settings) -> Result<(), Error> {
     let mount = settings.private().mount();
+    // A `proc` that cannot be read confirms nothing.
     if eventually(Instant::now() + inner::STOP_DEADLINE, || {
-        holders(&mount).is_empty()
+        holders(&mount).is_ok_and(|left| left.is_empty())
     }) {
         Ok(())
     } else {
         Err(error!(
             "{} is still mounted in process {:?}",
             mount.display(),
-            holders(&mount)
+            holders(&mount)?
         ))
     }
 }

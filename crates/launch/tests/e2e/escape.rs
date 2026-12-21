@@ -92,7 +92,9 @@ fn probe_run(through_launcher: bool) -> HashMap<&'static str, bool> {
     if through_launcher {
         let mount = private.join("mnt");
         assert!(
-            eventually(Duration::from_secs(20), || holders(&mount).is_empty()),
+            eventually(Duration::from_secs(20), || holders(&mount)
+                .unwrap()
+                .is_empty()),
             "the mount outlived the launcher"
         );
     }
@@ -298,10 +300,10 @@ pub fn launcher_targets() {
 /// While the launcher runs, the mount exists in its namespace and nowhere the host looks.
 fn mount_hidden(lab: &Lab) -> Result<(), String> {
     let mount = lab.mount();
-    if mounted_here(&mount) {
+    if mounted_here(&mount).unwrap() {
         return Err("the host's mountinfo shows the mount".into());
     }
-    if holders(&mount).is_empty() {
+    if holders(&mount).unwrap().is_empty() {
         return Err("no namespace holds the mount while the launcher runs".into());
     }
     if fs::read_dir(&mount).map_or(true, |mut d| d.next().is_some()) {
@@ -335,7 +337,8 @@ pub fn host_filter(lab: &Lab) -> Child {
         .spawn()
         .expect("the filter");
     let ready = eventually(Duration::from_secs(30), || {
-        fs::read_to_string(&log).is_ok_and(|t| t.starts_with("ready")) && mounted_here(&lab.mount())
+        fs::read_to_string(&log).is_ok_and(|t| t.starts_with("ready"))
+            && mounted_here(&lab.mount()).unwrap()
     });
     assert!(
         ready,
@@ -349,7 +352,8 @@ pub fn stop_host_filter(lab: &Lab, filter: &mut Child) {
     signal(filter.id(), Signal::TERM);
     let _ = filter.wait();
     assert!(
-        eventually(Duration::from_secs(20), || !mounted_here(&lab.mount())),
+        eventually(Duration::from_secs(20), || !mounted_here(&lab.mount())
+            .unwrap()),
         "the host filter's mount stayed"
     );
 }

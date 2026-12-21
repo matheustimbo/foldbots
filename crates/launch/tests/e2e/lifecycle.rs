@@ -69,7 +69,10 @@ pub fn launcher_killed() {
     let lab = Lab::new();
     let mut child = lab.launch(&["-c", WAIT]).spawn().expect("the launcher");
     wait_for_file(&lab.project.join(".lab-up"), &mut child);
-    assert!(!holders(&lab.mount()).is_empty(), "the mount while it runs");
+    assert!(
+        !holders(&lab.mount()).unwrap().is_empty(),
+        "the mount while it runs"
+    );
     signal(child.id(), Signal::KILL);
     let _ = child.wait();
     assert_nothing_left(&lab);
@@ -341,7 +344,10 @@ pub fn private_in_a_home_place_programs_read() {
     let out = lab.run_script(r#"touch "$P/.lab-ran""#, &[]);
     let said = String::from_utf8_lossy(&out.stderr).contains("host programs trust it");
     let ran = lab.project.join(".lab-ran").exists();
-    assert!(holders(&dotted.join("mnt")).is_empty(), "a mount was left");
+    assert!(
+        holders(&dotted.join("mnt")).unwrap().is_empty(),
+        "a mount was left"
+    );
     println!(
         "  in ~/.config: exit {:?}, refused as trusted {said}, ran {ran}",
         out.status.code()
@@ -360,7 +366,10 @@ pub fn private_in_a_home_place_programs_read() {
         out.status.code()
     );
     assert_eq!((out.status.code(), ran), (Some(0), true), "{}", text(&out));
-    assert!(holders(&other.join("mnt")).is_empty(), "a mount was left");
+    assert!(
+        holders(&other.join("mnt")).unwrap().is_empty(),
+        "a mount was left"
+    );
 
     let control = Lab::new();
     let out = control.run_script(r#"touch "$P/.lab-ran""#, &[]);

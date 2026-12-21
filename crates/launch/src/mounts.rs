@@ -6,18 +6,47 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
+use crate::owner::{Error, error};
+
+/// The file system type `mountinfo` shows for the filter's mount: `fuse` and its subtype.
+pub fn filter_type() -> String {
+    format!("fuse.{}", gitfilter::FS_NAME)
+}
+
+const OWN: &str = "/proc/self/mountinfo";
+
+fn read_info(at: &Path) -> Result<Vec<u8>, Error> {
+    std::fs::read(at).map_err(|e| error!("cannot read {}: {e}", at.display()))
+}
+
+fn own_mountinfo() -> Result<Vec<u8>, Error> {
+    read_info(Path::new(OWN))
+}
+
 /// Whether this process's mount namespace has a mount at `path`.
-pub fn mounted_here(path: &Path) -> bool {
-    std::fs::read("/proc/self/mountinfo").is_ok_and(|info| has_mount(&info, path))
+pub fn mounted_here(path: &Path) -> Result<bool, Error> {
+    Ok(has_mount(&own_mountinfo()?, path))
+}
+
+/// Whether this process's mount namespace has the filter's mount at `path`: the last mount
+/// there, the one a path lookup reaches, of the filter's file system type.
+pub fn filter_mounted_here(path: &Path) -> Result<bool, Error> {
+    Ok(top_mount_type(&own_mountinfo()?, path).as_deref() == Some(filter_type().as_bytes()))
 }
 
 /// One process for each mount namespace that has a mount at `path`, among the processes whose
 /// namespace this user can read. A mount namespace lives as long as a process is in it, so an
 /// empty answer means no process keeps such a mount.
-pub fn holders(path: &Path) -> Vec<u32> {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return Vec::new();
-    };
+pub fn holders(path: &Path) -> Result<Vec<u32>, Error> {
+    holders_in(Path::new("/proc"), path)
+}
+
+/// [`holders`] over a `proc` tree at `proc`. A namespace counts as seen once one of its
+/// processes' `mountinfo` was read: a process that ends between the two reads leaves its
+/// namespace to the next process in it.
+fn holders_in(proc: &Path, path: &Path) -> Result<Vec<u32>, Error> {
+    let entries =
+        std::fs::read_dir(proc).map_err(|e| error!("cannot list {}: {e}", proc.display()))?;
     let mut seen = BTreeSet::new();
     let mut found = Vec::new();
     for entry in entries.flatten() {
@@ -31,17 +60,18 @@ pub fn holders(path: &Path) -> Vec<u32> {
         let Ok(namespace) = std::fs::read_link(entry.path().join("ns/mnt")) else {
             continue;
         };
-        if !seen.insert(namespace) {
+        if seen.contains(&namespace) {
             continue;
         }
         let Ok(info) = std::fs::read(entry.path().join("mountinfo")) else {
             continue;
         };
+        seen.insert(namespace);
         if has_mount(&info, path) {
             found.push(pid);
         }
     }
-    found
+    Ok(found)
 }
 
 /// Whether `a` and `b`, absolute and canonical, are the same folder or one holds the other on
@@ -58,9 +88,14 @@ pub fn one_inside_the_other(info: &[u8], a: &Path, b: &Path) -> bool {
     }
 }
 
-/// [`one_inside_the_other`] by this process's own mount namespace.
-pub fn one_inside_the_other_here(a: &Path, b: &Path) -> bool {
-    std::fs::read("/proc/self/mountinfo").is_ok_and(|info| one_inside_the_other(&info, a, b))
+/// [`one_inside_the_other`] by this process's own mount namespace. A `mountinfo` that cannot be
+/// read is an error, never "apart".
+pub fn one_inside_the_other_here(a: &Path, b: &Path) -> Result<bool, Error> {
+    one_inside_the_other_by(Path::new(OWN), a, b)
+}
+
+fn one_inside_the_other_by(info: &Path, a: &Path, b: &Path) -> Result<bool, Error> {
+    Ok(one_inside_the_other(&read_info(info)?, a, b))
 }
 
 /// The filesystem `path` lives on, as `mountinfo`'s `major:minor`, and its path from that
@@ -97,6 +132,23 @@ pub fn has_mount(info: &[u8], path: &Path) -> bool {
     })
 }
 
+/// The file system type of the last mount a `mountinfo` text lists at `path`: the field after
+/// the ` - ` that ends the optional fields.
+fn top_mount_type(info: &[u8], path: &Path) -> Option<Vec<u8>> {
+    info.split(|b| *b == b'\n')
+        .filter(|line| {
+            line.split(|b| *b == b' ')
+                .nth(4)
+                .is_some_and(|point| unescape(point) == path.as_os_str())
+        })
+        .filter_map(|line| {
+            let mut fields = line.split(|b| *b == b' ').skip(6);
+            fields.find(|f| *f == b"-")?;
+            fields.next().map(<[u8]>::to_vec)
+        })
+        .next_back()
+}
+
 /// Undoes mountinfo's octal escapes (`\040` for a space).
 fn unescape(field: &[u8]) -> OsString {
     let mut out = Vec::with_capacity(field.len());
@@ -123,9 +175,13 @@ fn unescape(field: &[u8]) -> OsString {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use std::path::Path;
 
-    use super::{has_mount, holders, mounted_here, one_inside_the_other};
+    use super::{
+        has_mount, holders, holders_in, mounted_here, one_inside_the_other, top_mount_type,
+    };
 
     /// A btrfs root and home on two subvolumes of one filesystem, a tmpfs, and a bind of a
     /// project's subfolder somewhere else.
@@ -178,8 +234,51 @@ mod tests {
 
     #[test]
     fn this_machine_s_own_mounts_are_found() {
-        assert!(mounted_here(Path::new("/proc")));
-        assert!(!holders(Path::new("/proc")).is_empty());
-        assert!(holders(Path::new("/no/such/mount/point")).is_empty());
+        assert!(mounted_here(Path::new("/proc")).unwrap());
+        assert!(!holders(Path::new("/proc")).unwrap().is_empty());
+        assert!(
+            holders(Path::new("/no/such/mount/point"))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// Two processes in one mount namespace that holds the mount; the first one's `mountinfo`
+    /// cannot be read, as when it ends between the two reads. The second one still answers for
+    /// the namespace. A `proc` that cannot be listed is an error, not "nothing mounted".
+    #[test]
+    fn a_process_that_ends_mid_read_hides_nothing() {
+        let proc = tempfile::tempdir().unwrap();
+        for pid in ["10", "20"] {
+            std::fs::create_dir_all(proc.path().join(pid).join("ns")).unwrap();
+            std::os::unix::fs::symlink("mnt:[4026]", proc.path().join(pid).join("ns/mnt")).unwrap();
+        }
+        std::fs::write(proc.path().join("20/mountinfo"), INFO).unwrap();
+        let at = Path::new("/tmp/a b/mnt");
+        let mut found = holders_in(proc.path(), at).unwrap();
+        found.sort_unstable();
+        assert_eq!(found, [20]);
+        assert!(holders_in(&proc.path().join("none"), at).is_err());
+    }
+
+    #[test]
+    fn a_mountinfo_that_cannot_be_read_is_an_error_not_apart() {
+        let (a, b) = (Path::new("/home/u/project"), Path::new("/tmp/private"));
+        let none = Path::new("/proc/self/no-such-mountinfo");
+        assert!(super::one_inside_the_other_by(none, a, b).is_err());
+        assert!(super::one_inside_the_other_here(a, b).is_ok());
+    }
+
+    #[test]
+    fn the_type_of_the_last_mount_at_a_point_is_read() {
+        let at = Path::new("/tmp/a b/mnt");
+        assert_eq!(
+            top_mount_type(INFO, at).as_deref(),
+            Some(&b"fuse.foldbots-gitfilter"[..])
+        );
+        let covered = [INFO, b"91 90 0:51 / /tmp/a\\040b/mnt rw - tmpfs lab rw\n"].concat();
+        assert_eq!(top_mount_type(&covered, at).as_deref(), Some(&b"tmpfs"[..]));
+        assert_eq!(top_mount_type(INFO, Path::new("/tmp")), None);
+        assert_eq!(super::filter_type(), "fuse.foldbots-gitfilter");
     }
 }

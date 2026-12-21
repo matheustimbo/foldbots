@@ -189,7 +189,7 @@ fn start_filter(plan: &Plan, stop: &AtomicI32) -> Result<Child, Error> {
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     };
-    let shown = ready && eventually(deadline, || mounted_here(&plan.mount));
+    let shown = ready && eventually(deadline, || mounted_here(&plan.mount).unwrap_or(false));
     if !shown && stopped(stop).is_none() {
         let _ = daemon.kill();
         let _ = daemon.wait();
@@ -265,7 +265,7 @@ fn stop_filter(plan: &Plan, daemon: &mut Child) -> Result<(), Error> {
         let _ = daemon.wait();
     }
     if eventually(Instant::now() + STOP_DEADLINE, || {
-        !mounted_here(&plan.mount)
+        mounted_here(&plan.mount).is_ok_and(|mounted| !mounted)
     }) {
         Ok(())
     } else {

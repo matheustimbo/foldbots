@@ -493,13 +493,14 @@ pub fn processes_naming(text: &str) -> Vec<(u32, String)> {
 pub fn assert_nothing_left(lab: &Lab) {
     let root = lab.root.to_string_lossy().into_owned();
     let clean = eventually(Duration::from_secs(20), || {
-        processes_naming(&root).is_empty() && launch::mounts::holders(&lab.mount()).is_empty()
+        processes_naming(&root).is_empty()
+            && launch::mounts::holders(&lab.mount()).unwrap().is_empty()
     });
     assert!(
         clean,
         "left behind: processes {:?}, mount held by {:?}",
         processes_naming(&root),
-        launch::mounts::holders(&lab.mount())
+        launch::mounts::holders(&lab.mount()).unwrap()
     );
     assert!(
         fs::read_dir(lab.mount()).is_ok_and(|mut d| d.next().is_none()),
