@@ -86,14 +86,21 @@ describe("the bots' reactions", () => {
     expect(bento).toHaveBeenCalledTimes(1);
   });
 
-  it("hold a condition for one bot until it is dropped", () => {
+  it("hold a condition for one bot until it is dropped, and tell its faces each time it changes", () => {
     const reactions = botReactions();
+    const nilo = vi.fn();
+    const lola = vi.fn();
+    reactions.subscribe(NILO, { react: () => {}, changed: nilo });
+    reactions.subscribe(LOLA, { react: () => {}, changed: lola });
     expect(reactions.held(NILO)).toEqual([]);
     reactions.hold(NILO, "typing", true);
     reactions.hold(NILO, "typing", true);
     expect(reactions.held(NILO)).toEqual(["typing"]);
+    expect(nilo).toHaveBeenCalledTimes(1);
     expect(reactions.held(LOLA)).toEqual([]);
     reactions.hold(NILO, "typing", false);
     expect(reactions.held(NILO)).toEqual([]);
+    expect(nilo).toHaveBeenCalledTimes(2);
+    expect(lola).not.toHaveBeenCalled();
   });
 });
