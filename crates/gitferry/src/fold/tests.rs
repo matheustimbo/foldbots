@@ -141,7 +141,8 @@ fn casefold_probe() {
         return;
     };
     let dir = std::path::PathBuf::from(dir);
-    // `x` and `x` followed by one or two ASCII letters or a digit, each holding its own name.
+    // `x`, then nothing, one ASCII letter or digit, two letters, or three letters that the table
+    // makes of a code point (`ffi`, `ffl`), then nothing or `y`: each file holding its own name.
     let letters: Vec<String> = (b'a'..=b'z')
         .chain(b'0'..=b'9')
         .map(|b| (b as char).to_string())
@@ -151,23 +152,38 @@ fn casefold_probe() {
     for a in &letters[..26] {
         names.extend(letters[..26].iter().map(|b| format!("{a}{b}")));
     }
+    names.extend(
+        table::ASCII_OF
+            .iter()
+            .map(|(_, to)| *to)
+            .filter(|to| to.len() == 3 && to.bytes().all(|b| b.is_ascii_lowercase()))
+            .map(str::to_owned),
+    );
+    assert!(names.iter().any(|n| n == "ffi") && names.iter().any(|n| n == "ffl"));
     for name in &names {
-        std::fs::write(dir.join(format!("x{name}")), format!("x{name}")).expect("write");
+        for file in [format!("x{name}"), format!("x{name}y")] {
+            std::fs::write(dir.join(&file), &file).expect("write");
+        }
     }
     assert!(dir.join("X").exists(), "the folder is not casefold");
     let mut folded = 0;
     let mut wrong = Vec::new();
     for c in (0x80..=0x10ffff).filter_map(char::from_u32) {
-        let candidate = format!("x{c}");
-        let Ok(real) = std::fs::read_to_string(dir.join(&candidate)) else {
-            continue;
-        };
-        folded += 1;
-        if parts(candidate.as_bytes()) != parts(real.as_bytes()) {
-            wrong.push(format!("U+{:04X} opens {real}", u32::from(c)));
+        // At the end of a name and in its middle.
+        for candidate in [format!("x{c}"), format!("x{c}y")] {
+            let Ok(real) = std::fs::read_to_string(dir.join(&candidate)) else {
+                continue;
+            };
+            folded += 1;
+            if parts(candidate.as_bytes()) != parts(real.as_bytes()) {
+                wrong.push(format!(
+                    "U+{:04X} in {candidate:?} opens {real}",
+                    u32::from(c)
+                ));
+            }
         }
     }
-    eprintln!("{folded} code points open an ASCII name here");
+    eprintln!("{folded} names with a code point open an ASCII name here");
     assert!(folded > 0);
     // Outside the mount, so the test that ran this sees it.
     std::fs::write(dir.join("../../probe-ran"), "").expect("mark");
