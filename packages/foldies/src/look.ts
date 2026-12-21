@@ -32,14 +32,12 @@ export type LookPart = keyof typeof lookParts;
 
 export type LookResult = { readonly ok: true; readonly look: FoldieLook } | { readonly ok: false; readonly error: string };
 
-const fields: readonly string[] = ['version', ...Object.keys(lookParts)];
-
 /** Validates a look from storage or the wire. Each field is read once, so what passes is what returns. */
 export function parseLook(input: unknown): LookResult {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return { ok: false, error: 'a look is an object' };
   const record = input as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    if (!fields.includes(key)) return { ok: false, error: `unknown field "${key}"` };
+    if (key !== 'version' && !Object.hasOwn(lookParts, key)) return { ok: false, error: `unknown field "${key}"` };
   }
   if (record['version'] !== 1) return { ok: false, error: 'version must be 1' };
   const read: Record<string, unknown> = {};

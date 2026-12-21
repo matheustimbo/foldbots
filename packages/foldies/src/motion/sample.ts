@@ -19,9 +19,13 @@ function bezier([x1, y1, x2, y2]: readonly [number, number, number, number]): (t
   };
 }
 
-export const ease = Object.fromEntries(
-  Object.entries(motion.curves).map(([name, points]) => [name, bezier(points)]),
-) as Record<CurveName, (t: number) => number>;
+const curves = new Map<CurveName, (t: number) => number>();
+/** The easing function of a named curve, built on first use. */
+export function ease(name: CurveName): (t: number) => number {
+  let curve = curves.get(name);
+  if (!curve) curves.set(name, (curve = bezier(motion.curves[name])));
+  return curve;
+}
 
 export const isShapeTrack = (track: Track): track is ShapeTrack => track.channel === 'eyeShape';
 
@@ -35,7 +39,7 @@ export function sampleNumber(track: NumberTrack, t: number): number {
     const b = keys[i]!;
     if (t < b[0]) {
       const a = keys[i - 1]!;
-      const curve = ease[b[2] ?? track.ease ?? 'smooth'];
+      const curve = ease(b[2] ?? track.ease ?? 'smooth');
       return a[1] + (b[1] - a[1]) * curve((t - a[0]) / (b[0] - a[0]));
     }
   }

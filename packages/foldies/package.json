@@ -6,15 +6,17 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./description": "./src/description.ts"
   },
+  "sideEffects": false,
   "scripts": {
     "data": "node tools/data.mjs",
     "gallery": "vite",
     "build:gallery": "vite build",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json",
-    "check": "node tools/data.mjs --check && tsc -p tsconfig.json && vitest run && vite build"
+    "check": "node tools/data.mjs --check && tsc -p tsconfig.json && vitest run && vite build && node check/weigh.mjs"
   },
   "peerDependencies": {
     "react": "^19.0.0"
