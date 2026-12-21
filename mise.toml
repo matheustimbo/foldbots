@@ -30,6 +30,10 @@ run = "scripts/contract.sh"
 description = "The .git filter's tests that mount a real FUSE filesystem and judge from the host"
 run = "scripts/gitfilter.sh"
 
+[tasks.gitferry]
+description = "The git ferry against a hostile bot git directory, its commits, and a local remote. Needs git 2.56 or newer; also part of check"
+run = "cargo test -p gitferry"
+
 [tasks.client-contract-gen]
 extends = "client-contract-tools"
 description = "Client contract: regenerate schema.json, the current version's fixtures, and the TypeScript and Dart packages"
