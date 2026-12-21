@@ -5,10 +5,10 @@ mod support;
 
 use std::time::Duration;
 
-use broker::{Asked, AuthorizeError, Launch, Operation, PolicyError, Reason, Verdict};
+use broker::{Asked, AuthorizeError, Launch, Operation, PolicyError, Reason, ThreadView, Verdict};
 use node::BotId;
 use serde_json::json;
-use support::{Client, Lab, project, strict_policy};
+use support::{Client, Lab, project, strict_policy, thread};
 
 fn own_launch(prompt: &str) -> Launch {
     Launch {
@@ -611,15 +611,26 @@ async fn a_listing_left_with_nothing_readable_is_refused() {
     }
 }
 
-/// A bot that reads no project gets an empty listing, and the engine is asked for nothing: a
-/// project it may only launch in is not listed.
+/// A bot that reads no project is refused every listing and read, as one that lost every
+/// project during a listing is, and the engine is asked for nothing: a project it may only
+/// launch in is not listed, and a thread it names is not looked up.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_bot_that_reads_nothing_lists_nothing() {
+async fn a_bot_that_reads_nothing_lists_and_reads_nothing() {
     let mut policy = strict_policy(1, 2);
     policy["bots"]["green"]["projects"] = json!({ "p-green": ["launch"] });
     let mut lab = Lab::new(&policy);
+    lab.engine.add_thread(ThreadView {
+        id: thread("t-green"),
+        project: project("p-green"),
+        title: "Green".into(),
+        messages: Vec::new(),
+    });
     let bot = Client::new(&lab.exit_socket("green"));
-    let all = bot.tool("thread_list", json!({})).await.allowed();
-    assert_eq!(all.as_deref(), Some(r#"{"threads":[]}"#));
+    assert_eq!(bot.tool("thread_list", json!({})).await.allowed(), None);
+    let read = json!({ "threadId": "t-green" });
+    assert_eq!(bot.tool("thread_read", read).await.allowed(), None);
     assert!(lab.engine.listed().is_empty());
+    assert!(lab.engine.looked_up().is_empty());
+    let verdicts: Vec<_> = lab.broker.decisions().iter().map(|d| d.verdict).collect();
+    assert_eq!(verdicts, [Verdict::Refused(Reason::OutOfScope); 2]);
 }

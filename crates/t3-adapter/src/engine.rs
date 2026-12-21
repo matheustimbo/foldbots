@@ -8,6 +8,11 @@
 //!   [`crate::cli::MAX_CLI_OUTPUT`]. The call's [`broker::Slot`] is held until the command's
 //!   process group is gone, so a dropped listing counts against the bot's bound while it is
 //!   stopped.
+//! - **Socket calls** carry the call's [`broker::Slot`] with their request. The slot is held until
+//!   T3 Code's answer to the request arrives, also after the broker dropped the call and the
+//!   adapter interrupted the request, or until the connection closes. T3 Code answers an
+//!   interrupted request too; one whose answer never comes gives its slot back after the client's
+//!   interrupt grace and is counted in [`T3Client::unanswered_interrupts`].
 //! - **Locating** a thread is `orchestration.getThreadProjection` with no fields: the thread's
 //!   summary, its project among it, and none of its messages. The broker asks this first, so a
 //!   thread it refuses has nothing of its content sent to this process.
@@ -87,14 +92,13 @@ impl Engine for T3Engine {
         entries(project, &stdout)
     }
 
-    // A socket call's work ends with its future: the slot goes with it.
     async fn locate(
         &self,
         thread: &broker::ThreadId,
-        _slot: Slot,
+        slot: Slot,
     ) -> Result<Option<broker::ProjectId>, EngineError> {
         let request = GetThreadSummary::new(ThreadId::new(thread.as_str()));
-        let Some(summary) = found(self.client.call(request).await)? else {
+        let Some(summary) = found(self.client.call_holding(request, slot).await)? else {
             return Ok(None);
         };
         broker::ProjectId::parse(summary.thread.project_id.as_str())
@@ -105,10 +109,10 @@ impl Engine for T3Engine {
     async fn thread(
         &self,
         thread: &broker::ThreadId,
-        _slot: Slot,
+        slot: Slot,
     ) -> Result<Option<ThreadView>, EngineError> {
         let request = GetThreadProjection::messages(ThreadId::new(thread.as_str()));
-        match found(self.client.call(request).await)? {
+        match found(self.client.call_holding(request, slot).await)? {
             Some(projection) => view(projection).map(Some),
             None => Ok(None),
         }
@@ -118,7 +122,7 @@ impl Engine for T3Engine {
         &self,
         bot: &BotId,
         launch: &Launch,
-        _slot: Slot,
+        slot: Slot,
     ) -> Result<broker::ThreadId, EngineError> {
         let selection = self.runs_as.get(bot).ok_or(EngineError)?;
         let thread = ThreadId::random();
@@ -127,7 +131,10 @@ impl Engine for T3Engine {
                 command_id: CommandId::random(),
                 command,
             };
-            self.client.call(dispatch).await.map_err(|_| EngineError)?;
+            self.client
+                .call_holding(dispatch, slot.clone())
+                .await
+                .map_err(|_| EngineError)?;
         }
         broker::ThreadId::parse(thread.as_str()).map_err(|_| EngineError)
     }

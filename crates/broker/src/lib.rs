@@ -22,7 +22,9 @@
 //!   they show only the wire and the tool list, the same for every bot.
 //! - **Per bot: projects, operations, budget.** A bot sees only the projects its policy names
 //!   with a non-empty access list.
-//!   `read` lets it list and read a project's threads; `launch` lets it start threads there.
+//!   `read` lets it list and read a project's threads; `launch` lets it start threads there. A
+//!   bot that reads no project is refused every listing and read before the engine is asked, so
+//!   it cannot spend the engine's time at all.
 //! - **Reads are checked against the engine's state.** A thread's project comes from the engine,
 //!   not from the bot, and is checked after the engine answers, against the policy as it is
 //!   then. A listing asks the engine for a project only while the bot reads it, and shows what

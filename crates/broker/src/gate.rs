@@ -371,6 +371,13 @@ impl<E: Engine> Broker<E> {
                     Err(Reason::OutOfScope)
                 }
             }
+            // A bot that reads no project has nothing to list or read, and the engine is not
+            // asked: its calls cost the engine nothing.
+            Call::ListThreads { project: None } | Call::ReadThread { .. }
+                if mine.readable().next().is_none() =>
+            {
+                Err(Reason::OutOfScope)
+            }
             Call::ListThreads { project: None } => {
                 Ok(Plan::List(mine.readable().cloned().collect()))
             }

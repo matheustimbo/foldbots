@@ -122,9 +122,14 @@ pub struct EngineError;
 /// One of a bot's [`crate::MAX_ENGINE_CALLS_PER_BOT`] engine slots, taken by one tool call. The
 /// broker counts the call against the bot's bound until this slot and every clone of it have
 /// dropped. Each engine call gets a clone; an engine whose work for a call can outlive the call's
-/// future, such as something it must still stop after the broker dropped the call, keeps that
-/// clone with the work until the work has ended. The bound then holds for what the engine does,
-/// not only for the futures the broker holds.
+/// future, such as a request already sent or something it must still stop after the broker
+/// dropped the call, keeps that clone with the work until the work has ended. The bound then
+/// holds for what the engine does, not only for the futures the broker holds.
+///
+/// An engine drops its clone once its work for the call has ended, and never keeps one longer. A
+/// clone kept past that is a leak the broker cannot see: the bot's slot stays taken, and a bot
+/// whose slots have all leaked is refused every engine call as busy for as long as the engine
+/// keeps them, across policy reloads too, since a reload does not reset slots.
 #[derive(Clone)]
 pub struct Slot {
     /// Held, never read: the bot's slot is free once the last clone drops.
@@ -155,8 +160,9 @@ impl fmt::Debug for Slot {
 /// carries out a launch the broker already allowed.
 ///
 /// The broker drops a call's future when the bot hangs up or the call's deadline passes, at
-/// whatever await it has reached. An implementation must be safe to cancel at any await, and
-/// must hold the call's [`Slot`] for as long as any work it started for the call goes on.
+/// whatever await it has reached. An implementation must be safe to cancel at any await, must hold
+/// the call's [`Slot`] for as long as any work it started for the call goes on, and must drop it
+/// once that work has ended.
 pub trait Engine: Send + Sync + 'static {
     /// The threads of one project. The broker asks only for projects the bot may read.
     fn threads(

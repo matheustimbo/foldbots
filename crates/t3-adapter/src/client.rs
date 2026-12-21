@@ -5,6 +5,8 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::time::Duration;
 
+use broker::Slot;
+
 use reqwest::StatusCode;
 use reqwest::header::CONTENT_TYPE;
 use serde::Deserialize;
@@ -249,9 +251,31 @@ impl T3Client {
         self
     }
 
+    /// How long a call this client dropped or timed out keeps its slot while T3 Code has not
+    /// answered the interrupt. Ten seconds by default; see [`T3Client::unanswered_interrupts`].
+    pub fn with_interrupt_grace(mut self, grace: Duration) -> Self {
+        self.transport.grace = grace;
+        self
+    }
+
+    /// Calls interrupted on this connection whose answer never came within the interrupt grace.
+    /// Each gave its slot back while T3 Code may still have been working on it. Above zero, T3
+    /// Code lost requests or stopped answering, and the bound on a bot's engine calls held less
+    /// than it says.
+    pub fn unanswered_interrupts(&self) -> u64 {
+        self.transport.unanswered_interrupts()
+    }
+
     pub async fn call<R: Rpc>(&self, request: R) -> Result<R::Response> {
+        self.call_holding(request, Slot::untracked()).await
+    }
+
+    /// [`T3Client::call`] holding `slot` until T3 Code has ended its work for the request, also
+    /// when this future is dropped first.
+    pub(crate) async fn call_holding<R: Rpc>(&self, request: R, slot: Slot) -> Result<R::Response> {
         let payload = payload(R::TAG, &request)?;
-        let answer = tokio::time::timeout(self.timeout, self.transport.unary(R::TAG, payload))
+        let call = self.transport.unary(R::TAG, payload, slot);
+        let answer = tokio::time::timeout(self.timeout, call)
             .await
             .map_err(|_| T3Error::Timeout { tag: R::TAG })?
             .map_err(|error| call_error(R::TAG, error))?;

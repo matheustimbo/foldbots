@@ -363,6 +363,60 @@ async fn an_interrupt_ends_a_stream_and_the_connection_goes_on() {
     .await;
 }
 
+/// A unary request interrupted at once still ends with one `Exit` for its id, whether the work
+/// finished first or the interrupt stopped it, and the connection goes on. The adapter holds a
+/// dropped call's slot until that `Exit` (`transport.rs`).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn an_interrupted_call_still_ends_with_its_exit() {
+    each_binary(|bin| async move {
+        let lab = Lab::start(&bin).await;
+        let operator = lab.operator().await;
+        let (_, thread) = project_and_thread(&lab, &operator).await;
+        let mut socket = lab.raw_socket(&[Scope::OrchestrationRead]).await;
+        for id in ["1", "2", "3"] {
+            send_frame(
+                &mut socket,
+                json!({ "_tag": "Request", "id": id, "tag": "orchestration.getThreadProjection",
+                        "payload": { "threadId": thread.as_str(), "fields": ["messages"] },
+                        "headers": [] }),
+            )
+            .await;
+            send_frame(&mut socket, json!({ "_tag": "Interrupt", "requestId": id })).await;
+        }
+        let mut exits = Vec::new();
+        while exits.len() < 3 {
+            for frame in next_frames(&mut socket).await {
+                assert!(frame["_tag"] != "Defect", "T3 Code sent a Defect");
+                if frame["_tag"] == "Exit" {
+                    let id = frame["requestId"].as_str().unwrap_or_default().to_owned();
+                    assert!(!exits.contains(&id), "a second Exit for {id}");
+                    exits.push(id);
+                }
+            }
+        }
+        exits.sort();
+        assert_eq!(exits, ["1", "2", "3"]);
+        send_frame(
+            &mut socket,
+            json!({ "_tag": "Request", "id": "4", "tag": "server.getSettings",
+                    "payload": {}, "headers": [] }),
+        )
+        .await;
+        let answer = next_frames(&mut socket).await;
+        assert!(
+            answer.iter().any(|f| f["_tag"] == "Exit"
+                && f["requestId"] == "4"
+                && f["exit"]["_tag"] == "Success"),
+            "no successful Exit for the call in {} frames",
+            answer.len()
+        );
+        drop(socket);
+        lab.finish().await;
+    })
+    .await;
+}
+
 /// A consumer that stops reading pauses the stream, and nothing is lost when it reads again. It
 /// would pass with eager acks too: `a_chunk_is_acked_only_when_the_consumer_takes_it` in
 /// `tests/transport.rs` is the test that guards acking on consume.
