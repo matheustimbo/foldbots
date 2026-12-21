@@ -3,12 +3,13 @@
 //!
 //! Checked before the work they bound: the files of the bot's directory (a ref file,
 //! `packed-refs`, the entries of a folder, packs and their bytes, loose objects and their bytes),
-//! the object count each pack's header claims, and the size every object's header claims, read
-//! by `cat-file --batch-check` before any content is.
+//! the object count each pack's header claims, and the size the header of each of the bot's loose
+//! objects claims, read by `cat-file --batch-check` before any content is.
 //!
-//! Not checked before the work, only held by the bound on memory and the deadline: what a delta
-//! resolves to while `unpack-objects` builds it, and a loose object whose header claims less than
-//! its content inflates to. Git reads either until it fails under [`MEMORY`] or
+//! Not checked before the work, only held by the bound on memory and the deadline: a packed
+//! object, which `unpack-objects` inflates, and what a delta resolves to while it builds it,
+//! before any size is read; and a loose object whose header claims less than its content
+//! inflates to. Git reads either until it fails under [`MEMORY`] or
 //! [`Limits::import_time`] ends it. The bound on tree depth is git's own (`core.maxTreeDepth`), checked as git walks.
 
 use std::time::Duration;

@@ -47,16 +47,41 @@ pub struct Lab {
 
 /// The git the lab and the tool run: the one `FOLDBOTS_GITFERRY_GIT` names by absolute path, else
 /// the system's. Running the suite against several builds of git is how the oldest one the tool
-/// takes was measured.
+/// takes was measured. Where `FOLDBOTS_GITFERRY_GIT_VERSION` is set, as CI sets it for each git it
+/// builds, the named git must be there and say that version: the suite never falls back to the
+/// system's.
 pub fn which_git() -> PathBuf {
+    static CHECKED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    CHECKED.get_or_init(find_git).clone()
+}
+
+fn find_git() -> PathBuf {
+    let version = std::env::var("FOLDBOTS_GITFERRY_GIT_VERSION").ok();
     if let Some(named) = std::env::var_os("FOLDBOTS_GITFERRY_GIT") {
         let git = PathBuf::from(named);
         assert!(
             git.is_absolute() && git.is_file(),
             "FOLDBOTS_GITFERRY_GIT must name a git program by absolute path, not {git:?}"
         );
+        if let Some(version) = version {
+            let said = Command::new(&git)
+                .arg("version")
+                .env_clear()
+                .output()
+                .expect("git version");
+            assert_eq!(
+                String::from_utf8_lossy(&said.stdout).trim(),
+                format!("git version {version}"),
+                "FOLDBOTS_GITFERRY_GIT_VERSION names the git this suite must run"
+            );
+        }
         return git;
     }
+    assert!(
+        version.is_none(),
+        "FOLDBOTS_GITFERRY_GIT_VERSION is set and FOLDBOTS_GITFERRY_GIT is not: name the git built \
+         for that version, the suite does not fall back to the system's"
+    );
     for dir in ["/usr/bin", "/usr/local/bin", "/bin"] {
         let git = Path::new(dir).join("git");
         if git.is_file() {

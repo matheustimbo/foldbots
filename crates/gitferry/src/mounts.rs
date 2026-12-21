@@ -4,7 +4,8 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
-/// Set by CI where the namespace must work: a test that cannot make one then fails, not skips.
+/// Set, and not empty, by CI where the namespace must work: a test that cannot make one then
+/// fails, not skips.
 pub(crate) const REQUIRED: &str = "FOLDBOTS_GITFERRY_MOUNTS";
 
 /// Runs `script` under `sh -c` in a new user and mount namespace, with `$1` the folder `dir` and
@@ -24,7 +25,7 @@ pub(crate) fn in_namespace(probe: &str, dir: &Path, script: &str) -> bool {
     };
     if !unshare(&["true".as_ref()]).is_ok_and(|out| out.status.success()) {
         assert!(
-            std::env::var_os(REQUIRED).is_none(),
+            std::env::var_os(REQUIRED).is_none_or(|v| v.is_empty()),
             "no unprivileged mount namespace here, and {REQUIRED} says this test must run: \
              allow them (sysctl kernel.apparmor_restrict_unprivileged_userns=0 on Ubuntu)"
         );

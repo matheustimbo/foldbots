@@ -41,6 +41,29 @@ fn a_protected_change_far_back_under_many_other_paths_is_reported() {
     );
 }
 
+const OVERFLOW: Error = Error::Refused("git's output is past the bound on output");
+
+/// Logs each git the tool runs to `calls` under the lab's root; [`last_git`] reads it.
+fn log_gits(lab: &mut Lab) {
+    let calls = lab.root.join("calls");
+    lab.wrap_git(&format!("echo \"$*\" >> '{}'", calls.display()));
+}
+
+/// The subcommand and its first argument of the last git the tool ran, past its `-c` settings.
+fn last_git(lab: &Lab) -> String {
+    let calls = std::fs::read_to_string(lab.root.join("calls")).expect("calls");
+    let last = calls.lines().last().expect("a git ran");
+    let mut words = last.split_whitespace();
+    while let Some(word) = words.next() {
+        if word == "-c" {
+            words.next();
+            continue;
+        }
+        return format!("{word} {}", words.next().unwrap_or_default());
+    }
+    String::new()
+}
+
 #[test]
 fn output_past_the_bound_refuses_the_import() {
     let mut lab = Lab::new();
@@ -56,12 +79,12 @@ fn output_past_the_bound_refuses_the_import() {
         output: 512,
         ..lab.limits
     };
+    log_gits(&mut lab);
     let before = lab.snapshot();
     let store = lab.owner_store_files();
-    assert!(
-        matches!(lab.import("work", false), Err(Error::Refused(_))),
-        "a listing of 40 objects is past 512 bytes"
-    );
+    // The listing of the bot's 42 objects is past 512 bytes.
+    assert_eq!(lab.import("work", false), Err(OVERFLOW));
+    assert_eq!(last_git(&lab), "cat-file --batch-all-objects");
     lab.assert_untouched(&before);
     assert_eq!(lab.owner_store_files(), store);
     // Control: within the bound the same import goes.
@@ -70,6 +93,43 @@ fn output_past_the_bound_refuses_the_import() {
         ..lab.limits
     };
     lab.import("work", false).expect("import");
+}
+
+#[test]
+fn a_rev_list_past_the_bound_in_connect_refuses_the_import() {
+    let mut lab = Lab::new();
+    // A history of the owner's that only a tag reaches, 60 commits long, and the bot's one
+    // commit on top of it: the bot holds one object, the walk in `connect` lists 61.
+    let main = lab.owner_git(&["rev-parse", "main"]);
+    let tree = lab.owner_git(&["rev-parse", "main^{tree}"]);
+    let mut tip = main;
+    for n in 0..60 {
+        tip = lab.owner_git(&["commit-tree", &tree, "-p", &tip, "-m", &format!("old {n}")]);
+    }
+    lab.owner_git(&["update-ref", "refs/tags/old", &tip]);
+    let commit = lab.commit(&tree, &[&tip], "bot work");
+    lab.set_branch("work", &commit);
+    lab.limits = Limits {
+        output: 1024,
+        ..lab.limits
+    };
+    log_gits(&mut lab);
+    let before = lab.snapshot();
+    assert_eq!(lab.import("work", false), Err(OVERFLOW));
+    assert_eq!(last_git(&lab), "rev-list --objects");
+    lab.assert_untouched(&before);
+    // Control: within the bound the walk ends, and the import is refused for resting on a
+    // history no branch reaches.
+    lab.limits = Limits {
+        output: Limits::DEFAULT.output,
+        ..lab.limits
+    };
+    let result = lab.import("work", false);
+    assert!(
+        matches!(result, Err(Error::Refused(text)) if text != "git's output is past the bound on output"),
+        "{result:?}"
+    );
+    assert_eq!(last_git(&lab), "rev-list --objects");
 }
 
 #[test]

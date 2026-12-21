@@ -172,8 +172,11 @@
 //! - Git still reads the owner's repository config, includes and all; the command line overrides
 //!   hooks, `core.fsmonitor`, maintenance and the push keys above, not the rest. During a push,
 //!   the transport and credential programs, `url.<base>.pushInsteadOf`, `core.sshCommand` and
-//!   `remote.<name>.receivepack` apply as the owner set them; this crate reads no credential and
-//!   logs none.
+//!   `remote.<name>.receivepack` apply as the owner set them, and so do `remote.<name>.vcs` (a
+//!   `git-remote-<vcs>` helper), `remote.<name>.proxy` and a URL that names a helper transport
+//!   (`<transport>::<address>`, gitremote-helpers(7)): each is the owner's choice of a program or
+//!   a route for the push (git-config(1)).
+//!   This crate reads no credential and logs none.
 //! - A push also moves the owner's tracking ref `refs/remotes/<remote>/<target>` and its log.
 //! - An owner whose config pushes or mirrors every ref (`remote.<name>.mirror`, or
 //!   `remote.<name>.push = refs/*:refs/*`) publishes `refs/foldbots/*` with their own pushes.

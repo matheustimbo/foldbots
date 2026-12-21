@@ -386,6 +386,12 @@ mod tests {
         for name in ["home", "hooks"] {
             std::fs::create_dir(dir.path().join(name)).expect("mkdir");
         }
+        // Where CI names the git it built, never the system's (see `tests/support`).
+        assert!(
+            std::env::var_os("FOLDBOTS_GITFERRY_GIT_VERSION").is_none()
+                || std::env::var_os("FOLDBOTS_GITFERRY_GIT").is_some(),
+            "FOLDBOTS_GITFERRY_GIT_VERSION is set and FOLDBOTS_GITFERRY_GIT is not"
+        );
         let git = std::env::var_os("FOLDBOTS_GITFERRY_GIT")
             .map(PathBuf::from)
             .or_else(|| {
