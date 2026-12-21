@@ -19,12 +19,14 @@ fail() {
 # What the tests need. Each missing piece stops the run with the command that fixes it.
 [ -c /dev/fuse ] && [ -r /dev/fuse ] && [ -w /dev/fuse ] ||
   fail "the launcher tests need /dev/fuse, readable and writable. On Debian or Ubuntu: sudo apt-get install fuse3 && sudo modprobe fuse"
-command -v fusermount3 >/dev/null ||
-  fail "the launcher tests need fusermount3. On Debian or Ubuntu: sudo apt-get install fuse3"
-helper="$(command -v fusermount3)"
+# The launcher runs the first fusermount3 in its default search path (`DEFAULT_PATH` in
+# crates/launch/src/tools.rs), whatever the caller's PATH holds: the checks judge that one.
+search=/usr/local/bin:/usr/bin:/bin
+helper="$(PATH="$search" command -v fusermount3)" ||
+  fail "the launcher tests need fusermount3 in ${search}. On Debian or Ubuntu: sudo apt-get install fuse3"
 [ -u "$helper" ] || [ "$(id -u)" = 0 ] ||
   fail "${helper} is not set-user-ID root, so the host-side controls cannot mount. Fix: sudo chmod u+s ${helper}"
-version="$(fusermount3 -V | sed -n 's/.*version: *\([0-9]*\)\.\([0-9]*\).*/\1 \2/p')"
+version="$("$helper" -V | sed -n 's/.*version: *\([0-9]*\)\.\([0-9]*\).*/\1 \2/p')"
 read -r major minor <<<"${version:-0 0}"
 if [ "$major" -lt 3 ] || { [ "$major" -eq 3 ] && [ "$minor" -lt 15 ]; }; then
   fail "the filter needs fusermount3 3.15 or later, and ${helper} is ${major}.${minor}. Install libfuse 3.15 or later (the CI job builds it from source)."

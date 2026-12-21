@@ -256,6 +256,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # As in the gitfilter job: Ubuntu 24.04's fusermount3 3.14 leaves a killed daemon's mount
       # behind, so the helper is built from a pinned libfuse release and installed set-user-ID.
+      # The launcher takes the first fusermount3 in /usr/local/bin, /usr/bin and /bin, and runs it
+      # only where root owns it and every folder above it, closed to others. The runner's
+      # /usr/local/bin is not, so the helper replaces the system's in /usr/bin, and none may be
+      # in /usr/local/bin ahead of it.
       - name: Install fusermount3 from libfuse 3.18.3
         env:
           LIBFUSE_URL: https://github.com/libfuse/libfuse/releases/download/fuse-3.18.3/fuse-3.18.3.tar.gz
@@ -270,8 +274,9 @@ jobs:
           tar -xzf libfuse.tar.gz
           meson setup libfuse-build fuse-3.18.3 -Dexamples=false -Dtests=false -Dinitscriptdir= -Dudevrulesdir=/nonexistent
           ninja -C libfuse-build util/fusermount3
-          sudo install -o root -g root -m 4755 libfuse-build/util/fusermount3 /usr/local/bin/fusermount3
+          sudo install -o root -g root -m 4755 libfuse-build/util/fusermount3 /usr/bin/fusermount3
           sudo modprobe fuse
+          test ! -e /usr/local/bin/fusermount3
           fusermount3 -V
       # As in the jail job: bubblewrap and the launcher's own namespace need unprivileged user
       # namespaces, which Ubuntu's AppArmor restricts. This turns off a host-wide protection. Only
