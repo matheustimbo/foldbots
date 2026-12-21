@@ -22,12 +22,16 @@
 //! - A tool file of the launcher's own user has one name: a hard link elsewhere, where the bot
 //!   may write, changes the same file. Root's files are not held to it (`e2fsck` and its other
 //!   names in `/usr/bin` are one file), since only root changes them.
-//! - In a user namespace whose `uid_map` does not map the parent's root (outside id 0), as under
-//!   `unshare -r` (`0 1000 1`), the kernel shows root's files as owned by its overflow user, with
-//!   those of every other unmapped user. The launcher cannot tell root from another unmapped
-//!   user there, and takes the overflow user as root: a caller that runs the launcher in such a
-//!   namespace trusts every unmapped user's files. Where a line maps outside id 0, to any inside
-//!   id, the overflow user is never root.
+//! - In a user namespace that does not map the host's root, as under `unshare -r` (`0 1000 1`),
+//!   the kernel shows root's files as owned by its overflow user, with those of every other
+//!   unmapped user. The launcher cannot tell root from another unmapped user there, and takes the
+//!   overflow user as root: a caller that runs the launcher in such a namespace trusts every
+//!   unmapped user's files. Whether the host's root is mapped is read from the owner of
+//!   `/proc/sys/kernel/overflowuid`, a file of the host's root the kernel makes, not from
+//!   `uid_map`: that file maps ids of the parent namespace, so in a namespace inside another one
+//!   (`1000 0 1` under `0 1000 1`) its outside id 0 is not the host's root (measured: the
+//!   kernel sysctl file shows as 65534 at both depths, a `net` one as the namespace's root).
+//!   Where the host's root shows as any id but the overflow user, the overflow user is never root.
 //! - No mount sits at or below a folder the bot writes (the state, the launcher's folder, the
 //!   socket's folder) but the launcher's own mount point, none below the project, and none of
 //!   those folders, the project, a tool nor a tool's folder is on an overlay or FUSE filesystem:
@@ -348,34 +352,27 @@ fn trusted_by(info: &[u8], what: &str, tool: &Path, places: &[PathBuf]) -> Resul
     Ok(())
 }
 
-/// The user root's files show as here when this process's user namespace does not map root:
-/// the kernel's overflow user.
+/// The user root's files show as here when this process's user namespace does not map the
+/// host's root: the kernel's overflow user. Read from the owner of a kernel sysctl file, which
+/// belongs to the host's root at any namespace depth.
 fn unmapped_root() -> Result<Option<u32>, Error> {
-    let read =
-        |file: &str| std::fs::read_to_string(file).map_err(|e| error!("cannot read {file}: {e}"));
-    if !overflow_may_be_root(&read("/proc/self/uid_map")?) {
-        return Ok(None);
-    }
-    let overflow = read("/proc/sys/kernel/overflowuid")?;
-    overflow
+    const ROOTS: &str = "/proc/sys/kernel/overflowuid";
+    let overflow =
+        std::fs::read_to_string(ROOTS).map_err(|e| error!("cannot read {ROOTS}: {e}"))?;
+    let overflow = overflow
         .trim()
         .parse()
-        .map(Some)
-        .map_err(|_| error!("the overflow user {overflow:?} is not a number"))
+        .map_err(|_| error!("the overflow user {overflow:?} is not a number"))?;
+    let owner = std::fs::metadata(ROOTS)
+        .map_err(|e| error!("cannot read {ROOTS}: {e}"))?
+        .uid();
+    Ok(overflow_is_root(owner, overflow).then_some(overflow))
 }
 
-/// Whether root's files can show as the overflow user under this `uid_map` (lines of inside
-/// id, outside id, count): only when no line maps the outside id 0, the parent namespace's root,
-/// into this namespace. Where one does, root's files show under the inside id it maps to, and
-/// the overflow user stands for other users alone.
-fn overflow_may_be_root(map: &str) -> bool {
-    !map.lines().any(|line| {
-        let numbers: Vec<u64> = line
-            .split_whitespace()
-            .filter_map(|n| n.parse().ok())
-            .collect();
-        matches!(numbers.as_slice(), [_, 0, count] if *count > 0)
-    })
+/// Whether the overflow user stands for root, given the id a file of the host's root shows as
+/// here: only when that id is the overflow user, root being unmapped.
+fn overflow_is_root(root_shows_as: u32, overflow: u32) -> bool {
+    root_shows_as == overflow
 }
 
 #[cfg(test)]

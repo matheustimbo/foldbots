@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::{
-    Tools, Writes, check_path, check_path_in, default_path, joined, overflow_may_be_root, trusted,
+    Tools, Writes, check_path, check_path_in, default_path, joined, overflow_is_root, trusted,
     trusted_by,
 };
 
@@ -311,30 +311,26 @@ fn a_layered_tool_file_or_project_is_refused() {
 }
 
 /// The overflow user stands for root only where the host's root is not mapped into this
-/// namespace: a line maps outside id 0 (`uid_map` is inside, outside, count). Under `unshare -r`
-/// (`0 1000 1`, measured in `round7/exp/uidmap.out`) root's files show as the overflow user;
-/// under `1000 0 1` they show as 1000 and the overflow user is someone else.
+/// namespace, read from the id a kernel file of the host's root shows as
+/// (`round7/exp/sysctl-owner.out`): 0 on the host, 65534 under `unshare -r` (`0 1000 1`) and
+/// under a namespace inside it (`1000 0 1`), whose `uid_map` names the parent's root, not the
+/// host's. A single `1000 0 1` maps the host's root to 1000; making one needs root, not measured.
 #[test]
 fn the_overflow_user_is_root_only_where_root_is_unmapped() {
-    assert!(!overflow_may_be_root("         0          0 4294967295\n"));
-    assert!(!overflow_may_be_root("0 0 1\n1000 1000 1\n"), "root mapped");
+    assert!(!overflow_is_root(0, 65534), "the host");
     assert!(
-        overflow_may_be_root("         0       1000          1\n"),
-        "unshare -r: the host's root is not mapped"
+        overflow_is_root(65534, 65534),
+        "unshare -r, and one inside it"
     );
     assert!(
-        !overflow_may_be_root("1000 0 1\n"),
+        !overflow_is_root(1000, 65534),
         "the host's root mapped to 1000"
     );
-    assert!(!overflow_may_be_root("5 0 1\n"), "mapped to any inside id");
-    assert!(
-        !overflow_may_be_root("0 100000 65536\n1 0 1\n"),
-        "a later line"
-    );
-    assert!(
-        overflow_may_be_root("0 100000 65536\n"),
-        "a subordinate range"
-    );
-    assert!(overflow_may_be_root("1000 1000 1\n"));
-    assert!(overflow_may_be_root(""));
+    assert!(overflow_is_root(4242, 4242), "another overflow user");
+}
+
+/// On the host these tests run on, root is mapped and shows as 0.
+#[test]
+fn on_the_host_root_is_mapped() {
+    assert_eq!(super::unmapped_root().unwrap(), None);
 }
