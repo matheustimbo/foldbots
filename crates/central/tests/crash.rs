@@ -15,6 +15,7 @@ use client_contract::*;
 use rustix::process::Signal;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::time::Duration;
 use support::client::*;
 use support::process::{Install, Process};
 use support::*;
@@ -264,10 +265,29 @@ impl Owner {
         }
     }
 
+    /// The bot's last reply ends before the service records that the bot has the message, so a
+    /// stop between the two leaves that one delivery, and no other, for the next start. The bot
+    /// then gets it again, and what is judged after this shows that it did nothing twice.
+    async fn settle(&mut self, at: &str) {
+        let store = self.install.store();
+        let left = |only: &str| count(&store, &format!("SELECT count(*) FROM deliveries {only}"));
+        let mut pause = Duration::from_millis(20);
+        while left("") > 0 {
+            let last = left("WHERE json_extract(body, '$.Message.text') = 'bye'");
+            assert_eq!((left(""), last), (1, 1), "{at}: an older delivery is left");
+            assert!(pause < Duration::from_secs(5), "{at}: it is never taken");
+            self.service = self.install.start(&["--lab", "--lab-kill-at", NEVER]).await;
+            tokio::time::sleep(pause).await;
+            pause *= 2;
+            self.stop().await;
+        }
+    }
+
     /// Judges what the service left on the disk. Says whether it crashed on the way.
     async fn judge(mut self, at: &str) -> bool {
         self.stop().await;
         assert!(self.crashes <= 1, "{at}: it crashed on its own");
+        self.settle(at).await;
         let store = self.install.store();
         let count = |sql: &str| count(&store, sql);
         for (what, sql, expected) in [

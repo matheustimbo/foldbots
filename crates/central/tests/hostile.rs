@@ -311,18 +311,20 @@ async fn a_full_lane_of_a_hostile_client_delays_a_command_by_one_job_each() {
 #[tokio::test]
 async fn a_client_that_sends_too_fast_is_read_at_its_rate() {
     let world = limited(Limits {
-        frames_per_second: 100,
+        frames_per_second: 10,
         ..Limits::default()
     })
     .await;
     let mut client = world.client("web").await;
     let started = Instant::now();
-    for _ in 0..150 {
-        client.send(&envelope(Command::ReadState)).await;
+    // Pings: every frame counts, and these cost no write, so a slow disk cannot pass for the
+    // rate.
+    for _ in 0..30 {
+        client.send_raw(Ws::Ping(vec![1].into())).await;
     }
-    let last = envelope(Command::ReadState);
-    client.ask_with(&last).await;
-    assert!(started.elapsed() >= Duration::from_millis(480));
+    client.state().await;
+    // One second's worth at once, `hello` among them, the next 20 at 10 per second.
+    assert!(started.elapsed() >= Duration::from_millis(1_950));
 }
 
 // ---------- a reader that does not read ----------

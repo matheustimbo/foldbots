@@ -633,15 +633,18 @@ async fn a_bot_that_floods_is_slowed_to_its_rate_and_loses_nothing() {
     let world = World::with(seed(), limits, Timing::default()).await;
     let mut client = world.client("web").await;
     let started = tokio::time::Instant::now();
-    for n in 0..30u64 {
+    // Refused without a write, so a slow disk cannot pass for the rate.
+    for _ in 0..30 {
+        assert_eq!(world.report(finished("none")).await, Err(Refused::Unknown));
+    }
+    // One second's worth at once, the next 20 at 10 per second.
+    assert!(started.elapsed() >= Duration::from_millis(1_950));
+    for n in 0..12u64 {
         world.wrote("flood", n, "x").await;
     }
-    // One second's worth at once, the next 20 at 10 per second. Without the rate, 30 commits
-    // take a small part of that.
-    assert!(started.elapsed() >= Duration::from_millis(1_950));
     world.finished("flood").await;
     let message = last_message(&mut client).await;
-    assert_eq!(message.text.as_str(), "x".repeat(30));
+    assert_eq!(message.text.as_str(), "x".repeat(12));
 }
 
 #[tokio::test]
