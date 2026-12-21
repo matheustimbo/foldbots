@@ -392,18 +392,21 @@ mod tests {
     use super::{Forwarder, Prepared, SIGNAL_THREAD, jail};
     use crate::settings::Settings;
 
-    fn threads_named(name: &str) -> usize {
+    /// This process's threads named `name`, by thread ID.
+    fn threads_named(name: &str) -> std::collections::BTreeSet<String> {
         std::fs::read_dir("/proc/self/task")
             .unwrap()
             .flatten()
             .filter(|t| {
                 std::fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c.trim() == name)
             })
-            .count()
+            .map(|t| t.file_name().to_string_lossy().into_owned())
+            .collect()
     }
 
     /// `run` called as a library returns with its signal thread ended, so it leaves no thread
-    /// behind that would forward a later signal to a namespace that is gone.
+    /// behind that would forward a later signal to a namespace that is gone. Other tests run
+    /// `run` alongside, each with a signal thread of its own, so this one follows its own by ID.
     #[test]
     fn the_signal_thread_ends_when_the_run_does() {
         let mut group = Command::new("/usr/bin/sleep")
@@ -412,23 +415,33 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = Pid::from_raw(group.id() as i32).unwrap();
+        let before = threads_named(SIGNAL_THREAD);
         let forwarder = Forwarder::start(
             Arc::new(AtomicI32::new(0)),
             pid,
             PathBuf::from("/nonexistent"),
         )
         .unwrap();
+        let deadline = || std::time::Instant::now() + std::time::Duration::from_secs(5);
         // A thread takes its name once it runs.
-        let named = crate::inner::eventually(
-            std::time::Instant::now() + std::time::Duration::from_secs(5),
-            || threads_named(SIGNAL_THREAD) == 1,
-        );
+        let mut own = Vec::new();
+        let named = crate::inner::eventually(deadline(), || {
+            own = threads_named(SIGNAL_THREAD)
+                .difference(&before)
+                .cloned()
+                .collect();
+            !own.is_empty()
+        });
         assert!(named, "control: the thread runs");
         forwarder.stop();
-        let left = threads_named(SIGNAL_THREAD);
+        // A joined thread can stay listed a moment while the kernel reaps it.
+        let gone = crate::inner::eventually(deadline(), || {
+            let now = threads_named(SIGNAL_THREAD);
+            own.iter().all(|tid| !now.contains(tid))
+        });
         let _ = group.kill();
         let _ = group.wait();
-        assert_eq!(left, 0, "the signal thread outlived the run");
+        assert!(gone, "the signal thread outlived the run: {own:?}");
     }
 
     /// Settings for a lab at `root` whose jail entry is `entry`.
