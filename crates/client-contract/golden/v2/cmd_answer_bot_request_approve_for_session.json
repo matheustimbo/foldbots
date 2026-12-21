@@ -4,7 +4,8 @@
     "type": "answerBotRequest",
     "requestId": "req_run",
     "reply": {
-      "answer": "approveForSession"
+      "answer": "approveForSession",
+      "approvalToken": "Qm90UmVxdWVzdFRva2VuMDAx"
     }
   }
 }

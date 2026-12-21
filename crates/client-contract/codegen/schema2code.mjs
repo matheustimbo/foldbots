@@ -23,6 +23,13 @@ const unsupported = (where, why) => {
 
 // One spelling per number: no sign, no leading zero. The value is checked against u64::MAX too.
 const U64_PATTERN = "^(0|[1-9][0-9]{0,19})$";
+// The shapes a branded string may have. Each is anchored and ASCII only, made of classes, groups,
+// alternatives, and counted repeats, which JavaScript's and Dart's regular expressions read alike;
+// src/scalar.rs checks each by hand, and the differential set (scripts/client-contract-
+// differential.mjs) holds strings on both sides of each.
+const BRAND_PATTERNS = new Set([
+  "^[A-Za-z0-9_-]*$", // base64url, without padding
+]);
 const INT_RANGES = {
   int8: [-(2 ** 7), 2 ** 7 - 1], uint8: [0, 2 ** 8 - 1],
   int16: [-(2 ** 15), 2 ** 15 - 1], uint16: [0, 2 ** 16 - 1],
@@ -71,7 +78,7 @@ function docOf(node, where) {
 
 /**
  * The model: named types, each one of
- *   { kind: "u64" } | { kind: "brand", max } | { kind: "enum", values: [{ value, doc }], unknownDoc, max }
+ *   { kind: "u64" } | { kind: "brand", max, min, pattern } | { kind: "enum", values: [{ value, doc }], unknownDoc, max }
  *   | { kind: "object", fields } | { kind: "union", tag, members: [{ name, tag, fields, doc }], unknownDoc, unknown: { depth, weight } }
  * and each with a `doc` and the `where` it was read from.
  * A field is { name, type, presence: "required" | "nullable" | "optional", doc }.
@@ -305,14 +312,17 @@ export function readSchema(schema) {
       types[name] = { kind: "choice", members, doc, where };
     } else if (d.type === "string" && d.enum !== undefined) {
       unsupported(where, "a closed enum: give the Rust enum an `#[serde(untagged)] Unknown(String)` variant");
-    } else if (d.type === "string" && d.pattern !== undefined) {
+    } else if (d.type === "string" && d.pattern === U64_PATTERN && d.maxLength === undefined) {
       only(d, where, ["type", "pattern", "description"]);
-      if (d.pattern !== U64_PATTERN) unsupported(pointer(where, "pattern"), `string pattern ${d.pattern} is not supported`);
       types[name] = { kind: "u64", doc, where };
     } else if (d.type === "string") {
-      only(d, where, ["type", "maxLength", "description"]);
+      only(d, where, ["type", "maxLength", "minLength", "pattern", "description"]);
       if (d.maxLength === undefined) unsupported(where, "a string needs a maxLength");
-      types[name] = { kind: "brand", max: bound(d, "maxLength", where), doc, where };
+      if (d.pattern !== undefined && !BRAND_PATTERNS.has(d.pattern)) unsupported(pointer(where, "pattern"), `string pattern ${d.pattern} is not supported`);
+      const max = bound(d, "maxLength", where);
+      const min = d.minLength === undefined ? 0 : bound(d, "minLength", where);
+      if (min > max) unsupported(pointer(where, "minLength"), "is more than maxLength");
+      types[name] = { kind: "brand", max, min, pattern: d.pattern, doc, where };
     } else if (d.type === "object") {
       only(d, where, ["type", "properties", "required", "description"]);
       types[name] = { kind: "object", fields: fieldsOf(d, where), doc, where };
@@ -430,7 +440,11 @@ function typescript({ version, limits, roots, types }) {
       case "ref": {
         const kind = kindOf(t.name);
         if (kind === "u64") return `u64(${v}, ${at})`;
-        if (kind === "brand") return `(text(${v}, ${at}, ${types[t.name].max}) as ${t.name})`;
+        if (kind === "brand") {
+          const { min, max, pattern } = types[t.name];
+          if (min === 0 && pattern === undefined) return `(text(${v}, ${at}, ${max}) as ${t.name})`;
+          return `(shaped(${v}, ${at}, ${min}, ${max}, ${pattern === undefined ? "null" : `/${pattern}/`}) as ${t.name})`;
+        }
         return `decode${t.name}(${v}, ${at})`;
       }
       case "str": return `text(${v}, ${at}, ${t.max})`;
@@ -573,6 +587,16 @@ function typescript({ version, limits, roots, types }) {
       `const text = (j: unknown, at: string, max: number): string => {`,
       `  const s = str(j, at);`,
       `  return s.length <= max || (s.length <= 2 * max && codePoints(s) <= max) ? s : fail(at, \`expected at most \${max} characters\`);`,
+      `};`,
+    ]],
+    // A branded string with a least length or a shape. A shape holds ASCII only, so a string of
+    // any other character fails it whatever its length.
+    ["shaped", [
+      `const shaped = (j: unknown, at: string, min: number, max: number, shape: RegExp | null): string => {`,
+      `  const s = text(j, at, max);`,
+      `  if (codePoints(s) < min) fail(at, \`expected at least \${min} characters\`);`,
+      `  if (shape !== null && !shape.test(s)) fail(at, \`expected a string of the shape \${shape.source}\`);`,
+      `  return s;`,
       `};`,
     ]],
     ["bool", [`const bool = (j: unknown, at: string): boolean => (typeof j === "boolean" ? j : fail(at, "expected a boolean"));`]],
@@ -877,7 +901,11 @@ function dart({ version, limits, roots, choiceOf, types }) {
       case "ref": {
         const kind = kindOf(t.name);
         if (kind === "u64") return `_u64(${v}, ${at})`;
-        if (kind === "brand") return `${t.name}(_text(${v}, ${at}, ${types[t.name].max}))`;
+        if (kind === "brand") {
+          const { min, max, pattern } = types[t.name];
+          if (min === 0 && pattern === undefined) return `${t.name}(_text(${v}, ${at}, ${max}))`;
+          return `${t.name}(_shaped(${v}, ${at}, ${min}, ${max}, ${pattern === undefined ? "null" : `${t.name}.shape`}))`;
+        }
         return `${t.name}.fromJson(${v}, ${at})`;
       }
       case "str": return `_text(${v}, ${at}, ${t.max})`;
@@ -995,6 +1023,16 @@ function dart({ version, limits, roots, choiceOf, types }) {
       `String _text(Object? j, String at, int max) {`,
       `  final s = _str(j, at);`,
       `  return _fits(s, max) ? s : _fail(at, 'expected at most $max characters');`,
+      `}`,
+    ]],
+    // A branded string with a least length or a shape. A shape holds ASCII only, so a string of
+    // any other character fails it whatever its length.
+    ["_shaped", [
+      `String _shaped(Object? j, String at, int min, int max, RegExp? shape) {`,
+      `  final s = _text(j, at, max);`,
+      `  if (s.runes.length < min) _fail(at, 'expected at least $min characters');`,
+      `  if (shape != null && !shape.hasMatch(s)) _fail(at, 'expected a string of the shape \${shape.pattern}');`,
+      `  return s;`,
       `}`,
     ]],
     ["_bool", [`bool _bool(Object? j, String at) => j is bool ? j : _fail(at, 'expected a boolean');`]],
@@ -1251,7 +1289,12 @@ function dart({ version, limits, roots, choiceOf, types }) {
       case "u64":
         break;
       case "brand":
-        out.push(...doc(t.doc), `extension type const ${name}(String value) {}`);
+        if (t.pattern === undefined) {
+          out.push(...doc(t.doc), `extension type const ${name}(String value) {}`);
+        } else {
+          out.push(...doc(t.doc), `extension type const ${name}(String value) {`);
+          out.push(...doc("The shape every value has, as the schema writes it.", "  "), `  static final shape = RegExp(r'${t.pattern}');`, `}`);
+        }
         break;
       case "enum":
         out.push(...doc(t.doc), `sealed class ${name} {`);

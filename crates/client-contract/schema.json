@@ -377,6 +377,7 @@
     "RequestReply": {
       "anyOf": [
         {
+          "$ref": "#/$defs/OnceApproval",
           "type": "object",
           "properties": {
             "answer": {
@@ -389,6 +390,7 @@
           ]
         },
         {
+          "$ref": "#/$defs/SessionApproval",
           "type": "object",
           "properties": {
             "answer": {
@@ -489,7 +491,38 @@
           "x-maxWeight": 4096
         }
       ],
-      "description": "What the owner answers to a request, tagged by `answer` with the name of one of the\nrequest's approvals or refusals."
+      "description": "What the owner answers to a request, tagged by `answer` with the name of one of the\nrequest's approvals or refusals.\n\nAn answer that approves carries the [`ApprovalToken`] of a `requestRead` this client received\nfor the request; a refusal carries none. The service answers `notShown` to an approval whose\ntoken it did not make for this request and this client."
+    },
+    "ApprovalToken": {
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 22,
+      "pattern": "^[A-Za-z0-9_-]*$",
+      "description": "Proof that the service sent a request whole to this client: the service makes one for each\n`requestRead` it sends, for that request, that client, and that read, and an answer that\napproves returns it. The client treats it as opaque and never makes one.\n\nIt proves the service sent the full request to that client. It does not prove that a\nperson read it: what the client shows, and whether the owner looked, the service cannot\nsee. Written in the base64url alphabet, without padding."
+    },
+    "OnceApproval": {
+      "type": "object",
+      "properties": {
+        "approvalToken": {
+          "$ref": "#/$defs/ApprovalToken"
+        }
+      },
+      "required": [
+        "approvalToken"
+      ],
+      "description": "Allow this once."
+    },
+    "SessionApproval": {
+      "type": "object",
+      "properties": {
+        "approvalToken": {
+          "$ref": "#/$defs/ApprovalToken"
+        }
+      },
+      "required": [
+        "approvalToken"
+      ],
+      "description": "Allow this and the same again until the bot's session ends."
     },
     "QuestionReply": {
       "type": "object",
@@ -519,6 +552,9 @@
     "Replies": {
       "type": "object",
       "properties": {
+        "approvalToken": {
+          "$ref": "#/$defs/ApprovalToken"
+        },
         "replies": {
           "type": "array",
           "items": {
@@ -528,9 +564,10 @@
         }
       },
       "required": [
+        "approvalToken",
         "replies"
       ],
-      "description": "One reply per question, in the order of the request's questions."
+      "description": "One reply per question, in the order of the request's questions. Replying approves, so it\ncarries the approval token."
     },
     "DenialNote": {
       "type": "object",
@@ -558,7 +595,7 @@
         "requestId",
         "reply"
       ],
-      "description": "Answer a request a bot waits on, with one of the answers the request offers.\n\nThe first answer wins, from whichever client or app it comes. The service answers the client\nthat won with `commandAccepted`, and sends `botRequestResolved` to every client, which names\nthe winner by its [`ClientId`](crate::ClientId). A later answer gets `commandRejected` with\n`requestEnded`, an answer the request does not offer gets `notOffered`, and an approval of a\ndetail this client's version does not know gets `notShown`."
+      "description": "Answer a request a bot waits on, with one of the answers the request offers.\n\nThe first answer wins, from whichever client or app it comes. The service answers the client\nthat won with `commandAccepted`, and sends `botRequestResolved` to every client, which names\nthe winner by its [`ClientId`](crate::ClientId). Otherwise it answers `commandRejected`, with\nthe first reason that holds, in this order:\n\n1. `requestEnded`: the request no longer waits, whatever the answer, offered or not.\n2. `notOffered`: the request does not offer this answer.\n3. `notShown`: an approval without an [`ApprovalToken`](crate::ApprovalToken) the service made\n   for this request and this client, or of a detail this client's version cannot show.\n\nA client approves only after it read the request with `readRequest`, and returns the token of\nthat read. The token proves the service sent the whole request to this client; it does not\nprove a person read it."
     },
     "Hello": {
       "type": "object",
@@ -2876,10 +2913,15 @@
       "properties": {
         "request": {
           "$ref": "#/$defs/BotRequest"
+        },
+        "approvalToken": {
+          "$ref": "#/$defs/ApprovalToken",
+          "description": "Made by the service for this request, this client, and this read. An answer that approves\nreturns it. A token from each read of the request by this client stays good until the\nrequest ends; one made for another request or another client is not."
         }
       },
       "required": [
-        "request"
+        "request",
+        "approvalToken"
       ],
       "description": "An open request, whole, in answer to `readRequest`. A request never changes, so it needs no\nposition: the client holds it until `botRequestResolved`."
     },
@@ -2921,17 +2963,17 @@
         {
           "type": "string",
           "const": "notOffered",
-          "description": "An answer the request does not offer."
+          "description": "An answer the request does not offer, to a request that still waits."
         },
         {
           "type": "string",
           "const": "requestEnded",
-          "description": "The request no longer waits: another client, the engine's app, or time ended it."
+          "description": "The request no longer waits: another client, the engine's app, or time ended it. The\nservice says this first: an answer to an ended request gets `requestEnded`, whether\nthe request offered that answer or not."
         },
         {
           "type": "string",
           "const": "notShown",
-          "description": "An approval from a client whose contract version cannot show the request's detail."
+          "description": "An approval the service cannot tie to the request shown whole to this client: it\ncarries no approval token the service made for this request and this client, or this\nclient's contract version cannot show the request's detail. Said after\n`requestEnded` and `notOffered`."
         },
         {
           "type": "string",

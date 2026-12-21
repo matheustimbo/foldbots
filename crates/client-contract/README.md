@@ -60,7 +60,7 @@ JSON parsers disagree at the edges. Before this rule, Rust read `"unread":100.99
 
 After the scan the language's own parser reads the text, and it has no choice left to make: no number to round, no duplicate to pick, no surrogate to keep or refuse. The same rule is written three times, in `src/frame.rs` and in the generator (`codegen/schema2code.mjs`), which emits it into the TypeScript and Dart packages.
 
-`scripts/client-contract-differential.mjs` writes the differential set: frames that differ from a valid one only in the spelling of a number (in an integer field and in a member no one reads), in how keys and escapes are arranged (in values, keys, nested objects, overwritten values, and a known text field), or in their size and depth, each with what the rule says of it. The check runs all three decoders over it and fails on any frame where one of them disagrees with the rule.
+`scripts/client-contract-differential.mjs` writes the differential set: frames that differ from a valid one only in the spelling of a number (in an integer field and in a member no one reads), in how keys and escapes are arranged (in values, keys, nested objects, overwritten values, and a known text field), in a string held to a shape (an approval token), or in their size and depth, each with what the rule and the shape say of it. The check runs all three decoders over it and fails on any frame where one of them disagrees with the rule.
 
 ### The stream
 
@@ -74,9 +74,11 @@ The rules are on `EventEnvelope` in `src/event.rs`, on `CommandEnvelope` in `src
 - A message a bot writes arrives as `messageCreated` in state `writing`, grows with `messageAppended`, whose `offset` says where its text goes, and ends with `messageFinished` or `messageFailed`, which carry the whole length. A repeated piece, a second finish, and a finish after a failure are ignored.
 - The home screen shows each channel's newest message that is not being written. `channelPreviewChanged` replaces it, without the client holding any page.
 - A request is read whole with `readRequest`, and never changes. Its approvals and its refusals are apart: a client offers an approval only when it knows the request's kind and shows all of it. `botRequestResolved` names the client that answered by its `clientId`, and every client removes the request however it ended.
+- The `requestRead` reply carries an `approvalToken`: opaque to the client, 22 to 128 characters of base64url, made by the service for that request, that client, and that read. An answer that approves (`approveOnce`, `approveForSession`, `reply`) must carry the token of a read this client received; a refusal carries none. An approval without one does not decode. One whose token the service did not make for this request and this client gets `notShown`. The token proves that the service sent the full request to that client. It does not prove that a person read it: what the client shows, and whether the owner looked, the service cannot see.
+- An answer the service does not apply gets the first reason that holds: `requestEnded` once the request no longer waits, whether it offered the answer or not; then `notOffered`; then `notShown`.
 - `dismissAway` dismisses the notice after time away for every client: `awayDismissed`, and the state says `dismissed`.
 
-`sequences/` holds recorded runs of this, which Rust, TypeScript, and Dart replay. `reconnect_mid_stream` has an expected state written by hand: a piece of a message before and after its page, a lost connection, a repeated event, a late answer, a busy retry, and a second state read after a lost event. `lost_piece` takes its expected state from the Rust replay.
+`sequences/` holds recorded runs of this, which Rust, TypeScript, and Dart replay. `reconnect_mid_stream` has an expected state written by hand: a piece of a message before and after its page, a lost connection, a repeated event, a late answer, a busy retry, and a second state read after a lost event. `approve_with_token` has one too: an approval with a token another client read (`notShown`), an approval with the token of the client's own read (accepted), and an answer the ended request never offered (`requestEnded`). `lost_piece` takes its expected state from the Rust replay.
 
 ### Forward compatibility
 
@@ -173,7 +175,7 @@ The generator understands only the shapes this contract uses. It throws `Unsuppo
 | Struct with camelCase fields | TypeScript interface, Dart final class |
 | Field types | `Text<N>`, `bool`, integers up to 32 bits, `Uint64`, `List<T, N>`, `TextMap<T, N, K>`, a named type, `Option<T>` |
 | Bounds | `maxLength` on a string, `maxItems` on a list, `maxProperties` and `propertyNames: { maxLength }` on a map, each checked by the decoders |
-| Branded string id | TypeScript `string & { __brand }`, Dart extension type, with a `maxLength` |
+| Branded string id | TypeScript `string & { __brand }`, Dart extension type, with a `maxLength`, and optionally a `minLength` and a `pattern` from the generator's list of shapes (`BRAND_PATTERNS`), each checked by the decoders |
 | Open enum of camelCase strings | literal union with an unknown case |
 | Open union tagged by one field | sum type with an unknown case, whose member carries `x-maxDepth` and `x-maxWeight` |
 | `x-frame` at the top: `maxBytes`, `maxDepth` | exported constants, and the scan of a frame's text |
@@ -185,7 +187,7 @@ Each shape lists the keywords it may hold. Any other keyword stops generation, w
 - A closed enum or union, and an unknown member without `x-maxDepth` and `x-maxWeight`.
 - A 64-bit integer that is not a `Uint64`, and floating point numbers.
 - A `minimum` or `maximum` that narrows an integer's format, such as `#[schemars(range(min = 1))]`.
-- A `format` on a string, and any keyword beside a `$ref`.
+- A `format` on a string, a `minLength` or a `pattern` on a string that is not a branded type, a `pattern` outside the generator's list of shapes, and any keyword beside a `$ref`.
 - A field that may be absent but is not an `Option`, as `#[serde(default)]` on another type makes it.
 - An inline object.
 - A union member without exactly one required camelCase tag, a tag or an enum value that appears twice, and a struct that is a member of two unions.

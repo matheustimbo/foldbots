@@ -50,6 +50,12 @@ const text = (j: unknown, at: string, max: number): string => {
   const s = str(j, at);
   return s.length <= max || (s.length <= 2 * max && codePoints(s) <= max) ? s : fail(at, `expected at most ${max} characters`);
 };
+const shaped = (j: unknown, at: string, min: number, max: number, shape: RegExp | null): string => {
+  const s = text(j, at, max);
+  if (codePoints(s) < min) fail(at, `expected at least ${min} characters`);
+  if (shape !== null && !shape.test(s)) fail(at, `expected a string of the shape ${shape.source}`);
+  return s;
+};
 const bool = (j: unknown, at: string): boolean => (typeof j === "boolean" ? j : fail(at, "expected a boolean"));
 const int = (j: unknown, at: string, min: number, max: number): number =>
   typeof j === "number" && Number.isInteger(j) && j >= min && j <= max ? j + 0 : fail(at, `expected an integer from ${min} to ${max}`);
@@ -485,9 +491,17 @@ export function encodeMarkRead(v: MarkRead): Record<string, unknown> {
  *
  * The first answer wins, from whichever client or app it comes. The service answers the client
  * that won with `commandAccepted`, and sends `botRequestResolved` to every client, which names
- * the winner by its [`ClientId`](crate::ClientId). A later answer gets `commandRejected` with
- * `requestEnded`, an answer the request does not offer gets `notOffered`, and an approval of a
- * detail this client's version does not know gets `notShown`.
+ * the winner by its [`ClientId`](crate::ClientId). Otherwise it answers `commandRejected`, with
+ * the first reason that holds, in this order:
+ *
+ * 1. `requestEnded`: the request no longer waits, whatever the answer, offered or not.
+ * 2. `notOffered`: the request does not offer this answer.
+ * 3. `notShown`: an approval without an [`ApprovalToken`](crate::ApprovalToken) the service made
+ *    for this request and this client, or of a detail this client's version cannot show.
+ *
+ * A client approves only after it read the request with `readRequest`, and returns the token of
+ * that read. The token proves the service sent the whole request to this client; it does not
+ * prove a person read it.
  */
 export interface AnswerBotRequest {
   readonly type: "answerBotRequest";
@@ -672,8 +686,12 @@ export const BotRequestId = (value: string): BotRequestId => value as BotRequest
 /**
  * What the owner answers to a request, tagged by `answer` with the name of one of the
  * request's approvals or refusals.
+ *
+ * An answer that approves carries the [`ApprovalToken`] of a `requestRead` this client received
+ * for the request; a refusal carries none. The service answers `notShown` to an approval whose
+ * token it did not make for this request and this client.
  */
-export type RequestReply = RequestReplyApproveOnce | RequestReplyApproveForSession | Replies | RequestReplyDeny | DenialNote | RequestReplyCancelTask | RequestReplyDismiss | RequestReplyUnknown;
+export type RequestReply = OnceApproval | SessionApproval | Replies | RequestReplyDeny | DenialNote | RequestReplyCancelTask | RequestReplyDismiss | RequestReplyUnknown;
 /** An answer this build does not know, sent by a newer client. The service refuses it. */
 export interface RequestReplyUnknown {
   readonly answer: "$unknown";
@@ -683,9 +701,9 @@ export function decodeRequestReply(j: unknown, at = "$"): RequestReply {
   const o = obj(j, at);
   switch (tagOf(o, "answer", at)) {
     case "approveOnce":
-      return decodeRequestReplyApproveOnce(o, at);
+      return decodeOnceApproval(o, at);
     case "approveForSession":
-      return decodeRequestReplyApproveForSession(o, at);
+      return decodeSessionApproval(o, at);
     case "reply":
       return decodeReplies(o, at);
     case "deny":
@@ -703,9 +721,9 @@ export function decodeRequestReply(j: unknown, at = "$"): RequestReply {
 export function encodeRequestReply(v: RequestReply): Record<string, unknown> {
   switch (v.answer) {
     case "approveOnce":
-      return encodeRequestReplyApproveOnce(v);
+      return encodeOnceApproval(v);
     case "approveForSession":
-      return encodeRequestReplyApproveForSession(v);
+      return encodeSessionApproval(v);
     case "reply":
       return encodeReplies(v);
     case "deny":
@@ -720,39 +738,51 @@ export function encodeRequestReply(v: RequestReply): Record<string, unknown> {
       return v.raw;
   }
 }
-export interface RequestReplyApproveOnce {
+/** Allow this once. */
+export interface OnceApproval {
   readonly answer: "approveOnce";
+  readonly approvalToken: ApprovalToken;
 }
-export function decodeRequestReplyApproveOnce(j: unknown, at = "$"): RequestReplyApproveOnce {
+export function decodeOnceApproval(j: unknown, at = "$"): OnceApproval {
   const o = obj(j, at);
   if (tagOf(o, "answer", at) !== "approveOnce") fail(`${at}.answer`, "expected approveOnce");
   return {
     answer: "approveOnce",
+    approvalToken: (shaped(need(o, "approvalToken", at), `${at}.approvalToken`, 22, 128, /^[A-Za-z0-9_-]*$/) as ApprovalToken),
   };
 }
-export function encodeRequestReplyApproveOnce(_v: RequestReplyApproveOnce): Record<string, unknown> {
+export function encodeOnceApproval(v: OnceApproval): Record<string, unknown> {
   return {
     answer: "approveOnce",
+    approvalToken: v.approvalToken,
   };
 }
-export interface RequestReplyApproveForSession {
+/** Allow this and the same again until the bot's session ends. */
+export interface SessionApproval {
   readonly answer: "approveForSession";
+  readonly approvalToken: ApprovalToken;
 }
-export function decodeRequestReplyApproveForSession(j: unknown, at = "$"): RequestReplyApproveForSession {
+export function decodeSessionApproval(j: unknown, at = "$"): SessionApproval {
   const o = obj(j, at);
   if (tagOf(o, "answer", at) !== "approveForSession") fail(`${at}.answer`, "expected approveForSession");
   return {
     answer: "approveForSession",
+    approvalToken: (shaped(need(o, "approvalToken", at), `${at}.approvalToken`, 22, 128, /^[A-Za-z0-9_-]*$/) as ApprovalToken),
   };
 }
-export function encodeRequestReplyApproveForSession(_v: RequestReplyApproveForSession): Record<string, unknown> {
+export function encodeSessionApproval(v: SessionApproval): Record<string, unknown> {
   return {
     answer: "approveForSession",
+    approvalToken: v.approvalToken,
   };
 }
-/** One reply per question, in the order of the request's questions. */
+/**
+ * One reply per question, in the order of the request's questions. Replying approves, so it
+ * carries the approval token.
+ */
 export interface Replies {
   readonly answer: "reply";
+  readonly approvalToken: ApprovalToken;
   readonly replies: readonly QuestionReply[];
 }
 export function decodeReplies(j: unknown, at = "$"): Replies {
@@ -760,12 +790,14 @@ export function decodeReplies(j: unknown, at = "$"): Replies {
   if (tagOf(o, "answer", at) !== "reply") fail(`${at}.answer`, "expected reply");
   return {
     answer: "reply",
+    approvalToken: (shaped(need(o, "approvalToken", at), `${at}.approvalToken`, 22, 128, /^[A-Za-z0-9_-]*$/) as ApprovalToken),
     replies: arr(need(o, "replies", at), `${at}.replies`, 8).map((x0, i0) => decodeQuestionReply(x0, `${at}.replies[${i0}]`)),
   };
 }
 export function encodeReplies(v: Replies): Record<string, unknown> {
   return {
     answer: "reply",
+    approvalToken: v.approvalToken,
     replies: v.replies.map((x0) => encodeQuestionReply(x0)),
   };
 }
@@ -832,6 +864,18 @@ export function encodeRequestReplyDismiss(_v: RequestReplyDismiss): Record<strin
     answer: "dismiss",
   };
 }
+
+/**
+ * Proof that the service sent a request whole to this client: the service makes one for each
+ * `requestRead` it sends, for that request, that client, and that read, and an answer that
+ * approves returns it. The client treats it as opaque and never makes one.
+ *
+ * It proves the service sent the full request to that client. It does not prove that a
+ * person read it: what the client shows, and whether the owner looked, the service cannot
+ * see. Written in the base64url alphabet, without padding.
+ */
+export type ApprovalToken = string & { readonly __brand: "ApprovalToken" };
+export const ApprovalToken = (value: string): ApprovalToken => value as ApprovalToken;
 
 export interface QuestionReply {
   /** The labels of the options chosen. Empty when none is. */
@@ -2411,6 +2455,12 @@ export function encodeMessagesRead(v: MessagesRead): Record<string, unknown> {
 export interface RequestRead {
   readonly type: "requestRead";
   readonly request: BotRequest;
+  /**
+   * Made by the service for this request, this client, and this read. An answer that approves
+   * returns it. A token from each read of the request by this client stays good until the
+   * request ends; one made for another request or another client is not.
+   */
+  readonly approvalToken: ApprovalToken;
 }
 export function decodeRequestRead(j: unknown, at = "$"): RequestRead {
   const o = obj(j, at);
@@ -2418,12 +2468,14 @@ export function decodeRequestRead(j: unknown, at = "$"): RequestRead {
   return {
     type: "requestRead",
     request: decodeBotRequest(need(o, "request", at), `${at}.request`),
+    approvalToken: (shaped(need(o, "approvalToken", at), `${at}.approvalToken`, 22, 128, /^[A-Za-z0-9_-]*$/) as ApprovalToken),
   };
 }
 export function encodeRequestRead(v: RequestRead): Record<string, unknown> {
   return {
     type: "requestRead",
     request: encodeBotRequest(v.request),
+    approvalToken: v.approvalToken,
   };
 }
 /** The service applied the command, or had applied it already. */

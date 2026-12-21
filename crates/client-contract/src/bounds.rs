@@ -6,6 +6,10 @@
 /// Every id. A [`CommandId`](crate::CommandId) also has a least length, which the service
 /// checks: see there.
 pub const ID_MAX: usize = 64;
+/// An [`ApprovalToken`](crate::ApprovalToken): at least 128 random bits in base64url take 22.
+pub const APPROVAL_TOKEN_MIN: usize = 22;
+/// An [`ApprovalToken`](crate::ApprovalToken).
+pub const APPROVAL_TOKEN_MAX: usize = 128;
 /// A [`Timestamp`](crate::Timestamp). RFC 3339 with nanoseconds and an offset takes 35.
 pub const TIMESTAMP_MAX: usize = 40;
 

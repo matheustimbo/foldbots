@@ -8,8 +8,8 @@ use crate::bounds::{
 };
 use crate::open::{Member, open_enum};
 use crate::scalar::{
-    BotId, BotRequestId, ChannelId, ClaimedAction, ClaimedName, ClaimedPath, ClaimedReason,
-    ClaimedSummary, ClientId, CommandLine, FilePath, Timestamp,
+    ApprovalToken, BotId, BotRequestId, ChannelId, ClaimedAction, ClaimedName, ClaimedPath,
+    ClaimedReason, ClaimedSummary, ClientId, CommandLine, FilePath, Timestamp,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -232,11 +232,15 @@ open_enum!(
 
 /// What the owner answers to a request, tagged by `answer` with the name of one of the
 /// request's approvals or refusals.
+///
+/// An answer that approves carries the [`ApprovalToken`] of a `requestRead` this client received
+/// for the request; a refusal carries none. The service answers `notShown` to an approval whose
+/// token it did not make for this request and this client.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(tag = "answer", rename_all = "camelCase")]
 pub enum RequestReply {
-    ApproveOnce,
-    ApproveForSession,
+    ApproveOnce(OnceApproval),
+    ApproveForSession(SessionApproval),
     Reply(Replies),
     Deny,
     DenyWithNote(DenialNote),
@@ -253,10 +257,26 @@ pub struct DenialNote {
     pub note: Text<NOTE_MAX>,
 }
 
-/// One reply per question, in the order of the request's questions.
+/// Allow this once.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OnceApproval {
+    pub approval_token: ApprovalToken,
+}
+
+/// Allow this and the same again until the bot's session ends.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionApproval {
+    pub approval_token: ApprovalToken,
+}
+
+/// One reply per question, in the order of the request's questions. Replying approves, so it
+/// carries the approval token.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Replies {
+    pub approval_token: ApprovalToken,
     pub replies: List<QuestionReply, QUESTIONS_MAX>,
 }
 
@@ -324,8 +344,8 @@ impl<'de> Deserialize<'de> for RequestReply {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let member = Member::read(d, "answer")?;
         Ok(match member.kind.as_str() {
-            "approveOnce" => Self::ApproveOnce,
-            "approveForSession" => Self::ApproveForSession,
+            "approveOnce" => Self::ApproveOnce(member.known()?),
+            "approveForSession" => Self::ApproveForSession(member.known()?),
             "reply" => Self::Reply(member.known()?),
             "deny" => Self::Deny,
             "denyWithNote" => Self::DenyWithNote(member.known()?),

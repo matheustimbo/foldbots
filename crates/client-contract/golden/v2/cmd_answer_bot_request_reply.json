@@ -5,6 +5,7 @@
     "requestId": "req_run",
     "reply": {
       "answer": "reply",
+      "approvalToken": "Qm90UmVxdWVzdFRva2VuMDAx",
       "replies": [
         {
           "chosen": [

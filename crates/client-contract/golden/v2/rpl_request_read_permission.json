@@ -26,6 +26,7 @@
         "denyWithNote",
         "cancelTask"
       ]
-    }
+    },
+    "approvalToken": "Qm90UmVxdWVzdFRva2VuMDAx"
   }
 }

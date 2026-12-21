@@ -488,8 +488,19 @@ pub fn all() -> Vec<Fixture> {
         command_with_unknown_fields(),
     ];
     let replies = [
-        ("approve_once", RequestReply::ApproveOnce),
-        ("approve_for_session", RequestReply::ApproveForSession),
+        ("approve_once", approve_once()),
+        (
+            "approve_for_session",
+            RequestReply::ApproveForSession(SessionApproval {
+                approval_token: token(),
+            }),
+        ),
+        (
+            "approve_once_longest_token",
+            RequestReply::ApproveOnce(OnceApproval {
+                approval_token: ApprovalToken("Tk".repeat(64)),
+            }),
+        ),
         ("deny", RequestReply::Deny),
         (
             "deny_with_note",
@@ -569,7 +580,10 @@ fn request_read(name: &'static str, cases: &[Case], request: BotRequest) -> Fixt
         name,
         cases,
         "cmd_read_request",
-        Reply::RequestRead(RequestRead { request }),
+        Reply::RequestRead(RequestRead {
+            request,
+            approval_token: token(),
+        }),
     )
 }
 
@@ -578,7 +592,7 @@ fn command_with_unknown_fields() -> Fixture {
     let mut fixture = command(
         "cmd_unknown_fields",
         &[Case::UnknownField],
-        answer(RequestReply::ApproveOnce),
+        answer(approve_once()),
     );
     fixture.json["command"]["x-unknown-command-field"] = json!(true);
     fixture.json["command"]["reply"]["x-unknown-reply-field"] = json!({ "minutes": 30 });
@@ -969,8 +983,20 @@ fn questions() -> BotRequest {
     }
 }
 
+/// The approval token of the fixtures' `requestRead`: 24 characters of base64url.
+pub fn token() -> ApprovalToken {
+    ApprovalToken("Qm90UmVxdWVzdFRva2VuMDAx".into())
+}
+
+pub fn approve_once() -> RequestReply {
+    RequestReply::ApproveOnce(OnceApproval {
+        approval_token: token(),
+    })
+}
+
 fn replies() -> Replies {
     Replies {
+        approval_token: token(),
         replies: list(vec![
             QuestionReply {
                 chosen: list(vec![text("Bug"), text("Needs info")]),

@@ -1,5 +1,45 @@
 {
   "cases": {
+    "cmd_approve_for_session_token_with_space": {
+      "envelope": "command",
+      "why": "An approval token is written in the base64url alphabet, without space."
+    },
+    "cmd_approve_for_session_without_token": {
+      "envelope": "command",
+      "why": "An answer that approves for the session carries the approval token too."
+    },
+    "cmd_approve_once_token_129_characters": {
+      "envelope": "command",
+      "why": "An approval token holds at most 128 characters."
+    },
+    "cmd_approve_once_token_21_characters": {
+      "envelope": "command",
+      "why": "An approval token holds at least 22 characters."
+    },
+    "cmd_approve_once_token_empty": {
+      "envelope": "command",
+      "why": "An approval token holds at least 22 characters."
+    },
+    "cmd_approve_once_token_non_ascii": {
+      "envelope": "command",
+      "why": "An approval token is ASCII: the base64url alphabet."
+    },
+    "cmd_approve_once_token_null": {
+      "envelope": "command",
+      "why": "An approval token is a string, never null."
+    },
+    "cmd_approve_once_token_number": {
+      "envelope": "command",
+      "why": "An approval token is a string."
+    },
+    "cmd_approve_once_token_outside_alphabet": {
+      "envelope": "command",
+      "why": "An approval token is written in the base64url alphabet: A-Z, a-z, 0-9, - and _."
+    },
+    "cmd_approve_once_without_token": {
+      "envelope": "command",
+      "why": "An answer that approves carries the approval token of the requestRead that showed the request."
+    },
     "cmd_attachments_9": {
       "envelope": "command",
       "why": "A message holds at most 8 attachments."
@@ -83,6 +123,10 @@
     "cmd_reply_without_answer": {
       "envelope": "command",
       "why": "A reply is a union tagged by answer; without its tag it is malformed, not unknown."
+    },
+    "cmd_reply_without_token": {
+      "envelope": "command",
+      "why": "A reply to the questions approves, so it carries the approval token too."
     },
     "cmd_size_with_space": {
       "envelope": "command",
@@ -455,6 +499,18 @@
     "rpl_reply_with_seq": {
       "envelope": "reply",
       "why": "A reply is not part of the history: it has no seq."
+    },
+    "rpl_request_read_token_21_characters": {
+      "envelope": "reply",
+      "why": "An approval token holds at least 22 characters, in requestRead too."
+    },
+    "rpl_request_read_token_outside_alphabet": {
+      "envelope": "reply",
+      "why": "An approval token is written in the base64url alphabet, without padding."
+    },
+    "rpl_request_read_without_token": {
+      "envelope": "reply",
+      "why": "A requestRead carries the approval token an approval of what it shows must return."
     },
     "rpl_state_read_without_owner": {
       "envelope": "reply",

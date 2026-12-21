@@ -21,6 +21,7 @@ const sample = {
   "x-frame": { maxBytes: 4096, maxDepth: 6 },
   $defs: {
     Id: { type: "string", maxLength: 8 },
+    Token: { type: "string", minLength: 3, maxLength: 6, pattern: "^[A-Za-z0-9_-]*$" },
     Frame: {
       description: "A ping or a pong, told apart by its key.",
       oneOf: [{ $ref: "#/$defs/Ping" }, { $ref: "#/$defs/Pong" }],
@@ -99,10 +100,11 @@ const sample = {
         type: { type: "string", maxLength: 16 },
         index: { type: "string", maxLength: 16 },
         default: { type: "string", maxLength: 16 },
+        token: { $ref: "#/$defs/Token" },
       },
       required: [
         "name", "ok", "constructor", "size", "since", "grid", "nested", "color", "shapes", "note",
-        "x0", "k0", "noSuchMethod", "type", "index", "default",
+        "x0", "k0", "noSuchMethod", "type", "index", "default", "token",
       ],
     },
   },
@@ -132,6 +134,7 @@ const full = {
   type: "t",
   index: "i",
   default: "d",
+  token: "a-_Z9",
 };
 
 // The fewest shapes: no integer, list, map, u64, enum, or union. Its generated code needs few
@@ -158,6 +161,9 @@ const tool = (name) => {
 };
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
+// Tokens the sample's Token refuses: too short, too long, off its shape, and off it by a character
+// that is not ASCII.
+const tokenErrors = ["ab", "", "abcdefg", "ab cd", "ab+/", "abé", "😀😀😀", "abc\n", 123];
 // A root reads a frame's text.
 const text = (v) => JSON.stringify(v);
 const withField = (key, value) => Object.assign(clone(full), { [key]: value });
@@ -337,6 +343,12 @@ describe("generated TypeScript", () => {
     decodeError(withField("grid", [["123456789"]]), "$.grid[0][0]");
   });
 
+  test("a branded string is bounded below too, and held to its shape", () => {
+    assert.equal(root(withField("token", "abc")).token, "abc");
+    assert.equal(root(withField("token", "Az09-_")).token, "Az09-_");
+    for (const token of tokenErrors) decodeError(withField("token", token), "$.token");
+  });
+
   test("a list is bounded in items", () => {
     decodeError(withField("grid", [[], [], [], []]), "$.grid");
     decodeError(withField("grid", [["a", "b", "c", "d"]]), "$.grid[0]");
@@ -433,6 +445,7 @@ describe("generated Dart", () => {
           frameAnswer: { answer: "a" },
           frameBoth: { tick: "7", answer: "a" },
           frameNeither: {},
+          ...Object.fromEntries(tokenErrors.map((token, i) => [`token${i}`, withField("token", token)])),
         }).map(([name, value]) => [name, text(value)])),
         scan: Object.fromEntries(Object.entries(scanCases).map(([name, [frame]]) => [name, frame])),
       });
@@ -461,6 +474,7 @@ describe("generated Dart", () => {
       assert.equal(out.unknownFractionError, "$.v");
       assert.deepEqual(out.frames, ["ping 7", "pong a"]);
       assert.deepEqual(out.frameErrors, ["$", "$"]);
+      assert.deepEqual(out.tokenErrors, tokenErrors.map(() => "$.token"));
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -574,9 +588,15 @@ describe("shapes the generator refuses, naming the schema path", () => {
   test("a float", () => refuses(withField("x", { type: "number" }), new RegExp(`^${point}/x: field schema`)));
   test("an inline object", () => refuses(withField("x", { type: "object", properties: {} }), new RegExp(`^${point}/x: an inline object`)));
   test("a schema that accepts anything", () => refuses(withField("x", {}), new RegExp(`^${point}/x: field schema`)));
-  test("a string pattern other than u64", () => refuses(withDef("Id", { type: "string", pattern: "^a$" }), /^#\/\$defs\/Id\/pattern: string pattern/));
+  test("a string pattern other than u64", () => refuses(withDef("Id", { type: "string", pattern: "^a$" }), /^#\/\$defs\/Id: a string needs a maxLength/));
+  test("a string pattern outside the list of shapes", () =>
+    refuses(withDef("Id", { type: "string", maxLength: 8, pattern: "^a$" }), /^#\/\$defs\/Id\/pattern: string pattern \^a\$ is not supported/));
+  test("a least length past the bound", () =>
+    refuses(withDef("Id", { type: "string", maxLength: 8, minLength: 9 }), /^#\/\$defs\/Id\/minLength: is more than maxLength/));
+  test("a least length on a string that is not a type of its own", () =>
+    refuses(withField("x", { type: "string", maxLength: 8, minLength: 1 }), new RegExp(`^${point}/x/minLength: keyword "minLength"`)));
   test("a keyword it does not understand", () =>
-    refuses(withDef("Id", { type: "string", minLength: 1 }), /^#\/\$defs\/Id\/minLength: keyword "minLength" is not supported here/));
+    refuses(withDef("Id", { type: "string", maxLength: 8, contentEncoding: "base64" }), /^#\/\$defs\/Id\/contentEncoding: keyword "contentEncoding" is not supported here/));
   test("a oneOf without a key per member", () =>
     refuses(withDef("Shape", { oneOf: sample.$defs.Shape.anyOf }), /^#\/\$defs\/Shape\/x-keys: a choice needs one camelCase key per member/));
   test("a choice that is not a root", () =>

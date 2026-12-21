@@ -2,19 +2,23 @@
 
 use crate::bounded::fits;
 use crate::bounds::{
-    COMMAND_LINE_MAX, ID_MAX, NAME_MAX, PATH_MAX, REASON_MAX, SUMMARY_MAX, TIMESTAMP_MAX,
+    APPROVAL_TOKEN_MAX, APPROVAL_TOKEN_MIN, COMMAND_LINE_MAX, ID_MAX, NAME_MAX, PATH_MAX,
+    REASON_MAX, SUMMARY_MAX, TIMESTAMP_MAX,
 };
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::borrow::Cow;
 
+// An entry is `Name: MAX`, then `; min MIN` for a least length, then `; shape "PATTERN" check` for a
+// shape: the pattern goes into the schema, which TypeScript and Dart test with their own regular
+// expressions, and `check` is the same test written by hand. The differential set holds both.
 macro_rules! branded_strings {
-    ($($(#[doc = $doc:literal])* $name:ident: $max:expr),* $(,)?) => {$(
+    ($($(#[doc = $doc:literal])* $name:ident: $max:expr $(; min $min:expr)? $(; shape $pattern:literal $shape:path)?),* $(,)?) => {$(
         $(#[doc = $doc])*
         ///
         /// A string on the wire. Its own type in Rust, TypeScript, and Dart, so it cannot be
         /// passed where another of these types is expected. Decoding refuses one longer than its
-        /// bound.
+        /// bound, and one shorter than its least length or off its shape where it has them.
         #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
         #[serde(transparent)]
         pub struct $name(pub String);
@@ -23,6 +27,21 @@ macro_rules! branded_strings {
             fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
                 let s = String::deserialize(d)?;
                 fits(&s, $max).map_err(de::Error::custom)?;
+                $(
+                    let found = s.chars().count();
+                    if found < $min {
+                        return Err(de::Error::custom(format_args!(
+                            "expected at least {} characters, got {found}", $min
+                        )));
+                    }
+                )?
+                $(
+                    if !$shape(&s) {
+                        return Err(de::Error::custom(format_args!(
+                            "expected a string of the shape {}, got {s:?}", $pattern
+                        )));
+                    }
+                )?
                 Ok(Self(s))
             }
         }
@@ -37,6 +56,8 @@ macro_rules! branded_strings {
                 let doc: &[&str] = &[$($doc),*];
                 let doc: Vec<&str> = doc.iter().map(|l| l.strip_prefix(' ').unwrap_or(l)).collect();
                 let mut schema = json_schema!({ "type": "string", "maxLength": $max });
+                $(schema.insert("minLength".into(), $min.into());)?
+                $(schema.insert("pattern".into(), $pattern.into());)?
                 if !doc.is_empty() {
                     schema.insert("description".into(), doc.join("\n").into());
                 }
@@ -78,7 +99,21 @@ branded_strings!(
     AttachmentId: ID_MAX,
     /// An instant in RFC 3339 form, in UTC, as the service writes it.
     Timestamp: TIMESTAMP_MAX,
+    /// Proof that the service sent a request whole to this client: the service makes one for each
+    /// `requestRead` it sends, for that request, that client, and that read, and an answer that
+    /// approves returns it. The client treats it as opaque and never makes one.
+    ///
+    /// It proves the service sent the full request to that client. It does not prove that a
+    /// person read it: what the client shows, and whether the owner looked, the service cannot
+    /// see. Written in the base64url alphabet, without padding.
+    ApprovalToken: APPROVAL_TOKEN_MAX; min APPROVAL_TOKEN_MIN; shape "^[A-Za-z0-9_-]*$" base64url,
 );
+
+/// Whether `s` is written in the base64url alphabet: `A-Z`, `a-z`, `0-9`, `-`, `_`.
+fn base64url(s: &str) -> bool {
+    s.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
 
 // What a request shows, by who vouches for it. A bot's words are only what it claims: a client
 // shows them as the bot's, never as the app's own. A fact is what the service itself knows and

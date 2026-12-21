@@ -61,6 +61,10 @@ void main() {
           Pong(:final answer) => 'pong ${answer.value}',
         },
     ],
+    'tokenErrors': [
+      for (final name in cases.keys.where((name) => name.startsWith('token')))
+        errorAt(name),
+    ],
     'frameErrors': [
       for (final name in ['frameBoth', 'frameNeither'])
         _errorAt(() => Frame.fromText(text(name))),

@@ -123,7 +123,7 @@ export function describeReply(envelope: ReplyEnvelope): string {
     case "messagesRead":
       return ["messagesRead", ...reply.messages.map(message)].join(" ");
     case "requestRead":
-      return `requestRead ${request(reply.request)}`;
+      return `requestRead ${reply.approvalToken} ${request(reply.request)}`;
     case "commandRejected":
       return `commandRejected ${rejection(reply.reason)}`;
     case "$unknown":
@@ -360,10 +360,11 @@ function reply(value: RequestReply): string {
   switch (value.answer) {
     case "approveOnce":
     case "approveForSession":
+    case "reply":
+      return `${value.answer} ${value.approvalToken}`;
     case "deny":
     case "denyWithNote":
     case "cancelTask":
-    case "reply":
     case "dismiss":
       return value.answer;
     case "$unknown":

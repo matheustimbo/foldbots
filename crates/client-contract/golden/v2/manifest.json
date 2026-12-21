@@ -262,7 +262,7 @@
     },
     "rpl_request_read_run_command": {
       "envelope": "reply",
-      "label": "requestRead request runCommand approveOnce approveForSession deny denyWithNote cancelTask",
+      "label": "requestRead Qm90UmVxdWVzdFRva2VuMDAx request runCommand approveOnce approveForSession deny denyWithNote cancelTask",
       "cases": [
         "lengthBounds",
         "nestedUnion",
@@ -271,7 +271,7 @@
     },
     "rpl_request_read_files": {
       "envelope": "reply",
-      "label": "requestRead request readFiles approveOnce deny",
+      "label": "requestRead Qm90UmVxdWVzdFRva2VuMDAx request readFiles approveOnce deny",
       "cases": [
         "nestedUnion",
         "enum"
@@ -279,7 +279,7 @@
     },
     "rpl_request_read_change_files": {
       "envelope": "reply",
-      "label": "requestRead request changeFiles approveOnce approveForSession deny denyWithNote cancelTask",
+      "label": "requestRead Qm90UmVxdWVzdFRva2VuMDAx request changeFiles approveOnce approveForSession deny denyWithNote cancelTask",
       "cases": [
         "nestedUnion",
         "enum"
@@ -287,14 +287,14 @@
     },
     "rpl_request_read_change_bounds": {
       "envelope": "reply",
-      "label": "requestRead request changeFiles approveOnce approveForSession deny denyWithNote cancelTask",
+      "label": "requestRead Qm90UmVxdWVzdFRva2VuMDAx request changeFiles approveOnce approveForSession deny denyWithNote cancelTask",
       "cases": [
         "integerBounds"
       ]
     },
     "rpl_request_read_permission": {
       "envelope": "reply",
-      "label": "requestRead request appPermission approveOnce approveForSession deny denyWithNote cancelTask",
+      "label": "requestRead Qm90UmVxdWVzdFRva2VuMDAx request appPermission approveOnce approveForSession deny denyWithNote cancelTask",
       "cases": [
         "nestedUnion",
         "null"
@@ -302,7 +302,7 @@
     },
     "rpl_request_read_access": {
       "envelope": "reply",
-      "label": "requestRead request appAccess approveOnce approveForSession cancelTask",
+      "label": "requestRead Qm90UmVxdWVzdFRva2VuMDAx request appAccess approveOnce approveForSession cancelTask",
       "cases": [
         "nestedUnion",
         "null"
@@ -310,7 +310,7 @@
     },
     "rpl_request_read_questions": {
       "envelope": "reply",
-      "label": "requestRead request questions reply dismiss",
+      "label": "requestRead Qm90UmVxdWVzdFRva2VuMDAx request questions reply dismiss",
       "cases": [
         "nestedUnion",
         "enum"
@@ -318,7 +318,7 @@
     },
     "rpl_unknown_request_kind": {
       "envelope": "reply",
-      "label": "requestRead request ?x-unknown-request-kind approveOnce ?x-unknown-approval deny ?x-unknown-refusal",
+      "label": "requestRead Qm90UmVxdWVzdFRva2VuMDAx request ?x-unknown-request-kind approveOnce ?x-unknown-approval deny ?x-unknown-refusal",
       "cases": [
         "unknownUnionMember",
         "unknownEnumValue"
@@ -507,21 +507,28 @@
     },
     "cmd_unknown_fields": {
       "envelope": "command",
-      "label": "answerBotRequest approveOnce",
+      "label": "answerBotRequest approveOnce Qm90UmVxdWVzdFRva2VuMDAx",
       "cases": [
         "unknownField"
       ]
     },
     "cmd_answer_bot_request_approve_once": {
       "envelope": "command",
-      "label": "answerBotRequest approveOnce",
+      "label": "answerBotRequest approveOnce Qm90UmVxdWVzdFRva2VuMDAx",
       "cases": [
         "nestedUnion"
       ]
     },
     "cmd_answer_bot_request_approve_for_session": {
       "envelope": "command",
-      "label": "answerBotRequest approveForSession",
+      "label": "answerBotRequest approveForSession Qm90UmVxdWVzdFRva2VuMDAx",
+      "cases": [
+        "nestedUnion"
+      ]
+    },
+    "cmd_answer_bot_request_approve_once_longest_token": {
+      "envelope": "command",
+      "label": "answerBotRequest approveOnce TkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTkTk",
       "cases": [
         "nestedUnion"
       ]
@@ -549,7 +556,7 @@
     },
     "cmd_answer_bot_request_reply": {
       "envelope": "command",
-      "label": "answerBotRequest reply",
+      "label": "answerBotRequest reply Qm90UmVxdWVzdFRva2VuMDAx",
       "cases": [
         "nestedUnion"
       ]

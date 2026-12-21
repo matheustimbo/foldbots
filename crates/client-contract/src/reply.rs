@@ -7,7 +7,7 @@ use crate::event::{AwayNotice, EventEnvelope};
 use crate::message::{Channel, Message};
 use crate::open::{Member, open_enum};
 use crate::request::{BotRequest, RequestSummary};
-use crate::scalar::{ChannelId, ClientId, CommandId, PersonId, Timestamp, Uint64};
+use crate::scalar::{ApprovalToken, ChannelId, ClientId, CommandId, PersonId, Timestamp, Uint64};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -152,6 +152,10 @@ pub struct MessagesRead {
 #[serde(rename_all = "camelCase")]
 pub struct RequestRead {
     pub request: BotRequest,
+    /// Made by the service for this request, this client, and this read. An answer that approves
+    /// returns it. A token from each read of the request by this client stays good until the
+    /// request ends; one made for another request or another client is not.
+    pub approval_token: ApprovalToken,
 }
 
 /// The service applied the command, or had applied it already.
@@ -184,11 +188,16 @@ open_enum!(
         HelloFirst = "helloFirst",
         /// It names something that does not exist, or that this client cannot see.
         NotFound = "notFound",
-        /// An answer the request does not offer.
+        /// An answer the request does not offer, to a request that still waits.
         NotOffered = "notOffered",
-        /// The request no longer waits: another client, the engine's app, or time ended it.
+        /// The request no longer waits: another client, the engine's app, or time ended it. The
+        /// service says this first: an answer to an ended request gets `requestEnded`, whether
+        /// the request offered that answer or not.
         RequestEnded = "requestEnded",
-        /// An approval from a client whose contract version cannot show the request's detail.
+        /// An approval the service cannot tie to the request shown whole to this client: it
+        /// carries no approval token the service made for this request and this client, or this
+        /// client's contract version cannot show the request's detail. Said after
+        /// `requestEnded` and `notOffered`.
         NotShown = "notShown",
         /// This client used the id before, for another command.
         IdReused = "idReused",

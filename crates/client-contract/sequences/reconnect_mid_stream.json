@@ -415,7 +415,8 @@
             "refusals": [
               "deny"
             ]
-          }
+          },
+          "approvalToken": "UmVhZE9uZVdlYjFSZXFSdW4x"
         }
       }
     },
@@ -474,7 +475,8 @@
           "type": "answerBotRequest",
           "requestId": "req_run",
           "reply": {
-            "answer": "approveOnce"
+            "answer": "approveOnce",
+            "approvalToken": "UmVhZE9uZVdlYjFSZXFSdW4x"
           }
         }
       }

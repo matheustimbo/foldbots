@@ -27,6 +27,7 @@
         "deny",
         "x-unknown-refusal"
       ]
-    }
+    },
+    "approvalToken": "Qm90UmVxdWVzdFRva2VuMDAx"
   }
 }

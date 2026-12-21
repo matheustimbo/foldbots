@@ -1,6 +1,7 @@
 // Writes the differential set of the client contract: frames that differ from a valid one only in
-// how a number, a key, or an escape is written, or in their size or depth, each with what the scan
-// in crates/client-contract/README.md ("The scan") says of it. Rust, TypeScript, and Dart then read
+// how a number, a key, or an escape is written, in their size or depth, or in a string that has a
+// shape, each with what the scan in crates/client-contract/README.md ("The scan") and the shape
+// say of it. Rust, TypeScript, and Dart then read
 // every frame, and `client-contract differential` fails unless all three agree with the rule.
 //
 //   node scripts/client-contract-differential.mjs <cases.json>
@@ -105,6 +106,38 @@ for (const [a, readA] of atoms) {
   }
 }
 
+// ---------- shapes ----------
+
+// A string the contract holds to a shape, written as JSON text, with what it reads as, or null
+// when the JSON itself is refused. Rust checks each shape by hand, TypeScript and Dart with the
+// schema's pattern.
+const BASE64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const outside = [["+", "+"], ["/", "/"], ["=", "="], [" ", " "], ["é", "é"], ["😀", "😀"], ["\\n", "\n"], ["\\u0000", "\u0000"], [".", "."], ["~", "~"]];
+const tokens = new Map();
+for (const length of [0, 1, 21, 22, 23, 64, 127, 128, 129, 200]) {
+  tokens.set(Array.from({ length }, () => pick([...BASE64URL])).join(""), null);
+}
+while (tokens.size < 400) {
+  const length = 18 + Math.floor(random() * 116);
+  const chars = Array.from({ length }, () => {
+    const c = pick([...BASE64URL]);
+    return [c, c];
+  });
+  const roll = random();
+  // An escaped letter reads as the letter: the shape is of what the string reads as.
+  if (roll < 0.2) chars[Math.floor(random() * length)] = ["\\u0041", "A"];
+  else if (roll < 0.55) chars[Math.floor(random() * length)] = pick(outside);
+  tokens.set(chars.map(([t]) => t).join(""), chars.map(([, r]) => r).join(""));
+}
+const tokenTakes = (read) => {
+  const n = [...read].length;
+  return n >= 22 && n <= 128 && [...read].every((c) => BASE64URL.includes(c));
+};
+for (const [text, read] of tokens) {
+  const value = read ?? text;
+  add("shape", "command", `{"commandId":"cmd_diff-0f3a9c2e7b5d0f3a9c","command":{"type":"answerBotRequest","requestId":"req_1","reply":{"answer":"approveOnce","approvalToken":"${text}"}}}`, tokenTakes(value));
+}
+
 // ---------- size and depth ----------
 
 // An unread count with a field no one reads, its text `fill` repeated until the frame takes
@@ -130,4 +163,4 @@ for (const n of [FRAME_DEPTH_MAX - 2, FRAME_DEPTH_MAX - 1]) {
 
 fs.writeFileSync(out, JSON.stringify({ cases }));
 const count = (family) => cases.filter((c) => c.family === family).length;
-console.log(`differential set: ${cases.length} frames: ${count("number")} number spellings, ${count("escape") + count("key")} key and escape arrangements, ${count("size") + count("depth")} of size and depth`);
+console.log(`differential set: ${cases.length} frames: ${count("number")} number spellings, ${count("escape") + count("key")} key and escape arrangements, ${count("shape")} shaped strings, ${count("size") + count("depth")} of size and depth`);

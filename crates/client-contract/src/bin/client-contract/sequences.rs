@@ -39,7 +39,7 @@ pub struct Sequence {
 }
 
 pub fn all() -> Vec<Sequence> {
-    vec![reconnect_mid_stream(), lost_piece()]
+    vec![reconnect_mid_stream(), lost_piece(), approve_with_token()]
 }
 
 fn ch() -> ChannelId {
@@ -286,25 +286,7 @@ fn reconnect_mid_stream() -> Sequence {
         ),
         reply(
             "request-1",
-            Reply::RequestRead(RequestRead {
-                request: BotRequest {
-                    request_id: request.request_id.clone(),
-                    bot_id: bento(),
-                    channel_id: ch(),
-                    opened_at: request.opened_at.clone(),
-                    machine: text("torre"),
-                    title: request.title.clone(),
-                    summary: request.summary.clone(),
-                    reason: None,
-                    detail: RequestDetail::RunCommand(RunCommand {
-                        command: CommandLine("git push origin fix/heic-tile-stack".into()),
-                        directory: None,
-                        destination: list(vec![]),
-                    }),
-                    approvals: list(vec![Approval::ApproveOnce]),
-                    refusals: list(vec![Refusal::Deny]),
-                },
-            }),
+            request_read(&request, "UmVhZE9uZVdlYjFSZXFSdW4x"),
         ),
         receive(108, appended(31, " processors.")),
         receive(109, finished(43)),
@@ -325,7 +307,7 @@ fn reconnect_mid_stream() -> Sequence {
             "answer-1",
             Command::AnswerBotRequest(AnswerBotRequest {
                 request_id: request.request_id.clone(),
-                reply: RequestReply::ApproveOnce,
+                reply: approve_once("UmVhZE9uZVdlYjFSZXFSdW4x"),
             }),
         ),
         receive(
@@ -489,6 +471,134 @@ fn lost_piece() -> Sequence {
         steps,
         None,
     )
+}
+
+/// The client reads the request whole, and approves with the token of that read: accepted. Before
+/// that, an approval with a token another client read: `notShown`. After it, an answer the
+/// request never offered, to the request now ended: `requestEnded`, which the service says first.
+fn approve_with_token() -> Sequence {
+    let request = RequestSummary {
+        request_id: BotRequestId("req_push".into()),
+        bot_id: bento(),
+        channel_id: ch(),
+        opened_at: Timestamp("2026-12-21T07:44:00Z".into()),
+        title: text("May I run this command?"),
+        summary: ClaimedSummary("May I push the HEIC fix?".into()),
+    };
+    let answer = |reply| {
+        Command::AnswerBotRequest(AnswerBotRequest {
+            request_id: request.request_id.clone(),
+            reply,
+        })
+    };
+    let steps = vec![
+        step("connect"),
+        send("hello-1", hello()),
+        reply("hello-1", welcome()),
+        send("state-1", Command::ReadState),
+        reply(
+            "state-1",
+            state_read(State {
+                position: 300,
+                bots: vec![bot("bot_bento", "Bento", BotActivity::AwaitingApproval)],
+                unread: 0,
+                last: asked(),
+                requests: vec![request.clone()],
+                away: None,
+            }),
+        ),
+        // A token the service made for another client's read of this request.
+        send(
+            "answer-1",
+            answer(approve_once("UmVhZE9uZVBob25lMVJlcVB1c2gx")),
+        ),
+        reply("answer-1", rejected(CommandRejection::NotShown)),
+        send(
+            "request-1",
+            Command::ReadRequest(ReadRequest {
+                request_id: request.request_id.clone(),
+            }),
+        ),
+        reply(
+            "request-1",
+            request_read(&request, "UmVhZE9uZVdlYjFSZXFQdXNoMQ"),
+        ),
+        send(
+            "answer-2",
+            answer(approve_once("UmVhZE9uZVdlYjFSZXFQdXNoMQ")),
+        ),
+        receive(
+            301,
+            Event::BotRequestResolved(BotRequestResolved {
+                request_id: request.request_id.clone(),
+                channel_id: ch(),
+                resolution: Resolution::Client(ClientAnswer {
+                    client_id: ClientId("client_web_1".into()),
+                    answer: RequestAnswer::ApproveOnce,
+                }),
+            }),
+        ),
+        reply("answer-2", accepted(false)),
+        // The request offered only approveOnce and deny, and it has ended.
+        send("answer-3", answer(RequestReply::Dismiss)),
+        reply("answer-3", rejected(CommandRejection::RequestEnded)),
+    ];
+    let expected = json!({
+        "clientId": "client_web_1",
+        "position": "301",
+        "ignored": 0,
+        "stale": [],
+        "bots": { "bot_bento": "awaitingApproval" },
+        "channels": {
+            "ch_bento": { "unread": 0, "readUpTo": "m_1", "lastMessageId": "m_1", "page": null },
+        },
+        "requests": [],
+        "away": null,
+        "commands": {
+            id("hello-1").0: "answered",
+            id("state-1").0: "answered",
+            id("answer-1").0: "rejected notShown",
+            id("request-1").0: "answered",
+            id("answer-2").0: "accepted",
+            id("answer-3").0: "rejected requestEnded",
+        },
+    });
+    sequence(
+        "approve_with_token",
+        "An approval with a token another client read gets notShown; the client reads the request and approves with the token of its own read: accepted. An answer the ended request never offered gets requestEnded.",
+        steps,
+        Some(expected),
+    )
+}
+
+fn approve_once(token: &str) -> RequestReply {
+    RequestReply::ApproveOnce(OnceApproval {
+        approval_token: ApprovalToken(token.into()),
+    })
+}
+
+/// The whole request a summary stands for: a command to run, approved once or denied.
+fn request_read(request: &RequestSummary, token: &str) -> Reply {
+    Reply::RequestRead(RequestRead {
+        request: BotRequest {
+            request_id: request.request_id.clone(),
+            bot_id: request.bot_id.clone(),
+            channel_id: request.channel_id.clone(),
+            opened_at: request.opened_at.clone(),
+            machine: text("torre"),
+            title: request.title.clone(),
+            summary: request.summary.clone(),
+            reason: None,
+            detail: RequestDetail::RunCommand(RunCommand {
+                command: CommandLine("git push origin fix/heic-tile-stack".into()),
+                directory: None,
+                destination: list(vec![]),
+            }),
+            approvals: list(vec![Approval::ApproveOnce]),
+            refusals: list(vec![Refusal::Deny]),
+        },
+        approval_token: ApprovalToken(token.into()),
+    })
 }
 
 fn mark_read() -> Command {

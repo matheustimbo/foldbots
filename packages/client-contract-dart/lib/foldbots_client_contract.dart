@@ -49,6 +49,14 @@ String _text(Object? j, String at, int max) {
   return _fits(s, max) ? s : _fail(at, 'expected at most $max characters');
 }
 
+String _shaped(Object? j, String at, int min, int max, RegExp? shape) {
+  final s = _text(j, at, max);
+  if (s.runes.length < min) _fail(at, 'expected at least $min characters');
+  if (shape != null && !shape.hasMatch(s))
+    _fail(at, 'expected a string of the shape ${shape.pattern}');
+  return s;
+}
+
 bool _bool(Object? j, String at) =>
     j is bool ? j : _fail(at, 'expected a boolean');
 int _int(Object? j, String at, int min, int max) => switch (_whole(j)) {
@@ -563,9 +571,17 @@ final class MarkRead extends Command {
 ///
 /// The first answer wins, from whichever client or app it comes. The service answers the client
 /// that won with `commandAccepted`, and sends `botRequestResolved` to every client, which names
-/// the winner by its [`ClientId`](crate::ClientId). A later answer gets `commandRejected` with
-/// `requestEnded`, an answer the request does not offer gets `notOffered`, and an approval of a
-/// detail this client's version does not know gets `notShown`.
+/// the winner by its [`ClientId`](crate::ClientId). Otherwise it answers `commandRejected`, with
+/// the first reason that holds, in this order:
+///
+/// 1. `requestEnded`: the request no longer waits, whatever the answer, offered or not.
+/// 2. `notOffered`: the request does not offer this answer.
+/// 3. `notShown`: an approval without an [`ApprovalToken`](crate::ApprovalToken) the service made
+///    for this request and this client, or of a detail this client's version cannot show.
+///
+/// A client approves only after it read the request with `readRequest`, and returns the token of
+/// that read. The token proves the service sent the whole request to this client; it does not
+/// prove a person read it.
 final class AnswerBotRequest extends Command {
   const AnswerBotRequest({required this.requestId, required this.reply});
   final BotRequestId requestId;
@@ -763,13 +779,17 @@ extension type const BotRequestId(String value) {}
 
 /// What the owner answers to a request, tagged by `answer` with the name of one of the
 /// request's approvals or refusals.
+///
+/// An answer that approves carries the [`ApprovalToken`] of a `requestRead` this client received
+/// for the request; a refusal carries none. The service answers `notShown` to an approval whose
+/// token it did not make for this request and this client.
 sealed class RequestReply {
   const RequestReply();
   factory RequestReply.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     return switch (_tag(o, 'answer', at)) {
-      'approveOnce' => RequestReplyApproveOnce.fromJson(o, at),
-      'approveForSession' => RequestReplyApproveForSession.fromJson(o, at),
+      'approveOnce' => OnceApproval.fromJson(o, at),
+      'approveForSession' => SessionApproval.fromJson(o, at),
       'reply' => Replies.fromJson(o, at),
       'deny' => RequestReplyDeny.fromJson(o, at),
       'denyWithNote' => DenialNote.fromJson(o, at),
@@ -789,38 +809,67 @@ final class RequestReplyUnknown extends RequestReply {
   Map<String, Object?> toJson() => raw;
 }
 
-final class RequestReplyApproveOnce extends RequestReply {
-  const RequestReplyApproveOnce();
-  factory RequestReplyApproveOnce.fromJson(Object? j, [String at = r'$']) {
+/// Allow this once.
+final class OnceApproval extends RequestReply {
+  const OnceApproval({required this.approvalToken});
+  final ApprovalToken approvalToken;
+  factory OnceApproval.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     if (_tag(o, 'answer', at) != 'approveOnce') {
       _fail('$at.answer', 'expected approveOnce');
     }
-    return RequestReplyApproveOnce();
+    return OnceApproval(
+      approvalToken: ApprovalToken(
+        _shaped(
+          _need(o, 'approvalToken', at),
+          '$at.approvalToken',
+          22,
+          128,
+          ApprovalToken.shape,
+        ),
+      ),
+    );
   }
   @override
-  Map<String, Object?> toJson() => {'answer': 'approveOnce'};
+  Map<String, Object?> toJson() => {
+    'answer': 'approveOnce',
+    'approvalToken': approvalToken.value,
+  };
 }
 
-final class RequestReplyApproveForSession extends RequestReply {
-  const RequestReplyApproveForSession();
-  factory RequestReplyApproveForSession.fromJson(
-    Object? j, [
-    String at = r'$',
-  ]) {
+/// Allow this and the same again until the bot's session ends.
+final class SessionApproval extends RequestReply {
+  const SessionApproval({required this.approvalToken});
+  final ApprovalToken approvalToken;
+  factory SessionApproval.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     if (_tag(o, 'answer', at) != 'approveForSession') {
       _fail('$at.answer', 'expected approveForSession');
     }
-    return RequestReplyApproveForSession();
+    return SessionApproval(
+      approvalToken: ApprovalToken(
+        _shaped(
+          _need(o, 'approvalToken', at),
+          '$at.approvalToken',
+          22,
+          128,
+          ApprovalToken.shape,
+        ),
+      ),
+    );
   }
   @override
-  Map<String, Object?> toJson() => {'answer': 'approveForSession'};
+  Map<String, Object?> toJson() => {
+    'answer': 'approveForSession',
+    'approvalToken': approvalToken.value,
+  };
 }
 
-/// One reply per question, in the order of the request's questions.
+/// One reply per question, in the order of the request's questions. Replying approves, so it
+/// carries the approval token.
 final class Replies extends RequestReply {
-  const Replies({required this.replies});
+  const Replies({required this.approvalToken, required this.replies});
+  final ApprovalToken approvalToken;
   final List<QuestionReply> replies;
   factory Replies.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
@@ -828,6 +877,15 @@ final class Replies extends RequestReply {
       _fail('$at.answer', 'expected reply');
     }
     return Replies(
+      approvalToken: ApprovalToken(
+        _shaped(
+          _need(o, 'approvalToken', at),
+          '$at.approvalToken',
+          22,
+          128,
+          ApprovalToken.shape,
+        ),
+      ),
       replies: [
         for (final (i0, x0) in _list(
           _need(o, 'replies', at),
@@ -841,6 +899,7 @@ final class Replies extends RequestReply {
   @override
   Map<String, Object?> toJson() => {
     'answer': 'reply',
+    'approvalToken': approvalToken.value,
     'replies': [for (final x0 in replies) x0.toJson()],
   };
 }
@@ -896,6 +955,18 @@ final class RequestReplyDismiss extends RequestReply {
   }
   @override
   Map<String, Object?> toJson() => {'answer': 'dismiss'};
+}
+
+/// Proof that the service sent a request whole to this client: the service makes one for each
+/// `requestRead` it sends, for that request, that client, and that read, and an answer that
+/// approves returns it. The client treats it as opaque and never makes one.
+///
+/// It proves the service sent the full request to that client. It does not prove that a
+/// person read it: what the client shows, and whether the owner looked, the service cannot
+/// see. Written in the base64url alphabet, without padding.
+extension type const ApprovalToken(String value) {
+  /// The shape every value has, as the schema writes it.
+  static final shape = RegExp(r'^[A-Za-z0-9_-]*$');
 }
 
 final class QuestionReply {
@@ -2713,8 +2784,13 @@ final class MessagesRead extends Reply {
 /// An open request, whole, in answer to `readRequest`. A request never changes, so it needs no
 /// position: the client holds it until `botRequestResolved`.
 final class RequestRead extends Reply {
-  const RequestRead({required this.request});
+  const RequestRead({required this.request, required this.approvalToken});
   final BotRequest request;
+
+  /// Made by the service for this request, this client, and this read. An answer that approves
+  /// returns it. A token from each read of the request by this client stays good until the
+  /// request ends; one made for another request or another client is not.
+  final ApprovalToken approvalToken;
   factory RequestRead.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     if (_tag(o, 'type', at) != 'requestRead') {
@@ -2722,12 +2798,22 @@ final class RequestRead extends Reply {
     }
     return RequestRead(
       request: BotRequest.fromJson(_need(o, 'request', at), '$at.request'),
+      approvalToken: ApprovalToken(
+        _shaped(
+          _need(o, 'approvalToken', at),
+          '$at.approvalToken',
+          22,
+          128,
+          ApprovalToken.shape,
+        ),
+      ),
     );
   }
   @override
   Map<String, Object?> toJson() => {
     'type': 'requestRead',
     'request': request.toJson(),
+    'approvalToken': approvalToken.value,
   };
 }
 
@@ -3527,13 +3613,18 @@ enum CommandRejectionKnown implements CommandRejection {
   /// It names something that does not exist, or that this client cannot see.
   notFound('notFound'),
 
-  /// An answer the request does not offer.
+  /// An answer the request does not offer, to a request that still waits.
   notOffered('notOffered'),
 
-  /// The request no longer waits: another client, the engine's app, or time ended it.
+  /// The request no longer waits: another client, the engine's app, or time ended it. The
+  /// service says this first: an answer to an ended request gets `requestEnded`, whether
+  /// the request offered that answer or not.
   requestEnded('requestEnded'),
 
-  /// An approval from a client whose contract version cannot show the request's detail.
+  /// An approval the service cannot tie to the request shown whole to this client: it
+  /// carries no approval token the service made for this request and this client, or this
+  /// client's contract version cannot show the request's detail. Said after
+  /// `requestEnded` and `notOffered`.
   notShown('notShown'),
 
   /// This client used the id before, for another command.

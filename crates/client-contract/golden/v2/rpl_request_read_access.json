@@ -24,6 +24,7 @@
       "refusals": [
         "cancelTask"
       ]
-    }
+    },
+    "approvalToken": "Qm90UmVxdWVzdFRva2VuMDAx"
   }
 }

@@ -87,7 +87,11 @@ pub fn reply(envelope: &ReplyEnvelope) -> String {
             words.extend(read.messages.iter().map(message));
             words.join(" ")
         }
-        Reply::RequestRead(read) => format!("requestRead {}", request(&read.request)),
+        Reply::RequestRead(read) => format!(
+            "requestRead {} {}",
+            read.approval_token.0,
+            request(&read.request)
+        ),
         Reply::CommandAccepted(_) => "commandAccepted".into(),
         Reply::CommandRejected(rejected) => {
             format!("commandRejected {}", rejection(&rejected.reason))
@@ -257,12 +261,12 @@ fn answer(answer: &RequestAnswer) -> String {
 
 fn request_reply(reply: &RequestReply) -> String {
     match reply {
-        RequestReply::ApproveOnce => "approveOnce".into(),
-        RequestReply::ApproveForSession => "approveForSession".into(),
+        RequestReply::ApproveOnce(a) => format!("approveOnce {}", a.approval_token.0),
+        RequestReply::ApproveForSession(a) => format!("approveForSession {}", a.approval_token.0),
         RequestReply::Deny => "deny".into(),
         RequestReply::DenyWithNote(_) => "denyWithNote".into(),
         RequestReply::CancelTask => "cancelTask".into(),
-        RequestReply::Reply(_) => "reply".into(),
+        RequestReply::Reply(r) => format!("reply {}", r.approval_token.0),
         RequestReply::Dismiss => "dismiss".into(),
         RequestReply::Unknown(raw) => unknown(raw, "answer"),
     }

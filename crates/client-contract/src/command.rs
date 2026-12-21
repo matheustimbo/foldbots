@@ -126,9 +126,17 @@ pub struct MarkRead {
 ///
 /// The first answer wins, from whichever client or app it comes. The service answers the client
 /// that won with `commandAccepted`, and sends `botRequestResolved` to every client, which names
-/// the winner by its [`ClientId`](crate::ClientId). A later answer gets `commandRejected` with
-/// `requestEnded`, an answer the request does not offer gets `notOffered`, and an approval of a
-/// detail this client's version does not know gets `notShown`.
+/// the winner by its [`ClientId`](crate::ClientId). Otherwise it answers `commandRejected`, with
+/// the first reason that holds, in this order:
+///
+/// 1. `requestEnded`: the request no longer waits, whatever the answer, offered or not.
+/// 2. `notOffered`: the request does not offer this answer.
+/// 3. `notShown`: an approval without an [`ApprovalToken`](crate::ApprovalToken) the service made
+///    for this request and this client, or of a detail this client's version cannot show.
+///
+/// A client approves only after it read the request with `readRequest`, and returns the token of
+/// that read. The token proves the service sent the whole request to this client; it does not
+/// prove a person read it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AnswerBotRequest {

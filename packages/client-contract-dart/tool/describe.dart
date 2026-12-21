@@ -56,7 +56,7 @@ String describeReply(ReplyEnvelope envelope) => switch (envelope.reply) {
     'messagesRead',
     ...messages.map(_message),
   ].join(' '),
-  RequestRead(:final request) => 'requestRead ${_request(request)}',
+  RequestRead(:final approvalToken, :final request) => 'requestRead ${approvalToken.value} ${_request(request)}',
   CommandAccepted() => 'commandAccepted',
   CommandRejected(:final reason) => 'commandRejected ${_rejection(reason)}',
   ReplyUnknown(:final raw) => _unknown(raw, 'type'),
@@ -188,12 +188,12 @@ String _answer(RequestAnswer answer) => switch (answer) {
 };
 
 String _reply(RequestReply reply) => switch (reply) {
-  RequestReplyApproveOnce() => 'approveOnce',
-  RequestReplyApproveForSession() => 'approveForSession',
+  OnceApproval(:final approvalToken) => 'approveOnce ${approvalToken.value}',
+  SessionApproval(:final approvalToken) => 'approveForSession ${approvalToken.value}',
   RequestReplyDeny() => 'deny',
   DenialNote() => 'denyWithNote',
   RequestReplyCancelTask() => 'cancelTask',
-  Replies() => 'reply',
+  Replies(:final approvalToken) => 'reply ${approvalToken.value}',
   RequestReplyDismiss() => 'dismiss',
   RequestReplyUnknown(:final raw) => _unknown(raw, 'answer'),
 };

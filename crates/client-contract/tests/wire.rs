@@ -442,3 +442,58 @@ fn an_unknown_member_is_kept_within_its_bound() {
         EventEnvelope::from_text(&text).expect_err(refused);
     }
 }
+
+/// An answer that approves carries the token of a read: 22 to 128 characters of base64url. A
+/// refusal carries none.
+#[test]
+fn an_approval_carries_the_token_of_a_read() {
+    let answer = |reply: &str| {
+        command_from_text(&format!(
+            r#"{{"commandId":"cmd_token-0f3a9c2e7b5d0f3a9c","command":{{"type":"answerBotRequest","requestId":"req_1","reply":{reply}}}}}"#
+        ))
+    };
+    let token = "Qm90UmVxdWVzdFRva2VuMDAx";
+    for kind in ["approveOnce", "approveForSession"] {
+        let taken = answer(&format!(
+            r#"{{"answer":"{kind}","approvalToken":"{token}"}}"#
+        ));
+        assert!(taken.is_ok(), "{kind}: {taken:?}");
+        assert!(
+            answer(&format!(r#"{{"answer":"{kind}"}}"#)).is_err(),
+            "{kind} without a token"
+        );
+    }
+    let replies = r#""replies":[{"chosen":["Bug"]}]"#;
+    assert!(
+        answer(&format!(
+            r#"{{"answer":"reply",{replies},"approvalToken":"{token}"}}"#
+        ))
+        .is_ok()
+    );
+    assert!(answer(&format!(r#"{{"answer":"reply",{replies}}}"#)).is_err());
+    assert!(
+        answer(r#"{"answer":"deny"}"#).is_ok(),
+        "a refusal needs no token"
+    );
+    let shortest = &token[..22];
+    let longest = "A-_z".repeat(32);
+    for good in [shortest, longest.as_str()] {
+        let taken = answer(&format!(
+            r#"{{"answer":"approveOnce","approvalToken":"{good}"}}"#
+        ));
+        assert!(taken.is_ok(), "{good}: {taken:?}");
+    }
+    let too_long = "A".repeat(129);
+    for bad in [
+        &token[..21],
+        too_long.as_str(),
+        "Qm90UmVxdWVzdFRva2VuMDAx=",
+        "Qm90UmVxdWVzdFRva2VuMDA+",
+        "Qm90UmVxdWVzdFRva2VuMDAé",
+    ] {
+        let refused = answer(&format!(
+            r#"{{"answer":"approveOnce","approvalToken":"{bad}"}}"#
+        ));
+        assert!(refused.is_err(), "{bad} was taken");
+    }
+}

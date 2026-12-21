@@ -5,6 +5,7 @@
     "requestId": "req_run",
     "reply": {
       "answer": "approveOnce",
+      "approvalToken": "Qm90UmVxdWVzdFRva2VuMDAx",
       "x-unknown-reply-field": {
         "minutes": 30
       }
