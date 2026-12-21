@@ -464,15 +464,18 @@ mod tests {
         }
     }
 
-    /// A stand-in for bubblewrap that records its environment, its standard input, and where its
-    /// output goes.
+    /// A stand-in for bubblewrap that records whether its environment holds anything but what a
+    /// shell adds, its standard input, and where its output goes. It never writes a value from
+    /// its environment.
     fn recorder(scratch: &crate::test_support::Scratch) -> PathBuf {
         let script = scratch.path("bwrap");
         let out = scratch.path("recorded");
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\n/usr/bin/env > {o}.env\n/usr/bin/timeout 3 /usr/bin/cat > {o}.stdin\n\
+                "#!/bin/sh\nif /usr/bin/env | /usr/bin/grep -q -v -E '^(PWD|SHLVL|_)='; \
+                 then echo dirty; else echo clean; fi > {o}.env\n\
+                 /usr/bin/timeout 3 /usr/bin/cat > {o}.stdin\n\
                  /usr/bin/readlink /proc/$$/fd/1 /proc/$$/fd/2 > {o}.stdio\n",
                 o = out.display()
             ),
@@ -497,11 +500,9 @@ mod tests {
             std::fs::read(fixture.scratch.path(&format!("recorded.{ext}"))).expect("recorded")
         };
         assert_eq!(read("stdin"), crate::filter::program());
-        let env = String::from_utf8(read("env")).expect("text");
-        let names: Vec<&str> = env.lines().filter_map(|l| l.split('=').next()).collect();
         assert!(
-            names.iter().all(|n| matches!(*n, "PWD" | "SHLVL" | "_")),
-            "bubblewrap started with {names:?}"
+            read("env") == b"clean\n",
+            "bubblewrap started with variables of the test's environment"
         );
         assert_eq!(read("stdio"), b"/dev/null\n/dev/null\n");
     }

@@ -405,3 +405,14 @@ fn a_read_only_path_that_holds_a_socket_is_refused() {
         );
     }
 }
+
+#[test]
+fn debug_names_the_variables_and_hides_their_values() {
+    let scratch = Scratch::new();
+    let value = "a-lab-made-value-for-debug";
+    let jail = check(&scratch, |s| s.env.push(("LAB_TOKEN".into(), value.into()))).expect("valid");
+    for shown in [format!("{:?}", jail.spec), format!("{jail:?}")] {
+        assert!(shown.contains("LAB_TOKEN"), "the name is missing");
+        assert!(!shown.contains(value), "Debug shows an environment value");
+    }
+}

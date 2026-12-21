@@ -35,6 +35,8 @@ const RUN_LIMIT: Duration = Duration::from_secs(90);
 /// Where the jail shows the project: never its host path, so an argv that names the host path
 /// came from outside the jail.
 const PROJECT_INSIDE: &str = "/srv/foldbots-lab-project";
+/// The only variables the lab passes on from the environment it was started in.
+const LAB_VARIABLES: [&str; 2] = ["JAIL_LAB_MUTATION", "JAIL_LAB_FAIL"];
 
 fn main() {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -71,12 +73,19 @@ fn in_lab_keyring(args: &[OsString]) -> Result<(), String> {
         return Ok(());
     }
     let exe = std::env::current_exe().map_err(|e| format!("this test's own path: {e}"))?;
-    let error = Command::new(KEYCTL)
+    let mut command = Command::new(KEYCTL);
+    command
         .args(["session", "-"])
         .arg(exe)
         .args(args)
-        .env(IN_LAB_KEYRING, "1")
-        .exec();
+        .env_clear()
+        .env(IN_LAB_KEYRING, "1");
+    for name in LAB_VARIABLES {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    let error = command.exec();
     Err(format!("cannot start a lab session keyring: {error}"))
 }
 

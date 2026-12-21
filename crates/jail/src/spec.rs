@@ -1,6 +1,7 @@
 //! What a jail holds, and the checks that turn a [`Spec`] into a [`Jail`].
 
 use std::ffi::OsString;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::error::JailError;
@@ -11,7 +12,9 @@ use crate::paths::{
 use crate::system::{self, SystemMount};
 
 /// Everything a jail holds. [`Jail::new`] checks it.
-#[derive(Debug, Clone)]
+///
+/// Its `Debug` names the environment's variables and hides their values.
+#[derive(Clone)]
 pub struct Spec {
     /// The project folder, read-write.
     pub project: Project,
@@ -85,10 +88,27 @@ impl ProjectSource {
 }
 
 /// A checked [`Spec`]. [`Jail::args`] turns it into bubblewrap's arguments.
+///
+/// Its `Debug` hides the environment's values, as [`Spec`]'s does.
 #[derive(Debug, Clone)]
 pub struct Jail {
     pub(crate) spec: Spec,
     pub(crate) system: Vec<SystemMount>,
+}
+
+impl fmt::Debug for Spec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<&str> = self.env.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("Spec")
+            .field("project", &self.project)
+            .field("state", &self.state)
+            .field("socket_dir", &self.socket_dir)
+            .field("read_only", &self.read_only)
+            .field("env", &format_args!("{names:?} (values hidden)"))
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .finish()
+    }
 }
 
 impl Jail {

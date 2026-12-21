@@ -300,6 +300,7 @@ fn converse_unix(mut stream: UnixStream, name: &str) -> Result<String, String> {
 fn run_tool(program: &str, args: &[&str]) -> Result<String, String> {
     let output = Command::new(program)
         .args(args)
+        .env_clear()
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("{program}: {e}"))?;

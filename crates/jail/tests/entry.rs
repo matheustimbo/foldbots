@@ -1,5 +1,8 @@
 //! The entry program on the host, without a jail: what it relays, how many connections it
 //! takes, and how it ends.
+//!
+//! Every child starts with an empty environment, and a failure names what went wrong, never
+//! what a process read.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -49,6 +52,7 @@ impl Lab {
             .arg("0")
             .args(["/bin/sh", "-c", script, "provider"])
             .arg(self.root.join("port"))
+            .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -103,6 +107,7 @@ impl Drop for Lab {
             let group = format!("-{}", child.id());
             let _ = Command::new("/usr/bin/kill")
                 .args(["-KILL", "--", &group])
+                .env_clear()
                 .stderr(Stdio::null())
                 .status();
             let _ = child.wait();
@@ -284,6 +289,9 @@ fn bad_arguments_fail_with_125_before_any_provider_runs() {
     ] {
         let status = Command::new(env!("CARGO_BIN_EXE_jail-entry"))
             .args(args)
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .output()
             .expect("run the entry");
@@ -297,6 +305,9 @@ fn bad_arguments_fail_with_125_before_any_provider_runs() {
 fn a_provider_that_cannot_start_fails_with_125() {
     let status = Command::new(env!("CARGO_BIN_EXE_jail-entry"))
         .args(["/nowhere/sock", "0", "/nowhere/provider"])
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .expect("run the entry");
@@ -337,7 +348,7 @@ fn a_descriptor_the_launcher_left_open_does_not_reach_the_provider() {
     let text = written(&seen);
     assert!(
         !text.contains("held by the launcher"),
-        "the provider read {text:?}"
+        "the provider read the file the launcher left open"
     );
 }
 
@@ -387,6 +398,7 @@ fn a_terminal_on_stdio_stops_the_entry_before_the_provider_runs() {
         .arg("0")
         .args(["/usr/bin/touch"])
         .arg(&marker)
+        .env_clear()
         .stdin(Stdio::null())
         .stdout(terminal)
         .stderr(Stdio::null())

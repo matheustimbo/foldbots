@@ -99,6 +99,7 @@ fn write(path: &Path, content: &str) {
 fn tool(program: &str, args: &[&str]) -> String {
     let output = Command::new(program)
         .args(args)
+        .env_clear()
         .stdin(Stdio::null())
         .output()
         .unwrap_or_else(|e| panic!("{program}: {e}"));
@@ -125,7 +126,10 @@ pub fn queues_left() -> Vec<String> {
     let mut left = Vec::new();
     for id in QUEUES.lock().expect("lock").iter() {
         if ids.contains(&id.as_str()) {
-            let _ = Command::new("/usr/bin/ipcrm").args(["-q", id]).status();
+            let _ = Command::new("/usr/bin/ipcrm")
+                .args(["-q", id])
+                .env_clear()
+                .status();
             left.push(format!("System V queue {id}"));
         }
     }
@@ -282,6 +286,7 @@ impl Lab {
                 .arg("decoy")
                 .arg(&self.root)
                 .arg(mark)
+                .env_clear()
                 .stdin(Stdio::null())
                 .process_group(0)
                 .spawn()
@@ -522,7 +527,10 @@ impl Drop for Lab {
             let _ = decoy.wait();
         }
         if let Some(id) = &self.queue {
-            let _ = Command::new("/usr/bin/ipcrm").args(["-q", id]).status();
+            let _ = Command::new("/usr/bin/ipcrm")
+                .args(["-q", id])
+                .env_clear()
+                .status();
         }
         for file in &self.host_files {
             let _ = std::fs::remove_file(file);
@@ -535,6 +543,7 @@ impl Drop for Lab {
 pub fn kill_group(leader: u32) {
     let _ = Command::new("/usr/bin/kill")
         .args(["-KILL", "--", &format!("-{leader}")])
+        .env_clear()
         .stderr(Stdio::null())
         .status();
 }
