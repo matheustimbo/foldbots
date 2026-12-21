@@ -130,7 +130,7 @@ fn the_owners_pre_push_hook_does_not_run() {
     let canary = lab.canary_script();
     let hooks = lab.owner_git.join("hooks");
     std::fs::create_dir_all(&hooks).expect("hooks");
-    std::fs::copy(&canary, hooks.join("pre-push")).expect("hook");
+    support::copy_script(&canary, &hooks.join("pre-push"));
     let published = lab
         .publish("work", &commit, "origin", TARGET, false)
         .expect("publish");

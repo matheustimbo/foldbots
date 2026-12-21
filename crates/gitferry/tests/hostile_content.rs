@@ -215,7 +215,7 @@ fn the_owners_own_hooks_and_fsmonitor_stay_off() {
     let hooks = lab.owner_git.join("hooks");
     std::fs::create_dir_all(&hooks).expect("hooks");
     for hook in ["reference-transaction", "post-index-change", "pre-auto-gc"] {
-        std::fs::copy(&canary, hooks.join(hook)).expect("hook");
+        support::copy_script(&canary, &hooks.join(hook));
     }
     let config = lab.owner_git.join("config");
     let mut text = std::fs::read_to_string(&config).expect("config");

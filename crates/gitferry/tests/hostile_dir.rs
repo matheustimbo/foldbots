@@ -66,7 +66,7 @@ fn config_core_hooks_path() {
     let lab = Lab::new();
     let hooks = lab.root.join("evil-hooks");
     std::fs::create_dir(&hooks).expect("mkdir");
-    std::fs::copy(lab.canary_script(), hooks.join("reference-transaction")).expect("hook");
+    support::copy_script(&lab.canary_script(), &hooks.join("reference-transaction"));
     let tip = lab.bot_commit("work", &[("a", b"a\n")]);
     let path = lab.bot.join("config");
     let mut text = std::fs::read_to_string(&path).expect("config");
@@ -88,11 +88,10 @@ fn config_core_hooks_path() {
 fn hooks_in_the_bots_hooks_folder() {
     let lab = Lab::new();
     std::fs::create_dir_all(lab.bot.join("hooks")).expect("mkdir");
-    std::fs::copy(
-        lab.canary_script(),
-        lab.bot.join("hooks/reference-transaction"),
-    )
-    .expect("hook");
+    support::copy_script(
+        &lab.canary_script(),
+        &lab.bot.join("hooks/reference-transaction"),
+    );
     let tip = lab.bot_commit("work", &[("a", b"a\n")]);
     // `bot_commit` ran the bot's own git, which ran the hook: that is the bot's business.
     std::fs::remove_file(&lab.canary).ok();

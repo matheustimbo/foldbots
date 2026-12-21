@@ -2,7 +2,6 @@
 //! outside.
 
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 
 use super::{Lab, changes};
@@ -87,12 +86,10 @@ impl Lab {
     /// arguments, then the lab's git.
     pub fn wrap_git(&mut self, body: &str) {
         let script = self.root.join("bin/wrapped-git");
-        std::fs::write(
+        super::write_script(
             &script,
-            format!("#!/bin/sh\n{body}\nexec '{}' \"$@\"\n", self.git.display()),
-        )
-        .expect("script");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            &format!("#!/bin/sh\n{body}\nexec '{}' \"$@\"\n", self.git.display()),
+        );
         self.tool_git = script;
     }
 

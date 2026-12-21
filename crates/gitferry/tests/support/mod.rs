@@ -341,15 +341,13 @@ impl Lab {
 
     pub fn canary_script(&self) -> PathBuf {
         let script = self.root.join("bin/canary");
-        std::fs::write(
+        write_script(
             &script,
-            format!(
+            &format!(
                 "#!/bin/sh\necho ran >> '{}'\nexit 0\n",
                 self.canary.display()
             ),
-        )
-        .expect("script");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        );
         script
     }
 
@@ -508,6 +506,28 @@ impl Lab {
             .next()
             .is_none()
     }
+}
+
+/// Writes the program `text` at `path`, executable. A file this process writes can be held open
+/// for writing, for a moment, by a child another test forks meanwhile, and running it then fails
+/// with "text file busy": the program is copied in place by `cp`, whose descriptor no child here
+/// inherits.
+pub fn write_script(path: &Path, text: &str) {
+    let draft = path.with_extension("draft");
+    std::fs::write(&draft, text).expect("script");
+    copy_script(&draft, path);
+}
+
+/// Copies the program at `from` to `to`, executable, by `cp`: see [`write_script`].
+pub fn copy_script(from: &Path, to: &Path) {
+    let copied = Command::new("/bin/cp")
+        .arg(from)
+        .arg(to)
+        .env_clear()
+        .status()
+        .expect("cp");
+    assert!(copied.success(), "cp");
+    std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o755)).expect("chmod");
 }
 
 pub fn branch_name(name: &str) -> BranchName {

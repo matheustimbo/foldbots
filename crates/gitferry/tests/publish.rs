@@ -3,7 +3,6 @@
 
 mod support;
 
-use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
 use gitferry::Error;
@@ -16,8 +15,7 @@ fn remote_hook(lab: &Lab, body: &str) {
     let hooks = lab.remote.join("hooks");
     std::fs::create_dir_all(&hooks).expect("hooks");
     let hook = hooks.join("pre-receive");
-    std::fs::write(&hook, format!("#!/bin/sh\n{body}\n")).expect("hook");
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    support::write_script(&hook, &format!("#!/bin/sh\n{body}\n"));
 }
 
 fn remote_tip(lab: &Lab, target: &str) -> Option<String> {

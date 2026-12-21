@@ -69,21 +69,18 @@ fn a_symbolic_ref_inside_refs_heads_is_followed() {
 
 #[test]
 fn a_git_older_than_the_one_measured_is_not_run() {
-    use std::os::unix::fs::PermissionsExt;
     let lab = Lab::new();
     lab.bot_commit("work", &[("a", b"a\n")]);
     let old = lab.root.join("bin/old-git");
     let canary = lab.canary.display();
-    std::fs::write(
+    support::write_script(
         &old,
-        format!(
+        &format!(
             "#!/bin/sh\nfor a; do last=$a; done\n\
              [ \"$last\" = version ] && {{ echo 'git version 2.42.4'; exit 0; }}\n\
              echo ran >> '{canary}'\nexit 1\n"
         ),
-    )
-    .expect("script");
-    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    );
     let mut settings = lab.settings();
     settings.git = old;
     let branch = broker::BranchName::parse("work").expect("branch");
