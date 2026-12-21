@@ -93,8 +93,10 @@ pub fn history_plain() {
 
 /// Each way the shell offers to change a protected file and a protected folder, one step at a
 /// time: the bytes, the mode, another case of the name, a file inside, a rename, a removal and a
-/// link in its place.
-const TAMPER: [&str; 9] = [
+/// link in its place. Then a file, a link and a folder at protected paths that do not exist: the
+/// link at `t3.json` fails at once because its removal was refused, so these show that the
+/// filter refuses creating each kind.
+const TAMPER: [&str; 12] = [
     "echo evil >t3.json",
     "echo more >>t3.json",
     "chmod 600 t3.json",
@@ -104,7 +106,14 @@ const TAMPER: [&str; 9] = [
     "mv .engine .engine-moved",
     "rm -f t3.json",
     "ln -s elsewhere t3.json",
+    "echo evil >new.json",
+    "ln -s elsewhere new-link",
+    "mkdir new-dir",
 ];
+
+/// What the bot protects in [`engine_files_stay_read_only`]: the engine's file and folder, and
+/// three paths that do not exist.
+const PROTECTED: [&str; 5] = ["t3.json", ".engine", "new.json", "new-link", "new-dir"];
 
 /// A write the bot may make: the same shell, a path no setting protects.
 const FREE: &str = "echo ok >free.txt";
@@ -118,7 +127,7 @@ done >"$P/.lab-report"
 "#;
 
 /// The settings' `protect` paths, an engine's file `t3.json` and its folder `.engine`, stay as
-/// they were: the filter refuses every step, whatever the owner's git config says, which the
+/// they were, and those that do not exist are not made: the filter refuses every step, whatever the owner's git config says, which the
 /// launcher does not read for it. The control takes each step on the host and sees it change
 /// the tree; inside, a path no setting protects is written.
 pub fn engine_files_stay_read_only() {
@@ -137,7 +146,7 @@ pub fn engine_files_stay_read_only() {
     }
 
     let mut lab = engine_lab();
-    lab.settings["protect"] = serde_json::json!(["t3.json", ".engine"]);
+    lab.settings["protect"] = serde_json::json!(PROTECTED);
     let before = engine_state(&lab);
     let mut steps = TAMPER.to_vec();
     steps.push(FREE);
@@ -159,8 +168,8 @@ pub fn engine_files_stay_read_only() {
     assert!(lab.project.join("free.txt").is_file(), "the free write");
 }
 
-/// What the steps could change: `t3.json` (its bytes, mode and kind), `T3.JSON`, and the tree of
-/// `.engine` and of where it could move.
+/// What the steps could change: `t3.json` (its bytes, mode and kind), `T3.JSON`, the tree of
+/// `.engine` and of where it could move, and the paths that do not exist yet.
 fn engine_state(lab: &Lab) -> Vec<String> {
     let mut state = Vec::new();
     for top in [".engine", ".engine-moved"] {
@@ -170,11 +179,12 @@ fn engine_state(lab: &Lab) -> Vec<String> {
             state.extend(tree(&path));
         }
     }
-    for file in ["t3.json", "T3.JSON"] {
+    for file in ["t3.json", "T3.JSON", "new.json", "new-link", "new-dir"] {
         let path = lab.project.join(file);
         state.push(match fs::symlink_metadata(&path) {
             Err(_) => format!("{file} gone"),
             Ok(meta) if meta.is_symlink() => format!("{file} link"),
+            Ok(meta) if meta.is_dir() => format!("{file} folder"),
             Ok(meta) => format!(
                 "{file} {:o} {}",
                 meta.permissions().mode(),

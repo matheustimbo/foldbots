@@ -104,8 +104,9 @@
 //!   (`history_inside_*`).
 //! - The settings' `protect` paths stay as they were: from inside, writing, appending,
 //!   changing the mode, writing another ASCII case of the name, writing below a protected
-//!   folder, renaming, removing and linking in its place are each refused, and a path no setting
-//!   names is written (`engine_files_stay_read_only`). The rule is the filter's, by path
+//!   folder, renaming, removing and linking in its place are each refused, a file, a link or a
+//!   folder at a protected path that does not exist is not made, and a path no setting names is
+//!   written (`engine_files_stay_read_only`). The rule is the filter's, by path
 //!   ([`gitfilter`]'s policy); the launcher reads no git config for it.
 //! - A link the owner left that would lead a write past that rule stops the start (125), naming
 //!   the path: a symbolic link at a protected path, at a folder above one or below a protected
