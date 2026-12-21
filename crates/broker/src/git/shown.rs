@@ -157,6 +157,8 @@ mod tests {
             assert!(path.starts_with("d/d/"), "{path}");
             assert!(path.ends_with(name), "{path}");
             assert!(path.contains('\u{2026}'), "{path}");
+            // After the cut, the last part alone: the rest of the room goes to the start.
+            assert_eq!(path.split('\u{2026}').nth(1), Some(name), "{path}");
         }
         assert_ne!(shown[0], shown[1]);
         // A last part longer than the bound shows its own end.

@@ -423,6 +423,7 @@ mod tests {
             " .gitattributes",
             "gitatt~1x",
             "gi7d29~0",
+            "gi7d29~12",
             "xi7d29~1",
             "gi7d29~123",
             "lfz~1",

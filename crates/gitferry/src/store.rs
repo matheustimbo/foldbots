@@ -365,14 +365,19 @@ mod tests {
         staged(&checking);
         die(checking);
         // Not this crate's to remove: a live import's folder, a folder with no list, a pack
-        // nobody listed, and a listed name that is not a pack's.
+        // nobody listed, and listed names that are not a pack's.
         let live = Staging::new(&objects).expect("staging");
         staged(&live);
         std::fs::create_dir(objects.join("foldbots-incoming-unlisted")).expect("mkdir");
         std::fs::write(pack.join("pack-cc.pack"), "theirs").expect("write");
         let odd = objects.join("foldbots-incoming-odd");
         std::fs::create_dir(&odd).expect("mkdir");
-        std::fs::write(odd.join(MOVED), "../config\npack-zz.pack\npack-cc.pack.x\n").expect("w");
+        std::fs::write(
+            odd.join(MOVED),
+            "../config\npack-zz.pack\npack-cc.pack.x\npack-ee.keep\n",
+        )
+        .expect("w");
+        std::fs::write(pack.join("pack-ee.keep"), "").expect("write");
         std::fs::write(objects.join("config"), "").expect("write");
         let live_path = live.path().to_owned();
 
@@ -390,7 +395,13 @@ mod tests {
 
         assert_eq!(
             listing(&pack),
-            ["pack-aa.idx", "pack-aa.pack", "pack-aa.rev", "pack-cc.pack"]
+            [
+                "pack-aa.idx",
+                "pack-aa.pack",
+                "pack-aa.rev",
+                "pack-cc.pack",
+                "pack-ee.keep"
+            ]
         );
         let mut folders: Vec<String> = listing(&objects)
             .into_iter()

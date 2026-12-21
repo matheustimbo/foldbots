@@ -216,6 +216,22 @@ fn a_kill_during_the_update_leaves_the_branch_locked_until_the_owner_clears_it()
 }
 
 #[test]
+fn a_lock_taken_just_before_the_update_is_locked_and_stays() {
+    let mut lab = Lab::new();
+    lab.bot_commit("work", &[("a", b"a\n")]);
+    // Another git takes the ref's lock after the import's last look and before its update.
+    lab.wrap_git(
+        "case \" $* \" in *\" update-ref \"*)
+           n=$#; eval \"name=\\${$((n-2))}\"
+           mkdir -p \"$(dirname \"$GIT_DIR/$name\")\" && : > \"$GIT_DIR/$name.lock\" ;;
+         esac",
+    );
+    assert_eq!(lab.import("work", false), Err(Error::Locked));
+    assert_eq!(lab.owner_locks(), [".git/refs/foldbots/green/work.lock"]);
+    assert_eq!(lab.imported("work"), None);
+}
+
+#[test]
 fn an_update_past_the_deadline_with_nothing_received_changed_nothing() {
     let mut lab = Lab::new();
     // The owner's own commit: the store holds every object, so nothing is received.
