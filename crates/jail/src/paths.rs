@@ -19,9 +19,91 @@ const TRUSTED: &[&str] = &[
     "/sys", "/proc", "/dev", "/boot", "/efi", "/root", "/srv", "/nix", "/snap",
 ];
 
-/// Where hosts mount disks. Each, and each folder directly in it, is trusted as [`TRUSTED`] is; a
-/// folder deeper is not, so a project on a second disk, such as `/mnt/data/work`, stays possible.
-const MOUNTS: &[&str] = &["/mnt", "/media"];
+/// Where hosts mount disks, and how deep below each a folder is on a disk: `/mnt/<disk>`,
+/// `/media/<user>/<disk>` and `/run/media/<user>/<disk>`, as udisks mounts them. A folder that
+/// deep or deeper is allowed, `/run` and `/media` notwithstanding; a folder above is trusted as
+/// [`TRUSTED`] is.
+const MOUNTS: &[(&str, usize)] = &[("/mnt", 1), ("/media", 2), ("/run/media", 2)];
+
+/// Places in the home folder where a write is a known way to run code as the owner or to take
+/// the owner's credentials, relative to it. A writable folder may not be one of them, sit below
+/// one, or hold one. Not complete: the caller chooses the project.
+const IN_HOME: &[&str] = &[
+    // Keys, tokens and passwords.
+    ".ssh",
+    ".gnupg",
+    ".password-store",
+    ".pki",
+    ".docker",
+    ".kube",
+    ".aws",
+    ".azure",
+    ".gcloud",
+    ".netrc",
+    ".git-credentials",
+    ".npmrc",
+    ".pypirc",
+    // Engines and providers: their settings run hooks, and they hold tokens. The engine keeps
+    // its work trees beside `userdata`, in `~/.t3/worktrees`, and those stay allowed.
+    ".t3/userdata",
+    ".claude",
+    ".claude.json",
+    ".codex",
+    ".gemini",
+    // Configuration that programs and the desktop read and run, all of it and everything
+    // below: `~/.config` holds systemd units, autostart entries, shells, git, gcloud and most
+    // browser profiles, and `~/.local` holds `bin`, user site packages, desktop entries, user
+    // systemd units and the keyrings.
+    ".config",
+    ".local",
+    ".gitconfig",
+    ".vscode",
+    ".vscode-server",
+    // Programs on the owner's PATH, and the folders their managers install them into.
+    "bin",
+    "go/bin",
+    ".cargo",
+    ".rustup",
+    ".npm",
+    ".bun",
+    ".deno",
+    ".nvm",
+    ".pyenv",
+    ".rbenv",
+    ".asdf",
+    ".volta",
+    ".sdkman",
+    // Shell and session startup files, and their folders.
+    ".profile",
+    ".bashrc",
+    ".bash_profile",
+    ".bash_login",
+    ".bash_logout",
+    ".bashrc.d",
+    ".zshrc",
+    ".zshenv",
+    ".zprofile",
+    ".zlogin",
+    ".zlogout",
+    ".zsh",
+    ".oh-my-zsh",
+    ".cshrc",
+    ".tcshrc",
+    ".kshrc",
+    ".mkshrc",
+    ".xprofile",
+    ".xinitrc",
+    ".xsession",
+    ".xsessionrc",
+    ".pam_environment",
+    // Browser and mail profiles outside `~/.config`, and the app sandboxes that hold them.
+    ".mozilla",
+    ".librewolf",
+    ".waterfox",
+    ".thunderbird",
+    ".var/app",
+    "snap",
+];
 
 /// Everyone's folder that the jail does not replace: refused itself, allowed below.
 const SHARED: &str = "/var/tmp";
@@ -118,23 +200,23 @@ pub(crate) fn not_shared(bound: &Bound) -> Result<(), JailError> {
 }
 
 /// A host folder bound read-write must not be one that host programs trust: a folder in
-/// [`TRUSTED`] or below one, a mount folder of [`MOUNTS`] or a folder directly in it, or a dot
-/// folder directly in `home` or below one. A deny list misses what it does not name: the caller
-/// chooses the project, and this refuses only the obvious places.
+/// [`TRUSTED`] or below one, unless it is on a disk in [`MOUNTS`]; a mount folder above a disk;
+/// or a place of [`IN_HOME`], a folder below one, or a folder that holds one. A deny list misses
+/// what it does not name: the caller chooses the project.
 pub(crate) fn untrusted(bound: &Bound, home: &Path) -> Result<(), JailError> {
     let path = bound.path;
+    let on_disk = MOUNTS.iter().find_map(|(mount, depth)| {
+        path.strip_prefix(mount)
+            .ok()
+            .map(|rest| rest.components().count() >= *depth)
+    });
     let system = TRUSTED.iter().any(|t| path.starts_with(t))
         && !(path.starts_with(SHARED) && path != Path::new(SHARED));
-    let mount = MOUNTS.iter().any(|m| {
-        path.strip_prefix(m)
-            .is_ok_and(|rest| rest.components().count() <= 1)
-    });
-    let dot = path
-        .strip_prefix(home)
-        .ok()
-        .and_then(|rest| rest.components().next())
-        .is_some_and(|first| first.as_os_str().as_encoded_bytes().starts_with(b"."));
-    if bound.writable && (system || mount || dot) {
+    let in_home = IN_HOME
+        .iter()
+        .map(|place| home.join(place))
+        .any(|place| path.starts_with(&place) || place.starts_with(path));
+    if bound.writable && (on_disk.map_or(system, |on_disk| !on_disk) || in_home) {
         return Err(JailError::Trusted {
             path: path.to_path_buf(),
             what: bound.what,
@@ -216,7 +298,7 @@ mod tests {
     }
 
     #[test]
-    fn mount_points_package_stores_and_boot_folders_are_trusted() {
+    fn package_stores_boot_folders_and_mount_folders_are_trusted() {
         for path in [
             "/nix",
             "/nix/store/x",
@@ -225,17 +307,27 @@ mod tests {
             "/efi",
             "/libx32",
             "/mnt",
-            "/mnt/disk",
             "/media",
             "/media/owner",
+            "/run",
+            "/run/user/1000",
+            "/run/media",
+            "/run/media/owner",
         ] {
             assert!(!writable(path), "{path} is writable");
         }
         assert!(!writable("/var/tmp"), "/var/tmp itself is writable");
-        // A project on a second disk: below a mount point's own folder.
+    }
+
+    #[test]
+    fn a_project_on_a_mounted_disk_is_allowed() {
         for path in [
+            "/mnt/disk",
             "/mnt/disk/projects",
             "/media/owner/disk",
+            "/media/owner/disk/work",
+            "/run/media/owner/disk",
+            "/run/media/owner/disk/work",
             "/home/owner/work",
             "/var/tmp/x",
         ] {
@@ -243,16 +335,67 @@ mod tests {
         }
     }
 
+    /// Written out here, not read from the list, so a place dropped from it fails.
+    const LISTED: &[&str] = &[
+        ".ssh",
+        ".gnupg",
+        ".config",
+        ".config/x",
+        ".config/systemd",
+        ".config/autostart",
+        ".config/gcloud",
+        ".local/bin",
+        ".local/share/applications",
+        ".local/share/systemd",
+        ".local/share/keyrings",
+        ".bashrc.d",
+        ".zsh",
+        ".oh-my-zsh",
+        "bin",
+        ".cargo/bin",
+        "go/bin",
+        ".npm",
+        ".bun/bin",
+        ".docker",
+        ".kube",
+        ".aws",
+        ".gcloud",
+        ".mozilla",
+        ".password-store",
+        ".t3/userdata",
+        ".claude",
+        ".codex",
+    ];
+
     #[test]
-    fn the_home_folders_own_dot_folders_are_trusted() {
-        for path in [
-            "/home/owner/.ssh",
-            "/home/owner/.config/x",
-            "/home/owner/.local/bin",
-        ] {
+    fn each_listed_place_in_the_home_folder_and_below_it_is_refused() {
+        for place in LISTED {
+            for path in [
+                format!("/home/owner/{place}"),
+                format!("/home/owner/{place}/x"),
+            ] {
+                assert!(!writable(&path), "{path} is writable");
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_that_holds_a_listed_place_is_refused() {
+        for path in ["/home/owner/go", "/home/owner/.t3", "/home/owner/.bun"] {
             assert!(!writable(path), "{path} is writable");
         }
-        for path in ["/home/owner/work/.git", "/home/ownerx/.config"] {
+    }
+
+    #[test]
+    fn a_project_below_a_dot_folder_that_is_not_listed_is_allowed() {
+        for path in [
+            "/home/owner/.t3/worktrees/repo/branch",
+            "/home/owner/.projects/x",
+            "/home/owner/work/.git",
+            "/home/owner/go/src/example.com/x",
+            "/home/ownerx/.config",
+            "/home/owner/.sshx",
+        ] {
             assert!(writable(path), "{path} is refused");
         }
     }

@@ -111,13 +111,20 @@
 //!   the jail's binds there come after its private `/tmp`), `/var/tmp` itself, two named paths
 //!   one inside the other, a writable host folder that host programs trust (the list is on
 //!   [`Jail::new`]: the system and configuration folders and those below them, `/mnt`, `/media`
-//!   and each folder directly in them, and the home folder's own dot folders and what is below
-//!   them), a project source, state folder or read-only path that is a socket or holds one at
-//!   its top level, through a symlink or not, a relative program, a bad or repeated variable
-//!   name, and a NUL byte anywhere. These have no probe target: they are checks before
-//!   bubblewrap runs, proved by the crate's unit tests. The trusted list is a deny list, so it
-//!   misses what it does not name: the caller chooses the project, and the jail refuses the
-//!   places every host trusts.
+//!   and `/run/media` down to the folder a disk is mounted on, and the places in the home folder
+//!   where a write is a known way to run code as the owner or take the owner's credentials,
+//!   what is below them and what holds them), a project source, state folder or read-only path
+//!   that is a socket or holds one at its top level, through a symlink or not, a relative
+//!   program, a bad or repeated variable name, and a NUL byte anywhere. These have no probe
+//!   target: they are checks before bubblewrap runs, proved by the crate's unit tests.
+//!
+//!   **The path rules are a deny list of known places, and it is not complete.** The jail
+//!   refuses the places where a write is a known way to run code or take credentials as the
+//!   owner, and allows the rest: a project below a dot folder of the home that the list does not
+//!   name, such as the engine's `~/.t3/worktrees`, and a project on a disk mounted in `/mnt`,
+//!   `/media/<user>` or `/run/media/<user>`. A program on the host that reads its settings or
+//!   code from an unlisted place still runs what the bot writes there. Choosing the project, and
+//!   keeping it out of such places, is the caller's duty.
 //!
 //! The entry listens on `127.0.0.1` inside the jail, IPv4 only, starts the provider with the
 //! port in [`PORT_ENV`], relays each connection's bytes to a new connection on the exit's

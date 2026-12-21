@@ -456,20 +456,33 @@ fn var_tmp_itself_is_refused_and_a_folder_below_it_is_not() {
 }
 
 #[test]
-fn a_writable_dot_folder_in_the_home_folder_is_refused() {
+fn a_writable_credential_or_startup_place_in_the_home_folder_is_refused() {
     let scratch = Scratch::new();
-    for path in ["home/.config/bot", "home/.ssh", "home/.local/share/bot"] {
+    for path in [
+        "home/.config/bot",
+        "home/.ssh",
+        "home/.local/share/bot",
+        "home/go",
+    ] {
         let path = scratch.dir(path);
-        let error = check(&scratch, |s| s.state = path.clone()).expect_err("dot folder");
+        let error = check(&scratch, |s| s.state = path.clone()).expect_err("a listed place");
         assert!(
             matches!(error, JailError::Trusted { what: "state", .. }),
             "{}: {error}",
             path.display()
         );
-        let error = check(&scratch, |s| project_at(s, path.clone())).expect_err("dot folder");
+        let error = check(&scratch, |s| project_at(s, path.clone())).expect_err("listed place");
         assert!(matches!(error, JailError::Trusted { .. }), "{error}");
         check(&scratch, |s| s.read_only = vec![path.clone().into()]).expect("read-only is fine");
     }
+}
+
+#[test]
+fn a_project_below_a_dot_folder_that_is_not_listed_makes_a_jail() {
+    let scratch = Scratch::new();
+    // Where the engine keeps its work trees.
+    let worktree = scratch.dir("home/.t3/worktrees/repo/branch");
+    check(&scratch, |s| project_at(s, worktree)).expect("a work tree below ~/.t3");
     let nested = scratch.dir("home/work/.cache");
     check(&scratch, |s| s.state = nested).expect("a dot folder deeper than the home's own");
 }

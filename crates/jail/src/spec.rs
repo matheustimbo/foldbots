@@ -122,12 +122,17 @@ impl Jail {
     /// above or below a system folder, `/proc` or `/dev`, or may sit on or below another bound
     /// path. No host path may be `/var/tmp` itself. A host folder bound read-write may not be, or
     /// sit below, a folder that host programs trust: `/etc`, `/usr`, `/bin`, `/sbin`, `/lib`,
-    /// `/lib32`, `/lib64`, `/libx32`, `/opt`, `/var` (but below `/var/tmp`), `/run`, `/sys`,
-    /// `/proc`, `/dev`, `/boot`, `/efi`, `/root`, `/srv`, `/nix` and `/snap`; nor be `/mnt`,
-    /// `/media` or a folder directly in either; nor be a dot folder directly in `home`, such as
-    /// `~/.ssh` or `~/.config`, or sit below one. There is no exception to these. The project's
-    /// source, the state and each read-only path may not be a socket or hold one at their top
-    /// level, directly or through a symlink.
+    /// `/lib32`, `/lib64`, `/libx32`, `/opt`, `/var` (but below `/var/tmp`), `/run` (but on a
+    /// disk in `/run/media/<user>/<disk>`), `/sys`, `/proc`, `/dev`, `/boot`, `/efi`, `/root`,
+    /// `/srv`, `/nix` and `/snap`; nor be `/mnt`, `/media`, `/run/media` or a folder in them
+    /// above a disk (`/mnt/<disk>`, `/media/<user>/<disk>`); nor be, sit below or hold a place in
+    /// `home` where a write is a known way to run code as the owner or take the owner's
+    /// credentials, such as `~/.ssh`, `~/.config`, `~/.local`, `~/bin`, `~/.cargo`, a shell's
+    /// startup files or `~/.t3/userdata` (the whole list is `IN_HOME` in `paths.rs`). A dot
+    /// folder in `home` that the list does not name, such as `~/.t3/worktrees`, is allowed. This
+    /// is a deny list of known places, not a complete one: choosing the project is the caller's
+    /// duty. The project's source, the state and each read-only path may not be a socket or
+    /// hold one at their top level, directly or through a symlink.
     pub fn new(spec: Spec, home: &Path) -> Result<Jail, JailError> {
         let home = canonical(home, "home")?;
         folder(spec.project.source.path(), "project source")?;
