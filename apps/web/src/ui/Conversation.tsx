@@ -19,6 +19,9 @@ import { clockTime, dayLabel } from "./time.ts";
  */
 export const STREAM_QUIET_MS = 1500;
 
+/** The owner stops typing, for the bot's faces, after this long with no keystroke. */
+export const TYPING_QUIET_MS = 3000;
+
 /** The owner is at the end of the log when this close to it, in px. */
 const END_SLACK = 32;
 
@@ -319,17 +322,25 @@ function Composer({ botId, botName, onSend }: { botId: BotId; botName: string; o
   const [text, setText] = useState("");
   const memory = useRef(emptyComposer);
   const id = useId();
-  const typing = text !== "";
+  // Keystrokes since the owner started typing; 0 when they are not typing.
+  const [keystrokes, setKeystrokes] = useState(0);
+  const typing = keystrokes > 0;
   useEffect(() => {
     if (!typing) return;
     reactions.hold(botId, "typing", true);
     return () => reactions.hold(botId, "typing", false);
   }, [reactions, botId, typing]);
+  useEffect(() => {
+    if (keystrokes === 0) return;
+    const quiet = setTimeout(() => setKeystrokes(0), TYPING_QUIET_MS);
+    return () => clearTimeout(quiet);
+  }, [keystrokes]);
   const edit = (next: string) => {
     const { reactions: played, memory: kept } = composerEdit(memory.current, next);
     memory.current = kept;
     for (const reaction of played) reactions.play(botId, reaction);
     setText(next);
+    setKeystrokes((n) => (next === "" ? 0 : n + 1));
   };
   const submit = (e: SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -339,6 +350,7 @@ function Composer({ botId, botName, onSend }: { botId: BotId; botName: string; o
     onSend(trimmed);
     memory.current = emptyComposer;
     setText("");
+    setKeystrokes(0);
   };
   return (
     <form className="composer" onSubmit={submit}>
@@ -351,6 +363,7 @@ function Composer({ botId, botName, onSend }: { botId: BotId; botName: string; o
         placeholder={t.conversation.placeholder(isolate(botName))}
         value={text}
         onChange={(e) => edit(e.target.value)}
+        onBlur={() => setKeystrokes(0)}
         onPaste={(e) => {
           if (isLongPaste(e.clipboardData.getData("text"))) reactions.play(botId, "pastedLong");
         }}

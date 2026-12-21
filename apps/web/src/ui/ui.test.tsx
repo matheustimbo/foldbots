@@ -1,5 +1,5 @@
 import { CommandId, MessageId, decodeEventEnvelope, type EventEnvelope } from "@foldbots/client-contract";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BENTO, CORAL, PENDING, channelOf, scenario } from "../../mock/scenario.ts";
@@ -8,7 +8,7 @@ import { FoldClient } from "../core/client.ts";
 import { t } from "../i18n/index.ts";
 import { App } from "./App.tsx";
 import { ClientContext } from "./client-context.ts";
-import { STREAM_QUIET_MS } from "./Conversation.tsx";
+import { STREAM_QUIET_MS, TYPING_QUIET_MS } from "./Conversation.tsx";
 import { BotReactionsContext, botReactions } from "./reactions.ts";
 import { displayName, isolate } from "./text.tsx";
 
@@ -306,6 +306,33 @@ describe("bot faces", () => {
     service.refuseConnections(false);
     await vi.waitFor(() => expect(taken()).toEqual([[BENTO, "received"]]), { timeout: 5000 });
     expect(service.appliedCount(CommandId("command-1"))).toBe(1);
+  });
+
+  it("drops the owner's typing after three seconds without a keystroke, and when the field loses focus", async () => {
+    const { held } = await mount("away", { hash: `#/c/${channelOf(BENTO)}` });
+    // A hand-moved clock. Keystrokes go in as change events, which wait for no timer.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const field = screen.getByRole("textbox", { name: "Mensagem para Bento" });
+      const key = (value: string) => fireEvent.change(field, { target: { value } });
+      const wait = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
+      key("r");
+      expect(held).toHaveBeenLastCalledWith(BENTO, "typing", true);
+      wait(TYPING_QUIET_MS - 1);
+      key("ra");
+      wait(TYPING_QUIET_MS - 1);
+      expect(held).toHaveBeenLastCalledWith(BENTO, "typing", true);
+      wait(1);
+      expect(held).toHaveBeenLastCalledWith(BENTO, "typing", false);
+      // The draft stays. Another keystroke is typing again, and leaving the field ends it.
+      key("ras");
+      expect(held).toHaveBeenLastCalledWith(BENTO, "typing", true);
+      fireEvent.blur(field);
+      expect(held).toHaveBeenLastCalledWith(BENTO, "typing", false);
+      expect((field as HTMLInputElement).value).toBe("ras");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("drops the owner's typing when the conversation closes", async () => {
