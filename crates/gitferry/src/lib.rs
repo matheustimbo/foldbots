@@ -108,8 +108,13 @@
 //! what could be its short name (`HUSKY~1`, `HU5E3A~2`, `TOOL~1.JSO`); when a part may climb
 //! (`..`, also after a `\`); or when it is a new or changed symlink or a gitlink. A protected
 //! path the caller names is read the same way, its `.` and empty parts dropped, so `文档` reports
-//! `文档/a` and no other path; one that could match no path is refused (see above). Still out: a platform whose folding differs from Unicode's tables, as
-//! one on a later Unicode version that maps more code points to ASCII than 16.0 does.
+//! `文档/a` and no other path; one that could match no path is refused (see above). Still out: a
+//! platform whose folding differs from Unicode's tables, as one on a later Unicode version that
+//! maps more code points to ASCII than 16.0 does; and, for a part matched by its bytes, every
+//! other spelling a platform opens as the same name: another normal form (NFC against NFD),
+//! another case of a letter that is not ASCII (`ж` for `Ж`), an added ignorable code point, a
+//! trailing dot or space, or a short name. A caller that must protect such a name on such a
+//! platform names each spelling.
 //! What is shown of a path is bounded (its first and last 1024 bytes here, then
 //! [`broker::git::reported_paths`]: its start and its last part), and the list ends with `…` past
 //! [`broker::git::MAX_REPORTED_PATHS`]. The broker shows each path with `?` for each code point of

@@ -151,8 +151,9 @@ jobs:
           fi
       # tmpfs takes casefold only from Linux 6.13. An ext4 image with casefold works on any runner
       # kernel, and the casefold probe runs there when this variable names it (as in the gitfilter
-      # job).
+      # job). It leaves a loop mount behind: only on hosted, single-use runners.
       - name: Prepare a casefold folder
+        if: runner.environment == 'github-hosted'
         run: |
           truncate -s 64M "$RUNNER_TEMP/casefold.img"
           mkfs.ext4 -q -O casefold "$RUNNER_TEMP/casefold.img"
