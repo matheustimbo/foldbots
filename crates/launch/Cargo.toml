@@ -30,6 +30,10 @@ signal-hook = "0.4.6"
 # reaches the namespace's bubblewrap, the inner half, the filter or the jail's bubblewrap. The
 # jail's entry uses it for the same; rustix has no safe close_range, and std none at all.
 close_fds = "0.3.2"
+# Hands the namespace's bubblewrap its options and the inner half its plan on descriptors of
+# their own, off every command line, as the jail does for its bubblewrap: the same crate and
+# version, already in the lock file through `jail`.
+command-fds = "0.3.4"
 # The settings file, the plan handed to the mount namespace, and `--mcp-config` values.
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

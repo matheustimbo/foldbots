@@ -15,6 +15,7 @@ use rustix::thread::{CapabilitySet, CapabilitySets, clear_ambient_capability_set
 use serde::{Deserialize, Serialize};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
+use crate::handoff::{self, PLAN_FD};
 use crate::mounts::mounted_here;
 use crate::owner::{Error, error};
 
@@ -36,6 +37,58 @@ pub struct Plan {
     pub bwrap: PathBuf,
     /// Bubblewrap's arguments for the jail.
     pub jail: Vec<String>,
+    /// The launcher's own user, mount and PID namespaces, from [`namespaces`]. The inner half
+    /// runs in none of them.
+    pub launcher_namespaces: Vec<String>,
+}
+
+/// The namespaces the inner half must not share with the launcher.
+const NAMESPACES: [&str; 3] = ["user", "mnt", "pid"];
+
+/// This process's user, mount and PID namespaces, as `/proc/self/ns` names them.
+pub fn namespaces() -> Result<Vec<String>, Error> {
+    NAMESPACES
+        .iter()
+        .map(|kind| {
+            let link = format!("/proc/self/ns/{kind}");
+            std::fs::read_link(&link)
+                .map_err(|e| error!("cannot read {link}: {e}"))
+                .map(|target| target.to_string_lossy().into_owned())
+        })
+        .collect()
+}
+
+impl Plan {
+    /// The plan the launcher left on [`PLAN_FD`], whole, from an inner half that runs in
+    /// namespaces of its own. A plan cut short does not parse, and a run in any of the
+    /// launcher's namespaces means bubblewrap did not make them: either stops the inner half
+    /// before it starts anything.
+    pub fn read() -> Result<Plan, Error> {
+        let path = format!("/proc/self/fd/{PLAN_FD}");
+        let bytes = std::fs::read(&path).map_err(|e| error!("cannot read the plan: {e}"))?;
+        let plan = Plan::parse(&bytes)?;
+        plan.apart(&namespaces()?)?;
+        Ok(plan)
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Plan, Error> {
+        serde_json::from_slice(bytes).map_err(|e| error!("the plan: {e}"))
+    }
+
+    /// Fails unless `own` names other namespaces than the launcher's, kind by kind.
+    fn apart(&self, own: &[String]) -> Result<(), Error> {
+        if own.len() != NAMESPACES.len() || self.launcher_namespaces.len() != NAMESPACES.len() {
+            return Err(error!("the plan does not name the launcher's namespaces"));
+        }
+        for ((kind, own), launcher) in NAMESPACES.iter().zip(own).zip(&self.launcher_namespaces) {
+            if own == launcher {
+                return Err(error!(
+                    "the inner half runs in the launcher's {kind} namespace: bubblewrap did not make its own"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Runs the plan and returns the status to exit with: the jail's, or 128 plus the stop signal,
@@ -100,11 +153,16 @@ fn start_filter(plan: &Plan, stop: &AtomicI32) -> Result<Child, Error> {
         .daemon
         .split_first()
         .ok_or_else(|| error!("the plan names no filter"))?;
+    let mut list: Vec<&str> = args.iter().map(String::as_str).collect();
+    list.push(gitfilter::ARGS_END);
+    let list = handoff::nul_list(&list)
+        .and_then(|list| handoff::sealed("foldbots-filter-args", &list))
+        .map_err(|e| error!("the filter's arguments: {e}"))?;
     let mut daemon = Command::new(program)
-        .args(args)
+        .arg(gitfilter::ARGS_ON_STDIN)
         .env_clear()
         .env("PATH", &plan.path)
-        .stdin(Stdio::null())
+        .stdin(std::fs::File::from(list))
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| error!("cannot start the filter {program}: {e}"))?;
@@ -161,9 +219,7 @@ fn run_jail(
         },
     )
     .map_err(|e| error!("cannot drop capabilities: {e}"))?;
-    let args: Vec<OsString> = plan.jail.iter().map(OsString::from).collect();
-    let mut command =
-        jail::bwrap_command(&plan.bwrap, &args).map_err(|e| error!("the jail's command: {e}"))?;
+    let mut command = jail_command(plan)?;
     command
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
@@ -189,6 +245,13 @@ fn run_jail(
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// The jail's bubblewrap, with its options and filter on descriptors of its own. A list with no
+/// command is refused.
+fn jail_command(plan: &Plan) -> Result<jail::JailCommand, Error> {
+    let args: Vec<OsString> = plan.jail.iter().map(OsString::from).collect();
+    jail::bwrap_command(&plan.bwrap, &args).map_err(|e| error!("the jail's command: {e}"))
 }
 
 /// Asks the filter to stop, waits for it, and confirms nothing is mounted at the mount point.
@@ -231,5 +294,58 @@ pub fn eventually(deadline: Instant, mut check: impl FnMut() -> bool) -> bool {
             return false;
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Plan, jail_command, namespaces};
+
+    fn plan(launcher_namespaces: Vec<String>, jail: &[&str]) -> Plan {
+        Plan {
+            mount: "/lab/private/mnt".into(),
+            daemon: vec!["/usr/bin/foldbots-gitfilter".into()],
+            path: "/usr/bin".into(),
+            bwrap: "/usr/bin/bwrap".into(),
+            jail: jail.iter().map(|a| (*a).to_owned()).collect(),
+            launcher_namespaces,
+        }
+    }
+
+    #[test]
+    fn an_inner_half_in_any_of_the_launchers_namespaces_refuses_to_run() {
+        let own = namespaces().expect("this process's namespaces");
+        assert_eq!(own.len(), 3);
+        assert!(plan(own.clone(), &[]).apart(&own).is_err());
+        for kind in 0..3 {
+            let mut launcher: Vec<String> = own.iter().map(|n| format!("{n}-other")).collect();
+            launcher[kind] = own[kind].clone();
+            assert!(plan(launcher, &[]).apart(&own).is_err(), "kind {kind}");
+        }
+        let launcher: Vec<String> = own.iter().map(|n| format!("{n}-other")).collect();
+        plan(launcher, &[])
+            .apart(&own)
+            .expect("namespaces of its own");
+        assert!(plan(Vec::new(), &[]).apart(&own).is_err(), "none named");
+    }
+
+    #[test]
+    fn a_plan_cut_short_anywhere_is_refused() {
+        let whole = serde_json::to_vec(&plan(
+            vec!["user:[1]".into(), "mnt:[2]".into(), "pid:[3]".into()],
+            &["--unshare-net", "--", "/entry"],
+        ))
+        .expect("a plan");
+        Plan::parse(&whole).expect("whole");
+        for at in 0..whole.len() {
+            assert!(Plan::parse(&whole[..at]).is_err(), "cut at {at}");
+        }
+    }
+
+    #[test]
+    fn a_jail_list_with_no_command_is_refused() {
+        for jail in [&[][..], &["--unshare-net"], &["--unshare-net", "--"]] {
+            assert!(jail_command(&plan(Vec::new(), jail)).is_err(), "{jail:?}");
+        }
     }
 }

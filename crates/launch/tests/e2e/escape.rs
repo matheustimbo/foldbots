@@ -17,8 +17,8 @@ use rustix::process::Signal;
 use crate::jailprobe::lab::{Lab as ProbeLab, Run};
 use crate::jailprobe::targets::TARGETS;
 use crate::lab::{
-    BWRAP, GIT, IDENT, Lab, assert_nothing_left, eventually, finish, launcher, nonce, sh, signal,
-    text, this_exe, tool, wait_for_file,
+    BWRAP, GIT, IDENT, Lab, assert_nothing_left, eventually, finish, launcher, marked_path, nonce,
+    sh, signal, text, this_exe, tool, wait_for_file,
 };
 
 /// The jail's probe, once straight through the entry (the control) and once through the
@@ -137,7 +137,7 @@ fn probe_command(lab: &ProbeLab, private: &Path, through_launcher: bool, plan: &
                 plan.as_ref(),
             ])
             .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("PATH", marked_path(&lab.root))
             .env("HOME", &lab.home)
             .env("LAB_SECRET", &lab.secret)
             .stdin(Stdio::null());

@@ -3,9 +3,7 @@
 
 use std::fs::{DirBuilder, File};
 use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
@@ -15,6 +13,7 @@ use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 use crate::botgit::{self, OBJECTS_INSIDE};
+use crate::handoff::Outer;
 use crate::inner::{self, Plan, eventually, exit_code};
 use crate::mounts::holders;
 use crate::owner::{self, Error, Git, error};
@@ -91,8 +90,9 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
         path: std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".into()),
         bwrap: settings.tools.bwrap.clone(),
         jail: text(jail.args())?,
+        launcher_namespaces: inner::namespaces()?,
     };
-    let plan_json = serde_json::to_string(&plan).map_err(|e| error!("the plan: {e}"))?;
+    let plan_json = serde_json::to_vec(&plan).map_err(|e| error!("the plan: {e}"))?;
     let status = run_namespace(settings, &plan_json)?;
     confirm_unmounted(settings)?;
     drop(lock);
@@ -182,32 +182,38 @@ fn jail(settings: &Settings, prepared: &Prepared, args: &[String]) -> Result<Jai
     Jail::new(spec, &settings.home).map_err(|e| error!("{e}"))
 }
 
+/// What the namespace's bubblewrap makes: a user, mount and PID namespace whose inner half
+/// holds `CAP_SYS_ADMIN` only there, over the host's whole file system.
+const NAMESPACE: [&str; 10] = [
+    "--unshare-user",
+    "--unshare-pid",
+    "--die-with-parent",
+    "--cap-add",
+    "CAP_SYS_ADMIN",
+    "--dev-bind",
+    "/",
+    "/",
+    "--proc",
+    "/proc",
+];
+
 /// Starts this program's inner half in a new user, mount and PID namespace that holds
-/// `CAP_SYS_ADMIN` only inside it, and waits for it. A stop signal goes to the inner half, which
-/// stops the jail and the filter; past [`STOP_GRACE`] the namespace is killed whole.
-fn run_namespace(settings: &Settings, plan: &str) -> Result<i32, Error> {
+/// `CAP_SYS_ADMIN` only inside it, and waits for it. Bubblewrap's options and the plan go on
+/// descriptors of their own, so its command line and the inner half's name only this program.
+/// A stop signal goes to the inner half, which stops the jail and the filter; past
+/// [`STOP_GRACE`] the namespace is killed whole.
+fn run_namespace(settings: &Settings, plan: &[u8]) -> Result<i32, Error> {
     let me = std::env::current_exe().map_err(|e| error!("this program's own path: {e}"))?;
-    let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
-    let mut outer = Command::new(&settings.tools.bwrap)
-        .args([
-            "--unshare-user",
-            "--unshare-pid",
-            "--die-with-parent",
-            "--cap-add",
-            "CAP_SYS_ADMIN",
-            "--dev-bind",
-            "/",
-            "/",
-            "--proc",
-            "/proc",
-            "--",
-        ])
-        .arg(&me)
-        .arg("inner")
-        .arg(plan)
-        .env_clear()
-        .env("PATH", path)
-        .process_group(0)
+    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+    let outer = Outer::new(
+        &settings.tools.bwrap,
+        &NAMESPACE,
+        &[me.clone().into_os_string(), "inner".into()],
+        plan,
+        &path,
+    )
+    .map_err(|e| error!("the namespace's command: {e}"))?;
+    let mut outer = outer
         .spawn()
         .map_err(|e| error!("cannot start {}: {e}", settings.tools.bwrap.display()))?;
     let group = Pid::from_raw(outer.id() as i32).ok_or_else(|| error!("no process ID"))?;

@@ -46,7 +46,7 @@ unshare -Urm true 2>/dev/null ||
 stale() {
   local dir
   for dir in /proc/[0-9]*; do
-    if grep -qaF "/foldbots-launch." "$dir/cmdline" 2>/dev/null; then
+    if grep -qaF "/foldbots-launch." "$dir/cmdline" 2>/dev/null || grep -qaF "/foldbots-launch." "$dir/environ" 2>/dev/null; then
       echo "process ${dir#/proc/}: $(tr '\0' ' ' <"$dir/cmdline" | cut -c1-160)"
     fi
   done
@@ -55,10 +55,12 @@ leftover="$(stale)"
 [ -z "$leftover" ] || fail "an earlier run left this behind. Stop it first (kill PID):
 ${leftover}"
 
+# A process of a lab names it on its command line or, where the launcher keeps paths off the
+# command line, in its environment (the tests put a folder of the lab in PATH).
 lab_processes() {
   local dir
   for dir in /proc/[0-9]*; do
-    if grep -qaF "${LAB}/" "$dir/cmdline" 2>/dev/null; then
+    if grep -qaF "${LAB}/" "$dir/cmdline" 2>/dev/null || grep -qaF "${LAB}/" "$dir/environ" 2>/dev/null; then
       echo "${dir#/proc/}"
     fi
   done

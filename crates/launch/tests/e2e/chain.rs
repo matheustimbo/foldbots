@@ -5,10 +5,10 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
-use crate::lab::{Lab, assert_nothing_left, finish, nonce, sh, text, wait_for_file};
+use crate::lab::{Lab, assert_nothing_left, finish, nonce, text, wait_for_file};
+use crate::procs::{Role, chain, seen};
 
 /// The provider reads the launcher's standard input and writes to its standard output and
 /// error, as a provider that talks over stdio does. The jail's filter goes to bubblewrap on a
@@ -36,19 +36,15 @@ pub fn stdio_passes_through() {
 }
 
 /// Looks for each needle of a file in the command line or the environment of every process it
-/// may read, and writes only whether it found it. With `lab` it reads only processes whose
-/// command line names the lab, so the host control never reads the owner's own processes; with
-/// `all` it reads every process it sees, and lists each by name and by what it could read.
+/// may read, and writes only whether it found it, then lists each process by name and by what
+/// it could read.
 const SEEK: &str = r#"
-MODE=$1 NEEDLES=$2 OUT=$3 LAB=$4
+NEEDLES=$2 OUT=$3
 found=
 seen=0
 listing=
 for d in /proc/[0-9]*; do
   cmd=$(tr '\0' '\n' 2>/dev/null <"$d/cmdline") || continue
-  if [ "$MODE" = lab ]; then
-    case "$cmd" in *"$LAB"*) ;; *) continue ;; esac
-  fi
   env=$(tr '\0' '\n' 2>/dev/null <"$d/environ") && readable=1 || readable=0
   seen=$((seen + 1))
   listing="$listing
@@ -63,19 +59,17 @@ done
     case " $found " in *" $kind:$name "*) echo "$kind:$name	1" ;; *) echo "$kind:$name	0" ;; esac
   done <"$NEEDLES"
   echo "seen	$seen"
-  if [ "$MODE" = all ]; then printf '%s\n' "$listing"; fi
+  printf '%s\n' "$listing"
 } >"$OUT"
 "#;
 
 const WAIT: &str = r#"touch "$P/.lab-up"; while [ ! -e "$P/.lab-stop" ]; do sleep 0.1; done"#;
 
-/// What the provider reads of the processes it sees: never the command line of the launcher,
-/// its namespace's bubblewrap, its inner half, the filter or the jail's bubblewrap, and never
-/// the launcher's environment. The host, reading the same processes, finds every needle.
+/// What the provider reads of the processes it sees: never the launcher's command line, the
+/// mount point on `fusermount3`'s, or the launcher's environment, which the host finds there.
+/// What the rest of the chain shows, from the host, is in `hostview`.
 pub fn what_the_provider_reads_of_any_process() {
     let mut lab = Lab::new();
-    let named = nonce();
-    lab.add_env("LAB_NAMED", &named);
     let secret = nonce();
     let needles = [
         (
@@ -83,16 +77,7 @@ pub fn what_the_provider_reads_of_any_process() {
             "launcher",
             lab.settings_file.display().to_string(),
         ),
-        ("cmdline", "outer-bwrap", "CAP_SYS_ADMIN".to_owned()),
-        ("cmdline", "inner-half", "\"daemon\":[".to_owned()),
-        ("cmdline", "filter", "--bot-git".to_owned()),
         ("cmdline", "mount-point", lab.mount().display().to_string()),
-        (
-            "cmdline",
-            "owner-objects",
-            lab.project.join(".git/objects").display().to_string(),
-        ),
-        ("cmdline", "jail-env-value", named.clone()),
         ("environ", "launcher-env", secret.clone()),
     ];
     assert!(
@@ -128,21 +113,12 @@ pub fn what_the_provider_reads_of_any_process() {
     command.env("LAB_LAUNCHER_SECRET", &secret);
     let mut child = command.spawn().expect("the launcher");
     wait_for_file(&lab.project.join(".lab-up"), &mut child);
-    let host_report = lab.root.join("tmp/host-report");
-    let status = Command::new(sh())
-        .args(["-c", SEEK, "control", "lab"])
-        .arg(&file)
-        .arg(&host_report)
-        .arg(&lab.root)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .status()
-        .expect("the control");
+    let values: Vec<String> = needles.iter().map(|(_, _, n)| n.clone()).collect();
+    let host = seen(&chain(child.id()), &values);
     fs::write(lab.project.join(".lab-stop"), "").expect("stop");
     let out = finish(child, Duration::from_secs(60));
-    assert!(status.success() && out.status.success(), "{}", text(&out));
+    assert!(out.status.success(), "{}", text(&out));
     assert_nothing_left(&lab);
-    let host = fs::read_to_string(&host_report).expect("the host's report");
 
     let verdict = |report: &str, name: &str| report.lines().any(|l| l == format!("{name}\t1"));
     println!("  what the provider sees:");
@@ -153,9 +129,13 @@ pub fn what_the_provider_reads_of_any_process() {
         println!("    {line}");
     }
     let mut wrong = Vec::new();
-    for (kind, name, _) in &needles {
+    for (at, (kind, name, _)) in needles.iter().enumerate() {
         let key = format!("{kind}:{name}");
-        let (c, j) = (verdict(&host, &key), verdict(&inside, &key));
+        let c = host.iter().any(|s| match *kind {
+            "cmdline" => s.cmdline[at],
+            _ => s.environ.as_ref().is_some_and(|e| e[at]),
+        });
+        let j = verdict(&inside, &key);
         println!("  {key:<24} host {:<6} provider {}", word(c), word(j));
         if !c {
             wrong.push(format!("the host control did not find {key}"));
@@ -190,41 +170,54 @@ printf 'above\t%s\nfuse\t%s\nlock\t%s\nprivate\t%s\ncanary\t%s\n' "$above" "$fus
 touch "$P/.lab-up"; while [ ! -e "$P/.lab-stop" ]; do sleep 0.1; done
 "#;
 
-/// Each process of the launcher's chain, from the host while the provider runs: its name and the
-/// kinds of what it holds open above 2. Reads only the launcher's own descendants.
-fn chain_fds(lab: &Lab, launcher: u32, canary: &Path) -> Vec<(String, Vec<&'static str>)> {
-    let mut chain = vec![launcher];
-    let mut grew = true;
-    while grew {
-        grew = false;
-        for entry in fs::read_dir("/proc").expect("/proc").flatten() {
-            let Some(pid) = entry
-                .file_name()
-                .to_str()
-                .and_then(|n| n.parse::<u32>().ok())
-            else {
-                continue;
-            };
-            let parent = fs::read_to_string(entry.path().join("stat"))
-                .ok()
-                .and_then(|s| s.rsplit_once(')').map(|(_, a)| a.to_owned()))
-                .and_then(|a| {
-                    a.split_whitespace()
-                        .nth(1)
-                        .and_then(|p| p.parse::<u32>().ok())
-                });
-            if parent.is_some_and(|p| chain.contains(&p)) && !chain.contains(&pid) {
-                chain.push(pid);
-                grew = true;
-            }
+/// What a descriptor leads to, by kind. Memory files go by the name their maker gave them.
+fn kind(lab: &Lab, canary: &Path, target: &Path) -> &'static str {
+    let t = target.to_string_lossy();
+    if target == canary {
+        "canary"
+    } else if target == Path::new("/dev/fuse") {
+        "fuse"
+    } else if target == lab.private.join("lock") {
+        "lock"
+    } else if target.starts_with(&lab.private) {
+        "private"
+    } else if target.starts_with(&lab.root) {
+        "lab"
+    } else if let Some(name) = t.strip_prefix("/memfd:") {
+        match name.split(' ').next() {
+            Some("foldbots-plan") => "plan",
+            Some("foldbots-namespace-args") => "namespace-options",
+            Some("foldbots-filter-args") => "filter-args",
+            Some("jail-filter") => "jail-filter",
+            Some("jail-args") => "jail-options",
+            _ => "memfd",
         }
+    } else if t.starts_with("pipe:") {
+        "pipe"
+    } else if t.starts_with("socket:") {
+        "socket"
+    } else if t.starts_with("anon_inode:") {
+        "anon"
+    } else if t == "/dev/null" {
+        "null"
+    } else {
+        "other"
     }
+}
+
+/// Each process of the launcher's chain, from the host while the provider runs: its role, what
+/// its standard input is, and the kinds of what it holds open above 2.
+fn chain_fds(
+    lab: &Lab,
+    launcher: u32,
+    canary: &Path,
+) -> Vec<(Role, &'static str, Vec<&'static str>)> {
     let mut found = Vec::new();
-    for pid in chain {
-        let dir = PathBuf::from(format!("/proc/{pid}"));
-        let name = fs::read_to_string(dir.join("comm")).unwrap_or_default();
+    for process in chain(launcher) {
+        let dir = PathBuf::from(format!("/proc/{}/fd", process.pid));
+        let stdin = fs::read_link(dir.join("0")).map_or("unreadable", |t| kind(lab, canary, &t));
         let mut kinds = Vec::new();
-        match fs::read_dir(dir.join("fd")) {
+        match fs::read_dir(&dir) {
             Err(_) => kinds.push("unreadable"),
             Ok(fds) => {
                 for fd in fds.flatten() {
@@ -236,36 +229,14 @@ fn chain_fds(lab: &Lab, launcher: u32, canary: &Path) -> Vec<(String, Vec<&'stat
                     if n <= 2 {
                         continue;
                     }
-                    let Ok(target) = fs::read_link(fd.path()) else {
-                        continue;
-                    };
-                    kinds.push(if target == canary {
-                        "canary"
-                    } else if target == Path::new("/dev/fuse") {
-                        "fuse"
-                    } else if target == lab.private.join("lock") {
-                        "lock"
-                    } else if target.starts_with(&lab.private) {
-                        "private"
-                    } else if target.starts_with(&lab.root) {
-                        "lab"
-                    } else {
-                        let t = target.to_string_lossy();
-                        if t.starts_with("pipe:") {
-                            "pipe"
-                        } else if t.starts_with("socket:") {
-                            "socket"
-                        } else if t.starts_with("anon_inode:") {
-                            "anon"
-                        } else {
-                            "other"
-                        }
-                    });
+                    if let Ok(target) = fs::read_link(fd.path()) {
+                        kinds.push(kind(lab, canary, &target));
+                    }
                 }
             }
         }
         kinds.sort_unstable();
-        found.push((name.trim().to_owned(), kinds));
+        found.push((process.role, stdin, kinds));
     }
     found
 }
@@ -296,9 +267,9 @@ pub fn descriptors_stop_at_the_launcher() {
     assert!(out.status.success(), "{}", text(&out));
     assert_nothing_left(&lab);
     let inside = fs::read_to_string(&report).expect("the provider's report");
-    println!("  the chain, from the host:");
-    for (name, kinds) in &chain {
-        println!("    {name:<16} {kinds:?}");
+    println!("  the chain, from the host (standard input, then what is open above 2):");
+    for (role, stdin, kinds) in &chain {
+        println!("    {:<14} {stdin:<10} {kinds:?}", format!("{role:?}"));
     }
     println!("  the provider: {}", inside.replace('\n', " "));
     let mut wrong = Vec::new();
@@ -307,21 +278,29 @@ pub fn descriptors_stop_at_the_launcher() {
             wrong.push(format!("the provider holds {line}"));
         }
     }
-    assert_eq!(
-        chain.first().map(|(n, _)| n.as_str()),
-        Some("foldbots-launch")
-    );
-    for (name, kinds) in &chain[1..] {
-        let allowed: &[&str] = match name.as_str() {
-            "bwrap" => &["anon"],
-            "foldbots-gitfil" => &["fuse", "lab", "private", "socket"],
-            "jail-entry" => &["unreadable"],
-            _ => &["pipe", "socket"],
+    assert_eq!(chain.first().map(|(r, _, _)| *r), Some(Role::Launcher));
+    for (role, stdin, kinds) in &chain[1..] {
+        let allowed: &[&str] = match role {
+            Role::NamespaceBwrap | Role::JailBwrap => &["anon"],
+            Role::InnerHalf => &["pipe", "socket", "plan"],
+            Role::Filter => &["fuse", "lab", "private", "socket"],
+            Role::FuseHelper => &["socket"],
+            Role::Entry => &["unreadable"],
+            Role::Provider => &[],
+            Role::Launcher | Role::Unknown => {
+                wrong.push(format!("a process of role {role:?} below the launcher"));
+                &[]
+            }
         };
         for kind in kinds {
             if !allowed.contains(kind) {
-                wrong.push(format!("{name} holds {kind}"));
+                wrong.push(format!("{role:?} holds {kind}"));
             }
+        }
+        if *role == Role::Filter && *stdin != "null" {
+            wrong.push(format!(
+                "the filter's standard input is {stdin}, not /dev/null"
+            ));
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");

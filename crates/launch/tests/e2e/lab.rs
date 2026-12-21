@@ -243,8 +243,7 @@ impl Lab {
     pub fn launch<S: AsRef<std::ffi::OsStr>>(&self, args: &[S]) -> Command {
         self.write_settings();
         let mut command = Command::new(launcher());
-        let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
-        self.host_env(&mut command, &path);
+        self.host_env(&mut command, &marked_path(&self.root));
         command
             .arg("run")
             .arg(&self.settings_file)
@@ -455,7 +454,16 @@ pub fn eventually(limit: Duration, mut check: impl FnMut() -> bool) -> bool {
     }
 }
 
-/// Processes whose command line holds `text`, other than this one, with their command lines.
+/// The caller's `PATH` with a folder of `lab` first, which need not exist. The launcher hands
+/// `PATH` on to its namespace's bubblewrap, its inner half and the filter, whose command lines
+/// name no folder of the lab: their environment then does, so the leftover checks find them.
+pub fn marked_path(lab: &Path) -> String {
+    let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
+    format!("{}:{path}", lab.join("tmp/no-such-bin").display())
+}
+
+/// Processes whose command line or environment holds `text`, other than this one, with their
+/// command lines.
 pub fn processes_naming(text: &str) -> Vec<(u32, String)> {
     let own = std::process::id();
     let mut found = Vec::new();
@@ -466,26 +474,29 @@ pub fn processes_naming(text: &str) -> Vec<(u32, String)> {
         if pid == own {
             continue;
         }
-        if let Ok(cmdline) = fs::read(entry.path().join("cmdline"))
-            && cmdline.windows(text.len()).any(|w| w == text.as_bytes())
-        {
+        let holds = |file: &str| {
+            fs::read(entry.path().join(file))
+                .is_ok_and(|bytes| bytes.windows(text.len()).any(|w| w == text.as_bytes()))
+        };
+        if holds("cmdline") || holds("environ") {
+            let cmdline = fs::read(entry.path().join("cmdline")).unwrap_or_default();
             found.push((pid, String::from_utf8_lossy(&cmdline).replace('\0', " ")));
         }
     }
     found
 }
 
-/// Nothing of this lab's launcher is left: no process names its folder, and no mount namespace
-/// of this machine has a mount at its mount point.
+/// Nothing of this lab's launcher is left: no process names the lab, and no mount namespace of
+/// this machine has a mount at its mount point.
 pub fn assert_nothing_left(lab: &Lab) {
-    let private = lab.private.to_string_lossy().into_owned();
+    let root = lab.root.to_string_lossy().into_owned();
     let clean = eventually(Duration::from_secs(20), || {
-        processes_naming(&private).is_empty() && launch::mounts::holders(&lab.mount()).is_empty()
+        processes_naming(&root).is_empty() && launch::mounts::holders(&lab.mount()).is_empty()
     });
     assert!(
         clean,
         "left behind: processes {:?}, mount held by {:?}",
-        processes_naming(&private),
+        processes_naming(&root),
         launch::mounts::holders(&lab.mount())
     );
     assert!(

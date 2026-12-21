@@ -23,9 +23,9 @@ fn main() {
         Err(arg) => fail(&format!("the argument {arg:?} is not UTF-8")),
     };
     let code = match args.split_first() {
-        Some((command, [plan])) if command == "inner" => match serde_json::from_str(plan) {
+        Some((command, [])) if command == "inner" => match inner::Plan::read() {
             Ok(plan) => inner::run(&plan),
-            Err(e) => fail(&format!("the inner plan: {e}")),
+            Err(e) => fail(&e.to_string()),
         },
         Some((command, rest)) if command == "run" => {
             let Some((settings, provider)) = rest.split_first() else {

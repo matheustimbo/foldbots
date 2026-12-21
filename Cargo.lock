@@ -784,6 +784,7 @@ name = "launch"
 version = "0.0.0"
 dependencies = [
  "close_fds",
+ "command-fds",
  "gitfilter",
  "jail",
  "rustix",

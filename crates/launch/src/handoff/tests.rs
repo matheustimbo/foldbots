@@ -1,0 +1,118 @@
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
+
+use super::{Outer, fill, nul_list, sealed};
+
+fn read_all(fd: std::os::fd::OwnedFd) -> Vec<u8> {
+    let mut back = Vec::new();
+    File::from(fd).read_to_end(&mut back).expect("read");
+    back
+}
+
+fn memfd() -> File {
+    let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
+    File::from(memfd_create("handoff-test", flags).expect("a memory file"))
+}
+
+#[test]
+fn a_sealed_file_holds_the_bytes_from_its_start_and_takes_no_change() {
+    let bytes = b"--unshare-user\0--unshare-pid\0";
+    let fd = sealed("handoff-test", bytes).expect("sealed");
+    let mut file = File::from(fd);
+    assert!(
+        file.write_all(b"more").is_err(),
+        "a sealed file took a write"
+    );
+    let mut back = Vec::new();
+    file.read_to_end(&mut back).expect("read");
+    assert_eq!(back, bytes);
+}
+
+#[test]
+fn a_short_write_is_an_error() {
+    // Three bytes fit, the rest cannot: the file may not grow.
+    let file = memfd();
+    file.set_len(3).expect("a length");
+    fcntl_add_seals(&file, SealFlags::GROW).expect("no growth");
+    assert!(fill(file, b"--unshare-user\0").is_err());
+}
+
+#[test]
+fn a_failed_write_is_an_error() {
+    let file = memfd();
+    fcntl_add_seals(&file, SealFlags::WRITE).expect("no writes");
+    assert!(fill(file, b"--unshare-user\0").is_err());
+}
+
+#[test]
+fn an_empty_list_is_written_whole_too() {
+    assert_eq!(read_all(fill(memfd(), b"").expect("empty")), b"");
+}
+
+#[test]
+fn a_nul_inside_an_argument_is_refused() {
+    let list = nul_list(&["--protect", "a"]).expect("plain");
+    assert_eq!(list, b"--protect\0a\0");
+    assert!(nul_list(&["--protect", "a\0--mount"]).is_err());
+}
+
+/// A stand-in for bubblewrap that records its arguments, what descriptors 3 and 4 hold, and
+/// whether its environment holds anything but `PATH` and what a shell adds.
+fn recorder(dir: &Path) -> PathBuf {
+    let script = dir.join("bwrap");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nprintf '%s\\0' \"$@\" > {o}.argv\n\
+             for fd in 3 4; do [ -e /proc/$$/fd/$fd ] && /usr/bin/cat /proc/$$/fd/$fd > {o}.fd$fd; done\n\
+             if /usr/bin/env | /usr/bin/grep -q -v -E '^(PATH|PWD|SHLVL|_)='; \
+             then echo dirty; else echo clean; fi > {o}.env\n",
+            o = dir.join("recorded").display()
+        ),
+    )
+    .expect("a script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    script
+}
+
+#[test]
+fn the_options_and_the_plan_go_on_descriptors_and_only_the_program_on_the_command_line() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let options = ["--unshare-user", "--dev-bind", "/", "/"];
+    let program: Vec<OsString> = vec!["/usr/bin/launcher".into(), "inner".into()];
+    let plan = br#"{"mount":"/a/b"}"#;
+    let outer = Outer::new(
+        &recorder(dir.path()),
+        &options,
+        &program,
+        plan,
+        "/usr/bin:/bin".as_ref(),
+    )
+    .expect("a command");
+    let status = outer.spawn().expect("start").wait().expect("wait");
+    assert!(status.success());
+    let read = |what: &str| std::fs::read(dir.path().join(format!("recorded.{what}")));
+    assert_eq!(
+        read("argv").expect("argv"),
+        b"--args\x004\x00--\x00/usr/bin/launcher\x00inner\x00"
+    );
+    assert_eq!(
+        read("fd4").expect("fd 4"),
+        nul_list(&options).expect("list")
+    );
+    assert_eq!(read("fd3").expect("fd 3"), plan);
+    assert_eq!(read("env").expect("env"), b"clean\n");
+}
+
+#[test]
+fn no_options_or_no_program_is_refused() {
+    let program: Vec<OsString> = vec!["/usr/bin/launcher".into()];
+    let bwrap = Path::new("/usr/bin/bwrap");
+    assert!(Outer::new(bwrap, &[], &program, b"{}", "/usr/bin".as_ref()).is_err());
+    assert!(Outer::new(bwrap, &["--unshare-user"], &[], b"{}", "/usr/bin".as_ref()).is_err());
+}

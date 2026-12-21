@@ -16,10 +16,12 @@ mod chain;
 #[path = "../../../gitfilter/tests/support/disk.rs"]
 mod disk;
 mod escape;
+mod hostview;
 mod inside;
 mod jailprobe;
 mod lab;
 mod lifecycle;
+mod procs;
 mod routes;
 
 // The jail's probe lab names its targets and its mutations from the crate's root.
@@ -48,6 +50,10 @@ const TESTS: &[(&str, fn())] = &[
     (
         "what_the_provider_reads_of_any_process",
         chain::what_the_provider_reads_of_any_process,
+    ),
+    (
+        "what_a_host_user_reads_of_the_chain",
+        hostview::what_a_host_user_reads_of_the_chain,
     ),
     ("bot_git_reached_through_a_symlink", routes::botgit_link),
     ("crafted_index", routes::index),
