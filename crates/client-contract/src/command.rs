@@ -18,7 +18,7 @@ use serde_json::{Map, Value};
 /// The client picks the command id. Sending the same envelope again, after a lost connection or
 /// a timeout, has the effect of sending it once: the service recognizes the id and does not
 /// apply the command a second time.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandEnvelope {
     pub command_id: CommandId,
@@ -123,6 +123,25 @@ pub struct AnswerBotRequest {
     pub reply: RequestReply,
 }
 
+impl<'de> Deserialize<'de> for CommandEnvelope {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Fields {
+            command_id: CommandId,
+            command: Command,
+        }
+        let Fields {
+            command_id,
+            command,
+        } = crate::frame::read_root(d)?;
+        Ok(Self {
+            command_id,
+            command,
+        })
+    }
+}
+
 impl<'de> Deserialize<'de> for Command {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let member = Member::read(d, "type")?;
@@ -133,7 +152,7 @@ impl<'de> Deserialize<'de> for Command {
             "readMessages" => Self::ReadMessages(member.known()?),
             "markRead" => Self::MarkRead(member.known()?),
             "answerBotRequest" => Self::AnswerBotRequest(member.known()?),
-            _ => Self::Unknown(member.fields),
+            _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_COMMAND)?),
         })
     }
 }

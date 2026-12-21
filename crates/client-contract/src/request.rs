@@ -253,7 +253,7 @@ impl<'de> Deserialize<'de> for RequestDetail {
             "appPermission" => Self::AppPermission(member.known()?),
             "appAccess" => Self::AppAccess(member.known()?),
             "questions" => Self::Questions(member.known()?),
-            _ => Self::Unknown(member.fields),
+            _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_REQUEST_DETAIL)?),
         })
     }
 }
@@ -269,7 +269,7 @@ impl<'de> Deserialize<'de> for RequestReply {
             "cancelTask" => Self::CancelTask,
             "reply" => Self::Reply(member.known()?),
             "dismiss" => Self::Dismiss,
-            _ => Self::Unknown(member.fields),
+            _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_REQUEST_REPLY)?),
         })
     }
 }
@@ -282,7 +282,7 @@ impl<'de> Deserialize<'de> for Resolution {
             "engine" => Self::Engine(member.known()?),
             "expired" => Self::Expired,
             "withdrawn" => Self::Withdrawn,
-            _ => Self::Unknown(member.fields),
+            _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_RESOLUTION)?),
         })
     }
 }

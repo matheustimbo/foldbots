@@ -73,3 +73,55 @@ pub const OPTION_LABEL_MAX: usize = 200;
 
 /// Kinds counted in one notice after time away.
 pub const AWAY_COUNTS_MAX: usize = 16;
+
+/// The most bytes one frame takes on the wire, as UTF-8 JSON text. A reader refuses a longer
+/// frame before it parses it. Every value within the other bounds fits, as `client-contract
+/// sizes` shows and a test checks.
+pub const FRAME_BYTES_MAX: usize = 1_048_576;
+/// The most levels of objects and arrays one frame nests, the envelope included.
+pub const FRAME_DEPTH_MAX: usize = 32;
+/// The largest whole number TypeScript holds exactly, 2^53 - 1. An unknown member holds only
+/// whole numbers within this, either way.
+pub const SAFE_INTEGER_MAX: u64 = (1 << 53) - 1;
+
+/// What an unknown member of a union may hold: how deep it nests, the member included, and what
+/// it weighs. Its weight is one for each value it holds, the member included, plus every code
+/// point of its keys and strings. Each union has its own, and a newer contract never adds a
+/// member that does not fit it, so an older reader keeps every member a newer writer sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnknownBound {
+    pub depth: usize,
+    pub weight: usize,
+}
+
+/// A command or an event of a kind the reader does not know.
+pub const UNKNOWN_COMMAND: UnknownBound = UnknownBound {
+    depth: 16,
+    weight: 40_000,
+};
+pub const UNKNOWN_EVENT: UnknownBound = UnknownBound {
+    depth: 16,
+    weight: 40_000,
+};
+/// A kind of author, of task state, or of resolution the reader does not know.
+pub const UNKNOWN_AUTHOR: UnknownBound = UnknownBound {
+    depth: 4,
+    weight: 256,
+};
+pub const UNKNOWN_TASK_STATE: UnknownBound = UnknownBound {
+    depth: 4,
+    weight: 256,
+};
+pub const UNKNOWN_RESOLUTION: UnknownBound = UnknownBound {
+    depth: 4,
+    weight: 256,
+};
+/// A kind of request, or of reply to one, the reader does not know.
+pub const UNKNOWN_REQUEST_DETAIL: UnknownBound = UnknownBound {
+    depth: 8,
+    weight: 4_096,
+};
+pub const UNKNOWN_REQUEST_REPLY: UnknownBound = UnknownBound {
+    depth: 8,
+    weight: 4_096,
+};

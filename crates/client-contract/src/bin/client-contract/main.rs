@@ -389,8 +389,9 @@ pub fn verify_must_reject(
     let cases = manifest["cases"]
         .as_object()
         .ok_or("must-reject/manifest.json without cases")?;
-    let mut files: Vec<String> = read_recording(dir)?
-        .into_keys()
+    let mut files: Vec<String> = fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
         .filter(|name| name != "manifest.json")
         .collect();
     let mut listed: Vec<String> = cases.keys().map(|name| format!("{name}.json")).collect();
@@ -417,9 +418,11 @@ pub fn verify_must_reject(
             return Err(format!("{at}: unknown envelope {envelope:?}"));
         }
         let path = dir.join(format!("{name}.json"));
-        let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let ours = serde_json::from_str(&text)
+        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        // A frame is UTF-8 JSON text: a byte that is not UTF-8 is refused, not replaced.
+        let ours = std::str::from_utf8(&bytes)
             .map_err(|e| e.to_string())
+            .and_then(|text| serde_json::from_str(text).map_err(|e| e.to_string()))
             .and_then(|value: Value| Decoded::read(envelope, &value));
         report.refuse(
             "rust",

@@ -3,6 +3,10 @@
 
 /** The version of the contract this code was generated from. */
 export const CONTRACT_VERSION = 2;
+/** The most bytes one frame takes, as UTF-8 JSON text. Refuse a longer frame before parsing it. */
+export const FRAME_BYTES_MAX = 1048576;
+/** The most levels of objects and arrays one frame nests, the envelope included. */
+export const FRAME_DEPTH_MAX = 32;
 
 /** The input is not a valid value of the contract. `at` is the path to the bad part. */
 export class ContractDecodeError extends Error {
@@ -48,7 +52,50 @@ const text = (j: unknown, at: string, max: number): string => {
 };
 const bool = (j: unknown, at: string): boolean => (typeof j === "boolean" ? j : fail(at, "expected a boolean"));
 const int = (j: unknown, at: string, min: number, max: number): number =>
-  typeof j === "number" && Number.isInteger(j) && j >= min && j <= max ? j : fail(at, `expected an integer from ${min} to ${max}`);
+  typeof j === "number" && Number.isInteger(j) && j >= min && j <= max ? j + 0 : fail(at, `expected an integer from ${min} to ${max}`);
+const frame = (j: unknown, at: string): void => {
+  const path: (string | number)[] = [];
+  const where = (): string => path.reduce<string>((a, p) => (typeof p === "number" ? `${a}[${p}]` : `${a}.${p}`), at);
+  const walk = (v: unknown, depth: number): void => {
+    if (typeof v === "string") {
+      if (!v.isWellFormed()) fail(where(), "expected Unicode text, without a lone surrogate");
+    } else if (typeof v === "number") {
+      if (!Number.isFinite(v)) fail(where(), "expected a finite number");
+    } else if (typeof v === "object" && v !== null) {
+      if (depth > FRAME_DEPTH_MAX) fail(where(), `expected at most ${FRAME_DEPTH_MAX} levels of objects and arrays`);
+      for (const [k, x] of Array.isArray(v) ? v.entries() : Object.entries(v)) {
+        path.push(k);
+        if (typeof k === "string" && !k.isWellFormed()) fail(where(), "expected a key in Unicode text, without a lone surrogate");
+        walk(x, depth + 1);
+        path.pop();
+      }
+    }
+  };
+  walk(j, 1);
+};
+const unknownMember = (o: Readonly<Record<string, unknown>>, at: string, maxDepth: number, maxWeight: number): Readonly<Record<string, unknown>> => {
+  let weight = 0;
+  const add = (n: number, where: string): void => {
+    weight += n;
+    if (weight > maxWeight) fail(where, `expected an unknown member that weighs at most ${maxWeight}`);
+  };
+  const copy = (v: unknown, depth: number, where: string): unknown => {
+    add(1, where);
+    if (typeof v === "string") add(codePoints(v), where);
+    if (typeof v === "number" && !Number.isSafeInteger(v)) fail(where, "expected a whole number from -(2^53 - 1) to 2^53 - 1");
+    if (typeof v !== "object" || v === null) return typeof v === "number" ? v + 0 : v;
+    if (depth > maxDepth) fail(where, `expected an unknown member that nests at most ${maxDepth} levels`);
+    if (Array.isArray(v)) return v.map((x, i) => copy(x, depth + 1, `${where}[${i}]`));
+    const r: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v)) {
+      add(codePoints(k), `${where}.${k}`);
+      // A key such as "__proto__" is only ever a key.
+      Object.defineProperty(r, k, { value: copy(x, depth + 1, `${where}.${k}`), enumerable: true, writable: true, configurable: true });
+    }
+    return r;
+  };
+  return copy(o, 1, at) as Readonly<Record<string, unknown>>;
+};
 const U64_MAX = 18446744073709551615n;
 const u64 = (j: unknown, at: string): bigint => {
   const s = str(j, at);
@@ -71,6 +118,7 @@ export interface CommandEnvelope {
   readonly command: Command;
 }
 export function decodeCommandEnvelope(j: unknown, at = "$"): CommandEnvelope {
+  frame(j, at);
   const o = obj(j, at);
   return {
     commandId: (text(need(o, "commandId", at), `${at}.commandId`, 128) as CommandId),
@@ -109,7 +157,7 @@ export function decodeCommand(j: unknown, at = "$"): Command {
     case "answerBotRequest":
       return decodeAnswerBotRequest(o, at);
     default:
-      return { type: "$unknown", raw: o };
+      return { type: "$unknown", raw: unknownMember(o, at, 16, 40000) };
   }
 }
 export function encodeCommand(v: Command): Record<string, unknown> {
@@ -383,7 +431,7 @@ export function decodeRequestReply(j: unknown, at = "$"): RequestReply {
     case "dismiss":
       return decodeRequestReplyDismiss(o, at);
     default:
-      return { answer: "$unknown", raw: o };
+      return { answer: "$unknown", raw: unknownMember(o, at, 8, 4096) };
   }
 }
 export function encodeRequestReply(v: RequestReply): Record<string, unknown> {
@@ -560,6 +608,7 @@ export interface EventEnvelope {
   readonly event: Event;
 }
 export function decodeEventEnvelope(j: unknown, at = "$"): EventEnvelope {
+  frame(j, at);
   const o = obj(j, at);
   return {
     seq: u64(need(o, "seq", at), `${at}.seq`),
@@ -618,7 +667,7 @@ export function decodeEvent(j: unknown, at = "$"): Event {
     case "commandRejected":
       return decodeCommandRejected(o, at);
     default:
-      return { type: "$unknown", raw: o };
+      return { type: "$unknown", raw: unknownMember(o, at, 16, 40000) };
   }
 }
 export function encodeEvent(v: Event): Record<string, unknown> {
@@ -1088,7 +1137,7 @@ export function decodeAuthor(j: unknown, at = "$"): Author {
     case "bot":
       return decodeBotAuthor(o, at);
     default:
-      return { kind: "$unknown", raw: o };
+      return { kind: "$unknown", raw: unknownMember(o, at, 4, 256) };
   }
 }
 export function encodeAuthor(v: Author): Record<string, unknown> {
@@ -1180,7 +1229,7 @@ export function decodeTaskState(j: unknown, at = "$"): TaskState {
     case "finished":
       return decodeTaskStateFinished(o, at);
     default:
-      return { state: "$unknown", raw: o };
+      return { state: "$unknown", raw: unknownMember(o, at, 4, 256) };
   }
 }
 export function encodeTaskState(v: TaskState): Record<string, unknown> {
@@ -1683,7 +1732,7 @@ export function decodeRequestDetail(j: unknown, at = "$"): RequestDetail {
     case "questions":
       return decodeQuestions(o, at);
     default:
-      return { kind: "$unknown", raw: o };
+      return { kind: "$unknown", raw: unknownMember(o, at, 8, 4096) };
   }
 }
 export function encodeRequestDetail(v: RequestDetail): Record<string, unknown> {
@@ -2112,7 +2161,7 @@ export function decodeResolution(j: unknown, at = "$"): Resolution {
     case "withdrawn":
       return decodeResolutionWithdrawn(o, at);
     default:
-      return { by: "$unknown", raw: o };
+      return { by: "$unknown", raw: unknownMember(o, at, 4, 256) };
   }
 }
 export function encodeResolution(v: Resolution): Record<string, unknown> {

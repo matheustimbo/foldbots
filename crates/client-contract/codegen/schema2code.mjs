@@ -72,16 +72,21 @@ function docOf(node, where) {
 /**
  * The model: named types, each one of
  *   { kind: "u64" } | { kind: "brand", max } | { kind: "enum", values: [{ value, doc }], unknownDoc, max }
- *   | { kind: "object", fields } | { kind: "union", tag, members: [{ name, tag, fields, doc }], unknownDoc }
+ *   | { kind: "object", fields } | { kind: "union", tag, members: [{ name, tag, fields, doc }], unknownDoc, unknown: { depth, weight } }
  * and each with a `doc` and the `where` it was read from.
  * A field is { name, type, presence: "required" | "nullable" | "optional", doc }.
  * A type expression is { k: "ref", name } | { k: "str", max } | { k: "bool" } | { k: "int", min, max }
  *   | { k: "list", of, max } | { k: "map", of, max, keyMax }. A brand also has its `max`.
  */
 export function readSchema(schema) {
-  only(schema, "#", ["$schema", "$comment", "title", "x-contract-version", "x-roots", "$defs"]);
+  only(schema, "#", ["$schema", "$comment", "title", "x-contract-version", "x-roots", "x-frame", "$defs"]);
   const version = schema["x-contract-version"];
   if (!Number.isInteger(version) || version < 1) unsupported("#/x-contract-version", "must be a positive integer");
+  // What every reader checks on a whole frame: its size in bytes, which the transport checks before
+  // parsing, and how deep it nests, which every root decoder checks.
+  const frame = schema["x-frame"];
+  only(frame, "#/x-frame", ["maxBytes", "maxDepth"]);
+  const limits = { maxBytes: bound(frame, "maxBytes", "#/x-frame"), maxDepth: bound(frame, "maxDepth", "#/x-frame") };
   const defs = schema.$defs;
   if (!isSchema(defs)) unsupported("#/$defs", "expected an object of definitions");
 
@@ -211,8 +216,10 @@ export function readSchema(schema) {
       const at = pointer(where, "anyOf", i);
       if (!isSchema(m) || m.type !== "object") unsupported(at, "a union member must be an object");
       if (m.additionalProperties === true) {
-        only(m, at, ["type", "additionalProperties", "properties", "required", "description"]);
-        open.push({ node: m, at });
+        only(m, at, ["type", "additionalProperties", "properties", "required", "description", "x-maxDepth", "x-maxWeight"]);
+        // An unknown member is kept as it arrived, so it needs a bound of its own like any value.
+        if (m["x-maxDepth"] === undefined || m["x-maxWeight"] === undefined) unsupported(at, "an unknown member needs x-maxDepth and x-maxWeight");
+        open.push({ node: m, at, depth: bound(m, "x-maxDepth", at), weight: bound(m, "x-maxWeight", at) });
         return;
       }
       const tags = Object.entries(m.properties ?? {}).filter(([, p]) => isSchema(p) && p.const !== undefined);
@@ -251,7 +258,7 @@ export function readSchema(schema) {
       seen.add(m.tag);
     }
     excludesKnownTags(open[0].node, open[0].at, members[0].tagProp, [...seen]);
-    return { kind: "union", tag: members[0].tagProp, members, unknownDoc: docOf(open[0].node, open[0].at) };
+    return { kind: "union", tag: members[0].tagProp, members, unknownDoc: docOf(open[0].node, open[0].at), unknown: { depth: open[0].depth, weight: open[0].weight } };
   };
 
   // The unknown member may require a tag outside the known ones, as the Rust crate writes it.
@@ -330,7 +337,7 @@ export function readSchema(schema) {
   const roots = schema["x-roots"] ?? [];
   if (!Array.isArray(roots)) unsupported("#/x-roots", "expected an array of type names");
   roots.forEach((root, i) => types[root] ?? unsupported(pointer("#/x-roots", i), `root ${root} is not a type`));
-  return { version, types };
+  return { version, limits, roots: new Set(roots), types };
 }
 
 // ---------- shared ----------
@@ -369,7 +376,7 @@ function usedHelpers(helpers, body) {
 
 // ---------- TypeScript ----------
 
-function typescript({ version, types }) {
+function typescript({ version, limits, roots, types }) {
   const kindOf = (name) => types[name].kind;
   const tsType = (t) => {
     switch (t.k) {
@@ -428,7 +435,10 @@ function typescript({ version, types }) {
       out.push(`  readonly ${f.name}${f.presence === "optional" ? "?" : ""}: ${type};`);
     }
     out.push("}");
-    out.push(`export function decode${name}(j: unknown, at = "$"): ${name} {`, fields.length || tag ? `  const o = obj(j, at);` : `  obj(j, at);`);
+    out.push(`export function decode${name}(j: unknown, at = "$"): ${name} {`);
+    // A root is a whole frame: it is checked once, before any part of it is read.
+    if (roots.has(name)) out.push(`  frame(j, at);`);
+    out.push(fields.length || tag ? `  const o = obj(j, at);` : `  obj(j, at);`);
     // A member's own decoder is public, so it checks the tag the union already switched on.
     if (tag) out.push(`  if (tagOf(o, ${JSON.stringify(tag.prop)}, at) !== ${JSON.stringify(tag.value)}) fail(\`\${at}.${tag.prop}\`, ${JSON.stringify(`expected ${tag.value}`)});`);
     // Locals start with `$`, which no field name and no helper has.
@@ -462,6 +472,10 @@ function typescript({ version, types }) {
     "",
     `/** The version of the contract this code was generated from. */`,
     `export const CONTRACT_VERSION = ${version};`,
+    `/** The most bytes one frame takes, as UTF-8 JSON text. Refuse a longer frame before parsing it. */`,
+    `export const FRAME_BYTES_MAX = ${limits.maxBytes};`,
+    `/** The most levels of objects and arrays one frame nests, the envelope included. */`,
+    `export const FRAME_DEPTH_MAX = ${limits.maxDepth};`,
     "",
     `/** The input is not a valid value of the contract. \`at\` is the path to the bad part. */`,
     `export class ContractDecodeError extends Error {`,
@@ -519,9 +533,61 @@ function typescript({ version, types }) {
       `};`,
     ]],
     ["bool", [`const bool = (j: unknown, at: string): boolean => (typeof j === "boolean" ? j : fail(at, "expected a boolean"));`]],
+    // A whole number is read by its value, so -0 is 0, as in Rust and Dart.
     ["int", [
       `const int = (j: unknown, at: string, min: number, max: number): number =>`,
-      `  typeof j === "number" && Number.isInteger(j) && j >= min && j <= max ? j : fail(at, \`expected an integer from \${min} to \${max}\`);`,
+      `  typeof j === "number" && Number.isInteger(j) && j >= min && j <= max ? j + 0 : fail(at, \`expected an integer from \${min} to \${max}\`);`,
+    ]],
+    // A whole frame: every string and key is Unicode, every number is finite, and it nests at most
+    // FRAME_DEPTH_MAX levels. JSON.parse allows all three, and Rust's parser refuses them.
+    ["frame", [
+      `const frame = (j: unknown, at: string): void => {`,
+      `  const path: (string | number)[] = [];`,
+      `  const where = (): string => path.reduce<string>((a, p) => (typeof p === "number" ? \`\${a}[\${p}]\` : \`\${a}.\${p}\`), at);`,
+      `  const walk = (v: unknown, depth: number): void => {`,
+      `    if (typeof v === "string") {`,
+      `      if (!v.isWellFormed()) fail(where(), "expected Unicode text, without a lone surrogate");`,
+      `    } else if (typeof v === "number") {`,
+      `      if (!Number.isFinite(v)) fail(where(), "expected a finite number");`,
+      `    } else if (typeof v === "object" && v !== null) {`,
+      `      if (depth > FRAME_DEPTH_MAX) fail(where(), \`expected at most \${FRAME_DEPTH_MAX} levels of objects and arrays\`);`,
+      `      for (const [k, x] of Array.isArray(v) ? v.entries() : Object.entries(v)) {`,
+      `        path.push(k);`,
+      `        if (typeof k === "string" && !k.isWellFormed()) fail(where(), "expected a key in Unicode text, without a lone surrogate");`,
+      `        walk(x, depth + 1);`,
+      `        path.pop();`,
+      `      }`,
+      `    }`,
+      `  };`,
+      `  walk(j, 1);`,
+      `};`,
+    ]],
+    // An unknown member, copied, within its union's bound. Its weight is one per value, plus every
+    // code point of its keys and strings. A number in it is a whole number TypeScript holds exactly.
+    ["unknownMember", [
+      `const unknownMember = (o: Readonly<Record<string, unknown>>, at: string, maxDepth: number, maxWeight: number): Readonly<Record<string, unknown>> => {`,
+      `  let weight = 0;`,
+      `  const add = (n: number, where: string): void => {`,
+      `    weight += n;`,
+      `    if (weight > maxWeight) fail(where, \`expected an unknown member that weighs at most \${maxWeight}\`);`,
+      `  };`,
+      `  const copy = (v: unknown, depth: number, where: string): unknown => {`,
+      `    add(1, where);`,
+      `    if (typeof v === "string") add(codePoints(v), where);`,
+      `    if (typeof v === "number" && !Number.isSafeInteger(v)) fail(where, "expected a whole number from -(2^53 - 1) to 2^53 - 1");`,
+      `    if (typeof v !== "object" || v === null) return typeof v === "number" ? v + 0 : v;`,
+      `    if (depth > maxDepth) fail(where, \`expected an unknown member that nests at most \${maxDepth} levels\`);`,
+      `    if (Array.isArray(v)) return v.map((x, i) => copy(x, depth + 1, \`\${where}[\${i}]\`));`,
+      `    const r: Record<string, unknown> = {};`,
+      `    for (const [k, x] of Object.entries(v)) {`,
+      `      add(codePoints(k), \`\${where}.\${k}\`);`,
+      `      // A key such as "__proto__" is only ever a key.`,
+      `      Object.defineProperty(r, k, { value: copy(x, depth + 1, \`\${where}.\${k}\`), enumerable: true, writable: true, configurable: true });`,
+      `    }`,
+      `    return r;`,
+      `  };`,
+      `  return copy(o, 1, at) as Readonly<Record<string, unknown>>;`,
+      `};`,
     ]],
     ["u64", [
       `const U64_MAX = 18446744073709551615n;`,
@@ -568,7 +634,7 @@ function typescript({ version, types }) {
         out.push(`export interface ${name}Unknown {`, `  readonly ${t.tag}: "$unknown";`, `  readonly raw: Readonly<Record<string, unknown>>;`, `}`);
         out.push(`export function decode${name}(j: unknown, at = "$"): ${name} {`, `  const o = obj(j, at);`, `  switch (tagOf(o, ${tag}, at)) {`);
         for (const m of t.members) out.push(`    case ${JSON.stringify(m.tag)}:`, `      return decode${m.name}(o, at);`);
-        out.push(`    default:`, `      return { ${t.tag}: "$unknown", raw: o };`, `  }`, `}`);
+        out.push(`    default:`, `      return { ${t.tag}: "$unknown", raw: unknownMember(o, at, ${t.unknown.depth}, ${t.unknown.weight}) };`, `  }`, `}`);
         out.push(`export function encode${name}(v: ${name}): Record<string, unknown> {`, `  switch (v.${t.tag}) {`);
         for (const m of t.members) out.push(`    case ${JSON.stringify(m.tag)}:`, `      return encode${m.name}(v);`);
         out.push(`    case "$unknown":`, `      return v.raw;`, `  }`, `}`);
@@ -602,7 +668,7 @@ const dartField = (n) => (DART_FIELD_TAKEN.has(n) ? `${n}_` : n);
 const dartEnumValue = (n) => (DART_ENUM_TAKEN.has(n) ? `${n}_` : n);
 const dartStr = (s) => `'${s.replaceAll("\\", "\\\\").replaceAll("'", "\\'").replaceAll("$", "\\$")}'`;
 
-function dart({ version, types }) {
+function dart({ version, limits, roots, types }) {
   const kindOf = (name) => types[name].kind;
   const dType = (t) => {
     switch (t.k) {
@@ -651,7 +717,10 @@ function dart({ version, types }) {
     for (const f of fields) {
       out.push(...doc(f.doc, "  "), `  final ${dType(f.type)}${f.presence === "required" ? "" : "?"} ${dartField(f.name)};`);
     }
-    out.push(`  factory ${name}.fromJson(Object? j, [String at = r'$']) {`, fields.length || tag ? `    final o = _obj(j, at);` : `    _obj(j, at);`);
+    out.push(`  factory ${name}.fromJson(Object? j, [String at = r'$']) {`);
+    // A root is a whole frame: it is checked once, before any part of it is read.
+    if (roots.has(name)) out.push(`    _frame(j, at);`);
+    out.push(fields.length || tag ? `    final o = _obj(j, at);` : `    _obj(j, at);`);
     if (tag) {
       out.push(`    if (_tag(o, ${dartStr(tag.prop)}, at) != ${dartStr(tag.value)}) {`, `      _fail('$at.${tag.prop}', ${dartStr(`expected ${tag.value}`)});`, `    }`);
     }
@@ -682,6 +751,10 @@ function dart({ version, types }) {
     "",
     `/// The version of the contract this code was generated from.`,
     `const contractVersion = ${version};`,
+    `/// The most bytes one frame takes, as UTF-8 JSON text. Refuse a longer frame before parsing it.`,
+    `const frameMaxBytes = ${limits.maxBytes};`,
+    `/// The most levels of objects and arrays one frame nests, the envelope included.`,
+    `const frameMaxDepth = ${limits.maxDepth};`,
     "",
     `/// The input is not a valid value of the contract. [at] is the path to the bad part.`,
     `final class ContractDecodeError implements Exception {`,
@@ -723,9 +796,111 @@ function dart({ version, types }) {
       `}`,
     ]],
     ["_bool", [`bool _bool(Object? j, String at) => j is bool ? j : _fail(at, 'expected a boolean');`]],
+    // A whole number is read by its value, so 1.0 and 1e0 are 1, as in Rust and TypeScript.
     ["_int", [
-      `int _int(Object? j, String at, int min, int max) =>`,
-      `    j is int && j >= min && j <= max ? j : _fail(at, 'expected an integer from $min to $max');`,
+      `int _int(Object? j, String at, int min, int max) => switch (_whole(j)) {`,
+      `  final int i when i >= min && i <= max => i,`,
+      `  _ => _fail(at, 'expected an integer from $min to $max'),`,
+      `};`,
+    ]],
+    ["_whole", [
+      `/// [j] as a whole number when it is one: an int, or a double that holds a whole number`,
+      `/// within 2^53 - 1 either way.`,
+      `int? _whole(Object? j) => switch (j) {`,
+      `  final int i => i,`,
+      `  final double d when d.isFinite && d == d.truncateToDouble() && d.abs() <= _safeMax => d.toInt(),`,
+      `  _ => null,`,
+      `};`,
+      `const _safeMax = 9007199254740991;`,
+    ]],
+    // A whole frame: every string and key is Unicode, every number is finite, and it nests at most
+    // frameMaxDepth levels. jsonDecode allows all three, and Rust's parser refuses them.
+    ["_frame", [
+      `void _frame(Object? j, String at) {`,
+      `  final path = <Object>[];`,
+      `  String where() => path.fold(at, (a, p) => p is int ? '$a[$p]' : '$a.$p');`,
+      `  void walk(Object? v, int depth) {`,
+      `    switch (v) {`,
+      `      case final String s when !_unicode(s):`,
+      `        _fail(where(), 'expected Unicode text, without a lone surrogate');`,
+      `      case final double d when !d.isFinite:`,
+      `        _fail(where(), 'expected a finite number');`,
+      `      case List<Object?>() || Map<String, Object?>() when depth > frameMaxDepth:`,
+      `        _fail(where(), 'expected at most $frameMaxDepth levels of objects and arrays');`,
+      `      case final List<Object?> l:`,
+      `        for (final (i, x) in l.indexed) {`,
+      `          path.add(i);`,
+      `          walk(x, depth + 1);`,
+      `          path.removeLast();`,
+      `        }`,
+      `      case final Map<String, Object?> m:`,
+      `        for (final MapEntry(key: k, value: x) in m.entries) {`,
+      `          path.add(k);`,
+      `          if (!_unicode(k)) _fail(where(), 'expected a key in Unicode text, without a lone surrogate');`,
+      `          walk(x, depth + 1);`,
+      `          path.removeLast();`,
+      `        }`,
+      `    }`,
+      `  }`,
+      ``,
+      `  walk(j, 1);`,
+      `}`,
+    ]],
+    ["_unicode", [
+      `/// Whether [s] is Unicode text: every surrogate in it is half of a pair.`,
+      `bool _unicode(String s) {`,
+      `  for (var i = 0; i < s.length; i++) {`,
+      `    final c = s.codeUnitAt(i);`,
+      `    if (c >= 0xdc00 && c <= 0xdfff) return false;`,
+      `    if (c >= 0xd800 && c <= 0xdbff) {`,
+      `      if (i + 1 == s.length) return false;`,
+      `      final d = s.codeUnitAt(i + 1);`,
+      `      if (d < 0xdc00 || d > 0xdfff) return false;`,
+      `      i++;`,
+      `    }`,
+      `  }`,
+      `  return true;`,
+      `}`,
+    ]],
+    // An unknown member, copied, within its union's bound. Its weight is one per value, plus every
+    // code point of its keys and strings. A number in it is a whole number TypeScript holds exactly.
+    ["_unknown", [
+      `Map<String, Object?> _unknown(Map<String, Object?> o, String at, int maxDepth, int maxWeight) {`,
+      `  var weight = 0;`,
+      `  void add(int n, String where) {`,
+      `    weight += n;`,
+      `    if (weight > maxWeight) _fail(where, 'expected an unknown member that weighs at most $maxWeight');`,
+      `  }`,
+      ``,
+      `  Object? copy(Object? v, int depth, String where) {`,
+      `    add(1, where);`,
+      `    switch (v) {`,
+      `      case final String s:`,
+      `        add(s.runes.length, where);`,
+      `        return s;`,
+      `      case final num n:`,
+      `        return switch (_whole(n)) {`,
+      `          final int i when i.abs() <= _safeMax => i,`,
+      `          _ => _fail(where, 'expected a whole number from -(2^53 - 1) to 2^53 - 1'),`,
+      `        };`,
+      `      case List<Object?>() || Map<String, Object?>() when depth > maxDepth:`,
+      `        _fail(where, 'expected an unknown member that nests at most $maxDepth levels');`,
+      `      case final List<Object?> l:`,
+      `        return [for (final (i, x) in l.indexed) copy(x, depth + 1, '$where[$i]')];`,
+      `      case final Map<String, Object?> m:`,
+      `        final r = <String, Object?>{};`,
+      `        for (final MapEntry(key: k, value: x) in m.entries) {`,
+      `          add(k.runes.length, '$where.$k');`,
+      `          r[k] = copy(x, depth + 1, '$where.$k');`,
+      `        }`,
+      `        return r;`,
+      `      default:`,
+      `        return v;`,
+      `    }`,
+      `  }`,
+      ``,
+      `  return copy(o, 1, at) as Map<String, Object?>;`,
+      `}`,
     ]],
     ["_u64", [
       `final _u64Max = BigInt.parse('18446744073709551615');`,
@@ -766,7 +941,7 @@ function dart({ version, types }) {
         out.push(...doc(t.doc), `sealed class ${name} {`, `  const ${name}();`);
         out.push(`  factory ${name}.fromJson(Object? j, [String at = r'$']) {`, `    final o = _obj(j, at);`, `    return switch (_tag(o, ${dartStr(t.tag)}, at)) {`);
         for (const m of t.members) out.push(`      ${dartStr(m.tag)} => ${m.name}.fromJson(o, at),`);
-        out.push(`      _ => ${name}Unknown(o),`, `    };`, `  }`, `  Map<String, Object?> toJson();`, `}`);
+        out.push(`      _ => ${name}Unknown(_unknown(o, at, ${t.unknown.depth}, ${t.unknown.weight})),`, `    };`, `  }`, `  Map<String, Object?> toJson();`, `}`);
         out.push(...doc(t.unknownDoc ?? "A kind this client does not know yet. [raw] keeps every field that arrived."));
         out.push(`final class ${name}Unknown extends ${name} {`, `  const ${name}Unknown(this.raw);`, `  final Map<String, Object?> raw;`, `  @override`, `  Map<String, Object?> toJson() => raw;`, `}`);
         for (const m of t.members) out.push(struct(m.name, m.fields, m.doc, name, { prop: t.tag, value: m.tag }));

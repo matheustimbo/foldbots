@@ -7,7 +7,8 @@
 //!
 //! # The wire
 //!
-//! JSON text. Field names are camelCase. A union carries its kind in a tag field (`type`,
+//! UTF-8 JSON text, at most [`FRAME_BYTES_MAX`](bounds::FRAME_BYTES_MAX) bytes a frame, checked as a
+//! whole before any part is read (see `frame.rs`). Field names are camelCase. A union carries its kind in a tag field (`type`,
 //! `kind`, or `state`). A [`Uint64`] travels as a decimal string. An optional field is absent
 //! when it has no value: a writer never sends it as `null`, and a reader takes `null` as
 //! absent. A nullable field is always present and travels as `null` when it has no value.
@@ -51,6 +52,7 @@ mod bounded;
 pub mod bounds;
 mod command;
 mod event;
+mod frame;
 mod message;
 mod open;
 mod request;
@@ -75,24 +77,57 @@ pub fn schema() -> serde_json::Value {
     generator.subschema_for::<CommandEnvelope>();
     generator.subschema_for::<EventEnvelope>();
     let mut defs = generator.take_definitions(true);
-    defs.values_mut().for_each(exclude_known_tags);
+    for (name, def) in defs.iter_mut() {
+        open_member(name, def);
+    }
     serde_json::json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$comment": "Generated from crates/client-contract by `mise run client-contract-gen`. Do not edit.",
         "title": "FoldBots client contract",
         "x-contract-version": CONTRACT_VERSION,
         "x-roots": ["CommandEnvelope", "EventEnvelope"],
+        "x-frame": {
+            "maxBytes": bounds::FRAME_BYTES_MAX,
+            "maxDepth": bounds::FRAME_DEPTH_MAX,
+        },
         "$defs": defs,
     })
+}
+
+/// The bound of each union's unknown member, by the union's name. Each union's `Deserialize`
+/// checks the same one.
+fn unknown_bound(union: &str) -> bounds::UnknownBound {
+    use bounds::*;
+    match union {
+        "Command" => UNKNOWN_COMMAND,
+        "Event" => UNKNOWN_EVENT,
+        "Author" => UNKNOWN_AUTHOR,
+        "TaskState" => UNKNOWN_TASK_STATE,
+        "Resolution" => UNKNOWN_RESOLUTION,
+        "RequestDetail" => UNKNOWN_REQUEST_DETAIL,
+        "RequestReply" => UNKNOWN_REQUEST_REPLY,
+        other => panic!("the union {other} has no bound for its unknown member in lib.rs"),
+    }
+}
+
+/// Writes what each union's `Deserialize` does with an unknown member into its schema: the tag
+/// is one no known member has, and the member fits the union's bound.
+fn open_member(name: &str, def: &mut serde_json::Value) {
+    if let Some(open) = exclude_known_tags(def) {
+        let bound = unknown_bound(name);
+        open["x-maxDepth"] = bound.depth.into();
+        open["x-maxWeight"] = bound.weight.into();
+    }
 }
 
 /// schemars writes the `Unknown` member of a union as any object, so a schema validator would
 /// take a malformed known member, or one without a tag, as unknown. This narrows it to an object
 /// whose tag is a string that no known member has, which is what each union's `Deserialize` does.
-fn exclude_known_tags(def: &mut serde_json::Value) {
+/// Returns the unknown member, or `None` when `def` is not a union.
+fn exclude_known_tags(def: &mut serde_json::Value) -> Option<&mut serde_json::Value> {
     use serde_json::{Value, json};
     let Some(Value::Array(members)) = def.get_mut("anyOf") else {
-        return;
+        return None;
     };
     let tags: Vec<(String, Value)> = members
         .iter()
@@ -100,14 +135,12 @@ fn exclude_known_tags(def: &mut serde_json::Value) {
         .flat_map(|props| props.iter())
         .filter_map(|(prop, p)| Some((prop.clone(), p.get("const")?.clone())))
         .collect();
-    let Some((tag, _)) = tags.first() else {
-        return;
-    };
+    let (tag, _) = tags.first()?;
     let known: Vec<Value> = tags.iter().map(|(_, value)| value.clone()).collect();
-    for member in members.iter_mut() {
-        if member.get("additionalProperties") == Some(&Value::Bool(true)) {
-            member["required"] = json!([tag]);
-            member["properties"] = json!({ tag: { "type": "string", "not": { "enum": known } } });
-        }
-    }
+    let open = members
+        .iter_mut()
+        .find(|member| member.get("additionalProperties") == Some(&Value::Bool(true)))?;
+    open["required"] = json!([tag]);
+    open["properties"] = json!({ tag: { "type": "string", "not": { "enum": known } } });
+    Some(open)
 }

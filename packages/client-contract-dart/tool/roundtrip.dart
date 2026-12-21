@@ -68,14 +68,36 @@ void main(List<String> args) {
     // Only a refusal counts. Any other error is a bug in the decoder and stops the run.
     try {
       results[name] =
-          'accepted: ${codec.describe(_read('$mustReject/$name.json'))}';
+          'accepted: ${codec.describe(_readFrame('$mustReject/$name.json'))}';
     } on ContractDecodeError catch (e) {
       results[name] = 'rejected: $e';
     } on FormatException catch (e) {
       results[name] = 'rejected: $e';
     }
   }
-  File('$out/must-reject.json').writeAsStringSync(jsonEncode(results));
+  // A refusal names the bad part, which may hold a lone surrogate. Written as is, it would make
+  // the file unreadable for the Rust side, so each result is written as well-formed text.
+  File('$out/must-reject.json').writeAsStringSync(
+    jsonEncode({
+      for (final MapEntry(:key, :value) in results.entries)
+        key: String.fromCharCodes([
+          for (final r in value.runes) r >= 0xd800 && r <= 0xdfff ? 0xfffd : r,
+        ]),
+    }),
+  );
 }
 
 Object? _read(String path) => jsonDecode(File(path).readAsStringSync());
+
+/// A frame is UTF-8 JSON text. `utf8.decode` refuses a byte that is not UTF-8 but drops a leading
+/// byte order mark, which JSON does not allow, so the mark is refused first.
+Object? _readFrame(String path) {
+  final bytes = File(path).readAsBytesSync();
+  if (bytes.length >= 3 &&
+      bytes[0] == 0xef &&
+      bytes[1] == 0xbb &&
+      bytes[2] == 0xbf) {
+    throw const FormatException('a frame starts with a byte order mark');
+  }
+  return jsonDecode(utf8.decode(bytes));
+}

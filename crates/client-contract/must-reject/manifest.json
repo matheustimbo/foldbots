@@ -155,6 +155,86 @@
     "evt_state_read_without_owner": {
       "envelope": "event",
       "why": "A known kind with a missing field fails, here a new one: a state read names the owner, so a client knows its own messages."
+    },
+    "cmd_text_lone_high_surrogate": {
+      "envelope": "command",
+      "why": "Text is Unicode. A high surrogate with no low one after it is not a character: Rust refused it, TypeScript and Dart kept it."
+    },
+    "cmd_text_lone_low_surrogate": {
+      "envelope": "command",
+      "why": "Text is Unicode. A low surrogate alone is not a character."
+    },
+    "cmd_text_surrogates_reversed": {
+      "envelope": "command",
+      "why": "Text is Unicode. A low surrogate before a high one makes no pair."
+    },
+    "cmd_text_high_surrogate_at_end": {
+      "envelope": "command",
+      "why": "Text is Unicode. A high surrogate at the end of a string has no pair."
+    },
+    "cmd_id_lone_surrogate": {
+      "envelope": "command",
+      "why": "An id is Unicode text like any other string."
+    },
+    "cmd_decision_lone_surrogate": {
+      "envelope": "command",
+      "why": "An unknown enum value is still Unicode text."
+    },
+    "cmd_tag_lone_surrogate": {
+      "envelope": "command",
+      "why": "A union tag is Unicode text, known or not."
+    },
+    "evt_reaction_key_lone_surrogate": {
+      "envelope": "event",
+      "why": "A map key is Unicode text."
+    },
+    "cmd_unknown_member_lone_surrogate_key": {
+      "envelope": "command",
+      "why": "An unknown member keeps only Unicode text, in its keys too."
+    },
+    "cmd_unknown_member_lone_surrogate_value": {
+      "envelope": "command",
+      "why": "An unknown member keeps only Unicode text."
+    },
+    "cmd_ignored_field_lone_surrogate": {
+      "envelope": "command",
+      "why": "A field the reader ignores is still read as JSON text, and its strings are Unicode: Rust refused it, TypeScript and Dart did not."
+    },
+    "cmd_ignored_field_infinite_number": {
+      "envelope": "command",
+      "why": "Every number is finite. Rust refused 1e400, TypeScript and Dart read it as infinity."
+    },
+    "cmd_ignored_field_33_levels": {
+      "envelope": "command",
+      "why": "A frame nests at most 32 levels of objects and arrays, counting the envelope. Rust refused 127 levels and the others had no limit."
+    },
+    "cmd_unknown_member_33_levels": {
+      "envelope": "command",
+      "why": "A frame nests at most 32 levels, inside an unknown member too."
+    },
+    "cmd_unknown_member_fraction": {
+      "envelope": "command",
+      "why": "An unknown member holds only whole numbers, so every language writes it back the same."
+    },
+    "cmd_unknown_member_above_safe_integer": {
+      "envelope": "command",
+      "why": "An unknown member holds only integers that TypeScript keeps exactly: at most 2^53 - 1 either way."
+    },
+    "evt_unknown_author_5_levels": {
+      "envelope": "event",
+      "why": "An unknown author nests at most 4 levels, itself included."
+    },
+    "evt_unknown_author_weight_257": {
+      "envelope": "event",
+      "why": "An unknown author weighs at most 256: one per value plus every code point of its keys and strings."
+    },
+    "cmd_invalid_utf8": {
+      "envelope": "command",
+      "why": "A frame is UTF-8 text. TypeScript read the byte as U+FFFD."
+    },
+    "cmd_byte_order_mark": {
+      "envelope": "command",
+      "why": "A frame starts with JSON, never with a byte order mark. Dart's UTF-8 decoder dropped it."
     }
   }
 }

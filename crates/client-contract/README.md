@@ -35,7 +35,12 @@ mise run client-contract-check  # everything below, in all three languages
 
 ## The wire
 
-- The wire format is JSON with camelCase field names.
+- The wire format is JSON with camelCase field names. A frame is UTF-8 text, without a byte order mark, of at most `FRAME_BYTES_MAX` bytes (1 MiB). A reader refuses a longer one before it parses it, and refuses a byte that is not UTF-8 instead of replacing it. A Dart reader that decodes bytes with `utf8.decode` checks for the mark first, because that decoder drops it.
+- Every root decoder (`CommandEnvelope`, `EventEnvelope`) checks the whole frame before it reads any part, in all three languages (`src/frame.rs`):
+  - It nests at most `FRAME_DEPTH_MAX` (32) levels of objects and arrays, the envelope included.
+  - Every string and every key is Unicode text. A lone surrogate (`"\ud800"`) is refused, in a field no one reads too.
+  - Every number is finite, and a number is read by its value: `1`, `1.0`, `1e0` are the same whole number, and `-0` is `0`. Writers send `1` and `0`.
+  - A key that appears twice keeps its last value.
 - A union carries its kind in a tag field: `type` for commands and events, `kind` for an author and for what a request asks, `state` for a task state, `answer` for a reply to a request, and `by` for how a request ended.
 - A `Uint64` travels as a decimal string, because JSON numbers lose precision above 2^53.
 - Every string, list, and map has a bound, listed in `src/bounds.rs`. A decoder in every language refuses a value past it. A string's bound counts Unicode code points, as JSON Schema's `maxLength` does, so 40 emoji fit a bound of 40 although they take 80 UTF-16 units. A map bounds its entries and the length of each key.
@@ -67,7 +72,15 @@ Every union and every enum is open. A client that meets a kind or a value it doe
 | Unknown enum value | `Unknown(Text<64>)` | `{ raw }` | `XUnknown(raw)` |
 | Unknown field | ignored | ignored | ignored |
 
-This holds on both sides: the service reads commands with the same rules, so an unknown answer or an unknown command kind reaches it as unknown, and it answers with `commandRejected`. A value this build does not know is kept up to 64 code points, and refused past that. An unknown union member keeps whatever object arrived; only the transport bounds its size.
+This holds on both sides: the service reads commands with the same rules, so an unknown answer or an unknown command kind reaches it as unknown, and it answers with `commandRejected`. A value this build does not know is kept up to 64 code points, and refused past that.
+
+An unknown union member is kept as a copy, within its union's bound (`UNKNOWN_*` in `src/bounds.rs`, `x-maxDepth` and `x-maxWeight` in the schema):
+
+- It nests at most the bound's depth, the member itself being level 1.
+- It weighs at most the bound's weight: one for each value it holds, the member included, plus every code point of its keys and strings.
+- A number in it is a whole number from -(2^53 - 1) to 2^53 - 1, which every language holds and writes back the same.
+
+These bounds are a promise to older readers. A new kind, member, or value must fit the bound of every reader still served: an enum value fits in 64 code points, and a new union member fits its union's depth and weight. A bound only grows.
 
 An unknown kind is not the same as a malformed known one. A known member with a missing or wrong field fails to decode, with the path to the field.
 
@@ -102,15 +115,11 @@ The corpus lives apart from `golden/` because the two change in opposite ways. A
 
 The case files are written by hand. They are inputs, not generated output.
 
-### Known limits
+### What the three languages agree on
 
-The three languages do not agree on every input, and the corpus does not cover these:
+`must-reject/` holds every input on which the three decoders disagreed when they were last run over a hostile set: lone and reversed surrogates in a text, an id, a tag, a key, an enum value, an unknown member, and a field no one reads; a number that is not finite; a frame nested past its depth; an unknown member past its depth or weight or holding a fraction or an integer past 2^53 - 1; a byte that is not UTF-8; a byte order mark. On these inputs they now agree: a NUL character (`"\u0000"`) is text like any other; `1.0`, `1e0` and `-0` in an integer field are whole numbers; a key twice keeps its last value.
 
-- **An integer written as a float.** Rust and Dart refuse `1.0` and `1e2` where an integer belongs. TypeScript accepts them, because `JSON.parse` gives the same number for `1`, `1.0`, and `1e2` and the decoder cannot tell them apart. A fraction such as `1.5` is refused everywhere and is in the corpus. Writers in all three languages send integers without a fraction or an exponent.
-- **A key that appears twice in one object.** Rust refuses a duplicate key in a struct read directly, such as the envelope's `seq`. Inside a union member or a map, Rust keeps the last value, because serde buffers the object first. TypeScript and Dart always keep the last value. No writer sends a duplicate key.
-- **`Unknown` keeps the object it received.** In TypeScript and Dart, the unknown case holds the decoded object itself, not a copy, so a caller that changes the input object after decoding also changes `raw`.
-
-Closing any of these needs a JSON parser of our own in TypeScript and Dart, which this contract does not justify.
+A reader that is not one of these decoders must apply the same rules. The checks run on a decoded JSON value, so the frame's size in bytes is the transport's to check.
 
 ## When the compatibility gate fails
 
@@ -147,12 +156,13 @@ The generator understands only the shapes this contract uses. It throws `Unsuppo
 | Bounds | `maxLength` on a string, `maxItems` on a list, `maxProperties` and `propertyNames: { maxLength }` on a map, each checked by the decoders |
 | Branded string id | TypeScript `string & { __brand }`, Dart extension type, with a `maxLength` |
 | Open enum of camelCase strings | literal union with an unknown case |
-| Open union tagged by one field | sum type with an unknown case |
+| Open union tagged by one field | sum type with an unknown case, whose member carries `x-maxDepth` and `x-maxWeight` |
+| `x-frame` at the top: `maxBytes`, `maxDepth` | exported constants, and the whole-frame check in each root decoder |
 
 Each shape lists the keywords it may hold. Any other keyword stops generation, wherever it appears. It refuses:
 
 - A string, a list, or a map without its bound: a plain `String`, `Vec`, or `BTreeMap` in Rust.
-- A closed enum or union.
+- A closed enum or union, and an unknown member without `x-maxDepth` and `x-maxWeight`.
 - A 64-bit integer that is not a `Uint64`, and floating point numbers.
 - A `minimum` or `maximum` that narrows an integer's format, such as `#[schemars(range(min = 1))]`.
 - A `format` on a string, and any keyword beside a `$ref`.

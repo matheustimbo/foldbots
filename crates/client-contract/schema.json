@@ -7,6 +7,10 @@
     "CommandEnvelope",
     "EventEnvelope"
   ],
+  "x-frame": {
+    "maxBytes": 1048576,
+    "maxDepth": 32
+  },
   "$defs": {
     "CommandEnvelope": {
       "type": "object",
@@ -129,7 +133,9 @@
                 ]
               }
             }
-          }
+          },
+          "x-maxDepth": 16,
+          "x-maxWeight": 40000
         }
       ]
     },
@@ -413,7 +419,9 @@
                 ]
               }
             }
-          }
+          },
+          "x-maxDepth": 8,
+          "x-maxWeight": 4096
         }
       ],
       "description": "What the owner answers to a request, tagged by `answer` with one of [`RequestAnswer`]'s\nnames."
@@ -738,7 +746,9 @@
                 ]
               }
             }
-          }
+          },
+          "x-maxDepth": 16,
+          "x-maxWeight": 40000
         }
       ]
     },
@@ -787,7 +797,9 @@
                 ]
               }
             }
-          }
+          },
+          "x-maxDepth": 4,
+          "x-maxWeight": 256
         }
       ],
       "description": "Who wrote a message."
@@ -994,7 +1006,9 @@
                 ]
               }
             }
-          }
+          },
+          "x-maxDepth": 4,
+          "x-maxWeight": 256
         }
       ]
     },
@@ -1612,7 +1626,9 @@
                 ]
               }
             }
-          }
+          },
+          "x-maxDepth": 8,
+          "x-maxWeight": 4096
         }
       ],
       "description": "What a request asks, tagged by `kind`. Each detail is plain data that a client shows as text."
@@ -2350,7 +2366,9 @@
                 ]
               }
             }
-          }
+          },
+          "x-maxDepth": 4,
+          "x-maxWeight": 256
         }
       ],
       "description": "Who or what ended a request, tagged by `by`."

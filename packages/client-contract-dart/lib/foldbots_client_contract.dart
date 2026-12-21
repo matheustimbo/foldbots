@@ -4,6 +4,12 @@
 /// The version of the contract this code was generated from.
 const contractVersion = 2;
 
+/// The most bytes one frame takes, as UTF-8 JSON text. Refuse a longer frame before parsing it.
+const frameMaxBytes = 1048576;
+
+/// The most levels of objects and arrays one frame nests, the envelope included.
+const frameMaxDepth = 32;
+
 /// The input is not a valid value of the contract. [at] is the path to the bad part.
 final class ContractDecodeError implements Exception {
   const ContractDecodeError(this.at, this.problem);
@@ -43,10 +49,124 @@ String _text(Object? j, String at, int max) {
 
 bool _bool(Object? j, String at) =>
     j is bool ? j : _fail(at, 'expected a boolean');
-int _int(Object? j, String at, int min, int max) =>
-    j is int && j >= min && j <= max
-    ? j
-    : _fail(at, 'expected an integer from $min to $max');
+int _int(Object? j, String at, int min, int max) => switch (_whole(j)) {
+  final int i when i >= min && i <= max => i,
+  _ => _fail(at, 'expected an integer from $min to $max'),
+};
+
+/// [j] as a whole number when it is one: an int, or a double that holds a whole number
+/// within 2^53 - 1 either way.
+int? _whole(Object? j) => switch (j) {
+  final int i => i,
+  final double d
+      when d.isFinite && d == d.truncateToDouble() && d.abs() <= _safeMax =>
+    d.toInt(),
+  _ => null,
+};
+const _safeMax = 9007199254740991;
+void _frame(Object? j, String at) {
+  final path = <Object>[];
+  String where() => path.fold(at, (a, p) => p is int ? '$a[$p]' : '$a.$p');
+  void walk(Object? v, int depth) {
+    switch (v) {
+      case final String s when !_unicode(s):
+        _fail(where(), 'expected Unicode text, without a lone surrogate');
+      case final double d when !d.isFinite:
+        _fail(where(), 'expected a finite number');
+      case List<Object?>() || Map<String, Object?>() when depth > frameMaxDepth:
+        _fail(
+          where(),
+          'expected at most $frameMaxDepth levels of objects and arrays',
+        );
+      case final List<Object?> l:
+        for (final (i, x) in l.indexed) {
+          path.add(i);
+          walk(x, depth + 1);
+          path.removeLast();
+        }
+      case final Map<String, Object?> m:
+        for (final MapEntry(key: k, value: x) in m.entries) {
+          path.add(k);
+          if (!_unicode(k))
+            _fail(
+              where(),
+              'expected a key in Unicode text, without a lone surrogate',
+            );
+          walk(x, depth + 1);
+          path.removeLast();
+        }
+    }
+  }
+
+  walk(j, 1);
+}
+
+/// Whether [s] is Unicode text: every surrogate in it is half of a pair.
+bool _unicode(String s) {
+  for (var i = 0; i < s.length; i++) {
+    final c = s.codeUnitAt(i);
+    if (c >= 0xdc00 && c <= 0xdfff) return false;
+    if (c >= 0xd800 && c <= 0xdbff) {
+      if (i + 1 == s.length) return false;
+      final d = s.codeUnitAt(i + 1);
+      if (d < 0xdc00 || d > 0xdfff) return false;
+      i++;
+    }
+  }
+  return true;
+}
+
+Map<String, Object?> _unknown(
+  Map<String, Object?> o,
+  String at,
+  int maxDepth,
+  int maxWeight,
+) {
+  var weight = 0;
+  void add(int n, String where) {
+    weight += n;
+    if (weight > maxWeight)
+      _fail(where, 'expected an unknown member that weighs at most $maxWeight');
+  }
+
+  Object? copy(Object? v, int depth, String where) {
+    add(1, where);
+    switch (v) {
+      case final String s:
+        add(s.runes.length, where);
+        return s;
+      case final num n:
+        return switch (_whole(n)) {
+          final int i when i.abs() <= _safeMax => i,
+          _ => _fail(
+            where,
+            'expected a whole number from -(2^53 - 1) to 2^53 - 1',
+          ),
+        };
+      case List<Object?>() || Map<String, Object?>() when depth > maxDepth:
+        _fail(
+          where,
+          'expected an unknown member that nests at most $maxDepth levels',
+        );
+      case final List<Object?> l:
+        return [
+          for (final (i, x) in l.indexed) copy(x, depth + 1, '$where[$i]'),
+        ];
+      case final Map<String, Object?> m:
+        final r = <String, Object?>{};
+        for (final MapEntry(key: k, value: x) in m.entries) {
+          add(k.runes.length, '$where.$k');
+          r[k] = copy(x, depth + 1, '$where.$k');
+        }
+        return r;
+      default:
+        return v;
+    }
+  }
+
+  return copy(o, 1, at) as Map<String, Object?>;
+}
+
 final _u64Max = BigInt.parse('18446744073709551615');
 final _u64Digits = RegExp(r'^(0|[1-9][0-9]{0,19})$');
 BigInt _u64(Object? j, String at) {
@@ -72,6 +192,7 @@ final class CommandEnvelope {
   final CommandId commandId;
   final Command command;
   factory CommandEnvelope.fromJson(Object? j, [String at = r'$']) {
+    _frame(j, at);
     final o = _obj(j, at);
     return CommandEnvelope(
       commandId: CommandId(
@@ -99,7 +220,7 @@ sealed class Command {
       'readMessages' => ReadMessages.fromJson(o, at),
       'markRead' => MarkRead.fromJson(o, at),
       'answerBotRequest' => AnswerBotRequest.fromJson(o, at),
-      _ => CommandUnknown(o),
+      _ => CommandUnknown(_unknown(o, at, 16, 40000)),
     };
   }
   Map<String, Object?> toJson();
@@ -388,7 +509,7 @@ sealed class RequestReply {
       'cancelTask' => RequestReplyCancelTask.fromJson(o, at),
       'reply' => Replies.fromJson(o, at),
       'dismiss' => RequestReplyDismiss.fromJson(o, at),
-      _ => RequestReplyUnknown(o),
+      _ => RequestReplyUnknown(_unknown(o, at, 8, 4096)),
     };
   }
   Map<String, Object?> toJson();
@@ -564,6 +685,7 @@ final class EventEnvelope {
   final Timestamp at;
   final Event event;
   factory EventEnvelope.fromJson(Object? j, [String at = r'$']) {
+    _frame(j, at);
     final o = _obj(j, at);
     return EventEnvelope(
       seq: _u64(_need(o, 'seq', at), '$at.seq'),
@@ -600,7 +722,7 @@ sealed class Event {
       'botRequestOpened' => BotRequestOpened.fromJson(o, at),
       'botRequestResolved' => BotRequestResolved.fromJson(o, at),
       'commandRejected' => CommandRejected.fromJson(o, at),
-      _ => EventUnknown(o),
+      _ => EventUnknown(_unknown(o, at, 16, 40000)),
     };
   }
   Map<String, Object?> toJson();
@@ -1174,7 +1296,7 @@ sealed class Author {
     return switch (_tag(o, 'kind', at)) {
       'person' => PersonAuthor.fromJson(o, at),
       'bot' => BotAuthor.fromJson(o, at),
-      _ => AuthorUnknown(o),
+      _ => AuthorUnknown(_unknown(o, at, 4, 256)),
     };
   }
   Map<String, Object?> toJson();
@@ -1250,7 +1372,7 @@ sealed class TaskState {
       'running' => TaskStateRunning.fromJson(o, at),
       'suspended' => Suspension.fromJson(o, at),
       'finished' => TaskStateFinished.fromJson(o, at),
-      _ => TaskStateUnknown(o),
+      _ => TaskStateUnknown(_unknown(o, at, 4, 256)),
     };
   }
   Map<String, Object?> toJson();
@@ -1925,7 +2047,7 @@ sealed class RequestDetail {
       'appPermission' => AppPermission.fromJson(o, at),
       'appAccess' => AppAccess.fromJson(o, at),
       'questions' => Questions.fromJson(o, at),
-      _ => RequestDetailUnknown(o),
+      _ => RequestDetailUnknown(_unknown(o, at, 8, 4096)),
     };
   }
   Map<String, Object?> toJson();
@@ -2522,7 +2644,7 @@ sealed class Resolution {
       'engine' => EngineAnswer.fromJson(o, at),
       'expired' => ResolutionExpired.fromJson(o, at),
       'withdrawn' => ResolutionWithdrawn.fromJson(o, at),
-      _ => ResolutionUnknown(o),
+      _ => ResolutionUnknown(_unknown(o, at, 4, 256)),
     };
   }
   Map<String, Object?> toJson();

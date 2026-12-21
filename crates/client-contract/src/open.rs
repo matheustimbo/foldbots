@@ -9,6 +9,7 @@
 //! also take the externally tagged form `{"approve": null}`, which the schema and the other
 //! languages refuse.
 
+use crate::bounds::UnknownBound;
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, Deserializer, Error};
 use serde_json::{Map, Value};
@@ -32,6 +33,13 @@ impl Member {
             ))),
             None => Err(D::Error::custom(format_args!("missing the tag `{tag}`"))),
         }
+    }
+
+    /// Keeps a member this build does not know, within its union's bound.
+    pub fn unknown<E: Error>(mut self, bound: UnknownBound) -> Result<Map<String, Value>, E> {
+        crate::frame::check_unknown(&mut self.fields, bound)
+            .map_err(|e| E::custom(format_args!("{}: {e}", self.kind)))?;
+        Ok(self.fields)
     }
 
     /// Decodes the fields of a member this build knows. The tag field is ignored.

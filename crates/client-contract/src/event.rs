@@ -30,7 +30,7 @@ use serde_json::{Map, Value};
 /// - `at` is when the service recorded the event. Order events by `seq`, never by `at`.
 /// - After a lost connection the client connects again, which reads the state again, and asks
 ///   again for the history pages it shows.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EventEnvelope {
     pub seq: Uint64,
@@ -331,6 +331,20 @@ open_enum!(
     }
 );
 
+impl<'de> Deserialize<'de> for EventEnvelope {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Fields {
+            seq: Uint64,
+            at: Timestamp,
+            event: Event,
+        }
+        let Fields { seq, at, event } = crate::frame::read_root(d)?;
+        Ok(Self { seq, at, event })
+    }
+}
+
 impl<'de> Deserialize<'de> for Event {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let member = Member::read(d, "type")?;
@@ -350,7 +364,7 @@ impl<'de> Deserialize<'de> for Event {
             "botRequestOpened" => Self::BotRequestOpened(member.known()?),
             "botRequestResolved" => Self::BotRequestResolved(member.known()?),
             "commandRejected" => Self::CommandRejected(member.known()?),
-            _ => Self::Unknown(member.fields),
+            _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_EVENT)?),
         })
     }
 }
@@ -361,7 +375,7 @@ impl<'de> Deserialize<'de> for Author {
         Ok(match member.kind.as_str() {
             "person" => Self::Person(member.known()?),
             "bot" => Self::Bot(member.known()?),
-            _ => Self::Unknown(member.fields),
+            _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_AUTHOR)?),
         })
     }
 }
@@ -374,7 +388,7 @@ impl<'de> Deserialize<'de> for TaskState {
             "running" => Self::Running,
             "suspended" => Self::Suspended(member.known()?),
             "finished" => Self::Finished,
-            _ => Self::Unknown(member.fields),
+            _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_TASK_STATE)?),
         })
     }
 }

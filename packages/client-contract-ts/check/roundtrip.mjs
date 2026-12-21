@@ -39,16 +39,34 @@ for (const version of fs.readdirSync(golden).filter((d) => /^v\d+$/.test(d))) {
   fs.writeFileSync(path.join(into, "labels.json"), JSON.stringify(labels));
 }
 
+// A frame is UTF-8 JSON text. A byte that is not UTF-8 is refused, not replaced, and a byte order
+// mark stays in the text, where JSON.parse refuses it.
+const frameText = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+class NotUtf8 extends Error {}
+const readFrame = (file) => {
+  const bytes = fs.readFileSync(file);
+  let text;
+  try {
+    text = frameText.decode(bytes);
+  } catch {
+    throw new NotUtf8("not UTF-8");
+  }
+  return JSON.parse(text);
+};
+
 const { cases } = JSON.parse(fs.readFileSync(path.join(mustReject, "manifest.json"), "utf8"));
 const results = {};
 for (const [name, { envelope }] of Object.entries(cases)) {
   const { decode, describe } = envelopes[envelope];
   try {
-    results[name] = `accepted: ${describe(decode(JSON.parse(fs.readFileSync(path.join(mustReject, `${name}.json`), "utf8"))))}`;
+    results[name] = `accepted: ${describe(decode(readFrame(path.join(mustReject, `${name}.json`))))}`;
   } catch (e) {
     // Only a refusal counts. Any other error is a bug in the decoder and stops the run.
-    if (!(e instanceof contract.ContractDecodeError || e instanceof SyntaxError)) throw e;
+    if (!(e instanceof contract.ContractDecodeError || e instanceof SyntaxError || e instanceof NotUtf8)) throw e;
     results[name] = `rejected: ${e.message}`;
   }
 }
+// A refusal names the bad part, which may hold a lone surrogate. Written as is, it would make the
+// file unreadable for the Rust side, so each result is written as well-formed text.
+for (const name of Object.keys(results)) results[name] = results[name].toWellFormed();
 fs.writeFileSync(path.join(out, "must-reject.json"), JSON.stringify(results));

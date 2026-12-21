@@ -329,3 +329,102 @@ fn the_schema_reads_only_an_unknown_tag_as_unknown() {
         "Command, Event, Author, TaskState, RequestDetail, RequestReply, Resolution"
     );
 }
+
+/// A frame's rules hold for a frame read straight from text, as a service reads it.
+fn command_from_text(text: &str) -> Result<CommandEnvelope, String> {
+    serde_json::from_str(text).map_err(|e| e.to_string())
+}
+
+fn nested_arrays(n: usize) -> String {
+    format!("{}{}", "[".repeat(n), "]".repeat(n))
+}
+
+#[test]
+fn a_frame_nests_at_most_its_depth_the_envelope_included() {
+    use client_contract::bounds::FRAME_DEPTH_MAX;
+    // The envelope is level 1 and the command level 2, so n arrays reach level 2 + n.
+    let frame = |n| {
+        format!(
+            r#"{{"commandId":"c","command":{{"type":"postMessage","channelId":"ch","text":"x","attachments":[],"x-unknown-field":{}}}}}"#,
+            nested_arrays(n)
+        )
+    };
+    command_from_text(&frame(FRAME_DEPTH_MAX - 2)).expect("at the bound");
+    let err = command_from_text(&frame(FRAME_DEPTH_MAX - 1)).expect_err("past the bound");
+    assert!(err.contains("levels"), "{err}");
+}
+
+#[test]
+fn a_whole_number_is_read_by_its_value() {
+    let event = |count: &str| {
+        format!(
+            r#"{{"seq":"1","at":"t","event":{{"type":"messageAdded","messageId":"m","channelId":"c","author":{{"kind":"bot","botId":"b"}},"text":"x","attachments":[],"editedAt":null,"reactions":{{"e":{{"count":{count},"byMe":false}}}}}}}}"#
+        )
+    };
+    for spelling in ["3", "3.0", "3e0", "0.3e1"] {
+        let env: EventEnvelope = serde_json::from_str(&event(spelling)).expect(spelling);
+        assert_eq!(encode(&env)["event"]["reactions"]["e"]["count"], json!(3));
+    }
+    let env: EventEnvelope = serde_json::from_str(&event("-0")).expect("-0");
+    assert_eq!(encode(&env)["event"]["reactions"]["e"]["count"], json!(0));
+    for refused in ["3.5", "-1", "4294967296", "1e400"] {
+        serde_json::from_str::<EventEnvelope>(&event(refused)).expect_err(refused);
+    }
+}
+
+#[test]
+fn a_key_twice_keeps_its_last_value_as_in_typescript_and_dart() {
+    let env = command_from_text(
+        r#"{"commandId":"a","commandId":"b","command":{"type":"x-unknown-command"}}"#,
+    )
+    .expect("decodes");
+    assert_eq!(env.command_id, CommandId("b".into()));
+}
+
+#[test]
+fn an_unknown_member_is_kept_within_its_bound() {
+    use client_contract::bounds::UNKNOWN_AUTHOR;
+    let event = |author: Value| {
+        json!({ "seq": "1", "at": "t", "event": {
+            "type": "messageAdded", "messageId": "m", "channelId": "c", "author": author,
+            "text": "x", "attachments": [], "editedAt": null, "reactions": {}
+        } })
+    };
+    // 1 for the member, 4 + 1 + 16 for its tag, 1 + 1 for "v", and the rest for v's text.
+    let with_text = |n: usize| event(json!({ "kind": "x-unknown-author", "v": "a".repeat(n) }));
+    let room = UNKNOWN_AUTHOR.weight - 24;
+    decode::<EventEnvelope>(with_text(room)).expect("at the bound");
+    let err = decode::<EventEnvelope>(with_text(room + 1)).expect_err("past it");
+    assert!(err.contains("weighs at most"), "{err}");
+
+    let deep = |n: usize| {
+        let mut v = json!([]);
+        for _ in 1..n {
+            v = json!([v]);
+        }
+        event(json!({ "kind": "x-unknown-author", "v": v }))
+    };
+    // The member is level 1, so v's arrays start at level 2.
+    decode::<EventEnvelope>(deep(UNKNOWN_AUTHOR.depth - 1)).expect("at the bound");
+    let err = decode::<EventEnvelope>(deep(UNKNOWN_AUTHOR.depth)).expect_err("past it");
+    assert!(err.contains("levels"), "{err}");
+
+    for number in [
+        json!(1.5),
+        json!(9_007_199_254_740_992_u64),
+        json!(-9_007_199_254_740_992_i64),
+    ] {
+        let err =
+            decode::<EventEnvelope>(event(json!({ "kind": "x-unknown-author", "v": number })))
+                .expect_err("not a safe whole number");
+        assert!(err.contains("whole numbers"), "{err}");
+    }
+    let env: EventEnvelope = serde_json::from_str(
+        r#"{"seq":"1","at":"t","event":{"type":"x-unknown-event","v":-0,"w":2.0}}"#,
+    )
+    .expect("whole numbers");
+    assert_eq!(
+        encode(&env)["event"],
+        json!({ "type": "x-unknown-event", "v": 0, "w": 2 })
+    );
+}

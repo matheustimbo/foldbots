@@ -40,6 +40,26 @@ void main() {
     'gridTooLongError': errorAt('gridTooLong'),
     'nestedTooManyError': errorAt('nestedTooMany'),
     'nestedKeyTooLongError': errorAt('nestedKeyTooLong'),
+    'loneSurrogateError': errorAt('loneSurrogate'),
+    'tooDeepError': errorAt('tooDeep'),
+    'fractionRadiusError':
+        _errorAt(() => Circle.fromJson(cases['wholeDouble'])),
+    'wholeRadius': Circle.fromJson({
+      ...cases['wholeDouble']! as Map<String, Object?>,
+      'radius': 3.0,
+    }).radius,
+    'unknownWhole': switch (Root.fromJson({
+      ...cases['full']! as Map<String, Object?>,
+      'shapes': [
+        {'shape': 'blob', 'v': -0.0},
+      ],
+    }).shapes[0]) {
+      ShapeUnknown(:final raw) => raw,
+      _ => null,
+    },
+    'unknownTooHeavyError': errorAt('unknownTooHeavy'),
+    'unknownTooDeepError': errorAt('unknownTooDeep'),
+    'unknownFractionError': errorAt('unknownFraction'),
   }));
 }
 

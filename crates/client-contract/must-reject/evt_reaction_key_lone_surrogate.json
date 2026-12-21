@@ -1,0 +1,1 @@
+{"seq":"1","at":"t","event":{"type":"messageAdded","messageId":"m","channelId":"c","author":{"kind":"bot","botId":"b"},"text":"x","attachments":[],"editedAt":null,"reactions":{"\ud83d":{"count":1,"byMe":false}}}}

@@ -18,6 +18,7 @@ const here = path.dirname(new URL(import.meta.url).pathname);
 const sample = {
   "x-contract-version": 7,
   "x-roots": ["Root"],
+  "x-frame": { maxBytes: 4096, maxDepth: 6 },
   $defs: {
     Id: { type: "string", maxLength: 8 },
     Big: { type: "string", pattern: "^(0|[1-9][0-9]{0,19})$" },
@@ -52,6 +53,8 @@ const sample = {
           additionalProperties: true,
           properties: { shape: { type: "string", not: { enum: ["circle", "dot", "empty"] } } },
           required: ["shape"],
+          "x-maxDepth": 3,
+          "x-maxWeight": 64,
         },
       ],
     },
@@ -128,6 +131,7 @@ const full = {
 // helpers, and must still compile under the strictest settings.
 const minimal = {
   "x-contract-version": 1,
+  "x-frame": { maxBytes: 1024, maxDepth: 2 },
   $defs: {
     Id: { type: "string", maxLength: 8 },
     Thing: {
@@ -290,6 +294,51 @@ describe("generated TypeScript", () => {
     bad.shapes[2] = { shape: 3 };
     decodeError(bad, "$.shapes[2].shape");
   });
+
+  test("a frame is Unicode text everywhere, in keys and in fields no one reads", () => {
+    decodeError(withField("name", "a\ud800"), "$.name");
+    decodeError(withField("name", "\udc00"), "$.name");
+    decodeError(withField("name", "\udc00\ud800"), "$.name");
+    decodeError(withField("ignored", ["\ud83d"]), "$.ignored[0]");
+    decodeError(withField("nested", { "\ud800": {} }), "$.nested.\ud800");
+    assert.equal(C.decodeRoot(withField("name", "\ud83d\ude00")).name, "😀");
+  });
+
+  test("a frame holds only finite numbers, read by their value", () => {
+    decodeError(withField("ignored", Infinity), "$.ignored");
+    decodeError(withField("ignored", NaN), "$.ignored");
+    const zero = clone(full);
+    zero.shapes[0].radius = -0;
+    assert.ok(Object.is(C.decodeRoot(zero).shapes[0].radius, 0), "-0 is read as 0");
+  });
+
+  test("a frame nests at most its depth, the root included", () => {
+    // The root is level 1, and each array in "ignored" one more: five of them make 6.
+    assert.ok(C.decodeRoot(withField("ignored", [[[[[]]]]])));
+    decodeError(withField("ignored", [[[[[[]]]]]]), "$.ignored[0][0][0][0][0]");
+    assert.equal(C.FRAME_DEPTH_MAX, 6);
+    assert.equal(C.FRAME_BYTES_MAX, 4096);
+  });
+
+  test("an unknown member is a copy within its depth and weight, with whole numbers only", () => {
+    const at = (raw) => withField("shapes", [raw]);
+    // Weight: 1 for the member, 5 for "shape", 1 + 4 for "blob", 1 for "v", 1 + n for its string.
+    const heavy = (n) => at({ shape: "blob", v: "x".repeat(n) });
+    assert.equal(C.decodeRoot(heavy(64 - 13)).shapes[0].raw.v.length, 51);
+    decodeError(heavy(64 - 12), "$.shapes[0].v");
+    assert.ok(C.decodeRoot(at({ shape: "blob", v: [[]] })));
+    decodeError(at({ shape: "blob", v: [[[]]] }), "$.shapes[0].v[0][0]");
+    decodeError(at({ shape: "blob", v: 1.5 }), "$.shapes[0].v");
+    decodeError(at({ shape: "blob", v: 2 ** 53 }), "$.shapes[0].v");
+    assert.equal(C.decodeRoot(at({ shape: "blob", v: -(2 ** 53 - 1) })).shapes[0].raw.v, -(2 ** 53 - 1));
+    assert.ok(Object.is(C.decodeRoot(at({ shape: "blob", v: -0 })).shapes[0].raw.v, 0), "-0 is kept as 0");
+    const input = JSON.parse('{"shape": "blob", "__proto__": {"v": 1}}');
+    const { raw } = C.decodeRoot(at(input)).shapes[0];
+    input.shape = "changed";
+    assert.equal(raw.shape, "blob", "raw is a copy");
+    assert.deepEqual(Object.keys(raw), ["shape", "__proto__"]);
+    assert.equal(Object.getPrototypeOf(raw), Object.prototype, "__proto__ is only a key");
+  });
 });
 
 describe("generated Dart", () => {
@@ -315,6 +364,12 @@ describe("generated Dart", () => {
         gridTooLong: withField("grid", [["a", "b", "c", "d"]]),
         nestedTooMany: withField("nested", { a: {}, b: {}, c: {} }),
         nestedKeyTooLong: withField("nested", { "0123456789": {} }),
+        loneSurrogate: withField("ignored", { "a\ud800": 1 }),
+        tooDeep: withField("ignored", [[[[[[]]]]]]),
+        wholeDouble: { shape: "circle", center: { x: 1, y: 2 }, radius: 3.5 },
+        unknownTooHeavy: withField("shapes", [{ shape: "blob", v: "x".repeat(64 - 12) }]),
+        unknownTooDeep: withField("shapes", [{ shape: "blob", v: [[[]]] }]),
+        unknownFraction: withField("shapes", [{ shape: "blob", v: 1.5 }]),
       });
       const out = JSON.parse(execFileSync("dart", ["run", "bin/main.dart"], { cwd: dir, input, encoding: "utf8" }));
       assert.deepEqual(out.roundTrip, JSON.parse(JSON.stringify(full)));
@@ -332,6 +387,14 @@ describe("generated Dart", () => {
       assert.equal(out.gridTooLongError, "$.grid[0]");
       assert.equal(out.nestedTooManyError, "$.nested");
       assert.equal(out.nestedKeyTooLongError, "$.nested.0123456789");
+      assert.equal(out.loneSurrogateError, "$.ignored.a\ud800");
+      assert.equal(out.tooDeepError, "$.ignored[0][0][0][0][0]");
+      assert.equal(out.fractionRadiusError, "$.radius");
+      assert.equal(out.wholeRadius, 3, "a double that holds a whole number is that number");
+      assert.deepEqual(out.unknownWhole, { shape: "blob", v: 0 });
+      assert.equal(out.unknownTooHeavyError, "$.shapes[0].v");
+      assert.equal(out.unknownTooDeepError, "$.shapes[0].v[0][0]");
+      assert.equal(out.unknownFractionError, "$.shapes[0].v");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -386,31 +449,31 @@ describe("shapes the generator refuses, naming the schema path", () => {
   test("a closed union", () =>
     refuses(withDef("Shape", { anyOf: sample.$defs.Shape.anyOf.slice(0, 3) }), /^#\/\$defs\/Shape: a closed union/));
   test("a union member without a tag", () =>
-    refuses(withDef("Shape", { anyOf: [{ type: "object", properties: {} }, { type: "object", additionalProperties: true }] }), /^#\/\$defs\/Shape\/anyOf\/0: a union member needs exactly one tag/));
+    refuses(withDef("Shape", { anyOf: [{ type: "object", properties: {} }, { type: "object", additionalProperties: true, "x-maxDepth": 1, "x-maxWeight": 1 }] }), /^#\/\$defs\/Shape\/anyOf\/0: a union member needs exactly one tag/));
   test("union members with different tag fields", () =>
     refuses(
       withDef("Shape", {
         anyOf: [
           { type: "object", properties: { a: { type: "string", const: "x" } }, required: ["a"] },
           { type: "object", properties: { b: { type: "string", const: "y" } }, required: ["b"] },
-          { type: "object", additionalProperties: true },
+          { type: "object", additionalProperties: true, "x-maxDepth": 1, "x-maxWeight": 1 },
         ],
       }),
       /^#\/\$defs\/Shape: members disagree on the tag field/,
     ));
   test("a tag that is not camelCase", () =>
     refuses(
-      withDef("Shape", { anyOf: [{ type: "object", properties: { shape: { type: "string", const: "big-dot" } }, required: ["shape"] }, { type: "object", additionalProperties: true }] }),
+      withDef("Shape", { anyOf: [{ type: "object", properties: { shape: { type: "string", const: "big-dot" } }, required: ["shape"] }, { type: "object", additionalProperties: true, "x-maxDepth": 1, "x-maxWeight": 1 }] }),
       /^#\/\$defs\/Shape\/anyOf\/0\/properties\/shape\/const: the tag "big-dot" must be camelCase/,
     ));
   test("a tag that is not required", () =>
     refuses(
-      withDef("Shape", { anyOf: [{ type: "object", properties: { shape: { type: "string", const: "dot" } } }, { type: "object", additionalProperties: true }] }),
+      withDef("Shape", { anyOf: [{ type: "object", properties: { shape: { type: "string", const: "dot" } } }, { type: "object", additionalProperties: true, "x-maxDepth": 1, "x-maxWeight": 1 }] }),
       /^#\/\$defs\/Shape\/anyOf\/0: the tag shape must be required/,
     ));
   test("two members with one tag", () => {
     const dot = { type: "object", properties: { shape: { type: "string", const: "dot" } }, required: ["shape"] };
-    refuses(withDef("Shape", { anyOf: [dot, dot, { type: "object", additionalProperties: true }] }), /^#\/\$defs\/Shape\/anyOf\/1: the tag "dot" appears twice/);
+    refuses(withDef("Shape", { anyOf: [dot, dot, { type: "object", additionalProperties: true, "x-maxDepth": 1, "x-maxWeight": 1 }] }), /^#\/\$defs\/Shape\/anyOf\/1: the tag "dot" appears twice/);
   });
   test("an unknown member that excludes other tags than the known ones", () => {
     const anyOf = structuredClone(sample.$defs.Shape.anyOf);
@@ -418,9 +481,9 @@ describe("shapes the generator refuses, naming the schema path", () => {
     refuses(withDef("Shape", { anyOf }), /^#\/\$defs\/Shape\/anyOf\/3\/properties\/shape: the unknown member must exclude exactly the known tags circle,dot,empty/);
   });
   test("a union with no known member", () =>
-    refuses(withDef("Shape", { anyOf: [{ type: "object", additionalProperties: true }] }), /^#\/\$defs\/Shape: a union needs at least one known member/));
+    refuses(withDef("Shape", { anyOf: [{ type: "object", additionalProperties: true, "x-maxDepth": 1, "x-maxWeight": 1 }] }), /^#\/\$defs\/Shape: a union needs at least one known member/));
   test("a struct that is a member of two unions", () =>
-    refuses(withDef("Other", { anyOf: [sample.$defs.Shape.anyOf[0], { type: "object", additionalProperties: true }] }), /^#\/\$defs\/Other\/anyOf\/0: Circle is already a member of #\/\$defs\/Shape/));
+    refuses(withDef("Other", { anyOf: [sample.$defs.Shape.anyOf[0], { type: "object", additionalProperties: true, "x-maxDepth": 1, "x-maxWeight": 1 }] }), /^#\/\$defs\/Other\/anyOf\/0: Circle is already a member of #\/\$defs\/Shape/));
   test("an open enum whose unknown value has no maxLength", () =>
     refuses(withDef("Color", { anyOf: [{ type: "string", enum: ["red"] }, { type: "string" }] }), /^#\/\$defs\/Color\/anyOf\/1: a string needs a maxLength/));
   test("an enum value twice", () =>
@@ -469,6 +532,12 @@ describe("shapes the generator refuses, naming the schema path", () => {
   test("a key schema that says more than a maxLength", () =>
     refuses(withField("x", { type: "object", maxProperties: 1, propertyNames: { maxLength: 1, pattern: "^a$" }, additionalProperties: { type: "boolean" } }), new RegExp(`^${point}/x/propertyNames/pattern: keyword "pattern" is not supported here`)));
   test("a missing contract version", () => refuses({ ...sample, "x-contract-version": undefined }, /^#\/x-contract-version: must be a positive integer/));
+  test("a missing frame bound", () => refuses({ ...sample, "x-frame": undefined }, /^#\/x-frame: expected a schema object/));
+  test("an unknown member without its bound", () => {
+    const schema = clone(sample);
+    delete schema.$defs.Shape.anyOf[3]["x-maxWeight"];
+    refuses(schema, /^#\/\$defs\/Shape\/anyOf\/3: an unknown member needs x-maxDepth and x-maxWeight/);
+  });
   test("a doc comment with a carriage return, which ends a Dart doc comment", () =>
     refuses(withDef("Id", { type: "string", maxLength: 1, description: "one\r  bool x = true;" }), /^#\/\$defs\/Id\/description: .*carriage return/));
   test("a doc comment with a line separator", () =>
