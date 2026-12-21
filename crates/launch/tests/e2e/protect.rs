@@ -41,7 +41,7 @@ pub fn unresolved_values_stop_the_start_only_when_asked() {
     assert_eq!(
         report["unresolved"],
         serde_json::json!([{"key": "alias.x", "origin": "file:.git/config",
-            "reason": "a builtin the reader does not model"}])
+            "reason": "a variable whose value is not known"}])
     );
     assert!(!report.to_string().contains("LAB_UNKNOWN"), "{report}");
 }

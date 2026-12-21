@@ -180,9 +180,13 @@ impl Tools {
     /// Every tool, the mount helper resolved from `path`, against the rules of this module.
     /// `places` are the folders the bot writes or the jail shows, as they resolve.
     pub fn check(&self, path: &[PathBuf], places: &[PathBuf]) -> Result<(), Error> {
-        let info = crate::mounts::own_mountinfo()?;
+        self.check_by(&crate::mounts::own_mountinfo()?, path, places)
+    }
+
+    /// [`Tools::check`] by a `mountinfo` text.
+    fn check_by(&self, info: &[u8], path: &[PathBuf], places: &[PathBuf]) -> Result<(), Error> {
         for folder in path {
-            apart_on_disk(&info, "the search path's folder", &resolved(folder), places)?;
+            apart_on_disk(info, "the search path's folder", &resolved(folder), places)?;
         }
         let fusermount = self.fusermount(path)?;
         let tools = [
@@ -193,7 +197,7 @@ impl Tools {
             ("fusermount", &fusermount),
         ];
         for (what, tool) in tools {
-            trusted_by(&info, what, tool, places)?;
+            trusted_by(info, what, tool, places)?;
         }
         Ok(())
     }

@@ -180,6 +180,35 @@ fn a_tool_bound_from_a_folder_the_bot_writes_is_refused() {
     assert!(error.0.contains("no mount"), "{error}");
 }
 
+/// A folder of the search path that is, on disk, a folder of the project shown by a bind mount
+/// is refused, though its path is a system folder.
+#[test]
+fn a_search_path_folder_bound_from_the_project_is_refused() {
+    let lab = tempfile::tempdir().unwrap();
+    let project = lab.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir_all(project.join("bin")).unwrap();
+    let path = default_path();
+    let folder = path[0].canonicalize().unwrap();
+    let info = |source: &Path| {
+        format!(
+            "1 0 0:99 / / rw - lab lab rw\n2 1 0:99 {} {} rw - lab lab rw\n",
+            source.display(),
+            folder.display()
+        )
+    };
+    let places = std::slice::from_ref(&project);
+    let error = tools(None)
+        .check_by(info(&project.join("bin")).as_bytes(), &path, places)
+        .unwrap_err();
+    assert!(
+        error.0.contains("the search path's folder") && error.0.contains("on disk"),
+        "{error}"
+    );
+    tools(None)
+        .check_by(info(Path::new("/elsewhere")).as_bytes(), &path, places)
+        .expect("the control, bound from elsewhere");
+}
+
 /// The mount helper named by the settings must be absolute: a relative one would resolve from
 /// wherever the launcher was started.
 #[test]

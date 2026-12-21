@@ -68,6 +68,31 @@ fn a_link_target_that_is_not_utf8_is_unresolved() {
     assert_eq!(unresolved_keys(&report), ["filter.x.clean"]);
 }
 
+/// A hook longer than the launcher reads is unresolved, not read in part; one line shorter, it
+/// is read.
+#[test]
+fn a_hook_past_the_reading_limit_is_unresolved() {
+    let owner = Owner::new();
+    let padding = format!("#{}\n", "x".repeat(1 << 20));
+    owner.file("hooks/pre-commit", &format!("{padding}./x\n"));
+    owner.file("hooks/pre-push", "./y\n");
+    owner.git(&["config", "core.hooksPath", "hooks"]);
+    let report = owner.find();
+    assert_eq!(
+        protected_paths(&report),
+        ["hooks", "hooks/pre-commit", "hooks/pre-push", "y"]
+    );
+    let reasons: Vec<&str> = report
+        .unresolved
+        .iter()
+        .map(|u| u.reason.as_str())
+        .collect();
+    assert_eq!(
+        reasons,
+        ["hooks/pre-commit: a file larger than the launcher reads"]
+    );
+}
+
 /// A hook that is a FIFO is unresolved, and reading it does not wait for a writer.
 #[test]
 fn a_hook_that_is_no_regular_file_is_unresolved_without_blocking() {
