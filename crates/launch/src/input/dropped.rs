@@ -12,8 +12,9 @@
 //!   `{"name": ..., "value": ...}` are read as a field of that name.
 //! - In `args`: the value of an option with one of [`SECRET_WORDS`] in its name, attached or
 //!   next; the value of a `NAME=value` with one in its name; the value of a `Name: value` header.
-//! - In `url`, in an address in `args`, and in any address below the three keys: the user and the
-//!   password, and each parameter with one of [`SECRET_WORDS`] in its name.
+//! - In `url`, in an address in `args`, and in any address below the three keys: the user, the
+//!   password and the whole address when it has one, and each parameter with one of
+//!   [`SECRET_WORDS`] in its name.
 //!
 //! Each is cut at white space and `;`, then at `=`, at `,`, and at `&`, `:` and `@`, and taken out
 //! of the quotes or brackets around it. Every part of [`SHORTEST`] bytes or more is kept. Where
@@ -488,19 +489,17 @@ impl Dropped {
         Ok(true)
     }
 
-    /// Keeps the credentials of an address, given whole and without its scheme: all of it when
-    /// its user and password are too short to be kept alone.
+    /// Keeps the credentials of an address, given whole and without its scheme, and all of it
+    /// when it has a user.
     fn keep_credentials(&mut self, whole: &str, rest: &str) -> Result<(), Rule> {
         let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
         if let Some((user, _)) = host.rsplit_once('@') {
             let (user, password) = user.split_once(':').unwrap_or((user, ""));
-            let mut kept = false;
             for text in [user, password] {
-                kept |= self.keep_parts(text, &CUTS, Place::SECRET)?;
+                self.keep_parts(text, &CUTS, Place::SECRET)?;
             }
-            if !kept {
-                self.keep_part(whole)?;
-            }
+            // Both may be too short to be kept alone.
+            self.keep_part(whole)?;
         }
         for parameter in rest.split(['?', '&', '#']).skip(1) {
             if let Some((name, value)) = parameter.split_once('=')

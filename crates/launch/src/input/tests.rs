@@ -1169,6 +1169,9 @@ fn a_refusal_names_no_dropped_value_and_no_part_of_one() {
         ),
         ("supersecretcredentialtoken", "x_etcreden_x", false),
         ("supersecretcredentialtoken", "x_etcrede_x", true),
+        // A word of one, of four letters and of three.
+        ("Bearer abcd", "x_abcd_x", false),
+        ("Bearer abc", "x_abc_x", true),
         (" ", "brand_new", true),
     ] {
         for list in [
@@ -1245,6 +1248,7 @@ fn a_dropped_credential_is_found_whatever_was_written_around_it() {
     let mut lists = vec![
         json!({"x": {"oauth": {"clientId": "c", "clientSecret": SECRET}}}),
         json!({"x": {"OAuth": [SECRET]}}),
+        json!({"x": {"remotes": [{"headers": {"K": SECRET}}]}}),
         json!({"x": {"Headers": {"Authorization": SECRET}}}),
         json!({"x": {"ENV": {"K": SECRET}}}),
         json!({"x": {"env": [format!("K={SECRET}")]}}),
@@ -1286,7 +1290,7 @@ fn a_dropped_credential_is_found_whatever_was_written_around_it() {
 }
 
 /// What an owner's server commonly has in its headers and variables, and a session then says.
-const ORDINARY: [(&str, &str, &str); 35] = [
+const ORDINARY: [(&str, &str, &str); 38] = [
     ("env", "GITHUB_REPOSITORY", "owner/some-project-name"),
     ("env", "GOOGLE_CLOUD_PROJECT", "my-company-production"),
     ("env", "AWS_REGION", "a-region-of-some-cloud"),
@@ -1318,10 +1322,16 @@ const ORDINARY: [(&str, &str, &str); 35] = [
     ("headers", "X-Site", "ftp://a-host.example/abc"),
     ("env", "NOTES", "/home/u/My Documents and Notes"),
     ("env", "NOTES", "~/Documents/Notes"),
-    ("env", "NOTES", " /home/u/My Documents and Notes"),
+    ("env", "NOTES", " ~/My Documents and Notes"),
     ("env", "NOTES", "./a-folder of notes"),
     ("env", "NOTES", "/one-slash-and-no-more"),
     ("env", "OPTIONS", "-r /home/u/projects/x.js"),
+    ("env", "OPTIONS", "--in /home/u/projects/x -v"),
+    (
+        "env",
+        "CALLBACK",
+        "http://localhost:3000/auth/callback?next=home",
+    ),
     ("env", "ROOT", "/home/u/projects"),
     ("env", "HOME", "/home/someone-long"),
     ("env", "PATH", "/usr/local/bin:/usr/bin:/bin"),
@@ -1331,6 +1341,7 @@ const ORDINARY: [(&str, &str, &str); 35] = [
     ("headers", "X-Kind", "application/json"),
     ("headers", "X-Kind", "application/json, text/event-stream"),
     ("headers", "X-Kind", "text/html, text/plain, */*"),
+    ("headers", "X-Kind", "*/*;q=0.8, */*;q=0.1"),
     ("headers", "X-Kind", "Application/vnd.a+json; q=1"),
     ("headers", "Accept", "text/event-stream"),
     ("headers", "User-Agent", "a-client/1.0 (some system)"),
@@ -1486,6 +1497,9 @@ fn a_name_beside_its_value_is_the_name_of_the_field() {
         &mut after(list_of("NOTES: /home/u/My Documents and Notes")),
         &prompt(json!("Documents and Notes")),
     );
+    // Of that value alone, not of what else is beside it.
+    let list = json!({"x": {"headers": [{"name": "Accept", "value": "*/*", "was": SECRET}]}});
+    assert!(came_back(&mut after(list), &prompt(json!(SECRET))));
     // In an array alone: an object's own keys are its fields.
     let list = json!({"x": {"headers": {"name": "User-Agent", "value": SECRET}}});
     assert!(came_back(&mut after(list), &prompt(json!(SECRET))));
@@ -1591,6 +1605,8 @@ fn a_credential_in_an_address_is_remembered_and_the_rest_of_it_is_not() {
         let rest = "https://a-long-host-name.example/a-long-path?a=b&c=d";
         pass(&mut filter, &prompt(json!(rest)));
     }
+    let list = json!({"x": {"url": "https://x.example/?project=my-company-production"}});
+    pass(&mut after(list), &prompt(json!("my-company-production")));
     // One too short to be told alone is told with the address around it.
     let short = "https://app:pw@a-host.example/";
     for list in [
@@ -1627,6 +1643,9 @@ fn a_credential_is_found_out_of_what_it_was_written_in() {
             format!("sqlserver://a-host:1433;user=a;pwd={SECRET}"),
             SECRET,
         ),
+        (format!("someone@{SECRET}"), SECRET),
+        (format!("{SECRET}\na-long-word-after-it"), SECRET),
+        (format!("https://a-host.example/x {SECRET}"), SECRET),
         // No part between two cuts is long enough.
         ("Basic YWJjZGVmZ2hpams=".into(), "YWJjZGVmZ2hpams="),
         ("Bearer abcdefghij,klmnop".into(), "abcdefghij,klmnop"),
@@ -1637,6 +1656,11 @@ fn a_credential_is_found_out_of_what_it_was_written_in() {
             "abcdefghij:klmnop",
         ),
         ("abcdefgh ijklmnop ;".into(), "abcdefgh ijklmnop"),
+        ("ab,abcdefgh,ijklmnop".into(), "abcdefgh,ijklmnop"),
+        (
+            "abcdefgh,ijklmnop,and-a-longer-word".into(),
+            "abcdefgh,ijklmnop",
+        ),
         // As long as it must be, and no longer.
         ("abcdefgh ijklmno".into(), "abcdefgh ijklmno"),
         ("abcdefgh:ijklmno".into(), "abcdefgh:ijklmno"),
@@ -1735,6 +1759,7 @@ fn what_only_resembles_an_ordinary_value_is_remembered() {
         ("env", "x /one-slash-and-no-more"),
         ("headers", "AbCdEfGh01/23456789xyz"),
         ("headers", "application/json/abcdef"),
+        ("headers", "api_key=application/json"),
         ("headers", "application/js:on-abcdef"),
     ] {
         let list = json!({"x": {key: {"A": value}}});
@@ -1838,6 +1863,14 @@ fn a_list_is_made_ready_once() {
         pass(&mut filter, &prompt(json!("hi")));
     }
     assert_eq!(filter.builds(), 1);
+    // What a later list brings is found too, after a search that did not know it.
+    let mut later = after(list(0, 500));
+    pass(&mut later, &prompt(json!("made-up-value-00000900")));
+    pass(&mut later, &servers(list(900, 1)));
+    assert!(came_back(
+        &mut later,
+        &prompt(json!("made-up-value-00000900"))
+    ));
     // A list with something new makes it once more, so many times and no more.
     for n in 1..MOST_BUILDS {
         pass(&mut filter, &servers(list(500 + n, 1)));
