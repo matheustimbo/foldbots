@@ -2,6 +2,7 @@
 // approves was on screen, and must be offered once it was. What was on screen is asked of the
 // browser (what is painted at each line's place), not of the app.
 import { setTimeout as wait } from "node:timers/promises";
+import { press, steady } from "./moving.mjs";
 
 /** Window sizes: a desktop, a phone, heights between, and both at 200% zoom (half the CSS pixels). */
 const SIZES = [
@@ -62,6 +63,7 @@ async function open(page, base, [, query, bot, answer]) {
   await page.goto(`${base}?${query}#/c/channel-bot-${bot}`);
   const button = page.locator(".answers button", { hasText: new RegExp(`^${answer}$`) });
   await button.waitFor();
+  await page.evaluate(() => document.fonts.ready);
   await frames(page);
 }
 
@@ -101,6 +103,36 @@ export async function read(page, each) {
 
 /** Reads the whole request on screen, which an approval waits for. */
 export const readWhole = (page) => read(page, () => false);
+
+/**
+ * The fonts come while the owner reads, when the first part of the request is already out of sight, or a
+ * second after the page when nothing is there to read yet. One reading must be enough.
+ */
+async function lateFonts(newPage, base) {
+  const late = async ([kind, query, bot, answer]) => {
+    const page = await newPage(390, 460);
+    let come;
+    const coming = new Promise((resolve) => (come = resolve));
+    await page.route(/\.woff2?$/, async (route) => {
+      await coming;
+      await route.continue();
+    });
+    await page.goto(`${base}?${query}#/c/channel-bot-${bot}`);
+    setTimeout(come, 1000);
+    let part = 0;
+    await read(page, async () => {
+      if (++part !== 4) return;
+      come();
+      await page.evaluate(() => document.fonts.ready);
+      await frames(page);
+    });
+    await wait(300);
+    const once = await stands(page, answer);
+    await page.context().close();
+    return { label: `approval lock: ${kind}: with fonts that come while it is read, one reading is enough`, actual: once.enabled, expected: true };
+  };
+  return Promise.all(REQUESTS.map(late));
+}
 
 /** `anyPage(width, height, options)` opens a page of its own context. Returns checks for the report. */
 export async function approvalLock(anyPage, base) {
@@ -163,6 +195,8 @@ export async function approvalLock(anyPage, base) {
   add("a jump to the end of a long request does not offer it", `${end.enabled} ${end.whole}`, "false false");
   await jumped.context().close();
 
+  checks.push(...(await lateFonts(newPage, base)));
+
   // Two requests, one above the other. Answering the first brings the second under the pointer.
   const pair = await newPage(1440, 900);
   await pair.goto(`${base}?scenario=pair#/c/channel-bot-bento`);
@@ -173,12 +207,13 @@ export async function approvalLock(anyPage, base) {
     await pair.getByRole("log").evaluate((log) => (log.scrollTop = log.scrollHeight));
     await frames(pair);
     const ended = pair.locator(".request-ended");
-    await approve.first().click();
+    await press(pair, approve.first());
     await ended.first().waitFor();
     await approve.first().click(); // the second request's button, where the pointer now lands
     await wait(150);
     add("a second click right after an answer approves nothing else", await ended.count(), 1);
     await wait(1100);
+    await steady(pair);
     if (await approve.count()) await approve.first().click();
     await ended.nth(1).waitFor();
     add("the second request takes an approval a moment later", await ended.count(), 2);

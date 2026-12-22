@@ -19,6 +19,7 @@ import { CLIENT_KEY_PREFIX, CONTRACT_VERSION, ChannelId, CommandId, GIVE_UP_AFTE
 import { chromium } from "playwright-core";
 import { BUSY_FIRST_MS, BUSY_TRIES } from "../src/core/client.ts";
 import { read, stands, watch } from "./approval-lock.mjs";
+import { press, steady } from "./moving.mjs";
 
 const [binary, lab, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
 if (!lab) throw new Error("usage: central.mjs <foldbots-central> <empty private folder> [chromium path]");
@@ -316,7 +317,7 @@ const flows = {
       return now.whole;
     });
     await until(async () => assert.deepEqual(await stands(page, "Aprovar").then((now) => [now.whole, now.enabled]), [true, true]));
-    await approve.click();
+    await press(page, approve);
     await page.getByRole("log").locator(".request-ended").getByText("Respondido", { exact: true }).waitFor();
     await page.getByText("You said yes, once.").first().waitFor();
     assert.deepEqual((await shown(page)).requests, []);
@@ -345,11 +346,102 @@ const flows = {
     const sent = (type) => traffic.get(page).sent.filter((f) => f.command.type === type).length;
     assert.equal(sent("readRequest"), 0, "the list does not read the request");
     await page.locator(".standing-bot").click();
-    await page.getByRole("log").getByRole("button", { name: "Aprovar", exact: true }).click();
+    await press(page, page.getByRole("log").getByRole("button", { name: "Aprovar", exact: true }));
     await page.getByRole("log").getByText("You said yes, once.").waitFor();
     assert.equal(sent("answerBotRequest"), 1);
     assert.deepEqual((await client.state()).requests, []);
     await until(async () => assert.deepEqual([await waiting(), (await shown(page)).ended.map(([, ...line]) => line)], [[], [["Respondido", "Posso rodar este comando?", "Aprovar"]]]));
+  },
+
+  async "with two questions open, the owner's text goes where the line over the field says"({ open, client }) {
+    const page = await open("ch_nino");
+    const log = page.getByRole("log");
+    const line = page.locator(".going-to-question");
+    const asked = async () => (await client.state()).requests.map((r) => r.requestId);
+    const wonder = async (question, count) => {
+      await client.post("ch_nino", `wonder ${question}`);
+      await log.locator(".request-card").filter({ hasText: question }).waitFor();
+      const ids = await asked();
+      assert.equal(ids.length, count);
+      return ids;
+    };
+    const [older] = await wonder("How many tries?", 1);
+    const newer = (await wonder("Which branch?", 2)).find((id) => id !== older);
+    const inWords = (question) => log.locator(".request-card").filter({ hasText: question }).getByRole("button", { name: "Responder com suas palavras" });
+    const field = page.locator(".composer input");
+    const answered = () => traffic.get(page).sent.filter((f) => f.command.type === "answerBotRequest").map(({ command }) => [command.requestId, JSON.stringify(command.reply)]);
+
+    // Nothing was chosen: it is a message, and both questions go on waiting.
+    await say(page, "só uma nota");
+    await log.getByText(answerTo("só uma nota")).waitFor();
+    assert.deepEqual([answered(), (await asked()).length], [[], 2]);
+
+    // The older one is chosen, and a third arrives while the owner writes: the text stays with the older.
+    await press(page, inWords("How many tries?"));
+    assert.equal(await line.textContent(), "How many tries?");
+    await field.pressSequentially("Três ");
+    const third = (await wonder("Who reviews it?", 3)).find((id) => id !== older && id !== newer);
+    await field.pressSequentially("vezes");
+    assert.equal(await line.textContent(), "How many tries?");
+    await field.press("Enter");
+    await until(async () => assert.deepEqual((await asked()).sort(), [newer, third].sort()));
+    assert.deepEqual(answered().map(([id]) => id), [older]);
+
+    await press(page, inWords("Who reviews it?"));
+    await field.fill("A Lola");
+    await field.press("Enter");
+    await until(async () => assert.deepEqual(await asked(), [newer]));
+    assert.deepEqual(answered().map(([id]) => id), [older, third]);
+    for (const [i, text] of ["Três vezes", "A Lola"].entries()) assert.ok(answered()[i][1].includes(`"${text}"`));
+    assert.deepEqual((await client.messages("ch_nino")).filter((m) => ["Três vezes", "A Lola"].includes(m.text)), [], "an answer is no message");
+  },
+
+  async "a request that arrives while the owner writes a message does not take it"({ open, client }) {
+    const page = await open("ch_nino");
+    const field = page.getByRole("textbox", { name: /^Mensagem para/ });
+    await field.pressSequentially("Pode ");
+    await client.post("ch_nino", "wonder May I delete the old data?");
+    await page.getByRole("log").locator(".request-card").waitFor();
+    await field.pressSequentially("seguir");
+    await field.press("Enter");
+    await until(async () => assert.equal(times((await client.messages("ch_nino")).map((m) => m.text), "Pode seguir"), 1));
+    assert.equal((await client.state()).requests.length, 1, "the question still waits");
+    assert.equal(traffic.get(page).sent.filter((f) => f.command.type === "answerBotRequest").length, 0);
+  },
+
+  async "a click where a button was, and a double click, answer no other request"({ open, client }) {
+    const page = await open("ch_nino");
+    const log = page.getByRole("log");
+    const middle = async (locator) => {
+      const { x, y, width, height } = await locator.boundingBox();
+      return [x + width / 2, y + height / 2];
+    };
+    const answers = () => traffic.get(page).sent.filter((f) => f.command.type === "answerBotRequest").map(({ command }) => command);
+    await client.post("ch_nino", "ask");
+    const approve = log.getByRole("button", { name: "Aprovar", exact: true });
+    await until(async () => assert.equal(await approve.isEnabled(), true));
+    await steady(page);
+    const spot = await middle(approve);
+    const [first] = (await client.state()).requests;
+    await client.post("ch_nino", "ask");
+    await approve.nth(1).waitFor();
+    await page.mouse.click(...spot);
+    await wait(300);
+    assert.deepEqual(answers().filter((c) => c.requestId !== first.requestId), []);
+
+    // One more, so that two wait however the click above went.
+    await client.post("ch_nino", "ask");
+    const refuse = log.getByRole("button", { name: "Negar", exact: true });
+    await until(async () => assert.equal((await client.state()).requests.length + answers().length, 3));
+    const before = (await client.state()).requests.length;
+    await until(async () => assert.equal(await refuse.count(), before));
+    await refuse.last().scrollIntoViewIfNeeded();
+    await steady(page);
+    await page.mouse.dblclick(...(await middle(refuse.last())), { delay: 30 });
+    await until(async () => assert.equal((await client.state()).requests.length, before - 1));
+    await wait(300);
+    assert.equal(answers().filter((c) => c.reply.answer === "deny").length, 1);
+    assert.equal((await client.state()).requests.length, before - 1);
   },
 
   async "a refusal shows its sentence"({ open, client, service, wire }) {
@@ -416,7 +508,7 @@ const flows = {
     await say(page, "antes");
     await page.getByText(answerTo("antes")).first().waitFor();
     await say(page, "ask");
-    await page.getByRole("log").getByRole("button", { name: "Negar", exact: true }).click();
+    await press(page, page.getByRole("log").getByRole("button", { name: "Negar", exact: true }));
     await page.getByRole("log").getByText("You said no.").waitFor();
     await say(page, "depois");
     await page.getByRole("log").getByText(answerTo("depois")).waitFor();

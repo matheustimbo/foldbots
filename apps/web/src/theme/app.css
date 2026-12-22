@@ -1504,6 +1504,13 @@ button:disabled {
   color: inherit;
 }
 
+/* The letters just moved: their buttons do nothing for a moment (steady.ts). */
+.log[data-moved] .answers button,
+.log[data-moved] ~ .writing .going-to .link {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .answer-aside {
   min-height: var(--fb-size-touch);
   padding: 0 14px 0 0;
@@ -1532,6 +1539,76 @@ button:disabled {
   padding: 10px 14px;
   overflow-y: auto;
   border-radius: var(--fb-size-answer-radius);
+  background: var(--fb-talk-balloon);
+  box-shadow: inset 0 0 0 var(--fb-size-border) var(--fb-talk-border);
+}
+
+/* Where the text of the field goes, when it may go to a request. */
+.going-to {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 12px;
+  padding: 0 6px 0 18px;
+  color: var(--fb-talk-support);
+}
+
+.going-to-text {
+  flex: 1 1 10rem;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.going-to-question {
+  color: var(--fb-color-text);
+}
+
+/* Its start is enough to know it by. All of it is in the letter, and in the field's name. */
+.going-to-text > span:first-child {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.going-to .link {
+  flex: 0 1 auto;
+}
+
+/* A short window, or a zoomed one: what the line takes, the request loses, and it must still be read. */
+@media (max-height: 420px) {
+  .conversation .writing {
+    gap: 4px;
+    padding-bottom: calc(4px + env(safe-area-inset-bottom));
+  }
+
+  .going-to {
+    padding: 0;
+  }
+
+  .going-to-text {
+    flex-basis: 4rem;
+  }
+
+  .going-to-text > span:first-child {
+    -webkit-line-clamp: 1;
+  }
+
+  .going-to .link {
+    min-height: 24px;
+  }
+}
+
+/* What arrived below. It stands under the log and not over it: it must hide nothing of a request. */
+.news {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 4px 14px;
+  border-radius: 18px;
   background: var(--fb-talk-balloon);
   box-shadow: inset 0 0 0 var(--fb-size-border) var(--fb-talk-border);
 }

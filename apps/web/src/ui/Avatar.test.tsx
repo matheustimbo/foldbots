@@ -181,7 +181,7 @@ describe("the app around every face", () => {
     } finally {
       style.remove();
     }
-  });
+  }, 30_000); // five whole screens: 4 s alone, and more on a loaded machine
 
   it("sees an ancestor that moves", () => {
     const style = document.createElement("style");

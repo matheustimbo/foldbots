@@ -185,7 +185,7 @@ export function Home({ state, side, openChannel, memory, onMemory, onOpen, notic
             "working",
             t.home.working,
             working.length,
-            named(working),
+            [named(working), unreadIn(working)].filter((part) => part !== "").join(", "),
             working.map((row) => <Working key={row.channel.channelId} row={row} state={state} now={now} selected={selected(row.channel.channelId)} onOpen={open} />),
           )}
         {talks.length > 0 &&
@@ -239,11 +239,16 @@ const named = (rows: readonly { bot: Bot }[]) => namesOf([...new Map(rows.map(({
 
 const hasFinished = ({ bot, channel }: TalkRow) => bot?.activity === "done" && channel.unread > 0;
 
+/** "3 novas" in all of them, or nothing. */
+function unreadIn(rows: readonly { channel: Channel }[]): string {
+  const unread = rows.reduce((sum, { channel }) => sum + channel.unread, 0);
+  return unread > 0 ? t.home.newCount(unread) : "";
+}
+
 /** "1 terminou, 3 novas": what the closed group of conversations has to say. */
 function newsIn(talks: readonly TalkRow[]): string {
   const finished = talks.filter(hasFinished).length;
-  const unread = talks.reduce((sum, row) => sum + (hasFinished(row) ? 0 : row.channel.unread), 0);
-  return [finished > 0 && t.home.finishedCount(finished), unread > 0 && t.home.newCount(unread)].filter((part) => part !== false).join(", ");
+  return [finished > 0 ? t.home.finishedCount(finished) : "", unreadIn(talks.filter((row) => !hasFinished(row)))].filter((part) => part !== "").join(", ");
 }
 
 function GroupOfRows({

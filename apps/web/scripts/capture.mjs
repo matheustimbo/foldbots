@@ -3,7 +3,8 @@
 // widths in the three themes, and in each measures what a picture can hide: text or a control that
 // is cut, and text with too little contrast. Then the design's measures against the tokens, the
 // widths from 320 to 1920, the keyboard, a browser that darkens pages by itself, the text bots
-// choose, 200% zoom, a large default font, and the approval lock (approval-lock.mjs).
+// choose, 200% zoom, a large default font, letters that move under a click (moving.mjs), and the
+// approval lock (approval-lock.mjs).
 // Usage: pnpm build:mock && node scripts/capture.mjs <out dir> [chromium path]
 // Writes PNGs and measures.json to <out dir>. Never writes inside the repository.
 import { spawn } from "node:child_process";
@@ -11,6 +12,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
 import { approvalLock, readWhole } from "./approval-lock.mjs";
+import { movingLetters, press, steady } from "./moving.mjs";
 
 const [out, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
 if (!out) throw new Error("usage: capture.mjs <out dir> [chromium path]");
@@ -93,7 +95,8 @@ async function eventually(read, expected) {
 }
 
 /** What the page cuts: text out of the box drawn around it, anything out of what clips it or out of the window, a control under another thing, a page that scrolls. */
-const cut = (page) => eventually(() => page.evaluate(cuts), []);
+const cut = (page, expected = []) => eventually(() => page.evaluate(cuts), expected);
+const NOT_AT_END = "the log is not at its end";
 const cuts = () => {
   const bad = [];
   const name = (el) => `${el.tagName.toLowerCase()}.${[...el.classList].join(".")} "${el.textContent.slice(0, 24)}"`;
@@ -132,7 +135,7 @@ const cuts = () => {
   if (document.documentElement.scrollWidth > window.innerWidth) bad.push(`the page is ${document.documentElement.scrollWidth} px wide in ${window.innerWidth} px`);
   if (document.documentElement.scrollHeight > window.innerHeight + 1) bad.push(`the page is ${document.documentElement.scrollHeight} px high in ${window.innerHeight} px`);
   const log = document.querySelector("[role=log]");
-  if (log && log.scrollHeight - log.scrollTop - log.clientHeight > 32) bad.push("the log is not at its end");
+  if (log && log.scrollHeight - log.scrollTop - log.clientHeight > 32) bad.push("the log is not at its end") /* NOT_AT_END: this runs in the page */;
   return bad;
 };
 
@@ -170,7 +173,15 @@ const faint = (page, least) =>
 
 const openGroup = (page, name) => page.getByRole("button", { name: new RegExp(`^${name}`) }).click();
 
-/** Every state, as its address and what brings the page to it. */
+const field = (page) => page.locator(".composer input");
+/** A bot of the page's own mock asks one more question. */
+const opens = (page, bot, prompt) =>
+  page.evaluate(
+    ([bot, prompt]) => window.mock.service.ask(window.mock.request("request-more", bot, new Date().toISOString(), { kind: "questions", questions: [{ header: "", prompt, options: [], multiple: false, ownWords: true, required: true }] }, { summary: prompt })),
+    [bot, prompt],
+  );
+
+/** Every state, as its address and what brings the page to it. `below`: more of the conversation is under what shows. */
 const states = [
   { name: "home", query: "scenario=busy", beside: "empty-side" },
   { name: "home-open", query: "scenario=busy", ready: (page) => openGroup(page, "Trabalhando") },
@@ -181,13 +192,60 @@ const states = [
   { name: "question", query: "scenario=busy", hash: channel("bot-jade"), ready: (page) => answer(page, "Completa").waitFor() },
   { name: "approval", query: "scenario=busy", hash: channel("bot-bento"), ready: (page) => answer(page, "Negar").waitFor() },
   { name: "questions", query: "scenario=requests", hash: channel("bot-coral"), ready: (page) => answer(page, "Enviar resposta").waitFor() },
+  {
+    name: "question-left",
+    query: "scenario=busy",
+    hash: channel("bot-jade"),
+    ready: async (page) => {
+      await press(page, page.getByRole("button", { name: "Escrever uma mensagem" }));
+      await field(page).fill("Espere: ainda falta revisar o texto.");
+    },
+  },
+  {
+    name: "question-gone",
+    query: "scenario=busy",
+    hash: channel("bot-jade"),
+    ready: async (page) => {
+      await answer(page, "Completa").waitFor();
+      await field(page).fill("A curta no celular, a completa no computador");
+      await page.evaluate(() => window.mock.service.resolve("request-plural", { by: "withdrawn" }));
+      await page.getByRole("button", { name: "Enviar como mensagem" }).waitFor();
+    },
+  },
+  {
+    name: "two-questions",
+    query: "scenario=busy",
+    hash: channel("bot-vega"),
+    ready: async (page) => {
+      const inWords = answer(page, "Responder com suas palavras");
+      await inWords.waitFor();
+      await opens(page, "bot-vega", "Guardo as medições antigas?");
+      await inWords.nth(1).waitFor();
+      const sign = page.locator(".news");
+      if (await sign.waitFor({ timeout: 500 }).then(() => true, () => false)) await sign.click();
+      await press(page, inWords.last());
+      await field(page).fill("Só as deste mês");
+    },
+  },
+  {
+    name: "news",
+    query: "scenario=away",
+    hash: channel("bot-bento"),
+    below: true,
+    ready: async (page) => {
+      await answer(page, "Negar").waitFor();
+      await steady(page);
+      await opens(page, "bot-bento", "Posso apagar o branch antigo?");
+      await page.locator(".news").waitFor();
+    },
+  },
   { name: "stopped", query: "scenario=busy", hash: channel("bot-pipa"), ready: (page) => page.locator(".letter-stopped").waitFor() },
   {
     name: "answered",
     query: "scenario=busy",
     hash: channel("bot-jade"),
     ready: async (page) => {
-      await answer(page, "Completa").click();
+      await press(page, answer(page, "Completa"));
       await page.locator(".request-ended").waitFor();
       await page.getByText(/^Tudo certo|^Certo|^Obrigad/).first().waitFor({ timeout: 700 }).catch(() => {});
     },
@@ -220,6 +278,7 @@ const show = async (page, { query, hash, ready }) => {
   await go(page, query, hash);
   await settled(page);
   await ready?.(page);
+  if (hash !== undefined) await steady(page);
   await page.waitForTimeout(150);
 };
 
@@ -231,7 +290,8 @@ async function pictures() {
     const label = `${state.name} at ${width} in ${theme}`;
     await show(page, state);
     await shot(page, `${state.name}-${width}-${theme}`);
-    add(`${label}: nothing is cut`, await cut(page), []);
+    const whole = state.below ? [NOT_AT_END] : [];
+    add(`${label}: nothing is cut`, await cut(page, whole), whole);
     const contrast = await faint(page, TEXT_CONTRAST);
     least[theme] = Math.min(least[theme], contrast.least);
     add(`${label}: no faint text`, contrast.bad, []);
@@ -242,7 +302,7 @@ async function pictures() {
 
 /** One page per state, through every width: what a window that is resized, or a device that opens, does. */
 async function widths() {
-  const chosen = states.filter(({ name }) => ["home-open", "question", "approval", "questions", "channel", "full"].includes(name));
+  const chosen = states.filter(({ name }) => ["home-open", "question", "question-gone", "two-questions", "approval", "questions", "channel", "full"].includes(name));
   await all(chosen, async (state) => {
     const page = await newPage(1920, 900, { theme: "light" });
     await show(page, state);
@@ -429,14 +489,14 @@ async function requests() {
     add(`${kind} at ${width}: every answer is in view`, await page.locator(".letter > .answers button").evaluateAll((every) => every.length > 0 && every.every((b) => { const r = b.getBoundingClientRect(); return b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); })), true);
     if (kind === "unknown-kind") {
       add(`${kind} at ${width}: it offers no approval`, await page.locator(".letter .answers button").allTextContents(), ["Negar", "Negar com um recado", "Cancelar a tarefa"]);
-      await answer(page, "Negar com um recado").click();
+      await press(page, answer(page, "Negar com um recado"));
       await page.getByRole("textbox", { name: /^Recado para/ }).fill("Me explica antes o que isso faz.");
       await shot(page, `request-note-${width}`);
       add(`a note at ${width}: nothing is cut`, await cut(page), []);
     }
     if (kind === "questions") {
       await readWhole(page);
-      await answer(page, name).click();
+      await press(page, answer(page, name));
       await page.getByText("Falta responder esta pergunta.").waitFor();
       await shot(page, `request-question-missing-${width}`);
     }
@@ -446,7 +506,7 @@ async function requests() {
   const refused = await newPage(390, 844);
   await go(refused, "scenario=away&refuse=notShown", channel("bot-bento"));
   await readWhole(refused);
-  await answer(refused, "Aprovar").click();
+  await press(refused, answer(refused, "Aprovar"));
   await refused.getByRole("log").getByText(/^Sua resposta não foi aceita/).waitFor();
   await shot(refused, "request-refused-answer-390");
   await refused.context().close();
@@ -454,7 +514,7 @@ async function requests() {
   const answered = await newPage(390, 844);
   await go(answered, "scenario=away", channel("bot-bento"));
   await readWhole(answered);
-  await answer(answered, "Aprovar").click();
+  await press(answered, answer(answered, "Aprovar"));
   await answered.locator(".request-ended").waitFor();
   add("after answering, the focus is on the line that says so", await answered.evaluate(() => document.activeElement?.classList.contains("request-ended")), true);
   await answered.getByText("Obrigado. Enviei a correção e abri o PR. Estou de olho no CI.").waitFor();
@@ -481,7 +541,7 @@ async function hostile() {
 
   // Follow the stream only from the end: scrolled up, the owner stays where they are.
   await readWhole(page);
-  await answer(page, "Aprovar").click();
+  await press(page, answer(page, "Aprovar"));
   await page.locator(".request-ended").waitFor();
   await page.setViewportSize({ width: 390, height: 480 });
   await page.getByRole("log").evaluate((log) => (log.scrollTop = 0));
@@ -554,6 +614,7 @@ try {
   await run("pictures", pictures);
   await Promise.all(Object.entries({ widths, measures, keyboard, themes, forcedDark, requests, hostile, enlarged, stillness }).map(([name, part]) => run(name, part)));
   // Last, and alone: it opens several windows at once.
+  await run("moving letters", async () => checks.push(...(await movingLetters(newPage, base))));
   await run("approval lock", async () => checks.push(...(await approvalLock(newPage, base))));
 } finally {
   await browser.close();

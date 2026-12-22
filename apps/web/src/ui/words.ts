@@ -29,7 +29,7 @@ export function questionOf({ kind, summary }: RequestSummary): string {
 export function replyText(reply: RequestReply): string | null {
   switch (reply.answer) {
     case "reply":
-      return reply.replies.map(({ chosen, ownWords }) => [...chosen, ...(ownWords === undefined ? [] : [ownWords])].join(", ")).filter((said) => said !== "").join("\n") || null;
+      return reply.replies.map(({ chosen, ownWords }) => [...chosen.map(inFull), ...(ownWords === undefined ? [] : [ownWords])].join(", ")).filter((said) => said !== "").join("\n") || null;
     case "denyWithNote":
       return `${t.ended.answer.deny}\n${reply.note}`;
     case "$unknown":

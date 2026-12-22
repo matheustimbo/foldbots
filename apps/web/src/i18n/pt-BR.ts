@@ -116,6 +116,17 @@ export const ptBR = {
     orInWords: "Ou responda com suas palavras",
     /** The field's name, while what is written in it answers this question. */
     answerTo: (question: string) => `Responder com suas palavras: ${question}`,
+    /** Over the field, while what is written in it answers a request. `bot` arrives isolated. */
+    answering: (bot: string) => `Resposta para ${bot}:`,
+    /** The same, while a request waits and what is written does not answer it. */
+    notAnAnswer: "Vai como mensagem. Nenhum pedido recebe este texto.",
+    writeMessage: "Escrever uma mensagem",
+    /** The request that the text answered waits no more. */
+    answerGone: (why: string) => `${why}. Nada foi enviado, e o seu texto continua aqui.`,
+    noLongerWaits: "O pedido não espera mais resposta",
+    sendAsMessage: "Enviar como mensagem",
+    /** What arrived under the part of the conversation on screen. It goes there. */
+    news: { request: "Chegou outro pedido", message: "Chegou mensagem nova" },
     answerAgain: "A resposta não saiu. O texto continua aqui: envie de novo em um instante.",
     tooLongAnswer: (max: string) => `Uma resposta vai até ${max} caracteres. O texto continua aqui para você encurtar.`,
     placeholder: (name: string) => `Mensagem para ${name}`,
@@ -207,6 +218,8 @@ export const ptBR = {
     recommended: "Recomendada pelo bot",
     answers: "Respostas",
     ownWords: "Outra resposta…",
+    /** Points the conversation's field at this letter. */
+    inWords: "Responder com suas palavras",
     ownWordsLabel: (question: string) => `Outra resposta para: ${question}`,
     mustAnswer: "Falta responder esta pergunta.",
   },

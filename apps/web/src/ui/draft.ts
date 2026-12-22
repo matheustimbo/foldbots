@@ -1,0 +1,44 @@
+// The text in a conversation's field, and where it goes: to everyone as a message, or to one request as
+// its answer. It is settled when the text starts, or by the owner, and nothing that arrives or leaves changes it.
+import type { BotRequestId, ChannelId } from "@foldbots/client-contract";
+import { useContext, useState } from "react";
+import { MemoryContext } from "./memory.ts";
+
+/** A request, as it was when the owner's text was pointed at it: what it asked is still said once it is gone. */
+export interface AnswerTo {
+  readonly requestId: BotRequestId;
+  /** The question, and the bot that asks it, ready to show. */
+  readonly question: string;
+  readonly bot: string;
+}
+
+export type Destination = "message" | AnswerTo;
+
+export interface Draft {
+  readonly text: string;
+  /** Null: nothing was written or chosen yet. */
+  readonly to: Destination | null;
+}
+
+/** `offered` is where a text that starts now goes, when nothing else was chosen. */
+export function useDraft(channelId: ChannelId, offered: Destination) {
+  // A text not sent yet waits here for the owner to come back to this conversation.
+  const { drafts } = useContext(MemoryContext);
+  const [draft, setDraft] = useState<Draft>(() => drafts.get(channelId) ?? { text: "", to: null });
+  const to = draft.to ?? offered;
+  const set = (next: Draft) => {
+    setDraft(next);
+    if (next.text === "") drafts.delete(channelId);
+    else drafts.set(channelId, next);
+  };
+  return {
+    text: draft.text,
+    to,
+    /** The owner chose it, or wrote something. */
+    settled: draft.to !== null,
+    write: (text: string) => set({ text, to }),
+    point: (next: Destination) => set({ text: draft.text, to: next }),
+    /** It went. What the owner writes next is a message: an answer is one text. */
+    sent: () => set({ text: "", to: "message" }),
+  };
+}

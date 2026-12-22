@@ -1,10 +1,11 @@
 // The development entry of the mock. `?scenario=<name>` picks one of scenario.ts; the default is
 // the return after time away. `?refuse=<reason>` makes the service reject the owner's first
 // message or answer with that reason. `?full` starts with the space full. `?offline` loses the connection
-// a moment after the page has the space.
+// a moment after the page has the space. The page's console has the service as `mock`, and `request`
+// makes a request for it: `mock.service.ask(mock.request(...))`.
 import { decodeCommandRejection } from "@foldbots/client-contract";
 import type { Transport } from "../src/core/transport.ts";
-import { scenario, scenarioNames } from "./scenario.ts";
+import { request, scenario, scenarioNames } from "./scenario.ts";
 import { MockService } from "./service.ts";
 
 export function mockTransport(params: URLSearchParams): Transport {
@@ -19,5 +20,6 @@ export function mockTransport(params: URLSearchParams): Transport {
       service.dropConnections();
     }, 400);
   }
+  Object.assign(window, { mock: { service, request } });
   return service.transport;
 }

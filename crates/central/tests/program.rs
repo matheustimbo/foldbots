@@ -232,7 +232,11 @@ async fn the_labs_bots_reply_ask_fail_flood_and_go_silent() {
     client.ask(post("ch_bento", "fail please")).await;
     assert!(!ended(&mut client).await.1);
 
-    for (word, answers) in [("ask", "You said no."), ("question", "You left it")] {
+    for (word, answers) in [
+        ("ask", "You said no."),
+        ("question", "You left it"),
+        ("wonder How many tries?", "You left it"),
+    ] {
         client.ask(post("ch_bento", word)).await;
         let opened = client.event(|e| match e {
             Event::BotRequestOpened(o) => Some(o.request.request_id.clone()),
