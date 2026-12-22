@@ -115,6 +115,8 @@ pub fn all() -> Vec<Fixture> {
                     dismissed: false,
                 }),
                 space_full: Some(true),
+                devices: None,
+                open_link_id: None,
             }),
         ),
         reply(
@@ -130,6 +132,8 @@ pub fn all() -> Vec<Fixture> {
                 requests: list(vec![]),
                 away: None,
                 space_full: Some(false),
+                devices: None,
+                open_link_id: None,
             }),
         ),
         reply(
@@ -148,8 +152,10 @@ pub fn all() -> Vec<Fixture> {
                     counts: list(vec![]),
                     dismissed: true,
                 }),
-                // As a service of version 2 sends it.
+                // As a service of version 2 sends it. Version 3 sends the first of the three.
                 space_full: None,
+                devices: None,
+                open_link_id: None,
             }),
         ),
         command(
@@ -400,7 +406,7 @@ pub fn all() -> Vec<Fixture> {
             111,
             failed("m_3", MAX, Some(FailureReason::SpaceFull)),
         ),
-        // As a service of version 2 sends it.
+        // As a service of version 2 sends it. Version 3 sends the first of the three.
         event(
             "evt_message_failed_without_reason",
             &[Absent],
@@ -498,7 +504,7 @@ pub fn all() -> Vec<Fixture> {
                 ..summary(&read_files())
             }),
         ),
-        // As a service of version 2 sends it.
+        // As a service of version 2 sends it. Version 3 sends the first of the three.
         event(
             "evt_bot_request_opened_without_kind",
             &[Absent],

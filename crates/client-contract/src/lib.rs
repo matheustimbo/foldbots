@@ -2,6 +2,7 @@
 //!
 //! A client sends [`CommandEnvelope`]s, and reads [`ServiceFrame`]s: the space's history as
 //! [`EventEnvelope`]s, and one [`ReplyEnvelope`] for each command it sent.
+//! Before it connects, a device proves itself over HTTP, with the bodies in `entry.rs`.
 //! Every rule lives in the service. The web client (TypeScript) and the mobile client (Dart) use
 //! types generated from this crate, by way of the committed `schema.json`. The desktop client
 //! uses this crate directly. The crate's `README.md` says how to change the contract.
@@ -47,7 +48,7 @@
 //! | Authorization | A one-time permission from a person, bound to a bot, a conversation, an operation, and a value, with an expiry. |
 //! | Request | Something a bot asks its owner and waits on: a permission or questions. It names the answers it takes. The first answer wins, from any client or from the engine's own app. |
 //! | Routine | A schedule or a trigger that creates work for the bot responsible for it. |
-//! | Device | A phone or a browser registered to receive push notifications. |
+//! | Device | A browser or an app the owner authorised, by a link that works once. The service knows it by a credential, and it is the client: its `ClientId` names both. |
 
 mod blank;
 mod bot;
@@ -55,6 +56,8 @@ mod bounded;
 pub mod bounds;
 mod command;
 mod connection;
+mod device;
+mod entry;
 mod event;
 mod frame;
 mod message;
@@ -68,16 +71,19 @@ pub use bot::*;
 pub use bounded::{List, OverBound, Text, TextMap};
 pub use command::*;
 pub use connection::*;
+pub use device::*;
+pub use entry::*;
 pub use event::*;
 pub use frame::FrameError;
 pub use message::*;
+pub use open::UnknownMember;
 pub use reply::*;
 pub use request::*;
 pub use scalar::*;
 
 /// The version of this contract. It grows by one whenever the recorded fixtures change, and
 /// every older version's fixtures must still decode. See the crate's `README.md`.
-pub const CONTRACT_VERSION: u32 = 3;
+pub const CONTRACT_VERSION: u32 = 4;
 
 /// The JSON Schema of the contract, as committed in `schema.json`. TypeScript and Dart are
 /// generated from it.
@@ -86,6 +92,10 @@ pub fn schema() -> serde_json::Value {
     generator.subschema_for::<CommandEnvelope>();
     generator.subschema_for::<ServiceFrame>();
     generator.subschema_for::<CloseReason>();
+    generator.subschema_for::<PairRequest>();
+    generator.subschema_for::<SessionRequest>();
+    generator.subschema_for::<PairAnswer>();
+    generator.subschema_for::<EntryRefused>();
     let mut defs = generator.take_definitions(true);
     for (name, def) in defs.iter_mut() {
         open_member(name, def);
@@ -95,7 +105,10 @@ pub fn schema() -> serde_json::Value {
         "$comment": "Generated from crates/client-contract by `mise run client-contract-gen`. Do not edit.",
         "title": "FoldBots client contract",
         "x-contract-version": CONTRACT_VERSION,
-        "x-roots": ["CommandEnvelope", "ServiceFrame", "EventEnvelope", "ReplyEnvelope"],
+        "x-roots": [
+            "CommandEnvelope", "ServiceFrame", "EventEnvelope", "ReplyEnvelope",
+            "PairRequest", "SessionRequest", "PairAnswer", "EntryRefused",
+        ],
         "x-frame": {
             "maxBytes": bounds::FRAME_BYTES_MAX,
             "maxDepth": bounds::FRAME_DEPTH_MAX,
@@ -127,6 +140,7 @@ fn unknown_bound(union: &str) -> bounds::UnknownBound {
         "Resolution" => UNKNOWN_RESOLUTION,
         "RequestDetail" => UNKNOWN_REQUEST_DETAIL,
         "RequestReply" => UNKNOWN_REQUEST_REPLY,
+        "DeviceLinkEnding" => UNKNOWN_DEVICE_LINK_ENDING,
         other => panic!("the union {other} has no bound for its unknown member in lib.rs"),
     }
 }

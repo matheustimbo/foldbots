@@ -1,0 +1,33 @@
+{
+  "seq": "0",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "messageAdded",
+    "messageId": "m_4",
+    "channelId": "ch_1",
+    "author": {
+      "kind": "bot",
+      "botId": "bot_1"
+    },
+    "text": "",
+    "attachments": [
+      {
+        "attachmentId": "att_c",
+        "mediaType": "text/plain",
+        "sizeBytes": "0",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    ],
+    "editedAt": null,
+    "reactions": {
+      "most": {
+        "count": 4294967295,
+        "byMe": true
+      },
+      "none": {
+        "count": 0,
+        "byMe": false
+      }
+    }
+  }
+}

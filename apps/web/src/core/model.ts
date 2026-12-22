@@ -224,6 +224,10 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
     case "dismissAway":
     case "renameBot":
     case "answerAuthorization":
+    case "removeDevice":
+    case "noticeDevice":
+    case "makeDeviceLink":
+    case "endDeviceLink":
     case "$unknown":
       return next;
   }
@@ -288,6 +292,10 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
     case "dismissAway":
     case "renameBot":
     case "answerAuthorization":
+    case "removeDevice":
+    case "noticeDevice":
+    case "makeDeviceLink":
+    case "endDeviceLink":
     case "$unknown":
       return next;
   }
@@ -322,6 +330,10 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
     case "dismissAway":
     case "renameBot":
     case "answerAuthorization":
+    case "removeDevice":
+    case "noticeDevice":
+    case "makeDeviceLink":
+    case "endDeviceLink":
     case "$unknown":
       return next;
   }
@@ -366,7 +378,10 @@ function withReply(state: ClientState, commandId: CommandId, command: Command, r
       // Only a busy service takes the same command again: it stays pending until the caller gives
       // up. A ping has its answer: the service is there.
       return reply.reason === "busy" && command.type !== "ping" ? state : refused(state, commandId, reply.reason);
+    // Of version 4 this app shows neither the devices nor their links yet, and asks for none.
     case "commandAccepted":
+    case "devicesRemoved":
+    case "deviceLinkMade":
     case "$unknown": // answered, and not rejected
       return applied(state, commandId, command);
   }
@@ -556,11 +571,14 @@ function withEvent(state: ClientState, event: Event): ClientState {
       return state.away?.since === event.since ? { ...state, away: { ...state.away, dismissed: true } } : state;
     case "spaceFullChanged":
       return state.spaceFull === event.full ? state : { ...state, spaceFull: event.full };
-    // Version 1 kinds, which a service from version 2 on does not send, and kinds this build does not know.
+    // Version 1 kinds, which a service from version 2 on does not send, version 4 kinds, whose
+    // devices and links this app does not show yet, and kinds this build does not know.
     case "messageAdded":
     case "messageDelta":
     case "taskStateChanged":
     case "authorizationPending":
+    case "devicesChanged":
+    case "deviceLinkEnded":
     case "$unknown":
       return state;
   }
