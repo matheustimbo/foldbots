@@ -11,10 +11,13 @@ import {
   type Channel,
   type ChannelId,
   type ClientId,
+  type CloseReason,
   type Command,
   type CommandEnvelope,
   type CommandId,
   type CommandRejection,
+  type EndedRequest as EndedAsRead,
+  type EndedRequestsRead,
   type Event,
   type Message,
   type MessageId,
@@ -72,8 +75,26 @@ export interface EndedRequest {
   readonly request: RequestSummary;
   /** Null when a state read no longer listed the request: it ended, and the client missed how. */
   readonly resolution: Resolution | null;
-  /** The newest message held when it ended. Null: it ended before every message held. */
+  /**
+   * The newest message held when it ended. Null: it ended before every message held. Only for a
+   * request whose own place the service did not say.
+   */
   readonly after: MessageId | null;
+}
+
+/** Consecutive requests of a channel that no longer wait, up to the one opened last. */
+export interface EndedPage {
+  /** The one opened first first. */
+  readonly requests: readonly EndedAsRead[];
+  readonly hasOlder: boolean;
+  /** Read before the last state read: shown until it is read again. */
+  readonly stale: boolean;
+}
+
+/** A line of the log: a request that ended, and how. */
+export interface EndedHere extends Omit<EndedRequest, "after"> {
+  /** It ended while this client watched. */
+  readonly watched: boolean;
 }
 
 /** The reads the client owes the service after an event it could not apply. */
@@ -86,11 +107,17 @@ export interface Owed {
 export interface ClientState {
   readonly status: ConnectionStatus;
   readonly clientId: ClientId | null;
+  /** The contract version the service speaks. Null until it says. */
+  readonly serviceVersion: number | null;
+  /** Why the service closed the last connection, until one is live. Null when it did not say. */
+  readonly closed: CloseReason | null;
   /** The `seq` of the last event applied. Null until the first state read. */
   readonly position: bigint | null;
   readonly owed: Owed;
   /** Null until the first state read. */
   readonly space: SpaceProfile | null;
+  /** The service takes no text from a bot and no new request. Null when it does not tell. */
+  readonly spaceFull: boolean | null;
   readonly owner: PersonId | null;
   readonly bots: readonly Bot[];
   readonly channels: readonly Channel[];
@@ -106,6 +133,8 @@ export interface ClientState {
   readonly fadedDetails: ReadonlyMap<BotRequestId, RequestDetailRead>;
   /** The requests that ended while this client watched, oldest first. */
   readonly ended: readonly EndedRequest[];
+  /** The requests of each channel that no longer wait, as the service keeps them. */
+  readonly endedPages: ReadonlyMap<ChannelId, EndedPage>;
   readonly away: AwayNotice | null;
   /** Commands with no final answer yet, in the order they were made. */
   readonly pending: ReadonlyMap<CommandId, Command>;
@@ -119,7 +148,7 @@ export interface ClientState {
 
 /** The messages a channel's history grows to on its own. Only the owner reading older ones passes it. */
 export const MESSAGES_HELD = 400;
-/** The ended requests remembered. */
+/** The ended requests remembered of those this client saw end. */
 export const ENDED_HELD = 30;
 /** The longest text of one message, in Unicode code points (the contract's bound). */
 export const TEXT_MAX = 16_384;
@@ -127,9 +156,12 @@ export const TEXT_MAX = 16_384;
 export const initialState: ClientState = {
   status: "connecting",
   clientId: null,
+  serviceVersion: null,
+  closed: null,
   position: null,
   owed: { state: false, pages: new Set() },
   space: null,
+  spaceFull: null,
   owner: null,
   bots: [],
   channels: [],
@@ -140,6 +172,7 @@ export const initialState: ClientState = {
   details: new Map(),
   fadedDetails: new Map(),
   ended: [],
+  endedPages: new Map(),
   away: null,
   pending: new Map(),
   outgoing: [],
@@ -184,7 +217,9 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
     case "readRequest":
       return { ...next, requestRefusals: without(state.requestRefusals, command.requestId) };
     case "hello":
+    case "ping":
     case "readState":
+    case "readEndedRequests":
     case "markRead":
     case "dismissAway":
     case "renameBot":
@@ -194,16 +229,17 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
   }
 }
 
-/** A read's answer matters only on the connection that asked. */
-const isRead = (command: Command) =>
-  command.type === "hello" || command.type === "readState" || command.type === "readMessages" || command.type === "readRequest";
+const readKinds: ReadonlySet<Command["type"]> = new Set(["hello", "ping", "readState", "readMessages", "readEndedRequests", "readRequest"]);
+/** The answer of a read, or of a ping, matters only on the connection that asked. */
+const isRead = (command: Command) => readKinds.has(command.type);
 
 /**
  * The connection ended. The owner's commands stay pending: the next connection sends them again.
  * The whole requests read stay on screen, but an approval needs one read on the connection it goes on.
  */
-export const disconnected = (state: ClientState): ClientState => ({
+export const disconnected = (state: ClientState, closed: CloseReason | null = null): ClientState => ({
   ...state,
+  closed,
   details: new Map(),
   fadedDetails: new Map([...state.fadedDetails, ...state.details]),
   status: state.status === "outdated" ? "outdated" : "offline",
@@ -238,8 +274,15 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
       return { ...next, pageRefusals: withEntry(state.pageRefusals, command.channelId, refusal) };
     case "readRequest":
       return { ...next, requestRefusals: withEntry(state.requestRefusals, command.requestId, refusal) };
+    case "readEndedRequests": {
+      // The lines of the ended requests are missed, and nothing else: no more of them is asked
+      // for until the next state read.
+      const { requests = [] } = state.endedPages.get(command.channelId) ?? {};
+      return { ...next, endedPages: withEntry(state.endedPages, command.channelId, { requests, hasOlder: false, stale: false }) };
+    }
     case "hello":
       return refusal === "unsupportedVersion" ? { ...next, status: "outdated" } : next;
+    case "ping":
     case "readState":
     case "markRead":
     case "dismissAway":
@@ -269,9 +312,11 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
     }
     // A read answered with no data: this build cannot use the answer, and asking again gets the same.
     case "readMessages":
+    case "readEndedRequests":
     case "readRequest":
       return refused(state, commandId, "unknownReply");
     case "hello":
+    case "ping":
     case "readState":
     case "markRead":
     case "dismissAway":
@@ -298,13 +343,17 @@ function withReply(state: ClientState, commandId: CommandId, command: Command, r
   const answered = () => ({ ...state, pending: without(state.pending, commandId) });
   switch (reply.type) {
     case "welcome":
-      return command.type === "hello" ? { ...answered(), clientId: reply.clientId } : applied(state, commandId, command);
+      return command.type === "hello" ? { ...answered(), clientId: reply.clientId, serviceVersion: reply.contractVersion } : applied(state, commandId, command);
     case "stateRead":
       return command.type === "readState" ? withStateRead(answered(), reply) : applied(state, commandId, command);
     case "messagesRead":
       if (command.type !== "readMessages") return applied(state, commandId, command);
       if (command.channelId !== reply.channelId) return refused(state, commandId, "unknownReply");
       return withPage(answered(), reply, command.before);
+    case "endedRequestsRead":
+      if (command.type !== "readEndedRequests") return applied(state, commandId, command);
+      if (command.channelId !== reply.channelId) return refused(state, commandId, "unknownReply");
+      return withEndedPage(answered(), reply, command.before);
     case "requestRead": {
       if (command.type !== "readRequest") return applied(state, commandId, command);
       const { requestId } = command;
@@ -314,8 +363,9 @@ function withReply(state: ClientState, commandId: CommandId, command: Command, r
       return { ...answered(), details: withEntry(state.details, requestId, { request, approvalToken }), fadedDetails: without(state.fadedDetails, requestId) };
     }
     case "commandRejected":
-      // Only a busy service takes the same command again: it stays pending until the caller gives up.
-      return reply.reason === "busy" ? state : refused(state, commandId, reply.reason);
+      // Only a busy service takes the same command again: it stays pending until the caller gives
+      // up. A ping has its answer: the service is there.
+      return reply.reason === "busy" && command.type !== "ping" ? state : refused(state, commandId, reply.reason);
     case "commandAccepted":
     case "$unknown": // answered, and not rejected
       return applied(state, commandId, command);
@@ -334,9 +384,11 @@ function withStateRead(state: ClientState, read: StateRead): ClientState {
   return {
     ...state,
     status: "live",
+    closed: null,
     position: read.position,
     owed: { state: false, pages: new Set() },
     space: read.space,
+    spaceFull: read.spaceFull ?? null,
     owner: read.owner,
     bots: read.bots,
     channels: read.channels,
@@ -347,6 +399,7 @@ function withStateRead(state: ClientState, read: StateRead): ClientState {
     details: new Map(),
     fadedDetails: only(new Map([...state.fadedDetails, ...state.details]), (id) => open.has(id)),
     ended: [...state.ended, ...missed].slice(-ENDED_HELD),
+    endedPages: new Map([...state.endedPages].filter(([id]) => channels.has(id)).map(([id, page]) => [id, { ...page, stale: true }])),
     away: read.away,
     answers: only(state.answers, (id) => open.has(id)),
     pageRefusals: new Map(),
@@ -392,6 +445,35 @@ function withPage(state: ClientState, { channelId, messages, hasOlder }: Message
   );
 }
 
+/** The newest page replaces what is held. An older one goes in front of the request it was read with, or nowhere when that one is gone. */
+function withEndedPage(state: ClientState, { channelId, requests, hasOlder }: EndedRequestsRead, before: BotRequestId | undefined): ClientState {
+  if (channelById(state, channelId) === undefined) return state;
+  if (before === undefined) return { ...state, endedPages: withEntry(state.endedPages, channelId, { requests, hasOlder, stale: false }) };
+  const page = state.endedPages.get(channelId);
+  const at = page?.requests.findIndex((e) => e.request.requestId === before) ?? -1;
+  if (page === undefined || page.stale || at < 0) return state;
+  const held = page.requests.slice(at);
+  const known = new Set(held.map((e) => e.request.requestId));
+  const older = requests.filter((e) => !known.has(e.request.requestId));
+  // A page that brings nothing moves nothing: asking again would not either.
+  return { ...state, endedPages: withEntry(state.endedPages, channelId, { requests: [...older, ...held], hasOlder: hasOlder && older.length > 0, stale: false }) };
+}
+
+/**
+ * A request that ended takes its place among those held, by when it was opened. One older than
+ * all of them stays out while older ones are still to be read: it comes with their page, and the
+ * next read goes back from where the page starts.
+ */
+function withEnded(page: EndedPage, ended: EndedAsRead): EndedPage {
+  const opened = milliseconds(ended.request.openedAt);
+  const others = page.requests.filter((e) => e.request.requestId !== ended.request.requestId);
+  const at = others.findIndex((e) => milliseconds(e.request.openedAt) > opened);
+  if (at === 0 && page.hasOlder) return page;
+  const requests = at < 0 ? [...others, ended] : [...others.slice(0, at), ended, ...others.slice(at)];
+  const extra = Math.max(0, requests.length - Math.max(MESSAGES_HELD, page.requests.length));
+  return { ...page, requests: requests.slice(extra), hasOlder: page.hasOlder || extra > 0 };
+}
+
 /** Drops the faded messages of a channel once its history reaches past them, or does not meet them. */
 function settleFaded(state: ClientState, channelId: ChannelId): ClientState {
   return fadedBefore(state, channelId).length > 0 ? state : { ...state, faded: without(state.faded, channelId) };
@@ -427,10 +509,13 @@ function withEvent(state: ClientState, event: Event): ClientState {
         return end <= length ? message : "lost";
       });
     case "messageFinished":
-    case "messageFailed":
+      return onWriting(state, event.channelId, event.messageId, (message) => (codePoints(message.text) === event.length ? { ...message, state: "complete" } : "lost"));
+    case "messageFailed": {
+      const failure = event.reason === undefined ? {} : { failure: event.reason };
       return onWriting(state, event.channelId, event.messageId, (message) =>
-        codePoints(message.text) === event.length ? { ...message, state: event.type === "messageFinished" ? "complete" : "failed" } : "lost",
+        codePoints(message.text) === event.length ? { ...message, state: "failed", ...failure } : "lost",
       );
+    }
     case "channelPreviewChanged": {
       const { channelId, preview } = event;
       const next = onChannel(state, channelId, (channel) => ({ ...channel, lastMessage: preview }));
@@ -455,8 +540,10 @@ function withEvent(state: ClientState, event: Event): ClientState {
       const { requestId, resolution } = event;
       const request = state.requests.find((r) => r.requestId === requestId);
       if (request === undefined) return owingState(state);
+      const page = state.endedPages.get(request.channelId);
       return {
         ...state,
+        endedPages: page === undefined ? state.endedPages : withEntry(state.endedPages, request.channelId, withEnded(page, { request, resolution })),
         requests: state.requests.filter((r) => r !== request),
         details: without(state.details, requestId),
         fadedDetails: without(state.fadedDetails, requestId),
@@ -467,7 +554,9 @@ function withEvent(state: ClientState, event: Event): ClientState {
     }
     case "awayDismissed":
       return state.away?.since === event.since ? { ...state, away: { ...state.away, dismissed: true } } : state;
-    // Version 1 kinds, which a version 2 service does not send, and kinds this build does not know.
+    case "spaceFullChanged":
+      return state.spaceFull === event.full ? state : { ...state, spaceFull: event.full };
+    // Version 1 kinds, which a service from version 2 on does not send, and kinds this build does not know.
     case "messageAdded":
     case "messageDelta":
     case "taskStateChanged":
@@ -570,4 +659,54 @@ export function shownHistory(state: ClientState, channelId: ChannelId): History 
   const faded = fadedBefore(state, channelId);
   if (history === undefined) return state.faded.has(channelId) ? { messages: faded, hasOlder: false } : undefined;
   return faded.length === 0 ? history : { messages: [...faded, ...history.messages], hasOlder: history.hasOlder };
+}
+
+const newestBefore = (messages: readonly Message[], opened: number): MessageId | null => messages.findLast((m) => milliseconds(m.sentAt) <= opened)?.messageId ?? null;
+
+/**
+ * The requests of a channel that ended, by the message each one's line goes after; null: before
+ * every message shown. The line goes where the bot asked, which the service says. When it does
+ * not, the line goes where this client saw the request end, and else by the times. One whose
+ * place is older than what is held is left out until the page with its message is read.
+ */
+export function endedLines(state: ClientState, channelId: ChannelId): ReadonlyMap<MessageId | null, readonly EndedHere[]> {
+  const { messages, hasOlder } = shownHistory(state, channelId) ?? { messages: [], hasOlder: true };
+  const held = new Set(messages.map((m) => m.messageId));
+  const watched = new Map(state.ended.filter((e) => e.request.channelId === channelId).map((e) => [e.request.requestId, e]));
+  const kept = state.endedPages.get(channelId)?.requests ?? [];
+  const known = new Set(kept.map((e) => e.request.requestId));
+  const all: readonly Omit<EndedRequest, "after">[] = [...kept, ...[...watched.values()].filter((e) => !known.has(e.request.requestId))];
+  const lines = new Map<MessageId | null, EndedHere[]>();
+  for (const { request, resolution } of [...all].sort((a, b) => milliseconds(a.request.openedAt) - milliseconds(b.request.openedAt))) {
+    const seen = watched.get(request.requestId);
+    let after: MessageId | null;
+    if (request.place === undefined && seen !== undefined) after = seen.after;
+    else {
+      after = request.place === undefined ? newestBefore(messages, milliseconds(request.openedAt)) : request.place.after;
+      if (after === null || !held.has(after)) {
+        if (hasOlder) continue;
+        after = null;
+      }
+    }
+    lines.set(after, [...(lines.get(after) ?? []), { request, resolution, watched: seen !== undefined }]);
+  }
+  return lines;
+}
+
+/** How a request ended, as far as this client knows. */
+export function endedRequest(state: ClientState, { requestId, channelId }: RequestSummary): Omit<EndedRequest, "after"> | undefined {
+  return state.endedPages.get(channelId)?.requests.find((e) => e.request.requestId === requestId) ?? state.ended.find((e) => e.request.requestId === requestId);
+}
+
+/**
+ * The oldest ended request held of a channel, when older ones may belong among the messages held:
+ * with every message of the channel held, all of them do.
+ */
+export function endedBefore(state: ClientState, channelId: ChannelId): BotRequestId | undefined {
+  const page = state.endedPages.get(channelId);
+  const first = page?.requests[0]?.request;
+  const history = state.histories.get(channelId);
+  if (!page?.hasOlder || page.stale || first === undefined || history === undefined) return undefined;
+  const message = history.hasOlder ? history.messages[0] : undefined;
+  return message === undefined || milliseconds(first.openedAt) >= milliseconds(message.sentAt) ? first.requestId : undefined;
 }

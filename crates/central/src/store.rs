@@ -6,7 +6,8 @@
 use crate::clock::Clock;
 use crate::private::{self, NotPrivate};
 use rusqlite::config::DbConfig;
-use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
+use rusqlite::fallible_iterator::FallibleIterator;
+use rusqlite::{Batch, Connection, OpenFlags, Transaction, TransactionBehavior};
 use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, Read};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -20,6 +21,7 @@ const APPLICATION_ID: i32 = 0x4642_6374;
 const MIGRATIONS: &[&str] = &[
     include_str!("schema/001.sql"),
     include_str!("schema/002.sql"),
+    include_str!("schema/003.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -67,6 +69,11 @@ impl Store {
     /// A file that is not a store, or a store of a newer version, is refused and left as it was:
     /// what it is is read before anything is written.
     pub fn open(path: &Path, clock: Clock) -> Result<Self, StoreError> {
+        Self::open_watched(path, clock, &|| ())
+    }
+
+    /// As [`Store::open`]. Calls `at` before and after everything a migration does.
+    fn open_watched(path: &Path, clock: Clock, at: &dyn Fn()) -> Result<Self, StoreError> {
         let (true, Some(folder), Some(name)) =
             (path.is_absolute(), path.parent(), path.file_name())
         else {
@@ -128,7 +135,7 @@ impl Store {
         sql.pragma_update(None, "trusted_schema", false)?;
         sql.execute_batch("BEGIN EXCLUSIVE; COMMIT")
             .map_err(named)?;
-        migrate(&mut sql, MIGRATIONS)?;
+        migrate(&mut sql, MIGRATIONS, at)?;
         Ok(Self {
             sql,
             clock,
@@ -152,14 +159,21 @@ impl Store {
 
 /// Runs the steps the file has not had, each with its version in one transaction, so a crash
 /// leaves the file at a whole version.
-fn migrate(sql: &mut Connection, steps: &[&str]) -> Result<(), StoreError> {
+fn migrate(sql: &mut Connection, steps: &[&str], at: &dyn Fn()) -> Result<(), StoreError> {
     let found: i64 = sql.pragma_query_value(None, "user_version", |r| r.get(0))?;
     let done = known(found, steps.len())?;
     for (version, step) in (found + 1..).zip(&steps[done..]) {
         let tx = sql.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(step)?;
+        let mut statements = Batch::new(&tx, step);
+        while let Some(mut statement) = statements.next()? {
+            at();
+            statement.execute([])?;
+        }
+        at();
         tx.pragma_update(None, "user_version", version)?;
+        at();
         tx.commit()?;
+        at();
     }
     Ok(())
 }
@@ -212,6 +226,7 @@ fn identify(path: &Path) -> Result<(), StoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::space::Tx;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
     struct Lab(tempfile::TempDir);
@@ -397,9 +412,10 @@ mod tests {
             }),
             approvals: List::new(vec![Approval::ApproveOnce]).expect("one"),
             refusals: List::new(vec![Refusal::Deny]).expect("one"),
+            recommended: None,
         };
         let mut sql = Connection::open_in_memory().expect("memory");
-        migrate(&mut sql, &MIGRATIONS[..1]).expect("the first version");
+        migrate(&mut sql, &MIGRATIONS[..1], &|| ()).expect("the first version");
         sql.execute_batch(
             "INSERT INTO space (id, name, owner, machine, secret, seq)
                VALUES (1, 's', 'p', 'm', x'00', 5);
@@ -418,12 +434,13 @@ mod tests {
             [json(&request).expect("json")],
         )
         .expect("a request");
-        migrate(&mut sql, MIGRATIONS).expect("this version");
+        migrate(&mut sql, MIGRATIONS, &|| ()).expect("this version");
         let text =
             |of: &str| -> Option<String> { sql.query_row(of, [], |r| r.get(0)).expect("a row") };
         let held = text("SELECT summary FROM requests WHERE request_id = 'req_1'");
         let held: RequestSummary = parse(&held.expect("a summary")).expect("the contract's");
-        assert_eq!(held, summary(&request));
+        // The channel has no message, so the bot asked before the first one.
+        assert_eq!(held, summary(&request, RequestPlace { after: None }));
         assert_eq!(
             text("SELECT summary FROM requests WHERE request_id = 'req_0'"),
             None
@@ -435,6 +452,210 @@ mod tests {
         assert_eq!(client.as_deref(), Some("1 0"));
     }
 
+    /// Makes `lab`'s store the one version 2 of the service wrote.
+    fn version_two(lab: &Lab) {
+        drop(lab.open().expect("a new store"));
+        std::fs::remove_file(lab.path()).expect("removed");
+        let sql = Connection::open(lab.path()).expect("a file");
+        sql.pragma_update(None, "foreign_keys", false).expect("set");
+        sql.execute_batch(include_str!("schema/testdata/v2.sql"))
+            .expect("the recorded store");
+        drop(sql);
+        alone(&lab.path());
+    }
+
+    /// Checks everything of the recorded store that this version reads otherwise, and that nothing
+    /// of the rest is gone.
+    fn holds_what_version_two_wrote(store: &mut Store) {
+        use client_contract::*;
+        let count = |sql: &str| -> i64 {
+            let count = store.sql.query_row(sql, [], |r| r.get(0));
+            count.expect("a count")
+        };
+        for (what, expected) in [
+            ("bots", 3),
+            ("messages", 14),
+            ("events", 62),
+            ("requests", 2),
+            ("commands", 7),
+            ("clients", 1),
+            ("pragma_foreign_key_check", 0),
+        ] {
+            assert_eq!(
+                count(&format!("SELECT count(*) FROM {what}")),
+                expected,
+                "{what}"
+            );
+        }
+        let facts = store.facts().expect("a space");
+        let tx = Tx::begin(store, &facts, false).expect("begun");
+        let channel = ChannelId("ch_bento".into());
+        let messages = tx.page(&channel, None, 100).expect("a page").messages;
+        let after = |text: &str| {
+            let message = messages.iter().find(|m| m.text.as_str() == text);
+            let after = Some(message.expect("the message").message_id.clone());
+            Some(RequestPlace { after })
+        };
+        let failed = messages.iter().find(|m| m.state == MessageState::Failed);
+        assert_eq!(failed.expect("one failed").failure, None);
+
+        let ended = tx.ended_requests(&channel, None, 32).expect("a page");
+        assert!(!ended.has_older);
+        let [ended] = &ended.requests[..] else {
+            panic!("not one request: {ended:?}");
+        };
+        assert_eq!(ended.request.kind, Some(RequestKind::RunCommand));
+        assert_eq!(ended.request.place, after("ask first"));
+        assert_eq!(ended.request.summary.0, "May I push the fix?");
+        assert!(matches!(ended.resolution, Resolution::Client(_)));
+
+        let state = tx.state().expect("the state");
+        let [waits] = &state.requests[..] else {
+            panic!("not one request: {state:?}");
+        };
+        assert_eq!(waits.kind, Some(RequestKind::Questions));
+        assert_eq!(waits.place, after("question"));
+    }
+
+    #[test]
+    fn a_store_the_second_version_wrote_opens_with_all_it_held() {
+        let lab = Lab::new();
+        version_two(&lab);
+        holds_what_version_two_wrote(&mut lab.open().expect("the recorded store"));
+        // A request whose opening event is no longer kept cannot come back, and is not shown.
+        let lab = Lab::new();
+        version_two(&lab);
+        Connection::open(lab.path())
+            .and_then(|sql| sql.execute("DELETE FROM events", []))
+            .expect("the log's oldest events go");
+        let mut store = lab.open().expect("the recorded store");
+        let facts = store.facts().expect("a space");
+        let tx = Tx::begin(&mut store, &facts, false).expect("begun");
+        let channel = client_contract::ChannelId("ch_bento".into());
+        let ended = tx.ended_requests(&channel, None, 32).expect("a page");
+        assert!(ended.requests.is_empty());
+        assert_eq!(tx.state().expect("the state").requests.len(), 1);
+    }
+
+    /// Version 2 of the service kept no kind of a request that ended, only its heading, in the
+    /// event that opened it. These are the six headings it wrote.
+    #[test]
+    fn an_ended_request_of_the_second_version_gets_its_kind_back_from_its_heading() {
+        use client_contract::{ChannelId, RequestKind, Resolution};
+        let headings = [
+            ("May I run this command?", RequestKind::RunCommand),
+            ("May I read these files?", RequestKind::ReadFiles),
+            ("May I change these files?", RequestKind::ChangeFiles),
+            ("May an app act for you?", RequestKind::AppPermission),
+            ("May I reach a connected app?", RequestKind::AppAccess),
+            ("Questions for you", RequestKind::Questions),
+        ];
+        let lab = Lab::new();
+        version_two(&lab);
+        let sql = Connection::open(lab.path()).expect("the recorded store");
+        for (n, (heading, _)) in (1..).zip(&headings) {
+            let id = format!("req_{n}");
+            let event = serde_json::json!({
+                "type": "botRequestOpened",
+                "request": {
+                    "requestId": id,
+                    "botId": "bot_bento",
+                    "channelId": "ch_bento",
+                    "openedAt": format!("2026-12-21T09:{n:02}:00Z"),
+                    "title": heading,
+                    "summary": "s",
+                },
+            });
+            sql.execute(
+                "INSERT INTO events (seq, at, event) VALUES (?1, '2026-12-21T09:00:00Z', ?2)",
+                rusqlite::params![1000 + n, event.to_string()],
+            )
+            .expect("the event that opened it");
+            sql.execute(
+                r#"INSERT INTO requests (request_id, bot_id, key, channel_id, opened_seq, digest, resolution)
+                   VALUES (?1, 'bot_bento', ?1, 'ch_bento', ?2, x'00', '{"by":"expired"}')"#,
+                rusqlite::params![id, 1000 + n],
+            )
+            .expect("a request that ended");
+        }
+        drop(sql);
+        let mut store = lab.open().expect("the recorded store");
+        let facts = store.facts().expect("a space");
+        let tx = Tx::begin(&mut store, &facts, false).expect("begun");
+        let ended = tx.ended_requests(&ChannelId("ch_bento".into()), None, 32);
+        let ended = ended.expect("a page").requests.to_vec();
+        let found: Vec<_> = ended
+            .iter()
+            .filter(|e| e.resolution == Resolution::Expired)
+            .map(|e| {
+                (
+                    e.request.title.as_str(),
+                    e.request.kind.clone().expect("a kind"),
+                )
+            })
+            .collect();
+        assert_eq!(found, headings);
+    }
+
+    /// Runs itself again as a process that opens the store and kills itself at one step of the
+    /// migration, for every step there is.
+    #[test]
+    fn a_kill_at_any_step_of_a_migration_leaves_a_whole_store() {
+        use std::os::unix::process::ExitStatusExt;
+        const KILL_AT: &str = "FOLDBOTS_TEST_KILL_AT";
+        const STORE: &str = "FOLDBOTS_TEST_STORE";
+        if let (Ok(at), Some(path)) = (std::env::var(KILL_AT), std::env::var_os(STORE)) {
+            let left = std::cell::Cell::new(at.parse::<u32>().expect("a number"));
+            let step = || {
+                left.set(left.get().saturating_sub(1));
+                if left.get() == 0 {
+                    let own = rustix::process::getpid();
+                    rustix::process::kill_process(own, rustix::process::Signal::KILL).ok();
+                }
+            };
+            let store = Store::open_watched(Path::new(&path), Clock::system(), &step);
+            drop(store.expect("the recorded store"));
+            return;
+        }
+        let mut versions = vec![];
+        for at in 1.. {
+            let lab = Lab::new();
+            version_two(&lab);
+            let ended = std::process::Command::new(std::env::current_exe().expect("this test"))
+                .args([
+                    "--exact",
+                    "store::tests::a_kill_at_any_step_of_a_migration_leaves_a_whole_store",
+                ])
+                .env_clear()
+                .env(KILL_AT, at.to_string())
+                .env(STORE, lab.path())
+                .output()
+                .expect("it runs");
+            if ended.status.success() {
+                break;
+            }
+            let said = String::from_utf8_lossy(&ended.stdout).into_owned();
+            assert_eq!(ended.status.signal(), Some(9), "step {at}: {said}");
+            let sql = Connection::open(lab.path()).expect("the store");
+            let version: i64 = sql
+                .pragma_query_value(None, "user_version", |r| r.get(0))
+                .expect("a version");
+            let new = sql.prepare("SELECT failure FROM messages").is_ok();
+            assert_eq!(new, version == 3, "step {at}: half a step stayed");
+            drop(sql);
+            versions.push(version);
+            holds_what_version_two_wrote(&mut lab.open().expect("whole again"));
+        }
+        println!("killed at {} steps", versions.len());
+        // Only the last kill came after the commit.
+        let (last, before) = versions.split_last().expect("kills");
+        assert_eq!(*last, 3);
+        assert!(
+            before.len() >= 7 && before.iter().all(|v| *v == 2),
+            "{versions:?}"
+        );
+    }
+
     #[test]
     fn a_store_moves_up_one_whole_version_at_a_time_and_never_down() {
         let mut sql = Connection::open_in_memory().expect("memory");
@@ -443,26 +664,27 @@ mod tests {
                 .expect("version")
         };
         let one = "CREATE TABLE a(x); INSERT INTO a VALUES (7)";
-        migrate(&mut sql, &[one]).expect("the first version");
-        migrate(&mut sql, &[one]).expect("nothing to do");
+        migrate(&mut sql, &[one], &|| ()).expect("the first version");
+        migrate(&mut sql, &[one], &|| ()).expect("nothing to do");
         assert_eq!(version(&sql), 1);
 
         let broken = "ALTER TABLE a ADD COLUMN y; INSERT INTO nowhere VALUES (1)";
-        assert!(migrate(&mut sql, &[one, broken]).is_err());
+        assert!(migrate(&mut sql, &[one, broken], &|| ()).is_err());
         assert_eq!(version(&sql), 1);
         assert!(
             sql.prepare("SELECT y FROM a").is_err(),
             "half a step stayed"
         );
 
-        migrate(&mut sql, &[one, "ALTER TABLE a ADD COLUMN y"]).expect("the second version");
+        migrate(&mut sql, &[one, "ALTER TABLE a ADD COLUMN y"], &|| ())
+            .expect("the second version");
         assert_eq!(version(&sql), 2);
         let kept: i64 = sql
             .query_row("SELECT x FROM a", [], |r| r.get(0))
             .expect("kept");
         assert_eq!(kept, 7);
         assert!(matches!(
-            migrate(&mut sql, &[one]),
+            migrate(&mut sql, &[one], &|| ()),
             Err(StoreError::Newer {
                 found: 2,
                 newest: 1

@@ -15,7 +15,7 @@ pub fn all() -> Vec<Fixture> {
             "cmd_hello",
             &[IntegerBounds],
             Command::Hello(Hello {
-                contract_version: 2,
+                contract_version: CONTRACT_VERSION,
             }),
         ),
         command(
@@ -114,6 +114,7 @@ pub fn all() -> Vec<Fixture> {
                     ]),
                     dismissed: false,
                 }),
+                space_full: Some(true),
             }),
         ),
         reply(
@@ -128,11 +129,12 @@ pub fn all() -> Vec<Fixture> {
                 channels: list(vec![]),
                 requests: list(vec![]),
                 away: None,
+                space_full: Some(false),
             }),
         ),
         reply(
             "rpl_state_read_away_dismissed",
-            &[],
+            &[Absent],
             "cmd_read_state",
             Reply::StateRead(StateRead {
                 position: Uint64(u64::MAX),
@@ -146,6 +148,8 @@ pub fn all() -> Vec<Fixture> {
                     counts: list(vec![]),
                     dismissed: true,
                 }),
+                // As a service of version 2 sends it.
+                space_full: None,
             }),
         ),
         command(
@@ -251,6 +255,18 @@ pub fn all() -> Vec<Fixture> {
             "rpl_request_read_questions",
             &[NestedUnion, Enum],
             questions(),
+        ),
+        // It names no option there is: a client shows no mark.
+        request_read(
+            "rpl_request_read_recommendation_bounds",
+            &[IntegerBounds, LengthBounds],
+            BotRequest {
+                recommended: Some(Recommendation {
+                    question: MAX,
+                    option: text(&"😀".repeat(bounds::OPTION_LABEL_MAX)),
+                }),
+                ..questions()
+            },
         ),
         request_read(
             "rpl_unknown_request_kind",
@@ -374,16 +390,35 @@ pub fn all() -> Vec<Fixture> {
         ),
         event(
             "evt_message_failed",
-            &[IntegerBounds],
+            &[IntegerBounds, Enum],
             110,
-            failed("m_3", 0),
+            failed("m_3", 0, Some(FailureReason::Stopped)),
         ),
         event(
             "evt_message_failed_bounds",
-            &[IntegerBounds],
+            &[IntegerBounds, Enum],
             111,
-            failed("m_3", MAX),
+            failed("m_3", MAX, Some(FailureReason::SpaceFull)),
         ),
+        // As a service of version 2 sends it.
+        event(
+            "evt_message_failed_without_reason",
+            &[Absent],
+            123,
+            failed("m_3", 3, None),
+        ),
+        event(
+            "evt_unknown_failure_reason",
+            &[UnknownEnumValue],
+            124,
+            failed(
+                "m_3",
+                3,
+                Some(FailureReason::Unknown(text("x-unknown-failure"))),
+            ),
+        ),
+        event("evt_space_full", &[], 125, space_full(true)),
+        event("evt_space_has_room", &[], 126, space_full(false)),
         event(
             "evt_channel_preview_changed",
             &[NestedUnion],
@@ -410,6 +445,7 @@ pub fn all() -> Vec<Fixture> {
                 // 40 astral characters: 40 code points, 80 UTF-16 units, 160 UTF-8 bytes.
                 bot: Bot {
                     name: text(&"😀".repeat(40)),
+                    job: Some(text(&"😀".repeat(24))),
                     ..bots()[0].clone()
                 },
             }),
@@ -454,6 +490,35 @@ pub fn all() -> Vec<Fixture> {
             opened(summary(&run_command())),
         ),
         event(
+            "evt_bot_request_opened_in_empty_channel",
+            &[Null],
+            127,
+            opened(RequestSummary {
+                place: Some(RequestPlace { after: None }),
+                ..summary(&read_files())
+            }),
+        ),
+        // As a service of version 2 sends it.
+        event(
+            "evt_bot_request_opened_without_kind",
+            &[Absent],
+            128,
+            opened(RequestSummary {
+                kind: None,
+                place: None,
+                ..summary(&questions())
+            }),
+        ),
+        event(
+            "evt_unknown_request_summary_kind",
+            &[UnknownEnumValue],
+            129,
+            opened(RequestSummary {
+                kind: Some(RequestKind::Unknown(text("x-unknown-request-kind"))),
+                ..summary(&run_command())
+            }),
+        ),
+        event(
             "evt_unknown_resolution",
             &[UnknownUnionMember],
             120,
@@ -496,7 +561,80 @@ pub fn all() -> Vec<Fixture> {
             ))),
         ),
         command_with_unknown_fields(),
+        command("cmd_ping", &[], Command::Ping),
+        command(
+            "cmd_read_ended_requests_newest",
+            &[Absent],
+            Command::ReadEndedRequests(ReadEndedRequests {
+                channel_id: ChannelId("ch_bento".into()),
+                before: None,
+            }),
+        ),
+        command(
+            "cmd_read_ended_requests_older",
+            &[],
+            Command::ReadEndedRequests(ReadEndedRequests {
+                channel_id: ChannelId("ch_bento".into()),
+                before: Some(BotRequestId("req_run".into())),
+            }),
+        ),
+        reply(
+            "rpl_ended_requests_read",
+            &[Absent, Null, NestedUnion, Enum],
+            "cmd_read_ended_requests_newest",
+            Reply::EndedRequestsRead(EndedRequestsRead {
+                position: Uint64(101),
+                channel_id: ChannelId("ch_bento".into()),
+                requests: list(vec![
+                    // Opened under version 2: the service knows neither its kind nor its place.
+                    ended(
+                        RequestSummary {
+                            kind: None,
+                            place: None,
+                            ..summary(&permission())
+                        },
+                        Resolution::TaskCancelled,
+                    ),
+                    ended(
+                        RequestSummary {
+                            place: Some(RequestPlace { after: None }),
+                            ..summary(&read_files())
+                        },
+                        Resolution::Expired,
+                    ),
+                    ended(
+                        summary(&run_command()),
+                        Resolution::Client(ClientAnswer {
+                            client_id: client(),
+                            answer: RequestAnswer::ApproveOnce,
+                        }),
+                    ),
+                ]),
+                has_older: true,
+            }),
+        ),
+        reply(
+            "rpl_ended_requests_read_none",
+            &[],
+            "cmd_read_ended_requests_older",
+            Reply::EndedRequestsRead(EndedRequestsRead {
+                position: Uint64(102),
+                channel_id: ChannelId("ch_deps".into()),
+                requests: list(vec![]),
+                has_older: false,
+            }),
+        ),
     ];
+    let reasons = [
+        ("too_long", FailureReason::TooLong),
+        ("unreadable", FailureReason::Unreadable),
+        ("silent", FailureReason::Silent),
+        ("service_restarted", FailureReason::ServiceRestarted),
+    ];
+    fixtures.extend(reasons.into_iter().zip(150..).map(|((name, reason), seq)| {
+        let name = format!("evt_message_failed_{name}").leak();
+        event(name, &[Enum], seq, failed("m_3", 3, Some(reason)))
+    }));
     let replies = [
         ("approve_once", approve_once()),
         (
@@ -571,6 +709,7 @@ pub fn all() -> Vec<Fixture> {
         ("not_shown", CommandRejection::NotShown),
         ("id_reused", CommandRejection::IdReused),
         ("invalid", CommandRejection::Invalid),
+        ("space_full", CommandRejection::SpaceFull),
         ("busy", CommandRejection::Busy),
     ];
     fixtures.extend(rejections.into_iter().map(|(name, reason)| {
@@ -727,6 +866,94 @@ pub fn bots() -> Vec<Bot> {
             Lively,
             RateLimited,
         ),
+        (
+            "bot_folha",
+            "Folha",
+            Shape::Sheet,
+            Iris,
+            Round,
+            Mouth::Straight,
+            Glasses,
+            Calm,
+            Idle,
+        ),
+        (
+            "bot_seixo",
+            "Seixo",
+            Shape::Pebble,
+            Peach,
+            Oval,
+            Mouth::Smirk,
+            Brows,
+            Shy,
+            Thinking,
+        ),
+        (
+            "bot_arco",
+            "Arco",
+            Shape::Arch,
+            Mint,
+            Line,
+            Mouth::Frown,
+            Crease,
+            Lively,
+            Working,
+        ),
+        (
+            "bot_tenda",
+            "Tenda",
+            Shape::Tent,
+            Sky,
+            Block,
+            Mouth::Smile,
+            Band,
+            Curious,
+            Writing,
+        ),
+        (
+            "bot_gina",
+            "Gina",
+            Shape::Kite,
+            Leaf,
+            Wide,
+            Mouth::None,
+            Plain,
+            Calm,
+            Done,
+        ),
+        (
+            "bot_bola",
+            "Bola",
+            Shape::Ears,
+            Sun,
+            Round,
+            Mouth::Dot,
+            Spot,
+            Shy,
+            Paused,
+        ),
+        (
+            "bot_gota",
+            "Gota",
+            Shape::Drop,
+            Pitanga,
+            Oval,
+            Mouth::Straight,
+            Glasses,
+            Lively,
+            Asking,
+        ),
+        (
+            "bot_fofa",
+            "Fofa",
+            Shape::Loaf,
+            Sand,
+            Line,
+            Mouth::Smirk,
+            Brows,
+            Curious,
+            Error,
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -735,6 +962,12 @@ pub fn bots() -> Vec<Bot> {
             bot_id: BotId(id.into()),
             name: text(name),
             role: text("Keeps the release green"),
+            // Two bots may do the same, and some have no word for it.
+            job: match i {
+                0 | 2 => Some(text("Invitations")),
+                1 => Some(text("Release")),
+                _ => None,
+            },
             look: Look {
                 shape,
                 color,
@@ -810,6 +1043,7 @@ pub fn message(
         attachments: list(vec![]),
         reply_to: None,
         command_id: command.map(super::command_id),
+        failure: (state == MessageState::Failed).then_some(FailureReason::Stopped),
         state,
     }
 }
@@ -847,6 +1081,7 @@ pub fn request(id: &str, bot: &str, title: &str, detail: RequestDetail) -> BotRe
         detail,
         approvals: all_approvals(),
         refusals: all_refusals(),
+        recommended: None,
     }
 }
 
@@ -858,6 +1093,17 @@ pub fn summary(request: &BotRequest) -> RequestSummary {
         opened_at: request.opened_at.clone(),
         title: request.title.clone(),
         summary: request.summary.clone(),
+        kind: request.detail.kind(),
+        place: Some(RequestPlace {
+            after: Some(MessageId("m_1".into())),
+        }),
+    }
+}
+
+pub fn ended(request: RequestSummary, resolution: Resolution) -> EndedRequest {
+    EndedRequest {
+        request,
+        resolution,
     }
 }
 
@@ -998,6 +1244,10 @@ fn questions() -> BotRequest {
     BotRequest {
         approvals: list(vec![Approval::Reply]),
         refusals: list(vec![Refusal::Dismiss]),
+        recommended: Some(Recommendation {
+            question: 0,
+            option: text("Needs info"),
+        }),
         ..request(
             "req_question",
             "bot_coral",
@@ -1117,12 +1367,17 @@ pub fn finished(id: &str, length: u32) -> Event {
     })
 }
 
-pub fn failed(id: &str, length: u32) -> Event {
+pub fn failed(id: &str, length: u32, reason: Option<FailureReason>) -> Event {
     Event::MessageFailed(MessageFailed {
         message_id: MessageId(id.into()),
         channel_id: ChannelId("ch_bento".into()),
         length,
+        reason,
     })
+}
+
+pub fn space_full(full: bool) -> Event {
+    Event::SpaceFullChanged(SpaceFullChanged { full })
 }
 
 pub fn preview_changed(channel: &str, preview: MessagePreview) -> Event {

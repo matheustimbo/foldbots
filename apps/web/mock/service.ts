@@ -8,7 +8,9 @@ import {
   PersonId,
   Timestamp,
   decodeCommandEnvelope,
+  encodeCloseReason,
   encodeServiceFrame,
+  isBlank,
   type Author,
   type AwayNotice,
   type Bot,
@@ -18,14 +20,18 @@ import {
   type BotRequestId,
   type Channel,
   type ChannelId,
+  type CloseReason,
   type Command,
   type CommandEnvelope,
   type CommandId,
   type CommandRejection,
+  type EndedRequest,
   type Event,
   type EventEnvelope,
+  type FailureReason,
   type Message,
   type Reply,
+  type RequestPlace,
   type RequestReply,
   type RequestSummary,
   type Resolution,
@@ -33,7 +39,7 @@ import {
   type SpaceProfile,
 } from "@foldbots/client-contract";
 import { codePoints } from "../src/core/model.ts";
-import { UNDECODABLE_FRAME, type Connection, type Transport, type TransportHandlers } from "../src/core/transport.ts";
+import type { Connection, Transport, TransportHandlers } from "../src/core/transport.ts";
 
 export interface MockSeed {
   readonly space: SpaceProfile;
@@ -61,6 +67,8 @@ export interface MockOptions {
   readonly now?: () => Date;
   /** Pause between the pieces of a message being written, in ms. */
   readonly streamStepMs?: number;
+  /** The contract version it speaks. As an older service, it says nothing that one does not know. */
+  readonly version?: 2 | 3;
 }
 
 export const OWNER = PersonId("person-owner");
@@ -68,14 +76,17 @@ export const OWNER = PersonId("person-owner");
 export const THIS_CLIENT = ClientId("client-this-browser");
 /** Messages in a history page: the contract's most. */
 export const PAGE = 16;
+/** Requests in a page of those that ended: fewer than the contract's most, so a test reaches the second one. */
+export const ENDED_PAGE = 4;
 const COMMAND_ID_MIN = 22;
+const OLDEST_VERSION = 2;
 
 interface Open {
   readonly handlers: TransportHandlers;
   greeted: boolean;
 }
 
-export const summaryOf = ({ requestId, botId, channelId, openedAt, title, summary }: BotRequest): RequestSummary => ({ requestId, botId, channelId, openedAt, title, summary });
+const kindOf = ({ detail }: BotRequest): NonNullable<RequestSummary["kind"]> => (detail.kind === "$unknown" ? { raw: String(detail.raw.kind) } : detail.kind);
 
 export class MockService {
   readonly transport: Transport;
@@ -88,8 +99,13 @@ export class MockService {
   readonly #space: SpaceProfile;
   readonly #open = new Set<Open>();
   readonly #applied = new Set<CommandId>();
+  /** Messages refused for a full space. The service remembers the refusal under the id, room or not. */
+  readonly #tooFull = new Set<CommandId>();
   readonly #tokens = new Map<ApprovalToken, BotRequestId>();
-  readonly #ended = new Set<BotRequestId>();
+  readonly #version: 2 | 3;
+  readonly #places = new Map<BotRequestId, RequestPlace>();
+  /** In the order they were opened. */
+  #ended: readonly EndedRequest[] = [];
   #seq = 1000n;
   #nextId = 1;
   #bots: readonly Bot[];
@@ -99,18 +115,25 @@ export class MockService {
   #away: AwayNotice | null;
   #loseNextReply = false;
   #refuseConnections = false;
+  #turnsAway: CloseReason | null = null;
+  #silent = false;
+  #full = false;
   readonly #refusals: { reason: CommandRejection; type: Command["type"] | undefined }[] = [];
 
   constructor(seed: MockSeed, options: MockOptions = {}) {
     this.#schedule = options.schedule ?? ((run, ms) => void setTimeout(run, ms));
     this.#now = options.now ?? (() => new Date());
     this.#streamStepMs = options.streamStepMs ?? 70;
+    this.#version = options.version ?? CONTRACT_VERSION;
     this.#replies = seed.replies ?? {};
     this.#space = seed.space;
     this.#bots = seed.bots;
     this.#messages = seed.messages;
     this.#channels = seed.channels.map((c) => ({ ...c, lastMessage: previewOf(seed.messages.findLast((m) => m.channelId === c.channelId)) }));
     this.#requests = seed.requests;
+    for (const { requestId, channelId, openedAt } of seed.requests) {
+      this.#places.set(requestId, { after: seed.messages.findLast((m) => m.channelId === channelId && Date.parse(m.sentAt) <= Date.parse(openedAt))?.messageId ?? null });
+    }
     this.#away = seed.away;
     this.transport = { connect: (handlers) => this.#connect(handlers) };
   }
@@ -127,6 +150,16 @@ export class MockService {
   /** Refuses new connections until called with false. */
   refuseConnections(refuse: boolean): void {
     this.#refuseConnections = refuse;
+  }
+
+  /** Takes new connections and closes each at once with `reason`, until called with null. */
+  turnAway(reason: CloseReason | null): void {
+    this.#turnsAway = reason;
+  }
+
+  /** Nothing goes either way, and nobody is told: a network that went quiet. */
+  goSilent(silent: boolean): void {
+    this.#silent = silent;
   }
 
   /** The next message or answer is applied, then the connection drops before the client hears so. */
@@ -174,7 +207,7 @@ export class MockService {
   }
 
   /** A bot writes `text` in pieces, one per word, then finishes, or fails before the end. */
-  write(channelId: ChannelId, botId: BotId, text: string, { fails = false } = {}): void {
+  write(channelId: ChannelId, botId: BotId, text: string, { fails = null }: { fails?: FailureReason | null } = {}): void {
     const message: Message = { messageId: this.#messageId(), channelId, author: { kind: "bot", botId }, sentAt: this.#at(), text: "", attachments: [], state: "writing" };
     this.emit({ type: "messageCreated", message });
     this.#activity(botId, "writing");
@@ -188,15 +221,27 @@ export class MockService {
     });
     const length = offset;
     this.#schedule(() => {
-      this.emit({ type: fails ? "messageFailed" : "messageFinished", messageId, channelId, length });
-      this.#activity(botId, fails ? "error" : "done");
+      if (fails === null) this.emit({ type: "messageFinished", messageId, channelId, length });
+      else this.fail(channelId, messageId, length, fails);
+      this.#activity(botId, fails === null ? "done" : "error");
       this.#settled({ ...message, text });
     }, this.#streamStepMs * (pieces.length + 1));
   }
 
+  /** The message being written stops. */
+  fail(channelId: ChannelId, messageId: MessageId, length: number, reason: FailureReason): void {
+    this.emit({ type: "messageFailed", messageId, channelId, length, ...(this.#version >= 3 ? { reason } : {}) });
+  }
+
+  /** The space fills up, or has room again. While it is full, the owner's messages are refused. */
+  fill(full: boolean): void {
+    this.emit({ type: "spaceFullChanged", full });
+  }
+
   ask(request: BotRequest): void {
     this.#requests = [...this.#requests, request];
-    this.emit({ type: "botRequestOpened", request: summaryOf(request) });
+    this.#places.set(request.requestId, { after: this.#messages.findLast((m) => m.channelId === request.channelId)?.messageId ?? null });
+    this.emit({ type: "botRequestOpened", request: this.#summary(request) });
   }
 
   resolve(requestId: BotRequestId, resolution: Resolution): void {
@@ -235,10 +280,11 @@ export class MockService {
     if (this.#refuseConnections) throw new Error("mock: connection refused");
     const open: Open = { handlers, greeted: false };
     this.#open.add(open);
+    if (this.#turnsAway !== null) this.#end(open, encodeCloseReason(this.#turnsAway));
     return {
       send: (text) => {
         queueMicrotask(() => {
-          if (this.#open.has(open)) this.#receive(open, text);
+          if (this.#open.has(open) && !this.#silent) this.#receive(open, text);
         });
       },
       close: () => {
@@ -249,7 +295,7 @@ export class MockService {
 
   #send(open: Open, text: string): void {
     queueMicrotask(() => {
-      if (this.#open.has(open)) open.handlers.frame(text);
+      if (this.#open.has(open) && !this.#silent) open.handlers.frame(text);
     });
   }
 
@@ -269,7 +315,7 @@ export class MockService {
     try {
       envelope = decodeCommandEnvelope(text);
     } catch {
-      this.#end(open, UNDECODABLE_FRAME);
+      this.#end(open, "undecodableFrame" satisfies CloseReason);
       return;
     }
     this.commands.push(envelope);
@@ -282,27 +328,30 @@ export class MockService {
       return;
     }
     this.#send(open, JSON.stringify(encodeServiceFrame({ commandId, at: this.#at(), reply })));
-    if (reply.type === "commandRejected" && reply.reason === "unsupportedVersion") this.#end(open, "");
+    if (reply.type === "commandRejected" && reply.reason === "unsupportedVersion") this.#end(open, "unsupportedVersion" satisfies CloseReason);
   }
 
   #answer(open: Open, commandId: CommandId, command: Command, owners: boolean): Reply {
     if (commandId.length < COMMAND_ID_MIN) return rejected("invalid");
     if (command.type !== "hello" && !open.greeted) return rejected("helloFirst");
     if (this.#applied.has(commandId)) return { type: "commandAccepted", alreadyApplied: true };
+    if (this.#tooFull.has(commandId)) return rejected("spaceFull");
     const at = this.#refusals.findIndex((r) => (r.type === undefined ? owners : r.type === command.type));
     const [refusal] = at < 0 ? [] : this.#refusals.splice(at, 1);
     if (refusal !== undefined) return rejected(refusal.reason);
     const reply = this.#apply(open, commandId, command);
-    if (reply.type === "commandAccepted") this.#applied.add(commandId);
+    if (reply.type === "commandAccepted" && command.type !== "ping") this.#applied.add(commandId);
     return reply;
   }
 
   #apply(open: Open, commandId: CommandId, command: Command): Reply {
     switch (command.type) {
       case "hello":
-        if (command.contractVersion < CONTRACT_VERSION) return rejected("unsupportedVersion");
+        if (command.contractVersion < OLDEST_VERSION) return rejected("unsupportedVersion");
         open.greeted = true;
-        return { type: "welcome", contractVersion: CONTRACT_VERSION, oldestContractVersion: CONTRACT_VERSION, clientId: THIS_CLIENT };
+        return { type: "welcome", contractVersion: this.#version, oldestContractVersion: OLDEST_VERSION, clientId: THIS_CLIENT };
+      case "ping":
+        return this.#version >= 3 ? accepted : rejected("unknownCommand");
       case "readState":
         return {
           type: "stateRead",
@@ -311,8 +360,9 @@ export class MockService {
           owner: OWNER,
           bots: this.#bots,
           channels: this.#channels,
-          requests: this.#requests.map(summaryOf),
+          requests: this.#requests.map((r) => this.#summary(r)),
           away: this.#away,
+          ...(this.#version >= 3 ? { spaceFull: this.#full } : {}),
         };
       case "readMessages": {
         const { channelId, before } = command;
@@ -323,9 +373,18 @@ export class MockService {
         const start = Math.max(0, end - PAGE);
         return { type: "messagesRead", position: this.#seq, channelId, messages: all.slice(start, end), hasOlder: start > 0 };
       }
+      case "readEndedRequests": {
+        if (this.#version < 3) return rejected("unknownCommand");
+        const { channelId, before } = command;
+        const all = this.#ended.filter((e) => e.request.channelId === channelId);
+        const end = before === undefined ? all.length : all.findIndex((e) => e.request.requestId === before);
+        if (end < 0 || !this.#channels.some((c) => c.channelId === channelId)) return rejected("notFound");
+        const start = Math.max(0, end - ENDED_PAGE);
+        return { type: "endedRequestsRead", position: this.#seq, channelId, requests: all.slice(start, end), hasOlder: start > 0 };
+      }
       case "readRequest": {
         const request = this.#requests.find((r) => r.requestId === command.requestId);
-        if (request === undefined) return rejected(this.#ended.has(command.requestId) ? "requestEnded" : "notFound");
+        if (request === undefined) return rejected(this.#hasEnded(command.requestId) ? "requestEnded" : "notFound");
         const approvalToken = ApprovalToken(`token-of-one-read-${String(this.#nextId++).padStart(8, "0")}`);
         this.#tokens.set(approvalToken, request.requestId);
         return { type: "requestRead", request, approvalToken };
@@ -333,6 +392,11 @@ export class MockService {
       case "postMessage": {
         const channel = this.#channels.find((c) => c.channelId === command.channelId);
         if (channel === undefined) return rejected("notFound");
+        if (isBlank(command.text) && command.attachments.length === 0) return rejected("invalid");
+        if (this.#full && this.#version >= 3) {
+          this.#tooFull.add(commandId);
+          return rejected("spaceFull");
+        }
         this.post(channel.channelId, { kind: "person", personId: OWNER }, command.text, { commandId });
         const botId = channel.botIds[0];
         if (botId !== undefined) this.#respond(channel.channelId, botId, this.#replies[botId]?.message);
@@ -367,7 +431,7 @@ export class MockService {
 
   #answerRequest(requestId: BotRequestId, reply: RequestReply): Reply {
     const request = this.#requests.find((r) => r.requestId === requestId);
-    if (request === undefined) return rejected(this.#ended.has(requestId) ? "requestEnded" : "notFound");
+    if (request === undefined) return rejected(this.#hasEnded(requestId) ? "requestEnded" : "notFound");
     const { answer } = reply;
     if (answer === "$unknown" || ![...request.approvals, ...request.refusals].includes(answer)) return rejected("notOffered");
     const approves = "approvalToken" in reply;
@@ -400,7 +464,7 @@ export class MockService {
         onMessage(event.messageId, (m) => ({ ...m, state: "complete" }));
         return;
       case "messageFailed":
-        onMessage(event.messageId, (m) => ({ ...m, state: "failed" }));
+        onMessage(event.messageId, (m) => ({ ...m, state: "failed", ...(event.reason === undefined ? {} : { failure: event.reason }) }));
         return;
       case "channelPreviewChanged":
         onChannel(event.channelId, { lastMessage: event.preview });
@@ -414,9 +478,15 @@ export class MockService {
       case "botActivityChanged":
         this.#bots = this.#bots.map((b) => (b.botId === event.botId ? { ...b, activity: event.activity } : b));
         return;
-      case "botRequestResolved":
-        this.#requests = this.#requests.filter((r) => r.requestId !== event.requestId);
-        this.#ended.add(event.requestId);
+      case "botRequestResolved": {
+        const request = this.#requests.find((r) => r.requestId === event.requestId);
+        if (request === undefined) return;
+        this.#requests = this.#requests.filter((r) => r !== request);
+        this.#ended = [...this.#ended, { request: this.#summary(request), resolution: event.resolution }].sort((a, b) => Date.parse(a.request.openedAt) - Date.parse(b.request.openedAt));
+        return;
+      }
+      case "spaceFullChanged":
+        this.#full = event.full;
         return;
       case "awayDismissed":
         this.#away = this.#away && { ...this.#away, dismissed: true };
@@ -438,6 +508,16 @@ export class MockService {
     if (preview) this.emit({ type: "channelPreviewChanged", channelId, preview });
     const channel = this.#channels.find((c) => c.channelId === channelId);
     if (channel && author.kind === "bot") this.emit({ type: "unreadChanged", channelId, unread: channel.unread + 1, readUpTo: channel.readUpTo });
+  }
+
+  readonly #summary = (request: BotRequest): RequestSummary => {
+    const { requestId, botId, channelId, openedAt, title, summary } = request;
+    const place = this.#places.get(requestId);
+    return { requestId, botId, channelId, openedAt, title, summary, ...(this.#version >= 3 && place !== undefined ? { kind: kindOf(request), place } : {}) };
+  };
+
+  #hasEnded(requestId: BotRequestId): boolean {
+    return this.#ended.some((e) => e.request.requestId === requestId);
   }
 
   #activity(botId: BotId, activity: BotActivity): void {

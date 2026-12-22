@@ -56,15 +56,15 @@ const bento = (activity: BotActivity) => bot(BENTO, "Bento", "Compilação e ver
 const coral = (activity: BotActivity) => bot(CORAL, "Coral", "Triagem de issues", look("wave", "mint", "moon", "dot", "spot", "shy"), activity, true);
 const pipa = (activity: BotActivity) => bot(PIPA, "Pipa", "Testes do Android", look("flame", "sky", "star", "smile", "heart", "lively"), activity, true);
 
-/** The heading the service writes for each kind of request. */
+/** The heading the service still writes for a version 2 client. The app shows its own, from the kind. */
 const titles: Record<RequestDetail["kind"], string> = {
-  runCommand: "Posso rodar este comando?",
-  readFiles: "Posso ler estes arquivos?",
-  changeFiles: "Posso mudar estes arquivos?",
-  appPermission: "Posso usar este app?",
-  appAccess: "Posso acessar este app?",
-  questions: "Preciso de uma resposta sua",
-  $unknown: "Posso fazer isto?",
+  runCommand: "May I run this command?",
+  readFiles: "May I read these files?",
+  changeFiles: "May I change these files?",
+  appPermission: "May an app act for you?",
+  appAccess: "May I reach a connected app?",
+  questions: "Questions for you",
+  $unknown: "May I do this?",
 };
 
 export function request(id: string, botId: BotId, openedAt: Timestamp, detail: RequestDetail, over: Partial<BotRequest> = {}): BotRequest {
@@ -191,7 +191,7 @@ function everyRequest(at: Ago): MockSeed {
     pipa("awaitingApproval"),
     bot(IRIS, "Íris", "Serviços e alertas", look("sprout", "iris", "sparkle", "smile", "dashes", "curious"), "awaitingApproval"),
     bot(MUSGO, "Musgo", "Documentação", look("clover", "leaf", "seed", "none", "plain", "calm"), "awaitingApproval"),
-    bot(VEGA, "Vega", "Desempenho", look("bolt", "sun", "moon", "smile", "freckles", "lively"), "awaitingApproval"),
+    { ...bot(VEGA, "Vega", "Desempenho", look("bolt", "sun", "moon", "smile", "freckles", "lively"), "awaitingApproval"), job: "Medições" },
     bot(TOME, "Tomé", "Infraestrutura", look("curl", "pitanga", "sparkle", "dot", "dashes", "shy"), "awaitingApproval"),
   ];
   const older = Array.from({ length: 40 }, (_, i) => said(CORAL, at(3000 - i * 20), `Issue ${i + 1} lida e resumida.`));
@@ -207,7 +207,7 @@ function everyRequest(at: Ago): MockSeed {
       ...seed.messages,
       said(BENTO, at(30), "Vou combinar com a Pipa.", { messageId: MessageId("message-team-1"), channelId: TEAM }),
       said(PIPA, at(28), "Os testes do Android entram depois do envio.", { messageId: MessageId("message-team-2"), channelId: TEAM }),
-      said(VEGA, at(20), "Medi a tela inicial três vezes. A média ficou em", { state: "failed" }),
+      said(VEGA, at(20), "Medi a tela inicial três vezes. A média ficou em", { state: "failed", failure: "silent" }),
       { ...said(CORAL, at(12), "Pode usar os rótulos de sempre."), messageId: MessageId("message-owner-coral"), author: { kind: "person", personId: OWNER } },
     ],
     requests: [
@@ -244,7 +244,7 @@ function everyRequest(at: Ago): MockSeed {
             },
           ],
         },
-        { summary: ClaimedSummary("Quais rótulos eu uso?") },
+        { summary: ClaimedSummary("Quais rótulos eu uso?"), recommended: { question: 0, option: "bug" } },
       ),
       request(
         FILES,

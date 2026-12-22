@@ -9,7 +9,8 @@
 #      fixture of every version, and Rust compares the result with its own. Every language must
 #      refuse every input in the must-reject corpus, and take exactly the frames of the
 #      differential set that the scan's rule takes. TypeScript and Dart replay every recorded
-#      sequence and reach the state it expects
+#      sequence and reach the state it expects, and agree with Rust on every case of cases.json:
+#      the texts that are blank and the close reasons
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -97,7 +98,7 @@ for addition in event-kind enum-value; do
     "tool/describe.dart.*non_exhaustive_switch" in_dir "$grown/dart" dart analyze
 done
 
-step "4/4 round trip and compatibility of every recorded version, the must-reject corpus, the differential set, and the sequences"
+step "4/4 round trip and compatibility of every recorded version, the must-reject corpus, the differential set, the sequences, and the cases"
 node "$ts/check/roundtrip.mjs" "$crate/golden" "$crate/must-reject" "$work/out/ts"
 (cd "$dart_pkg" && dart run tool/roundtrip.dart "$root/$crate/golden" "$root/$crate/must-reject" "$work/out/dart")
 cargo run --quiet -p client-contract -- verify --client "ts=$work/out/ts" --client "dart=$work/out/dart"
@@ -108,5 +109,7 @@ cargo run --quiet -p client-contract -- differential "$work/differential.json" \
   --client "ts=$work/out/ts-differential.json" --client "dart=$work/out/dart-differential.json"
 node "$ts/check/replay.mjs" "$crate/sequences"
 (cd "$dart_pkg" && dart run tool/replay.dart "$root/$crate/sequences")
+node "$ts/check/cases.mjs" "$crate/cases.json"
+(cd "$dart_pkg" && dart run tool/cases.dart "$root/$crate/cases.json")
 
 echo "== client contract: every check passed in $((SECONDS - started))s"

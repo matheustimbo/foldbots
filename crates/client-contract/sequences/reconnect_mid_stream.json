@@ -1,5 +1,5 @@
 {
-  "contractVersion": 2,
+  "contractVersion": 3,
   "about": "Connect, read, follow; lose the connection while a bot writes; connect again, read again, follow. A late answer, a busy retry, and a second state read after a lost event. No hole and no repeat.",
   "steps": [
     {
@@ -11,7 +11,7 @@
         "commandId": "hello-1-7c1e44b09a2d4f63",
         "command": {
           "type": "hello",
-          "contractVersion": 2
+          "contractVersion": 3
         }
       }
     },
@@ -22,7 +22,7 @@
         "at": "2026-12-21T07:45:00Z",
         "reply": {
           "type": "welcome",
-          "contractVersion": 2,
+          "contractVersion": 3,
           "oldestContractVersion": 2,
           "clientId": "client_web_1"
         }
@@ -87,7 +87,8 @@
             }
           ],
           "requests": [],
-          "away": null
+          "away": null,
+          "spaceFull": false
         }
       }
     },
@@ -215,7 +216,7 @@
         "commandId": "hello-2-7c1e44b09a2d4f63",
         "command": {
           "type": "hello",
-          "contractVersion": 2
+          "contractVersion": 3
         }
       }
     },
@@ -226,7 +227,7 @@
         "at": "2026-12-21T07:45:00Z",
         "reply": {
           "type": "welcome",
-          "contractVersion": 2,
+          "contractVersion": 3,
           "oldestContractVersion": 2,
           "clientId": "client_web_1"
         }
@@ -311,7 +312,11 @@
               "channelId": "ch_bento",
               "openedAt": "2026-12-21T07:44:00Z",
               "title": "May I run this command?",
-              "summary": "May I push the HEIC fix?"
+              "summary": "May I push the HEIC fix?",
+              "kind": "runCommand",
+              "place": {
+                "after": "m_2"
+              }
             }
           ],
           "away": {
@@ -323,7 +328,8 @@
               }
             ],
             "dismissed": false
-          }
+          },
+          "spaceFull": false
         }
       }
     },
@@ -705,7 +711,8 @@
               }
             ],
             "dismissed": true
-          }
+          },
+          "spaceFull": false
         }
       }
     },
@@ -736,10 +743,16 @@
         "unread": 0,
         "readUpTo": "m_2",
         "lastMessageId": "m_2",
-        "page": null
+        "page": null,
+        "ended": null
       }
     },
     "requests": [],
+    "spaceFull": false,
+    "liveness": {
+      "pings": 0,
+      "givenUp": 0
+    },
     "away": {
       "since": "2026-12-20T23:10:00Z",
       "dismissed": true

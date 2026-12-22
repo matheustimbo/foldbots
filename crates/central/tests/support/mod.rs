@@ -400,6 +400,7 @@ pub fn push_request(name: &str) -> Asked {
         },
         approvals: vec![Approval::ApproveOnce],
         refusals: vec![Refusal::Deny],
+        recommended: None,
     }
 }
 
@@ -416,6 +417,7 @@ pub fn a_bot(id: &str, name: &str, activity: BotActivity) -> Bot {
         bot_id: BotId(id.into()),
         name: text(name),
         role: text("Keeps the release green"),
+        job: None,
         look: Look {
             shape: Shape::Cat,
             color: BotColor::Peach,
@@ -447,6 +449,7 @@ pub fn a_message(id: &str, bot: Option<&str>, body: &str) -> Message {
         reply_to: None,
         command_id: None,
         state: MessageState::Complete,
+        failure: None,
     }
 }
 

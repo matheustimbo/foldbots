@@ -244,6 +244,15 @@ impl Owner {
         assert_eq!(state.bots[0].name.as_str(), "Benny");
         assert_eq!(state.channels[0].read_up_to, Some(last));
         assert!(state.requests.is_empty());
+        let read = Command::ReadEndedRequests(ReadEndedRequests {
+            channel_id: ch("ch_bento"),
+            before: None,
+        });
+        let Reply::EndedRequestsRead(ended) = self.read(read).await else {
+            panic!("not a page of requests");
+        };
+        assert_eq!(ended.requests.len(), 1);
+        assert_eq!(ended.requests[0].request.request_id, request);
     }
 
     /// Stops the service. A kill that comes while it stops is a crash like any other.
@@ -314,6 +323,17 @@ impl Owner {
                 1,
             ),
             ("one request", "SELECT count(*) FROM requests", 1),
+            (
+                "the request at its place, for good",
+                "SELECT count(*) FROM requests JOIN messages ON message_id = summary ->> '$.place.after'
+                 WHERE messages.text = 'ask' AND summary ->> '$.kind' = 'runCommand'",
+                1,
+            ),
+            (
+                "a reason for every failure",
+                "SELECT count(*) FROM messages WHERE (state = 'failed') <> (failure IS NOT NULL)",
+                0,
+            ),
             (
                 "one resolution",
                 "SELECT count(*) FROM events WHERE json_extract(event, '$.type') = 'botRequestResolved'",

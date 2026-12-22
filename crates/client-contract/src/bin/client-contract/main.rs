@@ -600,6 +600,7 @@ mod tests {
                     Some("send") => "command",
                     Some("receive") => step["envelope"].get("seq").map_or("reply", |_| "event"),
                     Some("connect" | "disconnect") => continue,
+                    Some("silence") if step["ms"].is_u64() => continue,
                     other => panic!("{}: unknown step {other:?}", sequence.name),
                 };
                 Decoded::read(envelope, &step["envelope"])
@@ -834,7 +835,9 @@ mod tests {
 
         let schema = client_contract::schema();
         let seen = seen(&schema);
-        let kinds = coverage::Schema::new(&schema).kinds();
+        let mut kinds = coverage::Schema::new(&schema).kinds();
+        // No frame holds a close reason. `cases.json` covers each one (`tests/cases.rs`).
+        kinds.retain(|kind| !kind.starts_with("CloseReason."));
         let uncovered: Vec<&String> = kinds.difference(&seen.kinds).collect();
         assert!(
             !kinds.is_empty() && uncovered.is_empty(),

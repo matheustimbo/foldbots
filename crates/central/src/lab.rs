@@ -17,7 +17,8 @@
 
 use crate::Reports;
 use crate::engine::{
-    Answer, Ask, Asked, AskedQuestion, Body, Delivery, Engine, EngineError, Key, Refused, Report,
+    Answer, Ask, Asked, AskedQuestion, Body, Delivery, Engine, EngineError, Key, Recommended,
+    Refused, Report,
 };
 use crate::space::{Seed, SeedChannel};
 use client_contract::*;
@@ -110,6 +111,7 @@ impl Lab {
                     },
                     approvals: vec![Approval::ApproveOnce, Approval::ApproveForSession],
                     refusals: vec![Refusal::Deny, Refusal::DenyWithNote, Refusal::CancelTask],
+                    recommended: None,
                 };
                 self.report(bot, Report::Asked(Box::new(asked))).await?;
                 self.activity(bot, BotActivity::AwaitingApproval).await
@@ -143,6 +145,10 @@ impl Lab {
                     ]),
                     approvals: vec![Approval::Reply],
                     refusals: vec![Refusal::Dismiss],
+                    recommended: Some(Recommended {
+                        question: 0,
+                        option: "mobile".into(),
+                    }),
                 };
                 self.report(bot, Report::Asked(Box::new(asked))).await?;
                 self.activity(bot, BotActivity::Asking).await
@@ -291,11 +297,12 @@ pub fn seed() -> Result<Seed, OverBound> {
         cheek,
         temperament,
     };
-    let bot = |id: &str, name: &str, role: &str, look: Look, pinned| {
+    let bot = |id: &str, name: &str, job: Option<&str>, role: &str, look: Look, pinned| {
         Ok::<_, OverBound>(Bot {
             bot_id: BotId(id.into()),
             name: Text::new(name)?,
             role: Text::new(role)?,
+            job: job.map(Text::new).transpose()?,
             look,
             pinned,
             activity: BotActivity::Idle,
@@ -321,6 +328,7 @@ pub fn seed() -> Result<Seed, OverBound> {
             reply_to: None,
             command_id: None,
             state: MessageState::Complete,
+            failure: None,
         })
     };
     let channel =
@@ -342,6 +350,7 @@ pub fn seed() -> Result<Seed, OverBound> {
             bot(
                 bento,
                 "Bento",
+                Some("Release"),
                 "Keeps the release green",
                 look(
                     Shape::Cat,
@@ -356,6 +365,7 @@ pub fn seed() -> Result<Seed, OverBound> {
             bot(
                 lola,
                 "Lola",
+                Some("Alerts"),
                 "Reads the alerts",
                 look(
                     Shape::Clover,
@@ -370,6 +380,7 @@ pub fn seed() -> Result<Seed, OverBound> {
             bot(
                 nino,
                 "Nino",
+                None,
                 "Answers what others ask",
                 look(
                     Shape::Bolt,

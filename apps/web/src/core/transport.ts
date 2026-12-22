@@ -14,7 +14,10 @@ export interface Transport {
 export interface TransportHandlers {
   /** The text of one frame from the service. */
   frame(text: string): void;
-  /** The other side, or the network, ended the connection. Nothing arrives after this. */
+  /**
+   * The other side, or the network, ended the connection. Nothing arrives after this. `reason` is
+   * the contract's `CloseReason` when the service gave one, and empty when nobody did.
+   */
   closed(reason: string): void;
 }
 
@@ -24,6 +27,3 @@ export interface Connection {
   /** Ends the connection. `closed` is not called for it. */
   close(): void;
 }
-
-/** The reason the service closes with when it could not decode a frame. Those bytes are never sent again. */
-export const UNDECODABLE_FRAME = "undecodableFrame";

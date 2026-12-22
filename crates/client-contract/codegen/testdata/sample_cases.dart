@@ -19,6 +19,19 @@ void main() {
   stdout.write(jsonEncode({
     'roundTrip': full.toJson(),
     'contractVersion': contractVersion,
+    'connection': [
+      subprotocol,
+      clientKeyPrefix,
+      clientKeyMin,
+      clientKeyMax,
+      pingAfterMs,
+      giveUpAfterMs,
+      giveUpAfterMaxMs,
+    ],
+    'blank': [
+      for (final value in input['blank']! as List<Object?>)
+        isBlank(value! as String),
+    ],
     'size': full.size.toString(),
     'name': full.name,
     'unknownColor': switch (unknownColor.color) {

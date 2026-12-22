@@ -45,7 +45,10 @@ export const isolate = (text: string): string => `\u2068${text}\u2069`;
  * keeps what the service sent; the views see only this.
  */
 export function forDisplay(state: ClientState, unnamed: string): ClientState {
-  const cleanBot = (bot: Bot): Bot => ({ ...bot, name: displayName(bot.name) || unnamed, role: displayName(bot.role) });
+  const cleanBot = ({ job = "", ...bot }: Bot): Bot => {
+    const does = displayName(job);
+    return { ...bot, name: displayName(bot.name) || unnamed, role: displayName(bot.role), ...(does === "" ? {} : { job: does }) };
+  };
   const cleanChannel = (channel: Channel): Channel => ({ ...channel, name: channel.name === null ? null : displayName(channel.name) });
   return {
     ...state,
@@ -63,6 +66,16 @@ type SaidProps = { as?: ElementType; className?: string; ref?: Ref<HTMLElement> 
  */
 export function Said({ as: Tag = "span", className, ...rest }: SaidProps) {
   return <Tag dir="auto" className={className === undefined ? "said" : `said ${className}`} {...rest} />;
+}
+
+/** A bot by what it does, when its owner said so, and then its name, smaller. Else by its name. */
+export function BotName({ bot: { job, name }, ...rest }: SaidProps & { bot: Bot }) {
+  if (job === undefined) return <Said {...rest}>{name}</Said>;
+  return (
+    <Said {...rest}>
+      <Said>{job}</Said> <Said className="fb-text-small muted">{name}</Said>
+    </Said>
+  );
 }
 
 /**

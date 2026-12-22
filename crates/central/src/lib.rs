@@ -1,5 +1,5 @@
 //! The central service: it owns the durable state of one space, and serves the client contract
-//! (`crates/client-contract`, version 2) to the owner's clients over a WebSocket. The system that
+//! (`crates/client-contract`, version 3, and 2 as before) to the owner's clients over a WebSocket. The system that
 //! runs the bots stays behind a port ([`engine`]), so this crate names none.
 //!
 //! `foldbots-central` runs it over one configuration file ([`Config`]), which must be its owner's
@@ -32,7 +32,7 @@
 //! - **A `seq` is given once.** The counter lives in the store and moves in the same transaction as
 //!   the event. Every connection gets the same events, from its `welcome` on.
 //! - **After a crash** the service starts from the last commit. What was being written then ends as
-//!   `messageFailed`, because no one is writing it now, and a bot that was thinking, working or
+//!   `messageFailed` with the reason `serviceRestarted`, because no one is writing it now, and a bot that was thinking, working or
 //!   writing is `paused` until its engine reports again.
 //! - **The engine gets every message and answer of the owner at least once, in order, per bot.**
 //!   They wait in the store until it takes them. **It may get the same one twice, with the same
@@ -50,7 +50,7 @@
 //!
 //! There are only so many lanes, because a connection gives its seat back only once the thread
 //! has seen the last of its jobs, not when its socket closes. A client that hangs up and comes
-//! back finds its seats taken (HTTP 503) until then. So at most 64 lanes are connections', 8 of
+//! back finds its seats taken (`tooManyConnections`) until then. So at most 64 lanes are connections', 8 of
 //! them one client's, and each holds at most 18 jobs: 16 commands, the first `hello`, the end.
 //!
 //! Once a connection is ending, what it still had queued is dropped, and nothing of it applies.
@@ -71,19 +71,24 @@
 //!
 //! | Question | Here |
 //! |---|---|
-//! | How a client connects | WebSocket, one contract frame in each text message. The client offers the subprotocols `foldbots` and `foldbots.key.<key>`; the service answers `foldbots` |
-//! | Who a client is | Whoever holds its key: 22 to 128 characters of base64url that the client drew at random and keeps. The service stores the key's SHA-256, and gives the key a `clientId`. A bad key gets HTTP 400 |
+//! | How a client connects | WebSocket, one contract frame in each text message, with the subprotocols the contract gives |
+//! | Who a client is | Whoever holds its key, as the contract says. The service stores the key's SHA-256, and gives the key a `clientId`. A bad key gets HTTP 400 |
 //! | Which origins connect | Those of the configuration, compared whole. Another, or two at once, gets HTTP 403. A client that sends none is not a browser, and may connect |
-//! | Versions served | From 2 up. A newer client is welcomed, and told the service speaks 2. A second `hello` is welcomed again |
+//! | Versions served | From 2 up. A newer client is welcomed, and told the service speaks 3. A second `hello` is welcomed again. A client of version 2 is sent the same frames: what it does not know, it ignores |
 //! | A command before `hello` | `helloFirst`. A resend under that id hears it again, after `hello` too, for as long as the id is remembered. A read is not remembered, so the same one sent after `hello` is answered |
 //! | What is wrong with a command, when several things are | `helloFirst`, then `invalid` for a short id, then `idReused`, then what the command itself finds. For an answer to a request: `notFound`, `requestEnded`, `unknownCommand` for an answer it does not know, `notOffered`, `notShown`, then `invalid` when the replies do not fit the questions |
 //! | How long a command id is remembered | 48 hours of the service running, up to 100,000 for one client. A read or a `hello` is not remembered: it changes nothing |
 //! | A client whose memory is full | It still reads, says `hello`, marks as read, dismisses the notice, and answers requests. None of these does more when it comes twice, so they apply without being remembered: an answer sent again finds `requestEnded` in place of `alreadyApplied`. A post and a new name are `busy`, until the oldest commands are forgotten |
 //! | A resent read | Read again, now |
-//! | The id of a read, used again for another command | Not noticed, since the read is not remembered. The other command applies |
+//! | The id of a read or a ping, used again for another command | Not noticed, and the contract allows it: neither is remembered, since neither changes anything, so nothing can take effect twice. The other command applies |
 //! | A resent command that was rejected | The same rejection |
+//! | A `ping` | `commandAccepted`, from the core, so the answer says that commands are served. It counts in the connection's limits like any command, changes nothing, and is not remembered |
+//! | What is blank | What the contract's `is_blank` says, for a post, a name, and the owner's own words |
 //! | A post | Blank text is `invalid`. An attachment is `notFound`: nothing can be uploaded yet. It goes to every bot of the channel |
-//! | A message a bot writes | Counts as unread, and shows on the home screen, once it ends, complete or failed. A text longer than a message holds goes on in the next one, up to 64; a longer one fails. One with no new piece for 10 minutes fails |
+//! | A message a bot writes | Counts as unread, and shows on the home screen, once it ends, complete or failed. A text longer than a message holds goes on in the next one, up to 64; a longer one fails as `tooLong`. One with no new piece for 10 minutes fails as `silent` |
+//! | Why a message failed | `stopped` when the engine says so, `unreadable` for a piece that is not text or is over 256 KiB, `tooLong`, `spaceFull`, `silent`, and `serviceRestarted`. One that failed under version 2 of the service has no reason |
+//! | A request's place | After the channel's newest message when the bot asked, one being written included. It is kept with the request, and never changes |
+//! | The requests that ended | Kept, and read in pages of 32. Of those that ended under version 2, the ones whose opening event the store still held when it moved up came back; the others are not listed |
 //! | A read marker | A move back, or to where it is, is accepted, and no event says so |
 //! | A new name | A blank one is `invalid`. The same one is accepted, without an event |
 //! | An approval token | 48 bytes: a random nonce, and an HMAC of it with the request's and the client's ids under the store's own key. The service keeps none, and each works until its request ends |
@@ -99,8 +104,22 @@
 //! | 1007 | `undecodableFrame` | A frame the contract refuses, a binary one, one past the contract's bound, or bytes that break the WebSocket protocol. The replies to the commands before it go first |
 //! | 1008 | `unsupportedVersion` | The client's version is older than the oldest served |
 //! | 1008 | `helloTimeout` | No `hello` within 10 seconds of the connection. The replies due go first |
+//! | 1013 | `tooManyConnections` | All 64 connections are taken, or this client's 8. Nothing it sent is read |
+//! | 1008 | `silent` | Nothing came from the client for 30 seconds, nor for 30 more after a WebSocket ping. A frame that is not whole yet does not count |
 //! | 1013 | `slowReader` | The client reads slower than the service writes, past a bound. What waited is dropped, and the frame may not reach it |
 //! | 1001 | `goingAway` | The service is stopping. The replies already made go first; a command without one was not applied, or its client finds `alreadyApplied` when it sends it again |
+//!
+//! For `tooManyConnections` the service finishes the upgrade first, because a browser tells its
+//! page nothing of one that was refused. Only 16 connections are at it at once; past that the
+//! answer is HTTP 503. The service reads at most 16 KiB more of what such a client sends, for at
+//! most 2 seconds, and drops it: a client that sends more may lose the reason. A stop waits for
+//! none of them.
+//!
+//! A client that calls the service by a name that is not the loopback's, one that comes from a page
+//! of an origin that is not in the configuration, and one that does not offer the contract's
+//! subprotocols are never upgraded: they get HTTP 403, 403 and 400, which a page cannot tell from a
+//! service that is down. All three are judged before any place is taken, so a strange page learns
+//! nothing of how many are connected, and takes no place from them.
 //!
 //! A client has 2 seconds to read what is due, from the moment the last of it is ready, however
 //! long the service took to make it. One that does not loses the rest.
@@ -110,13 +129,6 @@
 //! takes in; past that, a client that stops reading for those 2 seconds gets neither the replies
 //! nor the reason. One that asked for a page of 1.6 MB, sent a frame no one can decode, and read
 //! nothing for 3 seconds got no reply and no `undecodableFrame`. It sends again what got no reply.
-//!
-//! # What the contract cannot say
-//!
-//! The space can be full (see the limits below), and no reply, event or state of version 2 has a
-//! place for it. A client sees the bot's message end as failed, and nothing of why. The service
-//! writes it to its standard error, once per run, and tells the engine
-//! ([`Refused::Full`](engine::Refused::Full)).
 //!
 //! # Limits
 //!
@@ -156,18 +168,36 @@
 //!
 //! The store holds 4 GiB ([`Limits::stored_bytes`], `storedBytes` in the configuration), counted
 //! by SQLite's own count of pages in use, so counting costs nothing. At that bound a report that
-//! adds text, and a new request, are refused; the message being written ends as failed, with what
-//! it had. One report may go past the bound, by about twice its size: the store keeps its text in
+//! adds text, a new request, and a message of the owner's are refused; the message being written
+//! ends as failed, with what it had. One report may go past the bound, by about twice its size: the store keeps its text in
 //! the message and again in the event. The event is JSON, so text of control characters alone takes
-//! seven times its size, and the largest report about 2 MB. Clients read, answer and post as before:
-//! what the owner writes is not held to it. Nothing is deleted to make room. The log beside the file
-//! is not counted; it holds a few megabytes between two checkpoints.
+//! seven times its size, and the largest report about 2 MB. Clients read, answer requests and mark
+//! what they read as before; those few bytes are not held to it.
+//!
+//! Every client is told that the space is full, in the state and by `spaceFullChanged`, in the same
+//! commit that filled it; a message of a bot's that could not go on ends as `spaceFull`, and one of
+//! the owner's is refused with the same word. The engine hears
+//! [`Refused::Full`](engine::Refused::Full), and the standard error says it once per run.
+//!
+//! The space has room again once 1/64 of the bound is free, 64 MiB of the 4 GiB. Pages leave the
+//! store by themselves, as a delivery reaches its engine, a request ends, and the event log lets its
+//! oldest go. Without that margin a space at its bound would fill and make room by turns, at each
+//! message. The service looks after each report, each message, and every 10 seconds, so clients hear
+//! of the room without a message to find it. It deletes nothing to make room, and no client can ask
+//! it to. The way out of a space that stays full is a larger `storedBytes` in the configuration and
+//! a restart, and takes no message. The log beside the file is not counted; it holds a few megabytes
+//! between two checkpoints.
 //!
 //! A program of this machine can draw many keys and hold all 64 connections, and so keep new
 //! clients out; those connected are still served. It can also fill the list of 1,000 known clients,
-//! and a client the service never met then hears `busy` until one was not seen for 48 hours. Only authentication ends that. The service sends
-//! no pings, so a client that vanished without a word is noticed when a write to it fails or too
-//! much waits for it.
+//! and a client the service never met then hears `busy` until one was not seen for 48 hours. Only
+//! authentication ends that. When a client was last seen is only for that, and is written down once
+//! an hour: a `ping` and a read write nothing else, so they cost the disk nothing.
+//!
+//! A client that vanished without a word gives its seat back within a minute, by the ping. A known
+//! limit: the ping waits behind what is due to the client, and only a frame that arrived counts. So
+//! a client that sends nothing of its own, and takes more than 30 seconds over what was due, is
+//! closed as `silent` while it still reads. One of version 3 pings every 10 seconds, and is not.
 //!
 //! # What it does not do yet
 //!
@@ -203,8 +233,7 @@ pub use config::{Config, ConfigError};
 pub use courier::Reports;
 pub use limits::{Limits, Timing};
 pub use origin::{NotAnOrigin, Origin};
-pub use outbox::CloseReason;
 pub use private::NotPrivate;
-pub use server::{Central, KEY_PREFIX, Options, PROTOCOL, ServeError, serve};
+pub use server::{Central, Options, ServeError, serve};
 pub use space::{Seed, SeedChannel};
 pub use store::{Store, StoreError};

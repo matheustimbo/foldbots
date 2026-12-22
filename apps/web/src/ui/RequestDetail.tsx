@@ -17,7 +17,7 @@ export interface QuestionDrafts {
 
 /** Drawn once per read, and when the owner fills in an answer: a request can hold 80 paths, and a bot that writes renders its card 20 times a second. */
 export const RequestDetailView = memo(function RequestDetailView({ request, botName, questions }: { request: BotRequest; botName: string; questions: QuestionDrafts }) {
-  const { detail, reason } = request;
+  const { detail, reason, recommended } = request;
   const { claims } = t.request;
   const why = reason !== null && ([claims.reason, <Said key="reason">{inFull(reason)}</Said>] as const);
   switch (detail.kind) {
@@ -103,6 +103,7 @@ export const RequestDetailView = memo(function RequestDetailView({ request, botN
             <QuestionFields
               key={i}
               question={question}
+              recommended={recommended?.question === i ? recommended.option : null}
               draft={questions.drafts[i]}
               missing={questions.missing.includes(i)}
               onChange={(draft) => questions.onChange(i, draft)}

@@ -1,4 +1,4 @@
-import type { AwayKind, BotActivity, CommandRejection, RequestAnswer } from "@foldbots/client-contract";
+import type { AwayKind, BotActivity, CommandRejection, FailureReason, RequestAnswer, RequestKind } from "@foldbots/client-contract";
 
 const plural = (n: number, one: string, other: string) => (n === 1 ? one : other);
 const count = (n: number, one: string, other: string) => `${n} ${plural(n, one, other)}`;
@@ -17,6 +17,10 @@ export const ptBR = {
     connecting: "Conectando ao FoldBots…",
     unreachable: "Não foi possível falar com o serviço. Tentando de novo…",
     reconnecting: "Sem conexão. Tentando de novo…",
+    tooManyConnections: "O serviço já tem todas as conexões que aceita. Feche outra aba do FoldBots. Tentando de novo…",
+    /** Before the owner tries: what stopped, what to do, and that it takes no message. */
+    spaceFull:
+      "O espaço está cheio. Nem as suas mensagens nem as dos bots entram até haver lugar. Para abrir lugar, aumente o limite de armazenamento na configuração do serviço e inicie o serviço de novo. Você ainda pode ler e responder aos pedidos.",
     outdated: "Esta versão do FoldBots ficou antiga para o serviço. Recarregue a página para usar a nova.",
     reload: "Recarregar",
     noAddress: "Esta instalação não diz onde está o serviço do FoldBots.",
@@ -78,7 +82,16 @@ export const ptBR = {
     retry: "Tentar de novo",
     dismiss: "Descartar",
     writing: "Escrevendo…",
+    /** Also for a reason this build does not know, or that the service did not say. */
     failed: "Parou antes de terminar esta mensagem.",
+    failedWhy: {
+      stopped: "O bot parou de trabalhar.",
+      spaceFull: "O espaço está cheio.",
+      tooLong: "A mensagem passou do tamanho que o serviço aceita.",
+      unreadable: "O serviço não conseguiu ler o que o bot escreveu.",
+      silent: "O bot ficou tempo demais sem escrever.",
+      serviceRestarted: "O serviço parou e começou de novo.",
+    } satisfies Record<Known<FailureReason>, string>,
     attachments: (n: number) => `${count(n, "anexo", "anexos")} que esta versão ainda não abre`,
     otherPerson: "Outra pessoa",
     unknownBot: "Bot desconhecido",
@@ -94,6 +107,16 @@ export const ptBR = {
   request: {
     asks: (name: string) => `${name} pede sua resposta`,
     says: (name: string) => `${name} diz`,
+    heading: {
+      runCommand: "Posso rodar este comando?",
+      readFiles: "Posso ler estes arquivos?",
+      changeFiles: "Posso mudar estes arquivos?",
+      appPermission: "Posso usar este app?",
+      appAccess: "Posso acessar este app?",
+      questions: "Preciso de uma resposta sua",
+    } satisfies Record<Known<RequestKind>, string>,
+    /** A kind this build does not know, or that an older service does not say. */
+    unknownHeading: "Preciso de uma decisão sua",
     seeAnswers: "Ver respostas",
     close: "Fechar",
     loading: "Buscando o pedido inteiro…",
@@ -123,6 +146,7 @@ export const ptBR = {
     one: "Escolha uma",
     optional: "Pode ficar sem resposta",
     clear: "Limpar a escolha",
+    recommended: "Recomendada pelo bot",
     ownWords: "Outra resposta…",
     ownWordsLabel: (question: string) => `Outra resposta para: ${question}`,
     mustAnswer: "Falta responder esta pergunta.",
@@ -159,6 +183,7 @@ export const ptBR = {
     idReused: "O serviço confundiu essa ação com outra.",
     invalid: "O serviço não aceitou o conteúdo.",
     busy: "O serviço está ocupado agora.",
+    spaceFull: "O espaço está cheio. O texto continua aqui para você enviar quando houver lugar.",
     undecodable: "O serviço não conseguiu ler o que foi enviado.",
     unknownReply: "O serviço respondeu algo que esta versão não conhece.",
   } satisfies Record<Known<CommandRejection> | "undecodable" | "unknownReply", string>,

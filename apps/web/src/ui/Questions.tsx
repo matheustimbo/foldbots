@@ -1,5 +1,5 @@
 // A bot's questions as fields: the options it gave, and the owner's own words where it takes them.
-import type { Question, QuestionReply } from "@foldbots/client-contract";
+import { isBlank, type Question, type QuestionReply } from "@foldbots/client-contract";
 import { useId } from "react";
 import { t } from "../i18n/index.ts";
 import { Said, inFull } from "./text.tsx";
@@ -15,7 +15,7 @@ export const emptyDraft: Draft = { chosen: [], ownWords: "" };
 /** The contract's bound for the owner's words, in code points. The field counts UTF-16 units, which are never fewer. */
 export const NOTE_MAX = 4_000;
 
-const isEmpty = (draft: Draft) => draft.chosen.length === 0 && draft.ownWords.trim() === "";
+const isEmpty = (draft: Draft) => draft.chosen.length === 0 && isBlank(draft.ownWords);
 
 /** The questions that must be answered and are not. */
 export const unanswered = (questions: readonly Question[], drafts: readonly Draft[]): number[] =>
@@ -25,16 +25,19 @@ export const unanswered = (questions: readonly Question[], drafts: readonly Draf
 export const repliesOf = (questions: readonly Question[], drafts: readonly Draft[]): QuestionReply[] =>
   questions.map((_, i) => {
     const { chosen, ownWords } = drafts[i] ?? emptyDraft;
-    return { chosen, ...(ownWords.trim() === "" ? {} : { ownWords: ownWords.trim() }) };
+    return { chosen, ...(isBlank(ownWords) ? {} : { ownWords: ownWords.trim() }) };
   });
 
 export function QuestionFields({
   question,
+  recommended,
   draft = emptyDraft,
   missing,
   onChange,
 }: {
   question: Question;
+  /** The label of the option the bot recommends. One the question does not have marks nothing. */
+  recommended: string | null;
   draft: Draft | undefined;
   missing: boolean;
   onChange: (draft: Draft) => void;
@@ -62,6 +65,7 @@ export function QuestionFields({
             <input type={multiple ? "checkbox" : "radio"} name={id} checked={on} onChange={(e) => toggle(label, e.target.checked)} />
             <span className="option-text">
               <Said className="fb-text-body">{inFull(label)}</Said>
+              {label === recommended && <span className="fb-text-small muted">{t.request.recommended}</span>}
               {description !== "" && <Said className="fb-text-support support">{inFull(description)}</Said>}
             </span>
           </label>

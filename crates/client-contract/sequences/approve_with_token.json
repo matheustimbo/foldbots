@@ -1,5 +1,5 @@
 {
-  "contractVersion": 2,
+  "contractVersion": 3,
   "about": "An approval with a token another client read gets notShown; the client reads the request and approves with the token of its own read: accepted. An answer the ended request never offered gets requestEnded.",
   "steps": [
     {
@@ -11,7 +11,7 @@
         "commandId": "hello-1-7c1e44b09a2d4f63",
         "command": {
           "type": "hello",
-          "contractVersion": 2
+          "contractVersion": 3
         }
       }
     },
@@ -22,7 +22,7 @@
         "at": "2026-12-21T07:45:00Z",
         "reply": {
           "type": "welcome",
-          "contractVersion": 2,
+          "contractVersion": 3,
           "oldestContractVersion": 2,
           "clientId": "client_web_1"
         }
@@ -93,10 +93,15 @@
               "channelId": "ch_bento",
               "openedAt": "2026-12-21T07:44:00Z",
               "title": "May I run this command?",
-              "summary": "May I push the HEIC fix?"
+              "summary": "May I push the HEIC fix?",
+              "kind": "runCommand",
+              "place": {
+                "after": "m_1"
+              }
             }
           ],
-          "away": null
+          "away": null,
+          "spaceFull": false
         }
       }
     },
@@ -248,10 +253,16 @@
         "unread": 0,
         "readUpTo": "m_1",
         "lastMessageId": "m_1",
-        "page": null
+        "page": null,
+        "ended": null
       }
     },
     "requests": [],
+    "spaceFull": false,
+    "liveness": {
+      "pings": 0,
+      "givenUp": 0
+    },
     "away": null,
     "commands": {
       "hello-1-7c1e44b09a2d4f63": "answered",

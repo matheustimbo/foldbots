@@ -43,6 +43,13 @@ export function Home({ state, wide, openChannel, onOpen }: { state: ClientState;
         </Said>
       </header>
 
+      {/* A desktop says it in the conversation beside this list. */}
+      {!wide && state.spaceFull === true && (
+        <p className="fb-text-small support" role="status">
+          {t.app.spaceFull}
+        </p>
+      )}
+
       {state.away && !state.away.dismissed && (
         <Away
           away={state.away}
