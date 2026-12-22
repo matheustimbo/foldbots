@@ -185,7 +185,6 @@ fn a_credential_of_a_dropped_server_list_comes_back_in_no_argument() {
     let folder = format!("/{SECRET}");
     let skill = json!({"skillOverrides": {SECRET: "off"}}).to_string();
     let denied = json!({"deniedMcpServers": [{"serverName": SECRET}]}).to_string();
-    let alias = json!({"env": {"ANTHROPIC_DEFAULT_OPUS_MODEL": SECRET}}).to_string();
     for (argument, rule) in [
         (["--model", SECRET], came_back("--model", vec![])),
         (["--add-dir", &folder], came_back("--add-dir", vec![])),
@@ -196,10 +195,6 @@ fn a_credential_of_a_dropped_server_list_comes_back_in_no_argument() {
         (
             ["--settings", &denied],
             came_back("--settings", vec!["deniedMcpServers"]),
-        ),
-        (
-            ["--settings", &alias],
-            came_back("--settings", vec!["env", "ANTHROPIC_DEFAULT_OPUS_MODEL"]),
         ),
     ] {
         passed(&argument);
@@ -212,6 +207,19 @@ fn a_credential_of_a_dropped_server_list_comes_back_in_no_argument() {
             assert_eq!(refused(&[list, &argument].concat()), rule);
             assert_eq!(refused(&[&argument, list].concat()), rule);
         }
+    }
+    // Below the configuration's own keys, in the values of a second option, and after one attached.
+    let own = json!({"env": {"K": SECRET}, "mcpServers": {}}).to_string();
+    let attached = format!("--mcp-config={own}");
+    for list in [
+        &["--mcp-config", own.as_str()][..],
+        &["--mcp-config=x", "--mcp-config", "x", &own],
+        &["--mcp-config", "x", &attached],
+    ] {
+        assert_eq!(
+            refused(&[list, &["--model", SECRET]].concat()),
+            came_back("--model", vec![])
+        );
     }
     // A server's own name says nothing of what is in it.
     let named = json!({"mcpServers": {"env": {"command": "a-long-command-word"}}}).to_string();
@@ -245,13 +253,53 @@ fn the_input_filter_knows_the_credentials_the_arguments_held() {
     lines(&[]).expect("passes");
 }
 
+/// An owner's server may well name the model the session runs on.
+#[test]
+fn the_model_of_a_server_ends_no_start() {
+    let model = "a-model-with-a-long-id";
+    for server in [
+        json!({"env": {"ANTHROPIC_MODEL": model}}),
+        json!({"env": {"MODEL": model}}),
+        json!({"args": ["--model", model]}),
+    ] {
+        let servers = json!({"mcpServers": {"x": server}}).to_string();
+        assert_eq!(
+            passed(&["--mcp-config", &servers, "--model", model]),
+            list(&["--model", model])
+        );
+    }
+}
+
+#[test]
+fn the_server_lists_of_one_start_are_made_ready_once() {
+    let lists: Vec<String> = (0..60)
+        .map(|i| format!("--mcp-config={}", config(&format!("made-up-value-{i:08}"))))
+        .collect();
+    let more: Vec<&str> = lists.iter().map(String::as_str).collect();
+    let args = list(&[&LINES[..], &more, &["--model", "m"]].concat());
+    let start = super::provider(&args, &own()).expect("passes");
+    assert_eq!(start.input.builds(), 1);
+}
+
 #[test]
 fn a_server_list_that_cannot_be_read_is_refused() {
     let deep = format!("{}1{}", "{\"a\":".repeat(33), "}".repeat(33));
+    let too_long = format!("{{}}{}", " ".repeat((1 << 20) - 1));
+    passed(&["--mcp-config", &too_long[..1 << 20]]);
+    // What is no value of that option is not read as one.
+    passed(&["--mcp-config", "{}", "--add-dir", "/w/{a"]);
+    assert_eq!(
+        refused(&["--mcp-config", "{}", "--mcp-config={}", "{"]),
+        Rule::NoOption
+    );
     for (text, rule) in [
         ("{", input::Rule::NotJson),
         (r#" {"a":1,"a":2}"#, input::Rule::SameKeyTwice),
         (&deep, input::Rule::TooDeep),
+        ("\u{feff}{}", input::Rule::NotJson),
+        ("[\"Authorization: x\"", input::Rule::NotJson),
+        ("// a comment\n{}", input::Rule::NotJson),
+        (&too_long, input::Rule::TooLarge),
     ] {
         let rule = Rule::Inside("--mcp-config", vec![], rule);
         assert_eq!(refused(&["--mcp-config", text]), rule);
@@ -364,8 +412,27 @@ fn each_option_takes_its_own_values_and_no_other() {
         ("--effort", &["low", "max"], &["most", "LOW"]),
         (
             "--model",
-            &["m", "a/b[1m]", &long[1..]],
-            &["", long.as_str(), "a\nb", "a\0", "a\u{7f}", "a\u{1f}b"],
+            &[
+                "m",
+                "a/b[1m]",
+                "us.a-maker.a-model-v1:0",
+                "arn:aws:bedrock:a-region:1:inference-profile/a_b",
+                "a-model@20250929",
+                &long[1..],
+            ],
+            &[
+                "",
+                long.as_str(),
+                "a\nb",
+                "a b",
+                "é",
+                "/etc/passwd",
+                "../m",
+                "[1m]",
+                "http://x/y",
+                "a?b",
+                "a=b",
+            ],
         ),
         (
             "--permission-prompt-tool",
@@ -382,7 +449,17 @@ fn each_option_takes_its_own_values_and_no_other() {
         (
             "--add-dir",
             &["/w", "/w w/é", &far[..4096]],
-            &["w", "", "../w", far.as_str(), "/w\nx", "/\t"],
+            &[
+                "w",
+                "",
+                "../w",
+                far.as_str(),
+                "/w\nx",
+                "/\t",
+                "/\0",
+                "/\u{7f}",
+                "/a\u{1f}b",
+            ],
         ),
         (
             "--session-id",
@@ -417,6 +494,7 @@ fn each_option_takes_its_own_values_and_no_other() {
             );
         }
     }
+    assert_eq!(refused(&["--model=-m"]), Rule::WrongValue("--model"));
     for flag in [
         "--verbose",
         "--include-partial-messages",
@@ -549,7 +627,7 @@ fn the_settings_the_engine_writes_pass_in_closed_forms() {
         "skillOverrides": {"a-skill": "off", "a plugin:Revisão": "off"},
         "deniedMcpServers": [{"serverName": "notes"}],
         "env": {"ANTHROPIC_DEFAULT_OPUS_MODEL": "opus", "ANTHROPIC_DEFAULT_SONNET_MODEL": "sonnet",
-            "ANTHROPIC_DEFAULT_HAIKU_MODEL": "haiku", "ANTHROPIC_DEFAULT_FABLE_MODEL": "a/b[1m]",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": "haiku", "ANTHROPIC_DEFAULT_FABLE_MODEL": "fable",
             "ENABLE_TOOL_SEARCH": "true", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000"}});
     let mut expected = sent.clone();
     expected
@@ -573,7 +651,6 @@ fn the_settings_the_engine_writes_pass_in_closed_forms() {
     for good in [
         many(1024),
         named(128),
-        alias(&"m".repeat(256)),
         window(100_000),
         window(1_000_000),
         digits("100000"),
@@ -590,9 +667,10 @@ fn the_settings_the_engine_writes_pass_in_closed_forms() {
         json!({"skillOverrides": {"a": {"b": "off"}}}),
         json!({"skillOverrides": ["a"]}),
         alias(""),
-        alias(&"m".repeat(257)),
-        alias("a\nb"),
-        alias("a;b"),
+        alias("sonnet"),
+        alias("OPUS"),
+        alias("http://x/"),
+        alias("--debug"),
         window(99_999),
         window(1_000_001),
         json!({"autoCompactWindow": 150_000.5}),

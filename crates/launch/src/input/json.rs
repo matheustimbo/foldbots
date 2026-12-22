@@ -1,5 +1,6 @@
 //! Reading one line of JSON within its limits, and writing what passes.
 
+use std::borrow::Cow;
 use std::io;
 
 use serde::{Deserialize, Serialize};
@@ -83,14 +84,18 @@ pub fn measure(bytes: &[u8]) -> Result<usize, Rule> {
     Ok(members)
 }
 
-/// Whether a line is an object whose `type` is this one, read without building the value.
-pub fn is_of_type(bytes: &[u8], kind: &str) -> bool {
+/// The `type` of the object a line holds, read without building the value. None when only
+/// [`build`] can say what the line is: it is no object, has no one `type`, or is not JSON.
+pub fn type_of(bytes: &[u8]) -> Option<Cow<'_, str>> {
     #[derive(Deserialize)]
     struct Typed<'line> {
-        #[serde(rename = "type")]
-        kind: &'line str,
+        // Borrowed when it can be: one written with an escape cannot.
+        #[serde(rename = "type", borrow)]
+        kind: Cow<'line, str>,
     }
-    serde_json::from_slice::<Typed>(bytes).is_ok_and(|typed| typed.kind == kind)
+    serde_json::from_slice::<Typed>(bytes)
+        .ok()
+        .map(|typed| typed.kind)
 }
 
 /// How many members the objects of `value` hold. A key written twice was kept once.

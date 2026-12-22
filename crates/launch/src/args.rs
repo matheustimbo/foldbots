@@ -18,7 +18,8 @@
 //!   (`input/dropped.rs`): no other argument may hold one, before it or after it, and the
 //!   [`Start`]'s filter knows them. That holds for JSON written in the argument itself. A value
 //!   that is a file's path is dropped without reading the file, so what the file holds is
-//!   **not** remembered.
+//!   **not** remembered. One that is no JSON and has a `{` or a `[` is no path, and refuses. So
+//!   does one over 1 MiB.
 //! - `--settings` may hold only the settings of the table of [`crate::input`], and ours go over
 //!   them, each whole: an `env` of ours replaces all of the engine's.
 //! - The options that pass keep the form and the order they came in. No value has a control
@@ -58,7 +59,9 @@ enum Takes {
     Words(&'static [&'static str]),
     /// The UUID of a session or of a message.
     Id,
-    /// A model's name.
+    /// A model's id: 1 to 256 ASCII letters, digits and `-._:/@[]`, a letter or a digit first,
+    /// and no `//`, so it is no option, path or address. An owner's own model may be named with a
+    /// `/` or an `@`, as some hosts do.
     Model,
     /// An absolute path.
     Folder,
@@ -246,7 +249,10 @@ fn servers(args: &[String]) -> Result<Dropped, Refusal> {
     let mut follows = false;
     for (at, arg) in args.iter().enumerate() {
         let value = match arg.split_once('=') {
-            Some((SERVERS, value)) => value,
+            Some((SERVERS, value)) => {
+                follows = false;
+                value
+            }
             _ if arg.starts_with('-') => {
                 follows = arg == SERVERS;
                 continue;
@@ -254,11 +260,15 @@ fn servers(args: &[String]) -> Result<Dropped, Refusal> {
             _ if follows => arg,
             _ => continue,
         };
-        let learned = match reader::read(value.as_bytes()) {
-            Ok(config) => dropped.remember_config(&config),
-            // A credential in it could come back unseen.
-            Err(rule) if value.trim_start().starts_with('{') => Err(rule),
-            Err(_) => Ok(()),
+        let learned = if value.len() > table::CONTROL {
+            Err(input::Rule::TooLarge)
+        } else {
+            match reader::read(value.as_bytes()) {
+                Ok(config) => dropped.remember_config(&config),
+                // No path: a credential in it could come back unseen.
+                Err(rule) if value.contains(['{', '[']) => Err(rule),
+                Err(_) => Ok(()),
+            }
         };
         learned.map_err(|rule| Refusal {
             at,
@@ -278,7 +288,14 @@ impl Takes {
                 groups.iter().map(|group| group.len()).eq([8, 4, 4, 4, 12])
                     && value.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit())
             }
-            Model => (1..=256).contains(&value.len()),
+            Model => {
+                (1..=256).contains(&value.len())
+                    && value.starts_with(|c: char| c.is_ascii_alphanumeric())
+                    && !value.contains("//")
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-._:/@[]".contains(&b))
+            }
             Folder => value.starts_with('/') && value.len() <= 4096,
             Nothing | Settings | Ours | Replaced => false,
         }

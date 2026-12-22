@@ -15,17 +15,20 @@
 //!   held. Nothing in the list decides anything, a server's name least of all.
 //! - **Instructions never pass.** `appendSystemPrompt` and `additionalContext` are dropped.
 //! - **What was dropped does not come back by accident.** The credentials below `headers`, `env`
-//!   and `oauth` in a dropped server list are remembered, and a line refuses when one is in any
-//!   text of it, dropped text included, from the same line on. `input/dropped.rs` says what
-//!   counts as one, what does not, and what this is not for. At 1024 values or 1 MiB of them the
-//!   next new one refuses the line that brings it.
+//!   and `oauth` and in `args` and `url` of a dropped server list are remembered, and a line
+//!   refuses when one is in any text of it, dropped text included, from the same line on.
+//!   `input/dropped.rs` says what counts as one, what does not, and what this is not for. At 1024
+//!   values, 256 KiB of them, or 16 lists that each bring a new one, the next new one refuses the
+//!   line that brings it.
 //! - **Bounded.** 34 MiB for a `user` line and 1 MiB for any other or for the first; 32 levels and
 //!   200,000 values. All are judged over the bytes before anything is built. What goes out takes
-//!   at most twice [`LONGEST_LINE`]: a line break of three bytes is written in six.
+//!   at most twice [`LONGEST_LINE`]: a line break of three bytes is written in six. The most
+//!   memory a session was measured to take, its line included, is 155 MiB, and
+//!   `tests/input_memory.rs` holds it under 176 MiB.
 //! - **A refusal holds no value.** It has the line's number, the place in the table's own words,
 //!   and the rule. A name the table lacks is given only when it is at most 40 letters or `_`,
-//!   holds no string dropped from `headers`, `env` or `oauth`, and is no part of one, unless it
-//!   is a part of three letters or fewer.
+//!   holds no string read from a dropped server list, shares no 8 bytes in a row with one, and
+//!   is no part of one, unless it is a part of three letters or fewer.
 //!
 //! A number in a tool's input keeps its value for a reader of doubles, which the provider is:
 //! serde_json's `float_roundtrip` reads every number to the nearest double, and an integer of up
@@ -39,9 +42,8 @@
 //!   pasted there reaches the bot, unless it was in a dropped server list first. The title in
 //!   `initialize` goes out before any list has come, so a credential of one is not known there,
 //!   unless the provider's arguments held it.
-//! - A dropped credential that comes back encoded, or cut across two strings; one that was
-//!   elsewhere in the list, such as in a URL or an argument; and one under a name, or in a form,
-//!   that `input/dropped.rs` takes for ordinary.
+//! - A dropped credential that comes back encoded, or cut across two strings, and those that
+//!   `input/dropped.rs` lists as not caught.
 
 use std::fmt;
 
@@ -88,6 +90,12 @@ impl Filter {
         }
     }
 
+    /// How many times what finds the credentials was built.
+    #[cfg(test)]
+    pub(crate) fn builds(&self) -> usize {
+        self.dropped.builds()
+    }
+
     /// Judges the next line, given without its newline. Returns the line to write to the
     /// provider, also without one, which holds no line break. After a refusal every line gets
     /// that same refusal.
@@ -119,13 +127,17 @@ impl Filter {
             return Err(whole(Rule::TooLarge));
         }
         let written = json::measure(line).map_err(whole)?;
-        if line.len() > table::CONTROL {
-            let may_be_long = matches!(self.state, State::Open) && json::is_of_type(line, "user");
-            if !may_be_long {
+        let long = line.len() > table::CONTROL;
+        if long {
+            let started = matches!(self.state, State::Open);
+            if !started || json::type_of(line).is_some_and(|kind| kind != "user") {
                 return Err(whole(Rule::TooLarge));
             }
         }
         let message = json::build(line, written).map_err(whole)?;
+        if long && message.get("type").and_then(Value::as_str) != Some("user") {
+            return Err(whole(Rule::TooLarge));
+        }
         let subtype = message.pointer("/request/subtype").and_then(Value::as_str);
         match (&self.state, subtype == Some("initialize")) {
             (State::New, false) => return Err(whole(Rule::BeforeInitialize)),
@@ -190,7 +202,7 @@ pub enum Rule {
     InitializedTwice,
     /// A text holds a value that was dropped from a server list.
     DroppedCameBack,
-    /// More dropped values than the filter remembers.
+    /// More dropped values, or more lists with new ones, than the filter remembers.
     TooManyDropped,
     /// The filter could not write what passed. No input is known to cause it.
     NotWritten,
@@ -213,7 +225,7 @@ impl fmt::Display for Rule {
                 f.write_str("it holds a credential dropped from a tool server list")
             }
             Rule::TooManyDropped => {
-                f.write_str("the tool server lists hold more credentials than can be remembered")
+                f.write_str("the tool server lists bring more credentials, or bring new ones more often, than can be remembered")
             }
             Rule::NotWritten => f.write_str("the filter could not write it"),
         }

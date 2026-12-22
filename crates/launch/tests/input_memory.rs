@@ -1,9 +1,19 @@
-//! What the input filter holds while it judges the largest lines, read from the kernel: the
-//! peak of this process's resident memory. Alone in its file, so no other test shares the process.
+//! What a session holds while it judges the largest lines, read from the kernel: the peak of a
+//! process's resident memory. Each case has a process of its own, so nothing an earlier one freed
+//! hides what it takes.
+
+use std::process::{Child, Command, Stdio};
 
 use launch::input::{Filter, LONGEST_LINE};
 
 const MIB: usize = 1 << 20;
+
+/// The most memory a session takes, its longest line included. The filter's doc says it, and who
+/// starts a session counts on it.
+const CEILING: usize = 176 * MIB;
+
+/// Set in a case's own process, to its place in [`CASES`].
+const CASE: &str = "FOLDBOTS_INPUT_MEMORY_CASE";
 
 /// The peak resident memory since the last [`reset`], and the resident memory now, in bytes.
 fn peak_and_now() -> (usize, usize) {
@@ -27,22 +37,21 @@ fn reset() {
     std::fs::write("/proc/self/clear_refs", "5").expect("this test needs /proc/self/clear_refs");
 }
 
-/// Judges `line` in an open session. Returns whether it passed, and the most memory that took
-/// besides the line.
-fn judge(line: &str) -> (bool, usize) {
+/// Judges `lines` in one session. Returns whether all passed, and the most memory that took
+/// besides them.
+fn judge(lines: &[String]) -> (bool, usize) {
+    reset();
+    let (_, before) = peak_and_now();
     let mut filter = Filter::default();
     filter
         .line(br#"{"type":"control_request","request_id":"a","request":{"subtype":"initialize"}}"#)
         .expect("passes");
-    reset();
-    let (_, before) = peak_and_now();
-    let out = filter.line(line.as_bytes());
-    let (peak, _) = peak_and_now();
-    let passed = out.is_ok_and(|out| {
-        assert!(out.len() <= 2 * LONGEST_LINE);
-        true
+    let passed = lines.iter().all(|line| {
+        filter
+            .line(line.as_bytes())
+            .is_ok_and(|out| out.len() <= 2 * LONGEST_LINE)
     });
-    (passed, peak.saturating_sub(before))
+    (passed, peak_and_now().0.saturating_sub(before))
 }
 
 fn prompt(content: &str) -> String {
@@ -51,87 +60,153 @@ fn prompt(content: &str) -> String {
     )
 }
 
+/// A prompt of this text, as many times as the longest line holds.
+fn long_prompt(text: &str) -> String {
+    prompt(&format!("\"{}\"", text.repeat(ROOM / text.len())))
+}
+
 fn input(list: &str) -> String {
     format!(
         r#"{{"type":"control_response","response":{{"subtype":"success","request_id":"c","response":{{"behavior":"allow","toolUseID":"t","updatedInput":{{"a":[{list}0]}}}}}}}}"#
     )
 }
 
+/// A server list whose credentials are these.
+fn servers(values: &[String]) -> String {
+    format!(
+        r#"{{"type":"control_request","request_id":"a","request":{{"subtype":"mcp_set_servers","servers":{{"x":{{"headers":{{"A":["{}"]}}}}}}}}}}"#,
+        values.join("\",\"")
+    )
+}
+
+/// Credentials of every byte one is likely to have, so that no two are alike anywhere: 1,024 of
+/// 256 bytes are as many as are remembered, and as many bytes.
+fn credentials(values: usize, long: usize) -> Vec<String> {
+    let bytes: Vec<u8> = (b'!'..=b'~')
+        .filter(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"!#$%*+-./?^_|~".contains(b))
+        .collect();
+    let mut state = 7_u64;
+    let mut next = || {
+        // Xorshift: enough to have no pattern, and the same on every machine.
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        char::from(bytes[(state >> 32) as usize % bytes.len()])
+    };
+    (0..values)
+        .map(|_| (0..long).map(|_| next()).collect())
+        .collect()
+}
+
+const ROOM: usize = LONGEST_LINE - 200;
+
+/// A name, the lines, whether they pass, and the most memory they may take besides themselves.
+type Case = (&'static str, fn() -> Vec<String>, bool, usize);
+
+const CASES: &[Case] = &[
+    // Refused while counting: nothing is built, whatever the line would have taken.
+    (
+        "34 MiB of numbers",
+        || vec![prompt(&format!("[{}0]", "0,".repeat(ROOM / 2)))],
+        false,
+        MIB,
+    ),
+    (
+        "34 MiB of empty objects",
+        || vec![prompt(&format!("[{}0]", "{},".repeat(ROOM / 3)))],
+        false,
+        MIB,
+    ),
+    (
+        "34 MiB that are no `user` line",
+        || vec![long_prompt("x").replace("user", "none")],
+        false,
+        MIB,
+    ),
+    // Under every bound: text as long as a line may be, held once read and once written.
+    (
+        "34 MiB of text",
+        || vec![long_prompt("x")],
+        true,
+        2 * LONGEST_LINE + 4 * MIB,
+    ),
+    (
+        "34 MiB of escapes",
+        || vec![long_prompt("\\n")],
+        true,
+        2 * LONGEST_LINE,
+    ),
+    // The text that grows most, three bytes written in six: held once read and once written is
+    // three times the line, and the allocator keeps some of what the written one outgrew.
+    (
+        "34 MiB of U+2028",
+        || vec![long_prompt("\u{2028}")],
+        true,
+        4 * LONGEST_LINE,
+    ),
+    // Trees of small values, just under the bound.
+    (
+        "199,000 numbers",
+        || vec![input(&"0,".repeat(199_000))],
+        true,
+        32 * MIB,
+    ),
+    (
+        "99,000 objects",
+        || vec![input(&r#"{"a":0},"#.repeat(99_000))],
+        true,
+        96 * MIB,
+    ),
+    // Refused at the bound, with nothing built that finds them.
+    (
+        "1,000 credentials of 1,024 bytes",
+        || vec![servers(&credentials(1000, 1024))],
+        false,
+        8 * MIB,
+    ),
+    // As many credentials as are remembered, and what finds them.
+    (
+        "1,024 credentials of 256 bytes",
+        || vec![servers(&credentials(1024, 256))],
+        true,
+        23 * MIB,
+    ),
+    // What found the first ones is gone before what finds them all is built.
+    (
+        "1,023 credentials and then one",
+        || {
+            let all = credentials(1024, 256);
+            vec![servers(&all[..1023]), servers(&all[1023..])]
+        },
+        true,
+        23 * MIB,
+    ),
+    (
+        "1,023 credentials, one, and 34 MiB of U+2028",
+        || {
+            let all = credentials(1024, 256);
+            vec![
+                servers(&all[..1023]),
+                servers(&all[1023..]),
+                long_prompt("\u{2028}"),
+            ]
+        },
+        true,
+        CEILING - LONGEST_LINE,
+    ),
+];
+
 #[test]
 fn the_largest_lines_take_a_bounded_amount_of_memory() {
-    let room = LONGEST_LINE - 200;
-    let cases = [
-        // Refused while counting: nothing is built, whatever the line would have taken.
-        (
-            "34 MiB of numbers",
-            prompt(&format!("[{}0]", "0,".repeat(room / 2))),
-            false,
-            MIB,
-        ),
-        (
-            "34 MiB of empty objects",
-            prompt(&format!("[{}0]", "{},".repeat(room / 3))),
-            false,
-            MIB,
-        ),
-        (
-            "33 MiB that are no `user` line",
-            prompt(&format!("\"{}\"", "x".repeat(room))).replace("user", "none"),
-            false,
-            MIB,
-        ),
-        // Under every bound: text as long as a line may be, held once read and once written.
-        (
-            "34 MiB of text",
-            prompt(&format!("\"{}\"", "x".repeat(room))),
-            true,
-            2 * LONGEST_LINE + 4 * MIB,
-        ),
-        (
-            "34 MiB of escapes",
-            prompt(&format!("\"{}\"", "\\n".repeat(room / 2))),
-            true,
-            2 * LONGEST_LINE,
-        ),
-        // The text that grows most, three bytes written in six: held once read and once written
-        // is three times the line, and the allocator keeps some of what the written one outgrew.
-        (
-            "34 MiB of U+2028",
-            prompt(&format!("\"{}\"", "\u{2028}".repeat(room / 3))),
-            true,
-            4 * LONGEST_LINE,
-        ),
-        // Trees of small values, just under the bound. After the texts: what these free stays with
-        // the process, and a text put there would not show.
-        (
-            "199,000 numbers",
-            input(&"0,".repeat(199_000)),
-            true,
-            32 * MIB,
-        ),
-        (
-            "99,000 objects",
-            input(&r#"{"a":0},"#.repeat(99_000)),
-            true,
-            96 * MIB,
-        ),
-        // Near the most bytes of credentials that are remembered, and what finds them.
-        (
-            "1,000 KiB of a credential",
-            format!(
-                r#"{{"type":"control_request","request_id":"a","request":{{"subtype":"mcp_set_servers","servers":{{"x":{{"env":{{"A":"{}"}}}}}}}}}}"#,
-                "xy".repeat(500 << 10)
-            ),
-            true,
-            64 * MIB,
-        ),
-    ];
-    for (name, line, passes, most) in cases {
-        let (passed, held) = judge(&line);
+    if let Ok(case) = std::env::var(CASE) {
+        let (name, lines, passes, most) = CASES[case.parse::<usize>().expect("a place")];
+        let lines = lines();
+        let (passed, held) = judge(&lines);
+        let longest = lines.iter().map(String::len).max().unwrap_or(0);
         println!(
-            "{name}: a line of {} KiB, {} KiB held besides",
-            line.len() / 1024,
-            held / 1024
+            "{name}: {} KiB held besides a line of {} KiB",
+            held / 1024,
+            longest / 1024
         );
         assert_eq!(passed, passes, "{name}");
         assert!(
@@ -140,5 +215,34 @@ fn the_largest_lines_take_a_bounded_amount_of_memory() {
             held / MIB,
             most / MIB
         );
+        return;
     }
+    let start = |case: usize| -> Child {
+        Command::new(std::env::current_exe().expect("this test's own path"))
+            .args(["--exact", "--nocapture"])
+            .arg("the_largest_lines_take_a_bounded_amount_of_memory")
+            .env(CASE, case.to_string())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("this test starts itself")
+    };
+    let mut failed = Vec::new();
+    // A few at a time: each takes some hundred MiB.
+    for some in (0..CASES.len()).collect::<Vec<_>>().chunks(4) {
+        let started: Vec<Child> = some.iter().map(|case| start(*case)).collect();
+        for (case, child) in some.iter().zip(started) {
+            let out = child.wait_with_output().expect("it ends");
+            let text = String::from_utf8_lossy(&out.stdout);
+            let name = CASES[*case].0;
+            match text.lines().find(|line| line.starts_with(name)) {
+                Some(line) => println!("{line}"),
+                None => failed.push(format!("{name}: it said nothing")),
+            }
+            if !out.status.success() {
+                failed.push(String::from_utf8_lossy(&out.stderr).into_owned());
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }

@@ -7,8 +7,8 @@
 use super::shape::Fields;
 use super::shape::Need::{May, Must};
 use super::shape::Shape::{
-    self, Bool, Digits, Dropped, Emptied, Free, List, Map, Null, Object, One, OneOf, Plain, Tagged,
-    Text, Whole, Word,
+    self, Bool, Digits, Dropped, Emptied, Free, List, Map, Null, Object, One, OneOf, Tagged, Text,
+    Whole, Word,
 };
 
 /// The longest line, in bytes: a `user` line, whose attachments take up to 28 MiB.
@@ -119,7 +119,6 @@ const REQUEST: Shape = Tagged(
 
 /// The window past which the provider compacts a session, in tokens.
 const WINDOW: (u64, u64) = (100_000, 1_000_000);
-const MODEL_ALIAS: Shape = Plain(256);
 
 /// The settings the provider's `--settings` argument may carry: the live ones above, and those
 /// only a start has.
@@ -141,10 +140,11 @@ pub static START_SETTINGS: Shape = Object(&[
         "env",
         May,
         Object(&[
-            ("ANTHROPIC_DEFAULT_OPUS_MODEL", May, MODEL_ALIAS),
-            ("ANTHROPIC_DEFAULT_SONNET_MODEL", May, MODEL_ALIAS),
-            ("ANTHROPIC_DEFAULT_HAIKU_MODEL", May, MODEL_ALIAS),
-            ("ANTHROPIC_DEFAULT_FABLE_MODEL", May, MODEL_ALIAS),
+            // The engine writes each family's own name there, and nothing else.
+            ("ANTHROPIC_DEFAULT_OPUS_MODEL", May, Word(&["opus"])),
+            ("ANTHROPIC_DEFAULT_SONNET_MODEL", May, Word(&["sonnet"])),
+            ("ANTHROPIC_DEFAULT_HAIKU_MODEL", May, Word(&["haiku"])),
+            ("ANTHROPIC_DEFAULT_FABLE_MODEL", May, Word(&["fable"])),
             ("ENABLE_TOOL_SEARCH", May, Word(&["true"])),
             (
                 "CLAUDE_CODE_AUTO_COMPACT_WINDOW",

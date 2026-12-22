@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
-use super::dropped::{Dropped, MOST_BYTES, MOST_VALUES};
+use super::dropped::{Dropped, MOST_BUILDS, MOST_BYTES, MOST_VALUES};
 use super::shape::{Fields, Need, Shape};
 use super::{Filter, Name, Refusal, Rule, json as reader, table};
 
@@ -330,7 +330,6 @@ fn the_table_is_this() {
             Shape::Word(words) => words.join("|"),
             Shape::Bool => "bool".to_owned(),
             Shape::Null => "null".to_owned(),
-            Shape::Plain(most) => format!("plain {most}"),
             Shape::Whole(least, most) => format!("{least} to {most}"),
             Shape::Digits(least, most) => format!("digits {least} to {most}"),
             Shape::Free(most) => format!("free {most}"),
@@ -1007,10 +1006,10 @@ fn depth_and_values_are_bounded() {
     passed(&prompt(json!("[{\"\\,:".repeat(100_000))));
 }
 
-/// The size is judged by the kind of the line and the state before the line is parsed: none of
-/// these is JSON to its end, or in its place.
+/// The size is judged by the kind of the line and the state. What is wrong with a long line is
+/// said as it is of a short one.
 #[test]
-fn a_line_too_long_for_its_kind_is_refused_before_it_is_parsed() {
+fn a_long_line_is_judged_by_its_kind() {
     let long = "x".repeat(table::CONTROL);
     let user = prompt(json!(long)).to_string();
     judge(&user).expect("passes");
@@ -1021,13 +1020,31 @@ fn a_line_too_long_for_its_kind_is_refused_before_it_is_parsed() {
             .rule,
         Rule::TooLarge
     );
-    for text in [
-        format!(r#"{{"type":"control_response","a":"{long}""#),
-        format!(r#"{{"type":"new","type":"user","a":"{long}"}}"#),
-        format!(r#"{{"a":{{"type":"user"}},"b":"{long}"}}"#),
-        format!(r#"["user","{long}"]"#),
+    // The same key and word, written with an escape.
+    judge(&user.replacen("\"user\"", r#""\u0075ser""#, 1)).expect("passes");
+    judge(&user.replacen("\"type\"", r#""t\u0079pe""#, 1)).expect("passes");
+    for (text, rule) in [
+        (
+            format!(r#"{{"type":"control_response","a":"{long}"}}"#),
+            Rule::TooLarge,
+        ),
+        (
+            format!(r#"{{"a":{{"type":"user"}},"b":"{long}"}}"#),
+            Rule::TooLarge,
+        ),
+        (format!(r#"{{"type":1,"a":"{long}"}}"#), Rule::TooLarge),
+        (format!(r#"["user","{long}"]"#), Rule::TooLarge),
+        (
+            format!(r#"{{"type":"user","type":"user","a":"{long}"}}"#),
+            Rule::SameKeyTwice,
+        ),
+        (
+            format!(r#"{{"type":"new","type":"user","a":"{long}"}}"#),
+            Rule::SameKeyTwice,
+        ),
+        (format!(r#"{{"type":"user","a":"{long}""#), Rule::NotJson),
     ] {
-        assert_eq!(judge(&text).expect_err("refused").rule, Rule::TooLarge);
+        assert_eq!(judge(&text).expect_err("refused").rule, rule);
     }
 }
 
@@ -1143,7 +1160,15 @@ fn a_refusal_names_no_dropped_value_and_no_part_of_one() {
         ("shortpassword", "wor", true),
         ("shortpassword", "s", true),
         ("a=b; c", "a_name", true),
-        ("shortpassword", "short_password", true),
+        // Eight letters in a row, wherever they are in either, and seven.
+        ("shortpassword", "short_password", false),
+        (
+            "supersecretcredentialtoken",
+            "x_supersecretcredentialtok",
+            false,
+        ),
+        ("supersecretcredentialtoken", "x_etcreden_x", false),
+        ("supersecretcredentialtoken", "x_etcrede_x", true),
         (" ", "brand_new", true),
     ] {
         for list in [
@@ -1261,7 +1286,42 @@ fn a_dropped_credential_is_found_whatever_was_written_around_it() {
 }
 
 /// What an owner's server commonly has in its headers and variables, and a session then says.
-const ORDINARY: [(&str, &str, &str); 12] = [
+const ORDINARY: [(&str, &str, &str); 35] = [
+    ("env", "GITHUB_REPOSITORY", "owner/some-project-name"),
+    ("env", "GOOGLE_CLOUD_PROJECT", "my-company-production"),
+    ("env", "AWS_REGION", "a-region-of-some-cloud"),
+    ("env", "APP_ENV", "staging-with-a-long-name"),
+    ("env", "OPENAI_MODEL", "a-model-with-a-long-id"),
+    ("env", "MODEL", "a-model-with-a-long-id"),
+    ("env", "DATA_DIR", "relative/folder/of-data"),
+    ("env", "CONFIG_PATH", "relative/folder/of-data"),
+    ("env", "PROJECT_ROOT", "relative/folder/of-data"),
+    ("env", "JAVA_HOME", "relative/folder/of-data"),
+    ("env", "DATABASE_URL", "postgres://localhost:5432/devdb"),
+    (
+        "env",
+        "DATABASE_URL",
+        "jdbc:postgresql://localhost:5432/devdb",
+    ),
+    (
+        "env",
+        "DATABASE_URL",
+        "mongodb://a-host.example:27017,another-host.example:27017/x",
+    ),
+    ("env", "API", "http://localhost:3000/mcp?readonly=true"),
+    (
+        "env",
+        "ORIGINS",
+        "https://app.a-host.example,https://www.a-host.example",
+    ),
+    ("headers", "X-Site", "https://a-host.example/?abcdef"),
+    ("headers", "X-Site", "ftp://a-host.example/abc"),
+    ("env", "NOTES", "/home/u/My Documents and Notes"),
+    ("env", "NOTES", "~/Documents/Notes"),
+    ("env", "NOTES", " /home/u/My Documents and Notes"),
+    ("env", "NOTES", "./a-folder of notes"),
+    ("env", "NOTES", "/one-slash-and-no-more"),
+    ("env", "OPTIONS", "-r /home/u/projects/x.js"),
     ("env", "ROOT", "/home/u/projects"),
     ("env", "HOME", "/home/someone-long"),
     ("env", "PATH", "/usr/local/bin:/usr/bin:/bin"),
@@ -1377,6 +1437,228 @@ fn a_header_or_variable_every_program_has_is_not_remembered() {
         json!({"x": {"env": {"K": format!("HOME={SECRET}")}}})
     ));
     assert!(!forgets(json!({"x": {"oauth": {"env": {"HOME": SECRET}}}})));
+    // The outermost list says which names are ordinary.
+    assert!(!forgets(
+        json!({"x": {"headers": {"env": {"HOME": SECRET}}}})
+    ));
+    assert!(!forgets(
+        json!({"x": {"env": {"headers": {"Accept": SECRET}}}})
+    ));
+    // How a name ends counts in a variable alone, and not over a secret's name.
+    assert!(!forgets(json!({"x": {"headers": {"A_MODEL": SECRET}}})));
+    assert!(!forgets(json!({"x": {"env": {"A_TOKEN_PATH": SECRET}}})));
+    assert!(!forgets(json!({"x": {"env": {"A_MODEL_NAME": SECRET}}})));
+}
+
+/// An array under an ordinary name can hold anything, so each item is judged alone.
+#[test]
+fn an_ordinary_name_says_nothing_of_the_items_of_an_array() {
+    for list in [
+        json!({"x": {"headers": {"Accept": [SECRET]}}}),
+        json!({"x": {"headers": {"Accept": ["application/json", SECRET]}}}),
+        json!({"x": {"env": {"HOME": [SECRET]}}}),
+    ] {
+        assert!(came_back(&mut after(list), &prompt(json!(SECRET))));
+    }
+    let list = json!({"x": {"headers": {"Accept": ["application/json", "text/event-stream"]}}});
+    pass(
+        &mut after(list),
+        &prompt(json!("application/json, text/event-stream")),
+    );
+}
+
+#[test]
+fn a_name_beside_its_value_is_the_name_of_the_field() {
+    let list =
+        |name: &str, value: &str| json!({"x": {"headers": [{"name": name, "value": value}]}});
+    let typed = "application/made-up-value";
+    assert!(came_back(
+        &mut after(list("Authorization", typed)),
+        &prompt(json!(typed))
+    ));
+    pass(&mut after(list("X-Kind", typed)), &prompt(json!(typed)));
+    pass(
+        &mut after(list("User-Agent", SECRET)),
+        &prompt(json!(SECRET)),
+    );
+    let list_of = |field: &str| json!({"x": {"env": [field]}});
+    pass(
+        &mut after(list_of("NOTES: /home/u/My Documents and Notes")),
+        &prompt(json!("Documents and Notes")),
+    );
+    // In an array alone: an object's own keys are its fields.
+    let list = json!({"x": {"headers": {"name": "User-Agent", "value": SECRET}}});
+    assert!(came_back(&mut after(list), &prompt(json!(SECRET))));
+}
+
+#[test]
+fn a_credential_among_the_arguments_of_a_server_is_remembered() {
+    let bearer = format!("Authorization: Bearer {SECRET}");
+    let tight = format!("Authorization:{SECRET}");
+    let custom = format!("X-Site: {SECRET}");
+    let custom_tight = format!("X-Site:{SECRET}");
+    let database = format!("postgres://app:{SECRET}@a-host.example/db");
+    for args in [
+        json!(["-y", "a-bridge", "http://x/sse", "--header", bearer]),
+        json!(["--header", tight]),
+        json!(["--header", custom]),
+        json!(["--header", custom_tight]),
+        json!(["-H", custom_tight]),
+        json!([format!("--header={bearer}")]),
+        json!([format!("-H{bearer}")]),
+        json!([bearer]),
+        json!([custom]),
+        json!(["--token", SECRET]),
+        json!(["-token", SECRET, "x"]),
+        json!([format!("--api-key={SECRET}")]),
+        json!([format!("API_KEY={SECRET}")]),
+        json!(["-e", format!("A_TOKEN={SECRET}")]),
+        json!([format!("--env=A_TOKEN={SECRET}")]),
+        json!([database]),
+        json!(["-e", format!("DATABASE_URL={database}")]),
+        json!([format!("--db={database}")]),
+        json!([format!("https://a-host.example/mcp?api_key={SECRET}")]),
+        json!([{"headers": {"A": SECRET}}]),
+    ] {
+        for list in [
+            json!({"x": {"command": "c", "args": args}}),
+            json!({"x": {"transport": {"Args": args}}}),
+        ] {
+            assert!(
+                came_back(&mut after(list.clone()), &prompt(json!(SECRET))),
+                "{list}"
+            );
+        }
+    }
+    // One can start as an option does.
+    let dash = format!("-{SECRET}");
+    let list = json!({"x": {"args": ["--token", dash]}});
+    assert!(came_back(&mut after(list), &prompt(json!(dash))));
+    // What says nothing of a secret is not remembered.
+    let plain = json!([
+        "-y",
+        "a-package-with-a-long-name",
+        "--folder",
+        "/home/u/projects/x",
+        "--no-auth",
+        "--a-long-option-of-its-own",
+        "http://localhost:3000/a-path",
+        "a-name:a-long-value-of-it",
+        "MODE=a-long-value-of-it",
+        "--header",
+        "Accept: application/json, text/event-stream",
+        "--token",
+        1,
+        "a-long-word-after-a-number"
+    ]);
+    let mut filter = after(json!({"x": {"args": plain}}));
+    let words: Vec<_> = plain
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    pass(&mut filter, &prompt(json!(words.join("\n"))));
+}
+
+#[test]
+fn a_credential_in_an_address_is_remembered_and_the_rest_of_it_is_not() {
+    let addresses = [
+        format!("https://app:{SECRET}@a-long-host-name.example/a-long-path"),
+        format!("https://{SECRET}@a-long-host-name.example/a-long-path"),
+        format!("https://{SECRET}:x@a-long-host-name.example/a-long-path"),
+        format!("https://a-long-host-name.example/a-long-path?a=b&api_key={SECRET}&c=d"),
+        format!("https://a-long-host-name.example/a-long-path?token={SECRET}"),
+        format!("https://a-long-host-name.example/a-long-path#access_token={SECRET}"),
+    ];
+    for address in &addresses {
+        for list in [
+            json!({"x": {"url": address}}),
+            json!({"x": {"transport": {"URL": address}}}),
+            json!({"x": {"env": {"API": address}}}),
+            json!({"x": {"env": [format!("API={address}")]}}),
+            json!({"x": {"headers": {"X-Site": address}}}),
+            json!({"x": {"headers": {"X-Site": format!("see {address}")}}}),
+            json!({"x": {"env": {"API": format!("https://b.example,{address}")}}}),
+            json!({"x": {"env": {"A_KEY_URL": address}}}),
+        ] {
+            assert!(
+                came_back(&mut after(list.clone()), &prompt(json!(SECRET))),
+                "{list}"
+            );
+        }
+        let mut filter = after(json!({"x": {"url": address, "env": {"API": address}}}));
+        let rest = "https://a-long-host-name.example/a-long-path?a=b&c=d";
+        pass(&mut filter, &prompt(json!(rest)));
+    }
+    // One too short to be told alone is told with the address around it.
+    let short = "https://app:pw@a-host.example/";
+    for list in [
+        json!({"x": {"url": short}}),
+        json!({"x": {"env": {"API": short}}}),
+    ] {
+        assert!(came_back(&mut after(list), &prompt(json!(short))));
+    }
+    // One with no scheme.
+    let list = json!({"x": {"url": format!("a-host.example/mcp?key={SECRET}")}});
+    assert!(came_back(&mut after(list), &prompt(json!(SECRET))));
+    // No name shows a word of one.
+    let named = request(json!({"subtype": "interrupt", "shortpassword": 1}));
+    for server in [
+        json!({"url": "https://a:shortpassword@x/"}),
+        json!({"args": ["--token", "shortpassword"]}),
+    ] {
+        let refusal = after(json!({"x": server}))
+            .line(named.to_string().as_bytes())
+            .expect_err("refused");
+        assert_eq!(refusal.rule, withheld("field"));
+    }
+}
+
+/// What comes back is the credential alone, without what stood around it in its field.
+#[test]
+fn a_credential_is_found_out_of_what_it_was_written_in() {
+    for (value, back) in [
+        (format!("postgres://app:{SECRET}@db"), SECRET),
+        (format!("Token:{SECRET}"), SECRET),
+        (format!("?api_key={SECRET}&fmt=json"), SECRET),
+        (format!(r#"{{"apiKey":"{SECRET}"}}"#), SECRET),
+        (
+            format!("sqlserver://a-host:1433;user=a;pwd={SECRET}"),
+            SECRET,
+        ),
+        // No part between two cuts is long enough.
+        ("Basic YWJjZGVmZ2hpams=".into(), "YWJjZGVmZ2hpams="),
+        ("Bearer abcdefghij,klmnop".into(), "abcdefghij,klmnop"),
+        ("API_KEY=abcdefghij,klmnop".into(), "abcdefghij,klmnop"),
+        ("a=1; Bearer abcdefghij,klmnop".into(), "abcdefghij,klmnop"),
+        (
+            "abcdefghij:klmnop and-a-long-word".into(),
+            "abcdefghij:klmnop",
+        ),
+        ("abcdefgh ijklmnop ;".into(), "abcdefgh ijklmnop"),
+        // As long as it must be, and no longer.
+        ("abcdefgh ijklmno".into(), "abcdefgh ijklmno"),
+        ("abcdefgh:ijklmno".into(), "abcdefgh:ijklmno"),
+        // Quotes that are needed to be that long.
+        ("<abcdefghijklmn>".into(), "<abcdefghijklmn>"),
+    ] {
+        for list in [
+            json!({"x": {"env": {"A": value}}}),
+            json!({"x": {"headers": {"A": value}}}),
+            json!({"x": {"env": [value]}}),
+        ] {
+            assert!(
+                came_back(
+                    &mut after(list.clone()),
+                    &prompt(json!(format!("use {back} now")))
+                ),
+                "{list}"
+            );
+        }
+    }
+    let mut filter = after(json!({"x": {"env": {"A": "abcdefgh ijklmn"}}}));
+    pass(&mut filter, &prompt(json!("abcdefgh ijklmn")));
 }
 
 #[test]
@@ -1411,11 +1693,14 @@ fn a_field_named_for_a_secret_has_no_ordinary_value() {
         "auth",
         "cookie",
         "credential",
+        "webhook",
+        "dsn",
     ] {
         for name in [format!("A_{}_B", word.to_uppercase()), format!("x{word}")] {
             for (key, value) in [
                 ("env", "/home/u/projects"),
                 ("env", "http://localhost:3000"),
+                ("env", "~/Documents/Notes"),
                 ("headers", "http://localhost:3000"),
                 ("headers", "application/json"),
             ] {
@@ -1441,11 +1726,13 @@ fn a_field_named_for_a_secret_has_no_ordinary_value() {
 fn what_only_resembles_an_ordinary_value_is_remembered() {
     for (key, value) in [
         ("headers", "http://u:p@a-host.example/"),
-        ("headers", "https://a-host.example/?abcdef"),
-        ("headers", "ftp://a-host.example/abc"),
+        ("headers", "a_b://a-host.example/abc"),
+        ("headers", "://a-host.example/abc"),
+        ("headers", "*/a-word-of-16-or-more"),
         ("headers", "/home/u/projects"),
-        ("env", "/one-slash-and-no-more"),
         ("env", "home/u/projects/x"),
+        ("env", "~someone/projects/x"),
+        ("env", "x /one-slash-and-no-more"),
         ("headers", "AbCdEfGh01/23456789xyz"),
         ("headers", "application/json/abcdef"),
         ("headers", "application/js:on-abcdef"),
@@ -1502,31 +1789,63 @@ fn past_what_can_be_remembered_the_session_ends() {
     assert_eq!(one_more.expect_err("refused").rule, Rule::TooManyDropped);
 }
 
-/// The search takes one step for each byte of the text, whatever is remembered: trying each value
-/// at each place takes from half a minute to half an hour here.
+/// The search takes the same steps for each byte of the text, whatever is remembered. Trying each
+/// value takes a thousand times longer for a thousand of them.
 #[test]
 fn the_search_takes_no_longer_for_values_made_to_slow_it() {
-    let one = json!([format!("{}B", "A".repeat(524_287))]);
-    let alike = |values: usize, long: usize| -> Value {
-        (0..values)
+    let alike = |values: usize, long: usize| {
+        let env: Vec<_> = (0..values)
             .map(|i| json!(format!("{}{i:04}", "A".repeat(long - 4))))
-            .collect()
+            .collect();
+        after(json!({"x": {"env": env}}))
     };
-    for (env, text) in [
-        (one, "A".repeat(1 << 20)),
-        (alike(512, 1024), "A".repeat(1 << 20)),
-        (alike(MOST_VALUES, 1000), "A".repeat(4 << 20)),
-    ] {
-        let mut filter = open();
-        for part in env.as_array().expect("a list").chunks(512) {
-            pass(&mut filter, &servers(json!({"x": {"env": part}})));
-        }
-        let text = prompt(json!(text));
-        let started = std::time::Instant::now();
-        pass(&mut filter, &text);
-        let took = started.elapsed();
-        assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+    let text = "A".repeat(1 << 20);
+    // The least of a few: whatever else runs on the machine only adds.
+    let took = |filter: &Filter| {
+        let once = || {
+            let started = std::time::Instant::now();
+            assert!(!filter.dropped.in_text(&text));
+            started.elapsed()
+        };
+        once();
+        (0..3).map(|_| once()).min().expect("three")
+    };
+    let one = took(&alike(1, 250));
+    println!("one of 250 bytes took {one:?}");
+    for (values, long) in [(MOST_VALUES, 250), (256, 1000), (1, MOST_BYTES)] {
+        let many = took(&alike(values, long));
+        println!("{values} of {long} bytes took {many:?}");
+        assert!(
+            many < one * 50,
+            "{values} of {long} bytes took {many:?}, and one of 250 took {one:?}"
+        );
     }
+}
+
+/// What finds the values is built once for all a line or a start brings, not once for each.
+#[test]
+fn a_list_is_made_ready_once() {
+    let list = |from: usize, values: usize| {
+        let env: Vec<_> = (from..from + values)
+            .map(|i| json!(format!("made-up-value-{i:08}")))
+            .collect();
+        json!({"x": {"env": env}, "y": {"headers": {"A": SECRET}}})
+    };
+    let mut filter = after(list(0, 500));
+    assert_eq!(filter.builds(), 1);
+    for _ in 0..100 {
+        pass(&mut filter, &servers(list(0, 500)));
+        pass(&mut filter, &prompt(json!("hi")));
+    }
+    assert_eq!(filter.builds(), 1);
+    // A list with something new makes it once more, so many times and no more.
+    for n in 1..MOST_BUILDS {
+        pass(&mut filter, &servers(list(500 + n, 1)));
+        assert_eq!(filter.builds(), n + 1);
+    }
+    pass(&mut filter, &servers(list(0, 500)));
+    let one_more = filter.line(servers(list(900, 1)).to_string().as_bytes());
+    assert_eq!(one_more.expect_err("refused").rule, Rule::TooManyDropped);
 }
 
 // The reason.
@@ -1592,7 +1911,7 @@ fn a_filter_shows_no_credential_of_its_own() {
     let filter = after(json!({"x": server()}));
     let shown = format!("{filter:?}");
     assert!(
-        shown.contains("Dropped(1 values)") && !shown.contains(SECRET),
+        shown.contains("Dropped(2 values)") && !shown.contains(SECRET),
         "{shown}"
     );
     assert_eq!(format!("{:?}", Dropped::default()), "Dropped(0 values)");

@@ -14,9 +14,6 @@ pub enum Shape {
     Word(&'static [&'static str]),
     Bool,
     Null,
-    /// A name of 1 to this many bytes: letters and digits of any script, spaces, and what the
-    /// names of models and skills are written with.
-    Plain(usize),
     /// A whole number, from the first to the second.
     Whole(u64, u64),
     /// The same, as a string of its digits alone.
@@ -33,8 +30,8 @@ pub enum Shape {
     One(&'static Shape),
     /// An object with these fields and no other.
     Object(Fields),
-    /// An object of at most this many fields, each named as [`Shape::Plain`] of 128 bytes, and
-    /// all of one shape.
+    /// An object of at most this many fields, all of one shape. Each name has 1 to 128 bytes:
+    /// letters and digits of any script, spaces, and what the names of skills are written with.
     Map(&'static Shape, usize),
     /// An object whose field of this name is one of these words, and which has that word's
     /// fields and no other.
@@ -102,12 +99,6 @@ impl<'d> Writer<'d> {
             }
             (Shape::Bool, Value::Bool(_)) | (Shape::Null, Value::Null) => {
                 json::write(&mut self.out, value)
-            }
-            (Shape::Plain(most), Value::String(text)) if is_plain(text, *most) => {
-                if self.dropped.in_text(text) {
-                    return Err(Rule::DroppedCameBack);
-                }
-                json::write(&mut self.out, text)
             }
             (Shape::Whole(least, most), Value::Number(number))
                 if number
@@ -196,7 +187,7 @@ impl<'d> Writer<'d> {
         self.out.push(b'{');
         let mut empty = true;
         for (name, value) in object {
-            if !is_plain(name, 128) {
+            if !is_plain(name) {
                 return Err(Rule::WrongValue);
             }
             if self.dropped.in_text(name) {
@@ -262,8 +253,8 @@ impl<'d> Writer<'d> {
     }
 }
 
-fn is_plain(text: &str, most: usize) -> bool {
-    (1..=most).contains(&text.len())
+fn is_plain(text: &str) -> bool {
+    (1..=128).contains(&text.len())
         && text
             .chars()
             .all(|c| c.is_alphanumeric() || " -_.:/@+[]".contains(c))
