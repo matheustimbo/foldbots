@@ -934,9 +934,18 @@ async fn the_contracts_own_client_ends_in_the_same_state() {
 
 #[tokio::test]
 async fn every_command_the_contract_refuses_closes_the_connection_without_a_reply() {
-    let world = World::new().await;
     let manifest = read_json(&contract().join("must-reject/manifest.json"));
     let cases = manifest["cases"].as_object().expect("cases");
+    // The service gives a seat back only once the kernel has the client's last packet, which a busy
+    // machine delivers late. So there is a seat for every connection this test makes.
+    let seats = cases.len() + 1;
+    let limits = Limits {
+        connections: seats,
+        connections_per_client: seats,
+        hello_within: HANG,
+        ..Limits::default()
+    };
+    let world = World::with(seed(), limits, Timing::default()).await;
     let mut sent = 0;
     for (name, case) in cases {
         // The others are frames the service sends, not reads.
