@@ -43,7 +43,9 @@
 //! - What follows `--no-` and one word, as in `--no-auth`: it turns something off.
 //! - Under the name of a key alone, such as `--ssh-key` or `API_KEY_ENV`, the path of the file that
 //!   holds it, or the name of the variable that does, which itself is a secret's name in capitals.
-//!   Not in a header, which is sent as it is.
+//!   Under any secret's name that ends by saying a variable follows, such as `--token-env` or
+//!   `--password-env-var`, the name of that variable. Under `--token` alone it is remembered: a
+//!   weak token may be written so. None of it in a header, which is sent as it is.
 //!
 //! The credentials of an address in one of these, named above, are remembered all the same. And
 //! none of these holds below `oauth`. For the value of a secret's name only the last does, and a
@@ -64,6 +66,11 @@
 //! - A secret under an ordinary name, such as `Host`, `Origin`, `PATH`, `HOME`, `TMPDIR`,
 //!   `NODE_ENV`, `OPENAI_MODEL` or `AWS_PROFILE`.
 //! - `command`, and an argument in no form named above, such as `-u name:password`.
+//! - A key that reads as the path of its file: base64 that starts with `/`, has another and no `+`
+//!   or `=`, and mostly by chance has no digit. Of random ones that start with `/`, 4 in 10,000 of
+//!   40 letters and 1 in 100 of 20 do.
+//! - A key that reads as the name of a variable: capitals and digits with a `_` between, one run of
+//!   which ends as a word of [`SECRET_WORDS`] does, such as `KEY`.
 //!
 //! # What it takes for a credential and is none
 //!
@@ -388,10 +395,11 @@ impl<'a> Place<'a> {
 
     /// Whether `value`, under `name`, only says where a secret is.
     fn points(self, name: &str, value: &str) -> bool {
-        is_file(name, value)
-            || (self.source != "headers"
-                && names_a_key(name)
-                && (is_key_path(value) || is_key_variable(value)))
+        let is_said = || {
+            (names_a_key(name) && (is_key_path(value) || is_secret_variable(value)))
+                || (names_a_variable(name) && is_secret_variable(value))
+        };
+        is_file(name, value) || (self.source != "headers" && is_said())
     }
 
     /// Whether `value`, a whole value of this place, is a path, whatever follows its start.
@@ -933,27 +941,58 @@ fn names_a_key(name: &str) -> bool {
     names_a_secret(name) && !has_word(name, other)
 }
 
+/// Whether `name` says that its value is the name of a variable: `--token-env`, `API_KEY_ENV_VAR`.
+fn names_a_variable(name: &str) -> bool {
+    let words = apart(name);
+    let mut words = words.split_ascii_whitespace().rev();
+    match words.next() {
+        Some("env" | "envvar") => true,
+        Some("var") => words.next() == Some("env"),
+        _ => false,
+    }
+}
+
 /// Whether `value` is the path of a file in a folder. Base64 may start with `/` too, and it has a
-/// `+` or a `=`, or a long run of letters of both cases and digits.
+/// `+` or a `=`, or a long run of letters of both cases and digits, or, with its slashes close
+/// together, many a change between the three.
 fn is_key_path(value: &str) -> bool {
-    let random = |name: &str| {
-        let has = |is: fn(&u8) -> bool| name.as_bytes().iter().any(is);
-        name.len() >= SHORTEST
-            && has(u8::is_ascii_uppercase)
-            && has(u8::is_ascii_lowercase)
-            && has(u8::is_ascii_digit)
+    let has_all = |text: &str| {
+        let has = |is: fn(&u8) -> bool| text.as_bytes().iter().any(is);
+        has(u8::is_ascii_uppercase) && has(u8::is_ascii_lowercase) && has(u8::is_ascii_digit)
     };
+    let random = |name: &str| name.len() >= SHORTEST && has_all(name);
     after_root(value).is_some_and(|rest| {
         rest.contains('/')
             && rest
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"/-_.".contains(&b))
             && !rest.split('/').any(random)
+            && !(has_all(rest) && changes_often(rest))
     })
 }
 
+/// Whether one in five or more of the pairs of letters or digits side by side in `text` are of two
+/// kinds: capitals, small letters and digits. A small letter after a capital is how a word starts
+/// and does not count. In random text it is over two in five.
+fn changes_often(text: &str) -> bool {
+    let kind = |b: u8| match b {
+        b'A'..=b'Z' => Some(0),
+        b'a'..=b'z' => Some(1),
+        b'0'..=b'9' => Some(2),
+        _ => None,
+    };
+    let (mut pairs, mut changes) = (0, 0);
+    for (this, next) in text.bytes().zip(text.bytes().skip(1)) {
+        if let (Some(this), Some(next)) = (kind(this), kind(next)) {
+            pairs += 1;
+            changes += usize::from(this != next && (this, next) != (0, 1));
+        }
+    }
+    changes * 5 >= pairs
+}
+
 /// Whether `value` is the name of a variable that holds a secret, in capitals: `ANTHROPIC_API_KEY`.
-fn is_key_variable(value: &str) -> bool {
+fn is_secret_variable(value: &str) -> bool {
     let word = |word: &str| {
         !word.is_empty()
             && word

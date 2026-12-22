@@ -1843,6 +1843,12 @@ fn the_path_and_the_variable_of_a_key_are_not_remembered() {
         ("api-key-env", variable),
         ("api-key", variable),
         ("keys", "/etc/a-service/keys.json"),
+        ("ssh-key", "/Users/me/.ssh/id_ed25519"),
+        ("tls-key", "/home/u/MyAppKeys/ServerKey2.pem"),
+        // The name says it is a variable that follows.
+        ("token-env", "GITLAB_ACCESS_TOKEN"),
+        ("token-env-var", "GITLAB_ACCESS_TOKEN"),
+        ("password-env", "A_DATABASE_PASSWORD"),
     ] {
         let upper = name.replace('-', "_").to_uppercase();
         for server in [
@@ -1873,6 +1879,14 @@ fn the_path_and_the_variable_of_a_key_are_not_remembered() {
         ("api-key", "ONEWORDTHATENDSINKEY"),
         ("api-key", "anthropic_api_key"),
         ("api-key", "_ANTHROPIC__API_KEY"),
+        // Random, though each run between two slashes is short.
+        ("ssh-key", "/aB3dEf/5gH7iJ2k/Lm4NoP6/qR8sT0uV"),
+        ("ssh-key", "/x7Kq/2mP9vB/c4Tz8Wd/Rf5Yh1Ng"),
+        // The name says a variable follows, and what does is not the name of a secret's.
+        ("token-env", "ghp_aB3dEf5gH7iJ2kLm4NoP6"),
+        ("token-env", "SOME_WORDS_IN_CAPITALS"),
+        ("token-env", path),
+        ("token-environment-id", variable),
         // Not a key alone.
         ("password", path),
         ("token", path),
