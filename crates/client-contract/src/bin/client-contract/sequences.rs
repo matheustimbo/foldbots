@@ -1106,8 +1106,9 @@ mod tests {
     }
 
     /// A state read after the first repeats the read marker the run left: the one of the read
-    /// before it, or of an `unreadChanged` since. No run moves the marker out of the client's
-    /// sight.
+    /// before it, or of an `unreadChanged` since. This holds for these recordings, where no run
+    /// moves the marker out of the client's sight; the contract itself allows it, as when
+    /// another client marks as read while this one is away.
     #[test]
     fn every_state_read_holds_the_read_marker_the_run_left() {
         let mut checked = 0;
