@@ -1,5 +1,5 @@
-//! The commands of `foldbots-central` that ask a running service over its control
-//! socket: `pair`, `devices` and `remove`.
+//! The commands that ask a running service over its control socket: `pair`, `devices` and `remove`.
+//! Every program that calls [`run`](crate::run) has them, and they name it as it named itself.
 
 use crate::config::{Config, ConfigError};
 use crate::control::{Order, SOCKET_NAME, Told};
@@ -11,13 +11,14 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 
-pub const USAGE: &str = "       foldbots-central pair --config <absolute path>
-       foldbots-central devices --config <absolute path>
-       foldbots-central remove <id> | --all --config <absolute path>";
+/// The commands, each without the program before it and `--config` behind it.
+pub const USAGE: [&str; 3] = ["pair", "devices", "remove <id> | --all"];
 
 /// A command for a running service, as the command line gave it.
 #[derive(Debug)]
 pub struct Asked {
+    /// What the owner types to run this program.
+    program: String,
     config: PathBuf,
     order: Order,
 }
@@ -28,8 +29,12 @@ pub enum AskError {
     Config(#[from] ConfigError),
     #[error(transparent)]
     NotPrivate(#[from] NotPrivate),
-    #[error("no service answers at {0}. Start it first: foldbots-central --config {1}")]
-    NotRunning(PathBuf, PathBuf),
+    #[error("no service answers at {socket}. Start it first: {program} --config {config}")]
+    NotRunning {
+        socket: PathBuf,
+        program: String,
+        config: PathBuf,
+    },
     #[error("the control socket: {0}")]
     Socket(io::Error),
     #[error("the service closed the call: it is stopping, or has too many callers")]
@@ -47,8 +52,8 @@ pub enum AskError {
     TooManyDevices,
     #[error("too many links in a minute. Wait, and run the command again")]
     TooManyLinks,
-    #[error("no device has this id. See them with: foldbots-central devices")]
-    NotFound,
+    #[error("no device has this id. See them with: {0} devices")]
+    NotFound(String),
     #[error("the service could not do it: its store failed, and it said why where it runs")]
     Failed,
     #[error("the output: {0}")]
@@ -57,7 +62,7 @@ pub enum AskError {
 
 /// Reads the command line. None when it names none of these commands, `Some(None)` when it names one
 /// and says it wrong.
-pub fn asked(given: &[OsString]) -> Option<Option<Asked>> {
+pub fn asked(program: &str, given: &[OsString]) -> Option<Option<Asked>> {
     let name = given.iter().enumerate().find_map(|(at, arg)| {
         let is_value = at > 0 && given[at - 1] == "--config";
         let name = arg.to_str().filter(|_| !is_value)?;
@@ -65,10 +70,10 @@ pub fn asked(given: &[OsString]) -> Option<Option<Asked>> {
             .contains(&name)
             .then_some(name)
     })?;
-    Some(parse(name, given))
+    Some(parse(program, name, given))
 }
 
-fn parse(name: &str, given: &[OsString]) -> Option<Asked> {
+fn parse(program: &str, name: &str, given: &[OsString]) -> Option<Asked> {
     let (mut config, mut all, mut words) = (None, false, vec![]);
     let mut given = given.iter();
     while let Some(arg) = given.next() {
@@ -90,6 +95,7 @@ fn parse(name: &str, given: &[OsString]) -> Option<Asked> {
     };
     debug_assert_eq!(words[0], name);
     Some(Asked {
+        program: program.to_owned(),
         config: config?,
         order,
     })
@@ -146,19 +152,24 @@ impl Asked {
     }
 
     fn not_running(&self, socket: PathBuf) -> AskError {
-        AskError::NotRunning(socket, self.config.clone())
+        AskError::NotRunning {
+            socket,
+            program: self.program.clone(),
+            config: self.config.clone(),
+        }
     }
 
     fn finish(&self, told: Told, out: &mut dyn Write) -> Result<(), AskError> {
+        let program = &self.program;
         let said = match told {
             Told::Used { client_id, name } => format!(
-                "Authorised: {}. If this was not you: foldbots-central remove {} --config {}\n",
+                "Authorised: {}. If this was not you: {program} remove {} --config {}\n",
                 shown(name.as_str()),
                 shown(&client_id.0),
                 self.config.display(),
             ),
             Told::Devices { devices } if devices.is_empty() => {
-                "No device is authorised yet. Let one in with: foldbots-central pair\n".into()
+                format!("No device is authorised yet. Let one in with: {program} pair\n")
             }
             Told::Devices { devices } => devices.iter().map(|d| line(d, &devices)).collect(),
             Told::Removed { devices } if devices.is_empty() => "There was no device.\n".into(),
@@ -171,7 +182,7 @@ impl Asked {
             Told::Replaced => return Err(AskError::Replaced),
             Told::TooManyDevices => return Err(AskError::TooManyDevices),
             Told::TooManyLinks => return Err(AskError::TooManyLinks),
-            Told::NotFound => return Err(AskError::NotFound),
+            Told::NotFound => return Err(AskError::NotFound(program.clone())),
             Told::Failed => return Err(AskError::Failed),
             Told::Link { .. } => return Err(AskError::Unknown),
         };
@@ -265,7 +276,8 @@ mod tests {
 
     #[test]
     fn a_command_line_is_read_whole_or_not_at_all() {
-        let order = |line: &str| asked(&args(line)).map(|a| a.map(|a| format!("{:?}", a.order)));
+        let order =
+            |line: &str| asked("central", &args(line)).map(|a| a.map(|a| format!("{:?}", a.order)));
         let is = |line, wanted: &str| assert_eq!(order(line), Some(Some(wanted.into())), "{line}");
         is("pair --config /c", "Pair");
         is("--config /c devices", "Devices");

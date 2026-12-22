@@ -185,6 +185,81 @@ async fn a_service_that_cannot_have_its_control_socket_does_not_start() {
     assert_eq!(kept, "theirs");
 }
 
+/// The socket comes before the store's file, so a refusal leaves a store as an older build left it, and
+/// applies nothing of a new list.
+#[tokio::test]
+async fn a_service_refused_its_control_socket_did_not_touch_the_store() {
+    let install = Install::new();
+    let store = install.store();
+    let folder = store.parent().expect("a folder");
+    let own = PermissionsExt::from_mode(0o700);
+    std::fs::create_dir(folder).expect("made");
+    std::fs::set_permissions(folder, own).expect("chmod");
+    std::fs::write(socket(&install), "theirs").expect("written");
+    let (ok, complaint) = install.refused(&[]).await;
+    assert!(!ok && complaint.contains("control socket"), "{complaint}");
+    assert!(!store.exists(), "it made a store");
+
+    std::fs::remove_file(socket(&install)).expect("removed");
+    let mut service = install.start(&[]).await;
+    service.signal(Signal::TERM);
+    soon(service.child.wait()).await.expect("ended");
+    std::fs::write(socket(&install), "theirs").expect("written");
+    let before = files(folder);
+    let look = json!({ "shape": "cat", "color": "mint", "eyes": "round", "mouth": "smile",
+                       "cheek": "freckles", "temperament": "curious" });
+    let mut config: serde_json::Value = serde_json::from_str(&config_of(&store)).expect("json");
+    config["bots"] = json!([{ "id": "lia", "name": "Lia", "role": "Helps", "look": look }]);
+    install.write_config(&config.to_string(), 0o600);
+    for lab in [&[][..], &["--lab"]] {
+        let (ok, complaint) = install.refused(lab).await;
+        assert!(!ok && complaint.contains("control socket"), "{complaint}");
+        assert!(files(folder) == before, "it changed the store");
+    }
+}
+
+/// Every refusal that comes once the socket is there takes it away, but for one of another service.
+#[tokio::test]
+async fn a_start_that_is_refused_later_leaves_no_socket() {
+    let install = Install::new();
+    let with = |port: u16, bots: serde_json::Value| {
+        let mut config: serde_json::Value =
+            serde_json::from_str(&config_of(&install.store())).expect("json");
+        config["listen"] = json!(format!("127.0.0.1:{port}"));
+        if !bots.is_null() {
+            config["bots"] = bots;
+        }
+        install.write_config(&config.to_string(), 0o600);
+    };
+    let bot = |id: &str| {
+        json!([{ "id": id, "name": "Lia", "role": "Helps",
+                 "look": { "shape": "cat", "color": "mint", "eyes": "round", "mouth": "smile",
+                           "cheek": "freckles", "temperament": "curious" } }])
+    };
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = taken.local_addr().expect("an address").port();
+    for (port, bots, why) in [
+        (port, bot("lia"), "cannot listen"),
+        (0, bot("LIA"), "only in its capitals"),
+        (0, json!(null), "put the list back"),
+    ] {
+        with(port, bots);
+        let (ok, complaint) = install.refused(&[]).await;
+        assert!(!ok && complaint.contains(why), "{complaint}");
+        assert!(!socket(&install).exists(), "{why}: it left its socket");
+    }
+
+    with(0, bot("lia"));
+    let _service = install.start(&[]).await;
+    let (ok, complaint) = install.refused(&[]).await;
+    assert!(!ok && !complaint.contains("control socket"), "{complaint}");
+    let listed = run(&install, &["devices"]).await;
+    assert!(
+        listed.status.success(),
+        "the second took the first one's socket"
+    );
+}
+
 /// `main` started with such a folder, so the refusal says what to do, and that is enough.
 #[tokio::test]
 async fn a_store_below_a_folder_open_to_others_is_refused_with_what_to_do() {

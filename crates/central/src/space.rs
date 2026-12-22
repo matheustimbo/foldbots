@@ -365,6 +365,25 @@ impl<'a> Tx<'a> {
             .optional()
     }
 
+    /// Every bot of the space, in the order they came.
+    pub fn bot_ids(&self) -> Sql<Vec<BotId>> {
+        self.sql
+            .prepare("SELECT bot_id FROM bots ORDER BY ord")?
+            .query_map([], |r| Ok(BotId(r.get(0)?)))?
+            .collect()
+    }
+
+    /// The channels a bot is in, in the order they came.
+    pub fn channels_of(&self, bot: &BotId) -> Sql<Vec<ChannelId>> {
+        self.sql
+            .prepare(
+                "SELECT channel_id FROM channels JOIN channel_bots USING (channel_id)
+                 WHERE bot_id = ?1 ORDER BY channels.ord",
+            )?
+            .query_map([&bot.0], |r| Ok(ChannelId(r.get(0)?)))?
+            .collect()
+    }
+
     // ---------- the reads ----------
 
     pub fn state(&self) -> Sql<StateRead> {
@@ -653,7 +672,7 @@ pub(crate) fn summary(request: &BotRequest, place: RequestPlace) -> RequestSumma
 }
 
 /// One line that says something: no character Unicode breaks a line at, and not blank.
-fn is_one_line(text: &str) -> bool {
+pub(crate) fn is_one_line(text: &str) -> bool {
     let breaks = |c| matches!(c, '\n'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}');
     !text.contains(breaks) && !is_blank(text)
 }
