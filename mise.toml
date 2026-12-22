@@ -32,7 +32,7 @@ description = "Download and verify the pinned stable T3 Code into .cache/t3/"
 run = "scripts/fetch-t3.sh"
 
 [tasks.contract]
-description = "Contract tests against real T3 Code servers (stable from .cache, installed from PATH)"
+description = "Contract tests against real T3 Code servers (the pinned stable from .cache; FOLDBOTS_CONTRACT_INSTALLED=1 adds the `t3` in PATH)"
 run = "scripts/contract.sh"
 
 [tasks.gitfilter]

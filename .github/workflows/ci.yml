@@ -43,9 +43,10 @@ jobs:
   adapter-contract:
     name: Adapter contract against stable T3 Code
     runs-on: ubuntu-24.04
-    # A server that never gets ready costs each of the 20 tests 60 s, and the failure details print
-    # only once all of them end. This leaves room for that and a cold build.
-    timeout-minutes: 30
+    # A server that never gets ready costs each test 60 s, one after the other, and the failure
+    # details print only once all of them end. With 39 tests this leaves room for that and a cold
+    # build; more tests than 45 need more.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

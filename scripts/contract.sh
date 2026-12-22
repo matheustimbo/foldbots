@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2329 # The cleanup functions run from the EXIT trap, which shellcheck does not follow.
 # Runs the adapter's contract tests against real T3 Code servers.
-# T3_BINS is a comma-separated list of label=path. By default it is the pinned stable
-# binary from .cache/ and the `t3` found in PATH.
+# T3_BINS is a comma-separated list of label=path. By default it is the pinned stable binary from
+# .cache/ alone; see scripts/contract-bins.sh.
 # Every lab lives under one fresh directory. When the script ends, by success, failure, Ctrl-C,
 # or SIGTERM, it stops every process that names that directory, unmounts what is mounted under it,
 # and removes it. A run that ended on its own and still left something fails.
@@ -35,15 +35,7 @@ unshare -Urm true 2>/dev/null || {
   exit 1
 }
 
-if [ -z "${T3_BINS:-}" ]; then
-  stable="$(scripts/fetch-t3.sh)"
-  T3_BINS="stable=${stable}"
-  if installed="$(command -v t3)"; then
-    T3_BINS="${T3_BINS},installed=${installed}"
-  else
-    echo "no \`t3\` in PATH. Running against the stable binary only." >&2
-  fi
-fi
+T3_BINS="$(scripts/contract-bins.sh)"
 export T3_BINS
 
 if command -v fusermount3 >/dev/null; then fusermount=fusermount3; else fusermount=fusermount; fi
