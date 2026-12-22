@@ -5,11 +5,69 @@
 
 mod support;
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use broker::Imported;
+use gitferry::limits::GRACE;
 use gitferry::{Caller, Error, Limits};
 use support::Lab;
+
+/// How long, in seconds, a wrapped git holds when nothing stops it. Far past every deadline here,
+/// so a call that returns sooner stopped it.
+const HOLD: u64 = 120;
+
+/// The owner's time in the tests that meet a deadline inside it.
+const OWNER_TIME: Duration = Duration::from_secs(3);
+
+/// Makes `attempt` with more and more time for the checks until it reaches the step under test.
+/// The checks run many gits, and how long those take is the machine's business: an attempt whose
+/// deadline came before the step shows nothing about it, and returns `None`.
+fn once_reached<T>(attempt: impl Fn(Duration) -> Option<T>) -> T {
+    (1..=6)
+        .find_map(|doubled| attempt(Duration::from_secs(1 << doubled)))
+        .expect("no attempt reached the step under test")
+}
+
+/// Imports `work` with `checks` before the owner's time. `None` when the call ended before a
+/// wrapped git made `mark`; it must have failed then, with the ref unset.
+fn import_past(
+    lab: &mut Lab,
+    checks: Duration,
+    mark: &Path,
+) -> Option<(Result<Imported, Error>, Duration)> {
+    lab.limits = Limits {
+        owner_time: OWNER_TIME,
+        import_time: Duration::from_secs(600),
+        ..lab.limits
+    };
+    let started = Instant::now();
+    let caller = Caller::until(started + checks + OWNER_TIME);
+    let result = lab.import_with("green", "work", false, &caller);
+    let took = started.elapsed();
+    if mark.exists() {
+        return Some((result, took));
+    }
+    assert!(
+        matches!(result, Err(Error::Deadline | Error::Failed(_))),
+        "{result:?}"
+    );
+    assert_eq!(lab.imported("work"), None);
+    None
+}
+
+/// Makes `caller` leave once a wrapped git made `mark`, or after [`HOLD`] without it.
+fn leave_at(caller: &Caller, mark: PathBuf) -> std::thread::JoinHandle<()> {
+    let flag = caller.cancel.clone();
+    let give_up = Instant::now() + Duration::from_secs(HOLD);
+    std::thread::spawn(move || {
+        while !mark.exists() && Instant::now() < give_up {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        flag.store(true, Ordering::SeqCst);
+    })
+}
 
 /// A wrapped git that sleeps `seconds` first when its arguments hold `word`.
 fn slow_at(lab: &mut Lab, word: &str, seconds: u32) {
@@ -36,21 +94,22 @@ fn stays_untouched(
 fn a_caller_that_leaves_during_the_checks_gets_nothing_landed() {
     let mut lab = Lab::new();
     lab.bot_commit("work", &[("a", b"a\n")]);
-    slow_at(&mut lab, "fsck", 5);
+    let mark = lab.root.join("checking");
+    lab.wrap_git(&format!(
+        "case \" $* \" in *\" fsck \"*) : > '{}'; sleep {HOLD} ;; esac",
+        mark.display()
+    ));
     let before = lab.snapshot();
     let store = lab.owner_store_files();
     let caller = lab.caller();
-    let flag = caller.cancel.clone();
-    let leaving = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(500));
-        flag.store(true, Ordering::SeqCst);
-    });
+    let leaving = leave_at(&caller, mark);
     let started = Instant::now();
     let result = lab.import_with("green", "work", false, &caller);
+    let took = started.elapsed();
     leaving.join().expect("thread");
     assert!(matches!(result, Err(Error::Deadline)), "{result:?}");
     assert!(
-        started.elapsed() < Duration::from_secs(4),
+        took < Duration::from_secs(HOLD),
         "the check was not stopped"
     );
     stays_untouched(&lab, &before, &store);
@@ -104,61 +163,59 @@ fn the_owners_store_refusing_the_objects_is_a_refusal_that_leaves_nothing() {
 
 #[test]
 fn a_receive_past_the_deadline_leaves_nothing_in_the_store() {
-    let mut lab = Lab::new();
-    lab.bot_commit("work", &[("a", b"a\n")]);
-    // The receive is stopped at the deadline: asked to end, then killed.
-    lab.wrap_git(
-        "case \" $* \" in *\" index-pack \"*) trap '' TERM; sleep 20 & wait; sleep 20 ;; esac",
-    );
-    lab.limits = Limits {
-        owner_time: Duration::from_secs(3),
-        ..lab.limits
-    };
-    let before = lab.snapshot();
-    let store = lab.owner_store_files();
-    let started = Instant::now();
-    let caller = Caller::until(started + Duration::from_secs(5));
-    let result = lab.import_with("green", "work", false, &caller);
-    let took = started.elapsed();
-    assert!(matches!(result, Err(Error::Deadline)), "{result:?}");
-    assert!(
-        took >= Duration::from_secs(7) && took < Duration::from_secs(12),
-        "asked to end at the deadline, killed after the grace: {took:?}"
-    );
-    assert!(lab.owner_locks().is_empty(), "{:?}", lab.owner_locks());
-    stays_untouched(&lab, &before, &store);
+    once_reached(|checks| {
+        let mut lab = Lab::new();
+        lab.bot_commit("work", &[("a", b"a\n")]);
+        // The receive is stopped at the deadline: asked to end, then killed.
+        let mark = stalled_at(&mut lab, "index-pack");
+        let before = lab.snapshot();
+        let store = lab.owner_store_files();
+        let (result, took) = import_past(&mut lab, checks, &mark)?;
+        assert!(matches!(result, Err(Error::Deadline)), "{result:?}");
+        assert!(
+            took >= checks + OWNER_TIME + GRACE && took < Duration::from_secs(HOLD),
+            "asked to end at the deadline, killed after the grace: {took:?}"
+        );
+        assert!(lab.owner_locks().is_empty(), "{:?}", lab.owner_locks());
+        stays_untouched(&lab, &before, &store);
+        Some(())
+    });
 }
 
-/// A wrapped git whose `update-ref` ignores the ask to end and is killed before it starts.
-fn stalled_update(lab: &mut Lab) {
-    lab.wrap_git(
-        "case \" $* \" in *\" update-ref \"*) trap '' TERM; sleep 20 & wait; sleep 20 ;; esac",
-    );
-    lab.limits = Limits {
-        owner_time: Duration::from_secs(3),
-        ..lab.limits
-    };
+/// A wrapped git whose `command` ignores the ask to end and is killed before it starts. Returns
+/// the file it makes once it ignores it.
+fn stalled_at(lab: &mut Lab, command: &str) -> PathBuf {
+    let mark = lab.root.join("stalled");
+    lab.wrap_git(&format!(
+        "case \" $* \" in *\" {command} \"*) trap '' TERM; : > '{}'; sleep {HOLD} ;; esac",
+        mark.display()
+    ));
+    mark
 }
 
 #[test]
 fn an_update_past_the_deadline_after_the_store_received_is_not_nothing_changed() {
-    let mut lab = Lab::new();
-    lab.bot_commit("work", &[("a", b"a\n")]);
-    stalled_update(&mut lab);
-    let store = lab.owner_store_files();
-    let caller = Caller::until(Instant::now() + Duration::from_secs(5));
-    let result = lab.import_with("green", "work", false, &caller);
-    assert!(matches!(result, Err(Error::Failed(_))), "{result:?}");
-    assert_ne!(lab.owner_store_files(), store, "the pack is in the store");
-    assert!(lab.charged() > 0);
-    assert!(lab.owner_locks().is_empty(), "{:?}", lab.owner_locks());
-    assert_eq!(lab.imported("work"), None);
+    once_reached(|checks| {
+        let mut lab = Lab::new();
+        lab.bot_commit("work", &[("a", b"a\n")]);
+        let mark = stalled_at(&mut lab, "update-ref");
+        let store = lab.owner_store_files();
+        let (result, _) = import_past(&mut lab, checks, &mark)?;
+        assert!(matches!(result, Err(Error::Failed(_))), "{result:?}");
+        assert_ne!(lab.owner_store_files(), store, "the pack is in the store");
+        assert!(lab.charged() > 0);
+        assert!(lab.owner_locks().is_empty(), "{:?}", lab.owner_locks());
+        assert_eq!(lab.imported("work"), None);
+        Some(())
+    });
 }
 
 /// A wrapped git whose `update-ref` is made by a real git that takes the ref's lock and is then
 /// stopped (`SIGSTOP`), like a git in a call the kernel does not return from: the ask to end
-/// waits, the kill does not, and the lock stays (exp3/lock-files-2.56.1.log).
-fn update_killed_holding_the_lock(lab: &mut Lab) {
+/// waits, the kill does not, and the lock stays (exp3/lock-files-2.56.1.log). Returns the file it
+/// makes once the lock is held.
+fn update_killed_holding_the_lock(lab: &mut Lab) -> PathBuf {
+    let mark = lab.root.join("holding");
     let fifo = lab.root.join("update-in");
     lab.wrap_git(&format!(
         "case \" $* \" in *\" update-ref \"*)
@@ -172,25 +229,26 @@ fn update_killed_holding_the_lock(lab: &mut Lab) {
            printf 'start\\nupdate %s %s %s\\nprepare\\n' \"$name\" \"$new\" \"$old\" >&3
            while [ ! -e \"$GIT_DIR/$name.lock\" ]; do sleep 0.05; done
            kill -STOP $held
+           : > '{mark}'
            wait $held
            exit 1 ;;
          esac",
         fifo = fifo.display(),
         git = lab.git.display(),
+        mark = mark.display(),
     ));
-    lab.limits = Limits {
-        owner_time: Duration::from_secs(3),
-        ..lab.limits
-    };
+    mark
 }
 
 #[test]
 fn a_kill_during_the_update_leaves_the_branch_locked_until_the_owner_clears_it() {
-    let mut lab = Lab::new();
-    let commit = lab.bot_commit("work", &[("a", b"a\n")]);
-    update_killed_holding_the_lock(&mut lab);
-    let caller = Caller::until(Instant::now() + Duration::from_secs(5));
-    let result = lab.import_with("green", "work", false, &caller);
+    let (mut lab, result) = once_reached(|checks| {
+        let mut lab = Lab::new();
+        lab.bot_commit("work", &[("a", b"a\n")]);
+        let mark = update_killed_holding_the_lock(&mut lab);
+        let (result, _) = import_past(&mut lab, checks, &mark)?;
+        Some((lab, result))
+    });
     assert_eq!(result, Err(Error::Locked));
     assert_eq!(lab.owner_locks(), [".git/refs/foldbots/green/work.lock"]);
     assert_eq!(lab.imported("work"), None);
@@ -212,7 +270,6 @@ fn a_kill_during_the_update_leaves_the_branch_locked_until_the_owner_clears_it()
     std::fs::remove_file(lab.owner_git.join("refs/foldbots/green/work.lock")).expect("rm");
     lab.import("work", false).expect("import");
     assert_eq!(lab.imported("work").as_deref(), Some(next.as_str()));
-    let _ = commit;
 }
 
 #[test]
@@ -233,18 +290,18 @@ fn a_lock_taken_just_before_the_update_is_locked_and_stays() {
 
 #[test]
 fn an_update_past_the_deadline_with_nothing_received_changed_nothing() {
-    let mut lab = Lab::new();
-    // The owner's own commit: the store holds every object, so nothing is received.
-    let side = lab.owner_git(&["commit-tree", "-m", "side", "main^{tree}", "-p", "main"]);
-    lab.owner_git(&["update-ref", "refs/heads/side", &side]);
-    lab.set_branch("work", &side);
-    stalled_update(&mut lab);
-    let store = lab.owner_store_files();
-    let caller = Caller::until(Instant::now() + Duration::from_secs(5));
-    let result = lab.import_with("green", "work", false, &caller);
-    assert!(matches!(result, Err(Error::Deadline)), "{result:?}");
-    assert_eq!(lab.owner_store_files(), store);
-    assert_eq!(lab.imported("work"), None);
+    once_reached(|checks| {
+        let mut lab = Lab::new();
+        // The store holds every object, so nothing is received.
+        owners_commit_as_branch(&lab);
+        let mark = stalled_at(&mut lab, "update-ref");
+        let store = lab.owner_store_files();
+        let (result, _) = import_past(&mut lab, checks, &mark)?;
+        assert!(matches!(result, Err(Error::Deadline)), "{result:?}");
+        assert_eq!(lab.owner_store_files(), store);
+        assert_eq!(lab.imported("work"), None);
+        Some(())
+    });
 }
 
 #[test]
@@ -271,21 +328,24 @@ fn a_ref_moved_before_the_receive_gets_no_pack_written() {
 
 #[test]
 fn an_update_that_ends_when_asked_is_waited_for() {
-    let mut lab = Lab::new();
-    let commit = lab.bot_commit("work", &[("a", b"a\n")]);
-    // Git asked to end finishes its update first: the answer is what it did.
-    lab.wrap_git(
-        "case \" $* \" in *\" update-ref \"*) trap 'exec \"$0.real\" \"$@\"' TERM; sleep 20 & wait ;; esac",
-    );
-    std::os::unix::fs::symlink(&lab.git, lab.root.join("bin/wrapped-git.real")).expect("link");
-    lab.limits = Limits {
-        owner_time: Duration::from_secs(3),
-        ..lab.limits
-    };
-    let caller = Caller::until(Instant::now() + Duration::from_secs(5));
-    let result = lab.import_with("green", "work", false, &caller);
-    assert!(result.is_ok(), "{result:?}");
-    assert_eq!(lab.imported("work").as_deref(), Some(commit.as_str()));
+    once_reached(|checks| {
+        let mut lab = Lab::new();
+        let commit = lab.bot_commit("work", &[("a", b"a\n")]);
+        // Git asked to end finishes its update first: the answer is what it did. One too slow
+        // for the grace made no mark, and shows nothing.
+        let mark = lab.root.join("updated");
+        lab.wrap_git(&format!(
+            "case \" $* \" in *\" update-ref \"*)
+               trap '\"$0.real\" \"$@\"; : > \"{}\"; exit 0' TERM; sleep {HOLD} & wait ;;
+             esac",
+            mark.display()
+        ));
+        std::os::unix::fs::symlink(&lab.git, lab.root.join("bin/wrapped-git.real")).expect("link");
+        let (result, _) = import_past(&mut lab, checks, &mark)?;
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(lab.imported("work").as_deref(), Some(commit.as_str()));
+        Some(())
+    });
 }
 
 #[test]
@@ -518,43 +578,44 @@ async fn the_broker_logs_an_update_that_landed_and_then_died_as_allowed() {
 
 #[test]
 fn checks_that_end_past_their_time_stop_the_import_before_it_writes() {
-    let mut lab = Lab::new();
-    // No new object: no pack, and nothing but the time stands between the last look and the
-    // update.
-    owners_commit_as_branch(&lab);
-    let [once, twice, go] = ["read-once", "read-twice", "go"].map(|f| lab.root.join(f));
-    // The second read of the bot's ref, the last look before the update, which runs to the
-    // call's end, returns only once the checks' time is over.
-    lab.wrap_git(&format!(
-        "case \" $* \" in *'%(symref)'*)
-           if [ -e '{twice}' ]; then :
-           elif [ -e '{once}' ]; then
-             touch '{twice}'; while [ ! -e '{go}' ]; do sleep 0.05; done
-           else touch '{once}'; fi ;;
-         esac",
-        once = once.display(),
-        twice = twice.display(),
-        go = go.display(),
-    ));
-    lab.limits = Limits {
-        owner_time: Duration::from_secs(4),
-        ..lab.limits
-    };
-    let deadline = Instant::now() + Duration::from_secs(12);
-    let checks_end = deadline - lab.limits.owner_time;
-    let opening = std::thread::spawn(move || {
-        std::thread::sleep(
-            (checks_end + Duration::from_millis(500)).saturating_duration_since(Instant::now()),
-        );
-        std::fs::write(go, "").expect("go");
+    once_reached(|checks| {
+        let mut lab = Lab::new();
+        // No new object: no pack, and nothing but the time stands between the last look and the
+        // update.
+        owners_commit_as_branch(&lab);
+        let [once, twice, go] = ["read-once", "read-twice", "go"].map(|f| lab.root.join(f));
+        // The second read of the bot's ref, the last look before the update, which runs to the
+        // call's end, returns only once the checks' time is over.
+        lab.wrap_git(&format!(
+            "case \" $* \" in *'%(symref)'*)
+               if [ -e '{twice}' ]; then :
+               elif [ -e '{once}' ]; then
+                 touch '{twice}'; while [ ! -e '{go}' ]; do sleep 0.05; done
+               else touch '{once}'; fi ;;
+             esac",
+            once = once.display(),
+            twice = twice.display(),
+            go = go.display(),
+        ));
+        // Never waited for: the import ends at the checks' end.
+        lab.limits = Limits {
+            owner_time: Duration::from_secs(HOLD),
+            import_time: Duration::from_secs(600),
+            ..lab.limits
+        };
+        let checks_end = Instant::now() + checks;
+        let deadline = checks_end + lab.limits.owner_time;
+        let opening = std::thread::spawn(move || {
+            std::thread::sleep(checks_end.saturating_duration_since(Instant::now()));
+            std::fs::write(go, "").expect("go");
+        });
+        let result = lab.import_with("green", "work", false, &Caller::until(deadline));
+        let ended = Instant::now();
+        opening.join().expect("thread");
+        assert!(matches!(result, Err(Error::Deadline)), "{result:?}");
+        assert!(ended < deadline, "ended by the checks' end, not the call's");
+        assert_eq!(lab.imported("work"), None);
+        // Else the checks' time was over before the last look.
+        twice.exists().then_some(())
     });
-    let result = lab.import_with("green", "work", false, &Caller::until(deadline));
-    opening.join().expect("thread");
-    assert!(twice.exists(), "the last look was held");
-    assert!(matches!(result, Err(Error::Deadline)), "{result:?}");
-    assert!(
-        Instant::now() < deadline,
-        "ended by the checks' end, not the call's"
-    );
-    assert_eq!(lab.imported("work"), None);
 }
