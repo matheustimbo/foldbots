@@ -7,12 +7,20 @@
 //! over the same filter as a session. It shares the bot's state and exit with the session.
 //!
 //! The folder is `<private>/asks-<pid>-<n>`, locked while its launcher lives and removed when the
-//! run ends. One that a killed launcher left is unlocked, and the next such start removes it.
+//! run ends. One that a killed launcher left is unlocked, and the next such start removes it. The
+//! provider writes in the empty project and in the git directory, so it may leave folders there that
+//! no one may enter, links, and folders as deep as it likes: what removes them opens every folder to
+//! this user first, follows no link, crosses no mount, and holds a few descriptors at any depth.
 
+use std::ffi::{CStr, CString};
 use std::fs::{DirBuilder, File};
 use std::io::ErrorKind;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+
+use rustix::fs::{AtFlags, Dir, Mode, OFlags, RenameFlags, ResolveFlags};
+use rustix::io::Errno;
 
 use crate::owner::{Error, error};
 use crate::settings::Settings;
@@ -60,7 +68,7 @@ impl Asks {
 
 impl Drop for Asks {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.at);
+        remove(&self.at);
     }
 }
 
@@ -77,7 +85,8 @@ fn make(at: &Path) -> std::io::Result<Option<File>> {
     Ok(Some(lock))
 }
 
-/// Removes every folder of an earlier start that no launcher holds. What cannot be removed stays.
+/// Removes every folder of an earlier start that no launcher holds. What cannot be removed stays,
+/// and is said.
 fn clear(private: &Path) {
     for entry in std::fs::read_dir(private).into_iter().flatten().flatten() {
         if !entry.file_name().to_string_lossy().starts_with(PREFIX) {
@@ -86,14 +95,107 @@ fn clear(private: &Path) {
         let at = entry.path();
         let left = File::open(&at).ok().filter(|dir| dir.try_lock().is_ok());
         if left.is_some() {
-            let _ = std::fs::remove_dir_all(&at);
+            remove(&at);
         }
     }
+}
+
+/// Removes the folder at `at` and all below it, or says why it stays.
+fn remove(at: &Path) {
+    let removed = opened(rustix::fs::CWD, at, ResolveFlags::empty())
+        .and_then(|folder| empty(&folder))
+        .map_err(std::io::Error::from)
+        .and_then(|()| std::fs::remove_dir(at));
+    match removed {
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            crate::say(&format!("cannot remove {}: {e}", at.display()));
+        }
+        _ => {}
+    }
+}
+
+/// Opens the folder `name` of `parent`, which this user may read, write and enter from then on.
+fn opened<P: rustix::path::Arg>(
+    parent: impl AsFd,
+    name: P,
+    resolve: ResolveFlags,
+) -> Result<OwnedFd, Errno> {
+    let folder = OFlags::DIRECTORY | OFlags::CLOEXEC;
+    // One that no one may read opens so, and its mode is then changed by what was opened.
+    let flags = folder | OFlags::PATH | OFlags::NOFOLLOW;
+    let found = rustix::fs::openat2(parent, name, flags, Mode::empty(), resolve)?;
+    let itself = format!("/proc/self/fd/{}", found.as_raw_fd());
+    std::fs::set_permissions(itself, PermissionsExt::from_mode(0o700))
+        .map_err(|e| Errno::from_io_error(&e).unwrap_or(Errno::IO))?;
+    rustix::fs::openat(&found, ".", folder | OFlags::RDONLY, Mode::empty())
+}
+
+/// Removes everything in `folder`. A folder in it gives up its own folders to `folder` and goes, so
+/// none is ever entered below another.
+fn empty(folder: &OwnedFd) -> Result<(), Errno> {
+    let mut moved = 0u64;
+    loop {
+        let names = names(folder)?;
+        if names.is_empty() {
+            return Ok(());
+        }
+        for name in names {
+            if unlinked(folder, &name)? {
+                continue;
+            }
+            let below = child(folder, &name)?;
+            for inner in self::names(&below)? {
+                if unlinked(&below, &inner)? {
+                    continue;
+                }
+                // Moving a folder writes in it.
+                child(&below, &inner)?;
+                loop {
+                    let to = format!("moved-{moved}");
+                    moved += 1;
+                    let alone = RenameFlags::NOREPLACE;
+                    match rustix::fs::renameat_with(&below, &*inner, folder, &to, alone) {
+                        Err(Errno::EXIST) => {}
+                        done => break done?,
+                    }
+                }
+            }
+            rustix::fs::unlinkat(folder, &*name, AtFlags::REMOVEDIR)?;
+        }
+    }
+}
+
+fn child(parent: &OwnedFd, name: &CStr) -> Result<OwnedFd, Errno> {
+    let below = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV;
+    opened(parent, name, below)
+}
+
+/// Removes `name` of `folder` when it is no folder, and says whether it was none.
+fn unlinked(folder: &OwnedFd, name: &CStr) -> Result<bool, Errno> {
+    match rustix::fs::unlinkat(folder, name, AtFlags::empty()) {
+        Ok(()) => Ok(true),
+        Err(Errno::ISDIR | Errno::PERM) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn names(folder: &OwnedFd) -> Result<Vec<CString>, Errno> {
+    let mut names = Vec::new();
+    for entry in Dir::read_from(folder)? {
+        let entry = entry?;
+        if !matches!(entry.file_name().to_bytes(), b"." | b"..") {
+            names.push(entry.file_name().to_owned());
+        }
+    }
+    Ok(names)
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
 
     use super::{Asks, PREFIX};
 
@@ -113,6 +215,69 @@ mod tests {
         assert!(two.at.join("project").is_dir());
         drop(two);
         assert_eq!(names(), 1, "only the bot's own folder stays");
+    }
+
+    fn mode(path: &Path, mode: u32) {
+        std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+    }
+
+    /// What a provider may leave in its empty project: a folder no one may enter, in one no one
+    /// may write, and a link to a folder that is not the start's.
+    fn hostile(project: &Path, outside: &Path) {
+        std::fs::create_dir_all(project.join("x/y")).unwrap();
+        std::fs::write(project.join("x/y/file"), "").unwrap();
+        std::os::unix::fs::symlink(outside, project.join("x/link")).unwrap();
+        std::os::unix::fs::symlink(outside, project.join("link")).unwrap();
+        for closed in ["x/y", "x"] {
+            mode(&project.join(closed), 0);
+        }
+        mode(project, 0o500);
+    }
+
+    #[test]
+    fn a_folder_the_provider_closed_goes_too_and_nothing_it_links_to() {
+        let lab = tempfile::tempdir().unwrap();
+        // The owner's own path to it may go through a link, as a home folder's does.
+        std::os::unix::fs::symlink(lab.path(), lab.path().join("way")).unwrap();
+        let (private, outside) = (lab.path().join("way/private"), lab.path().join("outside"));
+        std::fs::create_dir(&private).unwrap();
+        std::fs::create_dir_all(outside.join("kept")).unwrap();
+        mode(&outside, 0o500);
+        let left = private.join(format!("{PREFIX}1-0"));
+        std::fs::create_dir_all(left.join("project")).unwrap();
+        hostile(&left.join("project"), &outside);
+
+        let one = Asks::new(&private).unwrap();
+        assert!(!left.exists(), "one that a killed launcher left");
+        hostile(&one.at.join("project"), &outside);
+        drop(one);
+        assert_eq!(std::fs::read_dir(&private).unwrap().count(), 0);
+        let after = std::fs::metadata(&outside).unwrap().permissions().mode();
+        assert_eq!(after & 0o7777, 0o500, "through a link");
+        assert!(outside.join("kept").is_dir(), "through a link");
+    }
+
+    /// Deeper than a process may hold descriptors, and than one path may name.
+    #[test]
+    fn a_folder_of_any_depth_goes() {
+        use rustix::fs::{Mode, OFlags, mkdirat, openat};
+        let private = tempfile::tempdir().unwrap();
+        let asks = Asks::new(private.path()).unwrap();
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let mut at = openat(
+            rustix::fs::CWD,
+            asks.at.join("project"),
+            flags,
+            Mode::empty(),
+        )
+        .unwrap();
+        for _ in 0..5000 {
+            mkdirat(&at, "d", Mode::RWXU).unwrap();
+            at = openat(&at, "d", flags, Mode::empty()).unwrap();
+        }
+        drop(at);
+        drop(asks);
+        assert_eq!(std::fs::read_dir(private.path()).unwrap().count(), 0);
     }
 
     /// Many at once: each has a folder of its own, whoever clears meanwhile.

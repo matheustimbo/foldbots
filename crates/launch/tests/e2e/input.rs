@@ -338,7 +338,8 @@ pub fn what_starts_no_turn_answers_beside_an_open_session() {
 
     let looks = r#"
 { printf 'in\t%s\n' "$(pwd)"; printf 'entry\t%s\n' $(ls -A); cat; } >"$HOME/look"
-echo planted >"$P/.lab-planted""#;
+echo planted >"$P/.lab-planted"
+mkdir -p "$P/x/y" && chmod 000 "$P/x/y" "$P/x""#;
     let asks = || lines(&[initialize(), request(r#"{"subtype":"get_settings"}"#)]);
     for (what, args, elsewhere) in [
         ("the version", &["--version"][..], false),
