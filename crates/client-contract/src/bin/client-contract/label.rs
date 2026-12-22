@@ -15,10 +15,10 @@
 
 use client_contract::{
     Approval, Author, AwayKind, AwayNotice, Bot, BotActivity, BotColor, BotRequest, Channel, Cheek,
-    Command, CommandEnvelope, CommandRejection, Decision, Event, EventEnvelope, Eyes,
-    FailureReason, Look, Message, MessageState, Mouth, Refusal, Reply, ReplyEnvelope,
-    RequestAnswer, RequestDetail, RequestKind, RequestReply, RequestSummary, Resolution, Shape,
-    SuspendReason, TaskState, Temperament,
+    Command, CommandEnvelope, CommandRejection, Decision, Device, DeviceLinkEnding, DeviceWay,
+    EntryRefusal, EntryRefused, Event, EventEnvelope, Eyes, FailureReason, Look, Message,
+    MessageState, Mouth, Refusal, Reply, ReplyEnvelope, RequestAnswer, RequestDetail, RequestKind,
+    RequestReply, RequestSummary, Resolution, Shape, SuspendReason, TaskState, Temperament,
 };
 use serde_json::{Map, Value};
 
@@ -40,6 +40,10 @@ pub fn command(envelope: &CommandEnvelope) -> String {
         Command::DismissAway(_) => "dismissAway".into(),
         Command::Ping => "ping".into(),
         Command::ReadEndedRequests(_) => "readEndedRequests".into(),
+        Command::RemoveDevice(_) => "removeDevice".into(),
+        Command::NoticeDevice(_) => "noticeDevice".into(),
+        Command::MakeDeviceLink => "makeDeviceLink".into(),
+        Command::EndDeviceLink(_) => "endDeviceLink".into(),
         Command::Unknown(raw) => unknown(raw, "type"),
     }
 }
@@ -71,6 +75,12 @@ pub fn event(envelope: &EventEnvelope) -> String {
         }
         Event::AwayDismissed(_) => "awayDismissed".into(),
         Event::SpaceFullChanged(_) => "spaceFullChanged".into(),
+        Event::DevicesChanged(changed) => {
+            let mut words = vec!["devicesChanged".to_string()];
+            words.extend(changed.devices.iter().map(device));
+            words.join(" ")
+        }
+        Event::DeviceLinkEnded(ended) => format!("deviceLinkEnded {}", ending(&ended.ending)),
         Event::Unknown(raw) => unknown(raw, "type"),
     }
 }
@@ -84,6 +94,7 @@ pub fn reply(envelope: &ReplyEnvelope) -> String {
             words.extend(state.channels.iter().map(channel));
             words.extend(state.requests.iter().map(|r| with_kind("request", r)));
             words.push(away(state.away.as_ref()));
+            words.extend(state.devices.iter().flat_map(|d| d.iter()).map(device));
             words.join(" ")
         }
         Reply::MessagesRead(read) => {
@@ -104,11 +115,49 @@ pub fn reply(envelope: &ReplyEnvelope) -> String {
             }));
             words.join(" ")
         }
+        Reply::DevicesRemoved(_) => "devicesRemoved".into(),
+        // Never the code: a label is written to the manifest.
+        Reply::DeviceLinkMade(_) => "deviceLinkMade".into(),
         Reply::CommandAccepted(_) => "commandAccepted".into(),
         Reply::CommandRejected(rejected) => {
             format!("commandRejected {}", rejection(&rejected.reason))
         }
         Reply::Unknown(raw) => unknown(raw, "type"),
+    }
+}
+
+pub fn entry_refused(refused: &EntryRefused) -> String {
+    let reason = match &refused.reason {
+        EntryRefusal::LinkUnknown => "linkUnknown".into(),
+        EntryRefusal::LinkUsed => "linkUsed".into(),
+        EntryRefusal::LinkExpired => "linkExpired".into(),
+        EntryRefusal::TooManyDevices => "tooManyDevices".into(),
+        EntryRefusal::TooManyAttempts => "tooManyAttempts".into(),
+        EntryRefusal::Invalid => "invalid".into(),
+        EntryRefusal::NotPaired => "notPaired".into(),
+        EntryRefusal::DeviceRemoved => "deviceRemoved".into(),
+        EntryRefusal::DeviceExpired => "deviceExpired".into(),
+        EntryRefusal::Unknown(value) => format!("?{}", value.as_str()),
+    };
+    format!("entryRefused {reason}")
+}
+
+fn device(device: &Device) -> String {
+    let way = match &device.way {
+        DeviceWay::ThisComputer => "thisComputer".into(),
+        DeviceWay::Network => "network".into(),
+        DeviceWay::Unknown(value) => format!("?{}", value.as_str()),
+    };
+    format!("device {way}")
+}
+
+fn ending(ending: &DeviceLinkEnding) -> String {
+    match ending {
+        DeviceLinkEnding::Used(_) => "used".into(),
+        DeviceLinkEnding::Expired => "expired".into(),
+        DeviceLinkEnding::Cancelled => "cancelled".into(),
+        DeviceLinkEnding::Replaced => "replaced".into(),
+        DeviceLinkEnding::Unknown(raw) => unknown(raw, "how"),
     }
 }
 
@@ -386,6 +435,7 @@ fn rejection(reason: &CommandRejection) -> String {
         CommandRejection::IdReused => "idReused".into(),
         CommandRejection::Invalid => "invalid".into(),
         CommandRejection::SpaceFull => "spaceFull".into(),
+        CommandRejection::TooManyDevices => "tooManyDevices".into(),
         CommandRejection::Busy => "busy".into(),
         CommandRejection::Unknown(value) => format!("?{}", value.as_str()),
     }

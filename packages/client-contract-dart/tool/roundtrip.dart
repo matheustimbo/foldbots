@@ -31,6 +31,32 @@ final _codecs = <String, _Codec>{
     describe: (text) => describeReply(_frame<ReplyEnvelope>(text)),
     roundTrip: (text) => _frame<ReplyEnvelope>(text).toJson(),
   ),
+  // The bodies a device sends and reads over HTTP. A label never holds what they carry.
+  'pairRequest': (
+    describe: (text) {
+      PairRequest.fromText(text);
+      return 'pairRequest';
+    },
+    roundTrip: (text) => PairRequest.fromText(text).toJson(),
+  ),
+  'sessionRequest': (
+    describe: (text) {
+      SessionRequest.fromText(text);
+      return 'sessionRequest';
+    },
+    roundTrip: (text) => SessionRequest.fromText(text).toJson(),
+  ),
+  'pairAnswer': (
+    describe: (text) {
+      PairAnswer.fromText(text);
+      return 'pairAnswer';
+    },
+    roundTrip: (text) => PairAnswer.fromText(text).toJson(),
+  ),
+  'entryRefused': (
+    describe: (text) => describeEntryRefused(EntryRefused.fromText(text)),
+    roundTrip: (text) => EntryRefused.fromText(text).toJson(),
+  ),
 };
 
 T _frame<T extends ServiceFrame>(String text) => switch (ServiceFrame.fromText(text)) {

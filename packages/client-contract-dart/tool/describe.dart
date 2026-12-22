@@ -20,6 +20,10 @@ String describeCommand(CommandEnvelope envelope) => switch (envelope.command) {
   DismissAway() => 'dismissAway',
   CommandPing() => 'ping',
   ReadEndedRequests() => 'readEndedRequests',
+  RemoveDevice() => 'removeDevice',
+  NoticeDevice() => 'noticeDevice',
+  CommandMakeDeviceLink() => 'makeDeviceLink',
+  EndDeviceLink() => 'endDeviceLink',
   CommandUnknown(:final raw) => _unknown(raw, 'type'),
 };
 
@@ -43,17 +47,30 @@ String describeEvent(EventEnvelope envelope) => switch (envelope.event) {
     'botRequestResolved ${_resolution(resolution)}',
   AwayDismissed() => 'awayDismissed',
   SpaceFullChanged() => 'spaceFullChanged',
+  DevicesChanged(:final devices) => [
+    'devicesChanged',
+    ...devices.map(_device),
+  ].join(' '),
+  DeviceLinkEnded(:final ending) => 'deviceLinkEnded ${_ending(ending)}',
   EventUnknown(:final raw) => _unknown(raw, 'type'),
 };
 
 String describeReply(ReplyEnvelope envelope) => switch (envelope.reply) {
   Welcome() => 'welcome',
-  StateRead(:final bots, :final channels, :final requests, :final away) => [
+  StateRead(
+    :final bots,
+    :final channels,
+    :final requests,
+    :final away,
+    :final devices,
+  ) =>
+    [
     'stateRead',
     ...bots.map(_bot),
     ...channels.map(_channel),
     ...requests.map((r) => _withKind('request', r)),
     _away(away),
+    ...?devices?.map(_device),
   ].join(' '),
   MessagesRead(:final messages) => [
     'messagesRead',
@@ -67,9 +84,39 @@ String describeReply(ReplyEnvelope envelope) => switch (envelope.reply) {
   ].join(' '),
   RequestRead(:final approvalToken, :final request) =>
     'requestRead ${approvalToken.value} ${_request(request)}',
+  DevicesRemoved() => 'devicesRemoved',
+  DeviceLinkMade() => 'deviceLinkMade', // never the code
   CommandAccepted() => 'commandAccepted',
   CommandRejected(:final reason) => 'commandRejected ${_rejection(reason)}',
   ReplyUnknown(:final raw) => _unknown(raw, 'type'),
+};
+
+String describeEntryRefused(EntryRefused refused) =>
+    'entryRefused ${switch (refused.reason) {
+      EntryRefusalKnown.linkUnknown => 'linkUnknown',
+      EntryRefusalKnown.linkUsed => 'linkUsed',
+      EntryRefusalKnown.linkExpired => 'linkExpired',
+      EntryRefusalKnown.tooManyDevices => 'tooManyDevices',
+      EntryRefusalKnown.tooManyAttempts => 'tooManyAttempts',
+      EntryRefusalKnown.invalid => 'invalid',
+      EntryRefusalKnown.notPaired => 'notPaired',
+      EntryRefusalKnown.deviceRemoved => 'deviceRemoved',
+      EntryRefusalKnown.deviceExpired => 'deviceExpired',
+      EntryRefusalUnknown(:final raw) => '?$raw',
+    }}';
+
+String _device(Device device) => switch (device.way) {
+  DeviceWayKnown.thisComputer => 'device thisComputer',
+  DeviceWayKnown.network => 'device network',
+  DeviceWayUnknown(:final raw) => 'device ?$raw',
+};
+
+String _ending(DeviceLinkEnding ending) => switch (ending) {
+  UsedLink() => 'used',
+  DeviceLinkEndingExpired() => 'expired',
+  DeviceLinkEndingCancelled() => 'cancelled',
+  DeviceLinkEndingReplaced() => 'replaced',
+  DeviceLinkEndingUnknown(:final raw) => _unknown(raw, 'how'),
 };
 
 // The words, and the reason after them when there is one: version 2 had none.
@@ -295,6 +342,7 @@ String _rejection(CommandRejection reason) => switch (reason) {
   CommandRejectionKnown.notShown => 'notShown',
   CommandRejectionKnown.idReused => 'idReused',
   CommandRejectionKnown.invalid => 'invalid',
+  CommandRejectionKnown.tooManyDevices => 'tooManyDevices',
   CommandRejectionKnown.spaceFull => 'spaceFull',
   CommandRejectionKnown.busy => 'busy',
   CommandRejectionUnknown(:final raw) => '?$raw',

@@ -12,7 +12,7 @@ mise run web-capture /abs/out/dir # the visual check in headless Chromium (defau
 
 | Path | What it holds |
 |---|---|
-| `src/core/` | The client core, free of React, on version 3 of the client contract. It also works with a service on version 2, which says less (below). `model.ts` is the pure state: it takes each command sent and each frame received, and replays `crates/client-contract/sequences/` to their recorded ends. `client.ts` connects, sends, and reads again: hello, the state, then the events, with a bounded number of reads after a loss. It gives up a service that says nothing within the contract's bound. `transport.ts` is the seam: the text of one frame at a time. `socket.ts` is the transport to a real service, `address.ts` where that service is, `key.ts` who this client is to it |
+| `src/core/` | The client core, free of React, on version 4 of the client contract, of which it shows neither the devices nor their links yet. It works with a service on version 3, which is what there is, and also with a service on version 2, which says less (below). `model.ts` is the pure state: it takes each command sent and each frame received, and replays `crates/client-contract/sequences/` to their recorded ends. `client.ts` connects, sends, and reads again: hello, the state, then the events, with a bounded number of reads after a loss. It gives up a service that says nothing within the contract's bound. `transport.ts` is the seam: the text of one frame at a time. `socket.ts` is the transport to a real service, `address.ts` where that service is, `key.ts` who this client is to it |
 | `src/ui/` | The screens. `seen.ts` knows whether the whole of a request was on screen. A bot's face is a Foldie from `packages/foldies`: `face.ts` turns the contract's look and activity into it, `reactions.ts` holds what its faces react to. `RequestDetail.tsx` and `Questions.tsx` show the whole of a request, by kind. `words.ts` has a sentence for each activity, refusal, way a request ends and reason a message stopped, and the heading of each kind of request. `text.tsx` holds what makes chosen text safe to show: cleaned names, bidi isolation, wrapping, and characters written out |
 | `src/i18n/` | Every string, in one catalogue per language |
 | `src/theme/tokens.css` | Generated from `design/tokens.json` by `design/tokens2css.mjs`. Do not edit |
@@ -46,6 +46,8 @@ request this build does not know can only be refused.
 Nothing is built in. The app takes the first that says something:
 
 1. `<meta name="foldbots-service" content="…">` in the page, which whoever serves the page fills in.
+   The central service serves the build itself when its configuration names the folder (`web`), and
+   writes its own path there.
 2. `VITE_FOLDBOTS_SERVICE_URL` at build time.
 
 It is a `ws:` or `wss:` address, an `http:` or `https:` one, or a path on the page's own host
@@ -60,14 +62,17 @@ browser are one client, and the service takes 8 connections of one client. A bro
 nothing is a new client on each load. The key is an identity and not a login: the service has none
 yet.
 
-The service takes a page only from an origin of its configuration (`origins`). It tells a ninth tab
+The service takes a page it served itself, or one from an origin of its configuration (`origins`). It
+answers with a content policy that lets nothing inline run and nothing load from another origin: a
+`<style>` or `<script>` element with text in it, a `style` attribute in markup, and a `data:` address do
+not work there. `mise run web-central` holds the app to it. React's `style` property does work. It tells a ninth tab
 why it closes, and that has its sentence. A page from another origin gets HTTP 403. A service that is
 down, a network that is gone and an upgrade refused with an HTTP status look the same to a page, by
 the browser's own rule, and show the same sentence: the app cannot reach the service.
 
 ## A service on version 2
 
-The app says hello with version 3, and a version 2 service takes it. From then on the app shows
+The app says hello with version 4, and a version 2 service takes it. From then on the app shows
 what that service tells: a message that stopped gives no reason, a request is headed by general
 words, how a request ended is known only for those that ended while the page was open, and nothing
 says the space is full. The app never asks it for the requests that ended, and sends it no `ping`:

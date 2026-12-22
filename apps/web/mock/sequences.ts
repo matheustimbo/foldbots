@@ -4,7 +4,7 @@ import type { ClientState } from "../src/core/model.ts";
 
 export interface Sequence {
   readonly steps: readonly { readonly step: string; readonly envelope?: unknown; readonly ms?: number }[];
-  readonly expected: { readonly commands: Record<string, string>; readonly liveness: unknown } & Record<string, unknown>;
+  readonly expected: { readonly commands: Record<string, string>; readonly liveness: unknown; readonly devices: unknown; readonly links: unknown } & Record<string, unknown>;
 }
 export const sequences = import.meta.glob<Sequence>("../../../crates/client-contract/sequences/*.json", { eager: true, import: "default" });
 

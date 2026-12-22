@@ -2,12 +2,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$comment": "Generated from crates/client-contract by `mise run client-contract-gen`. Do not edit.",
   "title": "FoldBots client contract",
-  "x-contract-version": 3,
+  "x-contract-version": 4,
   "x-roots": [
     "CommandEnvelope",
     "ServiceFrame",
     "EventEnvelope",
-    "ReplyEnvelope"
+    "ReplyEnvelope",
+    "PairRequest",
+    "SessionRequest",
+    "PairAnswer",
+    "EntryRefused"
   ],
   "x-frame": {
     "maxBytes": 2097152,
@@ -249,6 +253,58 @@
           ]
         },
         {
+          "$ref": "#/$defs/RemoveDevice",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "removeDevice"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/NoticeDevice",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "noticeDevice"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "makeDeviceLink"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "description": "Make a link that authorises one more device. The service answers with\n[`DeviceLinkMade`](crate::DeviceLinkMade), which alone holds the link's code.\n\nAny authorised device may. One link is open at a time: a new one ends the one before,\nwhoever made it, and `deviceLinkEnded` tells its maker. The service refuses with\n`tooManyDevices` when the space has [`DEVICES_MAX`](crate::bounds::DEVICES_MAX) of them,\nand with `busy` a device that made 10 links in the last minute.\n\nThe service keeps no code, so it cannot tell one twice: a resend is answered\n`commandAccepted` with `alreadyApplied`. A client that lost the reply makes another link,\nunder a new id. It sends this only to a service whose `welcome` says version 4 or later.\n\nA link that arrives after the owner closed the place where it would stand is ended with\n`endDeviceLink`. Once that place is closed, a client also stops sending this again after a\n`busy`. If the reply was lost and nobody waits for the link, the client does nothing: that\nlink stays open until its time, which is harmless, because its code reached no one."
+        },
+        {
+          "$ref": "#/$defs/EndDeviceLink",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "endDeviceLink"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "type": "object",
           "additionalProperties": true,
           "description": "A kind this build does not know, sent by a newer client. Keeps every field that arrived.",
@@ -271,7 +327,11 @@
                   "readRequest",
                   "dismissAway",
                   "ping",
-                  "readEndedRequests"
+                  "readEndedRequests",
+                  "removeDevice",
+                  "noticeDevice",
+                  "makeDeviceLink",
+                  "endDeviceLink"
                 ]
               }
             }
@@ -749,6 +809,52 @@
       ],
       "description": "Read a page of the requests of a channel that no longer wait, each with how it ended and its\nplace among the messages. The service answers with `endedRequestsRead`.\n\nA page holds at most [`ENDED_REQUESTS_MAX`](crate::bounds::ENDED_REQUESTS_MAX) requests.\nWithout `before`, it holds the ones opened last. With `before`, it holds those opened just\nbefore that one. A client reads the newest page with a channel's newest messages, and an older\none when it shows messages older than the first request it holds, until a page says\n`hasOlder: false`. It sends this only to a service whose `welcome` says version 3 or later."
     },
+    "ClientId": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "One client of the service: a browser or an app, signed in as the owner. The service gives\neach client its own, keeps it across that client's connections, and tells it in `welcome`.\nA resolution names the client that answered by this id.\n\nTwo tabs of one browser that share its storage can share one id: the service cannot tell\nthem apart, and a resolution that names it names both."
+    },
+    "RemoveDevice": {
+      "type": "object",
+      "properties": {
+        "clientId": {
+          "$ref": "#/$defs/ClientId"
+        }
+      },
+      "required": [
+        "clientId"
+      ],
+      "description": "Remove a device, and every device in its chain (see [`Device`](crate::Device)). It takes\neffect at once: no later command of theirs applies, and the service closes their connections\nwith [`DeviceRemoved`](crate::CloseReason::DeviceRemoved).\n\nThe service answers with [`DevicesRemoved`](crate::DevicesRemoved), which names all that left,\nand sends `devicesChanged`. A device already removed gets `commandAccepted` with\n`alreadyApplied`, one the service does not know `notFound`. A device may remove itself, or one\nwhose chain it is in. It leaves too, and may hear only the close reason. A client sends this\nonly to a service whose `welcome` says version 4 or later."
+    },
+    "NoticeDevice": {
+      "type": "object",
+      "properties": {
+        "clientId": {
+          "$ref": "#/$defs/ClientId"
+        }
+      },
+      "required": [
+        "clientId"
+      ],
+      "description": "The owner saw the notice that a device was added. The service marks the device `noticed` and\nsends `devicesChanged`, so the notice leaves every client.\n\nOne already noticed gets `commandAccepted` with `alreadyApplied`, one that is not in the list\n`notFound`. A device that names itself gets `invalid`: a new device cannot dismiss its own\nnotice. The service may answer `invalid` also to another device that it does not let dismiss\nthis notice. The client then keeps the notice, and says to dismiss it on another device.\n\nToday every other device may, the one that authorised it included. Almost every device\ndescends from the computer, so barring those a device descends from would leave notices that\nnobody can dismiss. It follows that a stolen device can authorise another and dismiss its\nnotice. The list still shows who authorised whom, and removing the first removes both while the\nfirst is still in the list. That is a limit: once the first was forgotten for not being used,\nwhat it authorised stands under the first's own author. It then has to be removed by itself, or\nby removing that author.\n\nA client sends this only to a service whose `welcome` says version 4 or later."
+    },
+    "DeviceLinkId": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "A link that authorises a device, by a name that is no secret: the service draws it apart\nfrom the link's code, and it tells nothing of it."
+    },
+    "EndDeviceLink": {
+      "type": "object",
+      "properties": {
+        "linkId": {
+          "$ref": "#/$defs/DeviceLinkId"
+        }
+      },
+      "required": [
+        "linkId"
+      ],
+      "description": "End a link this client made: the owner ended it, or it arrived after the owner closed the place\nwhere it would stand. The service answers `commandAccepted`, and sends `deviceLinkEnded`.\n\nA link that is over already, however it ended, gets `commandAccepted` with `alreadyApplied`.\nOne this client did not make, or that the service no longer remembers, gets `notFound`. In\neach case the link is not open. A client sends this only to a service whose `welcome` says\nversion 4 or later."
+    },
     "ServiceFrame": {
       "description": "One frame from the service: an event of the space's history, which has a `seq`, or the reply\nto a command, which has a `commandId`. A frame with both or neither is refused.",
       "oneOf": [
@@ -995,6 +1101,32 @@
           ]
         },
         {
+          "$ref": "#/$defs/DevicesChanged",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "devicesChanged"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/DeviceLinkEnded",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "deviceLinkEnded"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "type": "object",
           "additionalProperties": true,
           "description": "A kind this build does not know, sent by a newer service. Keeps every field that arrived.\nThe client ignores it.",
@@ -1021,7 +1153,9 @@
                   "botRequestOpened",
                   "botRequestResolved",
                   "awayDismissed",
-                  "spaceFullChanged"
+                  "spaceFullChanged",
+                  "devicesChanged",
+                  "deviceLinkEnded"
                 ]
               }
             }
@@ -2221,11 +2355,6 @@
       ],
       "description": "Who or what ended a request, tagged by `by`. However it ended, every client removes the\nrequest from every screen, for a way it does not know too."
     },
-    "ClientId": {
-      "type": "string",
-      "maxLength": 64,
-      "description": "One client of the service: a browser or an app, signed in as the owner. The service gives\neach client its own, keeps it across that client's connections, and tells it in `welcome`.\nA resolution names the client that answered by this id.\n\nTwo tabs of one browser that share its storage can share one id: the service cannot tell\nthem apart, and a resolution that names it names both."
-    },
     "RequestAnswer": {
       "anyOf": [
         {
@@ -2317,6 +2446,200 @@
         "full"
       ],
       "description": "The space filled up, or has room again. While it is full the service takes no text from a bot\nand no new request, so a bot may go quiet with no message that says why, and it takes no\nmessage from the owner either: `postMessage` gets `commandRejected` with `spaceFull`. A client\nsays so before the owner writes, and keeps the text of a message that was refused. Everything\nelse still works: reading, answering the requests that wait, marking as read. Room comes back\nwhen the service frees some or is given more, and no message is needed for either. Replaces\nthe `spaceFull` of the state."
+    },
+    "Device": {
+      "type": "object",
+      "properties": {
+        "clientId": {
+          "$ref": "#/$defs/ClientId",
+          "description": "The id `welcome` told the device, and by which `botRequestResolved` names who answered."
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "What the device calls itself, as in \"Safari on iPhone\". The service does not check that it\nis true: a client shows it as a claim, cleaned like a bot's name."
+        },
+        "addedAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "lastSeenAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When the service last heard from it. Written at most once an hour."
+        },
+        "way": {
+          "$ref": "#/$defs/DeviceWay"
+        },
+        "noticed": {
+          "type": "boolean",
+          "description": "The owner dismissed the notice that this device was added, or it never had one: a device\nadded while the list is empty has no other to show it. Every other device shows the notice\nwhile this is false."
+        },
+        "addedBy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClientId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The device this one descends from: its author, whose link authorised it, or the author's\nown author once the service forgot the first. Absent when that is the computer's own\ncommand.\n\nThe service forgets a device that was not used for 90 days. That is no removal, and the\ndevices it authorised do not leave with it. They pass to its own author: this field moves\nup to it, or goes absent if it had none. So no chain is cut in the middle, and removing a\ndevice further up still removes them. The service sends `devicesChanged` then, as after a\nremoval, and neither leaves a device here whose author is not in the list.\n\nA device the list still has, let in again by a link, keeps its `addedBy`: a removal reaches\nit through the one that first let it in, and no list can loop.\n\nA client that reads one all the same shows it as authorised by a device it does not know,\nand counts it in the chain of none. It visits each device once, so that even a list that\nloops, which no service sends, comes to an end."
+        }
+      },
+      "required": [
+        "clientId",
+        "name",
+        "addedAt",
+        "lastSeenAt",
+        "way",
+        "noticed"
+      ],
+      "description": "A [Device](crate#glossary) the owner authorised, as the list of them shows it.\n\nEvery authorised device may authorise another and remove each one. Removing one removes with it\nevery device it authorised, and those they authorised, and so on: its chain. A client finds\nthe chain in the list alone, by following `addedBy`, and tells the owner who leaves too before\nit sends [`RemoveDevice`](crate::RemoveDevice)."
+    },
+    "DeviceWay": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "thisComputer",
+          "description": "By a name of the computer the service runs on, from that computer."
+        },
+        {
+          "type": "string",
+          "const": "network",
+          "description": "By the service's outside address."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "How a device reached the service when it was authorised, as the service itself saw it."
+    },
+    "DevicesChanged": {
+      "type": "object",
+      "properties": {
+        "devices": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Device"
+          },
+          "maxItems": 32,
+          "description": "The one added first comes first."
+        }
+      },
+      "required": [
+        "devices"
+      ],
+      "description": "The owner's devices changed: one was added, removed with its chain, noticed, or forgotten\nbecause it was not used for 90 days, or the service wrote when one was last seen, which it does\nat most once an hour for each. The list is whole and replaces what the client held."
+    },
+    "DeviceLinkEnding": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UsedLink",
+          "type": "object",
+          "properties": {
+            "how": {
+              "type": "string",
+              "const": "used"
+            }
+          },
+          "required": [
+            "how"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "how": {
+              "type": "string",
+              "const": "expired"
+            }
+          },
+          "required": [
+            "how"
+          ],
+          "description": "Its time was over."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "how": {
+              "type": "string",
+              "const": "cancelled"
+            }
+          },
+          "required": [
+            "how"
+          ],
+          "description": "The device that made it ended it, or was removed."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "how": {
+              "type": "string",
+              "const": "replaced"
+            }
+          },
+          "required": [
+            "how"
+          ],
+          "description": "A newer link took its place, made by a device or by the computer's command: one link is\nopen at a time."
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "An ending this build does not know. Keeps every field that arrived.",
+          "required": [
+            "how"
+          ],
+          "properties": {
+            "how": {
+              "type": "string",
+              "not": {
+                "enum": [
+                  "used",
+                  "expired",
+                  "cancelled",
+                  "replaced"
+                ]
+              }
+            }
+          },
+          "x-maxDepth": 4,
+          "x-maxWeight": 256
+        }
+      ],
+      "description": "How a link that authorises a device ended. A client that shows a link whose ending it does not\nknow closes it, and says only that it is no longer good."
+    },
+    "UsedLink": {
+      "type": "object",
+      "properties": {
+        "clientId": {
+          "$ref": "#/$defs/ClientId",
+          "description": "The device that got in. The `devicesChanged` that lists it, with its name, came before.\n\nIt can be one the list already had, if it lost its credential and the service knew it again\nand kept its id. A client then says that this device was authorised again, not that one was\nadded."
+        }
+      },
+      "required": [
+        "clientId"
+      ],
+      "description": "A device was authorised by the link."
+    },
+    "DeviceLinkEnded": {
+      "type": "object",
+      "properties": {
+        "linkId": {
+          "$ref": "#/$defs/DeviceLinkId"
+        },
+        "ending": {
+          "$ref": "#/$defs/DeviceLinkEnding"
+        }
+      },
+      "required": [
+        "linkId",
+        "ending"
+      ],
+      "description": "A link that authorises a device is over. Every client gets this event, and it never holds the\nlink's code. A client that made the link closes what it shows of it and says how it ended. Any\nother client does not know the id, and ignores the event.\n\nOnly a link that a device made has this event. The service keeps links in memory alone, so one\nthat was open when the service stopped ends without it: see\n[`StateRead::open_link_id`](crate::StateRead)."
     },
     "ReplyEnvelope": {
       "type": "object",
@@ -2433,6 +2756,32 @@
           ]
         },
         {
+          "$ref": "#/$defs/DevicesRemoved",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "devicesRemoved"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/DeviceLinkMade",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "deviceLinkMade"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "type": "object",
           "additionalProperties": true,
           "description": "A kind this build does not know, sent by a newer service. Keeps every field that arrived.\nThe command it answers is answered, and was not rejected.",
@@ -2450,7 +2799,9 @@
                   "requestRead",
                   "commandAccepted",
                   "commandRejected",
-                  "endedRequestsRead"
+                  "endedRequestsRead",
+                  "devicesRemoved",
+                  "deviceLinkMade"
                 ]
               }
             }
@@ -2691,6 +3042,28 @@
             "null"
           ],
           "description": "The space is full, as [`SpaceFullChanged`](crate::SpaceFullChanged) says. Absent from a\nservice older than version 3, which does not tell."
+        },
+        "devices": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/Device"
+          },
+          "maxItems": 32,
+          "description": "The owner's devices, the one added first first, this client's own among them. Absent from\na service older than version 4, which does not tell."
+        },
+        "openLinkId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeviceLinkId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The link this client made, while it is open. Absent when it has none, and from a service\nolder than version 4. So a client that shows a link and reads a state without it knows that\nthe link ended while it was away.\n\nIt was used if the list has a device with this client as its `addedBy` that was not in the\nlist when the link was made. Not when the client last read the list: it may have heard of\nthe device, and lost the connection before `deviceLinkEnded`. Without such a device the\nclient says only that the link is over, and not that nobody used it: a device the list had\nall along may have used it to be authorised again."
         }
       },
       "required": [
@@ -3343,6 +3716,11 @@
         },
         {
           "type": "string",
+          "const": "tooManyDevices",
+          "description": "The space has as many devices as it takes, and the command would let one more in. The\nowner removes one first."
+        },
+        {
+          "type": "string",
           "const": "busy",
           "description": "The service cannot take it now, and recorded nothing. Send the same envelope again\nlater, with the same `commandId`. The only reason to retry."
         },
@@ -3414,6 +3792,59 @@
       ],
       "description": "A page of a channel's requests that no longer wait, in answer to `readEndedRequests`. It holds\nthem as they are at `position`, and events apply on top as they do for a page of messages:\n`botRequestResolved` adds one, in the order they were opened. While `hasOlder` is true, one that\nwas opened before the first one held is not added: it comes with the older page, in its place.\nIn front, it would be the `before` of the next read, which skips what lies between.\n\nThe newest page replaces the ended requests the client holds of the channel. An older page\ngoes in front of the request it was read with, and is dropped when the client no longer holds\nthat one."
     },
+    "DevicesRemoved": {
+      "type": "object",
+      "properties": {
+        "clientIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ClientId"
+          },
+          "maxItems": 32,
+          "description": "The one the command names first, then its chain, in the order of the list. The chain can\nhold a device the client did not know of when it asked: one authorised in between."
+        }
+      },
+      "required": [
+        "clientIds"
+      ],
+      "description": "The devices that `removeDevice` removed."
+    },
+    "DeviceLinkCode": {
+      "type": "string",
+      "maxLength": 22,
+      "minLength": 22,
+      "pattern": "^[A-Za-z0-9_-]*$",
+      "description": "The secret of a link that authorises a device: 16 random bytes in base64url, without\npadding. It works once and for minutes. It stands in the link after a `#`, which a browser\nnever sends to a server. A client shows it to the owner, as a link or a QR code, and writes\nit nowhere else."
+    },
+    "DeviceLinkMade": {
+      "type": "object",
+      "properties": {
+        "linkId": {
+          "$ref": "#/$defs/DeviceLinkId"
+        },
+        "code": {
+          "$ref": "#/$defs/DeviceLinkCode"
+        },
+        "endsAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When the link's time is over, by the service's clock. A client counts what is left from\nthe `at` of this reply, not from its own clock."
+        },
+        "address": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 267,
+          "description": "The outside address of the service, where a new device opens the link: an `https` origin,\nwith neither path nor final slash. Absent when none is configured. The client then uses the\norigin it reaches the service by itself, and says so when that is a name of the computer\nalone, which no other device can open."
+        }
+      },
+      "required": [
+        "linkId",
+        "code",
+        "endsAt"
+      ],
+      "description": "The link that `makeDeviceLink` made. It opens at `<address>/pair#<code>`.\n\nThis reply is the only frame that ever holds a code, and only the connection that asked gets\nit: no event holds one, no other client's reply, no resend. A client keeps it only while it\nshows it. `deviceLinkEnded` says when the link is over, and never comes before this reply."
+    },
     "CloseReason": {
       "anyOf": [
         {
@@ -3453,11 +3884,158 @@
         },
         {
           "type": "string",
+          "const": "deviceRemoved",
+          "description": "This device was removed, alone or in the chain of another. The client drops everything\nit holds of the space, and does not connect again until a link authorises it anew."
+        },
+        {
+          "type": "string",
           "maxLength": 64,
           "description": "A value this build does not know, sent by a newer one. Keeps the value."
         }
       ],
-      "description": "Why the service closed a connection: the reason of the WebSocket close frame. A client\nreads a reason it does not know, and the empty one of a connection that just broke, as a\nlost connection, and connects again.\n\nOnly a connection that was opened can carry one. A browser tells a page nothing about an\nupgrade that failed, so that no page can probe the network: a service that is down, a name\nthe service does not answer to (`Host`), a page's origin it does not serve, every other\nupgrade it refuses with an HTTP status, and a network that is gone are all code 1006 with\nno reason, and no contract can tell them apart."
+      "description": "Why the service closed a connection: the reason of the WebSocket close frame. A client\nreads a reason it does not know, and the empty one of a connection that just broke, as a\nlost connection, and connects again.\n\nOnly a connection that was opened can carry one. A browser tells a page nothing about an\nupgrade that failed, so that no page can probe the network: a service that is down, a name\nthe service does not answer to (`Host`), a page's origin it does not serve, every other\nupgrade it refuses with an HTTP status, and a network that is gone are all code 1006 with\nno reason. From version 4 on, `POST /session` tells a device that is not authorised from\nthe rest: a client asks it after a connection that failed before it opened (see\n[`SessionRequest`](crate::SessionRequest))."
+    },
+    "PairRequest": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/DeviceLinkCode",
+          "description": "From the link: what follows its `#`."
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "What the device calls itself, for the owner to know it by. A [blank](crate::is_blank) one\nis `invalid`: the service's check, not a decoder's."
+        },
+        "key": {
+          "$ref": "#/$defs/ClientKey",
+          "description": "The key it offers on every connection."
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "key"
+      ],
+      "description": "The body of `POST /pair`: a device asks to be authorised by a link.\n\nA device that got no answer sends the same body again. While the link has time left, the\nservice knows the `code` and the `key` as a pair, and answers for the same device with a new\ncredential in place of the first. It does so only while that device is still authorised. If it\nwas removed since, alone or in a chain, the answer is `linkUsed` and no credential is made, or\na removed device would let itself in again. Another key hears `linkUsed` too."
+    },
+    "ClientKey": {
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 22,
+      "pattern": "^[A-Za-z0-9_-]*$",
+      "description": "The key a client drew once and offers on every connection. Alone it lets nobody in, but it\nis one half of what a browser on the service's own computer proves itself with."
+    },
+    "SessionRequest": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/ClientKey",
+          "description": "The key it offers on every connection, so that the verdict is the one an upgrade gets."
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "description": "The body of `POST /session`: a device asks whether its credential is good, and renews it. The\ncredential itself travels as it does at the upgrade, never in the body.\n\nA client sends it when it loads, and after a connection that failed before it opened. A page\nlearns nothing from such a failure, and this answer says what it was: 204 when the device is\nauthorised, and the fault lies elsewhere; 401 with an [`EntryRefused`] when it is not. Only a\n401 says that the device is not authorised. Any other answer, and none, says nothing of the\ndevice. So a client does not ask for a new link on a 403, a 413 or a 503, nor on what a service\nolder than version 4 answers, which has no `/session`."
+    },
+    "PairAnswer": {
+      "type": "object",
+      "properties": {
+        "clientId": {
+          "$ref": "#/$defs/ClientId",
+          "description": "The id `welcome` will tell this device."
+        },
+        "token": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeviceToken"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only for a request without an `Origin`, which no browser makes: an app. A browser gets its\ncredential in a cookie no script can read, and never here."
+        }
+      },
+      "required": [
+        "clientId"
+      ],
+      "description": "The device is authorised."
+    },
+    "DeviceToken": {
+      "type": "string",
+      "maxLength": 43,
+      "minLength": 43,
+      "pattern": "^[A-Za-z0-9_-]*$",
+      "description": "The credential of an authorised device that is no browser: 32 random bytes in base64url,\nwithout padding. An app keeps it in the system's keystore, and sends it as\n`Authorization: Bearer` at the upgrade and on `POST /session`, and nowhere else."
+    },
+    "EntryRefused": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/EntryRefusal"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "description": "The service did not let the device in."
+    },
+    "EntryRefusal": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "linkUnknown",
+          "description": "`/pair`, 404: no link has this code, or the service no longer remembers it."
+        },
+        {
+          "type": "string",
+          "const": "linkUsed",
+          "description": "`/pair`, 410: the link authorised a device already: another one, or this one, which\nwas removed since."
+        },
+        {
+          "type": "string",
+          "const": "linkExpired",
+          "description": "`/pair`, 410: the link is over and no device used it: its time ended, its maker ended\nit, or a newer one took its place. An authorised device can make another, and so can\nthe computer's own command."
+        },
+        {
+          "type": "string",
+          "const": "tooManyDevices",
+          "description": "`/pair`, 409: the space has as many devices as it takes. The link stays open."
+        },
+        {
+          "type": "string",
+          "const": "tooManyAttempts",
+          "description": "`/pair`, 429: too many wrong codes in the last minute. A right code is never refused\nfor it."
+        },
+        {
+          "type": "string",
+          "const": "invalid",
+          "description": "400: the body does not decode, or its name is blank."
+        },
+        {
+          "type": "string",
+          "const": "notPaired",
+          "description": "`/session`, 401: no credential, or one the service does not know."
+        },
+        {
+          "type": "string",
+          "const": "deviceRemoved",
+          "description": "`/session`, 401: the device was removed."
+        },
+        {
+          "type": "string",
+          "const": "deviceExpired",
+          "description": "`/session`, 401: the device was not used for 90 days, and the service forgot it."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "Why a device was not let in. A client that does not know a reason says that this device is\nnot authorised, and how to authorise it. From `/session` it does so only with a 401."
     }
   }
 }

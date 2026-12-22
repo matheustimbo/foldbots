@@ -2,26 +2,49 @@
 
 use crate::bounded::fits;
 use crate::bounds::{
-    APPROVAL_TOKEN_MAX, APPROVAL_TOKEN_MIN, COMMAND_LINE_MAX, ID_MAX, NAME_MAX, PATH_MAX,
-    REASON_MAX, SUMMARY_MAX, TIMESTAMP_MAX,
+    APPROVAL_TOKEN_MAX, APPROVAL_TOKEN_MIN, COMMAND_LINE_MAX, DEVICE_LINK_CODE_LENGTH,
+    DEVICE_TOKEN_LENGTH, ID_MAX, NAME_MAX, PATH_MAX, REASON_MAX, SUMMARY_MAX, TIMESTAMP_MAX,
 };
+use crate::connection::{CLIENT_KEY_MAX, CLIENT_KEY_MIN};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::borrow::Cow;
+use std::fmt;
+
+/// What the `Debug` of a branded string shows of it.
+macro_rules! shown {
+    ($this:ident) => {
+        &$this.0
+    };
+    ($this:ident secret) => {
+        &format_args!("[redacted]")
+    };
+}
 
 // An entry is `Name: MAX`, then `; min MIN` for a least length, then `; shape "PATTERN" check` for a
 // shape: the pattern goes into the schema, which TypeScript and Dart test with their own regular
 // expressions, and `check` is the same test written by hand. The differential set holds both.
+// `Name (secret)` is a credential, or half of one: its `Debug` shows nothing of it. A secret in the
+// wrong field stays unseen too, as far as this goes: no error of a `from_text` shows a text it found,
+// and an unknown union member shows none in its `Debug`. What it does not cover: a secret written in
+// a field of text (a device's name, say), in an id (`commandId`, `clientId`, `linkId`), in
+// `approvalToken`, or as an unknown value of an enum is that field's own value, and `Debug` shows it.
 macro_rules! branded_strings {
-    ($($(#[doc = $doc:literal])* $name:ident: $max:expr $(; min $min:expr)? $(; shape $pattern:literal $shape:path)?),* $(,)?) => {$(
+    ($($(#[doc = $doc:literal])* $name:ident $(($secret:ident))?: $max:expr $(; min $min:expr)? $(; shape $pattern:literal $shape:path)?),* $(,)?) => {$(
         $(#[doc = $doc])*
         ///
         /// A string on the wire. Its own type in Rust, TypeScript, and Dart, so it cannot be
         /// passed where another of these types is expected. Decoding refuses one longer than its
         /// bound, and one shorter than its least length or off its shape where it has them.
-        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+        #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
         #[serde(transparent)]
         pub struct $name(pub String);
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_tuple(stringify!($name)).field(shown!(self $($secret)?)).finish()
+            }
+        }
 
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -38,7 +61,7 @@ macro_rules! branded_strings {
                 $(
                     if !$shape(&s) {
                         return Err(de::Error::custom(format_args!(
-                            "expected a string of the shape {}, got {s:?}", $pattern
+                            "expected a string of the shape {}", $pattern
                         )));
                     }
                 )?
@@ -89,6 +112,9 @@ branded_strings!(
     /// Two tabs of one browser that share its storage can share one id: the service cannot tell
     /// them apart, and a resolution that names it names both.
     ClientId: ID_MAX,
+    /// A link that authorises a device, by a name that is no secret: the service draws it apart
+    /// from the link's code, and it tells nothing of it.
+    DeviceLinkId: ID_MAX,
     /// A [Channel](crate#glossary).
     ChannelId: ID_MAX,
     /// A [Bot](crate#glossary).
@@ -118,6 +144,23 @@ branded_strings!(
     /// person read it: what the client shows, and whether the owner looked, the service cannot
     /// see. Written in the base64url alphabet, without padding.
     ApprovalToken: APPROVAL_TOKEN_MAX; min APPROVAL_TOKEN_MIN; shape "^[A-Za-z0-9_-]*$" base64url,
+);
+
+// What lets a device in. Whoever holds one can act with it, so each has a `Debug` that shows none
+// of it, and no error of a decoder quotes it.
+branded_strings!(
+    /// The secret of a link that authorises a device: 16 random bytes in base64url, without
+    /// padding. It works once and for minutes. It stands in the link after a `#`, which a browser
+    /// never sends to a server. A client shows it to the owner, as a link or a QR code, and writes
+    /// it nowhere else.
+    DeviceLinkCode (secret): DEVICE_LINK_CODE_LENGTH; min DEVICE_LINK_CODE_LENGTH; shape "^[A-Za-z0-9_-]*$" base64url,
+    /// The credential of an authorised device that is no browser: 32 random bytes in base64url,
+    /// without padding. An app keeps it in the system's keystore, and sends it as
+    /// `Authorization: Bearer` at the upgrade and on `POST /session`, and nowhere else.
+    DeviceToken (secret): DEVICE_TOKEN_LENGTH; min DEVICE_TOKEN_LENGTH; shape "^[A-Za-z0-9_-]*$" base64url,
+    /// The key a client drew once and offers on every connection. Alone it lets nobody in, but it
+    /// is one half of what a browser on the service's own computer proves itself with.
+    ClientKey (secret): CLIENT_KEY_MAX; min CLIENT_KEY_MIN; shape "^[A-Za-z0-9_-]*$" base64url,
 );
 
 /// Whether `s` has the shape of a [`Timestamp`].
@@ -209,7 +252,7 @@ impl<'de> Deserialize<'de> for Uint64 {
         let value = canonical.then(|| s.parse().ok()).flatten();
         value.map(Uint64).ok_or_else(|| {
             de::Error::custom(format_args!(
-                "expected a u64 as a decimal string without leading zeros, got {s:?}"
+                "expected a u64 as a decimal string without leading zeros"
             ))
         })
     }

@@ -51,7 +51,7 @@ Changes under these paths need a full independent review before push. The list g
 - Confinement launchers and anything that builds a sandbox command line
 - `crates/jail`: the bubblewrap jail that confines a bot's provider process, its entry, and the hostile probe that tests it
 - `crates/gitfilter`: the FUSE filter that gives a bot its own git directory and keeps it from making the host's git run a program
-- `crates/central`: the service that holds the owner's space; until clients authenticate, its bind to loopback and its list of origins are all that keeps others out
+- `crates/central`: the service that holds the owner's space; until clients authenticate, its bind to loopback and the origins it takes (its own page's, and those of its configuration) are all that keeps others out
 - `crates/service`: the node service that runs every bot's exit, the broker and the launcher settings, and keeps bots apart from each other
 - The broker: policy checks, identity, single-use grants
 - The coordinator: leases, fences, the effect ledger

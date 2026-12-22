@@ -15,6 +15,10 @@ pub const ID_MAX: usize = 64;
 pub const APPROVAL_TOKEN_MIN: usize = 22;
 /// An [`ApprovalToken`](crate::ApprovalToken).
 pub const APPROVAL_TOKEN_MAX: usize = 128;
+/// A [`DeviceLinkCode`](crate::DeviceLinkCode), exactly: 16 random bytes in base64url.
+pub const DEVICE_LINK_CODE_LENGTH: usize = 22;
+/// A [`DeviceToken`](crate::DeviceToken), exactly: 32 random bytes in base64url.
+pub const DEVICE_TOKEN_LENGTH: usize = 43;
 /// A [`Timestamp`](crate::Timestamp). RFC 3339 with nanoseconds and an offset takes 35.
 pub const TIMESTAMP_MAX: usize = 40;
 
@@ -99,6 +103,14 @@ pub const OPTION_LABEL_MAX: usize = 200;
 /// More about an option.
 pub const OPTION_DESCRIPTION_MAX: usize = 500;
 
+/// Devices the owner authorised.
+pub const DEVICES_MAX: usize = 32;
+/// What a device calls itself.
+pub const DEVICE_NAME_MAX: usize = 40;
+/// The service's outside address: `https://`, a host name of 253 characters, the most DNS takes,
+/// and a port.
+pub const SERVICE_ADDRESS_MAX: usize = 267;
+
 /// Kinds counted in one notice after time away.
 pub const AWAY_COUNTS_MAX: usize = 16;
 
@@ -148,6 +160,11 @@ pub const UNKNOWN_TASK_STATE: UnknownBound = UnknownBound {
     weight: 256,
 };
 pub const UNKNOWN_RESOLUTION: UnknownBound = UnknownBound {
+    depth: 4,
+    weight: 256,
+};
+/// A way a device's link ends the reader does not know.
+pub const UNKNOWN_DEVICE_LINK_ENDING: UnknownBound = UnknownBound {
     depth: 4,
     weight: 256,
 };

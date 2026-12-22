@@ -704,10 +704,10 @@ async fn an_answer_is_refused_for_the_first_reason_that_holds() {
     let session = RequestReply::ApproveForSession(SessionApproval {
         approval_token: bad.clone(),
     });
-    let strange = RequestReply::Unknown(serde_json::Map::from_iter([(
+    let strange = RequestReply::Unknown(UnknownMember(serde_json::Map::from_iter([(
         "answer".to_owned(),
         "x-later".into(),
-    )]));
+    )])));
     // Unknown request, then not offered before not shown, then not shown.
     let cases = [
         (&unknown, RequestReply::Deny, Why::NotFound),
@@ -1109,6 +1109,35 @@ async fn a_version_two_client_is_served_as_before() {
     let yes = answer(&read.request.request_id, approve(&read.approval_token));
     assert_eq!(old.ask(yes).await, ACCEPTED);
     assert_eq!(old.ask(post("ch_bento", "hi")).await, ACCEPTED);
+}
+
+/// The contract is a version ahead of the service. A client built from it is served, hears which
+/// version it talks to, and hears so again if it asks for more.
+#[tokio::test]
+async fn a_client_of_version_four_is_served_as_version_three() {
+    let world = World::new().await;
+    let mut client = world.stranger("new").await;
+    let Reply::Welcome(w) = client.ask(hello(4)).await else {
+        panic!("not welcomed");
+    };
+    assert_eq!(w.contract_version, central::SERVED_VERSION);
+    let state = client.state().await;
+    assert_eq!((state.devices, state.open_link_id), (None, None));
+    let itself = w.client_id;
+    for command in [
+        Command::RemoveDevice(RemoveDevice {
+            client_id: itself.clone(),
+        }),
+        Command::NoticeDevice(NoticeDevice { client_id: itself }),
+        Command::MakeDeviceLink,
+        Command::EndDeviceLink(EndDeviceLink {
+            link_id: DeviceLinkId("link_1".into()),
+        }),
+    ] {
+        assert_eq!(client.ask(command).await, rejected(Why::UnknownCommand));
+    }
+    // None of them cost it the connection, nor anything it holds.
+    assert_eq!(client.ask(post("ch_bento", "hi")).await, ACCEPTED);
 }
 
 #[tokio::test]

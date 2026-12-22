@@ -11,7 +11,7 @@
 
 use central::engine::{Delivery, Engine, EngineError};
 use central::lab::{self, Lab};
-use central::{Central, Clock, Config, Options, Seed, Store, serve};
+use central::{Central, Clock, Config, Limits, Options, Seed, Store, Web, serve};
 use std::error::Error;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -57,6 +57,9 @@ impl Engine for Nobody {
 
 async fn start(args: Args) -> Result<Central, Box<dyn Error>> {
     let config = Config::read(&args.config)?;
+    let web = config.web.as_deref();
+    let web = web.map(|folder| Web::read(folder, &Limits::default()));
+    let web = web.transpose()?;
     let mut store = Store::open(&config.store, Clock::system())?;
     if !store.has_space()? {
         store.seed(&if args.lab {
@@ -67,6 +70,7 @@ async fn start(args: Args) -> Result<Central, Box<dyn Error>> {
     }
     let mut options = Options::new(config.listen);
     options.origins = config.origins;
+    options.web = web;
     if let Some(most) = config.stored_bytes {
         options.limits.stored_bytes = most;
     }

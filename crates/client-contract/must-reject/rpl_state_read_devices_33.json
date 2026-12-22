@@ -1,0 +1,282 @@
+{
+  "commandId": "cmd_must-reject-0f3a9c2e7b5d",
+  "at": "2026-12-19T10:00:00Z",
+  "reply": {
+    "type": "stateRead",
+    "position": "1",
+    "space": {
+      "name": "Lume"
+    },
+    "owner": "p_owner",
+    "bots": [],
+    "channels": [],
+    "requests": [],
+    "away": null,
+    "devices": [
+      {
+        "clientId": "cl_1",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_2",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_3",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_4",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_5",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_6",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_7",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_8",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_9",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_10",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_11",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_12",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_13",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_14",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_15",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_16",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_17",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_18",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_19",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_20",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_21",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_22",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_23",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_24",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_25",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_26",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_27",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_28",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_29",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_30",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_31",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_32",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      },
+      {
+        "clientId": "cl_33",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      }
+    ]
+  }
+}

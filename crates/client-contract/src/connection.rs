@@ -9,14 +9,37 @@
 //! random source. The service answers with [`SUBPROTOCOL`] alone, and `welcome` tells the client
 //! the [`ClientId`](crate::ClientId) that key has.
 //!
-//! **This is an identity, not authentication.** The key tells one client from another, so that a
-//! resent command is recognized and a resolution names who answered. It does not prove that
-//! whoever holds it may read the space: the service takes any key it never saw. It travels in the
-//! upgrade request because a browser can set no other header there.
+//! **Alone, this is an identity and not authentication.** The key tells one client from another, so
+//! that a resent command is recognized and a resolution names who answered. It does not prove that
+//! whoever holds it may read the space: until the service asks for a credential, it takes any key
+//! it never saw. It travels in the upgrade request because a browser can set no other header there.
 //!
-//! A credential, once there is one, does not go in the subprotocol, which servers and proxies
-//! write to their logs. Its place is `hello`, as an optional field: `hello` is the first command,
-//! and nothing of the space is served before the service answers it.
+//! On the loopback it is also half of a credential. A browser sends a cookie to every port of the
+//! computer, so another program there can receive it. The key is kept apart for each port, so for
+//! a browser that was authorised on the loopback the service asks for the cookie and for the key
+//! it was authorised with. A client therefore keeps its key to itself, and writes it in no log and
+//! no address.
+//!
+//! # Where a credential goes
+//!
+//! In the headers of an HTTP request: a cookie from a browser, `Authorization: Bearer` from an
+//! app. Two requests carry it: the upgrade, before there is a connection, and `POST /session`,
+//! which asks whether it is still good (see [`SessionRequest`](crate::SessionRequest)). A device
+//! gets it once, from `POST /pair` (see [`PairRequest`](crate::PairRequest)). It never goes in
+//! `hello`, nor in a subprotocol:
+//!
+//! - A script cannot read the browser's cookie, which is `HttpOnly` so that no script can send it
+//!   away. So a page could not write it in `hello`. The browser sends it with the upgrade by
+//!   itself.
+//! - `hello` comes after the service gave the connection a place. Strangers who never say it
+//!   could hold every place there is.
+//! - Servers and proxies write subprotocols to their logs. `Cookie` and `Authorization` are the
+//!   headers made for credentials. The key does travel in a subprotocol, but where it is half of a
+//!   credential no proxy stands between the browser and the service.
+//!
+//! And it goes in no second place: two would be two sources of one truth. No frame of the
+//! contract carries it. The one [`DeviceToken`](crate::DeviceToken) a body carries is in the
+//! answer to an app's `POST /pair`.
 //!
 //! # Whether the other side is there
 //!
@@ -82,7 +105,9 @@ open_enum!(
     /// upgrade that failed, so that no page can probe the network: a service that is down, a name
     /// the service does not answer to (`Host`), a page's origin it does not serve, every other
     /// upgrade it refuses with an HTTP status, and a network that is gone are all code 1006 with
-    /// no reason, and no contract can tell them apart.
+    /// no reason. From version 4 on, `POST /session` tells a device that is not authorised from
+    /// the rest: a client asks it after a connection that failed before it opened (see
+    /// [`SessionRequest`](crate::SessionRequest)).
     CloseReason {
         /// The client sent a frame the service cannot decode. The client must not send the same
         /// bytes again.
@@ -100,12 +125,15 @@ open_enum!(
         TooManyConnections = "tooManyConnections",
         /// Nothing arrived from the client for too long, not even the answer to a ping.
         Silent = "silent",
+        /// This device was removed, alone or in the chain of another. The client drops everything
+        /// it holds of the space, and does not connect again until a link authorises it anew.
+        DeviceRemoved = "deviceRemoved",
     }
 );
 
 impl CloseReason {
     /// Every reason this version knows.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::UndecodableFrame,
         Self::UnsupportedVersion,
         Self::HelloTimeout,
@@ -113,13 +141,16 @@ impl CloseReason {
         Self::GoingAway,
         Self::TooManyConnections,
         Self::Silent,
+        Self::DeviceRemoved,
     ];
 
     /// The close frame's status code. The reason decides: two reasons can share a code.
     pub fn code(&self) -> u16 {
         match self {
             Self::UndecodableFrame => 1007,
-            Self::UnsupportedVersion | Self::HelloTimeout | Self::Silent => 1008,
+            Self::UnsupportedVersion | Self::HelloTimeout | Self::Silent | Self::DeviceRemoved => {
+                1008
+            }
             Self::SlowReader | Self::TooManyConnections => 1013,
             Self::GoingAway => 1001,
             Self::Unknown(_) => 1000,
@@ -136,6 +167,7 @@ impl CloseReason {
             Self::GoingAway => "goingAway",
             Self::TooManyConnections => "tooManyConnections",
             Self::Silent => "silent",
+            Self::DeviceRemoved => "deviceRemoved",
             Self::Unknown(reason) => reason.as_str(),
         }
     }
