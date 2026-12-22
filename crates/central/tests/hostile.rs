@@ -676,18 +676,26 @@ async fn a_client_that_pings_and_never_reads_the_pongs_is_closed() {
     .await;
     let mut quiet = world.client("quiet").await;
     let mut deaf = small(&world, "deaf").await;
-    let mut most = 0;
-    let started = Instant::now();
-    while world.connected() == 2 && started.elapsed() < Duration::from_secs(15) {
+    let most = std::cell::Cell::new(0);
+    let closed = || {
+        most.set(most.get().max(world.waiting()));
+        world.connected() == 1
+    };
+    // A megabyte of pongs: several times what the kernel and the service may hold for it.
+    for _ in 0..8_000 {
+        if closed() {
+            break;
+        }
         // The service stops reading it once it is cut, and closes it soon after.
         let ping = Ws::Ping(vec![0; 125].into());
         let sent = tokio::time::timeout(Duration::from_millis(100), deaf.send_frame(ping));
         sent.await.ok();
-        most = most.max(world.waiting());
     }
-    assert_eq!(world.connected(), 1, "it is still there");
+    until("it is closed", closed).await;
+    let most = most.get();
     println!("{most} bytes of pongs waited");
-    assert!(most <= 64 << 10, "{most} bytes waited");
+    // The bound, and the one being written.
+    assert!(most <= (64 << 10) + 125 + 64, "{most} bytes waited");
     served(&mut quiet).await;
 }
 

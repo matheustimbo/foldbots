@@ -122,6 +122,10 @@
 //! written. For one bot: 200 reports a second and 16 queued, 4 messages being written, 8 requests
 //! open.
 //!
+//! What the kernel took is on its way, and no longer waits here. The service sets how much that may
+//! be, 256 KiB for each connection as Linux counts it, because the kernel's own default lets it
+//! grow to megabytes. What a client's socket took in beyond that is the client's.
+//!
 //! Past the 64 MiB, the service closes the connection whose bytes waited the most: how many they
 //! are, the frame being written included, times how long since the client last took one. So a
 //! client that reads what it is sent is not the one, even when it just asked for a page as large

@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, timeout, timeout_at};
@@ -40,6 +40,9 @@ const KEY_LENGTH: std::ops::RangeInclusive<usize> = 22..=128;
 
 /// How long the service takes over closing a connection whose client does not help.
 const CLOSE_WITHIN: Duration = Duration::from_secs(2);
+/// What each connection's send buffer is set to, in bytes. Linux grants twice that, for its own
+/// bookkeeping, and by default allows any process a little more than this.
+const SEND_BUFFER: u32 = 128 << 10;
 
 /// How a service runs.
 pub struct Options {
@@ -111,7 +114,7 @@ pub async fn serve<E: Engine>(
     let core = Core::start(store, limits, timing, on_step as Option<OnStep>)?;
     let shared = core.shared.clone();
     let failed = |e| ServeError::Listen(listen, e);
-    let listener = TcpListener::bind(listen).await.map_err(failed)?;
+    let listener = bind(listen).map_err(failed)?;
     let addr = listener.local_addr().map_err(failed)?;
 
     let (alive, core_ended) = oneshot::channel();
@@ -302,6 +305,21 @@ impl Drop for Seat {
             }
         }
     }
+}
+
+/// Listens at `addr`. Every connection takes its send buffer from the listener: left alone, the
+/// kernel grows each to megabytes (`tcp_wmem`), and those would wait for a client that does not
+/// read without the service seeing them.
+fn bind(addr: SocketAddr) -> io::Result<TcpListener> {
+    let socket = if addr.is_ipv4() {
+        TcpSocket::new_v4()
+    } else {
+        TcpSocket::new_v6()
+    }?;
+    socket.set_reuseaddr(true)?;
+    socket.set_send_buffer_size(SEND_BUFFER)?;
+    socket.bind(addr)?;
+    socket.listen(1_024)
 }
 
 async fn accept(listener: TcpListener, door: Arc<Door>) {
