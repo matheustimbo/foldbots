@@ -582,9 +582,10 @@ async fn an_approval_needs_the_token_of_a_read_this_client_made_of_this_request(
     let read = web.read_request(one).await;
     assert_eq!(read.request.summary, state.requests[0].summary);
     assert_eq!(read.request.machine.as_str(), "torre");
-    for token in wrong_tokens(&mut web, &mut phone, one, two).await {
+    let wrong = wrong_tokens(&mut web, &mut phone, one, two).await;
+    for (i, token) in wrong.into_iter().enumerate() {
         let reply = web.ask(answer(one, approve(&token))).await;
-        assert_eq!(reply, rejected(Why::NotShown), "{}", token.0);
+        assert_eq!(reply, rejected(Why::NotShown), "wrong token {i}");
     }
     // A later read does not end an earlier one's token.
     let again = web.read_request(one).await.approval_token;
@@ -652,10 +653,10 @@ async fn every_answer_that_lets_a_bot_go_on_needs_such_a_token() {
     let ways: [(usize, &dyn Fn(ApprovalToken) -> RequestReply); 2] = [(0, &session), (2, &replies)];
     for (at, with) in ways {
         let (this, other) = (&requests[at].request_id, &requests[at + 1].request_id);
-        for token in wrong_tokens(&mut web, &mut phone, this, other).await {
-            let shown = token.0.clone();
+        let wrong = wrong_tokens(&mut web, &mut phone, this, other).await;
+        for (i, token) in wrong.into_iter().enumerate() {
             let reply = web.ask(answer(this, with(token))).await;
-            assert_eq!(reply, rejected(Why::NotShown), "{at}: {shown}");
+            assert_eq!(reply, rejected(Why::NotShown), "{at}: wrong token {i}");
         }
         let token = web.read_request(this).await.approval_token;
         assert_eq!(web.ask(answer(this, with(token))).await, ACCEPTED);

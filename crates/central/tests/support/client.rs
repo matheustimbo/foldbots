@@ -147,7 +147,7 @@ impl Client {
             match soon(self.socket.next()).await {
                 Some(Ok(Ws::Text(text))) => {
                     let frame = ServiceFrame::from_text(&text)
-                        .unwrap_or_else(|e| panic!("a frame no client reads: {e}: {text}"));
+                        .unwrap_or_else(|e| panic!("a frame no client reads: {e}"));
                     self.check_order(&frame);
                     self.held.take(&frame);
                     self.frames.push(frame.clone());
