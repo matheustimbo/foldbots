@@ -1,6 +1,6 @@
 // What a bot's face is made of: the look the contract sends, and the state its activity shows.
 import type { BotActivity, Look } from "@foldbots/client-contract";
-import type { FoldieLook, FoldieState } from "@foldbots/foldies/description";
+import { upgradeLook, type FoldieLook, type FoldieState } from "@foldbots/foldies/description";
 
 type KnownActivity = Extract<BotActivity, string>;
 
@@ -26,21 +26,21 @@ const known = <T extends string>(part: T | { readonly raw: string }, plain: T): 
 const looks = new WeakMap<Look, FoldieLook>();
 
 /**
- * A look as the package draws it. A part this build does not know shows as the plainest one it
+ * A look as the package draws it. The contract still sends the parts of the first set of faces; the
+ * package's own table says what each is now. A part this build does not know shows as the plainest one it
  * has, the same for every bot, and never one picked for the bot. The same object for the same look.
  */
 export function lookOf(look: Look): FoldieLook {
   let drawn = looks.get(look);
   if (drawn === undefined) {
-    drawn = {
-      version: 1,
+    drawn = upgradeLook({
       shape: known(look.shape, "sprout"),
       paint: colorOf(look),
       eyes: known(look.eyes, "seed"),
       mouth: known(look.mouth, "none"),
       cheek: known(look.cheek, "plain"),
       temperament: known(look.temperament, "calm"),
-    };
+    });
     looks.set(look, drawn);
   }
   return drawn;

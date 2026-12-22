@@ -10,7 +10,7 @@ import { fakeHost } from './host.ts';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const look: FoldieLook = { version: 1, shape: 'cat', paint: 'peach', eyes: 'sparkle', mouth: 'double', cheek: 'freckles', temperament: 'calm' };
+const look: FoldieLook = { version: 2, shape: 'ears', paint: 'peach', eyes: 'round', mouth: 'smile', cheek: 'spot', temperament: 'calm' };
 let host: HTMLDivElement;
 let root: Root;
 
@@ -34,7 +34,7 @@ function countingScheduler() {
 }
 
 describe('<FoldieStill>', () => {
-  it('draws what a Foldie draws before any script runs, for every state and both sign sizes', () => {
+  it('draws what a Foldie draws before any script runs, for every state, with and without a mouth', () => {
     for (const state of ['idle', 'working', 'awaitingApproval', 'error', 'paused'] satisfies FoldieState[]) {
       for (const size of [24, 36, 48]) {
         const still = renderToString(<FoldieStill look={look} state={state} name="Bento" size={size} />);
@@ -57,7 +57,7 @@ describe('<FoldieStill>', () => {
     render(<FoldieStill look={look} state="working" name="Bento" size={36} />);
     render(<FoldieStill look={look} state="error" name="Bento" size={36} />);
     expect(svg().getAttribute('data-state')).toBe('error');
-    expect(svg().querySelector('[data-part="fold"]')!.getAttribute('fill')).toBe('#F2777A');
+    expect(svg().querySelector('[data-part="fold"]')!.getAttribute('fill')).toBe('#EB8080');
   });
 
   it('joins no loop and computes a state’s frame once, however many faces show it', () => {

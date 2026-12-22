@@ -34,22 +34,22 @@ describe('the motion table', () => {
   });
 
   it('gives every state a fold the owner can read without motion: needs-you states are lime', () => {
-    const colours = Object.fromEntries(stateKeys.map(s => [s, motion.states[s].fold.color]));
-    expect(colours).toMatchObject({ awaitingApproval: 'lime', asking: 'lime', done: 'green', paused: 'gray', error: 'red', rateLimited: 'cream' });
+    expect(Object.fromEntries(stateKeys.map(s => [s, motion.states[s].fold]))).toEqual({
+      idle: 'own', thinking: 'own', working: 'own', writing: 'own', rateLimited: 'own',
+      awaitingApproval: 'lime', asking: 'lime', done: 'green', paused: 'gray', error: 'red',
+    });
   });
 });
 
 describe('changing state', () => {
-  it('closes the fold, swaps colour and sign at 150 ms, and opens it again by 430 ms', () => {
+  it('closes the fold, swaps its colour at 150 ms, and opens it again by 430 ms', () => {
     const e = engine('working');
     run(e, 0, 500);
     e.setState('awaitingApproval', 500, false);
     const frames = run(e, 500, 1000);
     const at = (ms: number) => frames.find(([t]) => t >= 500 + ms)![1];
-    expect(at(100).sign).toBe('dots');
-    expect(at(100).foldColor).toBe('cream');
+    expect(at(100).foldColor).toBe('own');
     expect(at(140).foldClose).toBeLessThan(0.1);
-    expect(at(160).sign).toBe('exclamation');
     expect(at(160).foldColor).toBe('lime');
     expect(at(450).foldClose).toBe(1);
   });
@@ -58,10 +58,10 @@ describe('changing state', () => {
     const e = engine('working');
     e.setState('error', 0, true);
     const f = e.tick(16, 0.016, reducedInput);
-    expect(f.sign).toBe('cross');
     expect(f.foldColor).toBe('red');
     expect(f.foldClose).toBe(1);
-    expect(f.eyes).toBe('cross');
+    expect(f.eyes).toBe('droopy');
+    expect(f.mouth).toBe('straight');
   });
 
   it('plays a state’s entry once: done jumps and lands', () => {
@@ -86,11 +86,17 @@ describe('reduced motion', () => {
     }
   });
 
-  it('shows thinking at its 1,300 ms frame: looking up and aside, the bubble lit', () => {
-    const f = engine('thinking').tick(0, 0.016, reducedInput);
-    expect(f.values.bodyTilt).toBeCloseTo(2.5);
-    expect(f.gazeY).toBeLessThan(-0.5);
-    expect(f.values.signPhase).toBeGreaterThan(0.5);
+  it('opens the fold of each state as deep as the design says', () => {
+    const depths = Object.fromEntries(stateKeys.map(s => [s, engine(s).tick(0, 0.016, reducedInput).values.foldOpen]));
+    expect(depths).toEqual({ idle: 13, thinking: 13, working: 17, writing: 17, awaitingApproval: 21, asking: 21, done: 17, paused: 8, error: 18, rateLimited: 8 });
+  });
+
+  it('tells working, thinking and the queue apart by the eyes alone', () => {
+    const [thinking, working, queue] = (['thinking', 'working', 'rateLimited'] as const).map(s => engine(s).tick(0, 0.016, reducedInput));
+    expect(thinking!.gazeY).toBeLessThan(-1);
+    expect(working!.gazeY).toBeGreaterThan(1);
+    expect(queue!.gazeX).toBeGreaterThan(1);
+    expect(queue!.values.eyeOpen).toBeLessThan(working!.values.eyeOpen);
   });
 
   it('plays only reactions that have a still pose, for their stated time', () => {
@@ -100,8 +106,7 @@ describe('reduced motion', () => {
     expect(e.tick(100, 0.016, reducedInput).values.bodyScaleX).toBe(0);
     e.react('thanked', 100, true);
     expect(e.tick(200, 0.016, reducedInput)).toMatchObject({ eyes: 'happy' });
-    expect(e.tick(200, 0.016, reducedInput).values.blush).toBe(1);
-    expect(e.tick(1600, 0.016, reducedInput).values.blush).toBe(0);
+    expect(e.tick(1600, 0.016, reducedInput).eyes).toBe('open');
   });
 });
 
@@ -121,7 +126,7 @@ describe('reactions', () => {
     const frames = run(e, 400, 1400);
     expect(frames.find(([t]) => t > 500)![1].eyes).toBe('happy');
     expect(last(frames).eyes).toBe('open');
-    expect(last(frames).sign).toBe('exclamation');
+    expect(last(frames).foldColor).toBe('lime');
   });
 
   it('scale by temperament and at list size by 0.6', () => {
@@ -135,15 +140,15 @@ describe('reactions', () => {
     expect(lift('curious', 48) / lift('curious', 200)).toBeCloseTo(0.6, 1);
   });
 
-  it('swap for the temperament’s variant: the shy one blushes when you arrive', () => {
-    const blush = (temperament: TemperamentKey) => {
+  it('swap for the temperament’s variant: the shy one looks away when you arrive', () => {
+    const averted = (temperament: TemperamentKey) => {
       const e = engine('done', temperament);
       run(e, 0, 1000);
       e.react('arrive', 1000, false);
-      return peak(run(e, 1000, 2600), f => f.values.blush);
+      return peak(run(e, 1000, 2600), f => f.gazeX);
     };
-    expect(blush('shy')).toBeGreaterThan(0.5);
-    expect(blush('curious')).toBe(0);
+    expect(averted('shy')).toBeGreaterThan(0.5);
+    expect(averted('curious')).toBe(0);
   });
 
   it('turn quick taps into dizziness at the temperament’s count', () => {
@@ -176,7 +181,7 @@ describe('modifiers', () => {
     expect(eyesWhilePetted('curious')).toBe('happy');
   });
 
-  it('apply only in their state, and the forgotten request silences the 3 s jump', () => {
+  it('apply only in their state, and the forgotten request silences the repeated jump', () => {
     const e = engine('idle');
     e.hold('forgotten', true, 0, false);
     expect(e.holding('forgotten')).toBe(false);
@@ -193,6 +198,60 @@ describe('modifiers', () => {
     e.setState('idle', 1000, false);
     run(e, 1000, 2000);
     expect(e.holding('longTask')).toBe(false);
+  });
+});
+
+describe('waiting for the owner', () => {
+  /** When each jump leaves the ground, in ms after the state began. */
+  const jumps = (state: FoldieState, input: TickInput = still) => {
+    const e = engine('working');
+    run(e, 0, 1000);
+    e.setState(state, 1000, input.reduced);
+    const up = run(e, 1000, 15_000, input).filter(([, f]) => f.values.bodyY < -3).map(([t]) => t - 1000);
+    return up.filter((t, i) => i === 0 || t - up[i - 1]! > 500);
+  };
+
+  it.each(['awaitingApproval', 'asking'] as const)('jumps at once and again every 4.6 s: %s', state => {
+    const at = jumps(state);
+    expect(at).toHaveLength(4);
+    expect(at[0]).toBeLessThan(400);
+    for (let i = 1; i < at.length; i++) expect(Math.abs(at[i]! - at[i - 1]! - 4600)).toBeLessThanOrEqual(step);
+  });
+
+  it('never jumps under reduced motion, nor in a state that waits for nothing', () => {
+    expect(jumps('asking', reducedInput)).toEqual([]);
+    expect(jumps('working')).toEqual([]);
+  });
+
+  it('turns its face back to the owner between jumps, then away again', () => {
+    const e = engine('asking');
+    const aside = (from: number, to: number) => last(run(e, from, to)).values.asideX;
+    expect(aside(0, 1800)).toBeCloseTo(-3.5, 1);
+    expect(aside(1800, 2900)).toBeCloseTo(0, 1);
+    expect(aside(2900, 4400)).toBeCloseTo(-3.5, 1);
+  });
+});
+
+describe('an error', () => {
+  it('shrinks once, without shaking, and then holds', () => {
+    const e = engine('working');
+    run(e, 0, 1000);
+    e.setState('error', 1000, false);
+    const frames = run(e, 1000, 9000);
+    expect(Math.min(...frames.map(([, f]) => f.values.bodyScaleY))).toBeLessThan(-0.08);
+    expect(peak(frames, f => f.values.bodyX)).toBe(0);
+    expect(peak(frames.filter(([t]) => t > 1700), f => f.values.bodyScaleY)).toBeLessThan(0.01);
+  });
+});
+
+describe('working', () => {
+  it('lifts and lowers the fold like a page', () => {
+    const e = engine('working');
+    const depths = run(e, 0, 4800).map(([, f]) => f.values.foldOpen);
+    expect(Math.min(...depths)).toBeCloseTo(17, 1);
+    expect(Math.max(...depths)).toBeGreaterThan(23);
+    const rises = depths.filter((d, i) => i > 0 && depths[i - 1]! <= 20 && d > 20);
+    expect(rises).toHaveLength(2);
   });
 });
 

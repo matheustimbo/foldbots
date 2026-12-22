@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://foldbots.dev/schema/foldies/look-v1.schema.json",
+  "title": "What each part of a version 1 look becomes",
+  "description": "The keys are every value a version 1 look could hold, the values what it draws as now. A suggestion the owner of the design may revise: change it here only. tools/data.mjs refuses a value that is not in look.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "parts"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "const": 1
+    },
+    "parts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["shape", "paint", "eyes", "mouth", "cheek", "temperament"],
+      "properties": {
+        "shape": {
+          "$ref": "#/$defs/map"
+        },
+        "paint": {
+          "$ref": "#/$defs/map"
+        },
+        "eyes": {
+          "$ref": "#/$defs/map"
+        },
+        "mouth": {
+          "$ref": "#/$defs/map"
+        },
+        "cheek": {
+          "$ref": "#/$defs/map"
+        },
+        "temperament": {
+          "$ref": "#/$defs/map"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "map": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[a-z][A-Za-z0-9]*$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[a-z][A-Za-z0-9]*$"
+      }
+    }
+  }
+}

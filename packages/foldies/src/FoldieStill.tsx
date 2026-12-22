@@ -1,6 +1,6 @@
 import { useMemo, type CSSProperties, type ReactElement } from 'react';
 import { stillFrame, smallSize, type Frame } from './engine.ts';
-import { smallSigns } from './geometry.ts';
+import { mouthless } from './geometry.ts';
 import type { FoldieLook } from './look.ts';
 import type { FoldieState, TemperamentKey } from './motion/types.ts';
 import { boundedName } from './names.ts';
@@ -36,7 +36,7 @@ function cachedStillFrame(state: FoldieState, temperament: TemperamentKey, size:
  */
 export function FoldieStill({ look, state: told, name, size, decorative = false, strings = ptBR, className, style }: FoldieStillProps): ReactElement {
   const state = stateOrFallback(told);
-  const small = smallSigns(size);
+  const small = mouthless(size);
   const first = useMemo(() => firstPaint(cachedStillFrame(state, look.temperament, size), look, small), [state, look, size, small]);
   const label = strings.label(boundedName(name, strings.unnamed), strings.states[state].name);
   return (
