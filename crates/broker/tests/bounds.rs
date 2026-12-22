@@ -363,14 +363,18 @@ enum Ending {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_slot_comes_back_after_a_hang_up_a_deadline_and_a_panic() {
     use node::ToolsEndpoint;
-    let timing = Timing {
-        call_deadline: Duration::from_millis(40),
-        keep_alive: Duration::from_secs(10),
-        ..broker::Timing::default()
-    };
-    let lab = Lab::with_timing(&strict_policy(1, 1000), timing);
     let green = BotId::new("green");
     for ending in [Ending::HangUp, Ending::Deadline, Ending::Panic] {
+        // Only the calls that must meet their deadline have one they can meet.
+        let timing = Timing {
+            call_deadline: match ending {
+                Ending::Deadline => Duration::from_millis(40),
+                _ => broker::MAX_WAIT,
+            },
+            keep_alive: Duration::from_secs(10),
+            ..broker::Timing::default()
+        };
+        let lab = Lab::with_timing(&strict_policy(1, 1000), timing);
         let mode = match ending {
             Ending::Panic => support::LaunchMode::Panic,
             _ => support::LaunchMode::Slow(Duration::from_secs(60)),
@@ -381,7 +385,17 @@ async fn a_slot_comes_back_after_a_hang_up_a_deadline_and_a_panic() {
             let call = tokio::spawn(async move { broker.call(&bot, launch_request()).await });
             match ending {
                 Ending::HangUp => {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    support::within("the launch runs", async {
+                        while lab
+                            .engine
+                            .launching
+                            .load(std::sync::atomic::Ordering::SeqCst)
+                            == 0
+                        {
+                            tokio::time::sleep(Duration::from_millis(1)).await;
+                        }
+                    })
+                    .await;
                     call.abort();
                     assert!(call.await.is_err_and(|e| e.is_cancelled()));
                 }
