@@ -113,7 +113,7 @@ impl<E, G> Clone for Broker<E, G> {
 pub(crate) struct Inner<E, G> {
     engine: E,
     git: G,
-    path: PathBuf,
+    source: Source,
     pub(crate) timing: Timing,
     /// Held for a whole reload, read included, so reloads run one at a time and each installs
     /// what the file held when it read it.
@@ -173,6 +173,9 @@ enum Plan {
     Git(GitCall),
 }
 
+/// Where a broker reads its policy, at open and at each reload.
+type Source = Box<dyn Fn() -> Result<Policy, PolicyError> + Send + Sync>;
+
 impl<E: Engine> Broker<E> {
     /// A broker that reads its policy from `path` now and on each [`Broker::reload`]. Without a
     /// valid policy it refuses every call; the second value says why there is none. A `timing`
@@ -184,6 +187,18 @@ impl<E: Engine> Broker<E> {
     ) -> Result<(Self, Result<u64, PolicyError>), InvalidTiming> {
         Self::open_with_git(path, engine, NoGit, timing)
     }
+
+    /// [`Broker::open`] with the policy file opened by `open`, now and on each reload: the caller
+    /// judges the file by its descriptor, and the broker reads and parses that same descriptor
+    /// ([`crate::policy::Policy::read_open`]). An error of `open` is a failed load.
+    pub fn open_reading(
+        open: impl Fn() -> Result<std::fs::File, PolicyError> + Send + Sync + 'static,
+        engine: E,
+        timing: Timing,
+    ) -> Result<(Self, Result<u64, PolicyError>), InvalidTiming> {
+        let source: Source = Box::new(move || open().and_then(Policy::read_open));
+        Self::open_source(source, engine, NoGit, timing)
+    }
 }
 
 impl<E: Engine, G: Git> Broker<E, G> {
@@ -194,11 +209,22 @@ impl<E: Engine, G: Git> Broker<E, G> {
         git: G,
         timing: Timing,
     ) -> Result<(Self, Result<u64, PolicyError>), InvalidTiming> {
+        let path = path.into();
+        let source: Source = Box::new(move || Policy::read(&path));
+        Self::open_source(source, engine, git, timing)
+    }
+
+    fn open_source(
+        source: Source,
+        engine: E,
+        git: G,
+        timing: Timing,
+    ) -> Result<(Self, Result<u64, PolicyError>), InvalidTiming> {
         timing.check()?;
         let broker = Self(Arc::new(Inner {
             engine,
             git,
-            path: path.into(),
+            source,
             timing,
             reloading: Mutex::default(),
             state: Mutex::default(),
@@ -218,7 +244,7 @@ impl<E: Engine, G: Git> Broker<E, G> {
     /// installs a file older than one another reload read. An older revision is then a rollback
     /// on disk, such as a restored backup, and is refused: give the restored file a new revision.
     pub fn reload(&self) -> Result<u64, PolicyError> {
-        self.reload_with(|| {}, || Policy::read(&self.0.path))
+        self.reload_with(|| {}, || (self.0.source)())
     }
 
     /// [`Broker::reload`] with the file read by `read`, and `waits` run when the reload must wait

@@ -81,11 +81,17 @@ fn holders_in(proc: &Path, path: &Path) -> Result<Vec<u32>, Error> {
 /// `mountinfo` names the filesystem once and the subvolume in each mount's root.
 /// A path no mount of the text holds is an error, never "apart".
 pub fn one_inside_the_other(info: &[u8], a: &Path, b: &Path) -> Result<bool, Error> {
+    Ok(at_or_below(info, a, b)? || at_or_below(info, b, a)?)
+}
+
+/// Whether `a` is `b` or sits below it on disk, by a `mountinfo` text: [`one_inside_the_other`]
+/// in one direction only. A path no mount of the text holds is an error.
+pub fn at_or_below(info: &[u8], a: &Path, b: &Path) -> Result<bool, Error> {
     let found = |path: &Path| {
         on_disk(info, path).ok_or_else(|| error!("no mount in mountinfo holds {}", path.display()))
     };
     let ((fs_a, at_a), (fs_b, at_b)) = (found(a)?, found(b)?);
-    Ok(fs_a == fs_b && (at_a.starts_with(&at_b) || at_b.starts_with(&at_a)))
+    Ok(fs_a == fs_b && at_a.starts_with(&at_b))
 }
 
 /// [`one_inside_the_other`] by this process's own mount namespace. A `mountinfo` that cannot be
@@ -156,13 +162,15 @@ pub fn points_within(info: &[u8], place: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The type of the filesystem that holds `path` when it is an overlay or FUSE: one whose files
-/// another folder, or a program, supplies.
+/// The type of the filesystem that holds `path` when it is an overlay, eCryptfs or FUSE: one whose
+/// files another folder, or a program, supplies. FUSE shows as `fuse` or `fuseblk`, alone or with
+/// a subtype after a dot.
 pub fn layered(info: &[u8], path: &Path) -> Option<String> {
     let kind = holder(info, path)?.kind;
-    let layered =
-        kind == b"overlay" || kind == b"fuse" || kind.starts_with(b"fuse.") || kind == b"fuseblk";
-    layered.then(|| String::from_utf8_lossy(&kind).into_owned())
+    let family = kind.split(|b| *b == b'.').next()?;
+    [&b"overlay"[..], b"ecryptfs", b"fuse", b"fuseblk"]
+        .contains(&family)
+        .then(|| String::from_utf8_lossy(&kind).into_owned())
 }
 
 /// Whether a `mountinfo` text lists a mount whose mount point is `path`.
@@ -281,6 +289,17 @@ mod tests {
         assert!(!has_mount(INFO, Path::new("/tmp")));
     }
 
+    /// One direction only: a path at or below another on disk, never above it.
+    #[test]
+    fn at_or_below_is_one_way() {
+        let at = |a: &str, b: &str| super::at_or_below(DISK, Path::new(a), Path::new(b)).unwrap();
+        assert!(at("/tmp/private/git", "/home/u/project"), "below a bind");
+        assert!(at("/home/u/project/sub", "/tmp/private"), "the bind itself");
+        assert!(!at("/home/u", "/tmp/private"), "above it");
+        assert!(!at("/home/u/other", "/home/u/project"), "beside it");
+        assert!(super::at_or_below(b"", Path::new("/a"), Path::new("/b")).is_err());
+    }
+
     #[test]
     fn this_machine_s_own_mounts_are_found() {
         assert!(mounted_here(Path::new("/proc")).unwrap());
@@ -323,7 +342,11 @@ mod tests {
             40 26 0:30 /@home/u/tools /home/u/state/sub rw - btrfs /dev/x rw\n\
             41 26 0:60 / /home/u/over rw - overlay overlay rw,lowerdir=/l\n\
             42 26 0:61 / /home/u/sshfs rw - fuse.sshfs host: rw\n\
-            43 26 0:62 / /home/u/plain rw - fuse /dev/fuse rw\n";
+            43 26 0:62 / /home/u/plain rw - fuse /dev/fuse rw\n\
+            44 26 0:63 / /home/u/disk rw - fuseblk /dev/sdb rw\n\
+            45 26 0:64 / /home/u/ntfs rw - fuseblk.ntfs-3g /dev/sdc rw\n\
+            46 26 0:65 / /home/u/crypt rw - ecryptfs /home/.ecryptfs/u rw\n\
+            47 26 0:66 / /home/u/ctl rw - fusectl fusectl rw\n";
         assert_eq!(
             super::points_within(info, Path::new("/home/u/state")),
             [Path::new("/home/u/state/sub")]
@@ -338,6 +361,10 @@ mod tests {
         assert_eq!(layered("/home/u/over/x").as_deref(), Some("overlay"));
         assert_eq!(layered("/home/u/sshfs").as_deref(), Some("fuse.sshfs"));
         assert_eq!(layered("/home/u/plain/x").as_deref(), Some("fuse"));
+        assert_eq!(layered("/home/u/disk").as_deref(), Some("fuseblk"));
+        assert_eq!(layered("/home/u/ntfs").as_deref(), Some("fuseblk.ntfs-3g"));
+        assert_eq!(layered("/home/u/crypt").as_deref(), Some("ecryptfs"));
+        assert_eq!(layered("/home/u/ctl"), None);
         assert_eq!(layered("/home/u/state/sub/x"), None);
         assert_eq!(layered("/home/u"), None);
     }

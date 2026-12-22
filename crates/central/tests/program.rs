@@ -1,0 +1,311 @@
+//! The `foldbots-central` program: its configuration, its signals, the scripts of the lab's
+//! bots, and a client in another language.
+
+mod support;
+
+use client_contract::*;
+use rustix::process::Signal;
+use serde_json::{Value, json};
+use std::os::unix::fs::symlink;
+use std::time::Duration;
+use support::client::*;
+use support::process::Install;
+use support::*;
+
+fn config(install: &Install, change: impl FnOnce(&mut Value)) -> String {
+    let mut config = json!({
+        "store": install.store(),
+        "listen": "127.0.0.1:0",
+        "origins": [ORIGIN],
+        "space": "Casa",
+        "machine": "torre",
+    });
+    change(&mut config);
+    config.to_string()
+}
+
+#[tokio::test]
+async fn a_configuration_that_is_not_safe_and_whole_stops_the_program() {
+    let install = Install::new();
+    let changed = |change: &dyn Fn(&mut Value)| config(&install, |c| change(c));
+    let cases: [(&str, String, u32, &str); 9] = [
+        (
+            "open to others",
+            changed(&|_| {}),
+            0o640,
+            "open to other users",
+        ),
+        (
+            "an unknown field",
+            changed(&|c| c["orgins"] = json!([])),
+            0o600,
+            "unknown field",
+        ),
+        (
+            "a relative store",
+            changed(&|c| c["store"] = json!("central.db")),
+            0o600,
+            "absolute",
+        ),
+        (
+            "every interface",
+            changed(&|c| c["listen"] = json!("0.0.0.0:0")),
+            0o600,
+            "not a loopback address",
+        ),
+        (
+            "a page, not an origin",
+            changed(&|c| c["origins"] = json!(["http://127.0.0.1:5173/"])),
+            0o600,
+            "not an origin",
+        ),
+        (
+            "any origin",
+            changed(&|c| c["origins"] = json!(["*"])),
+            0o600,
+            "not an origin",
+        ),
+        (
+            "a missing field",
+            changed(&|c| drop(c.as_object_mut().expect("json").remove("machine"))),
+            0o600,
+            "missing field",
+        ),
+        (
+            "a long name",
+            changed(&|c| c["space"] = json!("x".repeat(61))),
+            0o600,
+            "",
+        ),
+        ("not JSON", "store = 1".into(), 0o600, ""),
+    ];
+    for (name, text, mode, why) in cases {
+        install.write_config(&text, mode);
+        let (ok, said) = install.refused(&[]).await;
+        assert!(!ok, "{name} was taken");
+        assert!(said.contains(why), "{name}: {said}");
+        let folder = install.store().parent().expect("a folder").to_owned();
+        assert!(!folder.exists(), "{name}: it touched the store first");
+    }
+    install.write_config(&config(&install, |_| {}), 0o600);
+    let link = install.config().with_extension("link");
+    symlink(install.config(), &link).expect("linked");
+    let status = process::command(&link, &[]).status();
+    assert!(!soon(status).await.expect("ended").success());
+    for args in [
+        &["--port", "1"][..],
+        &["--lab-kill-at", "3"],
+        &["--lab", "x"],
+    ] {
+        let (ok, said) = install.refused(args).await;
+        assert!(!ok && said.contains("usage:"), "{args:?}: {said}");
+    }
+}
+
+#[tokio::test]
+async fn without_the_lab_the_space_is_empty_and_one_process_holds_it() {
+    let install = Install::new();
+    let mut first = install.start(&[]).await;
+    let mut client = Client::connect(first.addr(), "web").await;
+    client.hello().await;
+    let state = client.state().await;
+    assert_eq!(state.space.name.as_str(), "Casa");
+    assert!(state.bots.is_empty() && state.channels.is_empty());
+
+    let (ok, said) = install.refused(&[]).await;
+    assert!(!ok && said.contains("another process"), "{said}");
+
+    first.signal(Signal::TERM);
+    assert_eq!(client.closed().await, Some((1001, "goingAway".into())));
+    assert!(soon(first.child.wait()).await.expect("ended").success());
+    let again = install.start(&[]).await;
+    let mut client = Client::connect(again.addr(), "web").await;
+    client.hello().await;
+    assert_eq!(client.state().await.owner, state.owner);
+}
+
+/// The locks this process holds on a file through SQLite, as the kernel lists them.
+fn own_locks(path: &std::path::Path) -> usize {
+    use std::os::unix::fs::MetadataExt;
+    let inode = std::fs::metadata(path).expect("the file").ino();
+    let (own, file) = (std::process::id().to_string(), format!(":{inode}"));
+    let locks = std::fs::read_to_string("/proc/locks").expect("the kernel's list");
+    locks
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .filter(|l| l.get(1) == Some(&"POSIX") && l.get(4) == Some(&&*own))
+        .filter(|l| l.get(5).is_some_and(|on| on.ends_with(&file)))
+        .count()
+}
+
+#[tokio::test]
+async fn a_second_open_in_one_process_lets_no_third_from_another_in() {
+    let install = Install::new();
+    let store = install.store();
+    let held = central::Store::open(&store, central::Clock::system()).expect("a new store");
+    let locks = own_locks(&store);
+    assert!(locks > 0, "SQLite holds no lock");
+    for _ in 0..2 {
+        let second = central::Store::open(&store, central::Clock::system());
+        assert!(matches!(second, Err(central::StoreError::InUse(_))));
+    }
+    // SQLite's own are still there, for a program that knows no other.
+    assert_eq!(own_locks(&store), locks, "the second open let them go");
+    let (ok, said) = install.refused(&[]).await;
+    assert!(!ok && said.contains("another process"), "{said}");
+    drop(held);
+    let service = install.start(&[]).await;
+    service.addr();
+}
+
+#[tokio::test]
+async fn a_full_space_is_said_once_and_the_program_serves_on() {
+    let install = Install::new();
+    let small = config(&install, |c| c["storedBytes"] = json!(300_000));
+    install.write_config(&small, 0o600);
+    let mut child = install
+        .command(&["--lab", "--lab-kill-at", "18446744073709551615"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("it starts");
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    let mut line = String::new();
+    let stdout = child.stdout.take().expect("piped");
+    soon(BufReader::new(stdout).read_line(&mut line))
+        .await
+        .expect("read");
+    let addr = line.trim_end().strip_prefix("listening on ws://");
+    let addr = addr.expect("it listens").parse().expect("an address");
+    let mut client = Client::connect(addr, "web").await;
+    client.hello().await;
+    client.state().await;
+    let mut failures = 0;
+    for _ in 0..20 {
+        client.ask(post("ch_bento", "long")).await;
+        client.ask(post("ch_bento", "hello")).await;
+        let state = client.state().await;
+        assert_eq!(state.bots.len(), 3);
+        failures = state.channels[0].unread;
+    }
+    assert!(failures > 0, "the bot never wrote");
+    let pid = rustix::process::Pid::from_raw(child.id().expect("it runs") as i32);
+    rustix::process::kill_process(pid.expect("a pid"), Signal::TERM).expect("signalled");
+    let mut said = String::new();
+    let mut stderr = child.stderr.take().expect("piped");
+    soon(stderr.read_to_string(&mut said)).await.expect("read");
+    assert!(soon(child.wait()).await.expect("ended").success(), "{said}");
+    assert_eq!(said.matches("the space is full").count(), 1, "{said}");
+}
+
+async fn ended(client: &mut Client) -> (MessageId, bool) {
+    let end = client.event(|e| match e {
+        Event::MessageFinished(f) => Some((f.message_id.clone(), true)),
+        Event::MessageFailed(f) => Some((f.message_id.clone(), false)),
+        _ => None,
+    });
+    end.await
+}
+
+#[tokio::test]
+async fn the_labs_bots_reply_ask_fail_flood_and_go_silent() {
+    let install = Install::new();
+    // The kill step is never reached: it only takes the pauses out of the scripts.
+    let args = ["--lab", "--lab-kill-at", "18446744073709551615"];
+    let service = install.start(&args).await;
+    let mut client = Client::connect(service.addr(), "web").await;
+    client.hello().await;
+    let state = client.state().await;
+    assert_eq!(state.bots.len(), 3);
+    client.page("ch_bento", None).await;
+    let last = |client: &Client| {
+        let page = client.held.channels["ch_bento"].page.as_ref();
+        page.expect("a page").last().expect("a message").clone()
+    };
+
+    client.ask(post("ch_bento", "Good morning 🌍")).await;
+    let (id, whole) = ended(&mut client).await;
+    let said = last(&client);
+    assert!(whole && said.id == id.0);
+    assert!(said.text.starts_with("You said: Good morning 🌍."));
+
+    client.ask(post("ch_bento", "fail please")).await;
+    assert!(!ended(&mut client).await.1);
+
+    for (word, answers) in [("ask", "You said no."), ("question", "You left it")] {
+        client.ask(post("ch_bento", word)).await;
+        let opened = client.event(|e| match e {
+            Event::BotRequestOpened(o) => Some(o.request.request_id.clone()),
+            _ => None,
+        });
+        let request = opened.await;
+        let refusals = client.read_request(&request).await.request.refusals;
+        let refusal = match refusals[0] {
+            Refusal::Deny => RequestReply::Deny,
+            _ => RequestReply::Dismiss,
+        };
+        assert_eq!(client.ask(answer(&request, refusal)).await, ACCEPTED);
+        assert!(ended(&mut client).await.1);
+        assert!(last(&client).text.starts_with(answers));
+    }
+
+    client.ask(post("ch_bento", "long")).await;
+    let mut parts = 0;
+    let mut length = 0;
+    while length < 35_200 {
+        assert!(ended(&mut client).await.1);
+        let page = client.held.channels["ch_bento"].page.as_ref();
+        let ended = page.expect("a page").iter().rev();
+        let part = ended.into_iter().find(|m| m.state != MessageState::Writing);
+        length += part.expect("a part").text.chars().count();
+        parts += 1;
+    }
+    assert_eq!((parts, length), (3, 35_200));
+
+    client.ask(post("ch_bento", "silent")).await;
+    let writing = client.event(|e| match e {
+        Event::MessageAppended(a) => Some(a.message_id.clone()),
+        _ => None,
+    });
+    let silent = writing.await;
+    client.state().await;
+    let page = client.page("ch_bento", None).await;
+    let message = page.messages.last().expect("a message");
+    assert_eq!(
+        (&message.message_id, &message.state),
+        (&silent, &MessageState::Writing)
+    );
+
+    // A flood in one channel, and a reply in another meanwhile.
+    client.ask(post("ch_bento", "flood")).await;
+    client.ask(post("ch_lola", "hello")).await;
+    let (first, whole) = ended(&mut client).await;
+    let lolas = client.page("ch_lola", None).await;
+    let lolas = lolas.messages.last().expect("a message");
+    assert!(whole && lolas.message_id == first, "the flood held Lola up");
+}
+
+/// The end-to-end run of a client in another language: `client.mjs`, over the contract's
+/// TypeScript package.
+#[tokio::test]
+#[ignore = "needs Node: run it with `mise run central`"]
+async fn a_client_in_another_language_runs_end_to_end() {
+    let install = Install::new();
+    install.write_config(&config(&install, |_| {}), 0o600);
+    let service = install.start(&["--lab"]).await;
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/client.mjs");
+    let run = node()
+        .arg(script)
+        .arg(format!("ws://{}/", service.addr()))
+        .output();
+    let out = tokio::time::timeout(Duration::from_secs(60), run)
+        .await
+        .expect("in time")
+        .expect("node runs");
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{error}");
+    let said = String::from_utf8_lossy(&out.stdout);
+    print!("{said}");
+    let summary: Value = serde_json::from_str(said.lines().last().expect("a line")).expect("json");
+    assert_eq!(summary["passed"], 8, "{said}");
+}

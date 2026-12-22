@@ -1,0 +1,972 @@
+//! Hostile and slow clients. Each costs itself; another client is served all along, and waits
+//! for at most one job of each other lane.
+
+mod support;
+
+use central::engine::Report;
+use central::{Clock, Limits, Options, ServeError, Store, Timing, serve};
+use client_contract::bounds::FRAME_BYTES_MAX;
+use client_contract::*;
+use std::time::{Duration, Instant};
+use support::client::*;
+use support::*;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpSocket, TcpStream};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::protocol::frame::Frame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::{Data, OpCode};
+use tokio_tungstenite::tungstenite::{Error, Message as Ws, http::StatusCode};
+
+fn limited(limits: Limits) -> impl Future<Output = World> {
+    World::with(seed(), limits, Timing::default())
+}
+
+fn undecodable() -> Closed {
+    Some((1007, "undecodableFrame".into()))
+}
+
+/// The HTTP status an upgrade was refused with.
+fn status<T>(refused: Result<T, Error>) -> StatusCode {
+    match refused {
+        Err(Error::Http(response)) => response.status(),
+        Err(other) => panic!("not refused over HTTP: {other}"),
+        Ok(_) => panic!("let in"),
+    }
+}
+
+/// Holds the core in a command of `client`, until the test thaws the gate.
+async fn hold_the_core(world: &World, client: &mut Client) {
+    until("nothing else waits", || world.queued() == (0, 0)).await;
+    world.gate.freeze();
+    client.send(&envelope(Command::ReadState)).await;
+    until("the core holds the command", || world.gate.holds()).await;
+}
+
+/// Waits until something holds. What it waits for has no time of its own.
+async fn until(what: &str, holds: impl Fn() -> bool) {
+    for _ in 0..20_000 {
+        if holds() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    panic!("never: {what}");
+}
+
+/// A greeted client whose socket takes little, so that what it does not read waits in the
+/// service and not in the kernel.
+async fn small(world: &World, name: &str) -> Client {
+    let socket = TcpSocket::new_v4().expect("a socket");
+    socket.set_recv_buffer_size(4_096).expect("set");
+    let stream = socket.connect(world.addr()).await.expect("connected");
+    let stream = tokio_tungstenite::MaybeTlsStream::Plain(stream);
+    let mut request = format!("ws://{}/", world.addr())
+        .into_client_request()
+        .expect("ok");
+    let key = protocols(name).parse().expect("ok");
+    request.headers_mut().insert("sec-websocket-protocol", key);
+    let (socket, _) = soon(tokio_tungstenite::client_async(request, stream))
+        .await
+        .expect("let in");
+    let mut client = Client::over(socket);
+    client.hello().await;
+    client
+}
+
+/// Shows that `client` is served now.
+async fn served(client: &mut Client) {
+    client.state().await;
+}
+
+// ---------- the door ----------
+
+#[tokio::test]
+async fn the_service_binds_to_loopback_and_nothing_else() {
+    for listen in ["0.0.0.0:0", "[::]:0", "192.168.0.1:0", "[2001:db8::1]:0"] {
+        let dir = tempfile::tempdir().expect("a scratch folder");
+        let path = dir.path().join("s/central.db");
+        let mut store = Store::open(&path, Clock::system()).expect("a store");
+        store.seed(&seed()).expect("seeded");
+        let options = Options::new(listen.parse().expect("an address"));
+        let refused = serve(store, options, |_| Hand::default()).await;
+        assert!(
+            matches!(refused, Err(ServeError::NotLoopback(_))),
+            "{listen}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_page_of_another_origin_and_a_client_without_a_key_are_turned_away() {
+    let world = World::new().await;
+    let good = protocols("web");
+    let addr = world.addr();
+    for origin in [
+        "http://evil.example",
+        "null",
+        "http://127.0.0.1:5174",
+        "https://127.0.0.1:5173",
+        "http://127.0.0.1:5173.evil.example",
+    ] {
+        let refused = open(addr, Some(&good), Some(origin)).await;
+        assert_eq!(status(refused), StatusCode::FORBIDDEN, "{origin}");
+    }
+    let short = format!("foldbots, foldbots.key.{}", "a".repeat(21));
+    let strange = format!("foldbots, foldbots.key.{}+", "a".repeat(22));
+    let long = format!("foldbots, foldbots.key.{}", "a".repeat(129));
+    let unnamed = format!("foldbots.key.{}", "a".repeat(22));
+    let bad = [None, Some("foldbots"), Some(&*short), Some(&*strange)];
+    for offered in bad.into_iter().chain([Some(&*long), Some(&*unnamed)]) {
+        let refused = open(addr, offered, None).await;
+        assert_eq!(status(refused), StatusCode::BAD_REQUEST, "{offered:?}");
+    }
+    // Two origins, one of them known.
+    let mut request = format!("ws://{addr}/").into_client_request().expect("ok");
+    let headers = request.headers_mut();
+    headers.insert("sec-websocket-protocol", good.parse().expect("ok"));
+    headers.append("origin", ORIGIN.parse().expect("ok"));
+    headers.append("origin", "http://evil.example".parse().expect("ok"));
+    let refused = tokio_tungstenite::connect_async(request).await;
+    assert_eq!(status(refused), StatusCode::FORBIDDEN);
+
+    open(addr, Some(&good), Some(ORIGIN)).await.expect("let in");
+    open(addr, Some(&good), None).await.expect("let in");
+}
+
+#[tokio::test]
+async fn a_name_that_was_made_to_lead_here_is_not_the_services() {
+    let world = World::new().await;
+    let port = world.addr().port();
+    let connect = async |host: String| {
+        let mut request = format!("ws://{}/", world.addr())
+            .into_client_request()
+            .expect("ok");
+        let headers = request.headers_mut();
+        headers.insert(
+            "sec-websocket-protocol",
+            protocols("web").parse().expect("ok"),
+        );
+        headers.insert("host", host.parse().expect("ok"));
+        tokio_tungstenite::connect_async(request).await
+    };
+    for host in ["evil.example", "127.0.0.1.evil.example", "192.168.0.1"] {
+        let refused = connect(format!("{host}:{port}")).await;
+        assert_eq!(status(refused), StatusCode::FORBIDDEN, "{host}");
+    }
+    connect(format!("localhost:{port}")).await.expect("let in");
+}
+
+#[tokio::test]
+async fn a_request_that_names_two_hosts_is_turned_away() {
+    let world = World::new().await;
+    let port = world.addr().port();
+    // By hand: a client library sends one.
+    let answer = async |hosts: &[&str]| {
+        let hosts: String = hosts
+            .iter()
+            .map(|host| format!("Host: {host}:{port}\r\n"))
+            .collect();
+        let request = format!(
+            "GET / HTTP/1.1\r\n{hosts}Connection: Upgrade\r\nUpgrade: websocket\r\n\
+             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+             Sec-WebSocket-Protocol: {}\r\n\r\n",
+            protocols("web")
+        );
+        let mut stream = TcpStream::connect(world.addr()).await.expect("connected");
+        stream.write_all(request.as_bytes()).await.expect("sent");
+        let mut status = [0; 12];
+        soon(stream.read_exact(&mut status))
+            .await
+            .expect("answered");
+        String::from_utf8_lossy(&status).into_owned()
+    };
+    assert_eq!(answer(&["127.0.0.1"]).await, "HTTP/1.1 101");
+    for hosts in [["127.0.0.1", "evil.example"], ["127.0.0.1", "127.0.0.1"]] {
+        assert_eq!(answer(&hosts).await, "HTTP/1.1 403", "{hosts:?}");
+    }
+}
+
+#[tokio::test]
+async fn only_so_many_handshakes_wait_at_once() {
+    let world = limited(Limits {
+        handshakes: 4,
+        ..Limits::default()
+    })
+    .await;
+    let mut stalled = vec![];
+    for _ in 0..4 {
+        stalled.push(TcpStream::connect(world.addr()).await.expect("connected"));
+    }
+    let mut fifth = TcpStream::connect(world.addr()).await.expect("connected");
+    let mut byte = [0];
+    let read = soon(fifth.read(&mut byte)).await;
+    assert!(!matches!(read, Ok(1..)), "it was heard");
+    // Long before their ten seconds, only the fifth was closed.
+    for stream in &stalled {
+        let read = stream.try_read(&mut byte);
+        let waits = read.is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock);
+        assert!(waits, "one of the first four was closed");
+    }
+    drop(stalled);
+    soon(async {
+        while open(world.addr(), Some(&protocols("web")), None)
+            .await
+            .is_err()
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn one_client_and_all_together_hold_only_so_many_connections() {
+    let world = limited(Limits {
+        connections: 5,
+        connections_per_client: 2,
+        ..Limits::default()
+    })
+    .await;
+    let addr = world.addr();
+    let one = world.client("web").await;
+    let _two = world.client("web").await;
+    let third = open(addr, Some(&protocols("web")), None).await;
+    assert_eq!(status(third), StatusCode::SERVICE_UNAVAILABLE);
+    let _others = [
+        world.client("a").await,
+        world.client("b").await,
+        world.client("c").await,
+    ];
+    let sixth = open(addr, Some(&protocols("d")), None).await;
+    assert_eq!(status(sixth), StatusCode::SERVICE_UNAVAILABLE);
+    // A seat is free again once its connection is gone.
+    drop(one);
+    soon(async {
+        while open(addr, Some(&protocols("web")), None).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_connection_that_never_says_hello_is_closed_in_time() {
+    // Long enough for the ones that do say it, however busy the machine.
+    let world = limited(Limits {
+        hello_within: Duration::from_secs(4),
+        handshakes: 4,
+        ..Limits::default()
+    })
+    .await;
+    let mut greeted = world.client("web").await;
+    // It keeps talking, and still never says hello.
+    let mut rude = world.stranger("rude").await;
+    let mut stalled = vec![];
+    for _ in 0..20 {
+        stalled.push(TcpStream::connect(world.addr()).await.expect("connected"));
+    }
+    for _ in 0..5 {
+        rude.send_raw(Ws::Ping(vec![1].into())).await;
+        served(&mut greeted).await;
+    }
+    let closed = rude.closed().await;
+    assert_eq!(closed, Some((1008, "helloTimeout".into())));
+    for mut stream in stalled {
+        let mut left = vec![];
+        // Closed, by an end or a reset.
+        soon(stream.read_to_end(&mut left)).await.ok();
+    }
+    served(&mut greeted).await;
+    world.client("late").await;
+}
+
+// ---------- frames ----------
+
+#[tokio::test]
+async fn a_frame_past_the_bound_or_of_another_kind_ends_only_its_own_connection() {
+    let world = World::new().await;
+    let mut quiet = world.client("quiet").await;
+    // The largest frame the contract allows is served: the padding is JSON's own white space.
+    let read = envelope(Command::ReadState);
+    let mut text = serde_json::to_string(&read).expect("json");
+    text.push_str(&" ".repeat(FRAME_BYTES_MAX - text.len()));
+    let mut client = world.client("web").await;
+    client.send_raw(Ws::text(text.clone())).await;
+    assert!(matches!(
+        client.reply_to(&read.command_id).await,
+        Reply::StateRead(_)
+    ));
+    // The same in two fragments.
+    let read = envelope(Command::ReadState);
+    let whole = serde_json::to_string(&read).expect("json").into_bytes();
+    let (a, b) = whole.split_at(20);
+    let first = Frame::message(a.to_vec(), OpCode::Data(Data::Text), false);
+    let last = Frame::message(b.to_vec(), OpCode::Data(Data::Continue), true);
+    client.send_raw(Ws::Frame(first)).await;
+    client.send_raw(Ws::Frame(last)).await;
+    client.reply_to(&read.command_id).await;
+
+    text.push(' ');
+    let text_of = |bytes: Vec<u8>| Ws::Frame(Frame::message(bytes, OpCode::Data(Data::Text), true));
+    let bad = [
+        ("one byte over", Ws::text(text)),
+        ("binary", Ws::binary(whole.clone())),
+        ("not UTF-8", text_of(b"{\"commandId\":\"\xff\"}".to_vec())),
+        ("not JSON", Ws::text("hello?")),
+        ("empty", Ws::text("")),
+        ("deep", Ws::text("[".repeat(100_000))),
+        (
+            "an orphan fragment",
+            Ws::Frame(Frame::message(whole, OpCode::Data(Data::Continue), true)),
+        ),
+    ];
+    for (name, frame) in bad {
+        let mut client = world.client("web").await;
+        // A command before it is still answered.
+        let read = envelope(Command::ReadState);
+        client.send(&read).await;
+        client.send_raw(frame).await;
+        client.reply_to(&read.command_id).await;
+        assert_eq!(client.closed().await, undecodable(), "{name}");
+        served(&mut quiet).await;
+    }
+}
+
+#[tokio::test]
+async fn bytes_that_are_not_a_websocket_harm_no_one() {
+    let world = World::new().await;
+    let mut quiet = world.client("quiet").await;
+    let junk: [&[u8]; 4] = [
+        b"\x16\x03\x01\x02\x00\x01\x00\x01\xfc\x03\x03",
+        b"GET / HTTP/1.1\r\nHost: x\r\n\r\n",
+        b"POST / HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n",
+        &[b'A'; 100_000],
+    ];
+    for bytes in junk {
+        let mut stream = TcpStream::connect(world.addr()).await.expect("connected");
+        stream.write_all(bytes).await.ok();
+        let mut answer = vec![];
+        soon(stream.read_to_end(&mut answer)).await.ok();
+        assert!(!answer.starts_with(b"HTTP/1.1 101"));
+        served(&mut quiet).await;
+    }
+}
+
+// ---------- commands ----------
+
+#[tokio::test]
+async fn commands_past_the_flight_bound_hear_busy_and_leave_nothing() {
+    let world = World::new().await;
+    let mut client = world.client("web").await;
+    world.gate.freeze();
+    let posts: Vec<_> = (0..20)
+        .map(|n| envelope(post("ch_bento", &format!("{n}"))))
+        .collect();
+    for post in &posts {
+        client.send(post).await;
+    }
+    let busy = rejected(CommandRejection::Busy);
+    // While the core is held, only the reader answers.
+    for late in &posts[16..] {
+        assert_eq!(client.reply_to(&late.command_id).await, busy);
+    }
+    world.gate.thaw();
+    for first in &posts[..16] {
+        assert_eq!(client.reply_to(&first.command_id).await, ACCEPTED);
+    }
+    // The same envelopes again: the first are applied already, and the last for the first time.
+    assert_eq!(client.ask_with(&posts[0]).await, ALREADY);
+    for late in &posts[16..] {
+        assert_eq!(client.ask_with(late).await, ACCEPTED);
+    }
+    let mut texts = vec![];
+    let mut before = None;
+    loop {
+        let page = client.page("ch_bento", before.as_ref()).await;
+        texts.splice(..0, page.messages.iter().map(|m| m.text.to_string()));
+        before = page.messages.first().map(|m| m.message_id.clone());
+        if !page.has_older {
+            break;
+        }
+    }
+    let all: Vec<String> = (0..20).map(|n| n.to_string()).collect();
+    assert_eq!(texts[1..], all);
+}
+
+#[tokio::test]
+async fn a_full_lane_of_a_hostile_client_delays_a_command_by_one_job_each() {
+    let world = World::new().await;
+    let mut hostile = vec![];
+    for n in 0..3 {
+        hostile.push(world.client(&format!("hostile-{n}")).await);
+    }
+    let mut quiet = world.client("quiet").await;
+    let base = quiet.state().await.position.0;
+    world.gate.freeze();
+    // Each fills its lane: the reader's `busy` for the 17th proves the 16 before it wait.
+    for client in &mut hostile {
+        for n in 0..16 {
+            client
+                .send(&envelope(post("ch_bento", &format!("{n}"))))
+                .await;
+        }
+        let over = envelope(post("ch_bento", "over"));
+        let reply = client.ask_with(&over).await;
+        assert_eq!(reply, rejected(CommandRejection::Busy));
+    }
+    let reads: Vec<_> = (0..17).map(|_| envelope(Command::ReadState)).collect();
+    for read in &reads {
+        quiet.send(read).await;
+    }
+    let over = quiet.reply_to(&reads[16].command_id).await;
+    assert_eq!(over, rejected(CommandRejection::Busy));
+    world.gate.thaw();
+    // A post causes two events. The nth read waits for n posts of each hostile client, and for
+    // the one the core held.
+    for (n, read) in reads[..16].iter().enumerate() {
+        let Reply::StateRead(state) = quiet.reply_to(&read.command_id).await else {
+            panic!("not a state");
+        };
+        let posts = (state.position.0 - base).div_ceil(2);
+        let most = 3 * (n as u64 + 1) + 1;
+        assert!(posts <= most, "read {n} waited for {posts} posts");
+    }
+    assert_eq!((quiet.state().await.position.0 - base) / 2, 48);
+}
+
+#[tokio::test]
+async fn a_client_that_sends_too_fast_is_read_at_its_rate() {
+    let world = limited(Limits {
+        frames_per_second: 10,
+        ..Limits::default()
+    })
+    .await;
+    let mut client = world.client("web").await;
+    let started = Instant::now();
+    // Pings: every frame counts, and these cost no write, so a slow disk cannot pass for the
+    // rate.
+    for _ in 0..30 {
+        client.send_raw(Ws::Ping(vec![1].into())).await;
+    }
+    client.state().await;
+    // One second's worth at once, `hello` among them, the next 20 at 10 per second.
+    assert!(started.elapsed() >= Duration::from_millis(1_950));
+}
+
+// ---------- connections that end with commands queued ----------
+
+/// Commands of one connection that may wait at once, its first `hello` and its end included.
+const LANE: usize = 16 + 2;
+
+/// Connects as one client again and again, `cycles` times, each time queues what `commands` gives
+/// and hangs up. The core is held all along. Says the most lanes and jobs that waited.
+async fn reconnects(
+    world: &World,
+    cycles: usize,
+    commands: impl Fn() -> Vec<CommandEnvelope>,
+) -> (usize, usize) {
+    let (mut lanes, mut jobs) = (0, 0);
+    let mut note = || {
+        let (l, j) = world.queued();
+        (lanes, jobs) = (lanes.max(l), jobs.max(j));
+        (lanes, jobs)
+    };
+    let key = protocols("again");
+    for _ in 0..cycles {
+        if let Ok(socket) = open(world.addr(), Some(&key), None).await {
+            let mut client = Client::over(socket);
+            let hello = Command::Hello(Hello {
+                contract_version: CONTRACT_VERSION,
+            });
+            client.send(&envelope(hello)).await;
+            for command in commands() {
+                client.send(&command).await;
+            }
+        }
+        note();
+    }
+    // What was sent last is still on its way.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    note()
+}
+
+/// Shows that the service is as if the connections had never been: nothing waits, and their
+/// client has a seat again.
+async fn recovered(world: &World) {
+    world.gate.thaw();
+    until("the queue is empty", || world.queued() == (0, 0)).await;
+    soon(async {
+        while open(world.addr(), Some(&protocols("again")), None)
+            .await
+            .is_err()
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_client_that_hangs_up_and_comes_back_queues_no_more_than_its_seats_hold() {
+    let world = World::new().await;
+    let mut quiet = world.client("quiet").await;
+    hold_the_core(&world, &mut quiet).await;
+    let large = || {
+        let unknown = serde_json::json!({ "type": "x-later", "pad": "\u{1f600}".repeat(4_000) });
+        let unknown = serde_json::json!({ "commandId": new_id(), "command": unknown });
+        CommandEnvelope::from_text(&unknown.to_string()).expect("a command")
+    };
+    let (lanes, jobs) = reconnects(&world, 60, || (0..12).map(|_| large()).collect()).await;
+    println!("{lanes} lanes, {jobs} jobs");
+    // The quiet client's lane is empty: the core holds its command.
+    assert!(lanes <= 8, "{lanes} lanes");
+    assert!(jobs <= 8 * LANE, "{jobs} jobs");
+    recovered(&world).await;
+    served(&mut quiet).await;
+}
+
+#[tokio::test]
+async fn two_hundred_short_connections_one_at_a_time_queue_no_more_either() {
+    let world = World::new().await;
+    let mut quiet = world.client("quiet").await;
+    hold_the_core(&world, &mut quiet).await;
+    let read = || envelope(Command::ReadState);
+    let (lanes, jobs) = reconnects(&world, 200, || (0..15).map(|_| read()).collect()).await;
+    println!("{lanes} lanes, {jobs} jobs");
+    assert!(lanes <= 8, "{lanes} lanes");
+    assert!(jobs <= 8 * LANE, "{jobs} jobs");
+    recovered(&world).await;
+    served(&mut quiet).await;
+}
+
+#[tokio::test]
+async fn what_a_client_that_left_had_queued_is_dropped_and_applies_when_sent_again() {
+    let world = World::new().await;
+    let mut quiet = world.client("quiet").await;
+    let mut client = world.client("web").await;
+    hold_the_core(&world, &mut quiet).await;
+    let posts: Vec<_> = (0..3)
+        .map(|n| envelope(post("ch_bento", &format!("{n}"))))
+        .collect();
+    for post in &posts {
+        client.send(post).await;
+    }
+    drop(client);
+    until("its end is queued", || world.queued() == (1, 4)).await;
+    world.gate.thaw();
+    let mut client = world.client("web").await;
+    for post in &posts {
+        assert_eq!(client.ask_with(post).await, ACCEPTED);
+    }
+    assert_eq!(client.page("ch_bento", None).await.messages.len(), 4);
+}
+
+#[tokio::test]
+async fn nothing_after_a_refused_hello_applies() {
+    let world = World::new().await;
+    let mut quiet = world.client("quiet").await;
+    let mut client = world.stranger("web").await;
+    hold_the_core(&world, &mut quiet).await;
+    for version in [1, 2] {
+        client
+            .send(&envelope(Command::Hello(Hello {
+                contract_version: version,
+            })))
+            .await;
+    }
+    client.send(&envelope(post("ch_bento", "late"))).await;
+    until("all three wait", || world.queued() == (1, 3)).await;
+    world.gate.thaw();
+    let closed = client.closed().await;
+    assert_eq!(closed, Some((1008, "unsupportedVersion".into())));
+    assert_eq!(client.frames.len(), 1, "{:?}", client.frames);
+    until("its lane is empty", || world.queued() == (0, 0)).await;
+    assert_eq!(quiet.page("ch_bento", None).await.messages.len(), 1);
+}
+
+#[tokio::test]
+async fn only_the_first_hello_of_a_connection_is_past_the_flight_bound() {
+    let world = World::new().await;
+    let mut quiet = world.client("quiet").await;
+    let mut client = world.client("web").await;
+    hold_the_core(&world, &mut quiet).await;
+    for _ in 0..40 {
+        let hello = Hello {
+            contract_version: CONTRACT_VERSION,
+        };
+        client.send(&envelope(Command::Hello(hello))).await;
+    }
+    // The reader answers this one, so it read every one before it.
+    let busy = client.ask(Command::ReadState).await;
+    assert_eq!(busy, rejected(CommandRejection::Busy));
+    assert_eq!(world.queued(), (1, 16));
+    world.gate.thaw();
+    until("they are answered", || world.queued() == (0, 0)).await;
+    // One that filled its lane before it said hello is still welcomed.
+    let mut late = world.stranger("late").await;
+    hold_the_core(&world, &mut quiet).await;
+    for _ in 0..20 {
+        late.send(&envelope(Command::ReadState)).await;
+    }
+    let hello = Command::Hello(Hello {
+        contract_version: CONTRACT_VERSION,
+    });
+    let hello = envelope(hello);
+    late.send(&hello).await;
+    until("the hello waits too", || world.queued() == (1, 17)).await;
+    world.gate.thaw();
+    let reply = late.reply_to(&hello.command_id).await;
+    assert!(matches!(reply, Reply::Welcome(_)), "{reply:?}");
+}
+
+#[tokio::test]
+async fn a_stop_does_not_wait_for_a_full_queue() {
+    let mut world = World::new().await;
+    let mut quiet = world.client("quiet").await;
+    let mut clients = vec![];
+    for n in 0..10 {
+        clients.push(world.client(&format!("web-{n}")).await);
+    }
+    hold_the_core(&world, &mut quiet).await;
+    for client in &mut clients {
+        for _ in 0..16 {
+            client.send(&envelope(post("ch_bento", "queued"))).await;
+        }
+    }
+    until("every lane is full", || world.queued() == (10, 160)).await;
+    let gate = world.gate.clone();
+    let told = async {
+        for client in &mut clients {
+            let closed = tokio::time::timeout(Duration::from_secs(5), client.closed()).await;
+            if closed != Ok(Some((1001, "goingAway".into()))) {
+                break;
+            }
+        }
+        gate.thaw();
+    };
+    tokio::join!(world.stop(), told);
+    let posts = world.count("SELECT count(*) FROM messages WHERE text = 'queued'");
+    assert_eq!(posts, 0, "the stop waited for them");
+}
+
+#[tokio::test]
+async fn a_reply_that_was_due_arrives_however_long_the_core_took() {
+    let world = World::new().await;
+    let mut quiet = world.client("quiet").await;
+    let mut client = world.client("web").await;
+    hold_the_core(&world, &mut quiet).await;
+    let due = envelope(post("ch_bento", "due"));
+    client.send(&due).await;
+    client.send_raw(Ws::text("junk")).await;
+    // Longer than the service gives a client to read its last frames.
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    world.gate.thaw();
+    assert_eq!(client.reply_to(&due.command_id).await, ACCEPTED);
+    assert_eq!(client.closed().await, undecodable());
+}
+
+// ---------- a reader that does not read ----------
+
+/// The socket the service took for the connection of `client`, once it did: the test and the
+/// service are one process.
+async fn accepted(world: &World, client: &TcpStream) -> TcpSocket {
+    use rustix::process::{PidfdFlags, PidfdGetfdFlags, getpid, pidfd_getfd, pidfd_open};
+    let port = client.local_addr().expect("connected").port();
+    let ends = [world.addr().port(), port].map(|port| format!(":{port:04X}"));
+    let inode = || {
+        let sockets = std::fs::read_to_string("/proc/net/tcp").expect("the kernel's list");
+        sockets.lines().find_map(|line| {
+            let of: Vec<_> = line.split_whitespace().collect();
+            let found = of[1].ends_with(&ends[0]) && of[2].ends_with(&ends[1]) && of[9] != "0";
+            found.then(|| of[9].to_owned())
+        })
+    };
+    until("it is accepted", || inode().is_some()).await;
+    let name = format!("socket:[{}]", inode().expect("it is open"));
+    let fd = std::fs::read_dir("/proc/self/fd")
+        .expect("this process's files")
+        .flatten()
+        .find(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to.as_os_str() == name.as_str()))
+        .and_then(|fd| fd.file_name().to_str()?.parse().ok())
+        .expect("the service holds it");
+    let this = pidfd_open(getpid(), PidfdFlags::empty()).expect("this process");
+    let copy = pidfd_getfd(this, fd, PidfdGetfdFlags::empty()).expect("a copy");
+    TcpSocket::from_std_stream(copy.into())
+}
+
+#[tokio::test]
+async fn the_kernel_holds_no_more_for_a_connection_than_the_service_asked_of_it() {
+    let world = World::new().await;
+    let client = TcpStream::connect(world.addr()).await.expect("connected");
+    // Linux grants another size than the one asked for, and no more than this machine allows.
+    let asked = TcpSocket::new_v4().expect("a socket");
+    asked.set_send_buffer_size(128 << 10).expect("set");
+    let granted = asked.send_buffer_size().expect("asked");
+    let held = accepted(&world, &client).await.send_buffer_size();
+    assert_eq!(held.expect("asked"), granted);
+}
+
+#[tokio::test]
+async fn a_client_that_pings_and_never_reads_the_pongs_is_closed() {
+    let world = limited(Limits {
+        frames_per_second: 1_000_000,
+        ..Limits::default()
+    })
+    .await;
+    let mut quiet = world.client("quiet").await;
+    let mut deaf = small(&world, "deaf").await;
+    let most = std::cell::Cell::new(0);
+    let closed = || {
+        most.set(most.get().max(world.waiting()));
+        world.connected() == 1
+    };
+    // A megabyte of pongs: several times what the kernel and the service may hold for it.
+    for _ in 0..8_000 {
+        if closed() {
+            break;
+        }
+        // The service stops reading it once it is cut, and closes it soon after.
+        let ping = Ws::Ping(vec![0; 125].into());
+        let sent = tokio::time::timeout(Duration::from_millis(100), deaf.send_frame(ping));
+        sent.await.ok();
+    }
+    until("it is closed", closed).await;
+    let most = most.get();
+    println!("{most} bytes of pongs waited");
+    // The bound, and the one being written.
+    assert!(most <= (64 << 10) + 125 + 64, "{most} bytes waited");
+    served(&mut quiet).await;
+}
+
+fn newest_page() -> CommandEnvelope {
+    envelope(Command::ReadMessages(ReadMessages {
+        channel_id: ch("ch_bento"),
+        before: None,
+    }))
+}
+
+#[tokio::test]
+async fn a_client_that_reads_is_not_the_one_cut_for_what_deaf_ones_hold() {
+    // Room for two of the largest pages and a little more.
+    let total = 3_152_600;
+    let world = limited(fast_bots(Limits {
+        bytes_in_total: total,
+        ..Limits::default()
+    }))
+    .await;
+    worst_page(&world).await;
+    let mut healthy = world.client("healthy").await;
+    let mut deaf = vec![];
+    for n in 0..2 {
+        let mut client = small(&world, &format!("deaf-{n}")).await;
+        client.send(&newest_page()).await;
+        deaf.push(client);
+    }
+    until("both pages wait", || world.waiting() > total - 1_000).await;
+    assert!(world.waiting() <= total);
+    // Its replies are what goes past the bound, and it is not the one to go: not for a small one,
+    // nor for a page as large as theirs.
+    served(&mut healthy).await;
+    for _ in 0..50 {
+        let reply = healthy.ask_with(&newest_page()).await;
+        assert!(matches!(reply, Reply::MessagesRead(_)));
+        if world.connected() < 3 {
+            break;
+        }
+    }
+    assert!(world.connected() < 3, "no one was cut");
+    served(&mut healthy).await;
+}
+
+/// Bento writes a long message in pieces, until `until` holds.
+async fn flood(world: &World, until: impl Fn() -> bool) -> usize {
+    let piece = "\u{1}".repeat(bounds::MESSAGE_TEXT_MAX);
+    for n in 0..2_000 {
+        if until() {
+            return n;
+        }
+        let name = format!("flood-{n}");
+        world.wrote(&name, 0, &piece).await;
+        world.finished(&name).await;
+    }
+    panic!("the flood did no harm");
+}
+
+/// Fills the newest page of Bento's channel with the text that is largest on the wire.
+async fn worst_page(world: &World) {
+    for n in 0..bounds::PAGE_MAX {
+        let name = format!("m{n}");
+        let text = "\u{1}".repeat(bounds::MESSAGE_TEXT_MAX);
+        world.wrote(&name, 0, &text).await;
+        world.finished(&name).await;
+    }
+}
+
+fn fast_bots(limits: Limits) -> Limits {
+    Limits {
+        reports_per_second: 100_000,
+        ..limits
+    }
+}
+
+#[tokio::test]
+async fn a_client_that_never_reads_is_cut_and_the_others_miss_nothing() {
+    let world = limited(fast_bots(Limits {
+        bytes_per_connection: 1 << 20,
+        ..Limits::default()
+    }))
+    .await;
+    let mut deaf = world.client("deaf").await;
+    let mut quiet = world.client("quiet").await;
+    let reading = tokio::spawn(async move {
+        let finished = |e: &Event| match e {
+            Event::MessageAppended(_) => panic!("no piece is appended"),
+            Event::BotActivityChanged(_) => Some(()),
+            _ => None,
+        };
+        quiet.event(finished).await;
+        quiet
+    });
+    let written = flood(&world, || {
+        world.connected() == 1 || world.waiting() > 4 << 20
+    })
+    .await;
+    assert_eq!(world.connected(), 1, "the deaf client holds too much");
+    let done = Report::Activity(BotActivity::Done);
+    world.report(done).await.expect("taken");
+    let mut quiet = soon(reading).await.expect("it read on");
+    // `Client` checked the order of every event; none is missing either.
+    let seen = quiet.held.position.expect("events");
+    let events = |f: &&ServiceFrame| matches!(f, ServiceFrame::Event(_));
+    let count = quiet.frames.iter().filter(events).count() as u64;
+    assert_eq!(seen, 100 + count);
+    assert_eq!(count, written as u64 * 4 + 1);
+    served(&mut quiet).await;
+    let closed = deaf.closed().await;
+    assert!(
+        closed.is_none() || closed == Some((1013, "slowReader".into())),
+        "{closed:?}"
+    );
+}
+
+#[tokio::test]
+async fn what_waits_for_all_connections_is_bounded_and_the_slowest_goes_first() {
+    let total = 3 << 20;
+    let world = limited(fast_bots(Limits {
+        bytes_per_connection: 64 << 20,
+        bytes_in_total: total,
+        ..Limits::default()
+    }))
+    .await;
+    let mut deaf = vec![];
+    for n in 0..4 {
+        deaf.push(world.client(&format!("deaf-{n}")).await);
+    }
+    let largest = std::cell::Cell::new(0);
+    flood(&world, || {
+        largest.set(largest.get().max(world.waiting()));
+        world.connected() == 0
+    })
+    .await;
+    let most = largest.get();
+    // The frame being written to each is not freed by a cut.
+    let frame = 6 * bounds::MESSAGE_TEXT_MAX + 1_000;
+    assert!(most <= total + 5 * frame, "{most} bytes waited");
+    let mut quiet = world.client("quiet").await;
+    served(&mut quiet).await;
+}
+
+#[tokio::test]
+async fn a_client_behind_on_its_replies_hears_busy_before_it_is_cut() {
+    let world = limited(fast_bots(Limits {
+        // Far more than a state, and far less than one page of what follows.
+        busy_past_bytes: 64 << 10,
+        frames_per_second: 10_000,
+        ..Limits::default()
+    }))
+    .await;
+    worst_page(&world).await;
+    let mut quiet = world.client("quiet").await;
+    let mut greedy = world.client("greedy").await;
+    let pages: Vec<_> = (0..400).map(|_| newest_page()).collect();
+    for page in &pages {
+        greedy.send(page).await;
+    }
+    served(&mut quiet).await;
+    let (mut read, mut busy) = (0, 0);
+    for page in &pages {
+        match greedy.reply_to(&page.command_id).await {
+            Reply::MessagesRead(_) => read += 1,
+            reply if reply == rejected(CommandRejection::Busy) => busy += 1,
+            other => panic!("{other:?}"),
+        }
+        served(&mut quiet).await;
+        if busy > 0 && read > 0 {
+            break;
+        }
+    }
+    assert!(read > 0 && busy > 0, "{read} pages, {busy} busy");
+}
+
+// ---------- everything at once ----------
+
+#[tokio::test]
+async fn a_thousand_connections_and_every_abuse_leave_another_client_served() {
+    let world = World::new().await;
+    let addr = world.addr();
+    let mut quiet = world.client("quiet").await;
+    let mut crowd = tokio::task::JoinSet::new();
+    for n in 0..1_000 {
+        crowd.spawn(async move {
+            let key = protocols(&format!("crowd-{}", n % 200));
+            let Ok(socket) = open(addr, Some(&key), None).await else {
+                return false;
+            };
+            // Let in: it floods, or sends junk, or sits there.
+            use futures_util::{SinkExt, StreamExt};
+            let (mut sink, mut frames) = socket.split();
+            for i in 0..100 {
+                let frame = match n % 4 {
+                    0 => Ws::text("junk"),
+                    1 => Ws::text(" ".repeat(FRAME_BYTES_MAX + 1)),
+                    2 => Ws::text(
+                        serde_json::to_string(&envelope(if i == 0 {
+                            Command::Hello(Hello {
+                                contract_version: 2,
+                            })
+                        } else {
+                            Command::ReadState
+                        }))
+                        .expect("json"),
+                    ),
+                    _ => Ws::Ping(vec![0; 100].into()),
+                };
+                if sink.send(frame).await.is_err() {
+                    break;
+                }
+            }
+            let some = Duration::from_millis(500);
+            tokio::time::timeout(some, async { while frames.next().await.is_some() {} })
+                .await
+                .ok();
+            true
+        });
+    }
+    let mut waits = vec![];
+    while !crowd.is_empty() {
+        let started = Instant::now();
+        served(&mut quiet).await;
+        waits.push(started.elapsed());
+        assert!(world.connected() <= 64);
+        let (lanes, jobs) = world.queued();
+        // One for each connection, each bot and the house.
+        assert!(lanes <= 64 + 3 && jobs <= 64 * LANE + 3, "{lanes}, {jobs}");
+        while crowd.try_join_next().is_some() {}
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    waits.sort_unstable();
+    let (middle, most) = (waits[waits.len() / 2], waits[waits.len() - 1]);
+    println!("{} reads: middle {middle:?}, slowest {most:?}", waits.len());
+    // How long they took is the machine's. The bound the design states is one job of each other
+    // lane, checked by count.
+}

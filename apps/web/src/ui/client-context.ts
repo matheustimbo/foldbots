@@ -1,6 +1,6 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
 import type { FoldClient } from "../core/client.ts";
-import type { ClientState } from "../core/state.ts";
+import type { ClientState } from "../core/model.ts";
 
 export const ClientContext = createContext<FoldClient | null>(null);
 

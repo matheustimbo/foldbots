@@ -103,17 +103,25 @@ pub struct EnvironmentDescriptor {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
-    pub provider_instances: BTreeMap<ProviderInstanceId, ProviderInstance>,
+    /// Each instance as JSON, not as a [`ProviderInstance`]: an owner's instance of a shape this
+    /// crate does not know must not fail the read. It is for reading only. A number past 64 bits
+    /// loses digits here, so an instance the adapter did not write is never sent back.
+    pub provider_instances: BTreeMap<ProviderInstanceId, serde_json::Value>,
 }
 
 /// One provider instance in T3 Code's settings: a driver and where its binary and home live.
+/// Every other field T3 Code holds, at both levels, is kept as it came (`extra`), so writing back
+/// an instance read changes none of them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderInstance {
     pub driver: String,
     pub enabled: bool,
-    #[serde(default)]
-    pub config: ProviderInstanceConfig,
+    /// Absent when T3 Code holds none, and written back so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<ProviderInstanceConfig>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +131,8 @@ pub struct ProviderInstanceConfig {
     pub binary_path: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_path: Option<PathBuf>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

@@ -1,14 +1,13 @@
 // What a long conversation costs, counted rather than timed: the live faces' engines, their entries
 // in the animation loop, their visibility observers and their reaction listeners stay as many
-// whatever the length of the log, and a streamed delta renders the last message again, no other.
-import { BotId, ChannelId, MessageId, PersonId, Timestamp } from "@foldbots/client-contract";
-import { act, cleanup, render } from "@testing-library/react";
+// whatever the length of the log, and a piece of a message renders the last message again, no other.
+import { ApprovalToken, BotId, BotRequestId, ChannelId, ClaimedSummary, FilePath, MessageId, PersonId, Timestamp, type BotRequest, type Message } from "@foldbots/client-contract";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // The package does not export its engine; its prototype is where every face's frame is computed.
 import { FoldieEngine } from "../../../../packages/foldies/src/engine.ts";
 import { FoldClient } from "../core/client.ts";
-import type { TimedMessage } from "../core/gaps.ts";
-import { initialState, type ClientState } from "../core/state.ts";
+import { initialState, received, type ClientState } from "../core/model.ts";
 import { ClientContext } from "./client-context.ts";
 import { Conversation } from "./Conversation.tsx";
 import { BotReactionsContext, botReactions } from "./reactions.ts";
@@ -25,7 +24,7 @@ const page = vi.hoisted(() => {
     }
     disconnect() {}
   } as unknown as typeof IntersectionObserver;
-  return { observed, said: [] as string[] };
+  return { observed, said: [] as string[], exact: [] as string[] };
 });
 
 // Every text a message shows goes through Said: what it renders is what was rendered again.
@@ -37,6 +36,10 @@ vi.mock("./text.tsx", async (importOriginal) => {
       if (typeof props.children === "string") page.said.push(props.children);
       return real.Said(props);
     },
+    Exact: (props: Parameters<typeof real.Exact>[0]) => {
+      page.exact.push(props.children);
+      return real.Exact(props);
+    },
   };
 });
 
@@ -44,30 +47,34 @@ const NILO = BotId("bot-nilo");
 const DM = ChannelId("nilo-dm");
 
 function withMessages(n: number): ClientState {
-  const messages = Array.from({ length: n }, (_, i): TimedMessage => ({
-    seq: BigInt(i + 1),
-    at: Timestamp("2026-12-21T10:00:00Z"),
-    message: { type: "messageAdded", messageId: MessageId(`m-${i}`), channelId: DM, author: { kind: "bot", botId: NILO }, text: `linha ${i}`, attachments: [], editedAt: null, reactions: {} },
+  const messages = Array.from({ length: n }, (_, i): Message => ({
+    messageId: MessageId(`m-${i}`),
+    channelId: DM,
+    author: { kind: "bot", botId: NILO },
+    sentAt: Timestamp("2026-12-21T10:00:00Z"),
+    text: `linha ${i}`,
+    attachments: [],
+    state: i === n - 1 ? "writing" : "complete",
   }));
+  const look = { shape: "cat", color: "peach", eyes: "sparkle", mouth: "double", cheek: "freckles", temperament: "calm" } as const;
   return {
     ...initialState,
     status: "live",
     space: { name: "Lume" },
     owner: PersonId("person-me"),
-    seq: BigInt(n),
-    bots: [{ botId: NILO, name: "Nilo", role: "", color: "peach", activity: "working", pinned: false }],
-    channels: [{ channelId: DM, botId: NILO, unread: 0 }],
-    messages: new Map([[DM, messages]]),
+    position: 1n,
+    bots: [{ botId: NILO, name: "Nilo", role: "", look, activity: "working", pinned: false }],
+    channels: [{ channelId: DM, name: null, botIds: [NILO], unread: 0, readUpTo: null, lastMessage: null }],
+    histories: new Map([[DM, { messages, hasOlder: false }]]),
   };
 }
 
-/** The same state after one streamed delta to its last message. */
-function withDelta(state: ClientState, delta: string): ClientState {
-  const list = [...(state.messages.get(DM) ?? [])];
-  const last = list.at(-1);
-  if (last === undefined) throw new Error("no message to stream into");
-  list[list.length - 1] = { ...last, message: { ...last.message, text: last.message.text + delta } };
-  return { ...state, seq: state.seq + 1n, messages: new Map([[DM, list]]) };
+/** The same state after one more piece of its last message. */
+function withPiece(state: ClientState, text: string): ClientState {
+  const last = state.histories.get(DM)?.messages.at(-1);
+  if (last === undefined) throw new Error("no message to write into");
+  const seq = (state.position ?? 0n) + 1n;
+  return received(state, { seq, at: last.sentAt, event: { type: "messageAppended", messageId: last.messageId, channelId: DM, offset: last.text.length, text } });
 }
 
 let ticks: { mock: { calls: unknown[] }; mockClear(): void };
@@ -85,7 +92,7 @@ afterEach(() => {
 /** A client never started: the log only reads the state it is given. */
 const idle = new FoldClient({ connect: () => new Promise(() => {}) });
 
-function show(state: ClientState) {
+function show(state: ClientState, wide = false) {
   const reactions = botReactions();
   let listening = 0;
   const subscribe = reactions.subscribe.bind(reactions);
@@ -100,7 +107,7 @@ function show(state: ClientState) {
   const view = (s: ClientState) => (
     <ClientContext value={idle}>
       <BotReactionsContext value={reactions}>
-        <Conversation state={s} channelId={DM} wide={false} onBack={() => {}} />
+        <Conversation state={s} channelId={DM} wide={wide} onBack={() => {}} />
       </BotReactionsContext>
     </ClientContext>
   );
@@ -128,11 +135,48 @@ describe("a long conversation", () => {
     expect(many.counted).toEqual(few.counted);
   });
 
-  it("renders only the last message again when a delta streams into it", () => {
+  it("renders only the last message again when a piece of it arrives", () => {
     const state = withMessages(60);
     const { update } = show(state);
     page.said.length = 0;
-    update(withDelta(state, " e mais"));
+    update(withPiece(state, " e mais"));
     expect(page.said.filter((text) => text.startsWith("linha "))).toEqual(["linha 59 e mais"]);
+  });
+
+  it("goes over a request's paths once per read, not once per piece of a message", () => {
+    const paths = Array.from({ length: 80 }, (_, i) => FilePath(`${i}/${"p".repeat(4000)}`));
+    const requestId = BotRequestId("request-1");
+    const summary = { requestId, botId: NILO, channelId: DM, openedAt: Timestamp("2026-12-21T10:00:00Z"), title: "Posso ler?", summary: ClaimedSummary("Posso?") };
+    const request: BotRequest = { ...summary, machine: "torre", reason: null, detail: { kind: "readFiles", paths }, approvals: ["approveOnce"], refusals: ["deny"] };
+    const read = (state: ClientState, token: string): ClientState => ({ ...state, details: new Map([[requestId, { request: { ...request }, approvalToken: ApprovalToken(token) }]]) });
+    let state = read({ ...withMessages(3), requests: [summary] }, "token-of-the-first-read-1");
+    page.exact.length = 0;
+    const { update } = show(state, true);
+    expect(page.exact).toHaveLength(80);
+    for (let i = 0; i < 20; i++) update((state = withPiece(state, " e mais")));
+    expect(page.exact).toHaveLength(80);
+    update(read(state, "token-of-the-second-read-2"));
+    expect(page.exact).toHaveLength(160);
+  });
+
+  it("follows its end, and leaves the owner where they scrolled", () => {
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(1000);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(300);
+    let state = withMessages(20);
+    const { container, update } = show(state);
+    const log = container.querySelector("[role=log]");
+    if (log === null) throw new Error("no log");
+    const more = () => {
+      state = withPiece(state, " e mais");
+      update(state);
+    };
+    more();
+    expect(log.scrollTop).toBe(1000);
+    log.scrollTop = 200;
+    fireEvent.scroll(log);
+    more();
+    expect(log.scrollTop).toBe(200);
+    more();
+    expect(log.scrollTop).toBe(200);
   });
 });

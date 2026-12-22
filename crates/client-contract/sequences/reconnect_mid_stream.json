@@ -683,7 +683,7 @@
                 "bot_bento"
               ],
               "unread": 0,
-              "readUpTo": "m_1",
+              "readUpTo": "m_2",
               "lastMessage": {
                 "messageId": "m_2",
                 "author": {
@@ -734,7 +734,7 @@
     "channels": {
       "ch_bento": {
         "unread": 0,
-        "readUpTo": "m_1",
+        "readUpTo": "m_2",
         "lastMessageId": "m_2",
         "page": null
       }
