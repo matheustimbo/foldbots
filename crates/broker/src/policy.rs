@@ -132,6 +132,9 @@ pub enum PolicyError {
     TooLarge,
     #[error("the policy file is not valid: {0}")]
     Invalid(String),
+    /// The caller's own reader refused the file, before the broker read it.
+    #[error("the policy file is refused: {0}")]
+    Refused(String),
     #[error("the policy file has format {0}, and this broker reads only format {POLICY_FORMAT}")]
     Format(u64),
     #[error("the policy file has revision {offered}, older than revision {seen} already loaded")]
@@ -206,6 +209,13 @@ impl Policy {
                 Some(Errno::LOOP) => PolicyError::NotAFile,
                 _ => PolicyError::Read(e.kind()),
             })?;
+        Self::read_open(file)
+    }
+
+    /// Reads and parses `file`, open already: a regular file of at most [`MAX_POLICY_FILE`]
+    /// bytes. A caller that judges the file by its descriptor first hands over that descriptor,
+    /// so the file judged is the file read.
+    pub fn read_open(file: std::fs::File) -> Result<Self, PolicyError> {
         let meta = file.metadata().map_err(|e| PolicyError::Read(e.kind()))?;
         if !meta.is_file() {
             return Err(PolicyError::NotAFile);

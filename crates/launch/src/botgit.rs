@@ -23,15 +23,10 @@ pub enum Made {
     Kept,
 }
 
-/// Makes the bot's git directory at `dir` unless it exists. From an owner's repository it holds
-/// the owner's `HEAD` (as [`STORED_HEAD`]) and branch, a copy of the owner's index, and
-/// alternates that name [`OBJECTS_INSIDE`]; for a project with no repository, an unborn `main`.
-/// Its config sets `core.checkStat = minimal`, since the copied index holds the host's inode and
-/// device numbers and the mount shows others. A split owner index is refused: its entries live in
-/// a shared index that is not copied.
-pub fn ensure(dir: &Path, owner: Option<&Owner>) -> Result<Made, Error> {
+/// Whether [`ensure`] would make the folder at `dir`, or why it would refuse. Makes nothing.
+pub fn missing(dir: &Path, owner: Option<&Owner>) -> Result<bool, Error> {
     match fs::symlink_metadata(dir) {
-        Ok(meta) if meta.is_dir() => return Ok(Made::Kept),
+        Ok(meta) if meta.is_dir() => return Ok(false),
         Ok(_) => return Err(error!("{} is not a folder", dir.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(error!("cannot read {}: {e}", dir.display())),
@@ -43,6 +38,19 @@ pub fn ensure(dir: &Path, owner: Option<&Owner>) -> Result<Made, Error> {
              in the project first",
             shared.display()
         ));
+    }
+    Ok(true)
+}
+
+/// Makes the bot's git directory at `dir` unless it exists. From an owner's repository it holds
+/// the owner's `HEAD` (as [`STORED_HEAD`]) and branch, a copy of the owner's index, and
+/// alternates that name [`OBJECTS_INSIDE`]; for a project with no repository, an unborn `main`.
+/// Its config sets `core.checkStat = minimal`, since the copied index holds the host's inode and
+/// device numbers and the mount shows others. A split owner index is refused: its entries live in
+/// a shared index that is not copied.
+pub fn ensure(dir: &Path, owner: Option<&Owner>) -> Result<Made, Error> {
+    if !missing(dir, owner)? {
+        return Ok(Made::Kept);
     }
     let name = dir
         .file_name()

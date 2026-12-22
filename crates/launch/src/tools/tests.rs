@@ -130,6 +130,22 @@ fn every_tool_is_checked_with_the_mount_helper() {
     assert!(error.0.contains("not below"), "{error}");
 }
 
+/// A tool named by a folder is refused by name, before any other rule: a folder runs nothing,
+/// and the one-name rule, which is for files, would let it through.
+#[test]
+fn a_tool_that_is_a_folder_is_refused() {
+    let lab = tempfile::tempdir().unwrap();
+    let root = lab.path().canonicalize().unwrap();
+    let project = [root.join("project")];
+    let mut folder = tools(&root);
+    folder.git = root.join("bin");
+    std::fs::create_dir_all(&folder.git).unwrap();
+    let error = folder
+        .check(&default_path(), &project, &writes(&root))
+        .unwrap_err();
+    assert!(error.0.contains("is a folder, not a program"), "{error}");
+}
+
 /// A tool the launcher's user owns with a second name elsewhere can be changed through that
 /// name, which may sit where the bot writes: refused. A tool of root's is not held to it.
 #[test]

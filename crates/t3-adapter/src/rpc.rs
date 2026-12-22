@@ -43,9 +43,37 @@ impl Rpc for GetSettings {
     type Response = Settings;
 }
 
-#[derive(Debug, Serialize)]
+/// A settings write. `patch` replaces each field it names whole, the list of provider instances
+/// too. `provider_instance_mutation` changes one instance and leaves the rest of the list.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateSettings {
     pub patch: SettingsPatch,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_instance_mutation: Option<ProviderInstanceMutation>,
+}
+
+/// A change to one provider instance, which T3 Code applies under its own lock on the settings.
+#[derive(Debug, Serialize)]
+#[serde(
+    tag = "operation",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ProviderInstanceMutation {
+    /// Fails when an instance has this id.
+    Create {
+        instance_id: ProviderInstanceId,
+        instance: ProviderInstance,
+    },
+    /// Sets the instance, whatever is there.
+    Upsert {
+        instance_id: ProviderInstanceId,
+        instance: ProviderInstance,
+    },
+    Remove {
+        instance_id: ProviderInstanceId,
+    },
 }
 
 #[derive(Debug, Default, Serialize)]

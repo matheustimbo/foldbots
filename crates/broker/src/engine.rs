@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use node::BotId;
@@ -198,6 +199,68 @@ pub trait Engine: Send + Sync + 'static {
         launch: &Launch,
         slot: Slot,
     ) -> impl Future<Output = Result<ThreadId, EngineError>> + Send;
+}
+
+/// How the engine starts a bot's provider: the program it runs in place of the provider's own,
+/// with the arguments it would have given the provider. That program confines the provider.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderStart {
+    /// An absolute path the node made, which no bot can write.
+    pub program: PathBuf,
+}
+
+/// How an engine hands its tool servers, and the token each carries, to a provider it starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ToolServerChannel {
+    /// Only in the provider's `--mcp-config` argument, which the node's launcher strips.
+    Argument,
+    /// Some other way, described: standard input, a file, the environment. No launcher strips it.
+    Other(String),
+}
+
+/// What a node needs from an engine to run its bots confined: where to start each bot's provider,
+/// and which of the engine's own tool servers to keep from it.
+pub trait Provision: Send + Sync + 'static {
+    /// The names of the tool servers the engine hands each provider it starts, as they appear in
+    /// the provider's MCP configuration. Each comes with a token whose reach is unknown, so it is
+    /// treated as everything: the node strips every one before a confined provider starts.
+    fn tool_servers(&self) -> Vec<String>;
+
+    /// How the engine hands those servers to a provider it starts. A node strips them only from
+    /// an argument, so it runs no bot confined with an engine that hands them any other way.
+    fn tool_server_channel(&self) -> ToolServerChannel;
+
+    /// The most file descriptors one call of this engine holds open in the node's process while
+    /// it runs, such as the pipes of a command it starts. The node counts them for each of a
+    /// bot's calls in flight.
+    fn descriptors_per_call(&self) -> usize;
+
+    /// Starts `bot`'s threads with `start` from now on, in place of the provider's own program.
+    /// A registration the engine already holds under `bot`'s name that starts another program is
+    /// not the caller's: it stays as it is, and the call fails. A failure leaves the engine as it
+    /// was, or with no way to start the bot's provider at all.
+    fn register(
+        &self,
+        bot: &BotId,
+        start: &ProviderStart,
+    ) -> impl Future<Output = Result<(), EngineError>> + Send;
+
+    /// Every registration under a name [`Provision::register`] gives that the engine holds, by
+    /// any node or by hand: the bot and the program it starts, an empty path when it names none
+    /// the engine can read. A registration under a name `register` never gives is not listed.
+    fn registered(
+        &self,
+    ) -> impl Future<Output = Result<Vec<(BotId, ProviderStart)>, EngineError>> + Send;
+
+    /// Withdraws `bot`'s registration when it starts `start`: the engine no longer starts its
+    /// threads with that program. A bot with none succeeds. A registration under `bot`'s name
+    /// that starts any other program is not the caller's, stays, and fails the call. A failure
+    /// may leave the registration in place.
+    fn unregister(
+        &self,
+        bot: &BotId,
+        start: &ProviderStart,
+    ) -> impl Future<Output = Result<(), EngineError>> + Send;
 }
 
 #[cfg(test)]

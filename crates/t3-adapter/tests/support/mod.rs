@@ -229,6 +229,9 @@ pub struct Lab {
     scripted_installed: bool,
     /// Every provider status check the lab made, in order.
     status_checks: Mutex<Vec<StatusCheck>>,
+    /// Provider instances whose binary is a stand-in the test itself wrote, of shell builtins
+    /// and the lab's tools: allowed to resolve, like the scripted one.
+    stand_in_instances: Mutex<Vec<String>>,
 }
 
 /// One provider status check: what T3 Code listed once it settled, and the instances the guard
@@ -291,6 +294,7 @@ impl Lab {
             guard_test,
             scripted_installed: false,
             status_checks: Mutex::new(Vec::new()),
+            stand_in_instances: Mutex::new(Vec::new()),
         };
         lab.prepare();
         lab.serve().await;
@@ -394,10 +398,12 @@ impl Lab {
         let instance = ProviderInstance {
             driver: "codex".into(),
             enabled: true,
-            config: ProviderInstanceConfig {
+            config: Some(ProviderInstanceConfig {
                 binary_path: Some(self.scripted_dir().join("codex")),
                 home_path: Some(self.scripted_dir().join("home")),
-            },
+                ..ProviderInstanceConfig::default()
+            }),
+            extra: serde_json::Map::new(),
         };
         let patch = SettingsPatch {
             provider_instances: Some(BTreeMap::from([(
@@ -407,7 +413,10 @@ impl Lab {
         };
         within(
             "install the scripted provider",
-            admin.call(UpdateSettings { patch }),
+            admin.call(UpdateSettings {
+                patch,
+                ..UpdateSettings::default()
+            }),
         )
         .await
         .expect("server.updateSettings");
@@ -415,7 +424,21 @@ impl Lab {
 
     /// Whether this provider is the lab's own scripted one, the only one allowed to resolve.
     fn is_scripted(&self, provider: &ProviderStatus) -> bool {
-        self.scripted.is_some() && provider.instance_id == SCRIPTED_INSTANCE
+        (self.scripted.is_some() && provider.instance_id == SCRIPTED_INSTANCE)
+            || self
+                .stand_in_instances
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .any(|id| provider.instance_id == id.as_str())
+    }
+
+    /// Lets the provider instance `id`, whose binary is a stand-in the test wrote, resolve.
+    pub fn allow_stand_in_instance(&self, id: &str) {
+        self.stand_in_instances
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(id.to_owned());
     }
 
     pub fn dir(&self) -> &Path {
@@ -752,6 +775,39 @@ pub async fn send_frame(socket: &mut RawSocket, frame: serde_json::Value) {
         ))
         .await
         .expect("send frame");
+}
+
+/// Sends one request on a raw socket, its payload as the text given, and returns the text of the
+/// message that holds its answer: the bytes T3 Code wrote, before any decoder.
+pub async fn call_as_text(socket: &mut RawSocket, id: u32, tag: &str, payload: &str) -> String {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let request = format!(
+        r#"{{"_tag":"Request","id":"{id}","tag":"{tag}","payload":{payload},"headers":[]}}"#
+    );
+    socket.send(Message::text(request)).await.expect("send");
+    let id = id.to_string();
+    loop {
+        let message = within("an answer", socket.next())
+            .await
+            .expect("socket open")
+            .expect("socket readable");
+        let Message::Text(text) = message else {
+            continue;
+        };
+        let read = serde_json::from_str(&text).expect("frame is JSON");
+        let frames = match read {
+            serde_json::Value::Array(frames) => frames,
+            frame => vec![frame],
+        };
+        if let Some(exit) = frames
+            .iter()
+            .find(|f| f["_tag"] == "Exit" && f["requestId"] == id.as_str())
+        {
+            assert!(exit["exit"]["_tag"] == "Success", "T3 Code refused {tag}");
+            return text.to_string();
+        }
+    }
 }
 
 /// The frames of the next text message on a raw socket.
