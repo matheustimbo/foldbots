@@ -18,6 +18,7 @@ mod disk;
 mod escape;
 mod hostgit;
 mod hostview;
+mod input;
 mod inside;
 mod jailprobe;
 mod lab;
@@ -51,7 +52,46 @@ const TESTS: &[(&str, fn())] = &[
         inside::links_at_protected_paths_stop_the_start,
     ),
     ("provider_environment", inside::provider_environment),
-    ("mcp_servers_are_stripped", inside::mcp_strip),
+    (
+        "the_engines_tool_servers_never_reach_the_provider",
+        input::the_engines_tool_servers_never_reach_the_provider,
+    ),
+    (
+        "a_refused_line_ends_the_run",
+        input::a_refused_line_ends_the_run,
+    ),
+    (
+        "a_credential_of_an_argument_ends_the_run_when_it_comes_back",
+        input::a_credential_of_an_argument_ends_the_run_when_it_comes_back,
+    ),
+    (
+        "a_refusal_is_left_when_standard_error_takes_nothing",
+        input::a_refusal_is_left_when_standard_error_takes_nothing,
+    ),
+    (
+        "what_starts_no_turn_answers_beside_an_open_session",
+        input::what_starts_no_turn_answers_beside_an_open_session,
+    ),
+    (
+        "refused_arguments_start_nothing",
+        input::refused_arguments_start_nothing,
+    ),
+    (
+        "a_turn_in_another_folder_is_refused",
+        input::a_turn_in_another_folder_is_refused,
+    ),
+    (
+        "a_hostile_provider_changes_nothing_of_a_refusal",
+        input::a_hostile_provider_changes_nothing_of_a_refusal,
+    ),
+    (
+        "input_ends_cleanly_however_it_ends",
+        input::input_ends_cleanly_however_it_ends,
+    ),
+    (
+        "the_longest_line_takes_no_more_memory_than_is_reserved",
+        input::the_longest_line_takes_no_more_memory_than_is_reserved,
+    ),
     ("stdio_passes_through", chain::stdio_passes_through),
     (
         "descriptors_stop_at_the_launcher",

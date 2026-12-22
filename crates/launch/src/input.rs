@@ -5,7 +5,7 @@
 //! line reaches the provider as it came: [`Filter::line`] takes one and gives back the line to
 //! write in its place, or a [`Refusal`], after which the session is over.
 //!
-//! The launcher does not call it yet: the provider still inherits the standard input.
+//! The launcher's inner half carries each line through it ([`crate::pump`]).
 //!
 //! - **Closed.** A type, subtype or field that is not in the table (`input/table.rs`) refuses.
 //! - **Written again.** What goes out is written from the parsed value, never copied from the
@@ -66,6 +66,12 @@ pub(crate) mod table;
 /// more: one byte past it, the line refuses whatever follows.
 pub const LONGEST_LINE: usize = table::LINE;
 
+/// The memory to reserve for each session's provider process: the most the filter of one was
+/// measured to take is under it, the longest line included. `tests/input_memory.rs` holds the
+/// filter to it, and `the_longest_line_takes_no_more_memory_than_is_reserved` the launcher's
+/// process. A start that runs no turn holds lines of 1 MiB at most ([`Filter::longest`]).
+pub const RESERVED: usize = 176 << 20;
+
 /// One session's input. A provider process gets a filter of its own: the one that
 /// [`crate::args::provider`] gives with its arguments, which knows the credentials dropped there.
 #[derive(Debug, Default)]
@@ -73,6 +79,8 @@ pub struct Filter {
     state: State,
     lines: u64,
     dropped: Dropped,
+    /// Set for a start that runs no turn.
+    no_turn: bool,
 }
 
 #[derive(Debug, Default)]
@@ -92,6 +100,34 @@ impl Filter {
         Filter {
             dropped,
             ..Filter::default()
+        }
+    }
+
+    /// For `--version`: the provider answers and ends, so no turn runs.
+    pub(crate) fn version() -> Filter {
+        Filter::default().elsewhere(true)
+    }
+
+    /// The same filter for a launcher started `elsewhere` than in the bot's project: no `user`
+    /// line passes, so no turn runs. An engine asks a provider what it can do from any folder,
+    /// but a turn asked for in another folder is another project's.
+    pub fn elsewhere(self, elsewhere: bool) -> Filter {
+        let no_turn = self.no_turn || elsewhere;
+        Filter { no_turn, ..self }
+    }
+
+    /// Whether a turn may run: the one judgment of it, which also decides whether the start is a
+    /// session of the bot's, one at a time, or one that only asks ([`crate::run`]).
+    pub fn takes_turns(&self) -> bool {
+        !self.no_turn
+    }
+
+    /// The longest line it takes, [`LONGEST_LINE`] at most: only a turn's is longer than 1 MiB.
+    pub fn longest(&self) -> usize {
+        if self.no_turn {
+            table::CONTROL
+        } else {
+            table::LINE
         }
     }
 
@@ -128,7 +164,7 @@ impl Filter {
 
     fn judge(&mut self, line: &[u8]) -> Result<Vec<u8>, (Vec<&'static str>, Rule)> {
         let whole = |rule| (Vec::new(), rule);
-        if line.len() > table::LINE {
+        if line.len() > self.longest() {
             return Err(whole(Rule::TooLarge));
         }
         let written = json::measure(line).map_err(whole)?;
@@ -148,6 +184,9 @@ impl Filter {
             (State::New, false) => return Err(whole(Rule::BeforeInitialize)),
             (State::Open, true) => return Err(whole(Rule::InitializedTwice)),
             _ => {}
+        }
+        if self.no_turn && message.get("type").and_then(Value::as_str) == Some("user") {
+            return Err(whole(Rule::NoTurn));
         }
         // Before the line is judged: its own credentials may be in the rest of it too.
         if let Some(servers) = message.pointer("/request/servers") {
@@ -205,6 +244,8 @@ pub enum Rule {
     WrongValue,
     BeforeInitialize,
     InitializedTwice,
+    /// A turn asked for in a start that runs none.
+    NoTurn,
     /// A text holds a value that was dropped from a server list, and where it was there.
     DroppedCameBack(Origin),
     /// More dropped values, or more lists with new ones, than the filter remembers.
@@ -226,6 +267,9 @@ impl fmt::Display for Rule {
             Rule::WrongValue => f.write_str("not a value this place takes"),
             Rule::BeforeInitialize => f.write_str("it came before `initialize`"),
             Rule::InitializedTwice => f.write_str("a second `initialize`"),
+            Rule::NoTurn => {
+                f.write_str("a turn, in a launcher that was started in another folder than the bot's project or for `--version`")
+            }
             Rule::DroppedCameBack(origin) => {
                 write!(f, "it holds a credential dropped from a tool server list: {origin}")
             }

@@ -14,7 +14,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::jailprobe::lab::Run;
-use crate::world::{Bot, World, eventually, kill_group, nonce, this_exe, tool};
+use crate::world::{Bot, ENGINE, World, eventually, kill_group, nonce, this_exe, tool};
 
 /// `peek PLAN`: tries each `name<TAB>kind<TAB>parameter` line and writes `name<TAB>what it got`
 /// to `peek-report` in the working folder.
@@ -228,13 +228,9 @@ pub fn one_bot_cannot_see_the_others() {
     fs::write(&bypass, settings.to_string()).unwrap();
     let mut by_hand = Command::new(tool("FOLDBOTS_LAUNCH_BIN"));
     by_hand
-        .args([
-            "run".as_ref(),
-            bypass.as_os_str(),
-            "--".as_ref(),
-            "peek".as_ref(),
-            "peek-plan".as_ref(),
-        ])
+        .args(["run".as_ref(), bypass.as_os_str(), "--".as_ref()])
+        .args(ENGINE)
+        .current_dir(&green.lab.project)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .stdin(Stdio::null());

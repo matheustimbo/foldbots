@@ -17,7 +17,8 @@ pub enum Route {
 /// The model paths, compared byte for byte with the path as the bot sent it. Nothing is decoded
 /// or normalized first, so a path that only normalizes to one of these is not one of these.
 const MODEL_PATHS: [&str; 2] = ["/v1/messages", "/v1/messages/count_tokens"];
-const TOOLS_PATH: &str = "/mcp";
+/// The path of the tools endpoint, where a bot's provider finds our tool server.
+pub const TOOLS_PATH: &str = "/mcp";
 /// The methods of MCP's Streamable HTTP transport: a message, the server's stream, and the end of
 /// a session.
 const TOOLS_METHODS: [Method; 3] = [Method::POST, Method::GET, Method::DELETE];

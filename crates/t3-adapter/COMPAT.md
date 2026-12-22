@@ -9,6 +9,10 @@ row is checked only by a local run, with the AppImage installed as `t3`.
 | 0.1.17 | stable release, Linux x64 tarball | 164 | 2 |
 | 0.1.16-nightly.20261208.5927 | nightly desktop AppImage, run through its `t3` wrapper | 133 | 2 |
 
+Confined bots run on 0.1.17 alone in the suite, so it is the one version the node takes for
+tested (`TESTED_VERSIONS` in `src/engine.rs`). On any other the bots run and the node prints a
+warning at start. With an orchestration protocol other than 2 no bot runs.
+
 ## Differences
 
 No field the adapter reads differs between these versions, so the adapter needs no
@@ -83,6 +87,24 @@ Differences seen in answers the adapter does not read:
   `the_scripted_provider_names_an_interrupt_without_its_thread_or_turn`,
   `the_scripted_provider_names_an_answer_to_an_ask_number_it_never_used`,
   `a_scripted_lab_fails_when_its_provider_saw_the_unexpected`)
+- T3 Code 0.1.17 hands a `claudeAgent` provider its own MCP server, `t3-code`, on standard input, in
+  a `mcp_set_servers` control request after `initialize`, with the server's URL and an
+  `Authorization` header, and nothing in `--mcp-config`
+  (`the_channel_t3_code_hands_its_tool_servers_by_is_the_one_named`). It waits for the answer's
+  `added`, `removed` and `errors` before it sends the turn, and goes on when all are empty.
+- T3 Code 0.1.17 starts a bot's provider three times before its first turn runs, one after the
+  other: `--version` and `initialize` with `get_usage` and `get_settings`, both in its own
+  profile's folder, and then the turn, in the thread's project. The launcher's filter passes all
+  of it and refuses nothing (`two_bots_run_at_once_on_the_real_engine_each_in_its_jail`).
+- `server.refreshProviders` starts a provider with `--version`, and `initialize` when its answer
+  is no longer remembered, both in T3 Code's profile's folder. With `cwd` it also sends `initialize`
+  to one started in that folder. A `--version` that fails turns the provider's status to `error`; an
+  `initialize` that fails in `cwd` leaves it `ready`. The same test asks both of each bot while its
+  session is open: the first two are answered, the one in `cwd` is refused, and it stays `ready`.
+- T3 Code makes a project's work trees at `<base>/worktrees/<project>/<tree>` (read in the 0.1.17
+  server). The node lets a bot's project sit there and nowhere else in the base folder
+  (`WORK_TREES` in `src/node.rs`); the confined test runs one bot in a work tree the lab makes
+  there.
 - T3 Code sends the Codex app server a bearer token for its own MCP server in `thread/start`, as
   an `Authorization` header. The scripted provider writes no part of it to disk: it notes only the
   method of each line it reads, that a line carried the header, and its own asks' answers.

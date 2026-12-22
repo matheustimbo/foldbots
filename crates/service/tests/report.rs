@@ -64,12 +64,18 @@ fn the_service_names_what_it_cannot_prove_and_judges_the_policy_on_sighup() {
             .lock()
             .unwrap()
             .insert("gone".into(), ELSEWHERE.into());
-        let code = service::run(&PathBuf::from(path), |_, _, _| async move { Ok(engine) });
+        let refused = service::config::Refusal {
+            bot: "b".into(),
+            reason: "its work tree is gone".into(),
+        };
+        let code = service::run(&PathBuf::from(path), |_, _, _| async move {
+            Ok((engine, vec![refused]))
+        });
         std::process::exit(i32::from(code != ExitCode::SUCCESS));
     }
 
     let lab = Lab::new();
-    lab.config(&lab.file(vec![lab.bot("a")], "http://127.0.0.1:9"));
+    lab.config(&lab.file(vec![lab.bot("a"), lab.bot("b")], "http://127.0.0.1:9"));
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -97,6 +103,13 @@ fn the_service_names_what_it_cannot_prove_and_judges_the_policy_on_sighup() {
         start
             .iter()
             .any(|l| l.contains("bot gone:") && l.contains("cannot") && l.contains(ELSEWHERE)),
+        "{start:#?}"
+    );
+    // One that only the engine's section refuses does not run, and stops no other.
+    let says = |text: &str| start.iter().any(|l| l.contains(text));
+    assert!(says("bot b: refused: its work tree is gone"), "{start:#?}");
+    assert!(
+        says("bot a: serving at") && !says("bot b: serving"),
         "{start:#?}"
     );
 

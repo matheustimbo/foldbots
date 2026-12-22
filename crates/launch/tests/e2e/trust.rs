@@ -84,6 +84,7 @@ fn in_namespace(lab: &Lab, provider: &str, setup: &str, paths: &[&Path]) -> Outp
         .args(launcher.get_args())
         .env_clear()
         .envs(launcher.get_envs().filter_map(|(k, v)| Some((k, v?))))
+        .current_dir(&lab.project)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

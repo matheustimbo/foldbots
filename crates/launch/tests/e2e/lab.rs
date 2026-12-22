@@ -53,6 +53,35 @@ pub fn nonce() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// What an engine starts every provider with: JSON lines in and out.
+pub const ENGINE: [&str; 4] = [
+    "--output-format",
+    "stream-json",
+    "--input-format",
+    "stream-json",
+];
+
+/// Writes a stand-in for the provider in `dir` that runs `text`, a shell script, and gives its
+/// path. The launcher takes only an engine's arguments, so what a test wants of a provider is in
+/// the program itself and never on the command line.
+pub fn stand_in(dir: &Path, text: &str) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let path = dir.join(format!("provider-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
+    fs::write(&path, format!("#!/bin/sh\n{text}\n")).expect("a stand-in");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("0755");
+    path
+}
+
+/// A shell line that becomes `program` with `args`.
+pub fn becomes<S: AsRef<std::ffi::OsStr>>(program: &Path, args: &[S]) -> String {
+    let quote = |text: &std::ffi::OsStr| {
+        let text = text.to_str().expect("UTF-8");
+        format!(" '{}'", text.replace('\'', r"'\''"))
+    };
+    let args: String = args.iter().map(|arg| quote(arg.as_ref())).collect();
+    format!("exec{}{args}", quote(program.as_os_str()))
+}
+
 /// Every lab folder starts with this, so the leftover check finds them all and nothing else.
 pub fn lab_prefix() -> String {
     format!("foldbots-launch-lab-{}-", std::process::id())
@@ -80,6 +109,8 @@ pub struct Lab {
     pub home: PathBuf,
     pub tools: PathBuf,
     pub source: PathBuf,
+    /// The stand-ins for the provider, read-only in the jail.
+    pub orders: PathBuf,
     pub mark: PathBuf,
     pub settings_file: PathBuf,
     pub settings: serde_json::Value,
@@ -104,7 +135,9 @@ impl Lab {
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("0700");
         let at = |p: &str| root.join(p);
         let private = at(&format!("private-{}", nonce()));
-        for dir in ["project", "state", "exit", "home", "tools", "tmp", "source"] {
+        for dir in [
+            "project", "state", "exit", "home", "tools", "tmp", "source", "orders",
+        ] {
             fs::create_dir(at(dir)).expect("a lab folder");
         }
         fs::create_dir(&private).expect("the launcher's folder");
@@ -117,6 +150,7 @@ impl Lab {
             home: at("home"),
             tools: at("tools"),
             source: at("source"),
+            orders: at("orders"),
             mark: at("mark"),
             settings_file: at(&format!("settings-{}.json", nonce())),
             settings: serde_json::Value::Null,
@@ -156,7 +190,7 @@ impl Lab {
             "state": self.state,
             "socket": self.exit.join("sock"),
             "home": self.home,
-            "read_only": [self.tools, this_exe(), self.source],
+            "read_only": [self.tools, this_exe(), self.source, self.orders],
             "env": [
                 ["PATH", "/usr/bin:/bin"],
                 ["HOME", self.state],
@@ -172,7 +206,6 @@ impl Lab {
             "provider": sh(),
             // An example engine's own settings file.
             "protect": ["t3.json"],
-            "strip_mcp_servers": [],
             // The chain's processes carry it in their environment, so the leftover checks find
             // them: their command lines name no folder of the lab.
             "label": self.root,
@@ -227,7 +260,13 @@ impl Lab {
     }
 
     pub fn write_settings(&self) {
-        fs::write(&self.settings_file, self.settings.to_string()).expect("the settings");
+        self.write_settings_with(&self.settings["provider"]);
+    }
+
+    fn write_settings_with(&self, provider: &serde_json::Value) {
+        let mut settings = self.settings.clone();
+        settings["provider"] = provider.clone();
+        fs::write(&self.settings_file, settings.to_string()).expect("the settings");
     }
 
     /// The host side's environment: the lab's home for git's global config, nothing else of
@@ -243,9 +282,16 @@ impl Lab {
             .envs(IDENT);
     }
 
-    /// The launcher as a command: `run` with the provider's arguments.
+    /// The launcher as a command, with a provider that becomes the settings' own with `args`.
     pub fn launch<S: AsRef<std::ffi::OsStr>>(&self, args: &[S]) -> Command {
-        self.write_settings();
+        let provider = self.settings["provider"].as_str().expect("a provider");
+        self.launch_script(&becomes(Path::new(provider), args), &ENGINE)
+    }
+
+    /// The launcher as a command, started by an engine in the project with `args`, with `script`
+    /// as the provider.
+    pub fn launch_script<S: AsRef<std::ffi::OsStr>>(&self, script: &str, args: &[S]) -> Command {
+        self.write_settings_with(&serde_json::json!(stand_in(&self.orders, script)));
         let mut command = Command::new(launcher());
         self.host_env(&mut command, &marked_path(&self.root));
         command
@@ -253,6 +299,7 @@ impl Lab {
             .arg(&self.settings_file)
             .arg("--")
             .args(args)
+            .current_dir(&self.project)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -505,10 +552,16 @@ pub fn assert_nothing_left(lab: &Lab) {
         processes_naming(&root),
         launch::mounts::holders(&lab.mount()).unwrap()
     );
+    // Only a session makes the mount point; a start that runs no turn has a folder of its own.
     assert!(
-        fs::read_dir(lab.mount()).is_ok_and(|mut d| d.next().is_none()),
+        !lab.mount().exists() || fs::read_dir(lab.mount()).is_ok_and(|mut d| d.next().is_none()),
         "the mount point is not an empty folder on the host"
     );
+    let asks = names(&lab.private).into_iter();
+    let asks: Vec<String> = asks
+        .filter(|name| name.starts_with(launch::asks::PREFIX))
+        .collect();
+    assert!(asks.is_empty(), "left in the launcher's folder: {asks:?}");
 }
 
 /// Waits until `path` exists, the sign the provider is up, or the launcher ended.

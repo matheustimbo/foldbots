@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::sync::mpsc;
@@ -16,9 +16,13 @@ use serde::{Deserialize, Serialize};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
+use crate::args::{self, Own};
 use crate::handoff::{self, PLAN_FD};
+use crate::input::Filter;
 use crate::mounts::{filter_mounted_here, mounted_here};
 use crate::owner::{Error, error};
+use crate::pump::{Pump, Refused};
+use crate::refused::What;
 use crate::settings::LABEL_ENV;
 
 /// How long the filter may take to say it is ready and to show in `mountinfo`.
@@ -32,8 +36,13 @@ pub const LAUNCH_FAILED: i32 = 125;
 /// launcher then ended.
 pub const FILTER_DIED: i32 = 124;
 
-/// What the host half hands to this one.
-#[derive(Debug, Serialize, Deserialize)]
+/// The status the launcher exits with when it ended the run for what the engine sent: an argument
+/// or a line of the standard input that is refused. Why is in the settings' private folder
+/// ([`crate::refused`]).
+pub const INPUT_REFUSED: i32 = 123;
+
+/// What the host half hands to this one. No `Debug`: the engine's arguments may hold credentials.
+#[derive(Serialize, Deserialize)]
 pub struct Plan {
     pub mount: PathBuf,
     /// The filter's program and arguments.
@@ -48,9 +57,31 @@ pub struct Plan {
     pub bwrap: PathBuf,
     /// Bubblewrap's arguments for the jail.
     pub jail: Vec<String>,
+    /// The provider's standard input: what judges it, and where a refusal goes.
+    pub input: Input,
     /// The launcher's own user, mount and PID namespaces, from [`namespaces`]. The inner half
     /// runs in none of them.
     pub launcher_namespaces: Vec<String>,
+}
+
+/// What makes the filter of the provider's standard input.
+#[derive(Serialize, Deserialize)]
+pub struct Input {
+    /// The engine's arguments as they came, whose credentials the filter must know.
+    pub args: Vec<String>,
+    pub own: Own,
+    /// The launcher was started in another folder than the bot's project.
+    pub elsewhere: bool,
+    /// The folder a refusal is left in.
+    pub refused: PathBuf,
+}
+
+impl Input {
+    fn filter(&self) -> Result<Filter, Error> {
+        args::provider(&self.args, &self.own)
+            .map(|start| start.input.elsewhere(self.elsewhere))
+            .map_err(|e| error!("the engine's arguments: {e}"))
+    }
 }
 
 /// The namespaces the inner half must not share with the launcher.
@@ -103,19 +134,24 @@ impl Plan {
 }
 
 /// Runs the plan and returns the status to exit with: the jail's, or 128 plus the stop signal,
-/// or [`FILTER_DIED`], or [`LAUNCH_FAILED`].
+/// or [`INPUT_REFUSED`], or [`FILTER_DIED`], or [`LAUNCH_FAILED`].
 ///
 /// Capabilities are a thread's own, so the order matters: the filter starts from this process's
 /// one thread, which then drops every capability before any other thread exists. The signal
 /// handler is registered first, and the thread that reads it starts after the drop, as does the
-/// one that reads the filter's ready line. No thread of the inner half holds `CAP_SYS_ADMIN`
-/// while the jail runs (`inner_half_threads_hold_no_capability` reads them from the host).
+/// one that reads the filter's ready line and the one that carries the provider's standard input.
+/// No thread of the inner half holds `CAP_SYS_ADMIN` while the jail runs
+/// (`inner_half_threads_hold_no_capability` reads them from the host).
 pub fn run(plan: &Plan) -> i32 {
     let stop = Arc::new(AtomicI32::new(0));
     let jail_pid = Arc::new(AtomicU32::new(0));
     let failed = |e: Error| {
-        eprintln!("foldbots-launch: {e}");
+        crate::say(&e.to_string());
         LAUNCH_FAILED
+    };
+    let filter = match plan.input.filter() {
+        Ok(filter) => filter,
+        Err(e) => return failed(e),
     };
     let signals = match Signals::new([SIGTERM, SIGINT, SIGHUP]) {
         Ok(signals) => signals,
@@ -136,13 +172,17 @@ pub fn run(plan: &Plan) -> i32 {
     let ended = if let Some(code) = stopped(&stop) {
         Ok(Ended::Jail(code))
     } else {
-        run_jail(plan, &mut daemon, &stop, &jail_pid)
+        run_jail(plan, filter, &mut daemon, &stop, &jail_pid)
     };
     let stopped_cleanly = stop_filter(plan, &mut daemon);
+    if let Ok(Ended::Refused(reason)) = &ended {
+        crate::refused::tell(&plan.input.refused, What::Run, reason);
+    }
     match (ended, stopped_cleanly) {
+        (Ok(Ended::Refused(_)), Ok(())) => stopped(&stop).unwrap_or(INPUT_REFUSED),
         (Ok(Ended::Jail(code)), Ok(())) => stopped(&stop).unwrap_or(code),
         (Ok(Ended::FilterDied), Ok(())) => {
-            eprintln!("foldbots-launch: the filter ended while the jail ran");
+            crate::say("the filter ended while the jail ran");
             FILTER_DIED
         }
         (Err(e), _) | (_, Err(e)) => failed(e),
@@ -155,6 +195,8 @@ enum Ended {
     Jail(i32),
     /// The filter ended first, and the jail was ended.
     FilterDied,
+    /// The standard input was refused, for this reason, and the jail was ended.
+    Refused(String),
 }
 
 fn stopped(stop: &AtomicI32) -> Option<i32> {
@@ -277,16 +319,18 @@ fn wait_ready(plan: &Plan, daemon: &mut Child, stop: &AtomicI32) -> Result<(), E
 
 /// Runs the jail and waits for it, once the filter is still alive and the mount point holds its
 /// mount: the last mount there, of the filter's file system type. If the filter ends first, the
-/// jail is ended.
+/// jail is ended. The jail's standard input is a pipe that only this process writes, and only
+/// what `filter` gives.
 fn run_jail(
     plan: &Plan,
+    filter: Filter,
     daemon: &mut Child,
     stop: &AtomicI32,
     jail_pid: &AtomicU32,
 ) -> Result<Ended, Error> {
     let mut command = jail_command(plan)?;
     command
-        .stdin(Stdio::inherit())
+        .stdin(Stdio::piped())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
     if daemon.try_wait().ok().flatten().is_some() {
@@ -305,19 +349,40 @@ fn run_jail(
     if stopped(stop).is_some() {
         let _ = jail.kill();
     }
+    let pump = jail
+        .stdin
+        .take()
+        .ok_or_else(|| error!("the jail has no standard input"))
+        .and_then(|pipe| Pump::start(|| std::io::stdin().lock(), pipe, filter));
+    let ended = pump.and_then(|pump| watch(&mut jail, daemon, pump));
+    // Whatever ended the wait, the jail is gone before anything else happens.
+    let _ = jail.kill();
+    let _ = jail.wait();
+    ended.map(|(ended, _pipe)| ended)
+}
+
+/// Waits until the jail or the filter ends or the input is refused. A refusal keeps the
+/// provider's pipe, for the caller to close once the jail is gone.
+fn watch(
+    jail: &mut Child,
+    daemon: &mut Child,
+    mut pump: Pump<ChildStdin>,
+) -> Result<(Ended, Option<Refused<ChildStdin>>), Error> {
     loop {
-        if let Some(status) = jail
+        let status = jail
             .try_wait()
-            .map_err(|e| error!("wait for the jail: {e}"))?
-        {
-            return Ok(Ended::Jail(exit_code(status)));
+            .map_err(|e| error!("wait for the jail: {e}"))?;
+        // Asked after the jail: a provider may end by itself right after a line is refused.
+        let wait = Duration::from_millis(if status.is_some() { 0 } else { 20 });
+        if let Some(refused) = pump.refused(wait) {
+            return Ok((Ended::Refused(refused.reason.clone()), Some(refused)));
+        }
+        if let Some(status) = status {
+            return Ok((Ended::Jail(exit_code(status)), None));
         }
         if daemon.try_wait().ok().flatten().is_some() {
-            let _ = jail.kill();
-            let _ = jail.wait();
-            return Ok(Ended::FilterDied);
+            return Ok((Ended::FilterDied, None));
         }
-        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -375,10 +440,14 @@ pub fn eventually(deadline: Instant, mut check: impl FnMut() -> bool) -> bool {
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 
-    use std::process::Command;
+    use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicI32, AtomicU32};
+    use std::time::Duration;
 
-    use super::{Ended, Plan, jail_command, namespaces, run_jail};
+    use super::{Ended, Input, Plan, jail_command, namespaces, run_jail, watch};
+    use crate::args::Own;
+    use crate::input::Filter;
+    use crate::pump::Pump;
 
     fn plan(launcher_namespaces: Vec<String>, jail: &[&str]) -> Plan {
         Plan {
@@ -389,6 +458,12 @@ mod tests {
             label: None,
             bwrap: "/usr/bin/bwrap".into(),
             jail: jail.iter().map(|a| (*a).to_owned()).collect(),
+            input: Input {
+                args: vec!["--version".into()],
+                own: Own::default(),
+                elsewhere: false,
+                refused: "/lab/private/refused".into(),
+            },
             launcher_namespaces,
         }
     }
@@ -408,6 +483,48 @@ mod tests {
             .apart(&own)
             .expect("namespaces of its own");
         assert!(plan(Vec::new(), &[]).apart(&own).is_err(), "none named");
+    }
+
+    /// One line outside the table, and word of when it was read to its end.
+    struct OneLine(std::io::Cursor<&'static [u8]>, std::sync::mpsc::Sender<()>);
+
+    impl std::io::Read for OneLine {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(into)
+        }
+    }
+
+    impl Drop for OneLine {
+        fn drop(&mut self) {
+            let _ = self.1.send(());
+        }
+    }
+
+    /// A provider that ends by itself as its line is refused hides nothing: the run ended for the
+    /// refusal, not with the provider's own status.
+    #[test]
+    fn a_refusal_stands_when_the_provider_ended_first() {
+        let mut provider = Command::new("/usr/bin/true")
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("a provider");
+        let pipe = provider.stdin.take().expect("its pipe");
+        provider.wait().expect("its end");
+        let mut daemon = Command::new("/usr/bin/sleep")
+            .arg("60")
+            .spawn()
+            .expect("a filter");
+        let (read, done) = std::sync::mpsc::channel();
+        let line = move || OneLine(std::io::Cursor::new(b"{}\n"), read);
+        let pump = Pump::start(line, pipe, Filter::default()).expect("a pump");
+        done.recv_timeout(Duration::from_secs(30))
+            .expect("the line read");
+        // The thread says why right after it let the input go.
+        std::thread::sleep(Duration::from_millis(300));
+        let ended = watch(&mut provider, &mut daemon, pump);
+        let _ = daemon.kill();
+        let _ = daemon.wait();
+        assert!(matches!(ended, Ok((Ended::Refused(_), Some(_)))));
     }
 
     #[test]
@@ -493,7 +610,7 @@ mod tests {
 
         let mut ended = Command::new("/usr/bin/true").spawn().expect("a filter");
         ended.wait().expect("it ends");
-        let end = run_jail(&plan, &mut ended, &stop, &jail_pid).expect("an end");
+        let end = run_jail(&plan, Filter::default(), &mut ended, &stop, &jail_pid).expect("an end");
         assert!(matches!(end, Ended::FilterDied), "a filter that ended");
         assert!(!ran.exists(), "the jail started after the filter ended");
 
@@ -501,7 +618,7 @@ mod tests {
             .arg("30")
             .spawn()
             .expect("a filter");
-        let refused = run_jail(&plan, &mut live, &stop, &jail_pid);
+        let refused = run_jail(&plan, Filter::default(), &mut live, &stop, &jail_pid);
         let _ = live.kill();
         let _ = live.wait();
         let error = refused

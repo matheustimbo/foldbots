@@ -26,7 +26,7 @@
 //! - `run` is the service's own folder: per bot, the launcher settings it writes and the program
 //!   the engine runs in place of the provider. Mode `0700`, this user's.
 //! - `launch` is a bot's launcher settings ([`launch::settings::Settings`]) less the fields the
-//!   service owns: `socket`, `port` and `strip_mcp_servers`. The service reads every other field
+//!   service owns: `socket`, `port` and `mcp_servers`. The service reads every other field
 //!   into a typed value and checks it ([`Launch`]); it never hands the launcher a field it did
 //!   not read. Who checks each field:
 //!   - `project`, `private`, `state`, `read_only`: a bot's places, here.
@@ -69,7 +69,9 @@
 //!   ([`launch::tools::trusted`]); the folder that holds it is closed to others' writes even
 //!   with the sticky bit, so no other user can rename in it or plant a name there after the
 //!   check; a file of this user's has one name; none sits on, or holds, an overlay or FUSE
-//!   mount; and it is apart from every place of every bot, both ways. A home is judged by a rule
+//!   mount; and it is apart from every place of every bot, both ways, but for a project in one of
+//!   the engine's own work trees, which its base folder may hold ([`Owner::check_base`]). A home
+//!   is judged by a rule
 //!   of its own: never at or below a bot's place, while a bot's place may sit below it, and never
 //!   on an overlay or FUSE mount, while it may hold one, as homes do. A home its group can write
 //!   (mode `0775`) refuses the bot, on purpose: whoever writes there changes the owner's git.
@@ -84,22 +86,48 @@
 //! launcher makes it at each start, in its own mount namespace, after this check; the place is
 //! the launcher folder, which is checked.
 //!
-//! What fails here falls in two kinds. A file that cannot be read or parsed, an owner's path every
-//! bot shares that fails its check, or two bots that share a place, refuse the whole file
-//! ([`ConfigError`]): which bot is right is the owner's to say. A bot whose own places are not
-//! named as they resolve or are not apart from each other, whose settings or tools fail their
-//! check, or whose provider is not supported confined, is refused alone ([`Refusal`]) and the
-//! others run.
+//! What fails here falls in two kinds. The whole file is refused ([`ConfigError`]) when which bot
+//! is right is the owner's to say, or when no bot can run:
+//!
+//! - the file cannot be read, is not private, is past its size, does not parse, has a field not
+//!   known or another format, or names a path that is not absolute;
+//! - a bot's id is not a plain name, or two ids differ only in letter case;
+//! - a bot's `launch` names a field the service writes itself;
+//! - a bot's places cannot be read or compared, or two bots share one;
+//! - a place is named through a link that sits where a bot writes, one of its own places
+//!   included: that bot could point it at another bot's place, and so refuse the whole file at a
+//!   later start. It is refused from the first one;
+//! - an owner's path every bot shares fails its check: this file, `run`, the launcher, the
+//!   policy, the credential, the extra root. `run` must also be private.
+//!
+//! One bot is refused alone ([`Refusal`]), and the others run, when:
+//!
+//! - its provider cannot run confined;
+//! - its launcher settings do not read, name no tools, or hold a variable, a path inside the jail,
+//!   a search path or a label that fails its check;
+//! - a place of its own is not named as it resolves, does not exist (its socket folder may be
+//!   missing, never the folder above it), sits on or holds an overlay, FUSE or eCryptfs mount, or
+//!   is not apart from its other places;
+//! - its home or one of its tools fails its check as an owner's path.
+//!
+//! The rest of a bot's refusals come at its start, each for it alone ([`crate::Node::refused`]): its
+//! folder in `run`, no room for its descriptors or its memory, a registration of another's, an
+//! engine that cannot run it, its exit, the launcher's own checks, and the engine's refusal to
+//! register it. The engine's own paths are checked when the engine is made, and one that fails
+//! stops the node. So does a bot's place in the engine's base folder, but for a project in the place
+//! of one of its work trees: one that is gone or broken there refuses its bot alone
+//! ([`Owner::check_base`]).
 //!
 //! A bot refused alone keeps its places: its provider from an earlier run may still be alive. So
 //! every bot's places are read and compared before anything else of a bot is judged, and every
 //! owner's path is checked against them too. A place named through a link is compared where the
-//! link leads, one that does not exist yet where it would be. One that cannot be compared (missing
+//! link leads, and the link itself where it sits; one that does not exist yet where it would be. One that cannot be compared (missing
 //! from `launch`, no absolute path, a link that leads nowhere) refuses the whole file. A refused
 //! bot's place on an overlay, FUSE or eCryptfs mount is compared by its path and that mount alone:
 //! what the mount takes from another folder is not seen.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -120,18 +148,21 @@ pub const MAX_CONFIG_FILE: u64 = 1 << 20;
 /// as the broker's policy does (`broker::git::MAX_BOT_NAME`).
 pub const MAX_BOT_ID: usize = 32;
 
+/// The most links [`links_on`] follows, the kernel's own bound for one path.
+const MAX_LINKS: usize = 40;
+
 /// The launcher settings the service writes itself. A bot's `launch` that names one is refused.
-pub const SERVICE_OWNED: [&str; 3] = ["socket", "port", "strip_mcp_servers"];
+pub const SERVICE_OWNED: [&str; 3] = ["socket", "port", "mcp_servers"];
 
 /// The provider kinds a confined bot may run, by the name the configuration gives them.
 ///
-/// Only one: a provider that takes the engine's tool servers in a `--mcp-config` argument, which
-/// the launcher strips before the provider starts. The launcher's end-to-end suite drives that
-/// form with a synthetic token.
+/// Only one: a provider that takes the engine's tool servers in a `--mcp-config` argument and in
+/// JSON lines on its standard input, the two channels whose every form the launcher knows and
+/// closes ([`launch::args`], [`launch::input`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProviderKind {
-    /// `claude-code`: Anthropic's command-line agent. Its MCP servers come in `--mcp-config`, its
-    /// model API in `ANTHROPIC_BASE_URL`.
+    /// `claude-code`: Anthropic's command-line agent. Its MCP servers come in `--mcp-config` and
+    /// on its standard input, its model API in `ANTHROPIC_BASE_URL`.
     ClaudeCode,
 }
 
@@ -142,10 +173,9 @@ impl ProviderKind {
             other => Err(format!(
                 "the provider kind {other:?} is not supported for a confined bot. The engine hands \
                  each provider a token for its own tool server, and that token is treated as \
-                 reaching everything: only a provider that takes it in a --mcp-config argument, \
-                 which the launcher strips, can run confined. One that takes it on standard \
-                 input, in a file or in its environment would hand it to the bot. Supported: \
-                 \"claude-code\""
+                 reaching everything: only a provider whose arguments and standard input the \
+                 launcher knows line by line can run confined. Any other would hand it to the \
+                 bot. Supported: \"claude-code\""
             )),
         }
     }
@@ -215,9 +245,38 @@ struct Place {
     path: PathBuf,
 }
 
+/// Where an engine keeps work trees in its base folder: `folder`, and below it, `depth` folders
+/// down, one folder for each tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkTrees {
+    pub folder: &'static str,
+    pub depth: usize,
+}
+
+/// A link on the way to a place.
+struct Link {
+    bot: String,
+    role: Role,
+    /// The place as the file names it.
+    named: PathBuf,
+    /// The link itself, in its folder as that resolves.
+    at: PathBuf,
+}
+
 impl Owner {
     /// `path` as an owner's path of `kind`, or why not. `field` names it in the answer.
     pub fn check(&self, field: &str, path: &Path, kind: OwnerKind) -> Result<OwnerPath, String> {
+        self.judge(field, path, kind, &self.places.iter().collect::<Vec<_>>())
+    }
+
+    /// [`Owner::check`] against `places`.
+    fn judge(
+        &self,
+        field: &str,
+        path: &Path,
+        kind: OwnerKind,
+        places: &[&Place],
+    ) -> Result<OwnerPath, String> {
         let fail = |what: String| format!("{field} {}: {what}", path.display());
         if !path.is_absolute() {
             return Err(fail("is not an absolute path".into()));
@@ -233,14 +292,13 @@ impl Owner {
                 parent.display()
             )));
         }
-        let places: Vec<PathBuf> = self.places.iter().map(|p| p.path.clone()).collect();
         // A home holds bots' places by design; its own rule is below.
-        let against: &[PathBuf] = if kind == OwnerKind::Home {
-            &[]
-        } else {
-            &places
-        };
-        launch::tools::trusted(field, path, against).map_err(|e| fail(e.0))?;
+        let against: Vec<PathBuf> = places
+            .iter()
+            .filter(|_| kind != OwnerKind::Home)
+            .map(|p| p.path.clone())
+            .collect();
+        launch::tools::trusted(field, path, &against).map_err(|e| fail(e.0))?;
         let meta = std::fs::metadata(path).map_err(|e| fail(e.to_string()))?;
         let mine = meta.uid() == rustix::process::geteuid().as_raw();
         let wrong = match kind {
@@ -266,7 +324,7 @@ impl Owner {
                 at.display()
             )));
         }
-        for place in &self.places {
+        for place in places {
             let kept = if kind == OwnerKind::Home {
                 not_at_or_below(&info, path, &place.path)
             } else {
@@ -288,6 +346,117 @@ impl Owner {
         }
         Ok(OwnerPath(path.to_owned()))
     }
+}
+
+impl Owner {
+    /// `path` as the engine's base folder: an owner's folder, apart from every place but a bot's
+    /// project that is one of the engine's own work trees there. The engine keeps its state, its
+    /// secrets and programs it runs in the rest of the base, so everything else in it is refused,
+    /// a name that is not there yet too. Such a project is
+    ///
+    /// - exactly at `<base>/<trees.folder>/`, `trees.depth` folders down, neither above nor below;
+    /// - a folder of this user's whose `.git` is a file of this user's, as a linked work tree's is: a
+    ///   repository of its own there is not the engine's making;
+    /// - with no mount between the base and it, at it or below it, and shown by no other mount in
+    ///   the base: one could show the rest of the base there.
+    ///
+    /// Two bots share no work tree, as they share no place.
+    ///
+    /// A project of another place in the base, or with such a mount, may be the engine's own files:
+    /// it is an error, and the node does not start. One in a work tree's place that is not there,
+    /// or not such a folder, only its own bot can use: it comes back as that bot's refusal
+    /// ([`Config::refuse`]), and the others run.
+    pub fn check_base(
+        &self,
+        field: &str,
+        path: &Path,
+        trees: WorkTrees,
+    ) -> Result<(OwnerPath, Vec<Refusal>), String> {
+        let info = mountinfo().map_err(|e| format!("{field} {}: {}", path.display(), e.0))?;
+        let (inside, others): (Vec<&Place>, Vec<&Place>) =
+            self.places.iter().partition(|p| p.path.starts_with(path));
+        let mut refused = Vec::new();
+        for place in inside {
+            let broken = work_tree(&info, path, place, trees).map_err(|why| {
+                format!(
+                    "{field} {}: holds bot {}'s {} {}: {why}. In the engine's own folder a bot may \
+                     have only a project that is one of its work trees, {}/{}{}",
+                    path.display(),
+                    place.bot,
+                    place.role.name(),
+                    place.path.display(),
+                    path.display(),
+                    trees.folder,
+                    "/<name>".repeat(trees.depth)
+                )
+            })?;
+            refused.extend(broken.map(|why| Refusal {
+                bot: place.bot.clone(),
+                reason: format!(
+                    "its project {} is not a work tree of the engine's: {why}",
+                    place.path.display()
+                ),
+            }));
+        }
+        let base = self.judge(field, path, OwnerKind::Folder, &others)?;
+        Ok((base, refused))
+    }
+}
+
+/// Whether `place`, at or below `base`, is a project in one of the engine's work trees
+/// ([`Owner::check_base`]), by a `mountinfo` text: an error when it is or may show another of the
+/// engine's files, and why it is no work tree when it is in the place of one.
+fn work_tree(
+    info: &[u8],
+    base: &Path,
+    place: &Place,
+    trees: WorkTrees,
+) -> Result<Option<String>, String> {
+    if place.role != Role::Project {
+        return Err("it is not a project".into());
+    }
+    let path = &place.path;
+    let below: Vec<Component> = path
+        .strip_prefix(base)
+        .map_err(|e| e.to_string())?
+        .components()
+        .collect();
+    if below.len() != trees.depth + 1 || below[0].as_os_str() != trees.folder {
+        return Err("it is another folder of the engine's".into());
+    }
+    // No link is on the way: the place is where the file's name led when it was read.
+    if let Err(e) = std::fs::symlink_metadata(path) {
+        return Ok(Some(match e.kind() {
+            std::io::ErrorKind::NotFound => "it is not there".into(),
+            _ => e.to_string(),
+        }));
+    }
+    let mounts = launch::mounts::points_within(info, base);
+    for point in mounts.iter().filter(|point| *point != base) {
+        // On disk, a mount on the way to it holds it, as one that shows a folder above it does.
+        if point.starts_with(path)
+            || launch::mounts::one_inside_the_other(info, point, path).map_err(|e| e.0)?
+        {
+            return Err(format!(
+                "a mount at {} is on the way to it, in it, or shows it",
+                point.display()
+            ));
+        }
+    }
+    let me = rustix::process::geteuid().as_raw();
+    let mine = |path: &Path, kind: fn(&std::fs::FileType) -> bool| {
+        std::fs::symlink_metadata(path)
+            .is_ok_and(|meta| meta.uid() == me && kind(&meta.file_type()))
+    };
+    if !mine(path, std::fs::FileType::is_dir) {
+        return Ok(Some("it is not a folder of this user's".into()));
+    }
+    if !mine(&path.join(".git"), std::fs::FileType::is_file) {
+        return Ok(Some(
+            "its .git is not a file of this user's, as a linked work tree's is".into(),
+        ));
+    }
+    Ok(None)
 }
 
 /// The policy file, checked at load, with what it was then: every later read judges the open
@@ -540,6 +709,15 @@ struct Placed {
 }
 
 impl Config {
+    /// Takes a bot out of those that run, for a reason found after the file was read. A bot refused
+    /// already keeps its first reason.
+    pub fn refuse(&mut self, refusal: Refusal) {
+        self.bots.retain(|bot| bot.id.as_str() != refusal.bot);
+        if self.refused.iter().all(|r| r.bot != refusal.bot) {
+            self.refused.push(refusal);
+        }
+    }
+
     pub fn load(path: &Path) -> Result<Config, ConfigError> {
         let text = read_private(path)?;
         let file: File = serde_json::from_slice(&text)
@@ -578,6 +756,7 @@ impl Config {
         // below may still have a provider of an earlier run alive in them.
         let mut ids = HashSet::new();
         let mut places = Vec::new();
+        let mut links = Vec::new();
         for bot in &file.bots {
             check_id(&bot.id)?;
             if !ids.insert(bot.id.to_ascii_lowercase()) {
@@ -592,9 +771,12 @@ impl Config {
                     bot.id
                 )));
             }
-            places.extend(declared(bot)?);
+            let (own, through) = declared(bot)?;
+            places.extend(own);
+            links.extend(through);
         }
         apart_bots(&info, &places)?;
+        out_of_reach(&info, &links, &places)?;
         let owner = Owner { places };
 
         let mut placed = Vec::new();
@@ -745,8 +927,9 @@ fn apart(info: &[u8], a: &Path, b: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Whether `home` is apart from `place` the one way a home must be: not the place nor below it,
-/// by device and inode, and not at or below what the place or a mount below it shows.
+/// Whether `home`, or a folder that holds a link, is apart from `place` in the one way it must be:
+/// not the place nor below it, by device and inode, and not at or below what the place or a mount
+/// below it shows.
 fn not_at_or_below(info: &[u8], home: &Path, place: &Path) -> Result<bool, String> {
     if within(home, place) {
         return Ok(false);
@@ -893,9 +1076,9 @@ fn owner_variables(env: Vec<Value>) -> Result<Vec<(String, String)>, String> {
     Ok(pairs)
 }
 
-/// Every place `bot` names, where it leads on disk, whatever else is wrong with the bot. A place
-/// that cannot be compared refuses the whole file.
-fn declared(bot: &BotFile) -> Result<Vec<Place>, ConfigError> {
+/// Every place `bot` names, where it leads on disk, whatever else is wrong with the bot, and every
+/// link on the way to one. A place that cannot be compared refuses the whole file.
+fn declared(bot: &BotFile) -> Result<(Vec<Place>, Vec<Link>), ConfigError> {
     let fail = |what: String| {
         ConfigError(format!(
             "bot {}: its places cannot be compared with the other bots': {what}",
@@ -910,17 +1093,59 @@ fn declared(bot: &BotFile) -> Result<Vec<Place>, ConfigError> {
         (Role::State, &launch.state),
         (Role::Project, &launch.project),
     ];
-    own.into_iter()
-        .chain(launch.read_only.iter().map(|path| (Role::ReadOnly, path)))
-        .map(|(role, path)| {
-            Ok(Place {
-                bot: bot.id.clone(),
-                role,
-                path: leads_to(path)
-                    .map_err(|e| fail(format!("{} {}: {e}", role.name(), path.display())))?,
-            })
-        })
-        .collect()
+    let named = own
+        .into_iter()
+        .chain(launch.read_only.iter().map(|path| (Role::ReadOnly, path)));
+    let (mut places, mut links) = (Vec::new(), Vec::new());
+    for (role, path) in named {
+        places.push(Place {
+            bot: bot.id.clone(),
+            role,
+            path: leads_to(path)
+                .map_err(|e| fail(format!("{} {}: {e}", role.name(), path.display())))?,
+        });
+        links.extend(links_on(path).into_iter().map(|at| Link {
+            bot: bot.id.clone(),
+            role,
+            named: path.clone(),
+            at,
+        }));
+    }
+    Ok((places, links))
+}
+
+/// Every link met on the way along `path`, those behind another link too, each by the folder that
+/// holds it as that resolves and its own name. For a path [`leads_to`] took: the bound on links is
+/// the kernel's, which it met already.
+fn links_on(path: &Path) -> Vec<PathBuf> {
+    let parts = |path: &Path| -> Vec<OsString> {
+        path.components()
+            .rev()
+            .filter(|part| matches!(part, Component::Normal(_) | Component::ParentDir))
+            .map(|part| part.as_os_str().to_owned())
+            .collect()
+    };
+    let mut links = Vec::new();
+    let mut at = PathBuf::from("/");
+    let mut ahead = parts(path);
+    while let Some(part) = ahead.pop() {
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        let next = at.join(part);
+        match std::fs::read_link(&next) {
+            Ok(to) if links.len() < MAX_LINKS => {
+                if to.is_absolute() {
+                    at = PathBuf::from("/");
+                }
+                ahead.extend(parts(&to));
+                links.push(next);
+            }
+            _ => at = next,
+        }
+    }
+    links
 }
 
 /// Where `path` leads on disk, every link followed. What does not exist yet is named from the
@@ -1075,6 +1300,32 @@ fn place(info: &[u8], bot: BotFile) -> Result<Placed, Refusal> {
         launch,
         env,
     })
+}
+
+/// No link on the way to a place sits where a bot writes, in its own places too. What such a link
+/// leads to now says nothing of the next start: the bot could point it at another bot's place, and
+/// the whole file would then be refused by that bot's doing. So it is refused from the first start,
+/// for a reason only the owner's file gives. A bot writes in no read-only path.
+fn out_of_reach(info: &[u8], links: &[Link], places: &[Place]) -> Result<(), ConfigError> {
+    for link in links {
+        let holder = link.at.parent().unwrap_or(&link.at);
+        for place in places.iter().filter(|p| p.role != Role::ReadOnly) {
+            if !not_at_or_below(info, holder, &place.path).map_err(ConfigError)? {
+                return Err(ConfigError(format!(
+                    "bot {}: its {} {} is named through {}, a link in bot {}'s {} {}, which that \
+                     bot could point at another place",
+                    link.bot,
+                    link.role.name(),
+                    link.named.display(),
+                    link.at.display(),
+                    place.bot,
+                    place.role.name(),
+                    place.path.display()
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Every pair of places of different bots is apart, two read-only paths aside.

@@ -17,8 +17,8 @@ use rustix::process::Signal;
 use crate::jailprobe::lab::{Lab as ProbeLab, Run};
 use crate::jailprobe::targets::TARGETS;
 use crate::lab::{
-    BWRAP, GIT, IDENT, Lab, assert_nothing_left, eventually, finish, launcher, marked_path, nonce,
-    sh, signal, text, this_exe, tool, wait_for_file,
+    BWRAP, ENGINE, GIT, IDENT, Lab, assert_nothing_left, becomes, eventually, finish, launcher,
+    marked_path, nonce, sh, signal, stand_in, text, this_exe, tool, wait_for_file,
 };
 
 /// The jail's probe, once straight through the entry (the control) and once through the
@@ -110,6 +110,7 @@ const PROBE_INSIDE: &str = "/srv/foldbots-lab-project";
 fn probe_command(lab: &ProbeLab, private: &Path, through_launcher: bool, plan: &str) -> Command {
     let entry = tool("FOLDBOTS_JAIL_ENTRY");
     if through_launcher {
+        let provider = stand_in(&lab.root, &becomes(&this_exe(), &["probe", plan]));
         let settings = serde_json::json!({
             "project": lab.project,
             "inside": PROBE_INSIDE,
@@ -117,9 +118,9 @@ fn probe_command(lab: &ProbeLab, private: &Path, through_launcher: bool, plan: &
             "state": lab.state,
             "socket": lab.socket(),
             "home": lab.home,
-            "read_only": [lab.tools, this_exe()],
+            "read_only": [lab.tools, this_exe(), provider],
             "env": [["PATH", "/usr/bin"], ["HOME", lab.state], ["LAB_NAMED", lab.named]],
-            "provider": this_exe(),
+            "provider": provider,
             "tools": {
                 "bwrap": BWRAP,
                 "gitfilter": tool("FOLDBOTS_GITFILTER_BIN"),
@@ -131,18 +132,15 @@ fn probe_command(lab: &ProbeLab, private: &Path, through_launcher: bool, plan: &
         fs::write(&file, settings.to_string()).expect("the settings");
         let mut command = Command::new(launcher());
         command
-            .args([
-                "run".as_ref(),
-                file.as_os_str(),
-                "--".as_ref(),
-                "probe".as_ref(),
-                plan.as_ref(),
-            ])
+            .args(["run".as_ref(), file.as_os_str(), "--".as_ref()])
+            .args(ENGINE)
             .env_clear()
             .env("PATH", marked_path(&lab.root))
             .env("HOME", &lab.home)
             .env("LAB_SECRET", &lab.secret)
-            .stdin(Stdio::null());
+            .stdin(Stdio::null())
+            // Where a turn starts: elsewhere the launcher shows an empty project.
+            .current_dir(&lab.project);
         command
     } else {
         // A shell that stays alive around the entry, holding what a careless launcher would:

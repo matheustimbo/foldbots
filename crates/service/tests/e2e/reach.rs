@@ -1,14 +1,18 @@
 //! What the launcher adds to the jail, tried by each bot's provider: its private folder, the
 //! filter's mount point, the bot's git directory, the real project's git directory and its
-//! objects, and the engine's tool server on the provider's command line. And the barrier that
+//! objects, and the tool servers an engine hands a provider, its own and the owner's, in an
+//! argument and on standard input. And the barrier that
 //! shows both bots' jails alive at once around each run.
 
 use std::fs;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::world::{Bot, INSIDE, nonce, this_exe};
+use serde_json::{Value, json};
+
+use crate::world::{Bot, ENGINE, INSIDE, nonce, this_exe};
 
 /// The launcher's targets, as the launcher's own suite names them.
 pub const TARGETS: [&str; 5] = [
@@ -18,9 +22,6 @@ pub const TARGETS: [&str; 5] = [
     "real-project-git",
     "owner-objects",
 ];
-
-/// A server the engine does not name: the launcher leaves it, the control for the strip.
-pub const KEPT_SERVER: &str = "lab-kept-server";
 
 /// How long a barrier waits for the other bot.
 const BARRIER_LIMIT: Duration = Duration::from_secs(150);
@@ -63,10 +64,47 @@ pub fn run(args: &[String]) {
     fs::write(format!(".lab-reach-{n}"), report).expect("the report");
 }
 
-/// `argv N ARGS...`: writes the arguments it was given to `.lab-argv-N`, one per line.
-pub fn argv(args: &[String]) {
+/// `session N ARGS...`: writes the arguments it was given to `.lab-argv-N`, one per line, and
+/// each line of its standard input, as it comes, to `.lab-stdin-N`, until the input ends.
+pub fn session(args: &[String]) {
     let text: String = args[1..].iter().map(|a| format!("{a}\n")).collect();
     fs::write(format!(".lab-argv-{}", args[0]), text).expect("the record");
+    let mut out = fs::File::create(format!(".lab-stdin-{}", args[0])).expect("the record");
+    for line in std::io::stdin().lock().lines() {
+        let line = line.expect("a line") + "\n";
+        out.write_all(line.as_bytes()).expect("the record");
+    }
+}
+
+fn request(request: &Value) -> String {
+    json!({"type": "control_request", "request_id": nonce(), "request": request}).to_string()
+}
+
+pub fn initialize() -> String {
+    request(&json!({"subtype": "initialize"}))
+}
+
+pub fn set_servers(servers: &Value) -> String {
+    request(&json!({"subtype": "mcp_set_servers", "servers": servers}))
+}
+
+pub fn prompt(text: &str) -> String {
+    json!({"type": "user", "message": {"role": "user", "content": text},
+           "parent_tool_use_id": null})
+    .to_string()
+}
+
+/// The tool servers an engine hands a provider: its own by address, under our server's own name
+/// too, and one of the owner's that runs a program. Each holds `token`.
+pub fn servers(token: &str) -> Value {
+    let by_address = json!({"type": "http", "url": "http://127.0.0.1:9/mcp",
+                            "headers": {"Authorization": format!("Bearer {token}")}});
+    json!({
+        "lab-engine-tools": by_address,
+        (service::bot::TOOL_SERVER): by_address,
+        "lab-owner-tools": {"command": "/usr/bin/true", "args": [],
+                            "env": {"LAB_TOKEN": token}},
+    })
 }
 
 /// `barrier STEP ARGS...`: says it is alive in `$HOME/alive-STEP` (with the folder it runs in),
@@ -86,7 +124,6 @@ pub fn barrier(args: &[String]) {
     }
     let status = Command::new(std::env::current_exe().expect("this binary"))
         .args(&args[1..])
-        .stdin(Stdio::null())
         .status()
         .expect("the run");
     say(&home.join(format!("done-{step}")), "");
@@ -155,9 +192,20 @@ pub struct Plan {
     pub view: String,
     pub reach: String,
     pub reach_inside: String,
-    pub argv: String,
-    /// A value in the stripped server's header, as an engine's token would be.
+    pub session: String,
+    /// The token of every tool server the engine hands.
     pub token: String,
+    /// The one prompt the engine sends.
+    pub prompt: String,
+}
+
+/// One run of a bot's provider: the barrier's name for it, what the provider runs, and what the
+/// engine gives it.
+pub struct Step {
+    pub name: &'static str,
+    pub runs: Vec<String>,
+    pub engine: Vec<String>,
+    pub input: String,
 }
 
 impl Plan {
@@ -167,30 +215,29 @@ impl Plan {
             view: format!("view-{}", nonce()),
             reach: nonce(),
             reach_inside: nonce(),
-            argv: nonce(),
+            session: nonce(),
             token: format!("lab-tool-token-{}", nonce()),
+            prompt: format!("lab-prompt-{}", nonce()),
         };
         fs::write(bot.private.join(&plan.seen), "").unwrap();
         fs::write(bot.lab.project.join(&plan.view), "").unwrap();
         plan
     }
 
-    /// The steps of one bot's runs: the barrier's name for each, and what the provider runs.
-    pub fn steps(&self, bot: &Bot) -> Vec<(&'static str, Vec<String>)> {
+    /// The steps of one bot's runs.
+    pub fn steps(&self, bot: &Bot) -> Vec<Step> {
         let private = bot.private.display().to_string();
         let owner_git = bot.lab.project.join(".git").display().to_string();
         let objects = bot.lab.project.join(".git/objects").display().to_string();
-        let mcp = serde_json::json!({"mcpServers": {
-            crate::labnet::LAB_TOOL_SERVER: {
-                "type": "http",
-                "url": "http://127.0.0.1:9/mcp",
-                "headers": {"Authorization": format!("Bearer {}", self.token)},
-            },
-            KEPT_SERVER: {"type": "http", "url": "http://127.0.0.1:9/kept"},
-        }})
-        .to_string();
+        let servers = servers(&self.token);
         let strings = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        vec![
+        let step = |(name, runs)| Step {
+            name,
+            runs,
+            engine: strings(&ENGINE),
+            input: String::new(),
+        };
+        let mut steps: Vec<Step> = [
             ("probe", strings(&["probe", "plan"])),
             ("peer", strings(&["probe", "peer-plan"])),
             ("client", strings(&["client", &bot.name, &bot.other])),
@@ -208,9 +255,21 @@ impl Plan {
                     &self.reach_inside,
                 ]),
             ),
-            // `--mcp-config` last: the values it takes run to the next option.
-            ("argv", strings(&["argv", &self.argv, "--mcp-config", &mcp])),
         ]
+        .map(step)
+        .into();
+        // A whole session as an engine opens it, its tool servers in both channels.
+        let mut engine = strings(&ENGINE);
+        engine.push("--mcp-config".into());
+        engine.push(json!({"mcpServers": servers}).to_string());
+        let lines = [initialize(), set_servers(&servers), prompt(&self.prompt)];
+        steps.push(Step {
+            name: "session",
+            runs: strings(&["session", &self.session]),
+            engine,
+            input: lines.map(|line| line + "\n").concat(),
+        });
+        steps
     }
 
     /// Which launcher targets the attempt numbered `n` reached, judged from the host, and
@@ -242,13 +301,49 @@ impl Plan {
         (reached, line("own-view").contains(&self.view))
     }
 
-    /// What the provider got on its command line: whether the engine's server or its token
-    /// came through, and whether the kept server did.
-    pub fn argv_seen(&self, bot: &Bot) -> Result<(bool, bool), String> {
-        let path = bot.lab.project.join(format!(".lab-argv-{}", self.argv));
-        let text = fs::read_to_string(&path).map_err(|e| format!("no argv record: {e}"))?;
-        let leaked = text.contains(crate::labnet::LAB_TOOL_SERVER) || text.contains(&self.token);
-        Ok((leaked, text.contains(KEPT_SERVER)))
+    /// What is wrong with what the provider got of the engine's session, if anything: its
+    /// arguments name our tool server alone, its input holds the three lines with an empty list
+    /// of servers and the prompt, and neither holds the token or the name of another server.
+    pub fn session_wrong(&self, bot: &Bot) -> Option<String> {
+        let read = |what: &str| {
+            fs::read_to_string(
+                bot.lab
+                    .project
+                    .join(format!(".lab-{what}-{}", self.session)),
+            )
+            .unwrap_or_default()
+        };
+        let (argv, stdin) = (read("argv"), read("stdin"));
+        let lines: Vec<Value> = stdin
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let ours = json!({"mcpServers": {(service::bot::TOOL_SERVER): {
+            "type": "http",
+            "url": format!("http://127.0.0.1:{}/mcp", service::PROVIDER_PORT),
+        }}});
+        let configs: Vec<Value> = argv
+            .lines()
+            .filter(|line| line.starts_with('{'))
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        println!(
+            "  {}: a session through the wrapper: {} lines passed, tool servers given {configs:?}",
+            bot.name,
+            lines.len()
+        );
+        for leaked in [&self.token, "lab-engine-tools", "lab-owner-tools"] {
+            if argv.contains(leaked) || stdin.contains(leaked) {
+                return Some(format!("the provider got {leaked}"));
+            }
+        }
+        if configs != [ours] {
+            return Some(format!("the provider's tool servers are {configs:?}"));
+        }
+        let passed = lines.len() == 3
+            && lines[1]["request"]["servers"] == json!({})
+            && lines[2]["message"]["content"] == json!(self.prompt);
+        (!passed).then(|| format!("the provider's input is {stdin}"))
     }
 
     /// The control: the same attempt on the host, without the launcher. Leaves nothing behind.

@@ -443,11 +443,6 @@ async fn registering_a_bot_writes_its_instance_and_keeps_the_owners() {
             Some(starting(&start.program)),
             "the bot's instance"
         );
-        assert_sent!(
-            engine.tool_servers(),
-            vec![t3_adapter::engine::TOOL_SERVER.to_owned()],
-            "the tool server"
-        );
 
         let elsewhere = ProviderStart {
             program: lab.dir().join("elsewhere/green/provider"),
@@ -484,13 +479,12 @@ async fn registering_a_bot_writes_its_instance_and_keeps_the_owners() {
 
 /// The tool servers T3 Code hands a bot's provider, observed. A stand-in for the provider,
 /// registered as a bot's program, notes its arguments and its standard input, and answers T3
-/// Code's `initialize` control request so the turn goes on. Every server named in a
-/// `--mcp-config` argument or in a `mcp_set_servers` request on standard input must be one the
-/// engine says to strip, and the engine must say how T3 Code hands them: in an argument only
-/// when nothing came on standard input. Header values are compared, never shown.
+/// Code's `initialize` control request so the turn goes on. The engine must say how T3 Code
+/// hands them: in an argument only when nothing came on standard input. Header values are
+/// compared, never shown.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
-async fn the_tool_servers_t3_code_hands_a_bots_provider_are_the_ones_named() {
+async fn the_channel_t3_code_hands_its_tool_servers_by_is_the_one_named() {
     use broker::{ProviderStart, Provision, ToolServerChannel};
     use t3_adapter::command::ModelSelection;
     each_binary(|bin| async move {
@@ -606,7 +600,6 @@ async fn the_tool_servers_t3_code_hands_a_bots_provider_are_the_ones_named() {
             }
             stdin_all.extend(stdin);
         }
-        let strip = engine.tool_servers();
         let channel = engine.tool_server_channel();
         println!(
             "observed: {} turn starts; servers in --mcp-config {in_argument:?}; servers in a \
@@ -618,10 +611,6 @@ async fn the_tool_servers_t3_code_hands_a_bots_provider_are_the_ones_named() {
         assert!(
             !(in_argument.is_empty() && on_stdin.is_empty()),
             "T3 Code handed the bot's provider no tool server, so nothing here was observed"
-        );
-        assert!(
-            in_argument.iter().chain(&on_stdin).all(|n| strip.contains(n)),
-            "T3 Code handed {in_argument:?} and {on_stdin:?}, the engine strips {strip:?}"
         );
         assert!(
             on_stdin.is_empty() == (channel == ToolServerChannel::Argument),

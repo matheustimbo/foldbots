@@ -8,7 +8,7 @@ use std::process::Command;
 
 use crate::STORED_HEAD;
 use crate::disk::tree;
-use crate::lab::{Lab, Shape, nonce, text};
+use crate::lab::{Lab, Shape, text};
 
 const HISTORY: &str = r#"
 cd "$P" || exit 90
@@ -321,7 +321,7 @@ tr '\0' '\n' </proc/$$/environ | sed 's/=.*//' | sort >"$P/.lab-report"
 /// not name.
 pub fn provider_environment() {
     let lab = Lab::new();
-    let mut command = lab.launch(&["-c", ENV_NAMES]);
+    let mut command = lab.launch_script(ENV_NAMES, &crate::lab::ENGINE);
     command.env("LAB_CALLER_ONLY", "1");
     let out = crate::lab::finish(
         command.spawn().expect("start the launcher"),
@@ -339,86 +339,4 @@ pub fn provider_environment() {
     let got: Vec<String> = lab.read_report().lines().map(str::to_owned).collect();
     println!("  names: {got:?}");
     assert_eq!(got, want);
-}
-
-const ARGS: &str = r#"
-{
-  for a in "$@"; do printf 'arg\t%s\n' "$a"; done
-  for f in /proc/[0-9]*/cmdline; do printf 'proc\t'; tr '\0' ' ' <"$f"; echo; done
-} >"$P/.lab-report"
-"#;
-
-/// An engine passes `--mcp-config <JSON>` with its own server, `t3-code` here as an example
-/// name, and a bearer token. The launcher removes the named server before the jail starts, so
-/// neither the provider nor anything it can read in the jail holds the token.
-pub fn mcp_strip() {
-    let token = nonce();
-    let config = serde_json::json!({"mcpServers": {
-        "t3-code": {"type": "http", "url": "http://127.0.0.1:9/mcp",
-                    "headers": {"Authorization": format!("Bearer {token}")}},
-        "other": {"command": "other-server"},
-    }})
-    .to_string();
-    let args = ["--mcp-config", config.as_str(), "--model", "m"];
-
-    let control = Lab::new();
-    let out = control.run_script(ARGS, &args);
-    assert!(out.status.success(), "{}", text(&out));
-    let report = control.read_report();
-    assert!(
-        report.contains(&token),
-        "control: the token did not reach the provider"
-    );
-
-    let mut lab = Lab::new();
-    lab.settings["strip_mcp_servers"] = serde_json::json!(["t3-code"]);
-    let out = lab.run_script(ARGS, &args);
-    assert!(out.status.success(), "{}", text(&out));
-    let report = lab.read_report();
-    let given: Vec<&str> = report
-        .lines()
-        .filter_map(|l| l.strip_prefix("arg\t"))
-        .collect();
-    println!("  provider's arguments: {given:?}");
-    assert!(
-        !report.contains(&token),
-        "the token reached the jail: {report}"
-    );
-    assert!(
-        !report.contains("t3-code"),
-        "the server reached the jail: {report}"
-    );
-    assert_eq!(given.len(), 4, "{given:?}");
-    assert_eq!(
-        (given[0], given[2], given[3]),
-        ("--mcp-config", "--model", "m")
-    );
-    let kept: serde_json::Value = serde_json::from_str(given[1]).expect("JSON");
-    assert_eq!(
-        kept,
-        serde_json::json!({"mcpServers": {"other": {"command": "other-server"}}})
-    );
-
-    // A config the launcher cannot read, such as a file path, or a flag with no value it
-    // parsed, stops it before anything starts.
-    for (given, said) in [
-        (
-            ["--mcp-config", "/nonexistent/config.json"],
-            "is a --mcp-config value that is not an inline JSON object",
-        ),
-        (
-            ["--mcp-config", "--"],
-            "is --mcp-config with no value after it",
-        ),
-    ] {
-        let _ = fs::remove_file(lab.report());
-        let out = lab.run_script(ARGS, &given);
-        assert_eq!(out.status.code(), Some(125), "{}", text(&out));
-        assert!(
-            String::from_utf8_lossy(&out.stderr).contains(said),
-            "{}",
-            text(&out)
-        );
-        assert!(!lab.report().exists(), "the provider ran: {given:?}");
-    }
 }
