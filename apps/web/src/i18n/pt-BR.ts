@@ -118,8 +118,9 @@ export const ptBR = {
     answerTo: (question: string) => `Responder com suas palavras: ${question}`,
     /** Over the field, while what is written in it answers a request. `bot` arrives isolated. */
     answering: (bot: string) => `Resposta para ${bot}:`,
-    /** The same, while a request waits and what is written does not answer it. */
-    notAnAnswer: "Vai como mensagem. Nenhum pedido recebe este texto.",
+    /** In the field, while a request waits and what is written does not answer it. The second is read aloud after the first. */
+    goesAsMessage: "Vai como mensagem.",
+    notAnAnswer: "Nenhum pedido recebe este texto.",
     writeMessage: "Escrever uma mensagem",
     /** The request that the text answered waits no more. */
     answerGone: (why: string) => `${why}. O seu texto continua aqui.`,
@@ -129,8 +130,7 @@ export const ptBR = {
     sendAsMessage: "Enviar como mensagem",
     /** What arrived under the part of the conversation on screen. It goes there. */
     news: { request: "Chegou outro pedido", message: "Chegou mensagem nova" },
-    /** The owner pressed a button of a letter right after the letters moved. */
-    justMoved: "A conversa acabou de mudar. Os botões voltam em um segundo.",
+    /** The field could not send the answer: another request was answered a moment ago. */
     answerAgain: "A resposta não saiu. O texto continua aqui: envie de novo em um instante.",
     tooLongAnswer: (max: string) => `Uma resposta vai até ${max} caracteres. O texto continua aqui para você encurtar.`,
     placeholder: (name: string) => `Mensagem para ${name}`,
@@ -216,7 +216,6 @@ export const ptBR = {
     accepted: "Respondido",
     /** On a request that arrived while the conversation was open. */
     open: "Abrir",
-    notTaken: "Sua resposta não saiu. Tente de novo em um instante.",
     notAnswered: (reason: string) => `Sua resposta não foi aceita. ${reason}`,
     many: "Escolha uma ou mais",
     one: "Escolha uma",
@@ -229,6 +228,20 @@ export const ptBR = {
     inWords: "Responder com suas palavras",
     ownWordsLabel: (question: string) => `Outra resposta para: ${question}`,
     mustAnswer: "Falta responder esta pergunta.",
+  },
+  /** Buttons that are not where the owner saw them, or that came by themselves. */
+  arms: {
+    moved: "Os botões saíram do lugar.",
+    rearm: "Reativar",
+    came: "Mostrar as respostas",
+    cameUnsent: "O que fazer com ela",
+  },
+  /** Why a press did nothing, over the top of the conversation. */
+  refused: {
+    steadying: "A conversa acabou de mudar. Os botões voltam em um segundo.",
+    moved: "Os botões saíram do lugar. Nada foi feito.",
+    fieldMoved: "O botão saiu do lugar. Nada foi enviado. Toque no campo e tente de novo.",
+    notTaken: "Sua resposta não saiu. Tente de novo em um instante.",
   },
   /** The head of a letter that no longer waits. */
   ended: {

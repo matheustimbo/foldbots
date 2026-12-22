@@ -19,7 +19,7 @@ import { CLIENT_KEY_PREFIX, CONTRACT_VERSION, ChannelId, CommandId, GIVE_UP_AFTE
 import { chromium } from "playwright-core";
 import { BUSY_FIRST_MS, BUSY_TRIES } from "../src/core/client.ts";
 import { read, stands, watch } from "./approval-lock.mjs";
-import { middle, press, steady, unfold } from "./moving.mjs";
+import { middle, press, rearm, steady, unfold } from "./moving.mjs";
 
 const [binary, lab, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
 if (!lab) throw new Error("usage: central.mjs <foldbots-central> <empty private folder> [chromium path]");
@@ -381,6 +381,7 @@ const flows = {
 
     // Each came while the conversation was open: the owner opens it to answer it.
     for (const question of ["How many tries?", "Which branch?"]) await unfold(page, question);
+    await rearm(page); // the second one opened may have moved the first
 
     // The older one is chosen, and a third arrives while the owner writes: the text stays with the older.
     await press(page, inWords("How many tries?"));
@@ -447,6 +448,7 @@ const flows = {
     await unfold(page);
     const refuse = log.getByRole("button", { name: "Negar", exact: true });
     await until(async () => assert.equal(await refuse.count(), 2));
+    await rearm(page); // the second one opened moved the other
     await refuse.last().scrollIntoViewIfNeeded();
     await steady(page);
     await page.mouse.dblclick(...(await middle(refuse.last())), { delay: 30 });
@@ -499,6 +501,7 @@ const flows = {
     await page.getByText("Sua resposta não saiu. Tente de novo em um instante.").waitFor();
     await until(async () => assert.equal((await client.state()).requests.length, 1));
     assert.equal(answersOf(page).length, 1);
+    await rearm(page); // it may have come to where the other was
     await press(page, refuse);
     await until(async () => assert.equal((await client.state()).requests.length, 0));
   },
@@ -638,7 +641,8 @@ const flows = {
       const { full, banner, own } = await shown(page);
       assert.deepEqual([full, banner, own.length], [false, null, 1]);
     });
-    await page.getByRole("button", { name: "Tentar de novo" }).click();
+    await rearm(page); // its buttons came by themselves
+    await press(page, page.getByRole("button", { name: "Tentar de novo" }));
     const after = await Client.connect(service.port);
     await until(async () => assert.equal(times((await after.messages("ch_nino")).map((m) => m.text), "ainda cabe?"), 1));
     await until(async () => assert.deepEqual((await shown(page)).own, []));

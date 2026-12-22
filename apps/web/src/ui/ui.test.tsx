@@ -941,6 +941,27 @@ describe("where the owner's text goes", () => {
     expect([answersTo(service), field().value]).toEqual([[], ""]);
   });
 
+  it("what the owner tried for one question offers nothing for another that is gone by itself", async () => {
+    const { service, user } = await mount("busy", { at: channelOf(VEGA) });
+    await screen.findByRole("textbox", { name: /^Responder com suas palavras/ });
+    const second = asks("request-second", "E onde guardo?", VEGA);
+    await user.type(field(), "Três");
+    act(() => service.resolve(ROUNDS, { by: "withdrawn" }));
+    await endedLetter("O bot retirou o pedido");
+    await user.type(field(), "{Enter}");
+    expect(screen.getByRole("button", { name: "Enviar como mensagem" })).toBeTruthy();
+    // They choose another question for the same text, and that one goes too.
+    act(() => service.ask(second));
+    await user.click(await arrivedClosed("E onde guardo?"));
+    await user.click(await screen.findByRole("button", { name: "Responder com suas palavras" }));
+    act(() => service.resolve(BotRequestId("request-second"), { by: "withdrawn" }));
+    await vi.waitFor(() => expect(line()).toContain("O bot retirou o pedido"));
+    expect([screen.queryByRole("button", { name: "Enviar como mensagem" }), field().value]).toEqual([null, "Três"]);
+    await user.type(field(), "{Enter}");
+    expect(screen.getByRole("button", { name: "Enviar como mensagem" })).toBeTruthy();
+    expect(posted(service)).toEqual([]);
+  });
+
   it("a button that writes a message never becomes one that sends it", async () => {
     const { service, user } = await mount("busy", { at: channelOf(VEGA) });
     await screen.findByRole("textbox", { name: /^Responder com suas palavras/ });
@@ -1067,6 +1088,7 @@ describe("a request that arrives while the conversation is open", () => {
 });
 
 describe("buttons that move", () => {
+  afterEach(() => void vi.restoreAllMocks());
   const still = () => vi.waitFor(() => expect(document.querySelector("[data-moved]")).toBeNull(), { timeout: 3000 });
   const force = request("request-force", BENTO, Timestamp(new Date().toISOString()), { kind: "runCommand", command: CommandLine("git push --force"), directory: null, destination: [] });
 
@@ -1120,14 +1142,80 @@ describe("buttons that move", () => {
     expect(option.checked).toBe(true);
   });
 
-  it("an answer the client does not take yet is said in its letter", async () => {
-    const { service, user } = await mount("away", { at: channelOf(BENTO), seed: (s) => ({ ...s, requests: [...s.requests, force] }) });
+  it("an answer the client does not take yet is said at the top, and no longer than it is true", async () => {
+    const { service, user } = await mount("away", { at: channelOf(BENTO), steady: 1, seed: (s) => ({ ...s, requests: [...s.requests, force] }) });
     await vi.waitFor(() => expect(screen.getAllByRole("button", { name: "Negar" })).toHaveLength(2));
     const second = screen.getAllByRole("button", { name: "Negar" })[1] ?? document.body;
+    await still();
     await user.click(screen.getAllByRole("button", { name: "Negar" })[0] ?? document.body);
+    await still();
     await user.click(second);
     expect(service.received("answerBotRequest")).toHaveLength(1);
-    expect(second.closest(".letter")?.querySelector("[role=status]")?.textContent).toBe("Sua resposta não saiu. Tente de novo em um instante.");
+    const said = "Sua resposta não saiu. Tente de novo em um instante.";
+    expect(document.querySelector(".conversation-header [role=status]")?.textContent).toBe(said);
+    await vi.waitFor(() => expect(screen.queryByText(said)).toBeNull(), { timeout: 4000 });
+  });
+
+  /** Everything in the log this much lower on screen than jsdom, which has no layout, puts it. */
+  const layout = () => {
+    const by = { low: 0 };
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const top = this.matches(".log, .writing") ? 0 : 100 + by.low;
+      return new DOMRect(0, top, 300, this.matches(".log, .writing") ? 700 : 40);
+    });
+    return by;
+  };
+  const refuse = () => within(letter()).queryByRole("button", { name: "Negar" });
+
+  it("answer nothing once out of their place, whatever moved them, and come back when the owner asks", async () => {
+    const by = layout();
+    const { service, user } = await mount("away", { at: channelOf(BENTO), steady: 1 });
+    await within(letter()).findByRole("button", { name: "Negar" });
+    await still();
+    // Nothing the page watches says it.
+    by.low = 40;
+    await user.click(refuse() ?? document.body);
+    expect(service.received("answerBotRequest")).toEqual([]);
+    expect(screen.getByText("Os botões saíram do lugar. Nada foi feito.")).toBeTruthy();
+    const group = letter().querySelector("[data-acts]");
+    expect(group?.getAttribute("data-unarmed")).toBe("moved");
+    await still();
+    await user.click(within(letter()).getByRole("button", { name: /Reativar$/ }));
+    expect(service.received("answerBotRequest")).toEqual([]);
+    expect(group?.hasAttribute("data-unarmed")).toBe(false);
+    await still();
+    await user.click(refuse() ?? document.body);
+    await vi.waitFor(() => expect(service.received("answerBotRequest").map((c) => c.requestId)).toEqual([PENDING]));
+  });
+
+  it("go when their letter is seen to move, and what the owner writes in it goes on", async () => {
+    const by = layout();
+    const { service, user } = await mount("away", { at: channelOf(BENTO), steady: 1 });
+    await within(letter()).findByRole("button", { name: "Negar com um recado" });
+    await still();
+    await user.click(within(letter()).getByRole("button", { name: "Negar com um recado" }));
+    const note = await within(letter()).findByRole<HTMLTextAreaElement>("textbox");
+    await user.type(note, "antes ");
+    // A letter that just changed is given a moment before it counts as seen.
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    by.low = 40;
+    act(() => void service.post(channelOf(BENTO), { kind: "bot", botId: BENTO }, "Mais uma nota."));
+    await vi.waitFor(() => expect(letter().querySelector("[data-unarmed]")).not.toBeNull());
+    await user.keyboard("e depois");
+    expect([note.isConnected, note.value, document.activeElement === note]).toEqual([true, "antes e depois", true]);
+  });
+
+  it("of a message that was not sent come by themselves, so one asks what to do with it first", async () => {
+    const { user } = await mount("away", { at: channelOf(BENTO), steady: 1, before: (s) => s.refuseNext("invalid") });
+    await user.type(await screen.findByRole("textbox", { name: "Mensagem para Bento" }), "Texto recusado{Enter}");
+    const first = await screen.findByRole("button", { name: "O que fazer com ela" });
+    expect(screen.getByRole("button", { name: "Descartar" }).closest("[data-unarmed]")).not.toBeNull();
+    await still();
+    await user.click(first);
+    expect(screen.getByText("Texto recusado")).toBeTruthy();
+    await still();
+    await user.click(screen.getByRole("button", { name: "Descartar" }));
+    expect(screen.queryByText("Texto recusado")).toBeNull();
   });
 });
 
@@ -1434,7 +1522,7 @@ describe("conversation", () => {
     const later = await mount("ordinary", { at: DM });
     expect(screen.queryByText(t.app.spaceFull)).toBeNull();
     act(() => later.service.fill(true));
-    expect(await screen.findByText(t.app.spaceFull)).toBeTruthy();
+    expect((await screen.findByText(t.app.spaceFull)).closest("[role=log]")).not.toBeNull();
   });
 
   it("sends nothing the contract calls blank, a next line included", async () => {
@@ -1625,7 +1713,8 @@ describe("the connection, as the owner sees it", () => {
     const { service } = await mount("away", { at: channelOf(BENTO) });
     await screen.findByText(/Os 212 testes passaram/);
     act(() => service.dropConnections());
-    expect(screen.getByText("Sem conexão. Tentando de novo…")).toBeTruthy();
+    // In the line under the name, where it moves nothing.
+    expect(screen.getByText("Sem conexão. Tentando de novo…").closest(".conversation-title")).not.toBeNull();
     expect(screen.getByText(/Os 212 testes passaram/)).toBeTruthy();
     await vi.waitFor(() => expect(screen.queryByText("Sem conexão. Tentando de novo…")).toBeNull(), { timeout: 3000 });
     expect(screen.getByText(/Os 212 testes passaram/)).toBeTruthy();

@@ -772,12 +772,11 @@ button:disabled {
   gap: 0 12px;
 }
 
-/* Above a conversation, in its own ground. */
-.side > .notice {
-  flex: none;
+/* In a conversation it has the room of the line under the name. */
+.conversation-title > .notice {
   margin: 0;
-  padding-top: calc(10px + env(safe-area-inset-top));
-  border-radius: 0;
+  padding: 0;
+  background: none;
 }
 
 .away {
@@ -964,12 +963,6 @@ button:disabled {
   background: var(--fb-talk-top);
 }
 
-/* A notice above it already keeps clear of the device's top edge. */
-.notice + .conversation .conversation-header {
-  min-height: var(--fb-size-talk-top);
-  padding-top: 4px;
-}
-
 .app:not([data-width="phone"]) .conversation-header {
   min-height: calc(var(--fb-size-talk-top-wide) + env(safe-area-inset-top));
   padding-left: 16px;
@@ -984,7 +977,7 @@ button:disabled {
   margin-right: 9px;
 }
 
-.just-moved {
+.refused-press {
   position: absolute;
   inset: 0;
   display: flex;
@@ -1123,6 +1116,13 @@ button:disabled {
   max-width: var(--fb-size-own-max);
   margin-top: 4px;
   text-align: right;
+}
+
+.message-ways {
+  display: flex;
+  gap: 0 14px;
+  min-width: 13em; /* room for what stands in their place */
+  justify-content: flex-end;
 }
 
 /* A line of a channel: who says it, small, and beside them what they do, their name and the time. */
@@ -1552,6 +1552,39 @@ button:disabled {
   color: inherit;
 }
 
+/* Buttons that are not where the owner saw them keep their room, and one that only brings them back stands in it. */
+[data-unarmed] {
+  position: relative;
+}
+
+[data-unarmed] > :not(.rearm) {
+  visibility: hidden;
+}
+
+.rearm {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0 8px;
+  min-height: max(100%, var(--fb-size-touch));
+  padding: 4px 12px;
+  border-radius: var(--fb-size-answer-radius);
+  box-shadow: inset 0 0 0 var(--fb-size-border) var(--fb-talk-border);
+  color: var(--fb-talk-support);
+  text-align: center;
+}
+
+.rearm-does {
+  color: var(--fb-color-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 /* The letters just moved: their buttons do nothing for a moment (steady.ts). */
 .log[data-moved] .answers button,
 .log[data-moved] .letter .option,
@@ -1597,10 +1630,33 @@ button:disabled {
 .going-to {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-end; /* what is said over the buttons does not move them */
   gap: 0 12px;
   padding: 0 6px 0 18px;
   color: var(--fb-talk-support);
+}
+
+/* Inside the field, over what is written, in the room there is. */
+.goes-as {
+  position: absolute;
+  top: 7px;
+  left: 18px;
+  padding: 0;
+  pointer-events: none;
+}
+
+.goes-as ~ input {
+  padding-top: 17px;
+}
+
+/* The first is at the end of the last line, and stays there when another comes beside it or over it. */
+.going-to-ways {
+  flex: 0 1 auto;
+  display: flex;
+  flex-flow: row-reverse wrap-reverse;
+  gap: 0 12px;
+  min-width: 0;
+  margin-left: auto;
 }
 
 .going-to-text {
@@ -1664,6 +1720,7 @@ button:disabled {
 }
 
 .composer {
+  position: relative;
   display: flex;
   align-items: center;
   min-height: var(--fb-size-field);

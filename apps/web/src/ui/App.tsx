@@ -139,11 +139,10 @@ export function App() {
         {/* The same element at every width: a device that opens or closes keeps the conversation and its text. */}
         {(beside || channel !== undefined) && (
           <main key="side" className="side">
-            {!beside && banner}
             {channel === undefined ? (
               <EmptySide state={state} size={side ? 52 : 42} onOpen={go} />
             ) : (
-              <Conversation key={channel.channelId} state={state} channelId={channel.channelId} wide={beside} onBack={close} />
+              <Conversation key={channel.channelId} state={state} channelId={channel.channelId} wide={beside} onBack={close} notice={!beside && banner} />
             )}
           </main>
         )}

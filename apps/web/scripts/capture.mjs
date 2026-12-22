@@ -3,8 +3,8 @@
 // widths in the three themes, and in each measures what a picture can hide: text or a control that
 // is cut, and text with too little contrast. Then the design's measures against the tokens, the
 // widths from 320 to 1920, the keyboard, a browser that darkens pages by itself, the text bots
-// choose, 200% zoom, a large default font, letters that move under a click (moving.mjs), and the
-// approval lock (approval-lock.mjs).
+// choose, 200% zoom, a large default font, letters that move under a click (moving.mjs), the
+// approval lock (approval-lock.mjs), and drawn cases of anything that changes under a press (sweep.mjs).
 // Usage: pnpm build:mock && node scripts/capture.mjs <out dir> [chromium path]
 // Writes PNGs and measures.json to <out dir>. Never writes inside the repository.
 import { spawn } from "node:child_process";
@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { chromium } from "playwright-core";
 import { approvalLock, readWhole } from "./approval-lock.mjs";
 import { arrivesInShort, movingLetters, press, steady, unfold } from "./moving.mjs";
+import { sweep } from "./sweep.mjs";
 
 const [out, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
 if (!out) throw new Error("usage: capture.mjs <out dir> [chromium path]");
@@ -181,6 +182,17 @@ const opens = (page, bot, prompt) =>
     [bot, prompt],
   );
 
+/** The window changes and changes back: the buttons moved, and one stands for them. */
+const turnsAndBack = async (page) => {
+  await answer(page, "Negar").waitFor();
+  await steady(page);
+  await page.waitForTimeout(600); // until the page counts them as seen
+  const { width, height } = page.viewportSize();
+  await page.setViewportSize({ width, height: height - 60 });
+  await page.locator(".rearm").waitFor();
+  await page.setViewportSize({ width, height });
+};
+
 /** Every state, as its address and what brings the page to it. `below`: more of the conversation is under what shows. */
 const states = [
   { name: "home", query: "scenario=busy", beside: "empty-side" },
@@ -223,7 +235,7 @@ const states = [
       await inWords.waitFor();
       await opens(page, "bot-vega", "Guardo as medições antigas?");
       await unfold(page);
-      await inWords.nth(1).waitFor();
+      await page.locator("[data-asks]").nth(1).waitFor();
       await press(page, inWords.last());
       await field(page).fill("Só as deste mês");
     },
@@ -248,6 +260,18 @@ const states = [
       await arrivesInShort(page);
       await page.locator(".news").click();
       await steady(page);
+    },
+  },
+  { name: "disarmed", query: "scenario=busy", hash: channel("bot-bento"), ready: turnsAndBack },
+  {
+    name: "pressed-too-soon",
+    query: "scenario=busy",
+    hash: channel("bot-bento"),
+    ready: async (page) => {
+      await turnsAndBack(page);
+      await press(page, page.locator(".rearm"));
+      await answer(page, "Negar").evaluate((el) => el.click());
+      await page.locator(".refused-press").waitFor();
     },
   },
   { name: "stopped", query: "scenario=busy", hash: channel("bot-pipa"), ready: (page) => page.locator(".letter-stopped").waitFor() },
@@ -625,6 +649,7 @@ try {
   await run("pictures", pictures);
   await Promise.all(Object.entries({ widths, measures, keyboard, themes, forcedDark, requests, hostile, enlarged, stillness }).map(([name, part]) => run(name, part)));
   // Last, and alone: it opens several windows at once.
+  await run("sweep", async () => checks.push(...(await sweep(newPage, base, { cases: 400 }))));
   await run("moving letters", async () => checks.push(...(await movingLetters(newPage, base))));
   await run("approval lock", async () => checks.push(...(await approvalLock(newPage, base))));
 } finally {
