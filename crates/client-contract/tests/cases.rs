@@ -119,7 +119,7 @@ fn next(reply: &Reply, waiting: bool) -> &'static str {
 }
 
 #[test]
-fn a_client_leaves_no_link_that_nobody_can_see() {
+fn a_client_answers_each_link_reply_as_recorded() {
     let cases = cases();
     let answers = cases["linkAnswers"].as_array().expect("linkAnswers");
     assert!(!answers.is_empty());

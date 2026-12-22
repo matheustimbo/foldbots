@@ -17,7 +17,8 @@
 //! On the loopback it is also half of a credential. A browser sends a cookie to every port of the
 //! computer, so another program there can receive it. The key is kept apart for each port, so for
 //! a browser that was authorised on the loopback the service asks for the cookie and for the key
-//! it was authorised with. A client therefore keeps its key to itself and writes it nowhere.
+//! it was authorised with. A client therefore keeps its key to itself, and writes it in no log and
+//! no address.
 //!
 //! # Where a credential goes
 //!

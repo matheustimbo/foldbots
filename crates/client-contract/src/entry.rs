@@ -42,9 +42,10 @@ pub struct PairRequest {
 ///
 /// A client sends it when it loads, and after a connection that failed before it opened. A page
 /// learns nothing from such a failure, and this answer says what it was: 204 when the device is
-/// authorised, and the fault lies elsewhere; an [`EntryRefused`] when it is not; no answer when
-/// the service cannot be reached. A service older than version 4 has no `/session`, and what it
-/// answers says nothing of the device.
+/// authorised, and the fault lies elsewhere; 401 with an [`EntryRefused`] when it is not. Only a
+/// 401 says that the device is not authorised. Any other answer, and none, says nothing of the
+/// device. So a client does not ask for a new link on a 403, a 413 or a 503, nor on what a service
+/// older than version 4 answers, which has no `/session`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionRequest {
@@ -73,7 +74,7 @@ pub struct EntryRefused {
 
 open_enum!(
     /// Why a device was not let in. A client that does not know a reason says that this device is
-    /// not authorised, and how to authorise it.
+    /// not authorised, and how to authorise it. From `/session` it does so only with a 401.
     EntryRefusal {
         /// `/pair`, 404: no link has this code, or the service no longer remembers it.
         LinkUnknown = "linkUnknown",

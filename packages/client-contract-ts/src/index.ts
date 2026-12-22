@@ -766,7 +766,10 @@ export function encodeRemoveDevice(v: RemoveDevice): Record<string, unknown> {
  * Today every other device may, the one that authorised it included. Almost every device
  * descends from the computer, so barring those a device descends from would leave notices that
  * nobody can dismiss. It follows that a stolen device can authorise another and dismiss its
- * notice. The list still shows who authorised whom, and removing the first removes both.
+ * notice. The list still shows who authorised whom, and removing the first removes both while the
+ * first is still in the list. That is a limit: once the first was forgotten for not being used,
+ * what it authorised stands under the first's own author. It then has to be removed by itself, or
+ * by removing that author.
  *
  * A client sends this only to a service whose `welcome` says version 4 or later.
  */
@@ -801,9 +804,10 @@ export function encodeNoticeDevice(v: NoticeDevice): Record<string, unknown> {
  * `commandAccepted` with `alreadyApplied`. A client that lost the reply makes another link,
  * under a new id. It sends this only to a service whose `welcome` says version 4 or later.
  *
- * A client leaves no link open that it can no longer show. Once the owner closed the place
- * where the link would stand, it stops sending this again after a `busy`. If
- * `deviceLinkMade` comes after that, it ends the link with `endDeviceLink`.
+ * A link that arrives after the owner closed the place where it would stand is ended with
+ * `endDeviceLink`. Once that place is closed, a client also stops sending this again after a
+ * `busy`. If the reply was lost and nobody waits for the link, the client does nothing: that
+ * link stays open until its time, which is harmless, because its code reached no one.
  */
 export interface CommandMakeDeviceLink {
   readonly type: "makeDeviceLink";
@@ -821,8 +825,8 @@ export function encodeCommandMakeDeviceLink(_v: CommandMakeDeviceLink): Record<s
   };
 }
 /**
- * End a link this client made, because the owner closed it. The service answers
- * `commandAccepted`, and sends `deviceLinkEnded`.
+ * End a link this client made: the owner ended it, or it arrived after the owner closed the place
+ * where it would stand. The service answers `commandAccepted`, and sends `deviceLinkEnded`.
  *
  * A link that is over already, however it ended, gets `commandAccepted` with `alreadyApplied`.
  * One this client did not make, or that the service no longer remembers, gets `notFound`. In
@@ -2767,9 +2771,12 @@ export interface Device {
    * device further up still removes them. The service sends `devicesChanged` then, as after a
    * removal, and neither leaves a device here whose author is not in the list.
    *
+   * A device the list still has, let in again by a link, keeps its `addedBy`: a removal reaches
+   * it through the one that first let it in, and no list can loop.
+   *
    * A client that reads one all the same shows it as authorised by a device it does not know,
-   * and counts it in the chain of none. It visits each device once, so that a list that loops
-   * ends too.
+   * and counts it in the chain of none. It visits each device once, so that even a list that
+   * loops, which no service sends, comes to an end.
    */
   readonly addedBy?: ClientId;
 }
@@ -4134,9 +4141,10 @@ export const ClientKey = (value: string): ClientKey => value as ClientKey;
  *
  * A client sends it when it loads, and after a connection that failed before it opened. A page
  * learns nothing from such a failure, and this answer says what it was: 204 when the device is
- * authorised, and the fault lies elsewhere; an [`EntryRefused`] when it is not; no answer when
- * the service cannot be reached. A service older than version 4 has no `/session`, and what it
- * answers says nothing of the device.
+ * authorised, and the fault lies elsewhere; 401 with an [`EntryRefused`] when it is not. Only a
+ * 401 says that the device is not authorised. Any other answer, and none, says nothing of the
+ * device. So a client does not ask for a new link on a 403, a 413 or a 503, nor on what a service
+ * older than version 4 answers, which has no `/session`.
  */
 export interface SessionRequest {
   /** The key it offers on every connection, so that the verdict is the one an upgrade gets. */
@@ -4220,7 +4228,7 @@ export function encodeEntryRefused(v: EntryRefused): Record<string, unknown> {
 
 /**
  * Why a device was not let in. A client that does not know a reason says that this device is
- * not authorised, and how to authorise it.
+ * not authorised, and how to authorise it. From `/session` it does so only with a 401.
  */
 export type EntryRefusal = "linkUnknown" | "linkUsed" | "linkExpired" | "tooManyDevices" | "tooManyAttempts" | "invalid" | "notPaired" | "deviceRemoved" | "deviceExpired" | EntryRefusalUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */

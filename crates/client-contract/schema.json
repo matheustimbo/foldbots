@@ -289,7 +289,7 @@
           "required": [
             "type"
           ],
-          "description": "Make a link that authorises one more device. The service answers with\n[`DeviceLinkMade`](crate::DeviceLinkMade), which alone holds the link's code.\n\nAny authorised device may. One link is open at a time: a new one ends the one before,\nwhoever made it, and `deviceLinkEnded` tells its maker. The service refuses with\n`tooManyDevices` when the space has [`DEVICES_MAX`](crate::bounds::DEVICES_MAX) of them,\nand with `busy` a device that made 10 links in the last minute.\n\nThe service keeps no code, so it cannot tell one twice: a resend is answered\n`commandAccepted` with `alreadyApplied`. A client that lost the reply makes another link,\nunder a new id. It sends this only to a service whose `welcome` says version 4 or later.\n\nA client leaves no link open that it can no longer show. Once the owner closed the place\nwhere the link would stand, it stops sending this again after a `busy`. If\n`deviceLinkMade` comes after that, it ends the link with `endDeviceLink`."
+          "description": "Make a link that authorises one more device. The service answers with\n[`DeviceLinkMade`](crate::DeviceLinkMade), which alone holds the link's code.\n\nAny authorised device may. One link is open at a time: a new one ends the one before,\nwhoever made it, and `deviceLinkEnded` tells its maker. The service refuses with\n`tooManyDevices` when the space has [`DEVICES_MAX`](crate::bounds::DEVICES_MAX) of them,\nand with `busy` a device that made 10 links in the last minute.\n\nThe service keeps no code, so it cannot tell one twice: a resend is answered\n`commandAccepted` with `alreadyApplied`. A client that lost the reply makes another link,\nunder a new id. It sends this only to a service whose `welcome` says version 4 or later.\n\nA link that arrives after the owner closed the place where it would stand is ended with\n`endDeviceLink`. Once that place is closed, a client also stops sending this again after a\n`busy`. If the reply was lost and nobody waits for the link, the client does nothing: that\nlink stays open until its time, which is harmless, because its code reached no one."
         },
         {
           "$ref": "#/$defs/EndDeviceLink",
@@ -836,7 +836,7 @@
       "required": [
         "clientId"
       ],
-      "description": "The owner saw the notice that a device was added. The service marks the device `noticed` and\nsends `devicesChanged`, so the notice leaves every client.\n\nOne already noticed gets `commandAccepted` with `alreadyApplied`, one that is not in the list\n`notFound`. A device that names itself gets `invalid`: a new device cannot dismiss its own\nnotice. The service may answer `invalid` also to another device that it does not let dismiss\nthis notice. The client then keeps the notice, and says to dismiss it on another device.\n\nToday every other device may, the one that authorised it included. Almost every device\ndescends from the computer, so barring those a device descends from would leave notices that\nnobody can dismiss. It follows that a stolen device can authorise another and dismiss its\nnotice. The list still shows who authorised whom, and removing the first removes both.\n\nA client sends this only to a service whose `welcome` says version 4 or later."
+      "description": "The owner saw the notice that a device was added. The service marks the device `noticed` and\nsends `devicesChanged`, so the notice leaves every client.\n\nOne already noticed gets `commandAccepted` with `alreadyApplied`, one that is not in the list\n`notFound`. A device that names itself gets `invalid`: a new device cannot dismiss its own\nnotice. The service may answer `invalid` also to another device that it does not let dismiss\nthis notice. The client then keeps the notice, and says to dismiss it on another device.\n\nToday every other device may, the one that authorised it included. Almost every device\ndescends from the computer, so barring those a device descends from would leave notices that\nnobody can dismiss. It follows that a stolen device can authorise another and dismiss its\nnotice. The list still shows who authorised whom, and removing the first removes both while the\nfirst is still in the list. That is a limit: once the first was forgotten for not being used,\nwhat it authorised stands under the first's own author. It then has to be removed by itself, or\nby removing that author.\n\nA client sends this only to a service whose `welcome` says version 4 or later."
     },
     "DeviceLinkId": {
       "type": "string",
@@ -853,7 +853,7 @@
       "required": [
         "linkId"
       ],
-      "description": "End a link this client made, because the owner closed it. The service answers\n`commandAccepted`, and sends `deviceLinkEnded`.\n\nA link that is over already, however it ended, gets `commandAccepted` with `alreadyApplied`.\nOne this client did not make, or that the service no longer remembers, gets `notFound`. In\neach case the link is not open. A client sends this only to a service whose `welcome` says\nversion 4 or later."
+      "description": "End a link this client made: the owner ended it, or it arrived after the owner closed the place\nwhere it would stand. The service answers `commandAccepted`, and sends `deviceLinkEnded`.\n\nA link that is over already, however it ended, gets `commandAccepted` with `alreadyApplied`.\nOne this client did not make, or that the service no longer remembers, gets `notFound`. In\neach case the link is not open. A client sends this only to a service whose `welcome` says\nversion 4 or later."
     },
     "ServiceFrame": {
       "description": "One frame from the service: an event of the space's history, which has a `seq`, or the reply\nto a command, which has a `commandId`. A frame with both or neither is refused.",
@@ -2482,7 +2482,7 @@
               "type": "null"
             }
           ],
-          "description": "The device this one descends from: its author, whose link authorised it, or the author's\nown author once the service forgot the first. Absent when that is the computer's own\ncommand.\n\nThe service forgets a device that was not used for 90 days. That is no removal, and the\ndevices it authorised do not leave with it. They pass to its own author: this field moves\nup to it, or goes absent if it had none. So no chain is cut in the middle, and removing a\ndevice further up still removes them. The service sends `devicesChanged` then, as after a\nremoval, and neither leaves a device here whose author is not in the list.\n\nA client that reads one all the same shows it as authorised by a device it does not know,\nand counts it in the chain of none. It visits each device once, so that a list that loops\nends too."
+          "description": "The device this one descends from: its author, whose link authorised it, or the author's\nown author once the service forgot the first. Absent when that is the computer's own\ncommand.\n\nThe service forgets a device that was not used for 90 days. That is no removal, and the\ndevices it authorised do not leave with it. They pass to its own author: this field moves\nup to it, or goes absent if it had none. So no chain is cut in the middle, and removing a\ndevice further up still removes them. The service sends `devicesChanged` then, as after a\nremoval, and neither leaves a device here whose author is not in the list.\n\nA device the list still has, let in again by a link, keeps its `addedBy`: a removal reaches\nit through the one that first let it in, and no list can loop.\n\nA client that reads one all the same shows it as authorised by a device it does not know,\nand counts it in the chain of none. It visits each device once, so that even a list that\nloops, which no service sends, comes to an end."
         }
       },
       "required": [
@@ -3937,7 +3937,7 @@
       "required": [
         "key"
       ],
-      "description": "The body of `POST /session`: a device asks whether its credential is good, and renews it. The\ncredential itself travels as it does at the upgrade, never in the body.\n\nA client sends it when it loads, and after a connection that failed before it opened. A page\nlearns nothing from such a failure, and this answer says what it was: 204 when the device is\nauthorised, and the fault lies elsewhere; an [`EntryRefused`] when it is not; no answer when\nthe service cannot be reached. A service older than version 4 has no `/session`, and what it\nanswers says nothing of the device."
+      "description": "The body of `POST /session`: a device asks whether its credential is good, and renews it. The\ncredential itself travels as it does at the upgrade, never in the body.\n\nA client sends it when it loads, and after a connection that failed before it opened. A page\nlearns nothing from such a failure, and this answer says what it was: 204 when the device is\nauthorised, and the fault lies elsewhere; 401 with an [`EntryRefused`] when it is not. Only a\n401 says that the device is not authorised. Any other answer, and none, says nothing of the\ndevice. So a client does not ask for a new link on a 403, a 413 or a 503, nor on what a service\nolder than version 4 answers, which has no `/session`."
     },
     "PairAnswer": {
       "type": "object",
@@ -4035,7 +4035,7 @@
           "description": "A value this build does not know, sent by a newer one. Keeps the value."
         }
       ],
-      "description": "Why a device was not let in. A client that does not know a reason says that this device is\nnot authorised, and how to authorise it."
+      "description": "Why a device was not let in. A client that does not know a reason says that this device is\nnot authorised, and how to authorise it. From `/session` it does so only with a 401."
     }
   }
 }

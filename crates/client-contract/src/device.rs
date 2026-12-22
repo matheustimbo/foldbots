@@ -39,9 +39,12 @@ pub struct Device {
     /// device further up still removes them. The service sends `devicesChanged` then, as after a
     /// removal, and neither leaves a device here whose author is not in the list.
     ///
+    /// A device the list still has, let in again by a link, keeps its `addedBy`: a removal reaches
+    /// it through the one that first let it in, and no list can loop.
+    ///
     /// A client that reads one all the same shows it as authorised by a device it does not know,
-    /// and counts it in the chain of none. It visits each device once, so that a list that loops
-    /// ends too.
+    /// and counts it in the chain of none. It visits each device once, so that even a list that
+    /// loops, which no service sends, comes to an end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_by: Option<ClientId>,
 }

@@ -27,8 +27,8 @@ macro_rules! shown {
 // `Name (secret)` is a credential, or half of one: its `Debug` shows nothing of it. A secret in the
 // wrong field stays unseen too, as far as this goes: no error of a `from_text` shows a text it found,
 // and an unknown union member shows none in its `Debug`. What it does not cover: a secret written in
-// a field of text, a device's name say, or as an unknown value of an enum is that field's text, and
-// `Debug` shows it.
+// a field of text (a device's name, say), in an id (`commandId`, `clientId`, `linkId`), in
+// `approvalToken`, or as an unknown value of an enum is that field's own value, and `Debug` shows it.
 macro_rules! branded_strings {
     ($($(#[doc = $doc:literal])* $name:ident $(($secret:ident))?: $max:expr $(; min $min:expr)? $(; shape $pattern:literal $shape:path)?),* $(,)?) => {$(
         $(#[doc = $doc])*

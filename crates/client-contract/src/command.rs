@@ -69,9 +69,10 @@ pub enum Command {
     /// `commandAccepted` with `alreadyApplied`. A client that lost the reply makes another link,
     /// under a new id. It sends this only to a service whose `welcome` says version 4 or later.
     ///
-    /// A client leaves no link open that it can no longer show. Once the owner closed the place
-    /// where the link would stand, it stops sending this again after a `busy`. If
-    /// `deviceLinkMade` comes after that, it ends the link with `endDeviceLink`.
+    /// A link that arrives after the owner closed the place where it would stand is ended with
+    /// `endDeviceLink`. Once that place is closed, a client also stops sending this again after a
+    /// `busy`. If the reply was lost and nobody waits for the link, the client does nothing: that
+    /// link stays open until its time, which is harmless, because its code reached no one.
     MakeDeviceLink,
     EndDeviceLink(EndDeviceLink),
     /// A kind this build does not know, sent by a newer client. Keeps every field that arrived.
@@ -244,7 +245,10 @@ pub struct RemoveDevice {
 /// Today every other device may, the one that authorised it included. Almost every device
 /// descends from the computer, so barring those a device descends from would leave notices that
 /// nobody can dismiss. It follows that a stolen device can authorise another and dismiss its
-/// notice. The list still shows who authorised whom, and removing the first removes both.
+/// notice. The list still shows who authorised whom, and removing the first removes both while the
+/// first is still in the list. That is a limit: once the first was forgotten for not being used,
+/// what it authorised stands under the first's own author. It then has to be removed by itself, or
+/// by removing that author.
 ///
 /// A client sends this only to a service whose `welcome` says version 4 or later.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -253,8 +257,8 @@ pub struct NoticeDevice {
     pub client_id: ClientId,
 }
 
-/// End a link this client made, because the owner closed it. The service answers
-/// `commandAccepted`, and sends `deviceLinkEnded`.
+/// End a link this client made: the owner ended it, or it arrived after the owner closed the place
+/// where it would stand. The service answers `commandAccepted`, and sends `deviceLinkEnded`.
 ///
 /// A link that is over already, however it ended, gets `commandAccepted` with `alreadyApplied`.
 /// One this client did not make, or that the service no longer remembers, gets `notFound`. In

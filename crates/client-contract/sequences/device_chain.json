@@ -102,7 +102,7 @@
               "clientId": "client_desktop",
               "name": "Chrome on Windows",
               "addedAt": "2026-09-01T07:10:00Z",
-              "lastSeenAt": "2026-09-22T07:55:00Z",
+              "lastSeenAt": "2026-09-22T06:40:00Z",
               "way": "network",
               "noticed": true,
               "addedBy": "client_web_1"
@@ -163,7 +163,7 @@
               "clientId": "client_desktop",
               "name": "Chrome on Windows",
               "addedAt": "2026-09-01T07:10:00Z",
-              "lastSeenAt": "2026-09-22T07:55:00Z",
+              "lastSeenAt": "2026-09-22T06:40:00Z",
               "way": "network",
               "noticed": true,
               "addedBy": "client_web_1"
@@ -180,8 +180,8 @@
             {
               "clientId": "client_phone",
               "name": "Safari on iPhone",
-              "addedAt": "2026-12-21T07:46:00Z",
-              "lastSeenAt": "2026-12-21T07:46:00Z",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
               "way": "network",
               "noticed": false,
               "addedBy": "client_web_1"
@@ -246,7 +246,7 @@
               "clientId": "client_desktop",
               "name": "Chrome on Windows",
               "addedAt": "2026-09-01T07:10:00Z",
-              "lastSeenAt": "2026-09-22T07:55:00Z",
+              "lastSeenAt": "2026-09-22T06:40:00Z",
               "way": "network",
               "noticed": true,
               "addedBy": "client_web_1"
@@ -263,8 +263,8 @@
             {
               "clientId": "client_phone",
               "name": "Safari on iPhone",
-              "addedAt": "2026-12-21T07:46:00Z",
-              "lastSeenAt": "2026-12-21T07:46:00Z",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
               "way": "network",
               "noticed": true,
               "addedBy": "client_web_1"
@@ -330,7 +330,7 @@
               "clientId": "client_desktop",
               "name": "Chrome on Windows",
               "addedAt": "2026-09-01T07:10:00Z",
-              "lastSeenAt": "2026-09-22T07:55:00Z",
+              "lastSeenAt": "2026-09-22T06:40:00Z",
               "way": "network",
               "noticed": true,
               "addedBy": "client_web_1"
@@ -347,8 +347,8 @@
             {
               "clientId": "client_phone",
               "name": "Safari on iPhone",
-              "addedAt": "2026-12-21T07:46:00Z",
-              "lastSeenAt": "2026-12-21T07:46:00Z",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
               "way": "network",
               "noticed": true,
               "addedBy": "client_web_1"
@@ -356,8 +356,8 @@
             {
               "clientId": "client_tablet",
               "name": "Chrome on Android",
-              "addedAt": "2026-12-21T07:48:00Z",
-              "lastSeenAt": "2026-12-21T07:48:00Z",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
               "way": "network",
               "noticed": false,
               "addedBy": "client_phone"
@@ -422,7 +422,7 @@
               "clientId": "client_desktop",
               "name": "Chrome on Windows",
               "addedAt": "2026-09-01T07:10:00Z",
-              "lastSeenAt": "2026-09-22T07:55:00Z",
+              "lastSeenAt": "2026-09-22T06:40:00Z",
               "way": "network",
               "noticed": true,
               "addedBy": "client_web_1"
@@ -439,8 +439,8 @@
             {
               "clientId": "client_phone",
               "name": "Safari on iPhone",
-              "addedAt": "2026-12-21T07:46:00Z",
-              "lastSeenAt": "2026-12-21T07:46:00Z",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
               "way": "network",
               "noticed": true,
               "addedBy": "client_web_1"
@@ -448,8 +448,8 @@
             {
               "clientId": "client_tablet",
               "name": "Chrome on Android",
-              "addedAt": "2026-12-21T07:48:00Z",
-              "lastSeenAt": "2026-12-21T07:48:00Z",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
               "way": "network",
               "noticed": true,
               "addedBy": "client_phone"
@@ -584,7 +584,7 @@
               "clientId": "client_desktop",
               "name": "Chrome on Windows",
               "addedAt": "2026-09-01T07:10:00Z",
-              "lastSeenAt": "2026-09-22T07:55:00Z",
+              "lastSeenAt": "2026-09-22T06:40:00Z",
               "way": "network",
               "noticed": true,
               "addedBy": "client_web_1"
@@ -601,8 +601,8 @@
             {
               "clientId": "client_phone",
               "name": "Safari on iPhone",
-              "addedAt": "2026-12-21T07:46:00Z",
-              "lastSeenAt": "2026-12-21T07:46:00Z",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
               "way": "network",
               "noticed": true,
               "addedBy": "client_web_1"
@@ -610,8 +610,8 @@
             {
               "clientId": "client_tablet",
               "name": "Chrome on Android",
-              "addedAt": "2026-12-21T07:48:00Z",
-              "lastSeenAt": "2026-12-21T07:48:00Z",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
               "way": "network",
               "noticed": true,
               "addedBy": "client_phone"
@@ -782,7 +782,7 @@
               "clientId": "client_desktop",
               "name": "Chrome on Windows",
               "addedAt": "2026-09-01T07:10:00Z",
-              "lastSeenAt": "2026-09-22T07:55:00Z",
+              "lastSeenAt": "2026-09-22T06:40:00Z",
               "way": "network",
               "noticed": true,
               "addedBy": "client_web_1"
@@ -799,8 +799,8 @@
             {
               "clientId": "client_phone",
               "name": "Safari on iPhone",
-              "addedAt": "2026-12-21T07:46:00Z",
-              "lastSeenAt": "2026-12-21T07:46:00Z",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
               "way": "network",
               "noticed": true,
               "addedBy": "client_web_1"
@@ -808,8 +808,8 @@
             {
               "clientId": "client_tablet",
               "name": "Chrome on Android",
-              "addedAt": "2026-12-21T07:48:00Z",
-              "lastSeenAt": "2026-12-21T07:48:00Z",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
               "way": "network",
               "noticed": true,
               "addedBy": "client_phone"
@@ -862,7 +862,7 @@
               "clientId": "client_desktop",
               "name": "Chrome on Windows",
               "addedAt": "2026-09-01T07:10:00Z",
-              "lastSeenAt": "2026-09-22T07:55:00Z",
+              "lastSeenAt": "2026-09-22T06:40:00Z",
               "way": "network",
               "noticed": true,
               "addedBy": "client_web_1"

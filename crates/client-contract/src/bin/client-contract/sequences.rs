@@ -1242,12 +1242,14 @@ fn device_chain() -> Sequence {
         noticed: true,
         added_by: None,
     };
-    // A second branch, which stays when the phone's goes. Its desktop is not used, and is forgotten.
+    // A second branch, which stays when the phone's goes. Its desktop is not used, and is forgotten:
+    // the frames of this run are of 07:45 on 21 December, 90 days and more than an hour after it was
+    // last seen, and that is written at most once an hour.
     let desktop = Device {
         client_id: client("client_desktop"),
         name: text("Chrome on Windows"),
         added_at: autumn("01T07:10:00"),
-        last_seen_at: autumn("22T07:55:00"),
+        last_seen_at: autumn("22T06:40:00"),
         way: DeviceWay::Network,
         noticed: true,
         added_by: Some(client("client_web_1")),
@@ -1264,8 +1266,8 @@ fn device_chain() -> Sequence {
     let phone = |noticed| Device {
         client_id: client("client_phone"),
         name: text("Safari on iPhone"),
-        added_at: time("07:46:00"),
-        last_seen_at: time("07:46:00"),
+        added_at: time("07:45:00"),
+        last_seen_at: time("07:45:00"),
         way: DeviceWay::Network,
         noticed,
         added_by: Some(client("client_web_1")),
@@ -1273,8 +1275,8 @@ fn device_chain() -> Sequence {
     let tablet = |noticed| Device {
         client_id: client("client_tablet"),
         name: text("Chrome on Android"),
-        added_at: time("07:48:00"),
-        last_seen_at: time("07:48:00"),
+        added_at: time("07:45:00"),
+        last_seen_at: time("07:45:00"),
         way: DeviceWay::Network,
         noticed,
         added_by: Some(client("client_phone")),
