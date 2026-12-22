@@ -49,8 +49,11 @@
 //!
 //! - A value under 16 bytes.
 //! - A value that comes back encoded, or cut in two.
-//! - A password with a `/` in an address, which readers of one do not take either, and one with a
-//!   `;` or a space in it that comes back without the rest of the address.
+//! - A password with a `/` in an address, which readers of one do not take either.
+//! - A password with a `;` or a space in an address. In `url` it is remembered. In a header or a
+//!   variable that is not ordinary, only a text with the whole address is caught. In `args`, or
+//!   under an ordinary name, it may not be remembered at all, even when the whole address comes
+//!   back: the cut at the `;` or the space leaves an address with no credentials.
 //! - A secret inside one of the forms above under a name with no secret word: the path of a
 //!   webhook's address, a fragment, a path. A secret's word with another written after it as one,
 //!   such as `tokenvalue`, is no secret word.
