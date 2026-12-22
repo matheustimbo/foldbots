@@ -19,6 +19,7 @@ import { CLIENT_KEY_PREFIX, CONTRACT_VERSION, ChannelId, CommandId, GIVE_UP_AFTE
 import { chromium } from "playwright-core";
 import { BUSY_FIRST_MS, BUSY_TRIES } from "../src/core/client.ts";
 import { read, stands, watch } from "./approval-lock.mjs";
+import { end } from "./end.mjs";
 
 const [binary, lab, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
 if (!lab) throw new Error("usage: central.mjs <foldbots-central> <empty private folder> [chromium path]");
@@ -130,9 +131,8 @@ class Service {
     this.port = Number(line.split(":").at(-1));
   }
 
-  async end(signal) {
-    this.child.kill(signal);
-    await this.ended;
+  end(signal) {
+    return end(this.child, signal, WITHIN);
   }
 
   /** Runs `use` on the store. The service locks it, so only while it is stopped. */
