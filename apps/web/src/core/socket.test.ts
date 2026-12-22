@@ -1,16 +1,17 @@
 // @vitest-environment node
 // The real client over real sockets, on 127.0.0.1: the recorded sequences played by a server, then
 // the mock service behind a server that misbehaves on purpose.
-import { CommandId, FRAME_BYTES_MAX, decodeCommandEnvelope, type CommandEnvelope } from "@foldbots/client-contract";
+import { CommandId, FRAME_BYTES_MAX, GIVE_UP_AFTER_MS, decodeCommandEnvelope, type CommandEnvelope } from "@foldbots/client-contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Clock } from "../../mock/clock.ts";
 import { BENTO, PENDING, channelOf, scenario } from "../../mock/scenario.ts";
 import { recorded, sequences } from "../../mock/sequences.ts";
 import { MockService } from "../../mock/service.ts";
 import { serveSilence, serveSockets, type ConnectionHandlers, type ServerConnection, type SocketServer } from "../../mock/socket-server.mjs";
-import { CONNECT_TIMEOUT_MS, FoldClient, REPLY_TIMEOUT_MS } from "./client.ts";
+import { BUSY_FIRST_MS, CONNECT_TIMEOUT_MS, FoldClient, RECONNECT_FIRST_MS, REPLY_TIMEOUT_MS } from "./client.ts";
 import { shownHistory } from "./model.ts";
 import { webSocketTransport } from "./socket.ts";
-import { UNDECODABLE_FRAME, type Connection, type Transport } from "./transport.ts";
+import type { Connection, Transport } from "./transport.ts";
 
 const DM = channelOf(BENTO);
 const KEY = "k".repeat(22);
@@ -29,7 +30,13 @@ async function serve(onConnection: (connection: ServerConnection) => ConnectionH
   return server;
 }
 
-function start(address: string) {
+const patient = new Set([CONNECT_TIMEOUT_MS, REPLY_TIMEOUT_MS, GIVE_UP_AFTER_MS]);
+const hurried = (run: () => void, ms: number) => {
+  const timer = setTimeout(run, patient.has(ms) ? ms : ms / SPEED);
+  return () => clearTimeout(timer);
+};
+
+function start(address: string, setTimer = hurried) {
   let frames = 0;
   const socket = webSocketTransport(address, KEY);
   const counted: Transport = {
@@ -45,12 +52,7 @@ function start(address: string) {
         signal,
       ),
   };
-  const client = new FoldClient(counted, {
-    setTimer: (run, ms) => {
-      const timer = setTimeout(run, ms === CONNECT_TIMEOUT_MS || ms === REPLY_TIMEOUT_MS ? ms : ms / SPEED);
-      return () => clearTimeout(timer);
-    },
-  });
+  const client = new FoldClient(counted, { setTimer });
   open.push(client);
   client.start();
   return { client, frames: () => frames };
@@ -66,19 +68,37 @@ describe("the recorded sequences over a socket", () => {
     const name = path.split("/").at(-1)?.replace(".json", "") ?? "";
     const connections: ServerConnection[] = [];
     const arrived: CommandEnvelope[] = [];
+    /** A sequence about something else leaves out the reads this client also makes. They get no answer. */
+    const planned = new Set(steps.flatMap(({ step, envelope }) => (step === "send" ? [decodeCommandEnvelope(JSON.stringify(envelope)).command.type] : [])));
     const server = await serve((connection) => {
       connections.push(connection);
-      return { text: (text) => void arrived.push(decodeCommandEnvelope(text)) };
+      return {
+        text: (text) => {
+          const envelope = decodeCommandEnvelope(text);
+          if (planned.has(envelope.command.type)) arrived.push(envelope);
+        },
+      };
     });
-    const { client, frames } = start(server.address);
+    // Time passes only where the sequence says so, and for the client to connect again.
+    const clock = new Clock();
+    const { client, frames } = start(server.address, clock.setTimer);
+    const liveness = { pings: 0, givenUp: 0 };
     /** The client's own id for each id of the sequence. Null for a command it cannot make. */
     const ids = new Map<string, CommandId | null>();
     let connected = 0;
     let taken = 0;
     let told = 0;
 
-    for (const { step, envelope } of steps) {
-      if (step === "connect") {
+    for (const { step, envelope, ms = 0 } of steps) {
+      if (step === "silence") {
+        const { status } = client.getState();
+        await clock.advance(ms);
+        if (status === "live" && client.getState().status === "offline") liveness.givenUp++;
+      } else if (step === "connect") {
+        if (connected > 0) {
+          await until(() => expect(client.getState().status).toBe("offline"));
+          await clock.advance(RECONNECT_FIRST_MS);
+        }
         connected++;
         await until(() => expect(connections).toHaveLength(connected));
       } else if (step === "disconnect") connections.at(-1)?.drop();
@@ -90,9 +110,11 @@ describe("the recorded sequences over a socket", () => {
         }
         const resent = ids.get(commandId);
         if (resent === undefined) act(client, command);
+        else await clock.advance(BUSY_FIRST_MS); // the wait after a busy answer
         await until(() => expect(arrived.length).toBeGreaterThan(taken));
         const made = arrived[taken++];
         expect(made?.command).toEqual(command);
+        if (command.type === "ping") liveness.pings++;
         if (resent !== undefined) expect(made?.commandId).toBe(resent);
         ids.set(commandId, made?.commandId ?? null);
       } else {
@@ -108,7 +130,7 @@ describe("the recorded sequences over a socket", () => {
       }
     }
     // What the server saw is checked above; what the client ignored shows in its state.
-    expect({ ...recorded(client.getState()), commands: expected.commands, ignored: expected.ignored }).toEqual(expected);
+    expect({ ...recorded(client.getState()), liveness, commands: expected.commands, ignored: expected.ignored }).toEqual(expected);
   });
 
   /** What the owner or the screen does for the client to make `command`. Hello, the state and what is already shown need nothing. */
@@ -310,7 +332,7 @@ describe("a service that misbehaves", () => {
     const { service, client, connections, heard, converged } = await setup({
       hear: (connection, text) => {
         if (!text.includes("ilegível")) return true;
-        connection.close(1007, UNDECODABLE_FRAME);
+        connection.close(1007, "undecodableFrame");
         return false;
       },
     });

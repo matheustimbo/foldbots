@@ -7,11 +7,15 @@
 import {
   CONTRACT_VERSION,
   CommandId,
+  GIVE_UP_AFTER_MS,
+  PING_AFTER_MS,
+  decodeCloseReason,
   decodeCommandEnvelope,
   decodeServiceFrame,
   encodeCommandEnvelope,
   type BotRequestId,
   type ChannelId,
+  type CloseReason,
   type Command,
   type CommandEnvelope,
   type MessageId,
@@ -19,8 +23,8 @@ import {
   type RequestReply,
   type ServiceFrame,
 } from "@foldbots/client-contract";
-import { TEXT_MAX, codePoints, disconnected, initialState, offeredAnswers, received, refused, sent, type Approving, type ClientState, type Outgoing, type Refusing } from "./model.ts";
-import { UNDECODABLE_FRAME, type Connection, type Transport } from "./transport.ts";
+import { TEXT_MAX, codePoints, disconnected, endedBefore, initialState, offeredAnswers, received, refused, sent, type Approving, type ClientState, type Outgoing, type Refusing } from "./model.ts";
+import type { Connection, Transport } from "./transport.ts";
 
 export interface ClientOptions {
   /** Makes the id of each new command: random, 22 characters or more. */
@@ -45,6 +49,8 @@ export const STABLE_MS = 10_000;
 /** A transport that has not connected, or a command not answered, by then: the connection is lost. */
 export const CONNECT_TIMEOUT_MS = 15_000;
 export const REPLY_TIMEOUT_MS = 30_000;
+/** The first contract version whose service keeps the requests that ended, and gives them back. */
+const ENDED_REQUESTS_SINCE = 3;
 /** How often a busy service is asked again on its own, and the first wait, which doubles. */
 export const BUSY_TRIES = 5;
 export const BUSY_FIRST_MS = 1_000;
@@ -91,6 +97,8 @@ export class FoldClient {
   #attempt = 0;
   /** The timers of this connection: connecting, or how long it lasted. */
   #connectionTimer: Cancel | null = null;
+  /** Runs while nothing arrives on this connection: first until a ping, then until it is given up. */
+  #quiet: Cancel | null = null;
   /** Commands sent on this connection and not answered yet, each with its timeout. */
   readonly #inFlight = new Map<CommandId, Cancel>();
 
@@ -325,13 +333,13 @@ export class FoldClient {
 
   #ready(command: Command): boolean {
     if (command.type === "hello") return true;
-    if (command.type === "readState") return this.#welcomed;
+    if (command.type === "readState" || command.type === "ping") return this.#welcomed;
     return this.#state.status === "live";
   }
 
   /** Makes the reads and marks that the state and the screen call for, each once. */
   #want(): void {
-    const { owed, histories, pageRefusals, faded, requests, details, requestRefusals, pending } = this.#state;
+    const { owed, histories, endedPages, pageRefusals, faded, requests, details, requestRefusals, pending } = this.#state;
     const commands = [...pending.values()];
     const wanted: Command[] = [];
     if (owed.state) {
@@ -349,6 +357,13 @@ export class FoldClient {
         else if (owed.pages.has(channelId)) {
           if (this.#mayReread()) wanted.push({ type: "readMessages", channelId });
         } else if (reads.length === 0 && faded.has(channelId) && history.hasOlder && before !== undefined) wanted.push({ type: "readMessages", channelId, before });
+      }
+      // Beside the messages each one stands among.
+      for (const channelId of (this.#state.serviceVersion ?? 0) >= ENDED_REQUESTS_SINCE ? this.#shownChannels.keys() : []) {
+        if (!this.#state.channels.some((c) => c.channelId === channelId) || commands.some((c) => c.type === "readEndedRequests" && c.channelId === channelId)) continue;
+        const before = endedBefore(this.#state, channelId);
+        if (endedPages.get(channelId)?.stale !== false) wanted.push({ type: "readEndedRequests", channelId });
+        else if (before !== undefined) wanted.push({ type: "readEndedRequests", channelId, before });
       }
       let room = REQUEST_READS - commands.filter((c) => c.type === "readRequest").length;
       for (const { requestId } of requests) {
@@ -419,6 +434,7 @@ export class FoldClient {
           this.#connectionTimer = null;
           this.#connecting = null;
           this.#connection = connection;
+          this.#heard();
           this.#make({ type: "hello", contractVersion: CONTRACT_VERSION });
         },
         () => {
@@ -435,7 +451,21 @@ export class FoldClient {
     }, ms);
   }
 
+  /**
+   * Something arrived: the quiet starts over. After `PING_AFTER_MS` of it the service is asked
+   * whether it is there, and after `GIVE_UP_AFTER_MS` more the connection is lost. One ping waits
+   * at a time, whatever else arrived since it was sent.
+   */
+  #heard(): void {
+    this.#quiet?.();
+    this.#quiet = this.#timer(() => {
+      this.#quiet = this.#timer(() => this.#lost(), GIVE_UP_AFTER_MS);
+      if (this.#welcomed && !this.#reading((c) => c.type === "ping")) this.#make({ type: "ping" });
+    }, PING_AFTER_MS);
+  }
+
   #frame(text: string): void {
+    this.#heard();
     let frame: ServiceFrame;
     try {
       frame = decodeServiceFrame(text);
@@ -455,7 +485,7 @@ export class FoldClient {
     this.#inFlight.get(commandId)?.();
     this.#inFlight.delete(commandId);
     if (command === undefined) return;
-    if (reply.type === "commandRejected" && reply.reason === "busy") {
+    if (reply.type === "commandRejected" && reply.reason === "busy" && command.type !== "ping") {
       this.#busy(commandId, command);
       return;
     }
@@ -509,10 +539,11 @@ export class FoldClient {
   /** Between half and all of `ms`, so clients that lost the service together do not return together. */
   readonly #jitter = (ms: number): number => ms / 2 + (this.#random() * ms) / 2;
 
-  #lost(reason = ""): void {
+  #lost(said = ""): void {
+    const reason = closeReason(said);
     // One of the frames not answered is the one the service could not read. Which one is not known.
-    const unread = reason === UNDECODABLE_FRAME ? [...this.#inFlight.keys()] : [];
-    this.#disconnect();
+    const unread = reason === "undecodableFrame" ? [...this.#inFlight.keys()] : [];
+    this.#disconnect(reason);
     let state = this.#state;
     for (const commandId of unread) {
       state = refused(state, commandId, "undecodable");
@@ -527,7 +558,7 @@ export class FoldClient {
     }, this.#jitter(delay));
   }
 
-  #disconnect(): void {
+  #disconnect(reason: CloseReason | null = null): void {
     this.#generation++;
     this.#connecting?.abort();
     this.#connecting = null;
@@ -536,12 +567,14 @@ export class FoldClient {
     this.#welcomed = false;
     this.#connectionTimer?.();
     this.#connectionTimer = null;
+    this.#quiet?.();
+    this.#quiet = null;
     for (const timers of [this.#inFlight, this.#waiting]) {
       for (const cancel of timers.values()) cancel();
       timers.clear();
     }
     const before = this.#state.pending;
-    this.#set(disconnected(this.#state));
+    this.#set(disconnected(this.#state, reason));
     for (const commandId of before.keys()) if (!this.#state.pending.has(commandId)) this.#forget(commandId);
   }
 
@@ -564,6 +597,16 @@ export class FoldClient {
     this.#publishing?.();
     this.#publishing = null;
     for (const listener of this.#listeners) listener();
+  }
+}
+
+/** What a close says. A connection that just broke says nothing, and neither does text that is no reason. */
+function closeReason(said: string): CloseReason | null {
+  if (said === "") return null;
+  try {
+    return decodeCloseReason(said);
+  } catch {
+    return null;
   }
 }
 

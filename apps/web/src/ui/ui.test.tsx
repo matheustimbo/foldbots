@@ -13,6 +13,7 @@ import {
   decodeRequestAnswer,
   type BotRequest,
   type CommandRejection,
+  type FailureReason,
   type Message,
   type Resolution,
 } from "@foldbots/client-contract";
@@ -20,7 +21,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ACCESS, APP, BENTO, CORAL, FILES, IRIS, LABELS, MUSGO, NEW_KIND, PENDING, PIPA, READ, TEAM, TOME, VEGA, channelOf, request, scenario, type ScenarioName } from "../../mock/scenario.ts";
-import { MockService, OWNER, PAGE, THIS_CLIENT, type MockSeed } from "../../mock/service.ts";
+import { MockService, OWNER, PAGE, THIS_CLIENT, type MockOptions, type MockSeed } from "../../mock/service.ts";
 import { FoldClient } from "../core/client.ts";
 import { ENDED_HELD, TEXT_MAX } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
@@ -54,12 +55,13 @@ interface MountOptions {
   before?: (service: MockService) => void;
   /** How much faster the client's own waits run. */
   speed?: number;
+  version?: MockOptions["version"];
 }
 
-async function mount(name: ScenarioName, { wide = false, at, seed = (s) => s, before, speed = 1 }: MountOptions = {}) {
+async function mount(name: ScenarioName, { wide = false, at, seed = (s) => s, before, speed = 1, version = 3 }: MountOptions = {}) {
   setWidth(wide);
   window.location.hash = at === undefined ? "" : `#/c/${at}`;
-  const service = new MockService(seed(scenario(name)), { schedule: () => {} });
+  const service = new MockService(seed(scenario(name)), { schedule: () => {}, version });
   before?.(service);
   const client = new FoldClient(service.transport, {
     setTimer: (run, ms) => {
@@ -170,7 +172,27 @@ describe("home", () => {
 });
 
 describe("a request", () => {
-  it("shows the service's heading, and the bot's line as the bot's words", async () => {
+  it("heads each kind in the owner's language, whatever the service's own heading says", async () => {
+    const headings: [typeof BENTO, string][] = [
+      [BENTO, "Posso rodar este comando?"],
+      [VEGA, "Posso ler estes arquivos?"],
+      [PIPA, "Posso mudar estes arquivos?"],
+      [IRIS, "Posso usar este app?"],
+      [MUSGO, "Posso acessar este app?"],
+      [CORAL, "Preciso de uma resposta sua"],
+      [TOME, "Preciso de uma decisão sua"],
+    ];
+    for (const [botId, heading] of headings) {
+      await mount("requests", { at: channelOf(botId) });
+      expect(within(screen.getByRole("log")).getByRole("heading", { level: 3 }).textContent).toBe(heading);
+      cleanup();
+    }
+    // A service that says no kind has only its own heading.
+    await mount("away", { at: channelOf(BENTO), version: 2 });
+    expect(within(card()).getByRole("heading", { level: 3 }).textContent).toBe("May I run this command?");
+  });
+
+  it("shows the heading, and the bot's line as the bot's words", async () => {
     await mount("away", { at: channelOf(BENTO) });
     expect(within(card()).getByRole("heading", { level: 3 }).textContent).toBe("Posso rodar este comando?");
     expect(within(card()).getByText(t.request.asks(isolate("Bento")))).toBeTruthy();
@@ -561,8 +583,8 @@ describe("how a request ends", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("says so in the open sheet even when the request left the list of ended ones", async () => {
-    const { service, user } = await mount("away", { at: channelOf(BENTO) });
+  it("says so in the open sheet even when the request left the list of ended ones, which an older service does not keep", async () => {
+    const { service, user } = await mount("away", { at: channelOf(BENTO), version: 2 });
     const sheet = await openSheet(user);
     const [ask] = scenario("away").requests as [BotRequest];
     act(() => {
@@ -577,13 +599,36 @@ describe("how a request ends", () => {
     expect(within(sheet).queryByRole("button", { name: "Aprovar" })).toBeNull();
   });
 
-  it("says a request ended while the owner was offline", async () => {
-    const { service } = await mount("away", { at: channelOf(BENTO) });
-    act(() => {
-      service.dropConnections();
-      service.resolve(PENDING, { by: "expired" });
+  it("says how a request ended while the owner was offline, or only that it did when the service does not keep it", async () => {
+    for (const [version, sentence] of [[3, "O prazo do pedido acabou"], [2, "O pedido terminou enquanto você estava sem conexão"]] as const) {
+      const { service } = await mount("away", { at: channelOf(BENTO), version });
+      act(() => {
+        service.dropConnections();
+        service.resolve(PENDING, { by: "expired" });
+      });
+      await screen.findByText(sentence, {}, { timeout: 3000 });
+      cleanup();
+    }
+  });
+
+  it("is still there, at the place where the bot asked, for a page that opens later", async () => {
+    await mount("away", {
+      at: channelOf(BENTO),
+      before: (service) => {
+        service.resolve(PENDING, { by: "client", clientId: THIS_CLIENT, answer: "approveOnce" });
+        service.post(channelOf(BENTO), { kind: "bot", botId: BENTO }, "Enviado.");
+        service.refuseNext("busy", "readEndedRequests"); // the lines come a moment later
+      },
+      speed: 10,
     });
-    await screen.findByText("O pedido terminou enquanto você estava sem conexão", {}, { timeout: 3000 });
+    (document.activeElement as HTMLElement).blur(); // the focus is nowhere when the line comes
+    const line = (await screen.findByText("Você aprovou")).closest(".request-ended");
+    expect(line?.textContent).toContain("Posso rodar este comando?");
+    expect(line?.compareDocumentPosition(screen.getByText("Enviado.")) ?? 0).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.getByText(/Os 212 testes passaram/).compareDocumentPosition(line ?? document) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // It is history: it takes no focus and is not read out as news.
+    expect(line?.getAttribute("role")).toBeNull();
+    expect(document.activeElement).toBe(document.body);
   });
 
   it("leaves the line where the request ended while the conversation goes on", async () => {
@@ -692,6 +737,47 @@ describe("conversation", () => {
     await mount("requests", { at: channelOf(VEGA) });
     const text = await screen.findByText("Medi a tela inicial três vezes. A média ficou em");
     expect(text.closest(".message")?.textContent).toContain("Parou antes de terminar esta mensagem.");
+  });
+
+  const whys: [FailureReason, string][] = [
+    ["stopped", " O bot parou de trabalhar."],
+    ["spaceFull", " O espaço está cheio."],
+    ["tooLong", " A mensagem passou do tamanho que o serviço aceita."],
+    ["unreadable", " O serviço não conseguiu ler o que o bot escreveu."],
+    ["silent", " O bot ficou tempo demais sem escrever."],
+    ["serviceRestarted", " O serviço parou e começou de novo."],
+    [{ raw: "tired" }, ""],
+  ];
+  it.each(whys)("says why a message stopped: %o", async (reason, why) => {
+    const { service } = await mount("away", { at: DM });
+    act(() => void service.emit({ type: "messageCreated", message: writing("m-half", { text: "Pela metade" }) }));
+    await screen.findByText("Pela metade");
+    act(() => service.fail(DM, MessageId("m-half"), "Pela metade".length, reason));
+    expect((await screen.findByText(/^Parou antes de terminar/)).textContent).toBe(`Parou antes de terminar esta mensagem.${why}`);
+  });
+
+  it("says the space is full for as long as it is, on both screens of a phone", async () => {
+    const { service } = await mount("ordinary", { before: (s) => s.fill(true) });
+    expect(screen.getByText(t.app.spaceFull)).toBeTruthy();
+    act(() => service.fill(false));
+    await vi.waitFor(() => expect(screen.queryByText(t.app.spaceFull)).toBeNull());
+    cleanup();
+    const later = await mount("ordinary", { at: DM });
+    expect(screen.queryByText(t.app.spaceFull)).toBeNull();
+    act(() => later.service.fill(true));
+    expect(await screen.findByText(t.app.spaceFull)).toBeTruthy();
+  });
+
+  it("sends nothing the contract calls blank, a next line included", async () => {
+    const { service, user } = await mount("away", { at: DM });
+    const field = screen.getByRole("textbox", { name: "Mensagem para Bento" });
+    const send = screen.getByRole<HTMLButtonElement>("button", { name: "Enviar mensagem" });
+    fireEvent.change(field, { target: { value: " \u0085\u3000\uFEFF" } });
+    expect(send.disabled).toBe(true);
+    await user.type(field, "{Enter}");
+    expect(service.received("postMessage")).toEqual([]);
+    fireEvent.change(field, { target: { value: "\u200B" } }); // it draws nothing, and is not blank
+    expect(send.disabled).toBe(false);
   });
 
   it("shows the owner's message at once, and once the service has it, only once", async () => {
@@ -832,6 +918,29 @@ describe("the connection, as the owner sees it", () => {
     );
     await screen.findByText(t.app.outdated);
     expect(screen.getByRole("button", { name: "Recarregar" })).toBeTruthy();
+  });
+
+  it.each(["originRefused", "tooManyConnections"] as const)("says why the service turns the page away: %s", async (reason) => {
+    setWidth(false);
+    const service = new MockService(scenario("away"));
+    service.turnAway(reason);
+    const client = new FoldClient(service.transport);
+    clients.push(client);
+    client.start();
+    render(
+      <ClientContext value={client}>
+        <App />
+      </ClientContext>,
+    );
+    await screen.findByText(t.app[reason]);
+    service.turnAway(null);
+    await screen.findByRole("heading", { level: 1 }, { timeout: 5000 });
+    act(() => {
+      service.turnAway(reason);
+      service.dropConnections();
+    });
+    // Over what is on screen, too.
+    expect((await screen.findByText(t.app[reason], {}, { timeout: 5000 })).closest(".connection-banner")).toBeTruthy();
   });
 
   it("keeps the conversation on screen while it reconnects", async () => {

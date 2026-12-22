@@ -1,9 +1,9 @@
 // One channel: its messages as one scroll, the requests that wait at the end, and the field.
 import { memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type SubmitEvent } from "react";
-import type { Bot, BotId, ChannelId, CommandId, Message, MessageId, RequestSummary } from "@foldbots/client-contract";
+import { isBlank, type Bot, type BotId, type ChannelId, type CommandId, type Message, type MessageId, type RequestSummary } from "@foldbots/client-contract";
 import { composerEdit, emptyComposer, isLongPaste } from "@foldbots/foldies";
 import { retryable } from "../core/client.ts";
-import { botById, channelById, outgoingTexts, shownHistory, type ClientState, type OutgoingText } from "../core/model.ts";
+import { botById, channelById, endedLines, outgoingTexts, shownHistory, type ClientState, type OutgoingText } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
 import { Avatar, sameFace } from "./Avatar.tsx";
 import { useClient } from "./client-context.ts";
@@ -13,7 +13,7 @@ import { BotReactionsContext } from "./reactions.ts";
 import { EndedLine, RequestCard, RequestSheet, botStyle } from "./Request.tsx";
 import { Said, inFull, isolate } from "./text.tsx";
 import { clockTime, dayLabel, sameDay } from "./time.ts";
-import { activityText, refusalText } from "./words.ts";
+import { activityText, failedText, refusalText } from "./words.ts";
 
 /** What is new is read out after this long with nothing newer, so a burst is read once, at its end. */
 export const ANNOUNCE_QUIET_MS = 1000;
@@ -76,9 +76,8 @@ export function Conversation({ state, channelId, wide, onBack }: { state: Client
   const bot = directBot(state, channel);
   const name = channelName(state, channel);
   const refusal = state.pageRefusals.get(channelId);
-  const ended = state.ended.filter((e) => e.request.channelId === channelId);
-  const endedAfter = (messageId: MessageId | null) =>
-    ended.filter((e) => e.after === messageId).map((e) => <EndedLine key={e.request.requestId} ended={e} state={state} />);
+  const ended = endedLines(state, channelId);
+  const endedAfter = (messageId: MessageId | null) => ended.get(messageId)?.map((e) => <EndedLine key={e.request.requestId} ended={e} state={state} />);
 
   return (
     <section className="conversation" aria-label={t.conversation.messages(name)}>
@@ -133,7 +132,7 @@ export function Conversation({ state, channelId, wide, onBack }: { state: Client
             </div>
           )
         )}
-        {history !== undefined && messages.length + requests.length + outgoing.length + ended.length === 0 && (
+        {history !== undefined && messages.length + requests.length + outgoing.length + ended.size === 0 && (
           <p className="fb-text-support support empty">{t.conversation.empty}</p>
         )}
         {endedAfter(null)}
@@ -160,6 +159,11 @@ export function Conversation({ state, channelId, wide, onBack }: { state: Client
         })}
       </div>
 
+      {state.spaceFull === true && (
+        <p className="composer-note fb-text-small support" role="status">
+          {t.app.spaceFull}
+        </p>
+      )}
       <Composer
         botIds={channel.botIds}
         name={name}
@@ -273,7 +277,7 @@ function spoken(state: ClientState, message: Message): string | null {
   if (writer.kind === "owner") return null;
   const text = message.text.length > ANNOUNCE_MAX ? `${message.text.slice(0, ANNOUNCE_MAX).toWellFormed()}…` : message.text;
   const said = t.conversation.said(writer.kind === "bot" ? writer.bot.name : writer.label, text);
-  return message.state === "failed" ? `${said} ${t.conversation.failed}` : said;
+  return message.state === "failed" ? `${said} ${failedText(message)}` : said;
 }
 
 function askedAloud(state: ClientState, request: RequestSummary): string {
@@ -336,7 +340,7 @@ function MessageView({ writer, message, inChannel }: { writer: Writer; message: 
             {message.text}
           </Said>
         )}
-        {message.state === "failed" && <p className="message-stopped fb-text-small danger">{t.conversation.failed}</p>}
+        {message.state === "failed" && <p className="message-stopped fb-text-small danger">{failedText(message)}</p>}
         {attachments}
       </div>
     </article>
@@ -412,10 +416,9 @@ function Composer({ botIds, name, onSend }: { botIds: readonly BotId[]; name: st
   };
   const submit = (e: SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const trimmed = text.trim();
-    if (trimmed === "") return;
+    if (isBlank(text)) return;
     // The face takes the message when the service accepts it: see reactionsBetween.
-    setParts(onSend(trimmed));
+    setParts(onSend(text.trim()));
     memory.current = emptyComposer;
     setText("");
     setKeystrokes(0);
@@ -441,7 +444,7 @@ function Composer({ botIds, name, onSend }: { botIds: readonly BotId[]; name: st
           }}
           autoComplete="off"
         />
-        <button type="submit" className="send" aria-label={t.conversation.send} disabled={text.trim() === ""}>
+        <button type="submit" className="send" aria-label={t.conversation.send} disabled={isBlank(text)}>
           <Icon name="arrowUp" />
         </button>
       </form>

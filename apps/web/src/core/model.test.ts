@@ -27,7 +27,7 @@ import {
 } from "@foldbots/client-contract";
 import { describe, expect, it } from "vitest";
 import { recorded, sequences } from "../../mock/sequences.ts";
-import { ENDED_HELD, MESSAGES_HELD, disconnected, initialState, received, refused, sent, shownHistory, type ClientState } from "./model.ts";
+import { ENDED_HELD, MESSAGES_HELD, disconnected, endedBefore, endedLines, initialState, received, refused, sent, shownHistory, type ClientState } from "./model.ts";
 
 const outcome = (reply: Reply): string =>
   reply.type === "commandAccepted" ? (reply.alreadyApplied ? "alreadyApplied" : "accepted") : reply.type === "commandRejected" ? `rejected ${encodeCommandRejection(reply.reason)}` : "answered";
@@ -36,9 +36,12 @@ describe("the recorded sequences", () => {
   it("are all here", () => {
     expect(Object.keys(sequences).map((path) => path.split("/").at(-1)).sort()).toEqual([
       "approve_with_token.json",
+      "failed_message.json",
       "lost_piece.json",
       "older_page_after_state.json",
       "reconnect_mid_stream.json",
+      "request_place.json",
+      "silent_peer.json",
     ]);
   });
 
@@ -57,7 +60,8 @@ describe("the recorded sequences", () => {
         state = next;
       }
     }
-    expect({ ...recorded(state), ignored, commands }).toEqual(expected);
+    // The time that passes with nothing said is the client's, not the state's: socket.test.ts plays it.
+    expect({ ...recorded(state), ignored, commands, liveness: expected.liveness }).toEqual(expected);
     // Every command had its final answer, so nothing is left waiting for one.
     expect([...state.pending.keys()]).toEqual([]);
   });
@@ -139,6 +143,20 @@ describe("events", () => {
       expect(event(live(), lost).owed.state, lost.type).toBe(true);
     }
     expect(event(live(), { type: "botChanged", bot: bot({ botId: ghost }) }).owed.state).toBe(false);
+  });
+
+  it("keeps why a message failed, and takes one whose reason the service did not say", () => {
+    const writing = page(live(), [message("m-1", { text: "oi", state: "writing" })]);
+    const failed = (over: object) => event(writing, { type: "messageFailed", messageId: MessageId("m-1"), channelId: DM, length: 2, ...over }).histories.get(DM)?.messages[0];
+    expect(failed({ reason: "spaceFull" })).toMatchObject({ state: "failed", failure: "spaceFull" });
+    expect(failed({ reason: { raw: "tired" } })).toMatchObject({ state: "failed", failure: { raw: "tired" } });
+    expect(failed({})).not.toHaveProperty("failure");
+  });
+
+  it("knows whether the space is full from the state and from the event, and not from an older service", () => {
+    expect(live().spaceFull).toBeNull();
+    expect(live({ spaceFull: false }).spaceFull).toBe(false);
+    expect(event(live({ spaceFull: false }), { type: "spaceFullChanged", full: true }).spaceFull).toBe(true);
   });
 
   it("ignores a message's events when it holds the channel but not the message", () => {
@@ -263,6 +281,74 @@ describe("requests", () => {
   it("drops a whole request it did not ask for, or that ended meanwhile", () => {
     expect(read(waiting(), { ...whole, requestId: BotRequestId("req-2") }).details.size).toBe(0);
     expect(read(live()).details.size).toBe(0);
+  });
+
+  describe("their lines in the log", () => {
+    const opened = (minute: number) => Timestamp(`2026-12-21T10:${String(minute).padStart(2, "0")}:00Z`);
+    const old = (id: string, minute: number, after?: string | null): RequestSummary => ({
+      ...summary,
+      requestId: BotRequestId(id),
+      openedAt: opened(minute),
+      ...(after === undefined ? {} : { place: { after: after === null ? null : MessageId(after) } }),
+    });
+    const endedPage = (state: ClientState, requests: readonly RequestSummary[], hasOlder = false, before?: string) =>
+      ask(
+        state,
+        { type: "readEndedRequests", channelId: DM, ...(before === undefined ? {} : { before: BotRequestId(before) }) },
+        { type: "endedRequestsRead", position: 10n, channelId: DM, requests: requests.map((request) => ({ request, resolution: { by: "expired" } })), hasOlder },
+      );
+    const lines = (state: ClientState) => Object.fromEntries([...endedLines(state, DM)].map(([after, all]) => [String(after), all.map((e) => e.request.requestId)]));
+    const messages = [message("m-1", { sentAt: opened(10) }), message("m-2", { sentAt: opened(20) })];
+
+    it("stand where the bot asked, in the order it asked", () => {
+      const state = endedPage(page(live(), messages), [old("a", 5, null), old("b", 12, "m-1"), old("c", 13, "m-1"), old("d", 30, "m-2"), old("e", 40, "m-1")]);
+      // The last one's times say otherwise: a clock may be wrong, and the place is not.
+      expect(lines(state)).toEqual({ null: ["a"], "m-1": ["b", "c", "e"], "m-2": ["d"] });
+    });
+
+    it("wait for the page of messages they stand among", () => {
+      const state = endedPage(page(live(), messages, true), [old("a", 5, "m-0"), old("b", 12, "m-1")]);
+      expect(lines(state)).toEqual({ "m-1": ["b"] });
+      expect(lines(page(state, [message("m-0", { sentAt: opened(1) })], false, "m-1"))).toEqual({ "m-0": ["a"], "m-1": ["b"] });
+    });
+
+    it("go by the times when the service does not know the place", () => {
+      expect(lines(endedPage(page(live(), messages), [old("a", 5), old("b", 12)]))).toEqual({ null: ["a"], "m-1": ["b"] });
+      expect(lines(endedPage(page(live(), messages, true), [old("a", 5)]))).toEqual({});
+    });
+
+    it("take in one that ends now, once, whether or not a page holds them", () => {
+      const waits = live({ requests: [old("b", 12, "m-1")] });
+      const end: Event = { type: "botRequestResolved", requestId: BotRequestId("b"), channelId: DM, resolution: { by: "withdrawn" } };
+      const without = event(page(waits, messages), end);
+      expect(lines(without)).toEqual({ "m-1": ["b"] });
+      const both = event(endedPage(page(waits, messages), [old("a", 11, "m-1"), old("c", 13, "m-1")]), end);
+      expect(lines(both)).toEqual({ "m-1": ["a", "b", "c"] });
+      expect([...endedLines(both, DM).values()].flat().map((e) => e.watched)).toEqual([false, true, false]);
+      expect(lines(endedPage(without, [old("b", 12, "m-1")]))).toEqual({ "m-1": ["b"] });
+    });
+
+    it("stay through a state read until they are read again, and then say how one missed ended", () => {
+      const waits = live({ requests: [old("b", 12, "m-1")] });
+      const shown = endedPage(page(waits, messages), [old("a", 11, "m-1")]);
+      const again = ask(shown, { type: "readState" }, stateRead({ position: 12n }));
+      expect(lines(again)).toEqual({ "m-1": ["a", "b"] });
+      const read = endedPage(page(again, messages), [old("a", 11, "m-1"), old("b", 12, "m-1")]);
+      expect(endedLines(read, DM).get(MessageId("m-1"))?.map((e) => e.resolution)).toEqual([{ by: "expired" }, { by: "expired" }]);
+    });
+
+    it("are read further back only while they may stand among the messages held", () => {
+      const state = endedPage(page(live(), messages, true), [old("b", 12, "m-1")], true);
+      expect(endedBefore(state, DM)).toBe("b");
+      const more = endedPage(state, [old("a", 5, "m-0")], true, "b");
+      expect(endedBefore(more, DM)).toBeUndefined();
+      expect(endedBefore(page(more, [message("m-0", { sentAt: opened(1) })], false, "m-1"), DM)).toBe("a");
+      // A page that brings nothing new ends it, whatever it says.
+      expect(endedBefore(endedPage(state, [], true, "b"), DM)).toBeUndefined();
+      expect(endedBefore(endedPage(state, [old("b", 12, "m-1")], true, "b"), DM)).toBeUndefined();
+      // So does a refusal.
+      expect(endedBefore(ask(state, { type: "readEndedRequests", channelId: DM, before: BotRequestId("b") }, { type: "commandRejected", reason: "notFound" }), DM)).toBeUndefined();
+    });
   });
 
   it("says a request ended, and not how, when a state read no longer lists it", () => {

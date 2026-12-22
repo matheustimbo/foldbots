@@ -10,6 +10,7 @@ import { Conversation } from "./Conversation.tsx";
 import { Home } from "./Home.tsx";
 import { useStateReactions } from "./reactions.ts";
 import { forDisplay } from "./text.tsx";
+import { closedText } from "./words.ts";
 
 /** Matches the desktop layout: list 358, conversation 760, panel 322 (tokens: size.desktop*). */
 const WIDE = "(min-width: 1100px)";
@@ -73,14 +74,15 @@ export function App() {
   const wide = useMedia(WIDE);
   const route = useRoute();
 
+  const closed = closedText(state.closed);
   if (state.space === null) {
     if (state.status === "outdated") return <Splash text={t.app.outdated} reload />;
-    return <Splash text={state.status === "offline" ? t.app.unreachable : t.app.connecting} />;
+    return <Splash text={closed ?? (state.status === "offline" ? t.app.unreachable : t.app.connecting)} />;
   }
 
   const banner = state.status !== "live" && (
     <div className="connection-banner fb-text-support">
-      <span role="status">{state.status === "outdated" ? t.app.outdated : t.app.reconnecting}</span>
+      <span role="status">{state.status === "outdated" ? t.app.outdated : (closed ?? t.app.reconnecting)}</span>
       {state.status === "outdated" && <Reload />}
     </div>
   );

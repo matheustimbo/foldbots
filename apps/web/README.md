@@ -12,8 +12,8 @@ mise run web-capture /abs/out/dir # the visual check in headless Chromium (defau
 
 | Path | What it holds |
 |---|---|
-| `src/core/` | The client core, free of React, on version 2 of the client contract. `model.ts` is the pure state: it takes each command sent and each frame received, and replays `crates/client-contract/sequences/` to their recorded ends. `client.ts` connects, sends, and reads again: hello, the state, then the events, with a bounded number of reads after a loss. `transport.ts` is the seam: the text of one frame at a time. `socket.ts` is the transport to a real service, `address.ts` where that service is, `key.ts` who this client is to it |
-| `src/ui/` | The screens. `seen.ts` knows whether the whole of a request was on screen. A bot's face is a Foldie from `packages/foldies`: `face.ts` turns the contract's look and activity into it, `reactions.ts` holds what its faces react to. `RequestDetail.tsx` and `Questions.tsx` show the whole of a request, by kind. `words.ts` has a sentence for each activity, refusal and way a request ends. `text.tsx` holds what makes chosen text safe to show: cleaned names, bidi isolation, wrapping, and characters written out |
+| `src/core/` | The client core, free of React, on version 3 of the client contract. It also works with a service on version 2, which says less (below). `model.ts` is the pure state: it takes each command sent and each frame received, and replays `crates/client-contract/sequences/` to their recorded ends. `client.ts` connects, sends, and reads again: hello, the state, then the events, with a bounded number of reads after a loss. It gives up a service that says nothing within the contract's bound. `transport.ts` is the seam: the text of one frame at a time. `socket.ts` is the transport to a real service, `address.ts` where that service is, `key.ts` who this client is to it |
+| `src/ui/` | The screens. `seen.ts` knows whether the whole of a request was on screen. A bot's face is a Foldie from `packages/foldies`: `face.ts` turns the contract's look and activity into it, `reactions.ts` holds what its faces react to. `RequestDetail.tsx` and `Questions.tsx` show the whole of a request, by kind. `words.ts` has a sentence for each activity, refusal, way a request ends and reason a message stopped, and the heading of each kind of request. `text.tsx` holds what makes chosen text safe to show: cleaned names, bidi isolation, wrapping, and characters written out |
 | `src/i18n/` | Every string, in one catalogue per language |
 | `src/theme/tokens.css` | Generated from `design/tokens.json` by `design/tokens2css.mjs`. Do not edit |
 | `mock/` | The in-memory service and its scenarios, behind the same seam and the same decoders as the socket, and a WebSocket server in Node (`socket-server.mjs`) for the tests that need a real one. Tests and `--mode mock` only: a production build fails when a module of it ships (`vite.config.ts`), and `scripts/check-bundle.mjs` fails on any of its strings in the build |
@@ -53,13 +53,22 @@ It is a `ws:` or `wss:` address, an `http:` or `https:` one, or a path on the pa
 
 ## Who the client is
 
-The contract gives a client one `clientId` on every connection, and does not say how the client
-says who it is. The central service takes a key as a WebSocket subprotocol
-(`crates/central/src/lib.rs`), so the app offers `foldbots` and `foldbots.key.<key>`. It draws the
-key the first time it opens in a browser and keeps it in `localStorage`. The tabs of one browser are
-one client, and the service takes 8 connections of one client. A browser that keeps nothing is a new
-client on each load. The key is not a login: the service has none yet.
+The contract says it (`crates/client-contract/src/connection.rs`): the app offers a key as a
+WebSocket subprotocol, and the service gives that key one `clientId` on every connection. The app
+draws the key the first time it opens in a browser and keeps it in `localStorage`. The tabs of one
+browser are one client, and the service takes 8 connections of one client. A browser that keeps
+nothing is a new client on each load. The key is an identity and not a login: the service has none
+yet.
 
-The service takes a page only from an origin of its configuration (`origins`). A page from another
-origin, a ninth tab, and a service that is down all look the same to a page, and show the same
-sentence.
+The service takes a page only from an origin of its configuration (`origins`). It tells a page from
+another origin, and a ninth tab, why it closes, and each has its sentence. A service that is down, a
+network that is gone and an upgrade refused with an HTTP status look the same to a page, by the
+browser's own rule, and show the same sentence.
+
+## A service on version 2
+
+The app says hello with version 3, and a version 2 service takes it. From then on the app shows
+what that service tells: a message that stopped gives no reason, a request is headed by the
+service's own English line, how a request ended is known only for those that ended while the page was
+open, and nothing says the space is full. The app never asks it for the requests that ended. It does
+send `ping`, which that service answers as a command it does not know: that is answer enough.

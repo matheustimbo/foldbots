@@ -1,10 +1,10 @@
 // A bot's request in the bot's own voice (card A, "Fala do bot"): the balloon takes the bot's
-// colour, and its tip points at the bot. The heading is the service's; the line under it is the
-// bot's, shown as the bot's. An approval is offered only under the whole of what it approves.
-import type { Bot, BotRequestId, Look, Question, RequestSummary } from "@foldbots/client-contract";
+// colour, and its tip points at the bot. The heading is the app's, from the kind of the request; the
+// line under it is the bot's, shown as the bot's. An approval is offered only under the whole of what it approves.
+import { isBlank, type Bot, type BotRequestId, type Look, type Question, type RequestSummary } from "@foldbots/client-contract";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { Choice } from "../core/client.ts";
-import { channelById, offeredAnswers, type Approving, type ClientState, type EndedRequest, type Refusing, type RequestDetailRead } from "../core/model.ts";
+import { channelById, endedRequest, offeredAnswers, type Approving, type ClientState, type EndedHere, type Refusing, type RequestDetailRead } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
 import { Avatar } from "./Avatar.tsx";
 import { useClient } from "./client-context.ts";
@@ -15,7 +15,7 @@ import { RequestDetailView } from "./RequestDetail.tsx";
 import { useSeenWhole } from "./seen.ts";
 import { Said, displayName, inFull, isolate } from "./text.tsx";
 import { clockTime, shortTime } from "./time.ts";
-import { endedText, refusalText } from "./words.ts";
+import { endedText, headingOf, refusalText } from "./words.ts";
 
 export const botStyle = (look: Look) => {
   const color = colorOf(look);
@@ -60,7 +60,7 @@ export function RequestRow({
         <Said className="fb-text-request-preview ellipsis">{inFull(first.summary)}</Said>
         <span className="request-row-kind">
           {answer === undefined ? (
-            <Said className="fb-text-request-kind ellipsis">{requests.length > 1 ? t.home.requestCount(requests.length) : displayName(first.title)}</Said>
+            <Said className="fb-text-request-kind ellipsis">{requests.length > 1 ? t.home.requestCount(requests.length) : headingOf(first)}</Said>
           ) : (
             <span className="fb-text-request-kind">
               {failed ? t.request.notAnswered(refusalText(answer.refusal)) : answer.status === "sending" ? t.request.sending : t.request.accepted}
@@ -104,10 +104,9 @@ function Where({ request, state }: { request: RequestSummary; state: ClientState
 /** The request as last read: also while it is read again. */
 const readOf = (state: ClientState, id: BotRequestId): RequestDetailRead | undefined => state.details.get(id) ?? state.fadedDetails.get(id);
 
-/** The service's heading for a request. */
 const Title = ({ request, id, sheet }: { request: RequestSummary; id: string; sheet: boolean }) => (
   <Said as={sheet ? "h2" : "h3"} id={id} className={sheet ? "fb-text-sheet-title" : "fb-text-request-title"}>
-    {displayName(request.title)}
+    {headingOf(request)}
   </Said>
 );
 
@@ -171,19 +170,19 @@ export function RequestCard({ bot, request, state, wide, onOpen }: { bot: Bot; r
 
 const focusIsLost = () => document.activeElement === null || document.activeElement === document.body;
 
-/** One line where a request ended: how, and what it was. */
-export function EndedLine({ ended, state }: { ended: EndedRequest; state: ClientState }) {
+/** One line where the bot asked: how the request ended, and what it was. It is news only when it ended just now. */
+export function EndedLine({ ended, state }: { ended: EndedHere; state: ClientState }) {
   const ref = useRef<HTMLParagraphElement>(null);
-  const { resolution } = ended;
-  const mine = resolution?.by === "client" && resolution.clientId === state.clientId;
+  const { resolution, watched } = ended;
+  const mine = watched && resolution?.by === "client" && resolution.clientId === state.clientId;
   // The card the owner answered from is gone. When it held the focus, the focus comes here.
   useEffect(() => {
     if (mine && focusIsLost()) ref.current?.focus({ preventScroll: true });
   }, [mine]);
   return (
-    <p ref={ref} tabIndex={-1} className="request-ended fb-text-support" role="status">
+    <p ref={ref} tabIndex={-1} className="request-ended fb-text-support" role={watched ? "status" : undefined}>
       <span className="support">{endedText(ended, state.clientId)}</span>
-      <Said className="muted ellipsis">{displayName(ended.request.title)}</Said>
+      <Said className="muted ellipsis">{headingOf(ended.request)}</Said>
     </p>
   );
 }
@@ -328,7 +327,7 @@ function Answers({
         </label>
         <textarea id={id} className="own-words fb-text-preview" rows={3} maxLength={NOTE_MAX} autoFocus value={note} onChange={(e) => setNote(e.target.value)} />
         <div className="answers">
-          <button type="button" className="button button-secondary fb-text-button" disabled={note.trim() === ""} onClick={() => onNote(note.trim())}>
+          <button type="button" className="button button-secondary fb-text-button" disabled={isBlank(note)} onClick={() => onNote(note.trim())}>
             {t.request.sendNote}
           </button>
           <button
@@ -395,7 +394,7 @@ export function RequestSheet({ bot, request, state, onClose }: { bot: Bot; reque
     setShown(true);
     return () => dialog.close();
   }, []);
-  const ended = state.ended.find((e) => e.request.requestId === request.requestId);
+  const ended = endedRequest(state, request);
   const open = state.requests.some((r) => r.requestId === request.requestId);
   return (
     <dialog

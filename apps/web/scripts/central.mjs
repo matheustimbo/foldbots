@@ -15,7 +15,7 @@ import { extname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as wait } from "node:timers/promises";
-import { CONTRACT_VERSION, ChannelId, CommandId, decodeServiceFrame, encodeCommandEnvelope } from "@foldbots/client-contract";
+import { CLIENT_KEY_PREFIX, CONTRACT_VERSION, ChannelId, CommandId, GIVE_UP_AFTER_MS, PING_AFTER_MS, SUBPROTOCOL, decodeServiceFrame, encodeCommandEnvelope } from "@foldbots/client-contract";
 import { chromium } from "playwright-core";
 import { BUSY_FIRST_MS, BUSY_TRIES } from "../src/core/client.ts";
 import { read, stands, watch } from "./approval-lock.mjs";
@@ -25,6 +25,8 @@ if (!lab) throw new Error("usage: central.mjs <foldbots-central> <empty private 
 const dist = new URL("../dist/", import.meta.url).pathname;
 /** For what must happen: long, because a loaded machine is slow and not wrong. */
 const WITHIN = 20_000;
+/** What a loaded machine may add to a wait whose length is the point. */
+const SLACK = 5_000;
 /** The longest the app itself waits, over all its tries, before it says a service is busy. */
 const BUSY_WAITS = BUSY_FIRST_MS * (2 ** (BUSY_TRIES - 1) - 1);
 
@@ -107,8 +109,15 @@ class Service {
     this.folder = join(lab, name);
     this.config = join(this.folder, "config.json");
     this.store = join(this.folder, "store", "central.db");
+    this.settings = { store: this.store, listen: "127.0.0.1:0", origins, space: "Casa", machine: "torre" };
     mkdirSync(this.folder, { mode: 0o700 });
-    writeFileSync(this.config, JSON.stringify({ store: this.store, listen: "127.0.0.1:0", origins, space: "Casa", machine: "torre" }), { mode: 0o600 });
+    this.configure({});
+  }
+
+  /** Changes the configuration. The service reads it when it starts. */
+  configure(more) {
+    Object.assign(this.settings, more);
+    writeFileSync(this.config, JSON.stringify(this.settings), { mode: 0o600 });
   }
 
   async start() {
@@ -139,15 +148,15 @@ class Service {
 
 /** Another client of the same owner, straight to the service. */
 class Client {
-  static async connect(port) {
+  static async connect(port, key = randomBytes(24).toString("base64url")) {
     const client = new Client();
     client.replies = new Map();
-    client.socket = new WebSocket(`ws://127.0.0.1:${port}/`, ["foldbots", `foldbots.key.${randomBytes(24).toString("base64url")}`]);
+    client.socket = new WebSocket(`ws://127.0.0.1:${port}/`, [SUBPROTOCOL, `${CLIENT_KEY_PREFIX}${key}`]);
     client.socket.addEventListener("message", ({ data }) => {
       const frame = decodeServiceFrame(data);
       if ("commandId" in frame) client.replies.get(frame.commandId)?.(frame.reply);
     });
-    const closed = once(client.socket, "close").then(() => assert.fail("the service closed the second client's connection"));
+    const closed = once(client.socket, "close").then(() => client.leaving || assert.fail("the service closed the second client's connection"));
     await within(Promise.race([once(client.socket, "open"), closed]), "the service never took the second client's connection");
     client.id = (await client.ask({ type: "hello", contractVersion: CONTRACT_VERSION })).clientId;
     stops.push(() => client.socket.close());
@@ -159,6 +168,11 @@ class Client {
     const reply = new Promise((resolve) => this.replies.set(commandId, resolve));
     this.socket.send(JSON.stringify(encodeCommandEnvelope({ commandId, command })));
     return within(reply, `the service never answered ${command.type}`);
+  }
+
+  leave() {
+    this.leaving = true;
+    this.socket.close();
   }
 
   state = () => this.ask({ type: "readState" });
@@ -177,8 +191,8 @@ class Client {
 }
 
 /** Asks until `check` throws no more. */
-async function until(check) {
-  const deadline = Date.now() + WITHIN;
+async function until(check, ms = WITHIN) {
+  const deadline = Date.now() + ms;
   for (;;) {
     try {
       return await check();
@@ -201,6 +215,9 @@ const shown = (page) =>
       recent: all(".recent-row", (el) => [text(el, ".fb-text-row-name"), text(el, ".fb-text-preview"), text(el, ".unread .fb-text-meta")]),
       bot: [text(document, ".conversation-header h1"), text(document, ".conversation-header .fb-text-status")],
       messages: all("[data-message]", (el) => [el.dataset.message, text(el, ".message-text"), text(el, ".message-stopped")]),
+      // Each line that says how a request ended, and the message it stands after.
+      ended: all(".request-ended", (el) => [el.closest("[data-message]")?.dataset.message ?? null, ...[...el.children].map((part) => part.textContent)]),
+      full: [...document.querySelectorAll(".composer-note")].some((el) => el.textContent.startsWith("O espaço está cheio.")),
       own: all(".log > .message-owner", (el) => el.textContent), // not yet replaced by the service's copy
       requests: all(".request-card", (el) => text(el, ".summary")),
     };
@@ -272,6 +289,7 @@ const flows = {
     await say(page, "ask");
     const approve = page.getByRole("log").getByRole("button", { name: "Aprovar", exact: true });
     await approve.waitFor();
+    const heading = await page.locator(".request-card h3").textContent();
     const [request] = (await client.state()).requests;
     const detail = page.locator(".request-detail");
     for (const line of ["git push origin fix/tile-stack", "/srv/lume", "The tests pass on this branch."]) await detail.getByText(line).waitFor();
@@ -297,6 +315,7 @@ const flows = {
     await page.getByText("You said yes, once.").first().waitFor();
     assert.deepEqual((await shown(page)).requests, []);
     assert.deepEqual((await client.state()).requests, []);
+    assert.equal(heading, "Posso rodar este comando?", "the heading is in the owner's language");
 
     const given = frames.received.findLast((f) => f.reply?.type === "requestRead").reply.approvalToken;
     const approvals = frames.sent.filter((f) => f.command.type === "answerBotRequest");
@@ -311,10 +330,12 @@ const flows = {
 
   async "a refusal shows its sentence"({ open, client, service, wire }) {
     const page = await open("ch_nino");
-    // Blank to the service and not to the browser: a next line, U+0085.
+    // Blank to the contract and not to the browser's own `trim`: a next line, U+0085. The page
+    // does not send what the service would refuse.
+    assert.deepEqual(await client.post("ch_nino", "\u0085"), { type: "commandRejected", reason: "invalid" });
     await say(page, "\u0085");
-    await page.getByText("Não enviada. O serviço não aceitou o conteúdo.").waitFor();
-    await page.getByRole("button", { name: "Descartar" }).click();
+    assert.equal(await page.getByRole("button", { name: "Enviar mensagem" }).isDisabled(), true);
+    assert.deepEqual(traffic.get(page).sent.filter((f) => f.command.type === "postMessage"), []);
     assert.deepEqual(await client.messages("ch_nino"), []);
 
     // The 100,000 commands the service remembers of a client would take over half an hour to send.
@@ -330,14 +351,108 @@ const flows = {
     assert.deepEqual(await second.messages("ch_nino"), []);
   },
 
-  async "a page of another origin is kept out, and says so"({ appPort, newPage, open, wire }) {
+  async "a page of another origin is kept out, and says so, apart from a service that is down"({ appPort, newPage, open, wire, service }) {
     await open(); // from its own origin, the same page gets in
     const before = wire.taken;
-    wire.mayFail = true;
     const page = await newPage();
     await page.goto(`http://localhost:${appPort}/`);
-    await page.getByText("Não foi possível falar com o serviço. Tentando de novo…").waitFor();
+    await page.getByText("O serviço não aceita o endereço desta página.").waitFor();
     assert.ok(wire.taken > before);
+    assert.deepEqual(traffic.get(page).received, [], "nothing of the space was said to it");
+    wire.mayFail = true;
+    await service.end("SIGTERM");
+    await page.getByText("Não foi possível falar com o serviço. Tentando de novo…").waitFor();
+  },
+
+  async "a tab past the most the service takes says so, and gets in when another closes"({ appPort, newPage, open, service }) {
+    const page = await open();
+    const key = await page.evaluate(() => localStorage.getItem("foldbots.key"));
+    const tabs = await Promise.all(Array.from({ length: 7 }, () => Client.connect(service.port, key)));
+    const ninth = await newPage(page.context());
+    await ninth.goto(`http://127.0.0.1:${appPort}/`);
+    await ninth.getByText("O serviço já tem todas as conexões que aceita. Feche outra aba do FoldBots.").waitFor();
+    tabs[0].leave();
+    await ninth.locator(".desktop").waitFor();
+    assert.deepEqual(welcomes(ninth), welcomes(page), "it is the same client");
+  },
+
+  async "a message that failed says why, and still does after a reload"({ open, client }) {
+    const page = await open("ch_nino");
+    await say(page, "fail");
+    await page.getByText("I started on this and").first().waitFor();
+    const stopped = async () => (await shown(page)).messages.map(([, text, why]) => [text, why]);
+    const both = [["fail", null], ["I started on this and", "Parou antes de terminar esta mensagem. O bot parou de trabalhar."]];
+    await until(async () => assert.deepEqual(await stopped(), both));
+    assert.equal((await client.messages("ch_nino")).at(-1).failure, "stopped");
+    await page.reload();
+    await until(async () => assert.deepEqual(await stopped(), both));
+  },
+
+  async "how a request ended stays where the bot asked, after a reload too"({ open, client }) {
+    const page = await open("ch_nino");
+    await say(page, "antes");
+    await page.getByText(answerTo("antes")).first().waitFor();
+    await say(page, "ask");
+    await page.getByRole("log").getByRole("button", { name: "Negar", exact: true }).click();
+    await page.getByRole("log").getByText("You said no.").waitFor();
+    await say(page, "depois");
+    await page.getByRole("log").getByText(answerTo("depois")).waitFor();
+    const held = await showsWhatIsHeld(page, client, "ch_nino");
+    const asked = held.find((m) => m.text === "ask").messageId;
+    const line = [[asked, "Você negou", "Posso rodar este comando?"]];
+    assert.deepEqual((await shown(page)).ended, line);
+    const kept = await client.ask({ type: "readEndedRequests", channelId: ChannelId("ch_nino") });
+    assert.deepEqual(kept.requests.map(({ request, resolution }) => [request.kind, request.place, resolution.by]), [["runCommand", { after: asked }, "client"]]);
+    await page.reload();
+    await until(async () => assert.deepEqual((await shown(page)).ended, line));
+    // Another client of the owner reads the same line, and that the answer was not its own.
+    const other = await open("ch_nino");
+    await until(async () => assert.deepEqual((await shown(other)).ended, [[asked, "Você negou em outro aparelho", "Posso rodar este comando?"]]));
+  },
+
+  async "a service that goes silent is noticed within the contract's bound"({ open, wire }) {
+    const page = await open("ch_nino");
+    await until(async () => assert.equal((await shown(page)).banner, null));
+    const pings = () => traffic.get(page).sent.filter((f) => f.command.type === "ping").length;
+    const before = pings();
+    // The page's bytes still go, no socket closes, and no command of the owner waits.
+    wire.loses = "toPage";
+    const since = Date.now();
+    const bound = PING_AFTER_MS + GIVE_UP_AFTER_MS;
+    await until(async () => assert.equal((await shown(page)).banner, "Sem conexão. Tentando de novo…"), bound + SLACK);
+    const took = Date.now() - since;
+    console.log(`     a silent service was noticed in ${(took / 1000).toFixed(1)} s, of ${bound / 1000} s`);
+    assert.ok(took <= bound + SLACK, `it took ${took} ms`);
+    assert.equal(pings() - before, 1);
+    wire.mayFail = true;
+    wire.mend();
+    wire.drop(); // the connection it was making in the silence
+    await until(async () => assert.equal((await shown(page)).banner, null));
+  },
+
+  async "a full space is said, with what it stopped, and the owner still writes"({ open, service, wire }) {
+    wire.mayFail = true;
+    await service.end("SIGTERM");
+    service.configure({ storedBytes: 300_000 });
+    await service.start();
+    wire.to = service.port;
+    const second = await Client.connect(service.port);
+    const page = await open("ch_nino");
+    assert.equal((await shown(page)).full, false);
+    // Nino writes small pieces for a minute. What Lola writes meanwhile fills the space.
+    await say(page, "flood");
+    await page.getByText("0123456789ab").first().waitFor();
+    for (let i = 0; i < 25; i++) await second.post("ch_lola", "long");
+    const says = async (who) => {
+      const { full, messages } = await shown(who);
+      assert.deepEqual([full, messages.find(([, text]) => text?.startsWith("0123456789ab"))?.[2]], [true, "Parou antes de terminar esta mensagem. O espaço está cheio."]);
+    };
+    await until(() => says(page));
+    assert.equal((await second.state()).spaceFull, true);
+    await page.reload();
+    await until(() => says(page));
+    await say(page, "ainda escrevo");
+    await until(async () => assert.equal((await second.messages("ch_nino")).at(-1).text, "ainda escrevo"));
   },
 
   async "a dropped socket loses nothing and doubles nothing"({ open, client, wire }) {
@@ -399,7 +514,7 @@ const flows = {
     assert.equal(requests.length, 1);
     // Nobody writes it any more.
     const stopped = messages.find(([, text]) => text?.startsWith("Let me think"));
-    assert.equal(stopped[2], "Parou antes de terminar esta mensagem.");
+    assert.equal(stopped[2], "Parou antes de terminar esta mensagem. O serviço parou e começou de novo.");
   },
 
   async "reading moves the marker, and it stays"({ open, client }) {
@@ -457,8 +572,8 @@ async function run(browser, name, flow, folder) {
   const service = new Service(folder, [`http://127.0.0.1:${appPort}`]);
   const pages = [];
   const errors = [];
-  const newPage = async () => {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "pt-BR", timezoneId: "America/Sao_Paulo" });
+  const newPage = async (sameBrowserAs) => {
+    const context = sameBrowserAs ?? (await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "pt-BR", timezoneId: "America/Sao_Paulo" }));
     context.setDefaultTimeout(WITHIN);
     const page = await context.newPage();
     pages.push(page);
