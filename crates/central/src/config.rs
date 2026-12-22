@@ -13,6 +13,10 @@ use std::path::{Path, PathBuf};
 
 /// The file, as JSON. A field this build does not know is refused, so a misspelled one is not
 /// silently without effect.
+///
+/// The service refuses a file others could read or replace. Make it in a folder of its own, of
+/// mode 0700, and give it mode 0600: in a folder of mode 0755, what `mkdir` makes by default, it is
+/// refused whatever its own mode is.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Config {

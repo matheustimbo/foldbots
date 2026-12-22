@@ -285,6 +285,38 @@ async fn a_bot_that_writes_without_end_fills_the_space_and_no_more() {
     world.wrote("later", 0, "Room again").await;
 }
 
+#[tokio::test]
+async fn a_full_space_takes_text_again_once_pages_are_free_in_it() {
+    let limits = Limits {
+        stored_bytes: 1 << 20,
+        reports_per_second: 100_000,
+        ..Limits::default()
+    };
+    let mut world = World::with(seed(), limits, Timing::default()).await;
+    let piece = "x".repeat(MESSAGE_TEXT_MAX);
+    let mut taken = 0;
+    while world
+        .report(piece_of(&format!("m{taken}"), 0, piece.as_str()))
+        .await
+        .is_ok()
+    {
+        world.finished(&format!("m{taken}")).await;
+        taken += 1;
+        assert!(taken < 200, "it never filled");
+    }
+    world.stop().await;
+    // What the service does itself past 10,000 events. The file keeps its size.
+    let full = on_disk(&world);
+    rusqlite::Connection::open(world.path())
+        .and_then(|sql| sql.execute("DELETE FROM events", []))
+        .expect("deleted");
+    assert_eq!(on_disk(&world), full);
+    world.start().await;
+    world.wrote("after", 0, &piece).await;
+    world.stop().await;
+    assert_eq!(on_disk(&world), full, "the free pages were not used");
+}
+
 // ---------- hostile text ----------
 
 #[tokio::test]

@@ -157,6 +157,36 @@ async fn a_name_that_was_made_to_lead_here_is_not_the_services() {
 }
 
 #[tokio::test]
+async fn a_request_that_names_two_hosts_is_turned_away() {
+    let world = World::new().await;
+    let port = world.addr().port();
+    // By hand: a client library sends one.
+    let answer = async |hosts: &[&str]| {
+        let hosts: String = hosts
+            .iter()
+            .map(|host| format!("Host: {host}:{port}\r\n"))
+            .collect();
+        let request = format!(
+            "GET / HTTP/1.1\r\n{hosts}Connection: Upgrade\r\nUpgrade: websocket\r\n\
+             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+             Sec-WebSocket-Protocol: {}\r\n\r\n",
+            protocols("web")
+        );
+        let mut stream = TcpStream::connect(world.addr()).await.expect("connected");
+        stream.write_all(request.as_bytes()).await.expect("sent");
+        let mut status = [0; 12];
+        soon(stream.read_exact(&mut status))
+            .await
+            .expect("answered");
+        String::from_utf8_lossy(&status).into_owned()
+    };
+    assert_eq!(answer(&["127.0.0.1"]).await, "HTTP/1.1 101");
+    for hosts in [["127.0.0.1", "evil.example"], ["127.0.0.1", "127.0.0.1"]] {
+        assert_eq!(answer(&hosts).await, "HTTP/1.1 403", "{hosts:?}");
+    }
+}
+
+#[tokio::test]
 async fn only_so_many_handshakes_wait_at_once() {
     let world = limited(Limits {
         handshakes: 4,

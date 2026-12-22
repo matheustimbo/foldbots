@@ -361,6 +361,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_client_that_takes_frames_is_not_the_one_cut_though_some_always_wait() {
+        let total = Total::new(100);
+        let (reads, deaf, other) = (total.outbox(100), total.outbox(100), total.outbox(100));
+        reads.push("x".repeat(30).into());
+        reads.push("x".repeat(30).into());
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        deaf.push("x".repeat(40).into());
+        // It has had something waiting for longer than the deaf one, and just took a frame.
+        let Next::Frame(frame) = reads.next().await else {
+            panic!("a frame waits");
+        };
+        reads.written(frame.len());
+        other.push("x".repeat(31).into());
+        assert!(deaf.lock().cut);
+        assert!(!reads.is_ending() && !other.is_ending());
+    }
+
+    #[tokio::test]
     async fn what_a_cut_connection_still_holds_costs_no_other_its_place() {
         let total = Total::new(100);
         let (slow, gone, other) = (total.outbox(100), total.outbox(100), total.outbox(100));

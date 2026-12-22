@@ -2,8 +2,9 @@
 //! (`crates/client-contract`, version 2) to the owner's clients over a WebSocket. The system that
 //! runs the bots stays behind a port ([`engine`]), so this crate names none.
 //!
-//! `foldbots-central` runs it over one configuration file ([`Config`]). [`lab`] is an engine with
-//! no model, for tests and for trying a client.
+//! `foldbots-central` runs it over one configuration file ([`Config`]), which must be its owner's
+//! alone (mode 0600) and in a folder that is too (0700): in one of mode 0755 it is refused.
+//! [`lab`] is an engine with no model, for tests and for trying a client.
 //!
 //! # It has no authentication yet
 //!
@@ -12,7 +13,9 @@
 //! every process of this machine that can reach the port can read the space and act as its owner.
 //! A browser's page connects only from an origin of the configuration, and only when it calls the
 //! service by a name of the loopback (`Host`), so a name someone made to lead here does not. That
-//! stops a web page, not a program, which can send any `Origin` or none.
+//! stops a web page, not a program, which can send any `Origin` or none. An Android emulator's
+//! own name for this machine, `10.0.2.2`, is not one of them and is refused: run
+//! `adb reverse tcp:<port> tcp:<port>`, and connect to `127.0.0.1:<port>` inside it.
 //!
 //! The key approval tokens are made with lies in the store, in plain bytes. The file is its
 //! owner's alone (mode 0600), and that is all that guards it: whoever can read the file can forge
@@ -72,7 +75,7 @@
 //! | Who a client is | Whoever holds its key: 22 to 128 characters of base64url that the client drew at random and keeps. The service stores the key's SHA-256, and gives the key a `clientId`. A bad key gets HTTP 400 |
 //! | Which origins connect | Those of the configuration, compared whole. Another, or two at once, gets HTTP 403. A client that sends none is not a browser, and may connect |
 //! | Versions served | From 2 up. A newer client is welcomed, and told the service speaks 2. A second `hello` is welcomed again |
-//! | A command before `hello` | `helloFirst`, for good under that id |
+//! | A command before `hello` | `helloFirst`. A resend under that id hears it again, after `hello` too, for as long as the id is remembered. A read is not remembered, so the same one sent after `hello` is answered |
 //! | What is wrong with a command, when several things are | `helloFirst`, then `invalid` for a short id, then `idReused`, then what the command itself finds. For an answer to a request: `notFound`, `requestEnded`, `unknownCommand` for an answer it does not know, `notOffered`, `notShown`, then `invalid` when the replies do not fit the questions |
 //! | How long a command id is remembered | 48 hours of the service running, up to 100,000 for one client. A read or a `hello` is not remembered: it changes nothing |
 //! | A client whose memory is full | It still reads, says `hello`, marks as read, dismisses the notice, and answers requests. None of these does more when it comes twice, so they apply without being remembered: an answer sent again finds `requestEnded` in place of `alreadyApplied`. A post and a new name are `busy`, until the oldest commands are forgotten |
@@ -127,9 +130,11 @@
 //! The store holds 4 GiB ([`Limits::stored_bytes`], `storedBytes` in the configuration), counted
 //! by SQLite's own count of pages in use, so counting costs nothing. At that bound a report that
 //! adds text, and a new request, are refused; the message being written ends as failed, with what
-//! it had. One report may go past the bound, by its own size. Clients read, answer and post as
-//! before: what the owner writes is not held to it. Nothing is deleted to make room. The log
-//! beside the file is not counted; it holds a few megabytes between two checkpoints.
+//! it had. One report may go past the bound, by about twice its size: the store keeps its text in
+//! the message and again in the event. The event is JSON, so text of control characters alone takes
+//! seven times its size, and the largest report about 2 MB. Clients read, answer and post as before:
+//! what the owner writes is not held to it. Nothing is deleted to make room. The log beside the file
+//! is not counted; it holds a few megabytes between two checkpoints.
 //!
 //! A program of this machine can draw many keys and hold all 64 connections, and so keep new
 //! clients out; those connected are still served. It can also fill the list of 1,000 known clients,
