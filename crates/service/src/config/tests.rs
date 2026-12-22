@@ -705,6 +705,17 @@ fn a_place_named_through_a_link_a_bot_can_change_refuses_the_whole_file() {
             );
         }
     }
+    // No bot writes in a read-only path, so a link there refuses the bot it names alone.
+    link("shown-leaf", "apart");
+    let shown = lab.root.join("shown");
+    std::fs::create_dir(&shown).unwrap();
+    std::fs::rename(lab.root.join("shown-leaf"), shown.join("leaf")).unwrap();
+    let mut bots = vec![a.clone(), b.clone()];
+    bots[0]["launch"]["read_only"] = json!([shown]);
+    bots[1]["launch"]["project"] = json!(shown.join("leaf"));
+    let config = lab.load(&lab.file(bots)).unwrap();
+    assert_eq!(config.bots.len(), 1, "{:?}", config.refused);
+    assert_eq!(config.refused[0].bot, "b");
     // The control: the same folders with no link of a bot's on the way.
     let mut b = b;
     b["launch"]["project"] = json!(lab.root.join("apart"));

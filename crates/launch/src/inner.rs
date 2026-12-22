@@ -442,12 +442,14 @@ pub fn eventually(deadline: Instant, mut check: impl FnMut() -> bool) -> bool {
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 
-    use std::process::Command;
+    use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicI32, AtomicU32};
+    use std::time::Duration;
 
-    use super::{Ended, Input, Plan, jail_command, namespaces, run_jail};
+    use super::{Ended, Input, Plan, jail_command, namespaces, run_jail, watch};
     use crate::args::Own;
     use crate::input::Filter;
+    use crate::pump::Pump;
 
     fn plan(launcher_namespaces: Vec<String>, jail: &[&str]) -> Plan {
         Plan {
@@ -483,6 +485,48 @@ mod tests {
             .apart(&own)
             .expect("namespaces of its own");
         assert!(plan(Vec::new(), &[]).apart(&own).is_err(), "none named");
+    }
+
+    /// One line outside the table, and word of when it was read to its end.
+    struct OneLine(std::io::Cursor<&'static [u8]>, std::sync::mpsc::Sender<()>);
+
+    impl std::io::Read for OneLine {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(into)
+        }
+    }
+
+    impl Drop for OneLine {
+        fn drop(&mut self) {
+            let _ = self.1.send(());
+        }
+    }
+
+    /// A provider that ends by itself as its line is refused hides nothing: the run ended for the
+    /// refusal, not with the provider's own status.
+    #[test]
+    fn a_refusal_stands_when_the_provider_ended_first() {
+        let mut provider = Command::new("/usr/bin/true")
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("a provider");
+        let pipe = provider.stdin.take().expect("its pipe");
+        provider.wait().expect("its end");
+        let mut daemon = Command::new("/usr/bin/sleep")
+            .arg("60")
+            .spawn()
+            .expect("a filter");
+        let (read, done) = std::sync::mpsc::channel();
+        let line = move || OneLine(std::io::Cursor::new(b"{}\n"), read);
+        let pump = Pump::start(line, pipe, Filter::default()).expect("a pump");
+        done.recv_timeout(Duration::from_secs(30))
+            .expect("the line read");
+        // The thread says why right after it let the input go.
+        std::thread::sleep(Duration::from_millis(300));
+        let ended = watch(&mut provider, &mut daemon, pump);
+        let _ = daemon.kill();
+        let _ = daemon.wait();
+        assert!(matches!(ended, Ok((Ended::Refused(_), Some(_)))));
     }
 
     #[test]

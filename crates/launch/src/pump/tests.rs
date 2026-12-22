@@ -71,6 +71,31 @@ fn each_line_passes_written_again_however_it_arrives() {
     }
 }
 
+/// Reads as `R` does, each read cut by a signal once first.
+struct Cut<R>(R, bool);
+
+impl<R: Read> Read for Cut<R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        self.1 = !self.1;
+        match self.1 {
+            true => Err(io::ErrorKind::Interrupted.into()),
+            false => self.0.read(into),
+        }
+    }
+}
+
+/// A signal that cuts a read loses no line and ends no run.
+#[test]
+fn a_read_cut_by_a_signal_goes_on() {
+    let input = Pieces(io::Cursor::new(text(&[OPENS, SERVERS])), 7);
+    let (mut pump, mut provider) = start(Cut(input, false));
+    // Before the provider reads: a refusal would keep its pipe open. The input's end answers too.
+    assert!(pump.refused(Duration::from_secs(30)).is_none());
+    let mut got = String::new();
+    provider.read_to_string(&mut got).unwrap();
+    assert_eq!(got.lines().count(), 2, "{got}");
+}
+
 #[test]
 fn a_last_line_that_is_not_ended_does_not_pass() {
     let mut input = text(&[OPENS]);

@@ -421,8 +421,8 @@ fn work_tree(info: &[u8], base: &Path, place: &Place, trees: WorkTrees) -> Resul
     }
     let mounts = launch::mounts::points_within(info, base);
     for point in mounts.iter().filter(|point| *point != base) {
-        if path.starts_with(point)
-            || point.starts_with(path)
+        // On disk, a mount on the way to it holds it, as one that shows a folder above it does.
+        if point.starts_with(path)
             || launch::mounts::one_inside_the_other(info, point, path).map_err(|e| e.0)?
         {
             return Err(format!(

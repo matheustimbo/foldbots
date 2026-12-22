@@ -1751,6 +1751,10 @@ fn a_password_with_a_cut_in_an_address_is_remembered() {
             }
         }
     }
+    // The user of such an address is a credential as its password is.
+    let address = format!("https://{SECRET}:p;w@a-host.example/");
+    let list = json!({"x": {"args": [address]}});
+    assert!(came_back(&mut after(list), &prompt(json!(SECRET))));
     // One too short to be told alone is told with the address around it.
     let short = "https://app:p;w@a-host.example/";
     let list = json!({"x": {"args": [short]}});
@@ -1849,6 +1853,8 @@ fn the_path_and_the_variable_of_a_key_are_not_remembered() {
             json!({"env": [format!("{upper}={value}")]}),
             json!({"env": {"A_OPTIONS": format!("-v --{name} {value} -x")}}),
             json!({"env": {"A_OPTIONS": format!("-v --{name}={value}")}}),
+            json!({"env": {"A_OPTIONS": format!("-v --{name} \"{value}\" -x")}}),
+            json!({"env": {"A_OPTIONS": format!("-v --{name}='{value}'")}}),
         ] {
             let mut filter = after(json!({"x": server}));
             assert!(!came_back(&mut filter, &prompt(json!(value))), "{server}");
@@ -1864,6 +1870,7 @@ fn the_path_and_the_variable_of_a_key_are_not_remembered() {
         ("ssh-key", "/home/u/x y/a-long-name"),
         ("api-key", "AKIAIOSFODNN7EXAMPLE"),
         ("api-key", "SOME_WORDS_IN_CAPITALS"),
+        ("api-key", "ONEWORDTHATENDSINKEY"),
         ("api-key", "anthropic_api_key"),
         ("api-key", "_ANTHROPIC__API_KEY"),
         // Not a key alone.
