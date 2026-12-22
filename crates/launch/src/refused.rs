@@ -6,7 +6,7 @@
 //! At most [`KEPT`] stay while no one takes them, and a few more when several launchers write at
 //! once. To make room for one, the oldest refused session goes, since the next one refused says the
 //! same. Only when there is none does the oldest of the rest go: why a run ended is told nowhere
-//! else. A session refused when all the others are runs is only said on standard error.
+//! else. A session refused when no session's place is left to take is only said on standard error.
 //!
 //! The provider shares the launcher's standard error and can write the same words there. This
 //! folder it cannot reach: the jail never shows the launcher's folder. The reason holds no value of
@@ -115,7 +115,8 @@ fn room(dir: &Path, what: What) -> std::io::Result<bool> {
     }
     let is_session = |path: &PathBuf| one(path).is_ok_and(|r| r.what == What::Session);
     let (sessions, rest): (Vec<_>, Vec<_>) = kept.into_iter().partition(is_session);
-    if sessions.is_empty() && what == What::Session {
+    // More than one place is missing when others wrote at once.
+    if what == What::Session && sessions.len() < over {
         return Ok(false);
     }
     for path in sessions.into_iter().chain(rest).take(over) {
@@ -297,6 +298,16 @@ mod tests {
         assert_eq!((kept(What::Run), kept(What::Session)), (KEPT, 0));
         write(&dir, What::Session, "another one is open").unwrap();
         assert_eq!((kept(What::Run), kept(What::Session)), (KEPT, 0));
+        // One too many, as when a run and a session are written at once: the next session would
+        // need two places, and there is one it may take.
+        let other = lab.path().join("other");
+        write(&other, What::Session, "written at once").unwrap();
+        let (session, _) = read(&other).unwrap().remove(0);
+        std::fs::rename(&session, dir.join(session.file_name().unwrap())).unwrap();
+        for _ in 0..3 {
+            write(&dir, What::Session, "another one is open").unwrap();
+            assert_eq!(kept(What::Run), KEPT);
+        }
         assert_eq!(records(&dir)[0].reason, "the oldest of all");
     }
 
