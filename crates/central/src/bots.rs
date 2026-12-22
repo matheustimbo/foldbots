@@ -11,6 +11,7 @@ use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use std::fmt;
 use std::marker::PhantomData;
+use std::ops::RangeInclusive;
 
 /// The most characters of a bot's id. The node service, whose file names the same bot, takes no
 /// longer one.
@@ -118,9 +119,26 @@ impl TryFrom<Vec<DeclaredBot>> for Bots {
     }
 }
 
-/// One line that shows as it is written: no control character either, which a terminal could obey.
+/// The characters that reorder the text around them, as the contract names them for what an owner
+/// approves, and two of no width, U+200B and U+FEFF.
+const HIDING: [RangeInclusive<char>; 6] = [
+    '\u{61C}'..='\u{61C}',
+    '\u{200B}'..='\u{200B}',
+    '\u{200E}'..='\u{200F}',
+    '\u{202A}'..='\u{202E}',
+    '\u{2066}'..='\u{2069}',
+    '\u{FEFF}'..='\u{FEFF}',
+];
+
+/// No control character but a line feed, since a terminal could obey one, and none of [`HIDING`]. It is
+/// not all that shows nothing: U+200D, which joins emoji, is taken, and so are rarer ones such as U+2060.
+fn is_plain(text: &str) -> bool {
+    let bad = |c: char| (c.is_control() && c != '\n') || HIDING.iter().any(|r| r.contains(&c));
+    !text.chars().any(bad)
+}
+
 fn is_label(text: &str) -> bool {
-    is_one_line(text) && !text.chars().any(char::is_control)
+    is_one_line(text) && is_plain(text)
 }
 
 fn wrong_with(bot: &DeclaredBot) -> Option<&'static str> {
@@ -136,12 +154,15 @@ fn wrong_with(bot: &DeclaredBot) -> Option<&'static str> {
         ),
         (
             !is_label(&bot.name),
-            "its `name` is blank, or holds a line break or another control character",
+            "its `name` is blank, or holds a line break, a control character, or one that hides or reorders text",
         ),
-        (is_blank(&bot.role), "its `role` is blank"),
+        (
+            is_blank(&bot.role) || !is_plain(&bot.role),
+            "its `role` is blank, or holds a control character, or one that hides or reorders text",
+        ),
         (
             bot.job.as_ref().is_some_and(|job| !is_label(job)),
-            "its `job` is blank, or holds a line break or another control character",
+            "its `job` is blank, or holds a line break, a control character, or one that hides or reorders text",
         ),
         (
             matches!(look.shape, Shape::Unknown(_)),

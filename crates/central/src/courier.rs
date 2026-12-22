@@ -6,9 +6,9 @@ use crate::limits::Bucket;
 use client_contract::bounds::ID_MAX;
 use client_contract::{BotId, ChannelId};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-use tokio::sync::{Mutex, Semaphore, oneshot};
+use tokio::sync::{Semaphore, oneshot};
 
 /// Where an engine reports what its bots do. Clones share one service.
 #[derive(Clone)]
@@ -17,11 +17,12 @@ pub struct Reports {
     bots: Arc<HashMap<BotId, Gate>>,
 }
 
-/// What one bot may have in flight. A bot past it waits, and no other does.
+/// What one bot may have in flight. A bot past it waits, and no other does. It keeps no order: of
+/// several reports in flight, the rate may hold back one that came first.
 struct Gate {
     room: Arc<Semaphore>,
-    /// Whoever holds it is the next to be queued, so a bot's reports and questions are queued in the
-    /// order they came, also while the rate holds one back.
+    /// Not tokio's lock: that one is handed to whoever waited longest, and a caller that left its
+    /// future unpolled would keep it from every other for good.
     rate: Mutex<Bucket>,
 }
 
@@ -46,11 +47,14 @@ impl Reports {
 
     /// Reports what a bot did. `Ok` means the service recorded it, for good.
     ///
-    /// Waits while the bot is past its rate or its reports in flight. An engine sends a bot's
-    /// reports in order, each after the one before it was answered. A report sent again, because
-    /// its answer was lost, changes nothing the second time. An engine that stops waiting for the
-    /// answer takes nothing back: a report that was queued is recorded, and holds its place among
-    /// those in flight until then.
+    /// Waits while the bot is past its rate or its reports in flight. **An engine sends a bot's reports
+    /// one at a time, each after the one before it was answered**: of several at once, any may come
+    /// first. A report sent again, because its answer was lost, changes nothing the second time.
+    ///
+    /// **Carry each report to its end, or drop it.** One that is dropped was recorded, will be, or never
+    /// is: send it again, or ask with [`message`](Self::message). One that is set aside, neither polled
+    /// nor dropped, may hold its place among the 16 in flight (`reports_in_flight`), and once 16 do, the
+    /// bot's next call waits for one of them.
     pub async fn report(&self, bot: &BotId, report: Report) -> Result<(), Refused> {
         let gate = self.bots.get(bot).ok_or(Refused::Unknown)?;
         let place = gate
@@ -59,8 +63,9 @@ impl Reports {
             .acquire_owned()
             .await
             .map_err(|_| Refused::Unavailable)?;
-        let mut turn = gate.rate.lock().await;
-        let wait = turn.take(1.0);
+        // Only now, with a place: a report dropped while it waited for one costs nothing of the rate.
+        let rate = gate.rate.lock();
+        let wait = rate.unwrap_or_else(PoisonError::into_inner).take(1.0);
         tokio::time::sleep(wait).await;
         let report = self.within_size(report)?;
         let (answer, answered) = oneshot::channel();
@@ -69,7 +74,6 @@ impl Reports {
             .queue
             .push(Lane::Bot(bot.clone()), job)
             .map_err(|_| Refused::Unavailable)?;
-        drop(turn);
         answered.await.unwrap_or(Err(Refused::Unavailable))
     }
 
@@ -86,8 +90,10 @@ impl Reports {
 
     /// Where the message a bot writes under `key` stands. It changes nothing and does not count in
     /// the bot's rate, so an engine that starts can ask it of every message it finds, and send only
-    /// what is missing. It waits behind the reports the bot has in flight, one that the rate holds back
-    /// included, and counts among them.
+    /// what is missing. It counts among the bot's reports in flight, and waits behind those already
+    /// queued, also ones the engine stopped waiting for. A report that the rate still holds back may
+    /// come after it. So an engine that asks while a report of the same bot has no answer races with
+    /// itself: it first carries that report to its end, or drops it.
     ///
     /// [`Refused::Unknown`] when the engine hears nothing of the bot, [`Refused::Unavailable`] when
     /// the service cannot say now.
@@ -97,10 +103,8 @@ impl Reports {
         let place = room.map_err(|_| Refused::Unavailable)?;
         let (answer, answered) = oneshot::channel();
         let job = Job::Written(bot.clone(), key.clone(), place, answer);
-        let turn = gate.rate.lock().await;
         let queued = self.shared.queue.push(Lane::Bot(bot.clone()), job);
         queued.map_err(|_| Refused::Unavailable)?;
-        drop(turn);
         answered.await.map_err(|_| Refused::Unavailable)
     }
 

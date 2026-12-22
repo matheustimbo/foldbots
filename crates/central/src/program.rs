@@ -41,7 +41,10 @@ pub struct Setup {
 /// wait: work that goes on beside the deliveries belongs in a task it spawns.
 ///
 /// **`prepare` runs before the store is locked**, so it runs in a second process over the same file too,
-/// which only then stops. It must do nothing to what the engine runs: read, connect, and no more.
+/// which only then stops. The start can be refused after it for other reasons too: a file that forgot
+/// its `bots` gives `prepare` an empty list, and is refused once the store is read. So it must do nothing
+/// to what the engine runs, and turn nothing off because a bot is not on the list: read, connect, and
+/// no more.
 ///
 /// ```no_run
 /// # use central::engine::{Delivery, Engine, EngineError};
@@ -89,7 +92,14 @@ where
             made = prepare(Setup { section, bots }) => made.map_err(Into::into)?,
             () = told.wait() => return Ok(()),
         };
-        let central = start(config, None, None, make).await?;
+        let central = start(config, None, None, make).await.map_err(|e| {
+            // The one program that has the flag, and it gives this name.
+            if e.is::<NoList>() && name == "foldbots-central" {
+                format!("{e}. A space the lab made goes on with `--lab`").into()
+            } else {
+                e
+            }
+        })?;
         until_told(central, told).await
     })
 }
@@ -139,7 +149,11 @@ impl Told {
     }
 }
 
-const NO_LIST: &str = "the configuration has no `bots`, and the space has bots. To let every one of them go, write `\"bots\": []`: they are paused, and keep their history. A space the lab made goes on with `--lab`";
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "the configuration has no `bots`, and the space has bots: put the list back. To let every one of them go, write `\"bots\": []`: they are paused, and keep their history"
+)]
+struct NoList;
 
 /// Starts the service the configuration asks for. A new store starts as `seed`, or empty. With a
 /// `seed`, a configuration without `bots` leaves those of the space as they are. Without one it is
@@ -156,7 +170,7 @@ pub(crate) async fn start<E: Engine>(
     let mut store = Store::open(&config.store, Clock::system())?;
     if config.bots.is_none() && seed.is_none() {
         if store.has_bots()? {
-            return Err(NO_LIST.into());
+            return Err(NoList.into());
         }
         config.bots = Some(Bots::default());
     }

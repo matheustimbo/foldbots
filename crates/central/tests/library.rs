@@ -201,6 +201,22 @@ async fn an_engine_that_refuses_its_section_stops_the_program_before_the_store()
 }
 
 #[tokio::test]
+async fn a_forgotten_list_is_refused_with_no_word_of_a_flag_the_program_does_not_have() {
+    let install = install(json!({ "start": "now" }));
+    let config = std::fs::read_to_string(install.config()).expect("the file");
+    let mut service = install.start(&[]).await;
+    service.signal(Signal::TERM);
+    assert!(soon(service.child.wait()).await.expect("ended").success());
+    let mut config: serde_json::Value = serde_json::from_str(&config).expect("json");
+    config.as_object_mut().expect("json").remove("bots");
+    install.write_config(&config.to_string(), 0o600);
+    let (status, said) = ended(spawn(&install)).await;
+    assert_eq!(status, Some(1), "{said}");
+    assert!(said.contains("put the list back"), "{said}");
+    assert!(!said.contains("--lab"), "{said}");
+}
+
+#[tokio::test]
 async fn a_program_whose_engine_is_never_prepared_stops_when_told() {
     let install = install(json!({ "start": "never" }));
     let mut child = spawn(&install);

@@ -44,7 +44,8 @@ pub struct Config {
     pub machine: Text<NAME_MAX>,
     /// The bots of the space. The file is the truth: each start gives every bot what the file says
     /// of it, over a name it got in the app, and pauses one the file no longer names. May be left out
-    /// only while the space has no bots.
+    /// only while the space has no bots, or with `foldbots-central --lab`, which then leaves them as
+    /// they are.
     #[serde(default, deserialize_with = "written")]
     pub bots: Option<Bots>,
     /// What the engine is to know. The service passes it on and does not read it.
@@ -201,6 +202,11 @@ mod tests {
         assert_eq!(found, [("lia", Some("Code")), ("Max-2_", None)]);
         let given: serde_json::Value = serde_json::from_str(section).expect("json");
         assert_eq!(config.engine.into_value(), given);
+        // What joins an emoji shows, and a role may have more than one line.
+        let shown = LIA
+            .replace("\"Lia\"", "\"Lia 👩\u{200d}💻\"")
+            .replace("\"Helps\"", "\"Helps\\nwith tests\"");
+        read_with(&format!(r#""bots":[{shown}]"#)).expect("a good file");
         // No bots at all is a list too.
         let none = read_with(r#""bots":[]"#).expect("a good file").bots;
         assert_eq!(none, Some(Bots::default()));
@@ -276,6 +282,13 @@ mod tests {
             (name("\"SECRET\\u0000\""), "bot 2 of `bots`: its `name`"),
             (name(&long(35)), "expected at most 40"),
             (role("\"\""), "bot 2 of `bots`: its `role` is blank"),
+            (role("\"SECRET\\u001b[2J\""), "bot 2 of `bots`: its `role`"),
+            (role("\"SECRET\\u202e\""), "bot 2 of `bots`: its `role`"),
+            (name("\"SECRET\\u202e\""), "bot 2 of `bots`: its `name`"),
+            (name("\"SECRET\\u2066\""), "bot 2 of `bots`: its `name`"),
+            (name("\"\\u200b\""), "bot 2 of `bots`: its `name`"),
+            (name("\"SECRET\\ufeff\""), "bot 2 of `bots`: its `name`"),
+            (job("\"SECRET\\u200b\""), "bot 2 of `bots`: its `job`"),
             (role(&long(115)), "expected at most 120"),
             (job("\"\""), "bot 2 of `bots`: its `job`"),
             (job("\"SECRET\\nb\""), "bot 2 of `bots`: its `job`"),

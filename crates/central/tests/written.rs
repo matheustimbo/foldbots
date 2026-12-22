@@ -86,6 +86,8 @@ async fn the_answer_says_where_a_message_stands() {
     assert_eq!(nobodys, Err(Refused::Unknown));
 
     world.wrote("e", 0, "cut").await;
+    let full = "f".repeat(MESSAGE_TEXT_MAX);
+    world.wrote("f", 0, &full).await;
     let reports = world.reports();
     world.stop().await;
     let late = soon(reports.message(&bento(), &key("a"))).await;
@@ -93,6 +95,11 @@ async fn the_answer_says_where_a_message_stands() {
     world.start().await;
     assert_eq!(
         asked(&world, "e").await,
+        failed(FailureReason::ServiceRestarted)
+    );
+    // A message that was full when it was cut is not among those that are whole.
+    assert_eq!(
+        asked(&world, "f").await,
         failed(FailureReason::ServiceRestarted)
     );
     assert_eq!(asked(&world, "a").await, Ok(Written::Finished));
@@ -149,8 +156,58 @@ async fn an_engine_that_gave_up_on_its_reports_hears_what_they_did() {
     assert_eq!(soon(asks).await, Ok(Written::Writing { have: 3 }));
 }
 
+/// Polls `call` once and leaves it as it is, as a `select!` does whose other arm is ready.
+async fn set_aside<T>(call: &mut (impl Future<Output = T> + Unpin)) {
+    tokio::select! {
+        biased;
+        _ = call => panic!("it ended at once"),
+        () = std::future::ready(()) => {}
+    }
+}
+
 #[tokio::test]
-async fn asking_waits_for_a_report_that_the_rate_holds_back() {
+async fn a_report_set_aside_stops_no_other_call_of_its_bot() {
+    let world = World::new().await;
+    let reports = world.reports();
+    let (bento, a) = (bento(), key("a"));
+    let mut first = std::pin::pin!(reports.report(&bento, piece_of("a", 0, "x")));
+    set_aside(&mut first).await;
+    let within = Duration::from_secs(5);
+    let asked = tokio::time::timeout(within, reports.message(&bento, &a)).await;
+    assert_eq!(asked, Ok(Ok(Written::NotHeld)));
+    let other = tokio::spawn({
+        let (reports, bento) = (reports.clone(), bento.clone());
+        async move { reports.report(&bento, piece_of("b", 0, "y")).await }
+    });
+    let taken = tokio::time::timeout(within, other).await;
+    assert_eq!(taken.expect("it waits").expect("joined"), Ok(()));
+    // Taken up again, it goes on.
+    assert_eq!(soon(first).await, Ok(()));
+    let held = soon(reports.message(&bento, &a)).await;
+    assert_eq!(held, Ok(Written::Writing { have: 1 }));
+}
+
+#[tokio::test]
+async fn a_report_set_aside_keeps_its_place_until_it_is_dropped() {
+    let limits = Limits {
+        reports_in_flight: 1,
+        ..Limits::default()
+    };
+    let world = World::with(seed(), limits, Timing::default()).await;
+    let reports = world.reports();
+    let (bento, a) = (bento(), key("a"));
+    let mut first = Box::pin(reports.report(&bento, piece_of("a", 0, "x")));
+    set_aside(&mut first).await;
+    let mut asks = std::pin::pin!(reports.message(&bento, &a));
+    let early = tokio::time::timeout(Duration::from_millis(50), &mut asks).await;
+    assert!(early.is_err(), "two in flight: {early:?}");
+    drop(first);
+    // It was dropped before it was queued, so nothing of it was recorded.
+    assert_eq!(soon(asks).await, Ok(Written::NotHeld));
+}
+
+#[tokio::test]
+async fn a_question_may_come_before_a_report_that_the_rate_holds_back() {
     let limits = Limits {
         reports_per_second: 2,
         ..Limits::default()
@@ -158,7 +215,6 @@ async fn asking_waits_for_a_report_that_the_rate_holds_back() {
     let world = World::with(seed(), limits, Timing::default()).await;
     world.wrote("a", 0, "x").await;
     world.wrote("a", 1, "y").await;
-    // The next one waits for half a second.
     let (bento, a) = (bento(), key("a"));
     let reports = world.reports();
     let (taken, held) = tokio::join!(
@@ -167,7 +223,29 @@ async fn asking_waits_for_a_report_that_the_rate_holds_back() {
         reports.message(&bento, &a),
     );
     assert_eq!(taken, Ok(()));
+    assert_eq!(held, Ok(Written::Writing { have: 2 }));
+    let held = soon(reports.message(&bento, &a)).await;
     assert_eq!(held, Ok(Written::Writing { have: 3 }));
+}
+
+#[tokio::test]
+async fn reports_given_up_before_they_had_a_place_cost_the_bot_nothing_of_its_rate() {
+    let limits = Limits {
+        reports_in_flight: 1,
+        reports_per_second: 2,
+        ..Limits::default()
+    };
+    let world = World::with(seed(), limits, Timing::default()).await;
+    let mut first = Box::pin(world.report(piece_of("a", 0, "x")));
+    set_aside(&mut first).await;
+    for _ in 0..200 {
+        set_aside(&mut Box::pin(world.report(piece_of("a", 0, "x")))).await;
+    }
+    assert_eq!(soon(first).await, Ok(()));
+    let started = std::time::Instant::now();
+    world.wrote("a", 1, "y").await;
+    // At the bot's rate the 200 would take 100 seconds.
+    assert!(started.elapsed().as_secs() < 50, "they were counted");
 }
 
 #[tokio::test]

@@ -272,7 +272,8 @@ pub enum Ended {
 pub enum Written {
     /// The service holds nothing under the key. No client saw any of it.
     NotHeld,
-    /// It is being written. The next piece starts at `have`, in code points of the whole text.
+    /// It is being written. The next piece starts at `have`, in Unicode code points from the start of
+    /// what was written under this key.
     Writing { have: u64 },
     /// It finished, and the owner has it whole.
     Finished,
@@ -282,14 +283,24 @@ pub enum Written {
     /// not the bot, so the engine may still have the rest. A text longer than one message holds
     /// is several of them, and only the last was cut: the first `whole` code points stand in messages
     /// that are complete. So the engine sends the text **from `whole` on**, under another key, where
-    /// its offsets start from 0 again. All of the text would be there twice.
+    /// its offsets start from 0 again. All of the text would be there twice. The message that was cut
+    /// is not in `whole`, not even when it was full: the owner sees it as failed, and then its text again.
     ///
-    /// What it sends again can be cut too, and `whole` then counts from where that key began. So the
-    /// keys are a chain that the engine makes the same way at each start, such as `k`, `k.2`, `k.3`. It
-    /// asks each in turn, leaving out `whole` more each time, until one is
-    /// [`Finished`](Self::Finished), and nothing is missing, or [`NotHeld`](Self::NotHeld), and the rest
-    /// goes under it. With `k.2` every time, the second cut loses the rest: that key has ended
+    /// What it sends again can be cut too. So the keys are a chain that the engine makes the same way at
+    /// each start, such as `k`, `k.2`, `k.3`, and it asks each in turn. The first answer of these ends
+    /// the chain:
+    ///
+    /// - [`NotHeld`](Self::NotHeld): the rest goes under this key.
+    /// - [`Finished`](Self::Finished): nothing is missing.
+    /// - `Failed` for any other reason, or for none that is known: the text ended there. Going on to the
+    ///   next key would show its end twice.
+    ///
+    /// Each `whole` counts code points from where its own key began, so the engine adds them up along
+    /// the chain. With `k.2` every time, the second cut loses the rest: that key has ended
     /// ([`Refused::Ended`]). With a key made at random, the text is there again at each start.
+    ///
+    /// A [`Key`] holds 64 bytes, so the engine leaves room for the suffix. The service sees nothing special in
+    /// `k.2`, so the engine gives no other message a key of that form.
     Failed {
         /// None when it failed under a version of the service that kept none.
         reason: Option<FailureReason>,

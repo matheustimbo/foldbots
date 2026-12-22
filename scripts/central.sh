@@ -70,7 +70,7 @@ on_exit() {
 }
 
 # The suite must not pass by running nothing: it lists at least this many tests.
-MIN_TESTS=217
+MIN_TESTS=221
 
 cargo test -q -p central --no-run
 LAB="$(mktemp -d "${TMPDIR:-/tmp}/foldbots-central.XXXXXX")"

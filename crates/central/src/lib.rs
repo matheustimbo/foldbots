@@ -54,9 +54,9 @@
 //! space has some. An empty list, `"bots": []`, lets every one go.
 //!
 //! A list that is wrong anywhere refuses the whole file: more than 50 bots; an `id` that is not 1 to 32
-//! ASCII letters, digits, `-` and `_`, or that two bots share with capitals set aside; a blank role; a
-//! name or a job that is blank or holds a line break or another control character; a part of a look
-//! that this build does not know; a field it does not know. The reason says which bot, by its place in
+//! ASCII letters, digits, `-` and `_`, or that two bots share with capitals set aside; a name, a role or
+//! a job that is blank, or holds a control character or one that hides or reorders text; a name or a job
+//! of two lines; a part of a look that this build does not know; a field it does not know. The reason says which bot, by its place in
 //! the list, or which line, and quotes nothing of the list.
 //!
 //! With `--lab` a file with no `bots` is taken, over a space with bots too: the lab plays every bot the

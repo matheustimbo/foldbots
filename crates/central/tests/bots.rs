@@ -194,12 +194,19 @@ async fn an_id_that_differs_from_a_held_one_only_in_its_capitals_changes_nothing
     assert_eq!(client.ask(post(&channel.0, "hello")).await, ACCEPTED);
     world.stop().await;
 
-    let mut options = Options::new(([127, 0, 0, 1], 0).into());
-    options.bots = Some(bots(json!([line("max", "Max"), line("LIA", "Changed")])));
-    let refused = serve(world.store(), options, |_| Hand::default()).await;
-    let why = refused.err().expect("a twin was made").to_string();
-    assert!(why.contains("bot 2 of `bots`"), "{why}");
-    assert!(!why.to_lowercase().contains("lia"), "{why}");
+    let twin = json!([line("max", "Max"), line("LIA", "Changed")]);
+    // The same once she left the file: she is still in the space.
+    for file in [json!([line("lia", "Lia")]), json!([])] {
+        world.bots = Some(bots(file));
+        world.start().await;
+        world.stop().await;
+        let mut options = Options::new(([127, 0, 0, 1], 0).into());
+        options.bots = Some(bots(twin.clone()));
+        let refused = serve(world.store(), options, |_| Hand::default()).await;
+        let why = refused.err().expect("a twin was made").to_string();
+        assert!(why.contains("bot 2 of `bots`"), "{why}");
+        assert!(!why.to_lowercase().contains("lia"), "{why}");
+    }
 
     world.start().await;
     let mut client = world.client("web").await;
@@ -357,7 +364,7 @@ async fn the_program_shows_the_bots_of_its_file_and_keeps_what_is_said_to_them()
     without.as_object_mut().expect("json").remove("bots");
     install.write_config(&without.to_string(), 0o600);
     let (ok, said) = install.refused(&[]).await;
-    for way_out in ["write `\"bots\": []`", "`--lab`"] {
+    for way_out in ["put the list back", "write `\"bots\": []`", "`--lab`"] {
         assert!(!ok && said.contains(way_out), "{said}");
     }
     let paused = r#"SELECT count(*) FROM bots WHERE activity = '"paused"'"#;
@@ -367,10 +374,13 @@ async fn the_program_shows_the_bots_of_its_file_and_keeps_what_is_said_to_them()
     install.write_config(&with, 0o600);
     assert_eq!(said_in_a_run(&install).await, "");
     write(&install, &json!([]));
-    let said = said_in_a_run(&install).await;
-    assert_eq!(said.lines().count(), 1, "{said}");
-    assert!(said.contains("does not name: 1."), "{said}");
-    assert!(!said.to_lowercase().contains("lia"), "{said}");
+    // At each start, and not only at the one that let them go.
+    for _ in 0..2 {
+        let said = said_in_a_run(&install).await;
+        assert_eq!(said.lines().count(), 1, "{said}");
+        assert!(said.contains("does not name: 1."), "{said}");
+        assert!(!said.to_lowercase().contains("lia"), "{said}");
+    }
 
     let service = install.start(&[]).await;
     let mut client = Client::connect(service.addr(), "web").await;
