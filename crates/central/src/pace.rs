@@ -6,6 +6,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, ready};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::watch;
 use tokio::time::Instant;
 
 /// When bytes last moved, each way.
@@ -60,14 +61,24 @@ pub(crate) struct Paced<S> {
     pace: Arc<Pace>,
     /// The last write had to wait.
     waits: bool,
+    stopped: watch::Receiver<bool>,
+    /// Called once, before the first write after the service began to stop.
+    at_stop: Option<fn(&S)>,
 }
 
 impl<S> Paced<S> {
-    pub fn new(stream: S, pace: Arc<Pace>) -> Self {
+    pub fn new(
+        stream: S,
+        pace: Arc<Pace>,
+        stopped: watch::Receiver<bool>,
+        at_stop: fn(&S),
+    ) -> Self {
         Self {
             stream,
             pace,
             waits: false,
+            stopped,
+            at_stop: Some(at_stop),
         }
     }
 
@@ -97,6 +108,11 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Paced<S> {
         cx: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
+        if *self.stopped.borrow()
+            && let Some(at_stop) = self.at_stop.take()
+        {
+            at_stop(&self.stream);
+        }
         let wrote = Pin::new(&mut self.stream).poll_write(cx, bytes);
         if self.waits && matches!(wrote, Poll::Ready(Ok(1..))) {
             self.pace.take();
@@ -126,7 +142,8 @@ mod tests {
         // Ten bytes fit between the two, as in a kernel's buffer.
         let (service, mut client) = tokio::io::duplex(10);
         let pace = Arc::new(Pace::default());
-        let mut service = Paced::new(service, pace.clone());
+        let (_stop, stopped) = watch::channel(false);
+        let mut service = Paced::new(service, pace.clone(), stopped, |_| ());
         let second = Duration::from_secs(1);
         let start = Instant::now();
         advance(second).await;

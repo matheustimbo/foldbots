@@ -34,6 +34,9 @@ pub struct Limits {
     /// How much of it may wait to be sent before the kernel takes more, on Linux. What is on its way
     /// to the client counts in the buffer alone.
     pub unsent_bytes: u32,
+    /// Bytes the service reads and drops from a client whose connection it closed, before it resets
+    /// it. One in the middle of a frame past the bound has the rest of that frame on the way.
+    pub read_after_close: usize,
     /// Commands remembered for one client. Past it, a new one that could take effect twice is
     /// answered `busy`. A read is not remembered.
     pub commands_remembered: usize,
@@ -79,6 +82,7 @@ impl Default for Limits {
             bytes_in_total: 64 << 20,
             kernel_bytes: 128 << 10,
             unsent_bytes: 16 << 10,
+            read_after_close: 2 * client_contract::bounds::FRAME_BYTES_MAX,
             commands_remembered: 100_000,
             clients_known: 1_000,
             page_messages: client_contract::bounds::PAGE_MAX,
@@ -112,14 +116,9 @@ pub struct Timing {
     pub ping_after: Duration,
     /// How long it then waits for a byte to move before it closes the connection as `silent`.
     pub give_up_after: Duration,
-    /// How long a client that took some of what waits for it may take over the next bytes. When too
-    /// much waits for all connections, the one that is the furthest past its time goes first.
+    /// How long a client may take no byte of what waits for it and still count as one that reads.
+    /// One that is told why its connection ends has this long too, and is then reset.
     pub takes_within: Duration,
-    /// How long one that took none of it yet has to begin.
-    pub starts_within: Duration,
-    /// How long a client that is told why its connection ends may take no byte of what is due to it,
-    /// before the service resets the connection.
-    pub close_stall: Duration,
     /// How long it may take over all of that, while it goes on taking bytes.
     pub close_within: Duration,
     /// How long the service takes over closing a connection whose client has nothing due: it left,
@@ -141,9 +140,7 @@ impl Default for Timing {
             tick: Duration::from_secs(10),
             ping_after: Duration::from_millis(SERVICE_PING_AFTER_MS.into()),
             give_up_after: Duration::from_millis(SERVICE_GIVE_UP_AFTER_MS.into()),
-            takes_within: Duration::from_secs(10),
-            starts_within: Duration::from_millis(500),
-            close_stall: Duration::from_secs(10),
+            takes_within: Duration::from_secs(30),
             close_within: Duration::from_secs(60),
             close_hurried: Duration::from_secs(2),
             delivery: Duration::from_secs(30),

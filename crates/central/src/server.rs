@@ -36,11 +36,9 @@ use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{Bytes, Error, Message, error::ProtocolError};
 use tokio_tungstenite::{WebSocketStream, accept_hdr_async_with_config};
 
-/// The most bytes the service reads on from a client it refused, or whose connection it closed,
-/// before it hangs up. A refused one has said nothing yet but its first commands. A client in the
-/// middle of a frame past the bound has the rest of that frame on the way.
+/// The most bytes the service reads on from a client it refused before it hangs up. That one has said
+/// nothing yet but its first commands.
 const REFUSED_READS: usize = 16 << 10;
-const CLOSED_READS: usize = 2 * FRAME_BYTES_MAX;
 
 /// How a service runs.
 pub struct Options {
@@ -346,6 +344,18 @@ fn bind(addr: SocketAddr, limits: &Limits) -> io::Result<TcpListener> {
     socket.listen(1_024)
 }
 
+/// Lifts the bound on what is not sent yet, so that the buffer alone bounds what the kernel takes. The
+/// service is leaving, and only what the kernel has can still arrive.
+fn let_kernel_take_all(stream: &TcpStream) {
+    // Refused only for a socket that is broken.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    socket2::SockRef::from(stream)
+        .set_tcp_notsent_lowat(u32::MAX)
+        .ok();
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let _ = stream;
+}
+
 async fn accept(listener: TcpListener, door: Arc<Door>) {
     let handshakes = Arc::new(Semaphore::new(door.shared.limits.handshakes));
     let mut stopped = door.stopped.clone();
@@ -377,7 +387,12 @@ async fn connection(stream: TcpStream, door: Arc<Door>, slot: OwnedSemaphorePerm
     // A refused write is an error the write itself reports.
     stream.set_nodelay(true).ok();
     let pace = Arc::new(Pace::default());
-    let stream = Paced::new(stream, pace.clone());
+    let stream = Paced::new(
+        stream,
+        pace.clone(),
+        door.stopped.clone(),
+        let_kernel_take_all,
+    );
     let mut verdict = None;
     #[allow(clippy::result_large_err)] // The type is the WebSocket library's.
     let judge = |request: &Request, mut response: Response| match door.judge(request) {
@@ -418,7 +433,7 @@ async fn connection(stream: TcpStream, door: Arc<Door>, slot: OwnedSemaphorePerm
                 let why = Ending::Closed(CloseReason::TooManyConnections);
                 timeout(hurried, socket.send(close_frame(&why))).await.ok();
                 let mut stream = socket.into_inner().into_inner();
-                timeout(hurried, drain(&mut stream, REFUSED_READS))
+                timeout(hurried, let_go(&mut stream, REFUSED_READS))
                     .await
                     .ok();
                 hang_up(stream);
@@ -436,10 +451,12 @@ async fn connection(stream: TcpStream, door: Arc<Door>, slot: OwnedSemaphorePerm
     let shared = &door.shared;
     let conn = Arc::new(Conn {
         id: door.next_id.fetch_add(1, Ordering::Relaxed),
+        out: shared.waiting.outbox(
+            seat.key_hash,
+            shared.limits.bytes_per_connection,
+            pace.clone(),
+        ),
         seat,
-        out: shared
-            .waiting
-            .outbox(shared.limits.bytes_per_connection, pace.clone()),
         in_flight: AtomicUsize::new(0),
         greeted: AtomicBool::new(false),
     });
@@ -481,7 +498,7 @@ async fn connection(stream: TcpStream, door: Arc<Door>, slot: OwnedSemaphorePerm
         if !writing.is_terminated() {
             tokio::select! {
                 () = &mut writing => {}
-                () = stalled(&pace, timing.close_stall) => {}
+                () = stalled(&pace, timing.takes_within) => {}
                 () = &mut time_is_up => {}
             }
         }
@@ -495,11 +512,15 @@ async fn connection(stream: TcpStream, door: Arc<Door>, slot: OwnedSemaphorePerm
         // The kernel holds the last of it, and the client ends its side once it read the close
         // frame.
         tokio::select! {
-            () = drain(&mut stream, CLOSED_READS) => {}
+            () = let_go(&mut stream, shared.limits.read_after_close) => {}
             () = &mut time_is_up => {}
         }
     }
-    hang_up(stream);
+    // The process leaves, and what the kernel has can go on without it: there is no next connection
+    // to add to it.
+    if !*door.stopped.borrow() {
+        hang_up(stream);
+    }
 }
 
 /// Resolves when a client whose connection ends had the time it may take, or soon after the
@@ -527,17 +548,24 @@ async fn stalled(pace: &Pace, stall: Duration) {
     }
 }
 
-/// Reads and throws away what the client still sends, until it ends its side. Closing a socket
-/// with bytes unread resets it, and the client could then lose the close frame and its reason. One
-/// that sends more than `most` bytes loses it.
-async fn drain(stream: &mut TcpStream, most: usize) {
+/// Waits until the client took everything and ended its side. Reads and throws away what it still
+/// sends: closing a socket with bytes unread resets it, and the client could then lose the close
+/// frame and its reason. One that sends more than `most` bytes loses it.
+async fn let_go(stream: &mut TcpStream, most: usize) {
     stream.shutdown().await.ok();
     let mut dropped = [0; 16 << 10];
     let mut read = 0;
     while read < most {
         match stream.read(&mut dropped).await {
             Ok(n) if n > 0 => read += n,
-            _ => return,
+            // It may have ended its side before it read all, and still be reading. The socket has a
+            // peer until the last byte reached it, or the connection broke.
+            _ => {
+                while stream.peer_addr().is_ok() {
+                    sleep(Duration::from_millis(20)).await;
+                }
+                return;
+            }
         }
     }
 }
@@ -567,27 +595,24 @@ async fn read(
     } = shared.timing;
     let mut bucket = Bucket::new(shared.limits.frames_per_second);
     let mut said_hello = false;
-    // Since when nothing moved, as far as this task knows, and whether it sent a ping since.
-    let mut quiet = (Instant::now(), false);
+    // Since when nothing moved, as far as this task knows, and when it sent a ping since.
+    let mut quiet = (Instant::now(), None);
     loop {
         let next = if conn.greeted.load(Ordering::Relaxed) {
             let (since, pinged) = quiet;
-            let patience = if pinged {
-                ping_after + give_up_after
-            } else {
-                ping_after
-            };
-            match timeout_at(since + patience, frames.next()).await {
+            // The time to answer starts with the ping, however late that was.
+            let until = pinged.map_or(since + ping_after, |at: Instant| at + give_up_after);
+            match timeout_at(until, frames.next()).await {
                 Ok(next) => next,
                 // A part of a frame, either way: the client is there, and the line is slow.
                 Err(_) if pace.moved() > since => {
-                    quiet = (pace.moved(), false);
+                    quiet = (pace.moved(), None);
                     continue;
                 }
-                Err(_) if pinged => return Ending::Closed(CloseReason::Silent),
+                Err(_) if pinged.is_some() => return Ending::Closed(CloseReason::Silent),
                 Err(_) => {
                     conn.out.ping();
-                    quiet.1 = true;
+                    quiet.1 = Some(Instant::now());
                     continue;
                 }
             }
@@ -624,7 +649,7 @@ async fn read(
             queue(conn, door, envelope, first_hello);
         }
         sleep(bucket.take(1.0 + size as f64 / 65_536.0)).await;
-        quiet = (Instant::now(), false);
+        quiet = (Instant::now(), None);
     }
 }
 

@@ -82,7 +82,10 @@ next, from 15 seconds after a ping to 240, and does not start the waits between 
 first ping answered in time takes both back. A frame that needs more than about 250 seconds never
 arrives, which for the largest is a line under 9 kB a second; the app then asks for it less and less
 often, up to every 30 seconds after each try. The price is on a network that died: after four
-connections in a row given up for silence, the app takes up to 250 seconds to notice the fifth.
+connections in a row given up for silence, the app takes up to 250 seconds to notice the fifth. A
+command without an answer is borne for as long at most, whatever else arrives. Until then the page
+looks connected: no banner says that nothing comes. What the owner sends meanwhile says that it is
+being sent, and goes again on the next connection.
 
 ## A full space
 

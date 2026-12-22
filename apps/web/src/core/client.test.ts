@@ -312,6 +312,8 @@ describe("a slow network", () => {
     await clock.advance(20 * 60_000);
     const growing = [500, 1000, 2000, 4000, 8000, 16_000];
     expect(clock.waits.map(Math.round).filter((ms) => growing.includes(ms))).toEqual(growing);
+    // Neither the silence nor a command without an answer is borne for longer than this.
+    expect(Math.max(...clock.waits.filter((ms) => ms !== 10 * 60_000))).toBeLessThanOrEqual(PING_AFTER_MS + GIVE_UP_AFTER_MAX_MS);
     // Each connection waits the longest there is, and then the longest between two.
     expect(service.received("hello").length).toBeLessThan((20 * 60_000) / (PING_AFTER_MS + GIVE_UP_AFTER_MAX_MS) + 4);
   });
