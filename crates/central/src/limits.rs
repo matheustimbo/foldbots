@@ -13,8 +13,16 @@ pub struct Limits {
     /// Connections being closed at once only to say `tooManyConnections`. One more is refused with
     /// an HTTP status, which a browser does not show its page.
     pub refusals: usize,
-    /// TCP connections that have not finished their upgrade. One more is closed at once.
+    /// TCP connections before a seat: those that did not ask yet, those in their upgrade, and those
+    /// a file or a refusal is on its way to. One more is closed at once.
     pub handshakes: usize,
+    /// Bytes of a request's first line and headers. One with more is refused. At least 8 KiB, which is
+    /// the least `hyper` works with.
+    pub request_head: usize,
+    /// Files the folder of the web app may hold. The service does not start with more.
+    pub web_files: usize,
+    /// Bytes they may hold together. All of them are in memory while the service runs.
+    pub web_bytes: usize,
     /// How long a connection may take to upgrade, and then to be welcomed.
     pub hello_within: Duration,
     /// Frames one connection may send at once, and then per second. The service reads a faster
@@ -74,7 +82,10 @@ impl Default for Limits {
             connections: 64,
             connections_per_client: 8,
             refusals: 16,
-            handshakes: 64,
+            handshakes: 256,
+            request_head: 16 << 10,
+            web_files: 512,
+            web_bytes: 16 << 20,
             hello_within: Duration::from_secs(10),
             frames_per_second: 50,
             commands_in_flight: 16,
@@ -113,12 +124,17 @@ pub struct Timing {
     pub away: Duration,
     /// How often the service looks for silent messages and commands to forget.
     pub tick: Duration,
+    /// How long a connection may be open and ask for nothing.
+    pub asks_within: Duration,
+    /// How long a request may take to arrive, from its first byte on.
+    pub request_within: Duration,
     /// How long no byte moves to or from a client before the service sends a WebSocket ping.
     pub ping_after: Duration,
     /// How long it then waits for a byte to move before it closes the connection as `silent`.
     pub give_up_after: Duration,
     /// How long a client may take no byte of what waits for it and still count as one that reads.
-    /// One that is told why its connection ends has this long too, and is then reset.
+    /// One that is told why its connection ends has this long too, and so has one that takes a file.
+    /// It is then reset.
     pub takes_within: Duration,
     /// How long it may take over all of that, while it goes on taking bytes.
     pub close_within: Duration,
@@ -139,6 +155,8 @@ impl Default for Timing {
             silence: Duration::from_secs(600),
             away: Duration::from_secs(1800),
             tick: Duration::from_secs(10),
+            asks_within: Duration::from_secs(15),
+            request_within: Duration::from_secs(5),
             ping_after: Duration::from_millis(SERVICE_PING_AFTER_MS.into()),
             give_up_after: Duration::from_millis(SERVICE_GIVE_UP_AFTER_MS.into()),
             takes_within: Duration::from_secs(30),

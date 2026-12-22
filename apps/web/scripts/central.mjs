@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { connect, createServer as createTcpServer } from "node:net";
 import { extname, join } from "node:path";
@@ -545,6 +545,57 @@ const flows = {
     assert.equal(await unread(page), null);
   },
 
+  async "the service serves the app itself, under a policy the app keeps"({ newPage, service }) {
+    // As it is installed: a copy no one else can write, and no origin in the configuration.
+    const web = join(service.folder, "web");
+    cpSync(dist, web, { recursive: true });
+    for (const name of ["", ...readdirSync(web, { recursive: true })]) chmodSync(join(web, name), 0o755);
+    await service.end("SIGTERM");
+    service.configure({ origins: [], web });
+    await service.start();
+    const watchPolicy = () => {
+      globalThis.refused = [];
+      document.addEventListener("securitypolicyviolation", (e) => globalThis.refused.push(`${e.effectiveDirective} ${e.blockedURI}`));
+    };
+    const page = await newPage();
+    await page.addInitScript(watchPolicy);
+    const answers = [];
+    page.on("response", (response) => answers.push(response));
+    for (const [at, colorScheme, name] of [["127.0.0.1", "dark", "/"], ["localhost", "light", "/pair"]]) {
+      await page.emulateMedia({ colorScheme });
+      await page.goto(`http://${at}:${service.port}${name}#/c/ch_nino`);
+      await page.locator(".desktop").waitFor();
+      await say(page, `por ${at}`);
+      await page.getByRole("log").getByText(answerTo(`por ${at}`)).waitFor();
+      // A request shows every part the app has: its card, its buttons, a command in the other font.
+      await say(page, "ask");
+      await page.getByRole("log").getByRole("button", { name: "Negar", exact: true }).click();
+      await page.getByRole("log").getByText("You said no.").last().waitFor();
+      const fonts = await page.evaluate(async () => [...(await document.fonts.ready)].map((font) => font.status));
+      assert.ok(fonts.includes("loaded") && !fonts.includes("error"), String(fonts));
+      assert.deepEqual(await page.evaluate(() => globalThis.refused), []);
+    }
+    assert.ok(answers.length >= 8, `${answers.length} answers`);
+    for (const answer of answers) {
+      const { "content-security-policy": policy, "cache-control": cache } = answer.headers();
+      assert.equal(answer.status(), 200, answer.url());
+      assert.match(policy, /^default-src 'none'; script-src 'self'; style-src 'self';/);
+      assert.match(cache, answer.url().includes("/assets/") ? /immutable/ : /^no-store$/, answer.url());
+    }
+    // The browser does hold the page to it: what a stranger would put in the page does not run.
+    const other = await page.context().newPage();
+    await other.addInitScript(watchPolicy);
+    await other.goto(`http://127.0.0.1:${service.port}/`);
+    await other.locator(".desktop").waitFor();
+    await other.evaluate(() => {
+      const script = document.createElement("script");
+      script.textContent = "globalThis.ran = true";
+      document.body.append(script, Object.assign(new Image(), { src: "http://127.0.0.1:1/x" }));
+    });
+    await until(async () => assert.deepEqual((await other.evaluate(() => globalThis.refused)).sort(), ["img-src http://127.0.0.1:1/x", "script-src-elem inline"]));
+    assert.equal(await other.evaluate(() => globalThis.ran), undefined);
+  },
+
   async "the build names no service of its own"({ newPage }) {
     const built = readdirSync(dist, { recursive: true }).filter((name) => /\.(js|html)$/.test(name));
     const said = (name) => readFileSync(join(dist, name), "utf8").replace(/<!--[^]*?-->/g, "");
@@ -600,7 +651,9 @@ async function run(browser, name, flow, folder) {
     page.on("console", (message) => {
       // The browser itself logs a connection that fails. Only a flow that breaks one may see that.
       const failed = wire.mayFail && /^WebSocket connection to '[^']+' failed/.test(message.text());
-      if (message.type() === "error" && !failed) errors.push(`the console says: ${message.text()} (${message.location().url})`);
+      // The app names no icon, and a browser asks its server for one all the same.
+      const icon = message.location().url.endsWith("/favicon.ico");
+      if (message.type() === "error" && !failed && !icon) errors.push(`the console says: ${message.text()} (${message.location().url})`);
     });
     return page;
   };

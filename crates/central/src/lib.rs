@@ -1,6 +1,7 @@
 //! The central service: it owns the durable state of one space, and serves the client contract
-//! (`crates/client-contract`, version 3, and 2 as before) to the owner's clients over a WebSocket. The system that
-//! runs the bots stays behind a port ([`engine`]), so this crate names none.
+//! (`crates/client-contract`, version 3, and 2 as before) to the owner's clients over a WebSocket. It can
+//! serve the files of the web app too, over HTTP on the same port. The system that runs the bots stays
+//! behind a port ([`engine`]), so this crate names none.
 //!
 //! `foldbots-central` runs it over one configuration file ([`Config`]), which must be its owner's
 //! alone (mode 0600) and in a folder that is too (0700): in one of mode 0755 it is refused.
@@ -12,8 +13,11 @@
 //! another interface, or put behind a proxy or a tunnel, until clients authenticate.** Until then
 //! every process of this machine that can reach the port can read the space and act as its owner.
 //! A browser's page connects only from an origin of the configuration, and only when it calls the
-//! service by a name of the loopback (`Host`), so a name someone made to lead here does not. That
-//! stops a web page, not a program, which can send any `Origin` or none. An Android emulator's
+//! service by a name of the loopback (`Host`), so a name someone made to lead here does not. When the
+//! service serves the web app, a page of its own may connect too: one whose origin is `http://` and
+//! that same `Host`, the port included. That
+//! stops a web page, not a program, which can send any `Origin` or none. The files of the web app hold
+//! nothing of the space, and go to whoever reaches the port. An Android emulator's
 //! own name for this machine, `10.0.2.2`, is not one of them and is refused: run
 //! `adb reverse tcp:<port> tcp:<port>`, and connect to `127.0.0.1:<port>` inside it.
 //!
@@ -71,9 +75,9 @@
 //!
 //! | Question | Here |
 //! |---|---|
-//! | How a client connects | WebSocket, one contract frame in each text message, with the subprotocols the contract gives |
+//! | How a client connects | WebSocket at `/service`, one contract frame in each text message, with the subprotocols the contract gives. An upgrade at `/`, where every client connected before, opens the same |
 //! | Who a client is | Whoever holds its key, as the contract says. The service stores the key's SHA-256, and gives the key a `clientId`. A bad key gets HTTP 400 |
-//! | Which origins connect | Those of the configuration, compared whole. Another, or two at once, gets HTTP 403. A client that sends none is not a browser, and may connect |
+//! | Which origins connect | Those of the configuration, compared whole, and with `web` that of the service's own page. Another, or two at once, gets HTTP 403. A client that sends none is not a browser, and may connect |
 //! | Versions served | From 2 up. A newer client is welcomed, and told the service speaks 3. A second `hello` is welcomed again. A client of version 2 is sent the same frames: what it does not know, it ignores |
 //! | A command before `hello` | `helloFirst`. A resend under that id hears it again, after `hello` too, for as long as the id is remembered. A read is not remembered, so the same one sent after `hello` is answered |
 //! | What is wrong with a command, when several things are | `helloFirst`, then `invalid` for a short id, then `idReused`, then what the command itself finds. For an answer to a request: `notFound`, `requestEnded`, `unknownCommand` for an answer it does not know, `notOffered`, `notShown`, then `invalid` when the replies do not fit the questions |
@@ -96,6 +100,43 @@
 //! | Version 1's `answerAuthorization` | `notFound`: no bot opens one |
 //! | An event no client was there for | Never sent later. A client that connects reads the state. The store keeps the newest 10,000 for its own record |
 //! | A reply the store could not record | `busy` |
+//!
+//! # What it serves over HTTP
+//!
+//! | Request | Answer |
+//! |---|---|
+//! | `GET /service` | The WebSocket. 426 when it is no upgrade |
+//! | `GET /`, `GET /pair` | The page, `index.html`, never cached. An upgrade at `/` opens the WebSocket |
+//! | `GET /<a file of the build>` | The file. One in `assets` whose name carries a hash may be cached for good. Any other is asked for again each time |
+//! | Another method on one of these | 405. So `POST /pair` gets it: no route takes a body yet |
+//! | Anything else, `/session` included | 404 |
+//! | A `Host` that is not the loopback's, or two | 403, whatever it asks for |
+//! | A first line and headers past 16 KiB, or more than 100 headers | 431 |
+//! | Bytes that are no HTTP request | 400 |
+//!
+//! The files are those of the folder that `web` names in the configuration. Without it only the
+//! WebSocket is there. The service reads the whole folder into memory when it starts, and finds a
+//! request among the names it saw then. So no request leads to another file, and one that changes later
+//! is served as it was. It does not start when the folder holds more than 512 files (`web_files`) or
+//! 16 MiB (`web_bytes`), or no `index.html`. Nor does it when the folder, anything in it, or a folder on
+//! the way to it belongs to someone other than its user and root, can be written by others, or is a
+//! link. Only a folder on the way may be open to others, and only with the sticky bit, as `/tmp` is.
+//!
+//! The page says where the service is in a `meta` element, which whoever serves the page fills in. The
+//! service writes `/service` there, when the build left it empty.
+//!
+//! Every answer, an upgrade and a refusal included, carries `Content-Security-Policy`,
+//! `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`. The policy lets the page load
+//! scripts, styles, fonts and images from its own origin alone, open a WebSocket to its own host, and
+//! be in no frame. Nothing inline runs.
+//!
+//! A connection carries one request, and ends with its answer. A client that takes a file has the time
+//! it needs, as long as it goes on taking bytes, with no pause of 30 seconds (`takes_within`), and 60
+//! seconds (`close_within`) once the kernel has the last of it. One that takes longer is reset. A
+//! refusal is given 2 seconds (`close_hurried`). The service reads at most 16 KiB of what a client sends
+//! behind its request, so one that sends a large body may lose the answer. A stop waits for no file.
+//!
+//! # How it closes a connection
 //!
 //! It closes a connection with one of these reasons:
 //!
@@ -168,9 +209,22 @@
 //! second, and the service reads a faster client no faster; 16 commands in flight, any `hello`
 //! after the first included, and one more is `busy`; 4 MiB waiting to be written before its
 //! commands are `busy`, 8 MiB before it is closed, and 64 KiB of pongs. For all together: 64
-//! connections, 8 of them for one client, 64 more in their handshake, and 64 MiB waiting to be
+//! connections, 8 of them for one client, 256 more before a seat, and 64 MiB waiting to be
 //! written. For one bot: 200 reports a second and 16 queued, 4 messages being written, 8 requests
 //! open.
+//!
+//! Before it has a seat, a connection has one of 256 places (`handshakes`): while it asks for nothing,
+//! while its request arrives, and while a file or a refusal goes to it. One that asks for nothing is
+//! closed after 15 seconds (`asks_within`). A request has 5 seconds to arrive, from its first byte on
+//! (`request_within`), however steadily its bytes come. An upgrade leaves its place at once.
+//!
+//! When all 256 are taken, one more is closed at once. So a program that opens 256 connections, says
+//! nothing, and opens each again when it is closed keeps new clients out for as long as it runs: with
+//! 256 and with 1,000 of them, an owner who tried for 6 seconds was never let in. With 64, which were
+//! enough before, each of 120 tries was, within a millisecond.
+//!
+//! In memory a place holds at most 16 KiB of a request, and 32 KiB of the answer on its way: 12 MiB for
+//! all 256. With 256 requests that were each a byte short of the 16 KiB, the process grew by 11 MB. The files of the web app are there once, 16 MiB at most, whoever takes them.
 //!
 //! What the kernel took is on its way, and no longer waits here. The service sets how much that may
 //! be, because the kernel's own defaults let it grow to megabytes. The send buffer of a connection is
@@ -182,8 +236,8 @@
 //! that is the client's.
 //!
 //! So what clients that do not read keep in the kernel has a bound: one buffer for each of the 64
-//! connections, about 20 MB, and a few hundred bytes for each of the 16 being refused and the 64 in
-//! their handshake. None of it outlives its connection, except at a stop.
+//! connections, about 20 MB, one for each of the 256 before a seat that takes a file, about 80 MB, and a
+//! few hundred bytes for each of the 16 being refused. None of it outlives its connection, except at a stop.
 //!
 //! These bounds do not add up to a ceiling on memory: the frame being written to a connection that
 //! was cut does not count against the 64 MiB. It is in memory until the service gives up on it,
@@ -309,7 +363,8 @@
 //! - It does not split a channel into segments or switch between them, and it has no library and no
 //!   notes.
 //! - It has no tasks, no routines, no push notifications, and no list of the owner's devices.
-//! - It does not authenticate clients, and it binds to loopback only.
+//! - It does not authenticate clients, and it binds to loopback only. That it serves the page and the
+//!   WebSocket on one port changes nothing of that: no proxy, tunnel or other device may reach it yet.
 
 mod admit;
 mod clock;
@@ -318,6 +373,7 @@ mod config;
 mod core;
 mod courier;
 pub mod engine;
+mod http;
 pub mod lab;
 mod limits;
 mod origin;
@@ -329,6 +385,7 @@ mod reports;
 mod server;
 mod space;
 mod store;
+mod web;
 
 pub use crate::core::Step;
 pub use clock::Clock;
@@ -341,3 +398,4 @@ pub use private::NotPrivate;
 pub use server::{Central, Options, ServeError, serve};
 pub use space::{Seed, SeedChannel};
 pub use store::{Store, StoreError};
+pub use web::{Web, WebError};
