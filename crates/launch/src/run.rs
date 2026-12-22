@@ -9,6 +9,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use jail::{Jail, Project, ProjectSource, ReadOnlyAt, Spec, View};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{Access, AtFlags, CWD, accessat};
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
@@ -139,7 +140,8 @@ fn plan(settings: &Settings, jail: Vec<String>, input: Input) -> Result<Plan, Er
 /// Runs the bot's provider with what [`args::provider`] makes of the engine's `args` and returns
 /// the status to exit with. A start that may run a turn is a session of the bot's: one at a time,
 /// by a lock in its folder, which it waits for ([`crate::queue`]) before it makes or starts
-/// anything. One that may not ([`crate::input::Filter::takes_turns`]) needs no lock and nothing of the project
+/// anything, for as long as the engine keeps the standard input open. One that may not
+/// ([`crate::input::Filter::takes_turns`]) needs no lock and nothing of the project
 /// ([`crate::asks`]).
 pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
     let private = settings.private();
@@ -158,7 +160,7 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
         return confined(&settings, &prepared, &start.args, input, asks.lock());
     }
     let until = Instant::now() + Duration::from_secs(settings.wait_seconds.into());
-    let Some(lock) = queue::enter(private, until)? else {
+    let Some(lock) = queue::enter(private, until, &engine_left)? else {
         refused::tell(&private.refused(), What::Session, SESSION_OPEN);
         return Err(error!(
             "another launcher runs this bot ({})",
@@ -181,16 +183,28 @@ const STILL_MOUNTED: &str = "a last session of this bot still has its project mo
 /// The least time a start gives the mount of a last session to go, however late it took the lock.
 const MOUNT_GOES: Duration = Duration::from_secs(2);
 
-/// Fails when something is still mounted at the mount point at `until`. The kernel gives back the
-/// lock of a session that was killed before it ends the mount.
+/// Whether the engine closed its end of the standard input, whatever it wrote before: nothing is
+/// read. What is no pipe and no socket has no other end to close.
+fn engine_left() -> bool {
+    let input = std::io::stdin();
+    let mut input = [PollFd::new(&input, PollFlags::RDHUP)];
+    let now = Timespec::default();
+    poll(&mut input, Some(&now)).is_ok()
+        && input[0]
+            .revents()
+            .intersects(PollFlags::HUP | PollFlags::RDHUP)
+}
+
+/// Fails when something is still mounted at the mount point at `until`, or once the engine has
+/// left. The kernel gives back the lock of a session that was killed before it ends the mount.
 fn not_mounted(settings: &Settings, until: Instant) -> Result<(), Error> {
     let mount = settings.private().mount();
-    let mut left = holders(&mount)?;
-    while !left.is_empty() && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(50));
+    let mut left = Vec::new();
+    let gone = queue::wait(until, &engine_left, || {
         left = holders(&mount)?;
-    }
-    if left.is_empty() {
+        Ok(left.is_empty())
+    })?;
+    if gone {
         return Ok(());
     }
     refused::tell(&settings.private().refused(), What::Session, STILL_MOUNTED);

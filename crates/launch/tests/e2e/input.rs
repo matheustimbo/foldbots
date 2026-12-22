@@ -36,7 +36,7 @@ fn servers(servers: &serde_json::Value) -> String {
     ))
 }
 
-fn prompt(text: &str) -> String {
+pub fn prompt(text: &str) -> String {
     format!(
         r#"{{"type":"user","message":{{"role":"user","content":"{text}"}},"parent_tool_use_id":null}}"#
     )
@@ -57,7 +57,7 @@ fn feed(child: &mut Child, bytes: Vec<u8>) -> JoinHandle<()> {
     })
 }
 
-fn lines(lines: &[String]) -> Vec<u8> {
+pub fn lines(lines: &[String]) -> Vec<u8> {
     let mut all = lines.join("\n").into_bytes();
     all.push(b'\n');
     all

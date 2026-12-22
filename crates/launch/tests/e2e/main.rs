@@ -166,6 +166,10 @@ const TESTS: &[(&str, fn())] = &[
         killed::launcher_killed_as_it_starts,
     ),
     (
+        "engine_leaves_as_it_waits",
+        killed::engine_leaves_as_it_waits,
+    ),
+    (
         "lifecycle_mount_that_goes_late",
         lifecycle::mount_that_goes_late,
     ),

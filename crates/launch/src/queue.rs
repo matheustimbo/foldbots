@@ -4,7 +4,9 @@
 //! folder too, which no one can tell from a session before it ends, and a turn sent meanwhile is
 //! the owner's. So a start that finds the lock held waits for it, and is refused only when it is
 //! still held at the end of [`WAIT`]. One that waits has read its settings and its arguments and
-//! no more: it holds its place, and has made nothing and started nothing.
+//! no more: it holds its place, and has made nothing and started nothing. When its engine leaves
+//! meanwhile it is refused at once, or the turn the engine wrote before would run with no one there
+//! to read what came of it, and maybe beside the same turn sent again.
 //!
 //! The queue is a row of [`PLACES`] locks in the launcher's folder, with the bot's lock at its
 //! head. A start enters at the far end and takes the next lock before it lets go of its own, so
@@ -28,17 +30,22 @@ pub const WAIT: Duration = Duration::from_secs(10);
 /// How many starts wait in order. One more has no place among them until one is free.
 const PLACES: usize = 4;
 
-/// How often a start that waits looks at the lock before it.
+/// How often a start that waits looks at what it waits for.
 const LOOK: Duration = Duration::from_millis(20);
 
 /// Takes the bot's lock, after every start that came before, or nothing when it is not free by
-/// `until`. It is held until the file is dropped.
-pub fn enter(private: Private<'_>, until: Instant) -> Result<Option<File>, Error> {
+/// `until` or when `left` says that who started this one has left as it waited. It is held until
+/// the file is dropped.
+pub fn enter(
+    private: Private<'_>,
+    until: Instant,
+    left: &dyn Fn() -> bool,
+) -> Result<Option<File>, Error> {
     let places = (1..=PLACES).rev().map(|place| private.waiting(place));
     let mut held = None;
     for path in places.chain([private.lock()]) {
         let next = open(&path)?;
-        if !taken(&next, &path, until)? {
+        if !taken(&next, &path, until, left)? {
             return Ok(None);
         }
         // Lets go of the one behind it only now.
@@ -56,17 +63,31 @@ fn open(path: &Path) -> Result<File, Error> {
         .map_err(|e| error!("cannot open {}: {e}", path.display()))
 }
 
-fn taken(file: &File, path: &Path, until: Instant) -> Result<bool, Error> {
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(true),
-            Err(TryLockError::WouldBlock) if Instant::now() >= until => return Ok(false),
-            Err(TryLockError::WouldBlock) => std::thread::sleep(LOOK),
-            Err(TryLockError::Error(e)) => {
-                return Err(error!("cannot lock {}: {e}", path.display()));
-            }
+fn taken(file: &File, path: &Path, until: Instant, left: &dyn Fn() -> bool) -> Result<bool, Error> {
+    wait(until, left, || match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(e)) => Err(error!("cannot lock {}: {e}", path.display())),
+    })
+}
+
+/// Whether `there` says so by `until`, and before `left` does. What is there at once needs no wait,
+/// and `left` is not asked.
+pub fn wait(
+    until: Instant,
+    left: &dyn Fn() -> bool,
+    mut there: impl FnMut() -> Result<bool, Error>,
+) -> Result<bool, Error> {
+    if there()? {
+        return Ok(true);
+    }
+    while Instant::now() < until && !left() {
+        std::thread::sleep(LOOK);
+        if there()? {
+            return Ok(!left());
         }
     }
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -86,10 +107,18 @@ mod tests {
         Instant::now() + Duration::from_secs(120)
     }
 
+    fn stays() -> bool {
+        false
+    }
+
     /// Not at once: a process that another test starts holds what this one had until it runs.
     fn locked(path: &Path) -> File {
         let file = open(path).unwrap();
-        assert!(taken(&file, path, long()).unwrap(), "{}", path.display());
+        assert!(
+            taken(&file, path, long(), &stays).unwrap(),
+            "{}",
+            path.display()
+        );
         file
     }
 
@@ -112,10 +141,30 @@ mod tests {
         let private = Private(lab.path());
         for place in 1..=PLACES {
             let stands = locked(&private.waiting(place));
-            assert!(enter(private, Instant::now()).unwrap().is_none(), "{place}");
+            assert!(
+                enter(private, Instant::now(), &stays).unwrap().is_none(),
+                "{place}"
+            );
             drop(stands);
         }
-        assert!(enter(private, long()).unwrap().is_some(), "control");
+        assert!(enter(private, long(), &stays).unwrap().is_some(), "control");
+    }
+
+    /// One whose engine left takes nothing, not even what comes free in the same moment. One that
+    /// need not wait takes it.
+    #[test]
+    fn one_that_was_left_waits_no_more() {
+        let lab = tempfile::tempdir().unwrap();
+        let private = Private(lab.path());
+        let left = || true;
+        assert!(enter(private, long(), &left).unwrap().is_some());
+        let session = locked(&private.lock());
+        assert!(enter(private, long(), &left).unwrap().is_none());
+        let session = std::cell::Cell::new(Some(session));
+        let leaves = || session.take().is_none();
+        assert!(enter(private, long(), &leaves).unwrap().is_none());
+        // Its place is free for the next.
+        drop(locked(&private.waiting(1)));
     }
 
     /// Those that wait take the lock in the order they came. Each keeps its place until it has the
@@ -130,7 +179,7 @@ mod tests {
             for place in 1..=PLACES {
                 let served = served.clone();
                 scope.spawn(move || {
-                    let lock = enter(private, long()).unwrap().unwrap();
+                    let lock = enter(private, long(), &stays).unwrap().unwrap();
                     served.send(place).unwrap();
                     drop(lock);
                 });

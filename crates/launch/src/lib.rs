@@ -126,7 +126,9 @@
 //! - A start that finds the bot's lock held waits for it and has nothing of a session meanwhile: no
 //!   jail, no filter, no mount. Starts that wait are served one at a time, and one that is killed
 //!   as it waits is in no one's way (`lifecycle_waiting_starts`,
-//!   `lifecycle_waiting_for_a_killed_start`).
+//!   `lifecycle_waiting_for_a_killed_start`). One whose engine closes its end of the standard input
+//!   as it waits is refused then, and what the engine wrote before is not run
+//!   (`engine_leaves_as_it_waits`). One that need not wait runs it.
 //! - The inner half takes less than [`input::RESERVED`] with the longest line a filter takes
 //!   (`the_longest_line_takes_no_more_memory_than_is_reserved`).
 //! - No descriptor the launcher's caller left open reaches anything the launcher starts, and the

@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 use launch::mounts::holders;
 use rustix::process::{Pid, Signal, kill_process};
 
+use crate::input::{initialize, lines, prompt};
 use crate::lab::{
-    BWRAP, Lab, assert_nothing_left, eventually, finish, processes_naming, signal, text,
+    BWRAP, ENGINE, Lab, assert_nothing_left, eventually, finish, processes_naming, signal, text,
     wait_for_file,
 };
 use crate::lifecycle::{WAIT, opened, wait_for_place, waits};
@@ -376,4 +377,59 @@ pub fn launcher_killed_as_it_starts() {
         assert!(holders(&lab.mount()).expect("the mounts").is_empty());
     });
     println!("  {} launchers killed", of_one * BOTS);
+}
+
+/// The turn an engine wrote before it left is not run once the bot is free: a start that waits sees
+/// its standard input closed at the other end, and goes. One that need not wait runs what it was
+/// given, whoever has left (`input_ends_cleanly_however_it_ends`).
+pub fn engine_leaves_as_it_waits() {
+    use std::io::Write;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    // As each kind of engine gives it: a pipe, or a socket that is closed for writing alone.
+    let pipe = || {
+        let (theirs, ours) = std::io::pipe().expect("a pipe");
+        (OwnedFd::from(theirs), OwnedFd::from(ours), false)
+    };
+    let socket = || {
+        let (theirs, ours) = UnixStream::pair().expect("a socket");
+        (theirs.into(), ours.into(), true)
+    };
+    for (what, (theirs, ours, half)) in [("a pipe", pipe()), ("a socket", socket())] {
+        let lab = waits(120);
+        let mut first = lab.launch(&["-c", WAIT]).spawn().expect("the launcher");
+        wait_for_file(&lab.project.join(".lab-up"), &mut first);
+        let mut command = lab.launch_script(r#": >"$P/.lab-second"; cat"#, &ENGINE);
+        let second = command.stdin(theirs).spawn();
+        drop(command);
+        let mut second = second.expect("one that waits");
+        let mut engine = fs::File::from(ours);
+        engine
+            .write_all(&lines(&[initialize(), prompt("say ok")]))
+            .expect("a turn");
+        wait_for_place(&lab, &second, 1);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(second.try_wait().expect("wait").is_none(), "{what}: early");
+        let kept = half.then(|| {
+            let engine = UnixStream::from(OwnedFd::from(engine.try_clone().expect("a copy")));
+            engine.shutdown(std::net::Shutdown::Write).expect("half");
+            engine
+        });
+        drop(engine);
+        let left = eventually(Duration::from_secs(5), || {
+            second.try_wait().is_ok_and(|ended| ended.is_some())
+        });
+        drop(kept);
+        fs::write(lab.project.join(".lab-stop"), "").expect("stop");
+        let second = finish(second, Duration::from_secs(60));
+        let first = finish(first, Duration::from_secs(60));
+        println!("  {what}: {}", second.status);
+        assert!(left, "{what}: it waits for no one");
+        assert_eq!(second.status.code(), Some(125), "{what}: {}", text(&second));
+        assert!(!lab.project.join(".lab-second").exists(), "{what}: it ran");
+        assert!(first.status.success(), "{what}: {}", text(&first));
+        let told = launch::refused::read(&lab.private.join("refused")).expect("the refusals");
+        assert_eq!(told.len(), 1, "{what}: a turn was not run, untold");
+        assert_nothing_left(&lab);
+    }
 }
