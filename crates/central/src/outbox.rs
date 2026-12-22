@@ -310,7 +310,7 @@ mod tests {
         };
         // The one being written still counts: it is still in memory.
         out.push("x".into());
-        out.is_cut().await;
+        assert!(out.lock().cut);
         assert_eq!(total.bytes(), first.len());
         out.written(first.len());
         assert_eq!((out.waiting(), total.bytes()), (0, 0));
@@ -351,12 +351,27 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         // As much as the largest, and only now.
         quiet.push("x".repeat(45).into());
-        deaf.is_cut().await;
+        assert!(deaf.lock().cut);
         assert!(!quiet.is_ending());
         assert!(!draining.lock().cut, "one cut was enough");
         // The next one over goes too, though the first has not let its frame go yet.
         quiet.push("x".repeat(30).into());
-        draining.is_cut().await;
+        assert!(draining.lock().cut);
         assert!(!quiet.is_ending());
+    }
+
+    #[tokio::test]
+    async fn what_a_cut_connection_still_holds_costs_no_other_its_place() {
+        let total = Total::new(100);
+        let (slow, gone, other) = (total.outbox(100), total.outbox(100), total.outbox(100));
+        slow.push("x".repeat(60).into());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        gone.push("x".repeat(20).into());
+        assert!(matches!(gone.next().await, Next::Frame(_)));
+        gone.cut(CloseReason::Gone);
+        // More than the bound with the frame on its way out, and less without it.
+        other.push("x".repeat(30).into());
+        assert_eq!(total.bytes(), 110);
+        assert!(!slow.is_ending() && !other.is_ending());
     }
 }

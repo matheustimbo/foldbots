@@ -394,8 +394,8 @@ async fn connection(stream: TcpStream, door: Arc<Door>, slot: OwnedSemaphorePerm
         match why {
             // No one is there to answer.
             None | Some(CloseReason::Gone) => conn.out.cut(CloseReason::Gone),
-            Some(CloseReason::GoingAway) => conn.out.end(CloseReason::GoingAway),
-            // The commands before what ended the connection are still answered.
+            // The commands before what ended the connection are still answered, unless the service
+            // stops: `read_out` then ends it at once.
             Some(_) => {}
         }
         end(why.unwrap_or(CloseReason::Gone));
