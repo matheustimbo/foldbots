@@ -1,0 +1,210 @@
+//! The central service: it owns the durable state of one space, and serves the client contract
+//! (`crates/client-contract`, version 2) to the owner's clients over a WebSocket. The system that
+//! runs the bots stays behind a port ([`engine`]), so this crate names none.
+//!
+//! `foldbots-central` runs it over one configuration file ([`Config`]), which must be its owner's
+//! alone (mode 0600) and in a folder that is too (0700): in one of mode 0755 it is refused.
+//! [`lab`] is an engine with no model, for tests and for trying a client.
+//!
+//! # It has no authentication yet
+//!
+//! The service binds to loopback and refuses any other address. **Nothing here may be bound to
+//! another interface, or put behind a proxy or a tunnel, until clients authenticate.** Until then
+//! every process of this machine that can reach the port can read the space and act as its owner.
+//! A browser's page connects only from an origin of the configuration, and only when it calls the
+//! service by a name of the loopback (`Host`), so a name someone made to lead here does not. That
+//! stops a web page, not a program, which can send any `Origin` or none. An Android emulator's
+//! own name for this machine, `10.0.2.2`, is not one of them and is refused: run
+//! `adb reverse tcp:<port> tcp:<port>`, and connect to `127.0.0.1:<port>` inside it.
+//!
+//! The key approval tokens are made with lies in the store, in plain bytes. The file is its
+//! owner's alone (mode 0600), and that is all that guards it: whoever can read the file can forge
+//! an approval of any request, and a key that is lost is lost with the whole database.
+//!
+//! # What it promises
+//!
+//! - **An acknowledged command is on the disk.** A command's effect, its events, the memory of its
+//!   id, and what the bots must be told commit in one SQLite transaction. The events and the reply
+//!   leave after the commit.
+//! - **A command applies once.** The service remembers each client's command ids, with a digest of
+//!   the command and how it was answered. How long is counted by the time the service has run, not
+//!   by the wall clock: setting the clock, or a machine that slept, makes it forget nothing early.
+//! - **A `seq` is given once.** The counter lives in the store and moves in the same transaction as
+//!   the event. Every connection gets the same events, from its `welcome` on.
+//! - **After a crash** the service starts from the last commit. What was being written then ends as
+//!   `messageFailed`, because no one is writing it now, and a bot that was thinking, working or
+//!   writing is `paused` until its engine reports again.
+//! - **The engine gets every message and answer of the owner at least once, in order, per bot.**
+//!   They wait in the store until it takes them. **It may get the same one twice, with the same
+//!   id**: after a crash, or when it took one and the service did not hear so in time. The engine
+//!   must recognize the id and act once; the service cannot do that for it.
+//! - **No client gets a frame its decoder refuses.** What an engine reports is checked against the
+//!   contract's bounds first. A request that does not fit is denied whole, never cut.
+//!
+//! # How it works
+//!
+//! One thread owns the store and runs one job at a time ([`Step`]). Jobs wait in lanes: one for
+//! each connection, one for each bot, one for the house. The thread takes one job of each lane in
+//! turn. So a command at the front of its lane waits for at most one job of each other lane,
+//! however many jobs those hold: that is the bound on what one client or bot can cost another.
+//!
+//! There are only so many lanes, because a connection gives its seat back only once the thread
+//! has seen the last of its jobs, not when its socket closes. A client that hangs up and comes
+//! back finds its seats taken (HTTP 503) until then. So at most 64 lanes are connections', 8 of
+//! them one client's, and each holds at most 18 jobs: 16 commands, the first `hello`, the end.
+//!
+//! Once a connection is ending, what it still had queued is dropped, and nothing of it applies.
+//! This holds whoever ends it: a client that hung up or was cut, a `hello` that was refused, a
+//! service that stops. A client learns that a command applied only from its reply, so it sends
+//! again, under the same id, whatever got none. A frame no one can decode and a late `hello` are
+//! the exception: the connection starts to end only after the commands before them are answered.
+//!
+//! The store is SQLite through `rusqlite`, with the C library built in. This crate holds no
+//! `unsafe`, and `rusqlite` is the least of it that could be found: a thin wrapper with a safe
+//! interface over the most tested embedded database. `sqlx` binds the same C library under a pool
+//! and a runtime this one thread has no use for, and the databases written in Rust that speak SQL
+//! were not at a stable release. The file is locked while the service runs, so a second process
+//! stops with an error; one folder holds one open store. The schema has versions, and each step up
+//! commits whole. A file that is not a store, or one of a newer version, is left as it was.
+//!
+//! # What the contract leaves to the service
+//!
+//! | Question | Here |
+//! |---|---|
+//! | How a client connects | WebSocket, one contract frame in each text message. The client offers the subprotocols `foldbots` and `foldbots.key.<key>`; the service answers `foldbots` |
+//! | Who a client is | Whoever holds its key: 22 to 128 characters of base64url that the client drew at random and keeps. The service stores the key's SHA-256, and gives the key a `clientId`. A bad key gets HTTP 400 |
+//! | Which origins connect | Those of the configuration, compared whole. Another, or two at once, gets HTTP 403. A client that sends none is not a browser, and may connect |
+//! | Versions served | From 2 up. A newer client is welcomed, and told the service speaks 2. A second `hello` is welcomed again |
+//! | A command before `hello` | `helloFirst`. A resend under that id hears it again, after `hello` too, for as long as the id is remembered. A read is not remembered, so the same one sent after `hello` is answered |
+//! | What is wrong with a command, when several things are | `helloFirst`, then `invalid` for a short id, then `idReused`, then what the command itself finds. For an answer to a request: `notFound`, `requestEnded`, `unknownCommand` for an answer it does not know, `notOffered`, `notShown`, then `invalid` when the replies do not fit the questions |
+//! | How long a command id is remembered | 48 hours of the service running, up to 100,000 for one client. A read or a `hello` is not remembered: it changes nothing |
+//! | A client whose memory is full | It still reads, says `hello`, marks as read, dismisses the notice, and answers requests. None of these does more when it comes twice, so they apply without being remembered: an answer sent again finds `requestEnded` in place of `alreadyApplied`. A post and a new name are `busy`, until the oldest commands are forgotten |
+//! | A resent read | Read again, now |
+//! | The id of a read, used again for another command | Not noticed, since the read is not remembered. The other command applies |
+//! | A resent command that was rejected | The same rejection |
+//! | A post | Blank text is `invalid`. An attachment is `notFound`: nothing can be uploaded yet. It goes to every bot of the channel |
+//! | A message a bot writes | Counts as unread, and shows on the home screen, once it ends, complete or failed. A text longer than a message holds goes on in the next one, up to 64; a longer one fails. One with no new piece for 10 minutes fails |
+//! | A read marker | A move back, or to where it is, is accepted, and no event says so |
+//! | A new name | A blank one is `invalid`. The same one is accepted, without an event |
+//! | An approval token | 48 bytes: a random nonce, and an HMAC of it with the request's and the client's ids under the store's own key. The service keeps none, and each works until its request ends |
+//! | The notice after time away | Made when the first client is welcomed after none was connected for 30 minutes and something happened. It counts the bots' messages, requests, and failures since, and replaces the one before. Dismissing another notice, or one dismissed already, is accepted as `alreadyApplied` |
+//! | Version 1's `answerAuthorization` | `notFound`: no bot opens one |
+//! | An event no client was there for | Never sent later. A client that connects reads the state. The store keeps the newest 10,000 for its own record |
+//! | A reply the store could not record | `busy` |
+//!
+//! It closes a connection with one of these reasons:
+//!
+//! | Code | Reason | When |
+//! |---|---|---|
+//! | 1007 | `undecodableFrame` | A frame the contract refuses, a binary one, one past the contract's bound, or bytes that break the WebSocket protocol. The replies to the commands before it go first |
+//! | 1008 | `unsupportedVersion` | The client's version is older than the oldest served |
+//! | 1008 | `helloTimeout` | No `hello` within 10 seconds of the connection. The replies due go first |
+//! | 1013 | `slowReader` | The client reads slower than the service writes, past a bound. What waited is dropped, and the frame may not reach it |
+//! | 1001 | `goingAway` | The service is stopping. The replies already made go first; a command without one was not applied, or its client finds `alreadyApplied` when it sends it again |
+//!
+//! A client has 2 seconds to read what is due, from the moment the last of it is ready, however
+//! long the service took to make it. One that does not loses the rest.
+//!
+//! A known limit: the close frame comes after what is due, so it is lost too when that does not
+//! leave in time. The kernel takes about 200 KB for the service, beside what the client's own socket
+//! takes in; past that, a client that stops reading for those 2 seconds gets neither the replies
+//! nor the reason. One that asked for a page of 1.6 MB, sent a frame no one can decode, and read
+//! nothing for 3 seconds got no reply and no `undecodableFrame`. It sends again what got no reply.
+//!
+//! # What the contract cannot say
+//!
+//! The space can be full (see the limits below), and no reply, event or state of version 2 has a
+//! place for it. A client sees the bot's message end as failed, and nothing of why. The service
+//! writes it to its standard error, once per run, and tells the engine
+//! ([`Refused::Full`](engine::Refused::Full)).
+//!
+//! # Limits
+//!
+//! [`Limits`] and [`Timing`] hold every one, with its default. For one connection: 50 frames a
+//! second, and the service reads a faster client no faster; 16 commands in flight, any `hello`
+//! after the first included, and one more is `busy`; 4 MiB waiting to be written before its
+//! commands are `busy`, 8 MiB before it is closed, and 64 KiB of pongs. For all together: 64
+//! connections, 8 of them for one client, 64 more in their handshake, and 64 MiB waiting to be
+//! written. For one bot: 200 reports a second and 16 queued, 4 messages being written, 8 requests
+//! open.
+//!
+//! What the kernel took is on its way, and no longer waits here. The service sets how much that may
+//! be, 256 KiB for each connection as Linux counts it, because the kernel's own default lets it
+//! grow to megabytes. What a client's socket took in beyond that is the client's.
+//!
+//! These bounds do not add up to a ceiling on memory. Two things are outside them:
+//!
+//! - The socket of a client that does not read outlives its connection. The service closes it and
+//!   gives the seat back, and the kernel keeps the bytes it took (FIN-WAIT-1) for as long as it
+//!   goes on trying to send them: 20 such sockets held about 260 KB each, and all were still there
+//!   after 85 seconds. So a client that connects again and again, and never reads, adds more of
+//!   them for as long as the kernel keeps them, and the service neither counts nor limits them. The
+//!   likely fix is `TCP_USER_TIMEOUT`, or a linger setting, on each socket. It is not done.
+//! - The frame being written to a connection that was cut does not count against the 64 MiB. It is
+//!   in memory until the service gives up on it, within 2 seconds.
+//!
+//! Past the 64 MiB, the service closes the connection whose bytes waited the most: how many they
+//! are, the frame being written included, times how long since the client last took one. So a
+//! client that reads what it is sent is not the one, even when it just asked for a page as large
+//! as what a deaf one holds. What a closed connection still held in the service is freed within 2
+//! seconds.
+//!
+//! A known limit, which follows from the code and was not reproduced: an honest client on a slow
+//! link may be the one. A frame counts whole until the last of it leaves, and only then did the
+//! client take one. So a client in the middle of a large page looks as if it had stopped, and the
+//! small send buffer makes that last longer, since less of the page is in the kernel's hands.
+//!
+//! The store holds 4 GiB ([`Limits::stored_bytes`], `storedBytes` in the configuration), counted
+//! by SQLite's own count of pages in use, so counting costs nothing. At that bound a report that
+//! adds text, and a new request, are refused; the message being written ends as failed, with what
+//! it had. One report may go past the bound, by about twice its size: the store keeps its text in
+//! the message and again in the event. The event is JSON, so text of control characters alone takes
+//! seven times its size, and the largest report about 2 MB. Clients read, answer and post as before:
+//! what the owner writes is not held to it. Nothing is deleted to make room. The log beside the file
+//! is not counted; it holds a few megabytes between two checkpoints.
+//!
+//! A program of this machine can draw many keys and hold all 64 connections, and so keep new
+//! clients out; those connected are still served. It can also fill the list of 1,000 known clients,
+//! and a client the service never met then hears `busy` until one was not seen for 48 hours. Only authentication ends that. The service sends
+//! no pings, so a client that vanished without a word is noticed when a write to it fails or too
+//! much waits for it.
+//!
+//! # What it does not do yet
+//!
+//! - It has no adapter to a real engine and no link to the node service: [`engine`] is the port
+//!   they will use.
+//! - It does not split a channel into segments or switch between them, and it has no library and no
+//!   notes.
+//! - It has no tasks, no routines, no push notifications, and no list of the owner's devices.
+//! - It does not authenticate clients, and it binds to loopback only.
+
+mod admit;
+mod clock;
+mod commands;
+mod config;
+mod core;
+mod courier;
+pub mod engine;
+pub mod lab;
+mod limits;
+mod origin;
+mod outbox;
+mod private;
+mod queue;
+mod reports;
+mod server;
+mod space;
+mod store;
+
+pub use crate::core::Step;
+pub use clock::Clock;
+pub use commands::OLDEST_VERSION;
+pub use config::{Config, ConfigError};
+pub use courier::Reports;
+pub use limits::{Limits, Timing};
+pub use origin::{NotAnOrigin, Origin};
+pub use outbox::CloseReason;
+pub use private::NotPrivate;
+pub use server::{Central, KEY_PREFIX, Options, PROTOCOL, ServeError, serve};
+pub use space::{Seed, SeedChannel};
+pub use store::{Store, StoreError};

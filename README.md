@@ -27,6 +27,7 @@ T3 Code runs the agents and keeps the original conversations. This project does 
 | `crates/jail` | The sandbox on Linux: bubblewrap's command line for a bot's provider, the entry program inside it, and a hostile probe that tests both |
 | `crates/broker` | The broker: checks each tool call a bot makes against the node's policy before the engine sees it |
 | `crates/client-contract` | The wire contract between the service and its clients, in Rust. See its [README](crates/client-contract/README.md) |
+| `crates/central` | `foldbots-central`, the service that owns the state of one space in a SQLite file and serves the client contract over a WebSocket on loopback, with the engine behind a port and a lab engine for tests. Its crate docs list its choices, its limits, and what it does not do yet; clients do not authenticate yet |
 | `packages/client-contract-ts` | TypeScript types for the client contract, generated from the Rust types |
 | `packages/client-contract-dart` | Dart types for the client contract, generated from the Rust types |
 | `crates/gitfilter` | `foldbots-gitfilter`, a FUSE filter over a bot's project that gives the bot its own git directory and refuses the writes it knows can make the host's git run a program; its crate docs say what stays open (owner config that runs code from the work tree) |
@@ -44,11 +45,12 @@ mise run contract   # contract tests against real T3 Code servers
 mise run jail       # the sandbox against a hostile probe (needs bubblewrap and user namespaces)
 mise run client-contract-gen    # regenerate the client contract's schema and TypeScript and Dart packages
 mise run client-contract-check  # client contract checks in TypeScript and Dart
+mise run central    # the central service end to end: recorded sequences, a client in Node, and a SIGKILL at every step
 mise run gitfilter  # mount tests of the git filter (Linux, needs FUSE)
 mise run launch     # the launcher end to end: the jail over the filter's view (needs bubblewrap, user namespaces and FUSE)
 ```
 
-The two `client-contract-*` tasks install their own pinned Node, Dart, and TypeScript the first time they run. The other tasks need Rust alone.
+The two `client-contract-*` tasks install their own pinned Node, Dart, and TypeScript the first time they run, and `central` its Node. The other tasks need Rust alone.
 
 Contract tests start disposable T3 Code servers on loopback, with temporary profiles. They never read or change your own T3 Code profile. CI runs them against the pinned stable T3 Code on every pull request.
 

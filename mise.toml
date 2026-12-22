@@ -43,6 +43,11 @@ run = "scripts/gitfilter.sh"
 description = "The launcher end to end: a hostile provider in the jail over a real .git filter mount, judged from the host"
 run = "scripts/launch.sh"
 
+[tasks.central]
+description = "The central service end to end: the contract's recorded sequences and refused frames, hostile clients and engines, a client in Node, and a SIGKILL at every step of its work"
+tools = { node = "26.13.1" }
+run = "scripts/central.sh"
+
 [tasks.node]
 description = "The node service end to end: two bots at once, each in a real jail over a real filter mount with a real exit, hostile providers inside, judged from the host"
 run = "scripts/node.sh"

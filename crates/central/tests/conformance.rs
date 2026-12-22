@@ -1,0 +1,736 @@
+//! The contract's recorded material against the running service, over a real socket: every
+//! sequence in `sequences/`, every command in `must-reject/`, and every recorded command.
+//!
+//! A sequence was written by hand, with a service that is not this one. So the test does three
+//! things. It makes the same things happen in the space (`before`). It stands between the service
+//! and the client as a network that loses and repeats what the recording lost and repeated. And
+//! it compares each frame of the service with the recorded one, member by member: ids, tokens and
+//! numbers through a map that must stay one to one, everything else as it is. Where the two
+//! differ, the difference is in the sequence's `differs` list with its reason and the value this
+//! service gives there, and the test fails when one is missing from it, is another value, or is
+//! no longer there. At the end, the client's state must be the
+//! recorded one.
+
+mod support;
+
+use central::engine::{Refused, Report};
+use central::{Limits, Seed, SeedChannel, Timing};
+use client_contract::*;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use support::client::*;
+use support::held::Held;
+use support::*;
+use tokio_tungstenite::tungstenite::Message as Ws;
+use tokio_tungstenite::tungstenite::protocol::frame::Frame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::{Data, OpCode};
+
+fn contract() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../client-contract")
+}
+
+fn read_json(path: &Path) -> Value {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    serde_json::from_str(&text).expect("json")
+}
+
+fn files(folder: &str) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(contract().join(folder))
+        .expect("the folder")
+        .map(|entry| entry.expect("an entry").path())
+        .collect();
+    files.sort();
+    files
+}
+
+fn stem(path: &Path) -> String {
+    let stem = path.file_stem().expect("a name");
+    stem.to_string_lossy().into_owned()
+}
+
+// ---------- the recorded names and the service's ----------
+
+/// The members that name something the service chose, by what they name.
+fn names(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "messageId" | "lastMessageId" | "readUpTo" | "upTo" | "before" => "message",
+        "requestId" => "request",
+        "clientId" => "client",
+        "approvalToken" => "token",
+        "since" => "since",
+        "seq" | "position" => "seq",
+        _ => return None,
+    })
+}
+
+/// Which recorded name is which name of the service, one to one, for each kind of name.
+#[derive(Default)]
+struct Names(BTreeMap<(&'static str, String), String>);
+
+impl Names {
+    fn is(&mut self, kind: &'static str, recorded: &str, actual: &str) -> bool {
+        let key = (kind, recorded.to_owned());
+        if let Some(known) = self.0.get(&key) {
+            return known == actual;
+        }
+        if self.0.iter().any(|((k, _), a)| *k == kind && a == actual) {
+            return false;
+        }
+        self.0.insert(key, actual.to_owned());
+        let number = |s: &str| s.parse::<u64>().expect("a number");
+        let mut order: Vec<(u64, u64)> = self
+            .0
+            .iter()
+            .filter(|((k, _), _)| *k == "seq")
+            .map(|((_, r), a)| (number(r), number(a)))
+            .collect();
+        order.sort_unstable();
+        order.windows(2).all(|pair| pair[0].1 < pair[1].1)
+    }
+
+    fn actual(&self, kind: &'static str, recorded: &str) -> String {
+        self.0
+            .get(&(kind, recorded.to_owned()))
+            .cloned()
+            .unwrap_or_else(|| panic!("no {kind} known as {recorded}"))
+    }
+
+    /// A recorded value with the service's names in it.
+    fn translate(&self, value: &Value) -> Value {
+        match value {
+            Value::Object(members) => members
+                .iter()
+                .map(|(key, value)| {
+                    let value = match (names(key), value) {
+                        (Some(kind), Value::String(name)) => self.actual(kind, name).into(),
+                        _ => self.translate(value),
+                    };
+                    (key.clone(), value)
+                })
+                .collect(),
+            Value::Array(items) => items.iter().map(|v| self.translate(v)).collect(),
+            other => other.clone(),
+        }
+    }
+
+    /// A value of the service with the recorded names in it, where the recording has one.
+    fn back(&self, value: &Value) -> Value {
+        let named = |kind: &'static str, actual: &str| {
+            let mut known = self.0.iter();
+            let found = known.find(|((k, _), a)| *k == kind && *a == actual);
+            found.map(|((_, recorded), _)| recorded.clone())
+        };
+        match value {
+            Value::Object(members) => members
+                .iter()
+                .map(|(key, value)| {
+                    let value = match (names(key), value) {
+                        (Some(kind), Value::String(name)) => {
+                            named(kind, name).unwrap_or(name.clone()).into()
+                        }
+                        _ => self.back(value),
+                    };
+                    (key.clone(), value)
+                })
+                .collect(),
+            Value::Array(items) => items.iter().map(|v| self.back(v)).collect(),
+            other => other.clone(),
+        }
+    }
+
+    /// Compares a recorded value with the service's, and lists the places where they differ with
+    /// what the service has there: null where it has nothing.
+    fn compare(&mut self, at: &str, recorded: &Value, actual: &Value, differ: &mut Differences) {
+        match (recorded, actual) {
+            (Value::Object(r), Value::Object(a)) => {
+                let keys: BTreeSet<&String> = r.keys().chain(a.keys()).collect();
+                for key in keys {
+                    let place = format!("{at}/{key}");
+                    let (r, a) = (r.get(key), a.get(key));
+                    let same = match (r, a) {
+                        // When something happened: each service has its own clock, and the
+                        // contract's decoder checked the shape.
+                        (Some(_), Some(_)) if ["at", "sentAt", "openedAt"].contains(&&**key) => {
+                            true
+                        }
+                        (Some(Value::String(r)), Some(Value::String(a))) => match names(key) {
+                            Some(kind) => self.is(kind, r, a),
+                            None => r == a,
+                        },
+                        (Some(r), Some(a)) => {
+                            self.compare(&place, r, a, differ);
+                            true
+                        }
+                        _ => false,
+                    };
+                    if !same {
+                        let member = json!({ key: a });
+                        differ.push((place, self.back(&member)[key].clone()));
+                    }
+                }
+            }
+            (Value::Array(r), Value::Array(a)) => {
+                let most = r.len().max(a.len());
+                // Two pages end at the same message. Any other two lists start at the same item.
+                let ends = at.ends_with("/messages");
+                let item = |list: &[Value], n: usize| {
+                    let missing = if ends { most - list.len() } else { 0 };
+                    n.checked_sub(missing).and_then(|n| list.get(n).cloned())
+                };
+                for n in 0..most {
+                    let place = format!("{at}/{n}");
+                    match (item(r, n), item(a, n)) {
+                        (Some(r), Some(a)) => self.compare(&place, &r, &a, differ),
+                        (_, a) => differ.push((place, self.back(&a.unwrap_or(Value::Null)))),
+                    }
+                }
+            }
+            (r, a) if r == a => {}
+            (_, a) => differ.push((at.to_owned(), self.back(a))),
+        }
+    }
+}
+
+/// Where the service's frames differ from the recorded ones, and what it has there.
+type Differences = Vec<(String, Value)>;
+
+// ---------- one run ----------
+
+struct Run {
+    name: String,
+    world: World,
+    client: Option<Client>,
+    phone: Option<Client>,
+    names: Names,
+    /// What the client that the network serves holds.
+    held: Held,
+    /// The service's frames that reached that client, by the recorded `seq`.
+    events: BTreeMap<String, ServiceFrame>,
+    /// Replies the service sent that the recording has later.
+    early: VecDeque<ServiceFrame>,
+    /// What happened to the client, in the form of the contract's sequences.
+    steps: Vec<Value>,
+    differ: Differences,
+    lost: Vec<String>,
+}
+
+/// How a recorded frame reaches the client.
+enum Arrives {
+    /// The service sends it.
+    Sent,
+    /// The network repeats a frame that arrived before.
+    Again,
+    /// This service never sends such a frame. The client gets the recorded one, under the `seq`
+    /// of an event the network lost.
+    Instead(u64),
+}
+
+fn kind_of(frame: &ServiceFrame) -> String {
+    let value = serde_json::to_value(frame).expect("json");
+    let of = |part: &str| value[part]["type"].as_str().map(str::to_owned);
+    of("event").or(of("reply")).expect("a type")
+}
+
+impl Run {
+    fn client(&mut self) -> &mut Client {
+        self.client.as_mut().expect("connected")
+    }
+
+    /// Loses the next event, which is of this type, and gives its `seq`.
+    async fn lose(&mut self, kind: &str) -> u64 {
+        let frame = self.client().next().await.expect("a frame");
+        assert_eq!(kind_of(&frame), kind, "{}", self.name);
+        self.lost.push(kind.to_owned());
+        match frame {
+            ServiceFrame::Event(e) => e.seq.0,
+            ServiceFrame::Reply(_) => panic!("a reply"),
+        }
+    }
+
+    /// The service's next frame of the recorded one's kind. An event of another kind is one the
+    /// recording does not have: the network loses it.
+    async fn sent(&mut self, recorded: &ServiceFrame) -> ServiceFrame {
+        let same = |frame: &ServiceFrame| match (frame, recorded) {
+            (ServiceFrame::Event(_), ServiceFrame::Event(_)) => kind_of(frame) == kind_of(recorded),
+            (ServiceFrame::Reply(a), ServiceFrame::Reply(r)) => a.command_id == r.command_id,
+            _ => false,
+        };
+        if let Some(at) = self.early.iter().position(same) {
+            return self.early.remove(at).expect("held");
+        }
+        loop {
+            let frame = self.client().next().await.expect("a frame");
+            if same(&frame) {
+                return frame;
+            }
+            match frame {
+                ServiceFrame::Reply(_) => self.early.push_back(frame),
+                ServiceFrame::Event(_) => self.lost.push(kind_of(&frame)),
+            }
+        }
+    }
+
+    async fn phone(&mut self) -> &mut Client {
+        if self.phone.is_none() {
+            self.phone = Some(self.world.client("phone").await);
+        }
+        self.phone.as_mut().expect("connected")
+    }
+
+    /// A token the service made for the phone's read of the open request.
+    async fn phones_token(&mut self) -> (BotRequestId, ApprovalToken) {
+        let phone = self.phone().await;
+        let request = phone.state().await.requests[0].request_id.clone();
+        let token = phone.read_request(&request).await.approval_token;
+        (request, token)
+    }
+
+    async fn activity(&self, bot: BotId, activity: BotActivity) {
+        let report = Report::Activity(activity);
+        let reports = self.world.reports();
+        soon(reports.report(&bot, report)).await.expect("taken");
+    }
+
+    /// Makes happen in the space what the recording has happen before this step.
+    async fn before(&mut self, step: &str) -> Arrives {
+        let name = self.name.clone();
+        match (name.as_str(), step) {
+            ("reconnect_mid_stream", "send page-1") => {
+                self.world.wrote("m_2", 0, "Running").await;
+                self.world.wrote("m_2", 7, " the tests").await;
+            }
+            ("reconnect_mid_stream", "receive 103") => {
+                self.activity(bento(), BotActivity::Writing).await;
+            }
+            ("reconnect_mid_stream", "receive 104") if self.events.contains_key("104") => {
+                return Arrives::Again;
+            }
+            ("reconnect_mid_stream", "receive 104") => {
+                self.world.wrote("m_2", 17, " on ARM").await;
+            }
+            ("reconnect_mid_stream", "connect") if !self.events.is_empty() => {
+                self.world.gone().await;
+                self.world.wrote("m_2", 24, " 64-bit").await;
+                self.world.asks(push_request("req_run")).await;
+                self.activity(bento(), BotActivity::AwaitingApproval).await;
+                self.world.pass(Duration::from_secs(8 * 3600));
+            }
+            ("reconnect_mid_stream", "connect") => {
+                self.activity(bento(), BotActivity::Working).await;
+            }
+            ("reconnect_mid_stream", "receive 108") => {
+                self.world.wrote("m_2", 31, " processors.").await;
+            }
+            ("reconnect_mid_stream", "receive 109") => self.world.finished("m_2").await,
+            ("reconnect_mid_stream", "send answer-1") => {
+                let (request, token) = self.phones_token().await;
+                let yes = answer(&request, approve(&token));
+                assert_eq!(self.phone().await.ask(yes).await, ACCEPTED);
+            }
+            // The service is busy: this connection has as many commands waiting as it may.
+            ("reconnect_mid_stream", "send mark-1") if !self.world.gate.is_frozen() => {
+                self.world.gate.freeze();
+                for _ in 0..self.world.limits.commands_in_flight {
+                    let filler = envelope(mark("ch_x", &MessageId("m_x".into())));
+                    self.client().send(&filler).await;
+                }
+            }
+            ("reconnect_mid_stream", "send mark-1") => {
+                self.world.gate.thaw();
+                let mut left = self.world.limits.commands_in_flight;
+                while left > 0 {
+                    match self.client().next().await.expect("a frame") {
+                        ServiceFrame::Reply(r) => {
+                            assert_eq!(r.reply, rejected(CommandRejection::NotFound));
+                            left -= 1;
+                        }
+                        event => panic!("not a filler's reply: {event:?}"),
+                    }
+                }
+            }
+            ("reconnect_mid_stream", "receive 115") => {
+                self.activity(lola(), BotActivity::Thinking).await;
+            }
+            ("reconnect_mid_stream", "send state-3") => {
+                self.activity(bento(), BotActivity::Idle).await;
+            }
+            ("reconnect_mid_stream", "receive 117") => {
+                self.activity(lola(), BotActivity::Done).await;
+            }
+
+            ("lost_piece", "connect") => {
+                self.world.wrote("m_2", 0, "Running").await;
+                self.activity(bento(), BotActivity::Writing).await;
+            }
+            ("lost_piece", "receive 201") => self.world.wrote("m_2", 7, " the").await,
+            ("lost_piece", "receive 203") => {
+                self.world.wrote("m_2", 11, " tests").await;
+                self.lose("messageAppended").await;
+                self.world.wrote("m_2", 17, " on ARM").await;
+            }
+            ("lost_piece", "send page-2") => self.world.wrote("m_2", 24, " 64-bit").await,
+            // A piece the service holds already causes no event here.
+            ("lost_piece", "receive 205") => {
+                self.world.wrote("m_2", 17, " on ARM").await;
+                self.activity(bento(), BotActivity::Working).await;
+                return Arrives::Instead(self.lose("botActivityChanged").await);
+            }
+            ("lost_piece", "receive 206") => self.world.finished("m_2").await,
+            // Nor does an end after the end.
+            ("lost_piece", "receive 207") => {
+                let again = Report::Finished {
+                    message: key("m_2"),
+                };
+                assert_eq!(self.world.report(again).await, Err(Refused::Ended));
+                return Arrives::Instead(self.lose("channelPreviewChanged").await);
+            }
+            ("lost_piece", "receive 208") => {
+                let failed = Report::Failed {
+                    message: key("m_2"),
+                };
+                assert_eq!(self.world.report(failed).await, Err(Refused::Ended));
+                return Arrives::Instead(self.lose("unreadChanged").await);
+            }
+
+            ("approve_with_token", "connect") => {
+                self.world.asks(push_request("req_push")).await;
+                self.activity(bento(), BotActivity::AwaitingApproval).await;
+            }
+            ("approve_with_token", "send answer-1") => {
+                let (_, token) = self.phones_token().await;
+                let recorded = "UmVhZE9uZVBob25lMVJlcVB1c2gx";
+                assert!(self.names.is("token", recorded, &token.0));
+            }
+
+            ("older_page_after_state", "receive 401") => {
+                // The service answers `older-1` first. The reply stays on the way until its step.
+                let reply = self.client().next().await.expect("a frame");
+                assert!(matches!(reply, ServiceFrame::Reply(_)), "{reply:?}");
+                self.early.push_back(reply);
+                self.activity(lola(), BotActivity::Thinking).await;
+            }
+            _ => {}
+        }
+        Arrives::Sent
+    }
+
+    async fn step(&mut self, step: &Value) {
+        let envelope = &step["envelope"];
+        let label = |id: &Value| {
+            let id = id.as_str().expect("an id");
+            id.strip_suffix("-7c1e44b09a2d4f63")
+                .expect("named")
+                .to_owned()
+        };
+        match step["step"].as_str().expect("a step") {
+            "connect" => {
+                self.before("connect").await;
+                self.client = Some(self.world.stranger("web").await);
+                self.steps.push(step.clone());
+            }
+            "disconnect" => {
+                self.client = None;
+                self.steps.push(step.clone());
+            }
+            "send" => {
+                let name = label(&envelope["commandId"]);
+                self.before(&format!("send {name}")).await;
+                let envelope = self.names.translate(envelope);
+                let text = envelope.to_string();
+                let sent = CommandEnvelope::from_text(&text).expect("a command");
+                self.held.sent(&sent);
+                self.client().send(&sent).await;
+                self.steps
+                    .push(json!({ "step": "send", "envelope": envelope }));
+            }
+            "receive" => self.receive(envelope, &label).await,
+            other => panic!("no such step: {other}"),
+        }
+    }
+
+    async fn receive(&mut self, envelope: &Value, label: &dyn Fn(&Value) -> String) {
+        let recorded = ServiceFrame::from_text(&envelope.to_string()).expect("a frame");
+        let name = match envelope["seq"].as_str() {
+            Some(seq) => seq.to_owned(),
+            None => label(&envelope["commandId"]),
+        };
+        let actual = match self.before(&format!("receive {name}")).await {
+            Arrives::Sent => {
+                let actual = self.sent(&recorded).await;
+                let wire = serde_json::to_value(&actual).expect("json");
+                let mut differ = vec![];
+                self.names.compare(&name, envelope, &wire, &mut differ);
+                self.differ.extend(differ);
+                actual
+            }
+            Arrives::Again => self.events[&name].clone(),
+            Arrives::Instead(seq) => {
+                assert!(self.names.is("seq", &name, &seq.to_string()));
+                let text = self.names.translate(envelope).to_string();
+                ServiceFrame::from_text(&text).expect("a frame")
+            }
+        };
+        self.held.take(&actual);
+        self.steps
+            .push(json!({ "step": "receive", "envelope": actual }));
+        if matches!(actual, ServiceFrame::Event(_)) {
+            self.events.insert(name, actual);
+        }
+    }
+}
+
+/// What this service does otherwise than the one the recording imagines, and why that is right.
+struct Known {
+    /// Where the service's frames differ, as `<step>/<member>`, and what it has there, in the
+    /// recorded names.
+    differs: Vec<(&'static str, Value)>,
+    /// Events the recording does not have, lost on the way so that the client is where the
+    /// recorded one is.
+    lost: &'static [&'static str],
+    /// Members of the final state that differ, as JSON pointers with the value they have here.
+    ends: &'static [(&'static str, &'static str)],
+}
+
+fn known(sequence: &str) -> Known {
+    // Lola is in this space from the start; no event of version 2 adds a bot unseen.
+    let lola = json!(a_bot("bot_lola", "Lola", BotActivity::Idle));
+    match sequence {
+        "reconnect_mid_stream" => Known {
+            differs: vec![
+                ("state-1/reply/bots/1", lola.clone()),
+                // The recording counts a message as unread while it is written, this service
+                // once it ends; and its notice counts that message, this one the request.
+                ("state-2/reply/away/counts/0/kind", json!("requests")),
+                ("state-2/reply/bots/1", lola),
+                ("state-2/reply/channels/0/unread", json!(0)),
+                ("state-3/reply/away/counts/0/kind", json!("requests")),
+            ],
+            // The message counts as unread when it ends.
+            lost: &["unreadChanged"],
+            ends: &[],
+        },
+        "lost_piece" => Known {
+            differs: vec![],
+            lost: &[
+                "messageAppended",
+                "botActivityChanged",
+                "channelPreviewChanged",
+                "unreadChanged",
+            ],
+            ends: &[],
+        },
+        "approve_with_token" => Known {
+            differs: vec![],
+            lost: &[],
+            ends: &[],
+        },
+        // The recorded pages hold two messages, then one. This service's pages here hold one.
+        "older_page_after_state" => Known {
+            differs: vec![
+                ("state-1/reply/bots/1", lola),
+                ("page-1/reply/hasOlder", json!(true)),
+                ("page-1/reply/messages/0", Value::Null),
+                ("page-2/reply/hasOlder", json!(true)),
+                // The service answers a connection's commands in order. This reply is late on the
+                // way, so it was read before the event at 401.
+                ("older-1/reply/position", json!("400")),
+            ],
+            lost: &[],
+            ends: &[],
+        },
+        other => panic!("{other}: a new sequence, which this test must learn to play"),
+    }
+}
+
+/// The space each recording starts in.
+fn space(sequence: &str, recorded: &Value) -> (Seed, Limits) {
+    let mut limits = Limits::default();
+    let asked = Message {
+        command_id: Some(CommandId("post-1-7c1e44b09a2d4f63".into())),
+        ..a_message("m_1", None, "Can you fix the HEIC test?")
+    };
+    let mut history = vec![asked];
+    if sequence == "older_page_after_state" {
+        let earlier = |id, text| a_message(id, Some("bot_bento"), text);
+        history.splice(
+            ..0,
+            [
+                earlier("m_minus_2", "Older still"),
+                earlier("m_minus_1", "Yesterday's notes"),
+                earlier("m_0", "Good morning"),
+            ],
+        );
+        limits.page_messages = 1;
+    }
+    let bots = [("bot_bento", "Bento"), ("bot_lola", "Lola")]
+        .into_iter()
+        .filter(|(id, _)| recorded["expected"]["bots"].get(id).is_some())
+        .map(|(id, name)| a_bot(id, name, BotActivity::Idle))
+        .collect();
+    let seed = Seed {
+        bots,
+        channels: vec![SeedChannel {
+            channel_id: ch("ch_bento"),
+            name: None,
+            bots: vec![bento()],
+            history,
+            read_up_to: Some(MessageId("m_1".into())),
+        }],
+        ..seed()
+    };
+    (seed, limits)
+}
+
+/// Plays a recorded sequence, checks every frame and the final state, and returns the steps as
+/// they went with the state they led to.
+async fn play(path: &Path) -> (Value, Value) {
+    let name = stem(path);
+    let recorded = read_json(path);
+    assert_eq!(recorded["contractVersion"], CONTRACT_VERSION);
+    let (seed, limits) = space(&name, &recorded);
+    let mut names = Names::default();
+    for message in &seed.channels[0].history {
+        let id = &message.message_id.0;
+        assert!(names.is("message", id, id));
+    }
+    let timing = Timing {
+        // The test's clock jumps hours ahead while a bot writes.
+        silence: Duration::from_secs(1 << 30),
+        ..Timing::default()
+    };
+    let mut run = Run {
+        name: name.clone(),
+        world: World::with(seed, limits, timing).await,
+        client: None,
+        phone: None,
+        names,
+        held: Held::default(),
+        events: BTreeMap::new(),
+        early: VecDeque::new(),
+        steps: vec![],
+        differ: vec![],
+        lost: vec![],
+    };
+    for step in recorded["steps"].as_array().expect("steps") {
+        run.step(step).await;
+    }
+    let known = known(&name);
+    let differs: Differences = known
+        .differs
+        .into_iter()
+        .map(|(place, value)| (place.to_owned(), value))
+        .collect();
+    assert_eq!(run.differ, differs, "{name}: other differences");
+    assert_eq!(run.lost, known.lost, "{name}: other events");
+    let mut expected = run.names.translate(&recorded["expected"]);
+    for (member, value) in known.ends {
+        *expected.pointer_mut(member).expect("the member") =
+            run.names.actual("message", value).into();
+    }
+    let ended = run.held.recorded();
+    assert_eq!(ended, expected, "{name}: the client ends elsewhere");
+    (json!(run.steps), ended)
+}
+
+#[tokio::test]
+async fn every_recorded_sequence_leaves_a_client_in_its_recorded_state() {
+    let sequences = files("sequences");
+    for path in &sequences {
+        play(path).await;
+    }
+    println!("{} sequences", sequences.len());
+    assert_eq!(sequences.len(), 4);
+}
+
+/// The same frames, to the contract's own TypeScript client.
+#[tokio::test]
+#[ignore = "needs Node: run it with `mise run central`"]
+async fn the_contracts_own_client_ends_in_the_same_state() {
+    for path in files("sequences") {
+        let (steps, ended) = play(&path).await;
+        let dir = tempfile::tempdir().expect("a scratch folder");
+        let file = dir.path().join("steps.json");
+        std::fs::write(&file, steps.to_string()).expect("written");
+        let script = r#"
+            import { readFileSync } from "node:fs";
+            import { pathToFileURL } from "node:url";
+            const [replayer, steps] = process.argv.slice(1);
+            const { replay } = await import(pathToFileURL(replayer).href);
+            console.log(JSON.stringify(replay(JSON.parse(readFileSync(steps, "utf8")))));
+        "#;
+        let replay = contract().join("../../packages/client-contract-ts/check/replay.ts");
+        let out = support::node()
+            .args(["--input-type=module", "-e", script])
+            .args([&replay, &file])
+            .output()
+            .await
+            .expect("node runs");
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{}: {error}", path.display());
+        let theirs: Value = serde_json::from_slice(&out.stdout).expect("json");
+        assert_eq!(theirs, ended, "{}", path.display());
+    }
+}
+
+// ---------- single frames ----------
+
+#[tokio::test]
+async fn every_command_the_contract_refuses_closes_the_connection_without_a_reply() {
+    let world = World::new().await;
+    let manifest = read_json(&contract().join("must-reject/manifest.json"));
+    let cases = manifest["cases"].as_object().expect("cases");
+    let mut sent = 0;
+    for (name, case) in cases {
+        // The others are frames the service sends, not reads.
+        if case["envelope"] != "command" {
+            continue;
+        }
+        let path = contract().join(format!("must-reject/{name}.json"));
+        let bytes = std::fs::read(path).expect("the case");
+        let mut client = world.client("web").await;
+        let greeted = client.frames.len();
+        let text = OpCode::Data(Data::Text);
+        let frame = Frame::message(bytes, text, true);
+        client.send_raw(Ws::Frame(frame)).await;
+        let closed = client.closed().await;
+        assert_eq!(closed, Some((1007, "undecodableFrame".into())), "{name}");
+        assert_eq!(client.frames.len(), greeted, "{name} got an answer");
+        sent += 1;
+    }
+    println!("{sent} commands refused");
+    assert!(sent >= 47, "only {sent} cases");
+    // None of them changed anything.
+    let mut client = world.client("web").await;
+    assert_eq!(client.state().await.position, Uint64(100));
+}
+
+#[tokio::test]
+async fn every_recorded_command_of_every_version_gets_exactly_one_reply() {
+    let world = World::new().await;
+    let mut client = world.client("web").await;
+    let mut sent = 0;
+    for version in ["golden/v1", "golden/v2"] {
+        for path in files(version) {
+            if !stem(&path).starts_with("cmd_") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("the fixture");
+            let mut command = CommandEnvelope::from_text(&text).expect("a command");
+            if stem(&path) == "cmd_hello_bounds" {
+                continue; // Version 0 closes the connection: `hello_serves_version_two...`.
+            }
+            command.command_id = new_id();
+            client.ask_with(&command).await;
+            sent += 1;
+        }
+    }
+    let replies = |c: &Client| {
+        let reply = |f: &&ServiceFrame| matches!(f, ServiceFrame::Reply(_));
+        c.frames.iter().filter(reply).count()
+    };
+    client.state().await;
+    assert_eq!(replies(&client), sent + 2, "the hello, each, and the state");
+    println!("{sent} recorded commands answered");
+}

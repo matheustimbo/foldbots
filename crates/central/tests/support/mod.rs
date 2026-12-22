@@ -1,0 +1,476 @@
+//! What the tests of the service share: a service over a scratch store, an engine the test
+//! drives by hand, and a client that follows the contract's README.
+#![allow(dead_code)] // Each test binary uses its own part.
+
+pub mod client;
+pub mod held;
+pub mod process;
+
+use central::engine::{Ask, Asked, Body, Delivery, Engine, EngineError, Key, RawText, Report};
+use central::{
+    Central, Clock, Limits, Options, Reports, Seed, SeedChannel, Step, Store, Timing, serve,
+};
+use client_contract::*;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, UNIX_EPOCH};
+use tokio::sync::Notify;
+
+pub use client::Client;
+
+pub const ORIGIN: &str = "http://127.0.0.1:5173";
+
+/// Waits for a future that must end soon. A test fails here instead of hanging.
+pub async fn soon<T>(what: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(20), what)
+        .await
+        .expect("nothing came for 20 s")
+}
+
+pub fn text<const N: usize>(s: &str) -> Text<N> {
+    Text::new(s).expect("within its bound")
+}
+
+pub fn list<T, const N: usize>(items: Vec<T>) -> List<T, N> {
+    List::new(items).expect("within its bound")
+}
+
+pub fn key(name: &str) -> Key {
+    Key::parse(name).expect("a key")
+}
+
+pub fn ch(id: &str) -> ChannelId {
+    ChannelId(id.into())
+}
+
+pub fn bento() -> BotId {
+    BotId("bot_bento".into())
+}
+
+pub fn lola() -> BotId {
+    BotId("bot_lola".into())
+}
+
+/// The engine of a test: keeps what it is handed, and refuses it while told to.
+#[derive(Clone, Default)]
+pub struct Hand(Arc<HandState>);
+
+#[derive(Default)]
+struct HandState {
+    taken: Mutex<Vec<Delivery>>,
+    tries: Mutex<Vec<u64>>,
+    down: AtomicBool,
+    hangs: AtomicBool,
+    changed: Notify,
+}
+
+impl Engine for Hand {
+    async fn deliver(&self, delivery: Delivery) -> Result<(), EngineError> {
+        self.0
+            .tries
+            .lock()
+            .unwrap_or_else(|e| panic!("{e}"))
+            .push(delivery.id);
+        self.0.changed.notify_waiters();
+        if self.0.down.load(Ordering::SeqCst) {
+            return Err(EngineError);
+        }
+        if self.0.hangs.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        self.0
+            .taken
+            .lock()
+            .unwrap_or_else(|e| panic!("{e}"))
+            .push(delivery);
+        self.0.changed.notify_waiters();
+        Ok(())
+    }
+}
+
+impl Hand {
+    pub fn down(&self, down: bool) {
+        self.0.down.store(down, Ordering::SeqCst);
+    }
+
+    /// Whether it takes deliveries and never answers for them.
+    pub fn hangs(&self, hangs: bool) {
+        self.0.hangs.store(hangs, Ordering::SeqCst);
+    }
+
+    pub fn tries(&self) -> Vec<u64> {
+        self.0
+            .tries
+            .lock()
+            .unwrap_or_else(|e| panic!("{e}"))
+            .clone()
+    }
+
+    pub fn taken(&self) -> Vec<Delivery> {
+        self.0
+            .taken
+            .lock()
+            .unwrap_or_else(|e| panic!("{e}"))
+            .clone()
+    }
+
+    /// Waits until the engine holds `count` deliveries.
+    pub async fn wait(&self, count: usize) -> Vec<Delivery> {
+        soon(async {
+            loop {
+                let changed = self.0.changed.notified();
+                let taken = self.taken();
+                if taken.len() >= count {
+                    return taken;
+                }
+                changed.await;
+            }
+        })
+        .await
+    }
+
+    pub async fn wait_tries(&self, count: usize) {
+        soon(async {
+            loop {
+                let changed = self.0.changed.notified();
+                if self.tries().len() >= count {
+                    return;
+                }
+                changed.await;
+            }
+        })
+        .await;
+    }
+}
+
+/// Holds the core's thread at the start of its next unit of work, so what a test queues meanwhile
+/// waits together.
+#[derive(Default)]
+pub struct Gate {
+    frozen: Mutex<bool>,
+    changed: Condvar,
+    /// The core stands at the gate.
+    holds: AtomicBool,
+}
+
+impl Gate {
+    pub fn freeze(&self) {
+        *self.frozen.lock().unwrap_or_else(|e| panic!("{e}")) = true;
+    }
+
+    pub fn thaw(&self) {
+        *self.frozen.lock().unwrap_or_else(|e| panic!("{e}")) = false;
+        self.changed.notify_all();
+    }
+
+    pub fn is_frozen(&self) -> bool {
+        *self.frozen.lock().unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Whether a unit of work began, and waits here.
+    pub fn holds(&self) -> bool {
+        self.holds.load(Ordering::SeqCst)
+    }
+
+    fn pass(&self) {
+        let mut frozen = self.frozen.lock().unwrap_or_else(|e| panic!("{e}"));
+        while *frozen {
+            self.holds.store(true, Ordering::SeqCst);
+            frozen = self.changed.wait(frozen).unwrap_or_else(|e| panic!("{e}"));
+        }
+        self.holds.store(false, Ordering::SeqCst);
+    }
+}
+
+/// A service in this process, over a store in a scratch folder, that a test can stop and start.
+pub struct World {
+    dir: tempfile::TempDir,
+    pub hand: Hand,
+    pub limits: Limits,
+    pub timing: Timing,
+    /// Milliseconds since 1970, which only the test moves.
+    pub now: Arc<AtomicI64>,
+    /// How far someone set the wall clock from it.
+    pub set_by: Arc<AtomicI64>,
+    pub gate: Arc<Gate>,
+    central: Option<Central>,
+}
+
+pub const START: i64 = 1_797_839_100_000;
+
+impl World {
+    pub async fn new() -> Self {
+        Self::with(seed(), Limits::default(), Timing::default()).await
+    }
+
+    pub async fn with(seed: Seed, limits: Limits, timing: Timing) -> Self {
+        let dir = tempfile::tempdir().expect("a scratch folder");
+        let mut world = Self {
+            dir,
+            hand: Hand::default(),
+            limits,
+            timing,
+            now: Arc::new(AtomicI64::new(START)),
+            set_by: Arc::default(),
+            gate: Arc::default(),
+            central: None,
+        };
+        let mut store = world.store();
+        store.seed(&seed).expect("seeded");
+        drop(store);
+        world.start().await;
+        world
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.dir.path().join("store/central.db")
+    }
+
+    fn store(&self) -> Store {
+        Store::open(&self.path(), self.clock()).expect("the store opens")
+    }
+
+    fn clock(&self) -> Clock {
+        let (now, steady) = (self.now.clone(), self.now.clone());
+        let set_by = self.set_by.clone();
+        let millis = |ms: i64| Duration::from_millis(ms.unsigned_abs());
+        Clock::new(
+            move || UNIX_EPOCH + millis(now.load(Ordering::SeqCst) + set_by.load(Ordering::SeqCst)),
+            move || millis(steady.load(Ordering::SeqCst)),
+        )
+    }
+
+    pub fn connected(&self) -> usize {
+        self.central.as_ref().expect("running").connected()
+    }
+
+    /// Bytes waiting for all connections.
+    pub fn waiting(&self) -> usize {
+        self.central.as_ref().expect("running").waiting()
+    }
+
+    /// How many lanes wait for the core, and the jobs in them.
+    pub fn queued(&self) -> (usize, usize) {
+        self.central.as_ref().expect("running").queued()
+    }
+
+    /// Someone sets the wall clock this far ahead. No time passes.
+    pub fn set_ahead(&self, by: Duration) {
+        self.set_by
+            .fetch_add(by.as_millis() as i64, Ordering::SeqCst);
+    }
+
+    /// Waits until the service noticed that its last client left.
+    pub async fn gone(&self) {
+        soon(async {
+            while self.connected() > 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await;
+    }
+
+    pub fn pass(&self, time: Duration) {
+        self.now
+            .fetch_add(time.as_millis() as i64, Ordering::SeqCst);
+    }
+
+    pub async fn start(&mut self) {
+        let mut options = Options::new(([127, 0, 0, 1], 0).into());
+        options.origins = vec![ORIGIN.parse().expect("an origin")];
+        options.limits = self.limits.clone();
+        options.timing = self.timing.clone();
+        let gate = self.gate.clone();
+        options.on_step = Some(Box::new(move |step| {
+            if step == Step::Begun {
+                gate.pass();
+            }
+        }));
+        let hand = self.hand.clone();
+        self.central = Some(
+            serve(self.store(), options, |_| hand)
+                .await
+                .expect("it starts"),
+        );
+    }
+
+    pub async fn stop(&mut self) {
+        if let Some(central) = self.central.take() {
+            soon(central.stop()).await;
+        }
+    }
+
+    pub fn addr(&self) -> std::net::SocketAddr {
+        self.central.as_ref().expect("running").addr()
+    }
+
+    pub fn reports(&self) -> Reports {
+        self.central.as_ref().expect("running").reports()
+    }
+
+    /// A client that said `hello`.
+    pub async fn client(&self, name: &str) -> Client {
+        let mut client = self.stranger(name).await;
+        client.hello().await;
+        client
+    }
+
+    /// A client that did not say `hello` yet.
+    pub async fn stranger(&self, name: &str) -> Client {
+        Client::connect(self.addr(), name).await
+    }
+
+    pub async fn report(&self, report: Report) -> Result<(), central::engine::Refused> {
+        soon(self.reports().report(&bento(), report)).await
+    }
+
+    pub async fn wrote(&self, message: &str, offset: u64, piece: &str) {
+        self.report(piece_of(message, offset, piece))
+            .await
+            .expect("taken");
+    }
+
+    pub async fn finished(&self, message: &str) {
+        let report = Report::Finished {
+            message: key(message),
+        };
+        self.report(report).await.expect("taken");
+    }
+
+    pub async fn asks(&self, asked: Asked) {
+        self.report(Report::Asked(Box::new(asked)))
+            .await
+            .expect("taken");
+    }
+
+    /// Runs a query on the store of a stopped service.
+    pub fn count(&self, sql: &str) -> i64 {
+        assert!(self.central.is_none(), "the service holds the store");
+        count(&self.path(), sql)
+    }
+}
+
+/// The time of the test's clock, as the service writes it.
+pub fn timestamp(world: &World) -> Timestamp {
+    world.clock().timestamp()
+}
+
+pub fn count(path: &std::path::Path, sql: &str) -> i64 {
+    rusqlite::Connection::open(path)
+        .and_then(|c| c.query_row(sql, [], |r| r.get(0)))
+        .expect("a count")
+}
+
+pub fn piece_of(message: &str, offset: u64, piece: impl Into<RawText>) -> Report {
+    Report::Wrote {
+        channel: ch("ch_bento"),
+        message: key(message),
+        offset,
+        text: piece.into(),
+    }
+}
+
+/// A command to run, as the contract's sequences have it.
+pub fn push_request(name: &str) -> Asked {
+    Asked {
+        request: key(name),
+        channel: ch("ch_bento"),
+        summary: "May I push the HEIC fix?".into(),
+        reason: None,
+        ask: Ask::RunCommand {
+            command: "git push origin fix/heic-tile-stack".into(),
+            directory: None,
+            destination: vec![],
+        },
+        approvals: vec![Approval::ApproveOnce],
+        refusals: vec![Refusal::Deny],
+    }
+}
+
+/// The answer in a delivery, with the key of its request.
+pub fn answer_in(delivery: &Delivery) -> (String, central::engine::Answer) {
+    match &delivery.body {
+        Body::Answer { request, answer } => (request.as_str().to_owned(), answer.clone()),
+        other => panic!("not an answer: {other:?}"),
+    }
+}
+
+pub fn a_bot(id: &str, name: &str, activity: BotActivity) -> Bot {
+    Bot {
+        bot_id: BotId(id.into()),
+        name: text(name),
+        role: text("Keeps the release green"),
+        look: Look {
+            shape: Shape::Cat,
+            color: BotColor::Peach,
+            eyes: Eyes::Sparkle,
+            mouth: Mouth::Double,
+            cheek: Cheek::Freckles,
+            temperament: Temperament::Calm,
+        },
+        pinned: false,
+        activity,
+    }
+}
+
+pub fn a_message(id: &str, bot: Option<&str>, body: &str) -> Message {
+    Message {
+        message_id: MessageId(id.into()),
+        channel_id: ch("ch_bento"),
+        author: match bot {
+            Some(bot) => Author::Bot(BotAuthor {
+                bot_id: BotId(bot.into()),
+            }),
+            None => Author::Person(PersonAuthor {
+                person_id: PersonId("p_owner".into()),
+            }),
+        },
+        sent_at: Timestamp("2026-12-21T07:40:00Z".into()),
+        text: text(body),
+        attachments: list(vec![]),
+        reply_to: None,
+        command_id: None,
+        state: MessageState::Complete,
+    }
+}
+
+/// The space of the contract's sequences: one bot, one channel, one message from the owner. A
+/// second bot has a channel of its own.
+pub fn seed() -> Seed {
+    Seed {
+        space: text("Lume"),
+        owner: PersonId("p_owner".into()),
+        machine: text("torre"),
+        seq: 100,
+        bots: vec![
+            a_bot("bot_bento", "Bento", BotActivity::Idle),
+            a_bot("bot_lola", "Lola", BotActivity::Idle),
+        ],
+        channels: vec![
+            SeedChannel {
+                channel_id: ch("ch_bento"),
+                name: None,
+                bots: vec![bento()],
+                history: vec![a_message("m_1", None, "Can you fix the HEIC test?")],
+                read_up_to: Some(MessageId("m_1".into())),
+            },
+            SeedChannel {
+                channel_id: ch("ch_lola"),
+                name: None,
+                bots: vec![lola()],
+                history: vec![],
+                read_up_to: None,
+            },
+        ],
+    }
+}
+
+/// Node, with nothing of this process's environment but the way to Node itself.
+pub fn node() -> tokio::process::Command {
+    let mut node = tokio::process::Command::new("node");
+    node.env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .kill_on_drop(true);
+    node
+}

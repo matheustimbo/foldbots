@@ -1,0 +1,428 @@
+//! What each report of an engine does to the space.
+
+use crate::admit::{Admitted, admit};
+use crate::commands::end_request;
+use crate::engine::{Asked, Denial, Ended, Key, RawText, Refused, Report};
+use crate::limits::Limits;
+use crate::space::{Tx, digest, json, new_id, parse, signed, summary};
+use client_contract::bounds::{MESSAGE_TEXT_MAX, OPEN_REQUESTS_MAX};
+use client_contract::*;
+use rusqlite::{OptionalExtension, params};
+
+type Sql<T> = rusqlite::Result<T>;
+
+/// Takes one report. What it changed stays even when it is refused: a piece that cannot be shown
+/// fails its message.
+pub(crate) fn take(
+    tx: &mut Tx<'_>,
+    limits: &Limits,
+    bot: &BotId,
+    report: &Report,
+) -> Sql<Result<(), Refused>> {
+    match report {
+        Report::Wrote {
+            channel,
+            message,
+            offset,
+            text,
+        } => wrote(tx, limits, bot, channel, message, *offset, text),
+        Report::Finished { message } => end_writing(tx, bot, message, MessageState::Complete),
+        Report::Failed { message } => end_writing(tx, bot, message, MessageState::Failed),
+        Report::Asked(asked) => ask(tx, limits, bot, asked),
+        Report::RequestEnded { request, how } => request_ended(tx, bot, request, how),
+        Report::Activity(BotActivity::Unknown(_)) => Ok(Err(Refused::Invalid)),
+        Report::Activity(activity) => set_activity(tx, bot, activity).map(Ok),
+    }
+}
+
+fn in_channel(tx: &Tx<'_>, bot: &BotId, channel: &ChannelId) -> Sql<bool> {
+    tx.sql.query_row(
+        "SELECT EXISTS (SELECT 1 FROM channel_bots WHERE channel_id = ?1 AND bot_id = ?2)",
+        [&channel.0, &bot.0],
+        |r| r.get(0),
+    )
+}
+
+/// What a bot writes under one key.
+struct Writing {
+    /// The message being written, or the last one.
+    ord: i64,
+    /// Code points in the messages before it.
+    before: u64,
+    parts: usize,
+    open: bool,
+}
+
+fn writing(tx: &Tx<'_>, bot: &BotId, key: &Key) -> Sql<Option<Writing>> {
+    tx.sql
+        .query_row(
+            "SELECT message_ord, before, parts, touched IS NOT NULL
+             FROM writings WHERE bot_id = ?1 AND key = ?2",
+            [&bot.0, key.as_str()],
+            |r| {
+                Ok(Writing {
+                    ord: r.get(0)?,
+                    before: r.get::<_, i64>(1)?.unsigned_abs(),
+                    parts: r.get::<_, i64>(2)?.unsigned_abs() as usize,
+                    open: r.get(3)?,
+                })
+            },
+        )
+        .optional()
+}
+
+fn wrote(
+    tx: &mut Tx<'_>,
+    limits: &Limits,
+    bot: &BotId,
+    channel: &ChannelId,
+    key: &Key,
+    offset: u64,
+    raw: &RawText,
+) -> Sql<Result<(), Refused>> {
+    let mut held = writing(tx, bot, key)?;
+    let (mut length, home) = match &held {
+        Some(w) if !w.open => return Ok(Err(Refused::Ended)),
+        Some(w) => {
+            let (length, home): (u32, String) = tx.sql.query_row(
+                "SELECT length, channel_id FROM messages WHERE ord = ?1",
+                [w.ord],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            (length as usize, ChannelId(home))
+        }
+        None => (0, channel.clone()),
+    };
+    if home != *channel || (held.is_none() && !in_channel(tx, bot, channel)?) {
+        return Ok(Err(Refused::Unknown));
+    }
+    let Some(text) = raw.text().filter(|t| t.len() <= limits.piece_bytes) else {
+        if held.is_some() {
+            end_writing(tx, bot, key, MessageState::Failed)?.ok();
+        }
+        return Ok(Err(Refused::Unshowable));
+    };
+    let have = held.as_ref().map_or(0, |w| w.before) + length as u64;
+    let Some(known) = have.checked_sub(offset) else {
+        return Ok(Err(Refused::Gap { have }));
+    };
+    // What the service holds already is skipped.
+    let start = text
+        .char_indices()
+        .nth(usize::try_from(known).unwrap_or(usize::MAX))
+        .map_or(text.len(), |(at, _)| at);
+    let mut rest = &text[start..];
+    if !rest.is_empty() && tx.is_full(limits.stored_bytes)? {
+        if held.is_some() {
+            end_writing(tx, bot, key, MessageState::Failed)?.ok();
+        }
+        return Ok(Err(Refused::Full));
+    }
+    while !rest.is_empty() {
+        let full = length == MESSAGE_TEXT_MAX;
+        if held.is_none() {
+            let open: i64 = tx.sql.query_row(
+                "SELECT count(*) FROM writings WHERE bot_id = ?1 AND touched IS NOT NULL",
+                [&bot.0],
+                |r| r.get(0),
+            )?;
+            if open >= limits.messages_writing as i64 {
+                return Ok(Err(Refused::TooMany));
+            }
+        }
+        if held
+            .as_ref()
+            .is_some_and(|w| full && w.parts >= limits.message_parts)
+        {
+            end_writing(tx, bot, key, MessageState::Failed)?.ok();
+            return Ok(Err(Refused::Unshowable));
+        }
+        let room = if full {
+            MESSAGE_TEXT_MAX
+        } else {
+            MESSAGE_TEXT_MAX - length
+        };
+        let cut = rest
+            .char_indices()
+            .nth(room)
+            .map_or(rest.len(), |(at, _)| at);
+        let (piece, later) = rest.split_at(cut);
+        rest = later;
+        let count = piece.chars().count();
+        let body = crate::space::fits(Text::new(piece))?;
+        match &mut held {
+            Some(w) if !full => {
+                append(tx, w.ord, channel, length, body)?;
+                length += count;
+            }
+            _ => {
+                // The first message, or the next one of a text longer than one holds.
+                let (before, parts) = match &held {
+                    Some(w) => {
+                        tx.end_message(w.ord, MessageState::Complete)?;
+                        (w.before + length as u64, w.parts + 1)
+                    }
+                    None => (0, 1),
+                };
+                let ord = start_message(tx, bot, channel, body, count)?;
+                tx.sql.execute(
+                    "INSERT INTO writings (bot_id, key, message_ord, before, parts, touched)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT DO UPDATE SET
+                       message_ord = excluded.message_ord,
+                       before = excluded.before,
+                       parts = excluded.parts",
+                    params![
+                        bot.0,
+                        key.as_str(),
+                        ord,
+                        signed(before),
+                        parts as i64,
+                        tx.age
+                    ],
+                )?;
+                held = Some(Writing {
+                    ord,
+                    before,
+                    parts,
+                    open: true,
+                });
+                length = count;
+            }
+        }
+    }
+    if held.is_some() {
+        tx.sql.execute(
+            "UPDATE writings SET touched = ?3 WHERE bot_id = ?1 AND key = ?2",
+            params![bot.0, key.as_str(), tx.age],
+        )?;
+    }
+    Ok(Ok(()))
+}
+
+fn append(
+    tx: &mut Tx<'_>,
+    ord: i64,
+    channel: &ChannelId,
+    length: usize,
+    text: Text<MESSAGE_TEXT_MAX>,
+) -> Sql<()> {
+    let id: String = tx.sql.query_row(
+        "UPDATE messages SET text = text || ?2, length = length + ?3 WHERE ord = ?1
+         RETURNING message_id",
+        params![ord, text.as_str(), text.chars().count() as i64],
+        |r| r.get(0),
+    )?;
+    tx.emit(Event::MessageAppended(MessageAppended {
+        message_id: MessageId(id),
+        channel_id: channel.clone(),
+        // At most `MESSAGE_TEXT_MAX`.
+        offset: length as u32,
+        text,
+    }))
+    .map(drop)
+}
+
+fn start_message(
+    tx: &mut Tx<'_>,
+    bot: &BotId,
+    channel: &ChannelId,
+    text: Text<MESSAGE_TEXT_MAX>,
+    length: usize,
+) -> Sql<i64> {
+    let message = Message {
+        message_id: MessageId(new_id("msg")),
+        channel_id: channel.clone(),
+        author: Author::Bot(BotAuthor {
+            bot_id: bot.clone(),
+        }),
+        sent_at: tx.now.timestamp(),
+        text,
+        attachments: List::default(),
+        reply_to: None,
+        command_id: None,
+        state: MessageState::Writing,
+    };
+    tx.sql.execute(
+        "INSERT INTO messages (message_id, channel_id, bot_id, sent_at, text, length, state)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'writing')",
+        params![
+            message.message_id.0,
+            channel.0,
+            bot.0,
+            message.sent_at.0,
+            message.text.as_str(),
+            length as i64
+        ],
+    )?;
+    let ord = tx.sql.last_insert_rowid();
+    tx.emit(Event::MessageCreated(MessageCreated { message }))?;
+    Ok(ord)
+}
+
+fn end_writing(
+    tx: &mut Tx<'_>,
+    bot: &BotId,
+    key: &Key,
+    state: MessageState,
+) -> Sql<Result<(), Refused>> {
+    let ord = match writing(tx, bot, key)? {
+        None => return Ok(Err(Refused::Unknown)),
+        Some(w) if !w.open => return Ok(Err(Refused::Ended)),
+        Some(w) => w.ord,
+    };
+    tx.sql.execute(
+        "UPDATE writings SET touched = NULL WHERE bot_id = ?1 AND key = ?2",
+        [&bot.0, key.as_str()],
+    )?;
+    tx.end_message(ord, state)?;
+    Ok(Ok(()))
+}
+
+/// Fails every message whose last piece came before `limit`, by the space's age, or every one
+/// being written when there is no limit.
+pub(crate) fn fail_silent(tx: &mut Tx<'_>, limit: Option<i64>) -> Sql<()> {
+    let silent: Vec<(String, String)> = tx
+        .sql
+        .prepare("SELECT bot_id, key FROM writings WHERE touched <= ?1 ORDER BY message_ord")?
+        .query_map([limit.unwrap_or(i64::MAX)], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Sql<_>>()?;
+    for (bot, key) in silent {
+        let key: Key = parse(&json(&key)?)?;
+        end_writing(tx, &BotId(bot), &key, MessageState::Failed)?.ok();
+    }
+    Ok(())
+}
+
+pub(crate) fn set_activity(tx: &mut Tx<'_>, bot: &BotId, activity: &BotActivity) -> Sql<()> {
+    let changed = tx.sql.execute(
+        "UPDATE bots SET activity = ?2 WHERE bot_id = ?1 AND activity <> ?2",
+        [&bot.0, &json(activity)?],
+    )?;
+    if changed > 0 {
+        tx.emit(Event::BotActivityChanged(BotActivityChanged {
+            bot_id: bot.clone(),
+            activity: activity.clone(),
+        }))?;
+    }
+    Ok(())
+}
+
+fn ask(tx: &mut Tx<'_>, limits: &Limits, bot: &BotId, asked: &Asked) -> Sql<Result<(), Refused>> {
+    if !in_channel(tx, bot, &asked.channel)? {
+        return Ok(Err(Refused::Unknown));
+    }
+    let Admitted {
+        title,
+        summary: line,
+        reason,
+        detail,
+        approvals,
+        refusals,
+    } = match admit(asked) {
+        Ok(admitted) => admitted,
+        Err(denial) => return Ok(Err(Refused::Denied(denial))),
+    };
+    let content = json(&(
+        &asked.channel.0,
+        &line,
+        &reason,
+        &detail,
+        &approvals,
+        &refusals,
+    ))?;
+    let content = digest(content.as_bytes());
+    let before: Option<([u8; 32], bool)> = tx
+        .sql
+        .query_row(
+            "SELECT digest, resolution IS NOT NULL FROM requests WHERE bot_id = ?1 AND key = ?2",
+            [&bot.0, asked.request.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match before {
+        Some((digest, _)) if digest != content => {
+            return Ok(Err(Refused::Denied(Denial::KeyReused)));
+        }
+        Some((_, true)) => return Ok(Err(Refused::Ended)),
+        Some((_, false)) => return Ok(Ok(())),
+        None => {}
+    }
+    let open = |bot: Option<&str>| {
+        tx.sql.query_row(
+            "SELECT count(*) FROM requests
+             WHERE resolution IS NULL AND (?1 IS NULL OR bot_id = ?1)",
+            [bot],
+            |r| r.get::<_, i64>(0),
+        )
+    };
+    if open(None)? >= OPEN_REQUESTS_MAX as i64 || open(Some(&bot.0))? >= limits.requests_open as i64
+    {
+        return Ok(Err(Refused::Denied(Denial::TooManyOpen)));
+    }
+    if tx.is_full(limits.stored_bytes)? {
+        return Ok(Err(Refused::Full));
+    }
+    use crate::space::fits;
+    let request = BotRequest {
+        request_id: BotRequestId(new_id("req")),
+        bot_id: bot.clone(),
+        channel_id: asked.channel.clone(),
+        opened_at: tx.now.timestamp(),
+        machine: fits(Text::new(tx.facts.machine.as_str()))?,
+        title: fits(Text::new(title))?,
+        summary: line,
+        reason,
+        detail,
+        approvals: fits(List::new(approvals))?,
+        refusals: fits(List::new(refusals))?,
+    };
+    let short = summary(&request);
+    let shown = json(&short)?;
+    let seq = tx.emit(Event::BotRequestOpened(BotRequestOpened { request: short }))?;
+    tx.sql.execute(
+        "INSERT INTO requests
+           (request_id, bot_id, key, channel_id, opened_seq, digest, request, summary)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            request.request_id.0,
+            bot.0,
+            asked.request.as_str(),
+            asked.channel.0,
+            signed(seq),
+            content,
+            json(&request)?,
+            shown
+        ],
+    )?;
+    Ok(Ok(()))
+}
+
+fn request_ended(tx: &mut Tx<'_>, bot: &BotId, key: &Key, how: &Ended) -> Sql<Result<(), Refused>> {
+    let resolution = match how {
+        Ended::Answered(RequestAnswer::Unknown(_)) => return Ok(Err(Refused::Invalid)),
+        Ended::Answered(answer) => Resolution::Engine(EngineAnswer {
+            answer: answer.clone(),
+        }),
+        Ended::Expired => Resolution::Expired,
+        Ended::Withdrawn => Resolution::Withdrawn,
+        Ended::TaskCancelled => Resolution::TaskCancelled,
+    };
+    let held: Option<(String, String, bool)> = tx
+        .sql
+        .query_row(
+            "SELECT request_id, channel_id, resolution IS NOT NULL
+             FROM requests WHERE bot_id = ?1 AND key = ?2",
+            [&bot.0, key.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    match held {
+        None => Ok(Err(Refused::Unknown)),
+        Some((_, _, true)) => Ok(Err(Refused::Ended)),
+        Some((id, channel, false)) => {
+            end_request(tx, &BotRequestId(id), &ChannelId(channel), resolution)?;
+            Ok(Ok(()))
+        }
+    }
+}
