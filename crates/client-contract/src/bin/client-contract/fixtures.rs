@@ -6,7 +6,7 @@ mod screens;
 
 use client_contract::bounds::{EMOJI_MAX, REACTIONS_MAX};
 use client_contract::*;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -429,9 +429,9 @@ fn reactions<const N: usize>(
     TextMap::new(BTreeMap::from(entries)).unwrap_or_else(|e| panic!("{e}"))
 }
 
-pub fn raw(value: Value) -> Map<String, Value> {
+pub fn raw(value: Value) -> UnknownMember {
     match value {
-        Value::Object(fields) => fields,
+        Value::Object(fields) => UnknownMember(fields),
         other => panic!("an unknown member is an object, got {other}"),
     }
 }

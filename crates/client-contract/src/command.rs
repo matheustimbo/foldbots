@@ -4,7 +4,7 @@ use crate::bounded::{List, Text};
 use crate::bounds::{
     ATTACHMENTS_MAX, BOT_NAME_MAX, MEDIA_TYPE_MAX, MESSAGE_TEXT_MAX, SHA256_HEX_MAX,
 };
-use crate::open::{Member, open_enum};
+use crate::open::{Member, UnknownMember, open_enum};
 use crate::request::RequestReply;
 use crate::scalar::{
     AttachmentId, AuthorizationId, BotId, BotRequestId, ChannelId, ClientId, CommandId,
@@ -12,7 +12,6 @@ use crate::scalar::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Map, Value};
 
 /// One command from a client.
 ///
@@ -69,11 +68,15 @@ pub enum Command {
     /// The service keeps no code, so it cannot tell one twice: a resend is answered
     /// `commandAccepted` with `alreadyApplied`. A client that lost the reply makes another link,
     /// under a new id. It sends this only to a service whose `welcome` says version 4 or later.
+    ///
+    /// A client leaves no link open that it can no longer show. Once the owner closed the place
+    /// where the link would stand, it stops sending this again after a `busy`. If
+    /// `deviceLinkMade` comes after that, it ends the link with `endDeviceLink`.
     MakeDeviceLink,
     EndDeviceLink(EndDeviceLink),
     /// A kind this build does not know, sent by a newer client. Keeps every field that arrived.
     #[serde(untagged)]
-    Unknown(Map<String, Value>),
+    Unknown(UnknownMember),
 }
 
 /// Post a message to a channel, as the person using the client.
@@ -235,7 +238,15 @@ pub struct RemoveDevice {
 ///
 /// One already noticed gets `commandAccepted` with `alreadyApplied`, one that is not in the list
 /// `notFound`. A device that names itself gets `invalid`: a new device cannot dismiss its own
-/// notice. A client sends this only to a service whose `welcome` says version 4 or later.
+/// notice. The service may answer `invalid` also to another device that it does not let dismiss
+/// this notice. The client then keeps the notice, and says to dismiss it on another device.
+///
+/// Today every other device may, the one that authorised it included. Almost every device
+/// descends from the computer, so barring those a device descends from would leave notices that
+/// nobody can dismiss. It follows that a stolen device can authorise another and dismiss its
+/// notice. The list still shows who authorised whom, and removing the first removes both.
+///
+/// A client sends this only to a service whose `welcome` says version 4 or later.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NoticeDevice {

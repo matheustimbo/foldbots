@@ -2,11 +2,10 @@
 
 use crate::bounded::Text;
 use crate::bounds::DEVICE_NAME_MAX;
-use crate::open::{Member, open_enum};
+use crate::open::{Member, UnknownMember, open_enum};
 use crate::scalar::{ClientId, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Map, Value};
 
 /// A [Device](crate#glossary) the owner authorised, as the list of them shows it.
 ///
@@ -26,16 +25,23 @@ pub struct Device {
     /// When the service last heard from it. Written at most once an hour.
     pub last_seen_at: Timestamp,
     pub way: DeviceWay,
-    /// The owner dismissed the notice that this device was added, or it never had one: the first
-    /// device of all has no other to show it. Every other device shows the notice while this is
-    /// false.
+    /// The owner dismissed the notice that this device was added, or it never had one: a device
+    /// added while the list is empty has no other to show it. Every other device shows the notice
+    /// while this is false.
     pub noticed: bool,
-    /// The device whose link authorised this one. Absent when the computer's own command made the
-    /// link.
+    /// The device this one descends from: its author, whose link authorised it, or the author's
+    /// own author once the service forgot the first. Absent when that is the computer's own
+    /// command.
     ///
-    /// The service never lists a device whose author is gone, since it left with it. A client that
-    /// reads one all the same shows it as authorised by a device it does not know, and counts it
-    /// in the chain of none. It visits each device once, so that a list that loops ends too.
+    /// The service forgets a device that was not used for 90 days. That is no removal, and the
+    /// devices it authorised do not leave with it. They pass to its own author: this field moves
+    /// up to it, or goes absent if it had none. So no chain is cut in the middle, and removing a
+    /// device further up still removes them. The service sends `devicesChanged` then, as after a
+    /// removal, and neither leaves a device here whose author is not in the list.
+    ///
+    /// A client that reads one all the same shows it as authorised by a device it does not know,
+    /// and counts it in the chain of none. It visits each device once, so that a list that loops
+    /// ends too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_by: Option<ClientId>,
 }
@@ -65,14 +71,18 @@ pub enum DeviceLinkEnding {
     Replaced,
     /// An ending this build does not know. Keeps every field that arrived.
     #[serde(untagged)]
-    Unknown(Map<String, Value>),
+    Unknown(UnknownMember),
 }
 
 /// A device was authorised by the link.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UsedLink {
-    /// The new device. The `devicesChanged` that lists it, with its name, came before.
+    /// The device that got in. The `devicesChanged` that lists it, with its name, came before.
+    ///
+    /// It can be one the list already had, if it lost its credential and the service knew it again
+    /// and kept its id. A client then says that this device was authorised again, not that one was
+    /// added.
     pub client_id: ClientId,
 }
 

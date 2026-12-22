@@ -760,7 +760,15 @@ export function encodeRemoveDevice(v: RemoveDevice): Record<string, unknown> {
  *
  * One already noticed gets `commandAccepted` with `alreadyApplied`, one that is not in the list
  * `notFound`. A device that names itself gets `invalid`: a new device cannot dismiss its own
- * notice. A client sends this only to a service whose `welcome` says version 4 or later.
+ * notice. The service may answer `invalid` also to another device that it does not let dismiss
+ * this notice. The client then keeps the notice, and says to dismiss it on another device.
+ *
+ * Today every other device may, the one that authorised it included. Almost every device
+ * descends from the computer, so barring those a device descends from would leave notices that
+ * nobody can dismiss. It follows that a stolen device can authorise another and dismiss its
+ * notice. The list still shows who authorised whom, and removing the first removes both.
+ *
+ * A client sends this only to a service whose `welcome` says version 4 or later.
  */
 export interface NoticeDevice {
   readonly type: "noticeDevice";
@@ -792,6 +800,10 @@ export function encodeNoticeDevice(v: NoticeDevice): Record<string, unknown> {
  * The service keeps no code, so it cannot tell one twice: a resend is answered
  * `commandAccepted` with `alreadyApplied`. A client that lost the reply makes another link,
  * under a new id. It sends this only to a service whose `welcome` says version 4 or later.
+ *
+ * A client leaves no link open that it can no longer show. Once the owner closed the place
+ * where the link would stand, it stops sending this again after a `busy`. If
+ * `deviceLinkMade` comes after that, it ends the link with `endDeviceLink`.
  */
 export interface CommandMakeDeviceLink {
   readonly type: "makeDeviceLink";
@@ -1769,9 +1781,9 @@ export function encodeSpaceFullChanged(v: SpaceFullChanged): Record<string, unkn
   };
 }
 /**
- * The owner's devices changed: one was added, removed with its chain, or noticed, or the service
- * wrote when one was last seen, which it does at most once an hour for each. The list is whole
- * and replaces what the client held.
+ * The owner's devices changed: one was added, removed with its chain, noticed, or forgotten
+ * because it was not used for 90 days, or the service wrote when one was last seen, which it does
+ * at most once an hour for each. The list is whole and replaces what the client held.
  */
 export interface DevicesChanged {
   readonly type: "devicesChanged";
@@ -2739,18 +2751,25 @@ export interface Device {
   readonly lastSeenAt: Timestamp;
   readonly way: DeviceWay;
   /**
-   * The owner dismissed the notice that this device was added, or it never had one: the first
-   * device of all has no other to show it. Every other device shows the notice while this is
-   * false.
+   * The owner dismissed the notice that this device was added, or it never had one: a device
+   * added while the list is empty has no other to show it. Every other device shows the notice
+   * while this is false.
    */
   readonly noticed: boolean;
   /**
-   * The device whose link authorised this one. Absent when the computer's own command made the
-   * link.
+   * The device this one descends from: its author, whose link authorised it, or the author's
+   * own author once the service forgot the first. Absent when that is the computer's own
+   * command.
    *
-   * The service never lists a device whose author is gone, since it left with it. A client that
-   * reads one all the same shows it as authorised by a device it does not know, and counts it
-   * in the chain of none. It visits each device once, so that a list that loops ends too.
+   * The service forgets a device that was not used for 90 days. That is no removal, and the
+   * devices it authorised do not leave with it. They pass to its own author: this field moves
+   * up to it, or goes absent if it had none. So no chain is cut in the middle, and removing a
+   * device further up still removes them. The service sends `devicesChanged` then, as after a
+   * removal, and neither leaves a device here whose author is not in the list.
+   *
+   * A client that reads one all the same shows it as authorised by a device it does not know,
+   * and counts it in the chain of none. It visits each device once, so that a list that loops
+   * ends too.
    */
   readonly addedBy?: ClientId;
 }
@@ -2841,7 +2860,13 @@ export function encodeDeviceLinkEnding(v: DeviceLinkEnding): Record<string, unkn
 /** A device was authorised by the link. */
 export interface UsedLink {
   readonly how: "used";
-  /** The new device. The `devicesChanged` that lists it, with its name, came before. */
+  /**
+   * The device that got in. The `devicesChanged` that lists it, with its name, came before.
+   *
+   * It can be one the list already had, if it lost its credential and the service knew it again
+   * and kept its id. A client then says that this device was authorised again, not that one was
+   * added.
+   */
   readonly clientId: ClientId;
 }
 export function decodeUsedLink(j: unknown, at = "$"): UsedLink {
@@ -3075,8 +3100,13 @@ export interface StateRead {
   /**
    * The link this client made, while it is open. Absent when it has none, and from a service
    * older than version 4. So a client that shows a link and reads a state without it knows that
-   * the link ended while it was away: used, if the list has a device with this client as its
-   * `addedBy` that the client did not hold before.
+   * the link ended while it was away.
+   *
+   * It was used if the list has a device with this client as its `addedBy` that was not in the
+   * list when the link was made. Not when the client last read the list: it may have heard of
+   * the device, and lost the connection before `deviceLinkEnded`. Without such a device the
+   * client says only that the link is over, and not that nobody used it: a device the list had
+   * all along may have used it to be authorised again.
    */
   readonly openLinkId?: DeviceLinkId;
 }
@@ -4021,7 +4051,9 @@ export const DeviceLinkCode = (value: string): DeviceLinkCode => value as Device
  * upgrade that failed, so that no page can probe the network: a service that is down, a name
  * the service does not answer to (`Host`), a page's origin it does not serve, every other
  * upgrade it refuses with an HTTP status, and a network that is gone are all code 1006 with
- * no reason, and no contract can tell them apart.
+ * no reason. From version 4 on, `POST /session` tells a device that is not authorised from
+ * the rest: a client asks it after a connection that failed before it opened (see
+ * [`SessionRequest`](crate::SessionRequest)).
  */
 export type CloseReason = "undecodableFrame" | "unsupportedVersion" | "helloTimeout" | "slowReader" | "goingAway" | "tooManyConnections" | "silent" | "deviceRemoved" | CloseReasonUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
@@ -4053,7 +4085,9 @@ export function encodeCloseReason(v: CloseReason): string {
  *
  * A device that got no answer sends the same body again. While the link has time left, the
  * service knows the `code` and the `key` as a pair, and answers for the same device with a new
- * credential in place of the first. Another key hears `linkUsed`.
+ * credential in place of the first. It does so only while that device is still authorised. If it
+ * was removed since, alone or in a chain, the answer is `linkUsed` and no credential is made, or
+ * a removed device would let itself in again. Another key hears `linkUsed` too.
  */
 export interface PairRequest {
   /** From the link: what follows its `#`. */
@@ -4097,6 +4131,12 @@ export const ClientKey = (value: string): ClientKey => value as ClientKey;
 /**
  * The body of `POST /session`: a device asks whether its credential is good, and renews it. The
  * credential itself travels as it does at the upgrade, never in the body.
+ *
+ * A client sends it when it loads, and after a connection that failed before it opened. A page
+ * learns nothing from such a failure, and this answer says what it was: 204 when the device is
+ * authorised, and the fault lies elsewhere; an [`EntryRefused`] when it is not; no answer when
+ * the service cannot be reached. A service older than version 4 has no `/session`, and what it
+ * answers says nothing of the device.
  */
 export interface SessionRequest {
   /** The key it offers on every connection, so that the verdict is the one an upgrade gets. */
@@ -4152,7 +4192,7 @@ export function encodePairAnswer(v: PairAnswer): Record<string, unknown> {
 /**
  * The credential of an authorised device that is no browser: 32 random bytes in base64url,
  * without padding. An app keeps it in the system's keystore, and sends it as
- * `Authorization: Bearer` at the upgrade and nowhere else.
+ * `Authorization: Bearer` at the upgrade and on `POST /session`, and nowhere else.
  */
 export type DeviceToken = string & { readonly __brand: "DeviceToken" };
 export const DeviceToken = (value: string): DeviceToken => value as DeviceToken;

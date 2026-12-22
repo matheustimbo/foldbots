@@ -6,14 +6,13 @@ use crate::bounds::{
     OPTION_LABEL_MAX, OPTIONS_MAX, PATHS_MAX, QUESTION_HEADER_MAX, QUESTIONS_MAX, REASON_MAX,
     REFUSALS_MAX, REQUEST_TITLE_MAX,
 };
-use crate::open::{Member, open_enum};
+use crate::open::{Member, UnknownMember, open_enum};
 use crate::scalar::{
     ApprovalToken, BotId, BotRequestId, ChannelId, ClaimedAction, ClaimedName, ClaimedPath,
     ClaimedReason, ClaimedSummary, ClientId, CommandLine, FilePath, MessageId, Timestamp,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Map, Value};
 
 /// A [Request](crate#glossary) that waits for its owner, as the home list shows it. The client
 /// reads the whole request, with what it asks and the answers it takes, with `readRequest`.
@@ -161,7 +160,7 @@ pub enum RequestDetail {
     /// A client shows the request's summary and reason, and offers only its refusals:
     /// never an approval of what it cannot show.
     #[serde(untagged)]
-    Unknown(Map<String, Value>),
+    Unknown(UnknownMember),
 }
 
 impl RequestDetail {
@@ -337,7 +336,7 @@ pub enum RequestReply {
     Dismiss,
     /// An answer this build does not know, sent by a newer client. The service refuses it.
     #[serde(untagged)]
-    Unknown(Map<String, Value>),
+    Unknown(UnknownMember),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -398,7 +397,7 @@ pub enum Resolution {
     TaskCancelled,
     /// A way this build does not know. Keeps every field that arrived. The request is removed.
     #[serde(untagged)]
-    Unknown(Map<String, Value>),
+    Unknown(UnknownMember),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

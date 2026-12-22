@@ -9,7 +9,7 @@ use crate::bounds::{
 use crate::device::Device;
 use crate::event::{AwayNotice, EventEnvelope};
 use crate::message::{Channel, Message};
-use crate::open::{Member, open_enum};
+use crate::open::{Member, UnknownMember, open_enum};
 use crate::request::{BotRequest, EndedRequest, RequestSummary};
 use crate::scalar::{
     ApprovalToken, ChannelId, ClientId, CommandId, DeviceLinkCode, DeviceLinkId, PersonId,
@@ -18,7 +18,7 @@ use crate::scalar::{
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::borrow::Cow;
 
 /// One frame from the service: an event of the space's history, which has a `seq`, or the reply
@@ -99,7 +99,7 @@ pub enum Reply {
     /// A kind this build does not know, sent by a newer service. Keeps every field that arrived.
     /// The command it answers is answered, and was not rejected.
     #[serde(untagged)]
-    Unknown(Map<String, Value>),
+    Unknown(UnknownMember),
 }
 
 /// The answer to `hello`.
@@ -149,8 +149,13 @@ pub struct StateRead {
     pub devices: Option<List<Device, DEVICES_MAX>>,
     /// The link this client made, while it is open. Absent when it has none, and from a service
     /// older than version 4. So a client that shows a link and reads a state without it knows that
-    /// the link ended while it was away: used, if the list has a device with this client as its
-    /// `addedBy` that the client did not hold before.
+    /// the link ended while it was away.
+    ///
+    /// It was used if the list has a device with this client as its `addedBy` that was not in the
+    /// list when the link was made. Not when the client last read the list: it may have heard of
+    /// the device, and lost the connection before `deviceLinkEnded`. Without such a device the
+    /// client says only that the link is over, and not that nobody used it: a device the list had
+    /// all along may have used it to be authorised again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_link_id: Option<DeviceLinkId>,
 }

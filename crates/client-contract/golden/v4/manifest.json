@@ -889,6 +889,81 @@
         "unknownEnumValue"
       ]
     },
+    "rpl_state_read_devices_bounds": {
+      "envelope": "reply",
+      "label": "stateRead away - device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device ?x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "cases": [
+        "lengthBounds",
+        "unknownEnumValue"
+      ]
+    },
+    "evt_devices_changed_bounds": {
+      "envelope": "event",
+      "label": "devicesChanged device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device ?x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "cases": [
+        "lengthBounds",
+        "unknownEnumValue"
+      ]
+    },
+    "rpl_devices_removed_bounds": {
+      "envelope": "reply",
+      "label": "devicesRemoved",
+      "cases": [
+        "lengthBounds"
+      ]
+    },
+    "rpl_device_link_made_bounds": {
+      "envelope": "reply",
+      "label": "deviceLinkMade",
+      "cases": [
+        "lengthBounds"
+      ]
+    },
+    "evt_device_link_used_bounds": {
+      "envelope": "event",
+      "label": "deviceLinkEnded used",
+      "cases": [
+        "lengthBounds",
+        "nestedUnion"
+      ]
+    },
+    "evt_unknown_device_link_ending_bounds": {
+      "envelope": "event",
+      "label": "deviceLinkEnded ?x-unknown-ending",
+      "cases": [
+        "lengthBounds",
+        "unknownUnionMember"
+      ]
+    },
+    "http_pair_request_bounds": {
+      "envelope": "pairRequest",
+      "label": "pairRequest",
+      "cases": [
+        "lengthBounds"
+      ]
+    },
+    "http_session_request_bounds": {
+      "envelope": "sessionRequest",
+      "label": "sessionRequest",
+      "cases": [
+        "lengthBounds"
+      ]
+    },
+    "http_pair_answer_bounds": {
+      "envelope": "pairAnswer",
+      "label": "pairAnswer",
+      "cases": [
+        "lengthBounds"
+      ]
+    },
+    "http_refused_unknown_reason_bounds": {
+      "envelope": "entryRefused",
+      "label": "entryRefused ?x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "cases": [
+        "lengthBounds",
+        "unknownEnumValue"
+      ]
+    },
     "cmd_remove_device": {
       "envelope": "command",
       "label": "removeDevice",

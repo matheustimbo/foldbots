@@ -513,10 +513,10 @@ fn lost_piece() -> Sequence {
         ),
         send(
             "unknown-1",
-            Command::Unknown(Map::from_iter([(
+            Command::Unknown(UnknownMember(Map::from_iter([(
                 "type".into(),
                 json!("x-unknown-command"),
-            )])),
+            )]))),
         ),
         reply("unknown-1", rejected(CommandRejection::UnknownCommand)),
     ];
@@ -1230,16 +1230,36 @@ fn silent_peer() -> Sequence {
 /// the phone, and the tablet goes with it.
 fn device_chain() -> Sequence {
     let time = |clock: &str| Timestamp(format!("2026-12-21T{clock}Z"));
+    let autumn = |rest: &str| Timestamp(format!("2026-09-{rest}Z"));
     let client = |id: &str| ClientId(id.into());
     let link = |id: &str| DeviceLinkId(id.into());
     let laptop = Device {
         client_id: client("client_web_1"),
         name: text("Firefox on Linux"),
-        added_at: time("07:00:00"),
+        added_at: autumn("01T07:00:00"),
         last_seen_at: time("07:40:00"),
         way: DeviceWay::ThisComputer,
         noticed: true,
         added_by: None,
+    };
+    // A second branch, which stays when the phone's goes. Its desktop is not used, and is forgotten.
+    let desktop = Device {
+        client_id: client("client_desktop"),
+        name: text("Chrome on Windows"),
+        added_at: autumn("01T07:10:00"),
+        last_seen_at: autumn("22T07:55:00"),
+        way: DeviceWay::Network,
+        noticed: true,
+        added_by: Some(client("client_web_1")),
+    };
+    let reader = |author: &str| Device {
+        client_id: client("client_reader"),
+        name: text("Firefox on Android"),
+        added_at: autumn("02T09:00:00"),
+        last_seen_at: time("06:30:00"),
+        way: DeviceWay::Network,
+        noticed: true,
+        added_by: Some(client(author)),
     };
     let phone = |noticed| Device {
         client_id: client("client_phone"),
@@ -1278,6 +1298,9 @@ fn device_chain() -> Sequence {
             ..read
         })
     };
+    let old = [laptop.clone(), desktop, reader("client_desktop")];
+    // The list with the devices the phone's branch has by then.
+    let with = |added: &[Device]| [&old[..], added].concat();
     let devices = |devices| {
         Event::DevicesChanged(DevicesChanged {
             devices: list(devices),
@@ -1317,29 +1340,23 @@ fn device_chain() -> Sequence {
         send("hello-1", hello()),
         reply("hello-1", welcome()),
         send("state-1", Command::ReadState),
-        reply("state-1", state(800, vec![laptop.clone()], None)),
+        reply("state-1", state(800, with(&[]), None)),
         send("make-1", Command::MakeDeviceLink),
         reply("make-1", made("link_1", "C")),
-        receive(801, devices(vec![laptop.clone(), phone(false)])),
+        receive(801, devices(with(&[phone(false)]))),
         receive(802, over("link_1", used("client_phone"))),
         send("notice-1", notice("client_phone")),
         reply("notice-1", accepted(false)),
-        receive(803, devices(vec![laptop.clone(), phone(true)])),
+        receive(803, devices(with(&[phone(true)]))),
         send("make-2", Command::MakeDeviceLink),
         reply("make-2", made("link_2", "D")),
         // The phone makes a link of its own, which ends this one.
         receive(804, over("link_2", DeviceLinkEnding::Replaced)),
-        receive(
-            805,
-            devices(vec![laptop.clone(), phone(true), tablet(false)]),
-        ),
+        receive(805, devices(with(&[phone(true), tablet(false)]))),
         receive(806, over("link_3", used("client_tablet"))),
         send("notice-2", notice("client_tablet")),
         reply("notice-2", accepted(false)),
-        receive(
-            807,
-            devices(vec![laptop.clone(), phone(true), tablet(true)]),
-        ),
+        receive(807, devices(with(&[phone(true), tablet(true)]))),
         send("make-3", Command::MakeDeviceLink),
         reply("make-3", made("link_4", "E")),
         step("disconnect"),
@@ -1349,11 +1366,7 @@ fn device_chain() -> Sequence {
         send("state-2", Command::ReadState),
         reply(
             "state-2",
-            state(
-                808,
-                vec![laptop.clone(), phone(true), tablet(true)],
-                Some("link_4"),
-            ),
+            state(808, with(&[phone(true), tablet(true)]), Some("link_4")),
         ),
         send(
             "end-1",
@@ -1373,7 +1386,7 @@ fn device_chain() -> Sequence {
         send("state-3", Command::ReadState),
         reply(
             "state-3",
-            state(809, vec![laptop.clone(), phone(true), tablet(true)], None),
+            state(809, with(&[phone(true), tablet(true)]), None),
         ),
         send("remove-1", remove()),
         reply(
@@ -1382,18 +1395,31 @@ fn device_chain() -> Sequence {
                 client_ids: list(vec![client("client_phone"), client("client_tablet")]),
             }),
         ),
-        receive(810, devices(vec![laptop])),
+        receive(810, devices(with(&[]))),
         send("remove-2", remove()),
         reply("remove-2", accepted(true)),
+        // The desktop was not used for 90 days. What it authorised passes to its own author.
+        receive(811, devices(vec![laptop, reader("client_web_1")])),
     ];
-    let left = json!({
-        "clientId": "client_web_1",
-        "name": "Firefox on Linux",
-        "addedAt": "2026-12-21T07:00:00Z",
-        "lastSeenAt": "2026-12-21T07:40:00Z",
-        "way": "thisComputer",
-        "noticed": true,
-    });
+    let left = json!([
+        {
+            "clientId": "client_web_1",
+            "name": "Firefox on Linux",
+            "addedAt": "2026-09-01T07:00:00Z",
+            "lastSeenAt": "2026-12-21T07:40:00Z",
+            "way": "thisComputer",
+            "noticed": true,
+        },
+        {
+            "clientId": "client_reader",
+            "name": "Firefox on Android",
+            "addedAt": "2026-09-02T09:00:00Z",
+            "lastSeenAt": "2026-12-21T06:30:00Z",
+            "way": "network",
+            "noticed": true,
+            "addedBy": "client_web_1",
+        },
+    ]);
     let commands = json!({
         id("hello-1").0: "answered",
         id("state-1").0: "answered",
@@ -1413,7 +1439,7 @@ fn device_chain() -> Sequence {
     });
     let expected = json!({
         "clientId": "client_web_1",
-        "position": "810",
+        "position": "811",
         "ignored": 0,
         "stale": [],
         "bots": { "bot_bento": "idle" },
@@ -1424,7 +1450,7 @@ fn device_chain() -> Sequence {
         "spaceFull": false,
         "liveness": { "pings": 0, "givenUp": 0 },
         "away": null,
-        "devices": [left],
+        "devices": left,
         "links": {
             "link_1": "used client_phone",
             "link_2": "replaced",
@@ -1435,7 +1461,7 @@ fn device_chain() -> Sequence {
     });
     sequence(
         "device_chain",
-        "A device makes a link and a second one comes in by it. The second makes a link of its own, and a third comes in by that. The first dismisses their notices, loses its connection with a link open, ends that link, and loses another to a service that starts again. It removes the second, and the third goes with it.",
+        "A device makes a link and a second one comes in by it. The second makes a link of its own, and a third comes in by that. The first dismisses their notices, loses its connection with a link open, ends that link, and loses another to a service that starts again. It removes the second, and the third goes with it. Another branch stays. Its first device is not used for 90 days and is forgotten, and the one it authorised passes to the first of all.",
         steps,
         Some(expected),
     )

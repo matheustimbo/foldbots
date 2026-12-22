@@ -76,6 +76,7 @@ pub use entry::*;
 pub use event::*;
 pub use frame::FrameError;
 pub use message::*;
+pub use open::UnknownMember;
 pub use reply::*;
 pub use request::*;
 pub use scalar::*;

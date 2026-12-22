@@ -24,8 +24,11 @@ macro_rules! shown {
 // An entry is `Name: MAX`, then `; min MIN` for a least length, then `; shape "PATTERN" check` for a
 // shape: the pattern goes into the schema, which TypeScript and Dart test with their own regular
 // expressions, and `check` is the same test written by hand. The differential set holds both.
-// `Name (secret)` is a credential, or half of one: its `Debug` shows nothing of it. No error of a
-// decoder quotes a string of any of these types, so a secret in the wrong field stays unseen too.
+// `Name (secret)` is a credential, or half of one: its `Debug` shows nothing of it. A secret in the
+// wrong field stays unseen too, as far as this goes: no error of a `from_text` shows a text it found,
+// and an unknown union member shows none in its `Debug`. What it does not cover: a secret written in
+// a field of text, a device's name say, or as an unknown value of an enum is that field's text, and
+// `Debug` shows it.
 macro_rules! branded_strings {
     ($($(#[doc = $doc:literal])* $name:ident $(($secret:ident))?: $max:expr $(; min $min:expr)? $(; shape $pattern:literal $shape:path)?),* $(,)?) => {$(
         $(#[doc = $doc])*
@@ -153,7 +156,7 @@ branded_strings!(
     DeviceLinkCode (secret): DEVICE_LINK_CODE_LENGTH; min DEVICE_LINK_CODE_LENGTH; shape "^[A-Za-z0-9_-]*$" base64url,
     /// The credential of an authorised device that is no browser: 32 random bytes in base64url,
     /// without padding. An app keeps it in the system's keystore, and sends it as
-    /// `Authorization: Bearer` at the upgrade and nowhere else.
+    /// `Authorization: Bearer` at the upgrade and on `POST /session`, and nowhere else.
     DeviceToken (secret): DEVICE_TOKEN_LENGTH; min DEVICE_TOKEN_LENGTH; shape "^[A-Za-z0-9_-]*$" base64url,
     /// The key a client drew once and offers on every connection. Alone it lets nobody in, but it
     /// is one half of what a browser on the service's own computer proves itself with.
@@ -249,7 +252,7 @@ impl<'de> Deserialize<'de> for Uint64 {
         let value = canonical.then(|| s.parse().ok()).flatten();
         value.map(Uint64).ok_or_else(|| {
             de::Error::custom(format_args!(
-                "expected a u64 as a decimal string without leading zeros, got {s:?}"
+                "expected a u64 as a decimal string without leading zeros"
             ))
         })
     }

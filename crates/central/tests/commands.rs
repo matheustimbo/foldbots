@@ -704,10 +704,10 @@ async fn an_answer_is_refused_for_the_first_reason_that_holds() {
     let session = RequestReply::ApproveForSession(SessionApproval {
         approval_token: bad.clone(),
     });
-    let strange = RequestReply::Unknown(serde_json::Map::from_iter([(
+    let strange = RequestReply::Unknown(UnknownMember(serde_json::Map::from_iter([(
         "answer".to_owned(),
         "x-later".into(),
-    )]));
+    )])));
     // Unknown request, then not offered before not shown, then not shown.
     let cases = [
         (&unknown, RequestReply::Deny, Why::NotFound),

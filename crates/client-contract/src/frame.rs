@@ -41,15 +41,40 @@ impl fmt::Display for FrameError {
 
 impl std::error::Error for FrameError {}
 
-/// Reads a whole frame from its text: the scan, then the types.
+/// Reads a whole frame from its text: the scan, then the types. The error goes to logs, and a
+/// credential can stand in the wrong field, so it names the rule and shows no text it found.
 pub(crate) fn from_text<T: DeserializeOwned>(text: &str) -> Result<T, FrameError> {
     scan(text).map_err(FrameError)?;
-    serde_json::from_str(text).map_err(|e| FrameError(e.to_string()))
+    serde_json::from_str(text).map_err(|e| FrameError(without_quoted(&e.to_string())))
+}
+
+/// `message` without what stands between double quotes. serde quotes a string it finds where it
+/// expected something else, escaped as `Debug` writes it. No message of the contract's own holds
+/// a double quote.
+fn without_quoted(message: &str) -> String {
+    let mut kept = String::with_capacity(message.len());
+    let mut quoted = false;
+    let mut chars = message.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                if quoted {
+                    kept.push('…');
+                }
+            }
+            '\\' if quoted => {
+                chars.next();
+            }
+            _ if quoted => {}
+            _ => kept.push(c),
+        }
+    }
+    kept
 }
 
 /// Reads the body of an HTTP request or answer from its text, as [`from_text`] reads a frame. A
-/// body holds credentials, and serde quotes a string it finds where it expected something else, so
-/// the error says which body it is and nothing of what it held.
+/// body is made of credentials, so its error says only which body it is, and not even the field.
 pub(crate) fn body_from_text<T: DeserializeOwned>(name: &str, text: &str) -> Result<T, FrameError> {
     scan(text).map_err(FrameError)?;
     // Read as an object first: serde also fills a struct from a list, which no body is.

@@ -1,5 +1,5 @@
 {
-  "about": "Rules of the contract that no frame carries, as cases every language must agree on: which texts are blank, and the reason of each close frame with its code. Written by hand. A close reason in `unknown` reads as one the client does not know.",
+  "about": "Rules of the contract that no frame carries, as cases every language must agree on: which texts are blank, the reason of each close frame with its code, which devices leave when one is removed, and what a client does with the answer to `makeDeviceLink`. Written by hand. A close reason in `unknown` reads as one the client does not know. `leave` names the one removed first, then its chain in the order of the list. `waiting` says whether the owner still waits for the link.",
   "blank": [
     { "text": "", "blank": true },
     { "text": "\u0008", "blank": false },
@@ -58,5 +58,86 @@
       { "reason": "deviceRemoved", "code": 1008 }
     ],
     "unknown": ["", "x-unknown-close-reason"]
-  }
+  },
+  "removals": [
+    {
+      "about": "The chain goes to every depth, and another branch stays.",
+      "devices": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" },
+        { "clientId": "c", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "b" },
+        { "clientId": "d", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" },
+        { "clientId": "e", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "c" },
+        { "clientId": "f", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "d" }
+      ],
+      "remove": "b",
+      "leave": ["b", "c", "e"],
+      "unknownAuthor": []
+    },
+    {
+      "about": "The one named comes first, though the list has it later. A device can stand before its author.",
+      "devices": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
+        { "clientId": "c", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "b" },
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" }
+      ],
+      "remove": "b",
+      "leave": ["b", "c"],
+      "unknownAuthor": []
+    },
+    {
+      "about": "A loop ends: each device counts once.",
+      "devices": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "d" },
+        { "clientId": "c", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "b" },
+        { "clientId": "d", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "c" }
+      ],
+      "remove": "c",
+      "leave": ["c", "b", "d"],
+      "unknownAuthor": []
+    },
+    {
+      "about": "A device that authorised itself is alone in its chain.",
+      "devices": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "b" }
+      ],
+      "remove": "b",
+      "leave": ["b"],
+      "unknownAuthor": []
+    },
+    {
+      "about": "An author the list does not have: the device is authorised by one the client does not know, and is in the chain of none but itself and those below it.",
+      "devices": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "gone" },
+        { "clientId": "c", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "b" }
+      ],
+      "remove": "a",
+      "leave": ["a"],
+      "unknownAuthor": ["b"]
+    },
+    {
+      "about": "Removing that device takes those below it.",
+      "devices": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "gone" },
+        { "clientId": "c", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "b" }
+      ],
+      "remove": "b",
+      "leave": ["b", "c"],
+      "unknownAuthor": ["b"]
+    }
+  ],
+  "linkAnswers": [
+    { "about": "The link, for the owner to see.", "reply": { "type": "deviceLinkMade", "linkId": "link_1", "code": "AAAAAAAAAAAAAAAAAAAAAA", "endsAt": "2026-12-22T10:05:00Z" }, "waiting": true, "then": "show" },
+    { "about": "The owner closed the place where it would stand: no link stays open that nobody can see.", "reply": { "type": "deviceLinkMade", "linkId": "link_1", "code": "AAAAAAAAAAAAAAAAAAAAAA", "endsAt": "2026-12-22T10:05:00Z" }, "waiting": false, "then": "endLink" },
+    { "about": "The answer with the code was lost, and the service has no code to tell again.", "reply": { "type": "commandAccepted", "alreadyApplied": true }, "waiting": true, "then": "makeAnother" },
+    { "about": "The same, and nobody waits for the link: its code reached nobody.", "reply": { "type": "commandAccepted", "alreadyApplied": true }, "waiting": false, "then": "nothing" },
+    { "about": "Too many links in a minute, or a busy service.", "reply": { "type": "commandRejected", "reason": "busy" }, "waiting": true, "then": "sendAgain" },
+    { "about": "The same, and nobody waits for the link.", "reply": { "type": "commandRejected", "reason": "busy" }, "waiting": false, "then": "nothing" },
+    { "about": "The space has as many devices as it takes.", "reply": { "type": "commandRejected", "reason": "tooManyDevices" }, "waiting": true, "then": "sayWhy" },
+    { "about": "A reason of a newer service.", "reply": { "type": "commandRejected", "reason": "x-unknown-reason" }, "waiting": true, "then": "sayWhy" }
+  ]
 }

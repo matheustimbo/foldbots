@@ -1,6 +1,6 @@
 {
   "contractVersion": 4,
-  "about": "A device makes a link and a second one comes in by it. The second makes a link of its own, and a third comes in by that. The first dismisses their notices, loses its connection with a link open, ends that link, and loses another to a service that starts again. It removes the second, and the third goes with it.",
+  "about": "A device makes a link and a second one comes in by it. The second makes a link of its own, and a third comes in by that. The first dismisses their notices, loses its connection with a link open, ends that link, and loses another to a service that starts again. It removes the second, and the third goes with it. Another branch stays. Its first device is not used for 90 days and is forgotten, and the one it authorised passes to the first of all.",
   "steps": [
     {
       "step": "connect"
@@ -93,10 +93,28 @@
             {
               "clientId": "client_web_1",
               "name": "Firefox on Linux",
-              "addedAt": "2026-12-21T07:00:00Z",
+              "addedAt": "2026-09-01T07:00:00Z",
               "lastSeenAt": "2026-12-21T07:40:00Z",
               "way": "thisComputer",
               "noticed": true
+            },
+            {
+              "clientId": "client_desktop",
+              "name": "Chrome on Windows",
+              "addedAt": "2026-09-01T07:10:00Z",
+              "lastSeenAt": "2026-09-22T07:55:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            },
+            {
+              "clientId": "client_reader",
+              "name": "Firefox on Android",
+              "addedAt": "2026-09-02T09:00:00Z",
+              "lastSeenAt": "2026-12-21T06:30:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_desktop"
             }
           ]
         }
@@ -136,10 +154,28 @@
             {
               "clientId": "client_web_1",
               "name": "Firefox on Linux",
-              "addedAt": "2026-12-21T07:00:00Z",
+              "addedAt": "2026-09-01T07:00:00Z",
               "lastSeenAt": "2026-12-21T07:40:00Z",
               "way": "thisComputer",
               "noticed": true
+            },
+            {
+              "clientId": "client_desktop",
+              "name": "Chrome on Windows",
+              "addedAt": "2026-09-01T07:10:00Z",
+              "lastSeenAt": "2026-09-22T07:55:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            },
+            {
+              "clientId": "client_reader",
+              "name": "Firefox on Android",
+              "addedAt": "2026-09-02T09:00:00Z",
+              "lastSeenAt": "2026-12-21T06:30:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_desktop"
             },
             {
               "clientId": "client_phone",
@@ -201,10 +237,28 @@
             {
               "clientId": "client_web_1",
               "name": "Firefox on Linux",
-              "addedAt": "2026-12-21T07:00:00Z",
+              "addedAt": "2026-09-01T07:00:00Z",
               "lastSeenAt": "2026-12-21T07:40:00Z",
               "way": "thisComputer",
               "noticed": true
+            },
+            {
+              "clientId": "client_desktop",
+              "name": "Chrome on Windows",
+              "addedAt": "2026-09-01T07:10:00Z",
+              "lastSeenAt": "2026-09-22T07:55:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            },
+            {
+              "clientId": "client_reader",
+              "name": "Firefox on Android",
+              "addedAt": "2026-09-02T09:00:00Z",
+              "lastSeenAt": "2026-12-21T06:30:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_desktop"
             },
             {
               "clientId": "client_phone",
@@ -267,10 +321,28 @@
             {
               "clientId": "client_web_1",
               "name": "Firefox on Linux",
-              "addedAt": "2026-12-21T07:00:00Z",
+              "addedAt": "2026-09-01T07:00:00Z",
               "lastSeenAt": "2026-12-21T07:40:00Z",
               "way": "thisComputer",
               "noticed": true
+            },
+            {
+              "clientId": "client_desktop",
+              "name": "Chrome on Windows",
+              "addedAt": "2026-09-01T07:10:00Z",
+              "lastSeenAt": "2026-09-22T07:55:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            },
+            {
+              "clientId": "client_reader",
+              "name": "Firefox on Android",
+              "addedAt": "2026-09-02T09:00:00Z",
+              "lastSeenAt": "2026-12-21T06:30:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_desktop"
             },
             {
               "clientId": "client_phone",
@@ -341,10 +413,28 @@
             {
               "clientId": "client_web_1",
               "name": "Firefox on Linux",
-              "addedAt": "2026-12-21T07:00:00Z",
+              "addedAt": "2026-09-01T07:00:00Z",
               "lastSeenAt": "2026-12-21T07:40:00Z",
               "way": "thisComputer",
               "noticed": true
+            },
+            {
+              "clientId": "client_desktop",
+              "name": "Chrome on Windows",
+              "addedAt": "2026-09-01T07:10:00Z",
+              "lastSeenAt": "2026-09-22T07:55:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            },
+            {
+              "clientId": "client_reader",
+              "name": "Firefox on Android",
+              "addedAt": "2026-09-02T09:00:00Z",
+              "lastSeenAt": "2026-12-21T06:30:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_desktop"
             },
             {
               "clientId": "client_phone",
@@ -485,10 +575,28 @@
             {
               "clientId": "client_web_1",
               "name": "Firefox on Linux",
-              "addedAt": "2026-12-21T07:00:00Z",
+              "addedAt": "2026-09-01T07:00:00Z",
               "lastSeenAt": "2026-12-21T07:40:00Z",
               "way": "thisComputer",
               "noticed": true
+            },
+            {
+              "clientId": "client_desktop",
+              "name": "Chrome on Windows",
+              "addedAt": "2026-09-01T07:10:00Z",
+              "lastSeenAt": "2026-09-22T07:55:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            },
+            {
+              "clientId": "client_reader",
+              "name": "Firefox on Android",
+              "addedAt": "2026-09-02T09:00:00Z",
+              "lastSeenAt": "2026-12-21T06:30:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_desktop"
             },
             {
               "clientId": "client_phone",
@@ -665,10 +773,28 @@
             {
               "clientId": "client_web_1",
               "name": "Firefox on Linux",
-              "addedAt": "2026-12-21T07:00:00Z",
+              "addedAt": "2026-09-01T07:00:00Z",
               "lastSeenAt": "2026-12-21T07:40:00Z",
               "way": "thisComputer",
               "noticed": true
+            },
+            {
+              "clientId": "client_desktop",
+              "name": "Chrome on Windows",
+              "addedAt": "2026-09-01T07:10:00Z",
+              "lastSeenAt": "2026-09-22T07:55:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            },
+            {
+              "clientId": "client_reader",
+              "name": "Firefox on Android",
+              "addedAt": "2026-09-02T09:00:00Z",
+              "lastSeenAt": "2026-12-21T06:30:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_desktop"
             },
             {
               "clientId": "client_phone",
@@ -727,10 +853,28 @@
             {
               "clientId": "client_web_1",
               "name": "Firefox on Linux",
-              "addedAt": "2026-12-21T07:00:00Z",
+              "addedAt": "2026-09-01T07:00:00Z",
               "lastSeenAt": "2026-12-21T07:40:00Z",
               "way": "thisComputer",
               "noticed": true
+            },
+            {
+              "clientId": "client_desktop",
+              "name": "Chrome on Windows",
+              "addedAt": "2026-09-01T07:10:00Z",
+              "lastSeenAt": "2026-09-22T07:55:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            },
+            {
+              "clientId": "client_reader",
+              "name": "Firefox on Android",
+              "addedAt": "2026-09-02T09:00:00Z",
+              "lastSeenAt": "2026-12-21T06:30:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_desktop"
             }
           ]
         }
@@ -756,11 +900,40 @@
           "alreadyApplied": true
         }
       }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "811",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "devicesChanged",
+          "devices": [
+            {
+              "clientId": "client_web_1",
+              "name": "Firefox on Linux",
+              "addedAt": "2026-09-01T07:00:00Z",
+              "lastSeenAt": "2026-12-21T07:40:00Z",
+              "way": "thisComputer",
+              "noticed": true
+            },
+            {
+              "clientId": "client_reader",
+              "name": "Firefox on Android",
+              "addedAt": "2026-09-02T09:00:00Z",
+              "lastSeenAt": "2026-12-21T06:30:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            }
+          ]
+        }
+      }
     }
   ],
   "expected": {
     "clientId": "client_web_1",
-    "position": "810",
+    "position": "811",
     "ignored": 0,
     "stale": [],
     "bots": {
@@ -786,10 +959,19 @@
       {
         "clientId": "client_web_1",
         "name": "Firefox on Linux",
-        "addedAt": "2026-12-21T07:00:00Z",
+        "addedAt": "2026-09-01T07:00:00Z",
         "lastSeenAt": "2026-12-21T07:40:00Z",
         "way": "thisComputer",
         "noticed": true
+      },
+      {
+        "clientId": "client_reader",
+        "name": "Firefox on Android",
+        "addedAt": "2026-09-02T09:00:00Z",
+        "lastSeenAt": "2026-12-21T06:30:00Z",
+        "way": "network",
+        "noticed": true,
+        "addedBy": "client_web_1"
       }
     ],
     "links": {

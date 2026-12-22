@@ -123,7 +123,7 @@ fn an_unknown_event_kind_keeps_what_arrived() {
     let Event::Unknown(kept) = &env.event else {
         panic!("{env:?}")
     };
-    assert_eq!(Value::Object(kept.clone()), raw);
+    assert_eq!(Value::Object(kept.0.clone()), raw);
     assert_eq!(encode(&env)["event"], raw);
 }
 
@@ -136,7 +136,7 @@ fn an_unknown_command_kind_keeps_what_arrived() {
     let Command::Unknown(kept) = &env.command else {
         panic!("{env:?}")
     };
-    assert_eq!(Value::Object(kept.clone()), raw);
+    assert_eq!(Value::Object(kept.0.clone()), raw);
     assert_eq!(encode(&env)["command"], raw);
 }
 
@@ -154,7 +154,7 @@ fn an_unknown_member_of_a_nested_union_keeps_what_arrived() {
     let TaskState::Unknown(kept) = &changed.state else {
         panic!("{changed:?}")
     };
-    assert_eq!(Value::Object(kept.clone()), state);
+    assert_eq!(Value::Object(kept.0.clone()), state);
     assert_eq!(encode(&event)["state"], state);
 
     let author = json!({ "kind": "x-unknown-author", "deviceId": "d_1" });
@@ -162,7 +162,7 @@ fn an_unknown_member_of_a_nested_union_keeps_what_arrived() {
     let Event::MessageAdded(m) = &event else {
         panic!("{event:?}")
     };
-    assert!(matches!(&m.author, Author::Unknown(kept) if Value::Object(kept.clone()) == author));
+    assert!(matches!(&m.author, Author::Unknown(kept) if Value::Object(kept.0.clone()) == author));
 }
 
 #[test]

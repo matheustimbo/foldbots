@@ -63,7 +63,8 @@ fn a_secret_that_lets_a_device_in_never_reaches_a_formatted_string() {
     }
 }
 
-/// A decoder's error goes to logs. It names the rule, never the value, wherever the value stands.
+/// A decoder's error goes to logs. It names the rule, never the text it found, wherever a secret
+/// stands: in its own field, in the place of something else, or as the tag of a union.
 #[test]
 fn no_error_of_a_decoder_quotes_a_secret() {
     let (code, token, key) = (code(), token(), key());
@@ -98,10 +99,102 @@ fn no_error_of_a_decoder_quotes_a_secret() {
     errors.push(PairAnswer::from_text(&json!(token).to_string()).err());
     errors.push(PairAnswer::from_text(&json!({ "clientId": [token] }).to_string()).err());
     errors.push(EntryRefused::from_text(&json!(token).to_string()).err());
+    // In a frame: in the place of a list, a boolean, a number, an object, a `seq`, or a tag, alone
+    // and beside a quote that would end the text early.
+    for secret in [code.clone(), format!("\"{code}\\\" {code}")] {
+        let heavy = json!({ "type": secret, "more": "x".repeat(bounds::FRAME_BYTES_MAX / 4) });
+        for event in [
+            json!({ "type": "devicesChanged", "devices": secret }),
+            json!({ "type": "devicesChanged", "devices": [secret] }),
+            json!({ "type": "spaceFullChanged", "full": secret }),
+            json!({ "type": "messageFinished", "channelId": "c", "messageId": "m", "length": secret }),
+            json!({ "type": "deviceLinkEnded", "linkId": "l", "ending": secret }),
+            json!({ "type": "deviceLinkEnded", "linkId": "l", "ending": { "how": [secret] } }),
+            json!({ "type": { "code": secret } }),
+            json!(secret),
+            heavy,
+        ] {
+            let frame = json!({ "seq": "1", "at": "2026-12-22T10:00:00Z", "event": event });
+            errors.push(EventEnvelope::from_text(&frame.to_string()).err());
+            errors.push(ServiceFrame::from_text(&frame.to_string()).err());
+        }
+        let event = json!({ "type": "spaceFullChanged", "full": true });
+        let frame = json!({ "seq": secret, "at": "2026-12-22T10:00:00Z", "event": event });
+        errors.push(EventEnvelope::from_text(&frame.to_string()).err());
+        let command = json!({ "commandId": [secret], "command": { "type": "ping" } });
+        errors.push(CommandEnvelope::from_text(&command.to_string()).err());
+    }
     for (i, error) in errors.into_iter().enumerate() {
         let error = error.unwrap_or_else(|| panic!("input {i} was taken"));
         assert!(!shows_a_secret(&error.to_string()), "{i}: {error}");
         assert!(!shows_a_secret(&format!("{error:?}")), "{i}: {error:?}");
+    }
+}
+
+/// A newer service can send a member this build does not know, with a credential in it. The build
+/// keeps it, and says of it only that it did.
+#[test]
+fn the_debug_of_an_unknown_member_shows_nothing_of_it() {
+    let reply = json!({ "type": "x-unknown-reply", "code": code(), code(): { "in": [token()] } });
+    let frame = json!({ "commandId": "cmd", "at": "2026-12-22T10:00:00Z", "reply": reply });
+    let read = ReplyEnvelope::from_text(&frame.to_string()).expect("an unknown reply");
+    let Reply::Unknown(kept) = &read.reply else {
+        panic!("{read:?}");
+    };
+    assert_eq!(json!(kept), reply);
+    let shown = format!("{read:?} {read:#?}");
+    assert!(!shows_a_secret(&shown), "{shown}");
+    assert!(shown.contains("3 fields"), "{shown}");
+}
+
+/// The types whose own fields hold a value of type `target`, as `Type.field`.
+fn holders(schema: &Value, target: &str) -> Vec<String> {
+    fn walk(value: &Value, target: &str, at: &str, into: &mut Vec<String>) {
+        match value {
+            Value::Object(fields) => {
+                if fields.get("$ref").and_then(Value::as_str) == Some(target) {
+                    into.push(at.to_owned());
+                }
+                for (key, inner) in fields {
+                    if key == "properties" {
+                        for (field, inner) in inner.as_object().into_iter().flatten() {
+                            walk(inner, target, &format!("{at}.{field}"), into);
+                        }
+                    } else {
+                        walk(inner, target, at, into);
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|i| walk(i, target, at, into)),
+            _ => {}
+        }
+    }
+    let target = format!("#/$defs/{target}");
+    let mut found = vec![];
+    for (name, def) in schema["$defs"].as_object().expect("$defs") {
+        walk(def, &target, name, &mut found);
+    }
+    found
+}
+
+/// Where a secret may stand. A new field that holds one is a decision, made here too: a code in an
+/// event would reach every client.
+#[test]
+fn a_secret_stands_only_where_the_contract_says() {
+    let schema = schema();
+    assert_eq!(
+        holders(&schema, "DeviceLinkCode"),
+        ["DeviceLinkMade.code", "PairRequest.code"]
+    );
+    assert_eq!(holders(&schema, "DeviceToken"), ["PairAnswer.token"]);
+    assert_eq!(
+        holders(&schema, "ClientKey"),
+        ["PairRequest.key", "SessionRequest.key"]
+    );
+    // And what holds one is itself only a reply, or a body.
+    assert_eq!(holders(&schema, "DeviceLinkMade"), ["Reply"]);
+    for body in ["PairRequest", "SessionRequest", "PairAnswer"] {
+        assert_eq!(holders(&schema, body), [""; 0], "{body}");
     }
 }
 
