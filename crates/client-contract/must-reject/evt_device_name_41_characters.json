@@ -1,0 +1,17 @@
+{
+  "seq": "110",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "devicesChanged",
+    "devices": [
+      {
+        "clientId": "cl_1",
+        "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "addedAt": "2026-12-19T10:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false
+      }
+    ]
+  }
+}

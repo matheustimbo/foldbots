@@ -10,6 +10,10 @@ type Sql<T> = rusqlite::Result<T>;
 
 /// The oldest contract version the service serves.
 pub const OLDEST_VERSION: u32 = 2;
+/// The newest contract version the service speaks, which `welcome` tells. The contract is at 4,
+/// whose devices and links this service does not have: a client reads here that it must not ask
+/// for them.
+pub const SERVED_VERSION: u32 = 3;
 /// The least characters of a command id. The contract leaves this check to the service.
 const COMMAND_ID_MIN: usize = 22;
 
@@ -225,7 +229,7 @@ fn apply(
             rejected(CommandRejection::UnsupportedVersion)
         } else {
             Reply::Welcome(Welcome {
-                contract_version: CONTRACT_VERSION,
+                contract_version: SERVED_VERSION,
                 oldest_contract_version: OLDEST_VERSION,
                 client_id: client.clone(),
             })
@@ -245,7 +249,12 @@ fn apply(
             Decision::Unknown(_) => CommandRejection::UnknownCommand,
             _ => CommandRejection::NotFound,
         })),
-        Command::Unknown(_) => Ok(rejected(CommandRejection::UnknownCommand)),
+        // Version 4, answered as a service of version 3 answers a kind it does not know.
+        Command::RemoveDevice(_)
+        | Command::NoticeDevice(_)
+        | Command::MakeDeviceLink
+        | Command::EndDeviceLink(_)
+        | Command::Unknown(_) => Ok(rejected(CommandRejection::UnknownCommand)),
     }
 }
 

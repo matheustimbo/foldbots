@@ -11,9 +11,12 @@ import {
   decodeServiceFrame,
   encodeBotActivity,
   encodeCommandRejection,
+  encodeDevice,
   encodeFailureReason,
   encodeMessageState,
   encodeRequestKind,
+  type Device,
+  type DeviceLinkEnding,
   type EndedRequest,
   type Event,
   type FailureReason,
@@ -64,6 +67,10 @@ export interface ReplayState {
   spaceFull: boolean | null;
   liveness: { pings: number; givenUp: number };
   away: { since: string; dismissed: boolean } | null;
+  /** The owner's devices, as written on the wire. Null while no service said. */
+  devices: unknown[] | null;
+  /** How each link this client made stands, by its id: `open`, how it ended, or `over`. */
+  links: Record<string, string>;
   /** The outcome of each command, by its id. */
   commands: Record<string, string>;
 }
@@ -83,6 +90,9 @@ const inFront = <T>(items: T[] | null, page: T[], isAnchor: (item: T) => boolean
   const at = items?.findIndex(isAnchor) ?? -1;
   return items && at >= 0 ? [...page, ...items.slice(at)] : items;
 };
+const endingOf = (ending: DeviceLinkEnding): string =>
+  ending.how === "$unknown" ? String(ending.raw.how) : ending.how === "used" ? `used ${ending.clientId}` : ending.how;
+const devicesOf = (devices: readonly Device[] | undefined): unknown[] | null => devices?.map(encodeDevice) ?? null;
 const codePoints = (s: string): number => [...s].length;
 
 export function replay(steps: readonly unknown[]): ReplayState {
@@ -98,6 +108,8 @@ export function replay(steps: readonly unknown[]): ReplayState {
     spaceFull: null,
     liveness: { pings: 0, givenUp: 0 },
     away: null,
+    devices: null,
+    links: {},
     commands: {},
   };
   // When each request was opened, for the order of those that ended. The recordings write every
@@ -166,6 +178,10 @@ export function replay(steps: readonly unknown[]): ReplayState {
           state.requests = reply.requests.map((r) => ({ ...asked(r), detail: null }));
           for (const r of reply.requests) openedAt.set(r.requestId, r.openedAt);
           state.spaceFull = reply.spaceFull ?? null;
+          state.devices = devicesOf(reply.devices);
+          // A link held as open that the state does not name ended while the client was away.
+          for (const [id, how] of Object.entries(state.links)) if (how === "open") state.links[id] = "over";
+          if (reply.openLinkId !== undefined) state.links[reply.openLinkId] = "open";
           state.away = reply.away && { since: reply.away.since, dismissed: reply.away.dismissed };
           break;
         case "messagesRead": {
@@ -198,6 +214,9 @@ export function replay(steps: readonly unknown[]): ReplayState {
           if (found) found.detail = reply.request.detail.kind === "$unknown" ? String(reply.request.detail.raw.kind) : reply.request.detail.kind;
           break;
         }
+        case "deviceLinkMade":
+          state.links[reply.linkId] = "open";
+          break;
         case "commandAccepted":
           outcome = reply.alreadyApplied ? "alreadyApplied" : "accepted";
           break;
@@ -297,6 +316,12 @@ function apply(state: ReplayState, stale: Set<string>, openedAt: Map<string, str
     }
     case "spaceFullChanged":
       state.spaceFull = event.full;
+      return;
+    case "devicesChanged":
+      state.devices = devicesOf(event.devices);
+      return;
+    case "deviceLinkEnded":
+      if (event.linkId in state.links) state.links[event.linkId] = endingOf(event.ending); // or another device's
       return;
     case "awayDismissed":
       if (state.away?.since === event.since) state.away.dismissed = true;

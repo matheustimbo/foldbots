@@ -372,6 +372,9 @@ impl<'a> Tx<'a> {
             requests: fits(List::new(requests))?,
             away,
             space_full: Some(self.full),
+            // Version 4, which this service does not speak.
+            devices: None,
+            open_link_id: None,
         })
     }
 

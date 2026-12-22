@@ -10,9 +10,45 @@
 //! languages refuse.
 
 use crate::bounds::UnknownBound;
-use serde::Deserialize;
+use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::de::{DeserializeOwned, Deserializer, Error};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::borrow::Cow;
+use std::fmt;
+use std::ops::Deref;
+
+/// A union member this build does not know: every field that arrived, the tag included. A newer
+/// service can put a credential in one, so its `Debug` says only how many fields there are.
+#[derive(Clone, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct UnknownMember(pub Map<String, Value>);
+
+impl fmt::Debug for UnknownMember {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[{} fields, not shown]", self.0.len())
+    }
+}
+
+impl Deref for UnknownMember {
+    type Target = Map<String, Value>;
+    fn deref(&self) -> &Map<String, Value> {
+        &self.0
+    }
+}
+
+// The schema of the map it is.
+impl JsonSchema for UnknownMember {
+    fn inline_schema() -> bool {
+        <Map<String, Value>>::inline_schema()
+    }
+    fn schema_name() -> Cow<'static, str> {
+        <Map<String, Value>>::schema_name()
+    }
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        <Map<String, Value>>::json_schema(generator)
+    }
+}
 
 /// A union member as it arrived: its tag and all of its fields, the tag included.
 pub(crate) struct Member {
@@ -29,17 +65,18 @@ impl Member {
                 fields,
             }),
             Some(other) => Err(D::Error::custom(format_args!(
-                "the tag `{tag}` must be a string, got {other}"
+                "the tag `{tag}` must be a string, got {}",
+                kind_of(other)
             ))),
             None => Err(D::Error::custom(format_args!("missing the tag `{tag}`"))),
         }
     }
 
     /// Keeps a member this build does not know, within its union's bound.
-    pub fn unknown<E: Error>(self, bound: UnknownBound) -> Result<Map<String, Value>, E> {
-        crate::frame::check_unknown(&self.fields, bound)
-            .map_err(|e| E::custom(format_args!("{}: {e}", self.kind)))?;
-        Ok(self.fields)
+    pub fn unknown<E: Error>(self, bound: UnknownBound) -> Result<UnknownMember, E> {
+        // The kind is not named: it is text that arrived, like the rest.
+        crate::frame::check_unknown(&self.fields, bound).map_err(E::custom)?;
+        Ok(UnknownMember(self.fields))
     }
 
     /// Decodes the fields of a member this build knows. The tag field is ignored.
@@ -47,6 +84,18 @@ impl Member {
         let kind = self.kind;
         serde_json::from_value(Value::Object(self.fields))
             .map_err(|e| E::custom(format_args!("{kind}: {e}")))
+    }
+}
+
+/// What `value` is, without showing it.
+fn kind_of(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
     }
 }
 
