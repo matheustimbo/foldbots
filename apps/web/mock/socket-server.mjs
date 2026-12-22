@@ -6,6 +6,8 @@ import { createServer } from "node:http";
 import { createServer as createTcpServer } from "node:net";
 
 const ACCEPT_KEY = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"; // RFC 6455, 1.3
+const PROTOCOL = "foldbots";
+const KEY_PREFIX = "foldbots.key.";
 const CONTINUATION = 0;
 const TEXT = 1;
 const BINARY = 2;
@@ -47,6 +49,10 @@ export async function serveSockets(onConnection) {
   const sockets = new Set();
   const server = createServer((_, response) => response.writeHead(426).end());
   server.on("upgrade", (request, socket) => {
+    // As the central service does (crates/central/src/server.rs): no key, no connection.
+    const offered = (request.headers["sec-websocket-protocol"] ?? "").split(",").map((p) => p.trim());
+    const key = offered.find((p) => p.startsWith(KEY_PREFIX))?.slice(KEY_PREFIX.length) ?? "";
+    if (!offered.includes(PROTOCOL) || !/^[\w-]{22,128}$/.test(key)) return socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     sockets.add(socket);
     const handlers = { text: () => {}, closed: () => {} };
     let over = false;
@@ -65,6 +71,7 @@ export async function serveSockets(onConnection) {
       if (!over && socket.writable) socket.write(bytes);
     };
     const connection = {
+      key,
       send: (text) => write(frame(TEXT, Buffer.from(text))),
       sendInPieces: (text, size) => {
         const bytes = Buffer.from(text);
@@ -86,7 +93,7 @@ export async function serveSockets(onConnection) {
       },
     };
     const accept = createHash("sha1").update(`${request.headers["sec-websocket-key"]}${ACCEPT_KEY}`).digest("base64");
-    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: ${PROTOCOL}\r\n\r\n`);
     Object.assign(handlers, onConnection(connection));
 
     let bytes = Buffer.alloc(0);
