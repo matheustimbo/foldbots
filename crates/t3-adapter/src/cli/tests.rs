@@ -26,6 +26,17 @@ async fn pass(time: Duration) {
     tokio::time::resume();
 }
 
+/// What `call` returned. One that does not end is dropped, which stops its command, and fails the
+/// test.
+async fn ended<T>(mut call: tokio::task::JoinHandle<T>) -> T {
+    if let Ok(result) = tokio::time::timeout(HANG, &mut call).await {
+        return result.expect("the call ran");
+    }
+    call.abort();
+    tokio::time::sleep(GRACE * 2).await;
+    panic!("the call did not end within {HANG:?}");
+}
+
 /// Whether `pid` runs: neither a zombie (`Z`) nor on its way out of the table (`X`), which a
 /// zombie is for a moment while it is reaped.
 fn alive(pid: &str) -> bool {
@@ -108,13 +119,25 @@ async fn outlived(pid: &str) -> bool {
     survived
 }
 
+/// A process outside the command's group, which no stop reaches: killed when the test ends, also
+/// when it fails.
+struct Killed(String);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("/usr/bin/kill")
+            .args(["-KILL", &self.0])
+            .status();
+    }
+}
+
 /// Starts a child, and tidies up at a SIGTERM. It waits in short sleeps: a shell runs its trap
 /// between two commands, while a signal that lands just before a `wait` is not seen until that
 /// ends. A shell says on its standard error that a signal ended its command, and dies of it when
-/// the call has closed the pipe, so that goes nowhere.
+/// the call has closed the pipe, so that goes nowhere. It ends by itself, as its child does.
 const WRAPPER: &str = "exec 2>/dev/null\ntrap 'echo term > \"$TERM_FILE\"; exit 0' TERM\n\
                        /usr/bin/sleep 300 &\necho $! > \"$PID_FILE\"\n\
-                       while :; do /usr/bin/sleep 0.05; done\n";
+                       n=0; while [ $n -lt 2400 ]; do n=$((n+1)); /usr/bin/sleep 0.05; done\n";
 
 /// The installed `t3` is a shell wrapper around the real CLI. On a timeout the whole process
 /// group must go, not only the wrapper.
@@ -125,7 +148,7 @@ async fn a_timed_out_cli_is_stopped_with_its_whole_process_group() {
     let call = tokio::spawn(async move { issue_session(&cli, &[], Duration::from_secs(60)).await });
     let child = written(dir.path(), "PID_FILE").await;
     pass(TIMEOUT).await;
-    let result = call.await.expect("the call ran");
+    let result = ended(call).await;
     assert!(
         matches!(result, Err(T3Error::Cli { ref detail, .. }) if detail == "timed out"),
         "{result:?}"
@@ -149,7 +172,7 @@ async fn a_timed_out_command_is_gone_when_the_call_returns() {
     let call = tokio::spawn(async move { cli.stdout("listing", &["x"], Slot::untracked()).await });
     let pid = written(dir.path(), "PID_FILE").await;
     pass(TIMEOUT).await;
-    let result = call.await.expect("the call ran");
+    let result = ended(call).await;
     let dead_at_return = !alive(&pid);
     let survived = outlived(&pid).await;
     assert!(
@@ -194,34 +217,44 @@ async fn standard_error_past_its_bound_fails_the_command() {
     }
 }
 
-/// A command past its output bound is stopped before the call returns, not left to run to its
-/// timeout or to a stop that starts after the call ended. The stand-in ignores SIGTERM, so it
-/// dies only at the SIGKILL that ends the stop's grace.
+/// A stand-in that writes past the bound on standard error, notes a SIGTERM and goes on, so it
+/// dies only at the SIGKILL that ends the stop's grace. It ends by itself too, as `WRAPPER` does,
+/// and what the shell says goes nowhere, as there.
+fn overflowing(dir: &std::path::Path) -> T3Cli {
+    let over = MAX_CLI_STDERR + 1;
+    let body = format!(
+        "exec 3>&2 2>/dev/null\ntrap 'echo term >> \"$TERM_FILE\"' TERM\n\
+         echo $$ > \"$PID_FILE\"\n/usr/bin/head -c {over} /dev/zero >&3\n\
+         n=0; while [ $n -lt 2400 ]; do n=$((n+1)); /usr/bin/sleep 0.05; done\n"
+    );
+    stand_in(dir, &body).with_timeout(TIMEOUT)
+}
+
+/// A command past its output bound is stopped at once, and before the call returns, not left to
+/// run to its timeout or to a stop that starts after the call ended.
 #[tokio::test]
 async fn output_past_its_bound_stops_the_command_at_once() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let over = MAX_CLI_STDERR + 1;
-    let cli = stand_in(
-        dir.path(),
-        &format!(
-            "trap '' TERM\necho $$ > \"$PID_FILE\"\n/usr/bin/head -c {over} /dev/zero >&2\n\
-             exec /usr/bin/sleep 300\n"
-        ),
-    )
-    .with_timeout(HANG);
-    let started = std::time::Instant::now();
-    let result = cli.stdout("listing", &["x"], Slot::untracked()).await;
-    let took = started.elapsed();
+    let cli = overflowing(dir.path());
+    // Only the test moves the clock: it stands still while a blocking task waits for the
+    // command's end. So what the call does late, by the clock, it does not do here.
+    tokio::time::pause();
+    let call = tokio::spawn(async move { cli.stdout("listing", &["x"], Slot::untracked()).await });
     let pid = written(dir.path(), "PID_FILE").await;
-    let dead_at_return = !alive(&pid);
+    // Asked to end, with no time passed.
+    written(dir.path(), "TERM_FILE").await;
+    let returned_early = call.is_finished();
+    // The clock's timers count in milliseconds.
+    tokio::time::advance(GRACE + Duration::from_millis(2)).await;
     let survived = outlived(&pid).await;
+    tokio::time::resume();
+    let result = ended(call).await;
     assert!(
         matches!(result, Err(T3Error::Cli { ref detail, .. }) if detail != "timed out"),
         "{result:?}"
     );
-    assert!(dead_at_return, "the call returned with {pid} still alive");
-    assert!(took < HANG / 2, "stopped after {took:?}");
-    assert!(!survived, "the command {pid} outlived its overflow");
+    assert!(!returned_early, "the call returned with {pid} still alive");
+    assert!(!survived, "the command {pid} outlived its grace");
 }
 
 /// A call dropped while its command is being stopped does not start a second stop with a grace
@@ -229,17 +262,7 @@ async fn output_past_its_bound_stops_the_command_at_once() {
 #[tokio::test]
 async fn a_call_dropped_during_its_stop_does_not_stop_the_command_again() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let over = MAX_CLI_STDERR + 1;
-    // What the shell itself says goes nowhere, as in `WRAPPER`.
-    let cli = stand_in(
-        dir.path(),
-        &format!(
-            "exec 3>&2 2>/dev/null\ntrap 'echo term >> \"$TERM_FILE\"' TERM\n\
-             echo $$ > \"$PID_FILE\"\n/usr/bin/head -c {over} /dev/zero >&3\n\
-             while :; do /usr/bin/sleep 0.05; done\n"
-        ),
-    )
-    .with_timeout(TIMEOUT);
+    let cli = overflowing(dir.path());
     // Only the test moves the clock: it stands still while a blocking task waits for the
     // command's end.
     tokio::time::pause();
@@ -291,15 +314,12 @@ async fn a_leader_is_not_reaped_while_its_group_may_still_be_signalled() {
     .with_timeout(TIMEOUT);
     let call = tokio::spawn(async move { issue_session(&cli, &[], Duration::from_secs(60)).await });
     let leader = written(dir.path(), "LEADER_FILE").await;
-    let detached = written(dir.path(), "PID_FILE").await;
+    let _detached = Killed(written(dir.path(), "PID_FILE").await);
     tokio::time::sleep(Duration::from_millis(500)).await;
     let unreaped = std::path::Path::new("/proc").join(&leader).exists();
     pass(TIMEOUT).await;
-    let result = call.await.expect("the call ran");
+    let result = ended(call).await;
     let reaped_after = !std::path::Path::new("/proc").join(&leader).exists();
-    let _ = std::process::Command::new("/usr/bin/kill")
-        .args(["-KILL", &detached])
-        .status();
     assert!(
         unreaped,
         "the leader {leader} was reaped while its group could still be signalled"
