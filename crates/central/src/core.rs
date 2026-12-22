@@ -144,13 +144,11 @@ impl Core {
             on_step.as_ref(),
             &mut full,
             |tx, limits| {
-                if let Some(bots) = bots {
-                    match bots.apply(tx) {
-                        Err(StoreError::Sql(e)) => return Err(e),
-                        Err(refused) => return Ok((Err(refused), false)),
-                        Ok(()) => {}
-                    }
-                }
+                let left = match bots.map_or(Ok(0), |bots| bots.apply(tx)) {
+                    Err(StoreError::Sql(e)) => return Err(e),
+                    Err(refused) => return Ok((Err(refused), false)),
+                    Ok(left) => left,
+                };
                 reports::fail_silent(tx, None)?;
                 let mut served = BTreeMap::new();
                 for bot in tx.bot_ids()? {
@@ -170,18 +168,23 @@ impl Core {
                     }
                 }
                 tx.full = is_full(&tx.sql, limits.stored_bytes, false)?;
-                Ok((Ok(served), true))
+                Ok((Ok((served, left)), true))
             },
         );
         // No client is connected yet, so no one has to hear of what this did.
-        let (served, _) = started?;
+        let (served, left) = started?.0?;
+        if left > 0 {
+            eprintln!(
+                "foldbots-central: bots of the space that the configuration does not name: {left}. They are paused, and keep their history"
+            );
+        }
         let shared = Arc::new(Shared {
             queue: Queue::new(),
             waiting: Total::new(limits.bytes_in_total, &timing),
             limits,
             timing,
             welcomed: AtomicUsize::new(0),
-            served: served?,
+            served,
         });
         Ok(Self {
             store,

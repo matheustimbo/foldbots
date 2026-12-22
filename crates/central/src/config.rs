@@ -1,7 +1,7 @@
 //! The configuration file: read once, at the start, and judged whole before the service touches
 //! anything else.
 
-use crate::bots::Bots;
+use crate::bots::{Bots, Named};
 use crate::origin::Origin;
 use crate::private::{self, NotPrivate};
 use client_contract::Text;
@@ -43,7 +43,8 @@ pub struct Config {
     /// The name of the machine the bots work on. Used only when the store holds no space.
     pub machine: Text<NAME_MAX>,
     /// The bots of the space. The file is the truth: each start gives every bot what the file says
-    /// of it, over a name it got in the app, and pauses one the file no longer names.
+    /// of it, over a name it got in the app, and pauses one the file no longer names. May be left out
+    /// only while the space has no bots.
     #[serde(default, deserialize_with = "written")]
     pub bots: Option<Bots>,
     /// What the engine is to know. The service passes it on and does not read it.
@@ -112,7 +113,7 @@ impl Config {
         if text.len() as u64 > MAX_FILE {
             return Err(ConfigError::TooLarge(path.to_owned()));
         }
-        let config: Self = serde_json::from_str(&text)
+        let Named(config): Named<Self> = serde_json::from_str(&text)
             .map_err(|e| ConfigError::Invalid(path.to_owned(), without_values(&e)))?;
         if !config.store.is_absolute() {
             return Err(ConfigError::NotAbsolute(config.store));
@@ -129,7 +130,9 @@ impl Config {
 
 /// What is wrong with the file and where, without what the file holds there: a secret may stand in
 /// the wrong place. serde quotes a value of the wrong type, and a field it does not know, between the
-/// kind of the mistake and what it expected.
+/// kind of the mistake and what it expected. The other errors of this module and those of the web app
+/// come once the file was read whole, and they do show a value: the path in `store` or `web`, and the
+/// address in `listen`.
 fn without_values(error: &serde_json::Error) -> String {
     let said = error.to_string();
     let quoting = ["invalid type", "invalid value", "unknown field"];
@@ -175,6 +178,8 @@ mod tests {
 
     const LIA: &str = r#"{"id":"lia","name":"Lia","job":"Code","role":"Helps","look":{"shape":"cat",
         "color":"mint","eyes":"round","mouth":"none","cheek":"plain","temperament":"curious"}}"#;
+    const LOOK: &str = r#"{"shape":"cat",
+        "color":"mint","eyes":"round","mouth":"none","cheek":"plain","temperament":"curious"}"#;
 
     /// Reads a good file with more fields at its end.
     fn read_with(more: &str) -> Result<Config, ConfigError> {
@@ -223,7 +228,7 @@ mod tests {
         let bad_id = "bot 2 of `bots`: its `id` is not 1 to 32";
         let same_id = "bots 1 and 2 of `bots` have the same id";
         let no_list = "invalid type, expected a sequence";
-        let no_bot = "invalid type, expected struct";
+        let no_bot = "invalid type, expected an object";
         let cases = [
             (secret.to_owned(), no_list),
             ("null".to_owned(), no_list),
@@ -262,12 +267,21 @@ mod tests {
                 name("\" \\u0085 \""),
                 "bot 2 of `bots`: its `name` is blank",
             ),
+            (name("\"SECRET\\nb\""), "bot 2 of `bots`: its `name`"),
+            (name("\"SECRET\\u001b[2J\""), "bot 2 of `bots`: its `name`"),
+            (name("\"SECRET\\u0000\""), "bot 2 of `bots`: its `name`"),
             (name(&long(35)), "expected at most 40"),
             (role("\"\""), "bot 2 of `bots`: its `role` is blank"),
             (role(&long(115)), "expected at most 120"),
             (job("\"\""), "bot 2 of `bots`: its `job`"),
             (job("\"SECRET\\nb\""), "bot 2 of `bots`: its `job`"),
+            (job("\"SECRET\\u001b[2J\""), "bot 2 of `bots`: its `job`"),
             (job(&long(19)), "expected at most 24"),
+            (format!(r#"[["SECRET","Lia","Helps",null,{LOOK}]]"#), no_bot),
+            (
+                second(LOOK, r#"["cat","mint","round","none","plain","curious"]"#),
+                no_bot,
+            ),
             (second("\"cat\"", secret), "bot 2 of `bots`: no `shape`"),
             (second("\"mint\"", secret), "bot 2 of `bots`: no `color`"),
             (second("\"round\"", secret), "bot 2 of `bots`: no `eyes`"),
@@ -286,10 +300,25 @@ mod tests {
             assert!(!said.contains("SECRET") && !said.contains("73"), "{said}");
         }
         // The same holds for a secret in the wrong place of the rest of the file.
-        for wrong in ["\"SECRET\":1", "\"storedBytes\":\"SECRET\""] {
+        for wrong in [
+            "\"SECRET\":1",
+            "\"storedBytes\":\"SECRET\"",
+            "\"web\":[\"SECRET\"]",
+        ] {
             let said = read_with(wrong).expect_err(wrong).to_string();
             assert!(!said.contains("SECRET"), "{said}");
         }
+        let origin = GOOD.replace("http://127", "http://ana:SECRET@127");
+        let said = read(&origin, 0o600).expect_err("no origin").to_string();
+        assert!(said.contains("not an origin"), "{said}");
+        assert!(!said.contains("SECRET"), "{said}");
+    }
+
+    #[test]
+    fn a_file_that_names_no_field_is_refused() {
+        let by_place = r#"["/srv/central.db","127.0.0.1:0",[],null,null,"Lume","torre",[],null]"#;
+        let said = read(by_place, 0o600).expect_err("a list").to_string();
+        assert!(said.contains("expected an object"), "{said}");
     }
 
     #[test]

@@ -76,25 +76,29 @@ fn writing(tx: &Tx<'_>, bot: &BotId, key: &Key) -> Sql<Option<Writing>> {
 pub(crate) fn written(sql: &Connection, bot: &BotId, key: &Key) -> Sql<Written> {
     let held = sql
         .query_row(
-            "SELECT before + length, state, failure
+            "SELECT before, length, state, failure
              FROM writings JOIN messages ON ord = message_ord WHERE writings.bot_id = ?1 AND key = ?2",
             [&bot.0, key.as_str()],
             |r| {
                 Ok((
                     r.get::<_, i64>(0)?.unsigned_abs(),
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, i64>(1)?.unsigned_abs(),
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
                 ))
             },
         )
         .optional()?;
     Ok(match held {
         None => Written::NotHeld,
-        Some((have, state, failure)) => match named(&state)? {
-            MessageState::Writing => Written::Writing { have },
+        Some((whole, length, state, failure)) => match named(&state)? {
+            MessageState::Writing => Written::Writing {
+                have: whole + length,
+            },
             MessageState::Complete => Written::Finished,
             _ => Written::Failed {
                 reason: failure.map(|reason| named(&reason)).transpose()?,
+                whole,
             },
         },
     })

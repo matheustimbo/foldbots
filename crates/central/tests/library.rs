@@ -169,6 +169,24 @@ fn another_program_runs_the_service_with_its_own_engine() {
     });
 }
 
+#[test]
+fn arguments_the_program_does_not_know_end_it_with_the_status_2() {
+    let cases: [&[&str]; 5] = [
+        &[],
+        &["other"],
+        &["other", "--config"],
+        &["other", "--port", "/a"],
+        &["other", "--config", "/a", "--lab"],
+    ];
+    for args in cases {
+        let given = args.iter().map(std::ffi::OsString::from);
+        let status = central::run(given, async |_| {
+            Err::<fn(Reports) -> Echo, _>("it was prepared")
+        });
+        assert_eq!(status, ExitCode::from(2), "{args:?}");
+    }
+}
+
 #[tokio::test]
 async fn an_engine_that_refuses_its_section_stops_the_program_before_the_store() {
     for section in [json!({}), json!(null)] {

@@ -17,6 +17,19 @@ use std::future::Future;
 /// What the service asks of an engine: to take what the owner says to a bot. The broker has a trait of
 /// the same name (`crates/broker`) for what a bot asks through its tools. They stay apart, so nothing
 /// a bot can call answers for the owner.
+///
+/// What an engine has to see to, because the service does not:
+///
+/// - **When it starts, it reports each bot's activity**, `Idle` when the bot has nothing to do. A bot that
+///   was at work when the service stopped, and one that came back to the configuration, stay `paused`
+///   until then.
+/// - **It catches its own panics.** The service does not notice one in [`deliver`](Self::deliver): that
+///   bot gets nothing more until the service starts again, and the others go on.
+/// - **It does not leave work that blocks a thread**, as in `spawn_blocking`, going for long. After the
+///   signal to stop, the program ends only once that work did.
+/// - **An answer may be to an old request.** The owner can approve one of a bot that left the
+///   configuration, and it is delivered when the bot comes back, however long that took. The engine
+///   judges whether it still stands.
 pub trait Engine: Send + Sync + 'static {
     /// Hands one delivery to a bot's conversation. `Ok` means the engine has it for good: the
     /// service forgets it and hands over the bot's next one.
@@ -263,10 +276,23 @@ pub enum Written {
     Writing { have: u64 },
     /// It finished, and the owner has it whole.
     Finished,
-    /// It ended before it was whole, and takes no more. `serviceRestarted` says that the service cut
-    /// it and not the bot, so the rest may still be there: the engine sends the whole text again,
-    /// under another key. No reason when it failed under a version of the service that kept none.
-    Failed { reason: Option<FailureReason> },
+    /// It ended before it was whole, and takes no more.
+    ///
+    /// `serviceRestarted` and `silent` (no new piece for ten minutes) say that the service cut it and
+    /// not the bot, so the engine may still have the rest. A text longer than one message holds
+    /// is several of them, and only the last was cut: the first `whole` code points stand in messages
+    /// that are complete. So the engine sends the text **from `whole` on**, under another key, where
+    /// its offsets start from 0 again. All of the text would be there twice.
+    ///
+    /// What it sends again can be cut too, and `whole` then counts from where that key began. So the
+    /// engine gives the keys an order it can find again, such as `k`, `k.2`, `k.3`, and asks each in
+    /// turn, leaving out `whole` more each time, until one is [`Finished`](Self::Finished) or
+    /// [`NotHeld`](Self::NotHeld): under that one goes the rest.
+    Failed {
+        /// None when it failed under a version of the service that kept none.
+        reason: Option<FailureReason>,
+        whole: u64,
+    },
 }
 
 /// Why the service did not take a report.

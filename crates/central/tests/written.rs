@@ -18,10 +18,10 @@ async fn asked(world: &World, message: &str) -> Result<Written, Refused> {
     soon(world.reports().message(&bento(), &key(message))).await
 }
 
+/// A text that failed in its first message.
 fn failed(reason: FailureReason) -> Result<Written, Refused> {
-    Ok(Written::Failed {
-        reason: Some(reason),
-    })
+    let reason = Some(reason);
+    Ok(Written::Failed { reason, whole: 0 })
 }
 
 #[tokio::test]
@@ -61,7 +61,11 @@ async fn the_answer_says_where_a_message_stands() {
     assert_eq!(asked(&world, "b").await, Ok(Written::Writing { have }));
     let past = world.report(piece_of("b", have, long)).await;
     assert_eq!(past, Err(Refused::Unshowable));
-    assert_eq!(asked(&world, "b").await, failed(FailureReason::TooLong));
+    let too_long = Written::Failed {
+        reason: Some(FailureReason::TooLong),
+        whole: MESSAGE_TEXT_MAX as u64,
+    };
+    assert_eq!(asked(&world, "b").await, Ok(too_long));
 
     world.wrote("c", 0, "half").await;
     world
@@ -103,7 +107,10 @@ async fn the_answer_says_where_a_message_stands() {
     world.start().await;
     assert_eq!(
         asked(&world, "e").await,
-        Ok(Written::Failed { reason: None })
+        Ok(Written::Failed {
+            reason: None,
+            whole: 0
+        })
     );
 }
 
@@ -140,6 +147,107 @@ async fn an_engine_that_gave_up_on_its_reports_hears_what_they_did() {
     assert!(early.is_err(), "it did not wait: {early:?}");
     world.gate.thaw();
     assert_eq!(soon(asks).await, Ok(Written::Writing { have: 3 }));
+}
+
+// ---------- an engine that goes by the answer ----------
+
+/// What the port asks of an engine that finds, after a break, a text it wrote under `name`: it asks
+/// what the owner has, and sends the rest, until it is all there. Returns the first answer.
+async fn catch_up(reports: &Reports, name: &str, text: &str, whole: bool) -> Written {
+    let mut rest = text;
+    let mut first = None;
+    for (under, held) in ask_each(reports, name).await {
+        first.get_or_insert(held.clone());
+        match held {
+            Written::NotHeld => send(reports, under, rest, whole).await,
+            Written::Failed {
+                reason: Some(FailureReason::ServiceRestarted | FailureReason::Silent),
+                whole: held,
+            } => rest = from(rest, held),
+            Written::Finished | Written::Failed { .. } => break,
+            Written::Writing { .. } => panic!("{name}: no one is writing it"),
+        }
+    }
+    first.expect("an answer")
+}
+
+/// The text without its first `count` code points.
+fn from(text: &str, count: u64) -> &str {
+    let mut left = text.chars();
+    left.by_ref().take(count as usize).for_each(drop);
+    left.as_str()
+}
+
+/// The answers under `name`, `name.2`, `name.3` and on, to the first key that is not held.
+async fn ask_each(reports: &Reports, name: &str) -> Vec<(Key, Written)> {
+    let mut answers = vec![];
+    for n in 1.. {
+        let under = match n {
+            1 => key(name),
+            n => key(&format!("{name}.{n}")),
+        };
+        let held = soon(reports.message(&bento(), &under)).await;
+        let held = held.expect("an answer");
+        let last = held == Written::NotHeld;
+        answers.push((under, held));
+        if last {
+            break;
+        }
+    }
+    answers
+}
+
+async fn send(reports: &Reports, under: Key, text: &str, whole: bool) {
+    let wrote = piece_of(under.as_str(), 0, text);
+    let message = under;
+    let end = if whole {
+        Report::Finished { message }
+    } else {
+        Report::Failed { message }
+    };
+    for report in [wrote, end] {
+        assert_eq!(reports.report(&bento(), report).await, Ok(()));
+    }
+}
+
+/// What the owner reads of the bots, without the messages the service cut.
+fn read(store: &Path) -> String {
+    let sql = rusqlite::Connection::open(store).expect("the store");
+    let mut rows = sql
+        .prepare(
+            "SELECT text FROM messages WHERE bot_id IS NOT NULL
+             AND coalesce(failure, '') NOT IN ('serviceRestarted', 'silent') ORDER BY ord",
+        )
+        .expect("a query");
+    let rows = rows.query_map([], |r| r.get::<_, String>(0));
+    rows.and_then(Iterator::collect).expect("rows")
+}
+
+#[tokio::test]
+async fn a_long_text_cut_twice_is_there_whole_and_once() {
+    let timing = Timing {
+        tick: Duration::from_millis(5),
+        ..Timing::default()
+    };
+    let mut world = World::with(seed(), Limits::default(), timing).await;
+    let part = |c: &str| c.repeat(MESSAGE_TEXT_MAX);
+    let text = [part("a"), part("b"), "the end".to_owned()].concat();
+    // The first message whole, and the service stops in the second.
+    world.wrote("a", 0, &text[..MESSAGE_TEXT_MAX + 5]).await;
+    world.stop().await;
+    world.start().await;
+    // What is left again, one message whole, and then nothing for ten minutes.
+    let mut client = world.client("web").await;
+    let left = &text[MESSAGE_TEXT_MAX..];
+    world.wrote("a.2", 0, &left[..MESSAGE_TEXT_MAX + 5]).await;
+    world.pass(Duration::from_secs(600));
+    let cut = client.event(|e| matches!(e, Event::MessageFailed(_)).then_some(()));
+    cut.await;
+    catch_up(&world.reports(), "a", &text, true).await;
+    world.stop().await;
+    let held = read(&world.path());
+    assert_eq!(held.len(), text.len());
+    assert!(held == text, "another text is there");
 }
 
 // ---------- a kill at every step ----------
@@ -203,40 +311,6 @@ async fn write_the_turn(folder: &Path, kill_at: usize) {
     central.stop().await;
 }
 
-/// What an engine does that starts again and finds the turn in its own history: it asks where each
-/// message stands, and sends what the owner does not have.
-async fn send_what_is_missing(reports: &Reports) -> Vec<Written> {
-    let mut found = vec![];
-    for (name, pieces, whole) in turn() {
-        let stands = reports.message(&bento(), &key(name)).await;
-        let stands = stands.expect("an answer");
-        found.push(stands.clone());
-        let under = match stands {
-            Written::NotHeld => key(name),
-            Written::Failed {
-                reason: Some(FailureReason::ServiceRestarted),
-            } => key(&format!("{name}.2")),
-            Written::Finished | Written::Failed { .. } => continue,
-            Written::Writing { .. } => panic!("{name}: no one is writing it"),
-        };
-        send(reports, under, &pieces.concat(), whole).await;
-    }
-    found
-}
-
-async fn send(reports: &Reports, under: Key, text: &str, whole: bool) {
-    let wrote = piece_of(under.as_str(), 0, text);
-    let message = under;
-    let end = if whole {
-        Report::Finished { message }
-    } else {
-        Report::Failed { message }
-    };
-    for report in [wrote, end] {
-        assert_eq!(reports.report(&bento(), report).await, Ok(()));
-    }
-}
-
 /// Kills a run at `step`, and judges the next one. False when the run ended before that step.
 async fn killed_at(step: usize) -> bool {
     let folder = tempfile::tempdir().expect("a scratch folder");
@@ -264,63 +338,48 @@ async fn killed_at(step: usize) -> bool {
     let central = serve(held, options(), |_| Hand::default()).await;
     let central = central.expect("it starts again");
     let reports = central.reports();
-    let found = send_what_is_missing(&reports).await;
-    for ((name, _, _), stands) in turn().iter().zip(&found) {
+    for (name, pieces, whole) in turn() {
+        let stands = catch_up(&reports, name, &pieces.concat(), whole).await;
+        let stands = match stands {
+            Written::NotHeld => "nothing",
+            Written::Finished => "finished",
+            Written::Failed {
+                reason: Some(FailureReason::ServiceRestarted),
+                ..
+            } => "cut",
+            Written::Failed {
+                reason: Some(FailureReason::Stopped),
+                ..
+            } => "failed",
+            other => panic!("step {step}, {name}: {other:?}"),
+        };
         let of_it: Vec<_> = told
             .lines()
             .filter_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
             .collect();
-        let cut = Written::Failed {
-            reason: Some(FailureReason::ServiceRestarted),
-        };
-        let stopped = Written::Failed {
-            reason: Some(FailureReason::Stopped),
-        };
         // A kill between a commit and its answer leaves one step more than the engine heard of.
         let may_be = match of_it.last() {
-            None => vec![Written::NotHeld, cut],
-            Some(&"finished") => vec![Written::Finished],
-            Some(&"failed") => vec![stopped],
-            Some(_) => vec![cut, Written::Finished, stopped],
+            None => vec!["nothing", "cut"],
+            Some(&"finished") => vec!["finished"],
+            Some(&"failed") => vec!["failed"],
+            Some(_) => vec!["cut", "finished", "failed"],
         };
         assert!(
-            may_be.contains(stands),
-            "step {step}, {name}: {stands:?} after {of_it:?}"
+            may_be.contains(&stands),
+            "step {step}, {name}: {stands} after {of_it:?}"
         );
-    }
-    // Asked again, nothing is missing.
-    for (name, _, whole) in turn() {
-        let mut stands = reports.message(&bento(), &key(name)).await;
-        if stands == failed(FailureReason::ServiceRestarted) {
-            stands = reports.message(&bento(), &key(&format!("{name}.2"))).await;
-        }
-        let expected = if whole {
-            Ok(Written::Finished)
-        } else {
-            failed(FailureReason::Stopped)
-        };
-        assert_eq!(stands, expected, "step {step}, {name}");
     }
     central.stop().await;
 
-    // The conversation, as the store holds it: each text whole once, and what was cut is the start
-    // of one, marked as cut.
-    let sql = rusqlite::Connection::open(store(folder)).expect("the store");
-    let mut rows = sql
-        .prepare("SELECT text, coalesce(failure, state) FROM messages WHERE bot_id IS NOT NULL ORDER BY ord")
-        .expect("a query");
-    let rows: Vec<(String, String)> = rows
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .and_then(Iterator::collect)
-        .expect("rows");
-    let texts = turn().map(|(_, pieces, _)| pieces.concat());
-    let whole = |text: &str, how: &str| rows.iter().filter(|r| r.0 == text && r.1 == how).count();
-    assert_eq!(whole(&texts[0], "complete"), 1, "step {step}");
-    assert_eq!(whole(&texts[1], "stopped"), 1, "step {step}");
-    // The third fills two messages and ends in one more.
-    assert_eq!(whole("end", "complete"), 1, "step {step}");
-    let cut: Vec<_> = rows.iter().filter(|r| r.1 == "serviceRestarted").collect();
-    assert!(cut.len() <= 1, "step {step}: {} were cut", cut.len());
+    let cut = count(
+        &store(folder),
+        "SELECT count(*) FROM messages WHERE failure = 'serviceRestarted'",
+    );
+    assert!(cut <= 1, "step {step}: {cut} were cut");
+    let texts = turn().map(|(_, pieces, _)| pieces.concat()).concat();
+    let held = read(&store(folder));
+    let lengths = (held.len(), texts.len());
+    assert!(held == texts, "step {step}: {lengths:?}, held and written");
     true
 }
 

@@ -23,7 +23,8 @@ pub(crate) type Failure = Box<dyn Error>;
 pub struct Setup {
     /// The file's `engine` section. This crate does not read it.
     pub section: EngineSection,
-    /// The bots the file declares: the only ones the engine will hear of.
+    /// The bots the file declares: the only ones the engine will hear of. Empty for a file with no
+    /// `bots`, which is refused later when the space has any.
     pub bots: Bots,
 }
 
@@ -78,9 +79,8 @@ where
     }
     in_runtime(async {
         let mut told = Told::listen()?;
-        let mut config = Config::read(&PathBuf::from(path))?;
-        // A bot that no list names has left the file, and so has every bot of a file with no list.
-        let bots = config.bots.get_or_insert_default().clone();
+        let config = Config::read(&PathBuf::from(path))?;
+        let bots = config.bots.clone().unwrap_or_default();
         let section = config.engine.clone();
         let make = tokio::select! {
             made = prepare(Setup { section, bots }) => made.map_err(Into::into)?,
@@ -136,9 +136,13 @@ impl Told {
     }
 }
 
-/// Starts the service the configuration asks for. A new store starts as `seed`, or empty.
+const NO_LIST: &str = "the configuration has no `bots`, and the space has bots. To let every one of them go, write `\"bots\": []`: they are paused, and keep their history";
+
+/// Starts the service the configuration asks for. A new store starts as `seed`, or empty. With a
+/// `seed`, a configuration without `bots` leaves those of the space as they are. Without one it is
+/// refused when the space has any: a list that was forgotten must not pause them all.
 pub(crate) async fn start<E: Engine>(
-    config: Config,
+    mut config: Config,
     seed: Option<Seed>,
     on_step: Option<OnStep>,
     engine: impl FnOnce(Reports) -> E,
@@ -147,6 +151,12 @@ pub(crate) async fn start<E: Engine>(
     let web = web.map(|folder| Web::read(folder, &Limits::default()));
     let web = web.transpose()?;
     let mut store = Store::open(&config.store, Clock::system())?;
+    if config.bots.is_none() && seed.is_none() {
+        if store.has_bots()? {
+            return Err(NO_LIST.into());
+        }
+        config.bots = Some(Bots::default());
+    }
     if !store.has_space()? {
         let empty = || Seed::empty(config.space, config.machine);
         store.seed(&seed.unwrap_or_else(empty))?;

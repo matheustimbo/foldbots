@@ -5,8 +5,12 @@ use crate::space::{Tx, is_one_line, json, new_id};
 use crate::store::StoreError;
 use client_contract::bounds::{BOT_JOB_MAX, BOT_NAME_MAX, BOT_ROLE_MAX, BOTS_MAX, CHANNELS_MAX};
 use client_contract::*;
-use rusqlite::params;
-use serde::Deserialize;
+use rusqlite::{OptionalExtension, params};
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
+use std::fmt;
+use std::marker::PhantomData;
 
 /// The most characters of a bot's id. The node service, whose file names the same bot, takes no
 /// longer one.
@@ -23,8 +27,37 @@ pub struct DeclaredBot {
     pub role: Text<BOT_ROLE_MAX>,
     /// What it does, in a word or two.
     pub job: Option<Text<BOT_JOB_MAX>>,
-    #[serde(with = "LookFields")]
+    #[serde(deserialize_with = "look")]
     pub look: Look,
+}
+
+/// A `T` written with its fields named. serde takes a struct from a list too, each field by its
+/// place, and a place says nothing to who reads the file.
+pub(crate) struct Named<T>(pub T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Named<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Fields<T>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for Fields<T> {
+            type Value = T;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, fields: A) -> Result<T, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(fields))
+            }
+        }
+        d.deserialize_map(Fields(PhantomData)).map(Self)
+    }
+}
+
+fn look<'de, D: Deserializer<'de>>(d: D) -> Result<Look, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct Declared(#[serde(with = "LookFields")] Look);
+    Named::deserialize(d).map(|Named(Declared(look))| look)
 }
 
 /// The contract's look, read as the owner's own file: a field it does not have is a mistake.
@@ -42,7 +75,7 @@ struct LookFields {
 /// A list of bots a space can have: each with an id of its own, a name, a role, and a look that is
 /// all known.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(try_from = "Vec<DeclaredBot>")]
+#[serde(try_from = "Vec<Named<DeclaredBot>>")]
 pub struct Bots(Vec<DeclaredBot>);
 
 /// What is wrong with a list. It says where, counted from 1, and never what the file holds there.
@@ -54,6 +87,15 @@ pub enum BadBots {
     Bot(usize, &'static str),
     #[error("bots {0} and {1} of `bots` have the same id, capitals aside")]
     SameId(usize, usize),
+}
+
+impl TryFrom<Vec<Named<DeclaredBot>>> for Bots {
+    type Error = BadBots;
+
+    fn try_from(bots: Vec<Named<DeclaredBot>>) -> Result<Self, BadBots> {
+        let bots: Vec<_> = bots.into_iter().map(|Named(bot)| bot).collect();
+        bots.try_into()
+    }
 }
 
 impl TryFrom<Vec<DeclaredBot>> for Bots {
@@ -76,6 +118,11 @@ impl TryFrom<Vec<DeclaredBot>> for Bots {
     }
 }
 
+/// One line that shows as it is written: no control character either, which a terminal could obey.
+fn is_label(text: &str) -> bool {
+    is_one_line(text) && !text.chars().any(char::is_control)
+}
+
 fn wrong_with(bot: &DeclaredBot) -> Option<&'static str> {
     let id = bot.id.0.as_bytes();
     let plain = |b: &u8| b.is_ascii_alphanumeric() || b"-_".contains(b);
@@ -87,11 +134,14 @@ fn wrong_with(bot: &DeclaredBot) -> Option<&'static str> {
                 || !id[0].is_ascii_alphanumeric(),
             "its `id` is not 1 to 32 ASCII letters, digits, - and _, starting with a letter or a digit",
         ),
-        (is_blank(&bot.name), "its `name` is blank"),
+        (
+            !is_label(&bot.name),
+            "its `name` is blank, or holds a line break or another control character",
+        ),
         (is_blank(&bot.role), "its `role` is blank"),
         (
-            bot.job.as_ref().is_some_and(|job| !is_one_line(job)),
-            "its `job` is blank, or more than one line",
+            bot.job.as_ref().is_some_and(|job| !is_label(job)),
+            "its `job` is blank, or holds a line break or another control character",
         ),
         (
             matches!(look.shape, Shape::Unknown(_)),
@@ -130,11 +180,17 @@ impl Bots {
 
     /// Makes the space's bots those of the list, whatever an earlier run left. A bot the space does
     /// not have is added, with a channel of its own. One it has gets what the list says of it. One
-    /// that is not on the list stays with all it holds, and is paused.
-    pub(crate) fn apply(&self, tx: &mut Tx<'_>) -> Result<(), StoreError> {
-        for declared in &self.0 {
+    /// that is not on the list stays with all it holds, and is paused. Returns how many those are.
+    ///
+    /// An id the space has with other capitals is refused: the owner means the bot it has, or would
+    /// have two that the node service takes for one.
+    pub(crate) fn apply(&self, tx: &mut Tx<'_>) -> Result<usize, StoreError> {
+        for (at, declared) in (1..).zip(&self.0) {
             match tx.bot(&declared.id)? {
                 Some(held) => change(tx, declared, held)?,
+                None if has_in_other_capitals(tx, &declared.id)? => {
+                    return Err(StoreError::OtherCapitals(at));
+                }
                 None => add(tx, declared)?,
             }
         }
@@ -149,13 +205,19 @@ impl Bots {
                 return Err(StoreError::TooMany { what, found, most });
             }
         }
-        for bot in tx.bot_ids()? {
-            if self.iter().all(|declared| declared.id != bot) {
-                set_activity(tx, &bot, &BotActivity::Paused)?;
-            }
+        let mut left = tx.bot_ids()?;
+        left.retain(|bot| self.iter().all(|declared| declared.id != *bot));
+        for bot in &left {
+            set_activity(tx, bot, &BotActivity::Paused)?;
         }
-        Ok(())
+        Ok(left.len())
     }
+}
+
+fn has_in_other_capitals(tx: &Tx<'_>, id: &BotId) -> rusqlite::Result<bool> {
+    let held = "SELECT 1 FROM bots WHERE bot_id = ?1 COLLATE NOCASE AND bot_id <> ?1";
+    let held = tx.sql.query_row(held, [&id.0], |_| Ok(())).optional()?;
+    Ok(held.is_some())
 }
 
 fn change(tx: &mut Tx<'_>, declared: &DeclaredBot, held: Bot) -> rusqlite::Result<()> {

@@ -43,12 +43,21 @@
 //!   app, and keeps its channels and history.
 //! - A bot the file no longer names keeps all of it too, and is `paused`. The engine does not hear of it,
 //!   and what it reports is refused as [`Refused::Unknown`](engine::Refused::Unknown). What the owner
-//!   writes to it waits, and reaches the engine if the `id` comes back. A file with no `bots` names none.
+//!   writes to it waits, and reaches the engine if the `id` comes back. So does an answer to a request
+//!   it left open. Each start says on the standard error how many such bots there are.
+//! - A bot whose `id` comes back stays `paused` until an engine reports what it does. `foldbots-central`
+//!   alone has none: there the owner sees it paused for good, can write to it, and what they write
+//!   waits. A new bot is `idle` there, and does not answer either.
+//!
+//! The service refuses to start, and changes nothing, in two cases that are more likely a mistake: when
+//! an `id` differs from one the space has only in its capitals, and when the file has no `bots` and the
+//! space has some. An empty list, `"bots": []`, lets every one go.
 //!
 //! A list that is wrong anywhere refuses the whole file: more than 50 bots; an `id` that is not 1 to 32
-//! ASCII letters, digits, `-` and `_`, or that two bots share with capitals set aside; a blank name or
-//! role; a job of two lines; a part of a look that this build does not know; a field it does not know.
-//! The reason says which bot, by its place in the list, or which line, and quotes no value of the file.
+//! ASCII letters, digits, `-` and `_`, or that two bots share with capitals set aside; a blank role; a
+//! name or a job that is blank or holds a line break or another control character; a part of a look
+//! that this build does not know; a field it does not know. The reason says which bot, by its place in
+//! the list, or which line, and quotes nothing of the list.
 //!
 //! A known limit: nothing removes a bot from the store, and the contract holds 50 bots and 100
 //! channels. Those that left the file count, and past either the service does not start.
@@ -91,7 +100,9 @@
 //!   id**: after a crash, or when it took one and the service did not hear so in time. The engine
 //!   must recognize the id and act once; the service cannot do that for it.
 //! - **An engine can ask what the service holds of a message** ([`Reports::message`]), and the answer
-//!   is what is on the disk. So after a crash of either side it sends what is missing, and no more.
+//!   is what is on the disk. So after a crash of either side it sends what is missing, and the text is
+//!   there whole, once. Only what stood in the one message that was cut is sent again: that message stays,
+//!   marked as failed. [`Written`](engine::Written) says how.
 //! - **No client gets a frame its decoder refuses.** What an engine reports is checked against the
 //!   contract's bounds first. A request that does not fit is denied whole, never cut.
 //!

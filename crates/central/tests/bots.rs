@@ -9,9 +9,11 @@ use client_contract::bounds::{BOTS_MAX, CHANNELS_MAX};
 use client_contract::*;
 use rustix::process::Signal;
 use serde_json::{Value, json};
+use std::process::Stdio;
 use support::client::*;
-use support::process::Install;
+use support::process::{Install, Process};
 use support::*;
+use tokio::io::AsyncReadExt;
 
 const NEVER: &str = "18446744073709551615";
 
@@ -185,6 +187,58 @@ async fn a_bot_is_added_changed_and_gone_across_restarts_and_keeps_its_history()
 }
 
 #[tokio::test]
+async fn an_id_that_differs_from_a_held_one_only_in_its_capitals_changes_nothing() {
+    let mut world = declaring(json!([line("lia", "Lia")])).await;
+    let mut client = world.client("web").await;
+    let channel = client.state().await.channels[0].channel_id.clone();
+    assert_eq!(client.ask(post(&channel.0, "hello")).await, ACCEPTED);
+    world.stop().await;
+
+    let mut options = Options::new(([127, 0, 0, 1], 0).into());
+    options.bots = Some(bots(json!([line("max", "Max"), line("LIA", "Changed")])));
+    let refused = serve(world.store(), options, |_| Hand::default()).await;
+    let why = refused.err().expect("a twin was made").to_string();
+    assert!(why.contains("bot 2 of `bots`"), "{why}");
+    assert!(!why.to_lowercase().contains("lia"), "{why}");
+
+    world.start().await;
+    let mut client = world.client("web").await;
+    let state = client.state().await;
+    assert_eq!(names(&state), [("lia", "Lia")]);
+    assert_eq!(state.channels.len(), 1);
+    assert_eq!(texts(&mut client, &channel).await, ["hello"]);
+}
+
+#[tokio::test]
+async fn a_bot_that_leaves_the_file_while_it_writes_leaves_a_message_that_ended() {
+    let mut world = declaring(json!([line("lia", "Lia"), line("max", "Max")])).await;
+    let mut client = world.client("web").await;
+    let channel = client.state().await.channels[0].channel_id.clone();
+    let writing = Report::Activity(BotActivity::Writing);
+    let wrote = Report::Wrote {
+        channel: channel.clone(),
+        message: key("a"),
+        offset: 0,
+        text: "half a".into(),
+    };
+    for report in [writing, wrote] {
+        let taken = world.reports().report(&id("lia"), report).await;
+        assert_eq!(taken, Ok(()));
+    }
+    restart(&mut world, json!([line("max", "Max")])).await;
+    let mut client = world.client("web").await;
+    let page = client.page(&channel.0, None).await;
+    let [message] = &page.messages[..] else {
+        panic!("not one message: {page:?}");
+    };
+    assert_eq!(message.text.as_str(), "half a");
+    assert_eq!(message.state, MessageState::Failed);
+    assert_eq!(message.failure, Some(FailureReason::ServiceRestarted));
+    let state = client.state().await;
+    assert_eq!(state.bots[0].activity, BotActivity::Paused);
+}
+
+#[tokio::test]
 async fn a_name_given_in_the_app_lasts_until_the_file_is_read_again() {
     let mut world = declaring(json!([line("lia", "Lia")])).await;
     let mut client = world.client("web").await;
@@ -275,12 +329,25 @@ async fn the_program_shows_the_bots_of_its_file_and_keeps_what_is_said_to_them()
     let waiting = count(&install.store(), "SELECT count(*) FROM deliveries");
     assert_eq!(waiting, 1);
 
-    // A file that names no bots at all has let every one go.
-    write(&install, &json!([]));
-    let without = std::fs::read_to_string(install.config()).expect("the file");
-    let mut without: Value = serde_json::from_str(&without).expect("json");
+    // A file that says nothing of bots may be a mistake, and changes nothing.
+    let with = std::fs::read_to_string(install.config()).expect("the file");
+    let mut without: Value = serde_json::from_str(&with).expect("json");
     without.as_object_mut().expect("json").remove("bots");
     install.write_config(&without.to_string(), 0o600);
+    let (ok, said) = install.refused(&[]).await;
+    assert!(!ok && said.contains("write `\"bots\": []`"), "{said}");
+    let paused = r#"SELECT count(*) FROM bots WHERE activity = '"paused"'"#;
+    assert_eq!(count(&install.store(), paused), 0);
+
+    // A list with every bot in it says nothing, and one that lets some go says how many.
+    install.write_config(&with, 0o600);
+    assert_eq!(said_in_a_run(&install).await, "");
+    write(&install, &json!([]));
+    let said = said_in_a_run(&install).await;
+    assert_eq!(said.lines().count(), 1, "{said}");
+    assert!(said.contains("does not name: 1."), "{said}");
+    assert!(!said.to_lowercase().contains("lia"), "{said}");
+
     let service = install.start(&[]).await;
     let mut client = Client::connect(service.addr(), "web").await;
     client.hello().await;
@@ -288,6 +355,19 @@ async fn the_program_shows_the_bots_of_its_file_and_keeps_what_is_said_to_them()
     assert_eq!(names(&state), [("lia", "Lia")]);
     assert_eq!(state.bots[0].activity, BotActivity::Paused);
     assert_eq!(texts(&mut client, &channel).await, ["hello"]);
+}
+
+/// Everything the program says on the standard error, from its start to a stop by signal.
+async fn said_in_a_run(install: &Install) -> String {
+    let mut command = install.command(&[]);
+    command.stderr(Stdio::piped());
+    let mut service = Process::listening(command).await;
+    service.signal(Signal::TERM);
+    let mut said = String::new();
+    let mut stderr = service.child.stderr.take().expect("piped");
+    soon(stderr.read_to_string(&mut said)).await.expect("read");
+    assert!(soon(service.child.wait()).await.expect("ended").success());
+    said
 }
 
 /// Starts a program over the old list, says something, and starts it again over a new one that adds

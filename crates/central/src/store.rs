@@ -48,6 +48,11 @@ pub enum StoreError {
         found: i64,
         most: usize,
     },
+    /// The place of the bot in the list, counted from 1.
+    #[error(
+        "bot {0} of `bots`: the space has a bot whose `id` differs from this one only in its capitals: write the `id` as it was before, or, for another bot, one that differs in more"
+    )]
+    OtherCapitals(usize),
     #[error("the store holds no space yet")]
     Empty,
     #[error("the store: {0}")]
@@ -181,6 +186,12 @@ impl Store {
             .sql
             .query_row("SELECT count(*) FROM space", [], |r| r.get::<_, i64>(0))?
             > 0)
+    }
+
+    /// Whether the space has a bot.
+    pub(crate) fn has_bots(&self) -> Result<bool, StoreError> {
+        let has = "SELECT EXISTS (SELECT 1 FROM bots)";
+        Ok(self.sql.query_row(has, [], |r| r.get(0))?)
     }
 }
 
