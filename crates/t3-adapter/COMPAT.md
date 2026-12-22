@@ -120,8 +120,8 @@ Differences seen in answers the adapter does not read:
 ## Pending requests
 
 Both versions behave the same for every call below. The lab made each request with the scripted
-provider: kinds `command`, `file-change`, and `user_input`, each with a `live` response capability
-and no `supportsFeedback`.
+Codex: kinds `command`, `file-change`, and `user_input`, each with a `live` response capability
+and no `supportsFeedback`. What Claude Code's requests add is under "A turn of Claude Code".
 
 ### Reading
 
@@ -276,6 +276,7 @@ and reads nothing else: a refusal of any other command reads as none, a missing 
 | Dismiss a question the run waits on, sent by hand | `This question needs an answer. Answer it or stop the turn.` | `NeedsAnswer`; the adapter refuses it first with `NotDismissible` |
 | Dismiss an answered question, or an id the thread never had | `This question has already been answered.` | `NotWaiting` |
 | Respond with an answer keyed by no question | `No question has the id "<key>". Key each answer by a question id.` | none; the adapter refuses it first with `UnknownQuestion` |
+| Respond or dismiss under a command id that was refused before | `Command <id> was previously rejected: <the first reason>` | `RefusedBefore` |
 | Respond to a `not_resumable` request | the request's own reason (read in the source) | none; the adapter refuses it first with `AnswerError::NotResumable` |
 
 T3 Code looks a request up by thread and id together, so an id from another thread cannot be told
@@ -283,16 +284,12 @@ apart from one it never made.
 
 ### Unproven
 
-- Kinds `permission`, `file-read`, `mcp-elicitation`, `dynamic_tool_call`, and `auth_refresh`,
-  and any provider other than Codex.
-- A question with a `message` response capability, and so a dismiss T3 Code accepts. Such a
-  question comes from T3 Code's own MCP tool, which the scripted provider cannot call without a
+- Kinds `permission`, `dynamic_tool_call`, and `auth_refresh`, and any provider other than Codex
+  and Claude Code.
+- A question T3 Code's own MCP tool asks. The scripted providers cannot call it without a
   connection.
-- Approval options a provider names, `supportsFeedback: true` and feedback T3 Code accepts,
-  `not_resumable`, and the `expired` and `cancelled` statuses. Unit tests cover how the adapter
-  reads them.
-- Questions with `multiSelect` or `allowCustomAnswer: false`, and answers with several options.
-  Unit tests only.
+- A request that waits as `not_resumable`. Unit tests cover how the adapter reads it.
+- Questions with `allowCustomAnswer: false`. Unit tests only.
 - Long threads. The snapshot can leave older turn items out (`hasMoreHistory`,
   `turnItemsOmitLocalVisible`). A watch keeps an item it already has, but a reader whose first
   snapshot leaves a pending request's item out reads it as `Ask::Unread` until the item arrives.
@@ -302,6 +299,170 @@ apart from one it never made.
   change what it asks under the same item id. The adapter keeps one record per request id, the
   last it saw, and one item per item id, the last it saw, also when one snapshot lists either
   twice; a change to either raises the request again with what it now asks. (unit tests)
+
+## A turn of Claude Code
+
+Checked against stable 0.1.17 (`contract/turn.rs`, `contract/reader.rs`), with a second stand-in,
+`tests/support/scripted_claude.sh`, as the `claude` binary of one provider instance. It speaks
+Claude Code's stream-json lines, calls no model, and opens no connection. What T3 Code does with
+those lines is proven. That the real Claude Code sends them in the same cases is not: the shape of
+each line comes from T3 Code's source and from recordings of the real one, which hold only the
+mode `default` and the tool Bash.
+
+### The run and its text
+
+- A run's `userMessageId` names the message that started it. It is told as `starting`, `running`,
+  and then how it ended, and one status can be told twice. It stays `running` while an approval or
+  a question waits: whether the bot waits is read from `TurnWatch::pending`, never from the run.
+  (`a_run_says_running_while_a_request_waits`)
+- `message.updated` carries the whole text so far each time, with `streaming: true` while it grows.
+  The text grows by paragraphs, and one that has not ended is held back for a moment: after a pause
+  (800 ms, read in the source) T3 Code sends it as it is.
+  (`a_message_grows_and_the_next_one_waits_for_the_turn_to_end`,
+  `a_message_that_stopped_growing_can_be_cut_short`)
+- `streaming: false` says that the text grows no more, and not that it is whole. When a stop, an
+  error, the end of the provider, or a restart cuts the turn, the half message comes with
+  `streaming: false`, and live that is before the run says how it ended. A message is over only
+  when its run is, and the run's status says whether it was cut.
+  (`a_message_that_stopped_growing_can_be_cut_short`)
+- A message sent with `start_immediately` while a turn runs is `queued`, and starts when that turn
+  has ended (the same test).
+- A turn that fails gives a turn item `error` with status `failed`, whose `failure` has a class and
+  a message, and then the run as `failed`. (`a_turn_that_fails_says_why`)
+- An `error` item with another status is no failure of the turn. While Claude Code tries a call to
+  its model again, T3 Code shows an `error` that is `running`, and `completed` once the call worked.
+  The adapter reads only a `failed` one as a `Failure`. (`a_retry_that_recovers_is_no_failure`)
+- One `error` that is `failed` is not about the run: "Answer delivery not confirmed", which T3 Code
+  adds when it took an answer and could not hand it to the provider. The adapter tells it by the
+  start of the item's id, as `TurnChange::AnswerUnconfirmed`. (read in the source, unit test)
+- A failure's message can name T3 Code or the provider, as "Claude Code process exited with code 3."
+  does. It must not be passed as it is to a crate that names neither.
+- `thread.stop` ends the run as `interrupted` and a question it waited on as `cancelled`. The next
+  message is answered. (`a_stop_ends_the_turn_and_the_question_it_waits_on`)
+
+### What a request shows
+
+The record comes before the item that says what is asked, so a request can read as `Ask::Unread`
+for a moment. The tool's own item comes before both. The record's `nativeRequestRef` and the tool
+item's `nativeItemRef` hold one id, the provider's for that use of the tool, and
+`TurnWatch::tool_of` joins them. (`each_tool_waits_with_what_t3_code_knows_of_it`)
+
+| Tool | `kind` | The request's own text | The tool's item while it waits |
+|---|---|---|---|
+| `Bash` | `command` | The exact command | `command_execution`, the first command heard, without the blanks around it |
+| `Edit`, `Write` | `file-change` | Not what runs | `file_change`, the whole path. No content and no count of lines |
+| `Read` | `file-read` | Not what runs | `dynamic_tool`, the name and the input |
+| `WebFetch`, `WebSearch` | `command` | Not what runs | `web_search`, the address or the words in `patterns` |
+| A tool of an MCP server | `command` | Its input's `command` when it has one, and else not what runs | `dynamic_tool`, the name and the input |
+| `Agent` | `command` | Not what runs | None |
+| An MCP server's own form | `mcp-elicitation` | The server's message, its name in `appName` | None |
+| `AskUserQuestion` | `user_input` | The questions | Not read |
+
+- Every approval of a tool is `live` with `supportsFeedback: true`. A question and an MCP server's
+  form take no feedback.
+- T3 Code shows an input's `command` as the request's text for any tool, so a text that reads as a
+  command does not make the request one of `Bash`. The tool's item tells them apart.
+- The tool's item keeps the first input T3 Code heard. When the request then names another command,
+  as after a hook changed it, the item still shows the first, and the request's text is what runs.
+  `Tool::is_command` tells the two apart.
+  (`a_request_can_name_another_command_than_the_tools_item`)
+- The same holds for a path, a web address, and the input of any other tool: the item shows what the
+  bot first said, and the provider does what the request says. The adapter does not read the
+  request's own input, so there is nothing to compare with, and what these items show is a claim.
+  (`what_a_tool_shows_is_a_claim`)
+- The wait for what a request asks is for its own item, while it reads as `Ask::Unread`. That
+  `tool_of` gives nothing is no reason to wait or to refuse.
+
+### What an answer does
+
+- The usual answers are `cancel`, `decline`, `acceptForSession`, and `accept`. A request that says
+  `suppress_always_allow_rule` offers `decline` and `accept` alone, so `cancel` is not always there.
+  (`each_answer_reaches_the_provider_as_t3_code_words_it`)
+- `acceptForSession` passes on every permission Claude Code suggested, for the session. That can be
+  a narrow rule, and it can be the mode `acceptEdits`, which frees every edit. With no suggestion
+  T3 Code adds a rule for the tool's name alone, which frees the whole tool.
+- `decline` with feedback denies with the words at the end of the message. `cancel` denies with
+  `interrupt: true`, and the run ends as the provider then says, `interrupted` for a real cut.
+- An answer under a command id T3 Code already took gets the same receipt, from another client too,
+  and the provider hears it once. (`an_answer_sent_twice_under_one_id_is_one_answer`)
+- T3 Code looks only at the id, also after a restart. (`a_command_id_keeps_its_first_outcome`)
+  - Another decision under the same id succeeds, and only the first one counts.
+  - An answer to another request of the thread under the same id succeeds, and that request goes on
+    waiting.
+  - An id that was refused once is refused for ever, a good answer under it too:
+    `Command <id> was previously rejected: <the first reason>`, `RequestRefusal::RefusedBefore`.
+- That the call succeeded does not say that this answer counted. The `answer` of
+  `RequestChange::Ended` says which answer T3 Code took. Neither says that the provider heard it:
+  the request ends first, and T3 Code hands the answer over after.
+  (`a_request_ends_before_the_provider_hears_the_answer`)
+- T3 Code takes `answers` of any shape, also on an approval. The adapter drops what is not text.
+  (`answers_out_of_shape_leave_the_thread_readable`)
+- Answers to questions reach Claude Code by each question's whole text, several joined by `, `.
+  (`a_question_waits_and_its_answers_reach_the_provider`)
+- A request Claude Code takes back ends as `cancelled` with no answer.
+  (`a_request_the_provider_takes_back_ends_unanswered`)
+
+### The mode of a thread
+
+`thread.create` sets it as `runtimeMode` and `thread.runtime-mode.set` changes it. The next turn
+starts Claude Code in it. (`each_mode_starts_the_provider_in_its_own`)
+
+**`full-access` frees every command, also outside the project's folder.** T3 Code and Claude Code
+hold back nothing there but what is listed below. The confinement the bot runs in is the only wall.
+
+| `runtimeMode` | `--permission-mode` |
+|---|---|
+| `full-access` | `bypassPermissions`, with `--allow-dangerously-skip-permissions` |
+| `auto` | `auto` |
+| `auto-accept-edits` | `acceptEdits` |
+| `approval-required` | `default` |
+
+- Each comes with `--permission-prompt-tool stdio`, so Claude Code can ask in every mode, and T3
+  Code raises whatever it asks. In `full-access` such an approval carries `fullAccessOverride`.
+- T3 Code itself refuses two things, and the owner never hears of them:
+  - In `full-access`, a Bash request whose reason names a dangerous removal. In `auto-accept-edits`
+    it asks. (`a_dangerous_removal_is_refused_unasked_in_full_access_alone`)
+  - In every mode tried, `full-access` and `approval-required`, `ExitPlanMode`: the bot is told to
+    stop and wait for the owner. T3 Code keeps the plan as an item of its own, which the adapter does
+    not read. (`a_plan_is_refused_unasked`)
+- `thread.runtime-mode.set` is refused while a turn runs. The mode stays with the thread for all
+  later turns, and making the thread again does not change it: under the same command id T3 Code
+  answers with the first receipt, and under another it refuses. The adapter does not read a thread's
+  mode. (`a_mode_stays_through_a_running_turn_and_a_repeated_create`)
+
+### A new subscription
+
+(`a_new_subscription_tells_it_all_again_but_for_ended_requests`)
+
+- Each subscription begins with a snapshot, and `TurnWatch` then tells every run, message, tool, and
+  failure in it again, also to a watch that told them before. A reader tells them apart by their
+  ids, and must not count them twice.
+- Only a watch that knew a request tells its end. A new watch, as after the reader's own restart,
+  tells nothing of one that ended meanwhile. That reader compares what it held as waiting with
+  `TurnWatch::pending` after the snapshot.
+
+### A restart of T3 Code
+
+(`a_restart_ends_a_waiting_approval_and_keeps_a_question`,
+`a_crash_expires_a_waiting_approval_and_keeps_a_question`,
+`a_setting_decides_whether_a_cut_turn_goes_on`)
+
+- A waiting approval is over: `cancelled` when T3 Code was told to stop, `expired` when it was
+  killed, with no answer either way. A late answer is refused as ended. Its run is `cancelled` and
+  does not go on.
+- A waiting question stays `pending` under the same id, and its response capability becomes
+  `message`. Its answers begin a new run, whose message T3 Code writes as the owner's: `createdBy`
+  is `user` and `creationSource` is `server`, and no client sent it. The question can also be
+  dismissed, which ends it as `resolved` with the decision `cancel`.
+- Any other turn that was cut goes on by itself in a new run, whose `restartContinuationOfRunId`
+  names the cut one, while the setting `continueThreadsAfterServerUpdate` is on. It is on by
+  default. A turn the provider had not begun does not go on (read in the source).
+- A message that was queued stays `queued` with `queueHeld: true`, whatever that setting says, and
+  also once the turn that went on has ended. The owner's next message is answered first, and lets
+  the held one go after it.
+- T3 Code resumes Claude Code's session only when it finds the session's transcript in the
+  provider's home. The stand-in keeps none, so T3 Code began a new session and wrote the old
+  conversation into its first prompt.
 
 ## The broker's engine
 
