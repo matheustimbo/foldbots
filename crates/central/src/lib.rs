@@ -218,10 +218,24 @@
 //! closed after 15 seconds (`asks_within`). A request has 5 seconds to arrive, from its first byte on
 //! (`request_within`), however steadily its bytes come. An upgrade leaves its place at once.
 //!
-//! When all 256 are taken, one more is closed at once. So a program that opens 256 connections, says
-//! nothing, and opens each again when it is closed keeps new clients out for as long as it runs: with
-//! 256 and with 1,000 of them, an owner who tried for 6 seconds was never let in. With 64, which were
-//! enough before, each of 120 tries was, within a millisecond.
+//! When all 256 are taken, the connection that has been there longest is reset, and the next takes its
+//! place, whatever the one was doing. A client that asks at once spends less than a millisecond there. So
+//! a program that opens connections, says nothing, and opens each again when it is closed no longer keeps
+//! the owner out. An owner who tried to connect about every 50 milliseconds beside it was let in each time
+//! (a machine of 32 threads, its load between 16 and 26):
+//!
+//! | Silent connections | Let in | The wait, middle and longest | Before |
+//! |---|---|---|---|
+//! | 64 | 159 of 159 | 0.3 ms, 0.5 ms | 0 of 159 |
+//! | 256 | 159 of 159 | 0.3 ms, 0.7 ms | 0 of 154 |
+//! | 1,000 | 109 of 109 | 22 ms, 47 ms | 0 of 132 |
+//!
+//! With 1,000 the wait is in the kernel's queue, before the service sees the connection. The longest seen
+//! in other runs was 239 ms.
+//!
+//! A known limit: a slow client that takes a file is pushed out too, and has to ask again. With 256
+//! silent connections or more, none of 312 downloads of the app's script (351 kB) at 200 kB a second
+//! came whole. As fast as the loopback goes, 1,161 of 1,162 did. A client that has its seat loses nothing.
 //!
 //! In memory a place holds at most 16 KiB of a request, and 32 KiB of the answer on its way: 12 MiB for
 //! all 256. With 256 requests that were each a byte short of the 16 KiB, the process grew by 11 MB. The files of the web app are there once, 16 MiB at most, whoever takes them.
@@ -379,6 +393,7 @@ mod limits;
 mod origin;
 mod outbox;
 mod pace;
+mod places;
 mod private;
 mod queue;
 mod reports;

@@ -297,15 +297,15 @@ async fn only_so_many_handshakes_wait_at_once() {
     for _ in 0..4 {
         stalled.push(TcpStream::connect(world.addr()).await.expect("connected"));
     }
-    let mut fifth = TcpStream::connect(world.addr()).await.expect("connected");
+    stalled.push(TcpStream::connect(world.addr()).await.expect("connected"));
     let mut byte = [0];
-    let read = soon(fifth.read(&mut byte)).await;
+    let read = soon(stalled.remove(0).read(&mut byte)).await;
     assert!(!matches!(read, Ok(1..)), "it was heard");
-    // Long before their ten seconds, only the fifth was closed.
+    // Long before their time is up, only the first was closed.
     for stream in &stalled {
         let read = stream.try_read(&mut byte);
         let waits = read.is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock);
-        assert!(waits, "one of the first four was closed");
+        assert!(waits, "one that came after the first was closed");
     }
     drop(stalled);
     soon(async {

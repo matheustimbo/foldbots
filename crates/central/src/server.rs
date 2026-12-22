@@ -9,6 +9,7 @@ use crate::limits::{Bucket, Limits, Timing};
 use crate::origin::Origin;
 use crate::outbox::{Ending, Next, Outbox, PONGS_MAX};
 use crate::pace::{Pace, Paced};
+use crate::places::{Place, Places};
 use crate::space::digest;
 use crate::store::{Store, StoreError};
 use crate::web::Web;
@@ -410,7 +411,8 @@ fn let_kernel_take_all(stream: &TcpStream) {
 }
 
 async fn accept(listener: TcpListener, door: Arc<Door>) {
-    let handshakes = Arc::new(Semaphore::new(door.shared.limits.handshakes));
+    let places = Places::new(door.shared.limits.handshakes);
+    let mut came = 0;
     let mut stopped = door.stopped.clone();
     let mut open = JoinSet::new();
     loop {
@@ -421,8 +423,9 @@ async fn accept(listener: TcpListener, door: Arc<Door>) {
         };
         match accepted {
             Ok((stream, _)) => {
-                if let Ok(slot) = handshakes.clone().try_acquire_owned() {
-                    open.spawn(connection(stream, door.clone(), slot));
+                came += 1;
+                if let Some(place) = places.take(came).await {
+                    open.spawn(connection(stream, door.clone(), place));
                 }
             }
             // Out of file descriptors, say: the next one may fare better.
@@ -435,12 +438,12 @@ async fn accept(listener: TcpListener, door: Arc<Door>) {
 type Socket = WebSocketStream<Paced<TcpStream>>;
 
 /// Hears the one request of a connection and answers it over HTTP. Gives back the WebSocket and its
-/// pass when the request opened one. `slot` is the connection's place until then.
+/// pass when the request opened one. `place` is the connection's until then.
 async fn asked(
     stream: TcpStream,
     door: &Arc<Door>,
     pace: &Arc<Pace>,
-    slot: OwnedSemaphorePermit,
+    place: Place,
 ) -> Option<(Socket, Pass)> {
     let shared = &door.shared;
     let mut stopped = door.stopped.clone();
@@ -473,7 +476,10 @@ async fn asked(
         .max_buf_size(shared.limits.request_head)
         .serve_connection(TokioIo::new(stream), answer);
     let served = tokio::select! {
+        biased;
+        // First, so that a request that is there already is still answered by one that must go.
         served = &mut serving => Some(served),
+        () = place.asked_to_go() => None,
         () = too_slow(heard, pace, &shared.timing) => None,
         _ = stopped.wait_for(|stop| *stop) => return None,
     };
@@ -483,7 +489,7 @@ async fn asked(
     };
     let pass = pass.into_inner().unwrap_or_else(PoisonError::into_inner);
     if let (Some(Ok(())), Some(pass)) = (&served, pass) {
-        drop(slot);
+        drop(place);
         let config = WebSocketConfig::default()
             .read_buffer_size(16 << 10)
             .write_buffer_size(0)
@@ -514,6 +520,7 @@ async fn asked(
         let timing = &shared.timing;
         tokio::select! {
             () = let_go(&mut stream, REFUSED_READS) => {}
+            () = place.asked_to_go() => {}
             () = sleep(if given { timing.close_within } else { timing.close_hurried }) => {}
             _ = stopped.wait_for(|stop| *stop) => {}
         }
@@ -537,13 +544,13 @@ async fn too_slow(mut heard: watch::Receiver<Stage>, pace: &Pace, timing: &Timin
     stalled(pace, timing.takes_within).await;
 }
 
-async fn connection(stream: TcpStream, door: Arc<Door>, slot: OwnedSemaphorePermit) {
+async fn connection(stream: TcpStream, door: Arc<Door>, place: Place) {
     let deadline = Instant::now() + door.shared.limits.hello_within;
     let mut stopped = door.stopped.clone();
     // A refused write is an error the write itself reports.
     stream.set_nodelay(true).ok();
     let pace = Arc::new(Pace::default());
-    let Some((mut socket, pass)) = asked(stream, &door, &pace, slot).await else {
+    let Some((mut socket, pass)) = asked(stream, &door, &pace, place).await else {
         return;
     };
     let seat = match pass {

@@ -14,7 +14,7 @@ pub struct Limits {
     /// an HTTP status, which a browser does not show its page.
     pub refusals: usize,
     /// TCP connections before a seat: those that did not ask yet, those in their upgrade, and those
-    /// a file or a refusal is on its way to. One more is closed at once.
+    /// a file or a refusal is on its way to. For one more, the one that has been there longest is closed.
     pub handshakes: usize,
     /// Bytes of a request's first line and headers. One with more is refused. At least 8 KiB, which is
     /// the least `hyper` works with.

@@ -44,14 +44,44 @@ async fn sixty_four_connections_that_say_nothing_do_not_keep_the_owner_out() {
     assert!(owner.is_ok(), "kept out: {:?}", owner.err());
 }
 
-/// A place is a connection's until it was upgraded or answered.
+/// The 257th takes the place of the one that has been there longest, and of no other.
 #[tokio::test]
-async fn there_are_256_places_before_a_seat() {
+async fn when_all_256_places_are_taken_the_longest_there_goes() {
     let world = World::with(seed(), Limits::default(), Timing::default()).await;
-    let all = silent(&world, 256).await;
-    let mut one_more = silent(&world, 1).await.remove(0);
-    assert_eq!(ended(&mut one_more).await, b"");
+    // It has a seat, and no place to lose.
+    let mut seated = world.client("seated").await;
+    let mut all = silent(&world, 256).await;
+    // The service took all of them in once it answers one that came later, and that one gave its
+    // place back.
     assert!(all.iter().all(is_held));
+    for gone in 0..3 {
+        let owner = open(world.addr(), Some(&protocols("owner")), None).await;
+        assert!(owner.is_ok(), "kept out: {:?}", owner.err());
+        assert_eq!(ended(&mut all[gone]).await, b"");
+        assert!(all[gone + 1..].iter().all(is_held), "another went");
+        // The owner's place is free again: this one takes it, and no one goes.
+        all.extend(silent(&world, 1).await);
+    }
+    seated.state().await;
+}
+
+/// A file on its way is no better a claim than silence: the oldest goes, whatever it does.
+#[tokio::test]
+async fn a_download_goes_too_when_it_has_been_there_longest() {
+    let two = Limits {
+        handshakes: 2,
+        ..Limits::default()
+    };
+    let world = World::with_web(two, Timing::default()).await;
+    let mut deaf = asks_for_the_big_file(&world).await;
+    assert_eq!(head(&mut deaf).await.status, 200);
+    let quiet = silent(&world, 1).await.remove(0);
+    let page = get(world.addr(), "/").await;
+    assert_eq!(page.status, 200);
+    let mut left = vec![];
+    let end = soon(deaf.read_to_end(&mut left)).await;
+    assert!(end.is_err(), "it got {} bytes and an end", left.len());
+    assert!(is_held(&quiet));
 }
 
 #[tokio::test]
@@ -148,21 +178,14 @@ async fn a_client_that_takes_no_byte_of_a_file_is_closed_and_one_that_reads_slow
         takes_within,
         ..Timing::default()
     };
-    // One place: it comes back only when the deaf client lost it.
-    let one = Limits {
-        handshakes: 1,
-        ..Limits::default()
-    };
     let deaf = async {
-        let world = World::with_web(one, timing.clone()).await;
+        let world = World::with_web(Limits::default(), timing.clone()).await;
         let began = Instant::now();
         let mut deaf = asks_for_the_big_file(&world).await;
         assert_eq!(head(&mut deaf).await.status, 200);
+        // Its socket has a peer until the service lets go of it, and it reads nothing meanwhile.
         soon(async {
-            while open(world.addr(), Some(&protocols("owner")), None)
-                .await
-                .is_err()
-            {
+            while deaf.peer_addr().is_ok() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
