@@ -472,6 +472,8 @@ async fn asked(
     };
     let mut serving = http1::Builder::new()
         .keep_alive(false)
+        // A client may end its side once it asked, and still read.
+        .half_close(true)
         .header_read_timeout(None)
         .max_buf_size(shared.limits.request_head)
         .serve_connection(TokioIo::new(stream), answer);
@@ -545,7 +547,6 @@ async fn too_slow(mut heard: watch::Receiver<Stage>, pace: &Pace, timing: &Timin
 }
 
 async fn connection(stream: TcpStream, door: Arc<Door>, place: Place) {
-    let deadline = Instant::now() + door.shared.limits.hello_within;
     let mut stopped = door.stopped.clone();
     // A refused write is an error the write itself reports.
     stream.set_nodelay(true).ok();
@@ -553,6 +554,7 @@ async fn connection(stream: TcpStream, door: Arc<Door>, place: Place) {
     let Some((mut socket, pass)) = asked(stream, &door, &pace, place).await else {
         return;
     };
+    let deadline = Instant::now() + door.shared.limits.hello_within;
     let seat = match pass {
         Pass::Admitted(seat) => seat,
         Pass::TooMany(_permit) => {

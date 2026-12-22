@@ -144,7 +144,7 @@
 //! |---|---|---|
 //! | 1007 | `undecodableFrame` | A frame the contract refuses, a binary one, one past the contract's bound, or bytes that break the WebSocket protocol. The replies to the commands before it go first |
 //! | 1008 | `unsupportedVersion` | The client's version is older than the oldest served |
-//! | 1008 | `helloTimeout` | No `hello` within 10 seconds of the connection. The replies due go first |
+//! | 1008 | `helloTimeout` | No `hello` within 10 seconds of the upgrade. The replies due go first |
 //! | 1013 | `tooManyConnections` | All 64 connections are taken, or this client's 8. Nothing it sent is read |
 //! | 1008 | `silent` | No byte moved to or from the client for 30 seconds, nor for 30 more after a WebSocket ping. A part of a frame counts |
 //! | 1013 | `slowReader` | The client reads slower than the service writes, past a bound. What waited is dropped, and the frame may not reach it |
