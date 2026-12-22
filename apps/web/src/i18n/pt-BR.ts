@@ -122,11 +122,15 @@ export const ptBR = {
     notAnAnswer: "Vai como mensagem. Nenhum pedido recebe este texto.",
     writeMessage: "Escrever uma mensagem",
     /** The request that the text answered waits no more. */
-    answerGone: (why: string) => `${why}. Nada foi enviado, e o seu texto continua aqui.`,
+    answerGone: (why: string) => `${why}. O seu texto continua aqui.`,
+    /** After the owner tried to send it all the same, beside `sendAsMessage`. */
+    nothingSent: "Nada foi enviado.",
     noLongerWaits: "O pedido não espera mais resposta",
     sendAsMessage: "Enviar como mensagem",
     /** What arrived under the part of the conversation on screen. It goes there. */
     news: { request: "Chegou outro pedido", message: "Chegou mensagem nova" },
+    /** The owner pressed a button of a letter right after the letters moved. */
+    justMoved: "A conversa acabou de mudar. Os botões voltam em um segundo.",
     answerAgain: "A resposta não saiu. O texto continua aqui: envie de novo em um instante.",
     tooLongAnswer: (max: string) => `Uma resposta vai até ${max} caracteres. O texto continua aqui para você encurtar.`,
     placeholder: (name: string) => `Mensagem para ${name}`,
@@ -210,6 +214,9 @@ export const ptBR = {
     noNote: "Voltar às respostas",
     sending: "Enviando sua resposta…",
     accepted: "Respondido",
+    /** On a request that arrived while the conversation was open. */
+    open: "Abrir",
+    notTaken: "Sua resposta não saiu. Tente de novo em um instante.",
     notAnswered: (reason: string) => `Sua resposta não foi aceita. ${reason}`,
     many: "Escolha uma ou mais",
     one: "Escolha uma",

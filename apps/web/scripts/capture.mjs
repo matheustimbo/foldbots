@@ -12,7 +12,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
 import { approvalLock, readWhole } from "./approval-lock.mjs";
-import { movingLetters, press, steady } from "./moving.mjs";
+import { arrivesInShort, movingLetters, press, steady, unfold } from "./moving.mjs";
 
 const [out, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
 if (!out) throw new Error("usage: capture.mjs <out dir> [chromium path]");
@@ -209,6 +209,8 @@ const states = [
       await answer(page, "Completa").waitFor();
       await field(page).fill("A curta no celular, a completa no computador");
       await page.evaluate(() => window.mock.service.resolve("request-plural", { by: "withdrawn" }));
+      await page.locator(".request-ended").waitFor();
+      await field(page).press("Enter");
       await page.getByRole("button", { name: "Enviar como mensagem" }).waitFor();
     },
   },
@@ -220,9 +222,8 @@ const states = [
       const inWords = answer(page, "Responder com suas palavras");
       await inWords.waitFor();
       await opens(page, "bot-vega", "Guardo as medições antigas?");
+      await unfold(page);
       await inWords.nth(1).waitFor();
-      const sign = page.locator(".news");
-      if (await sign.waitFor({ timeout: 500 }).then(() => true, () => false)) await sign.click();
       await press(page, inWords.last());
       await field(page).fill("Só as deste mês");
     },
@@ -237,6 +238,16 @@ const states = [
       await steady(page);
       await opens(page, "bot-bento", "Posso apagar o branch antigo?");
       await page.locator(".news").waitFor();
+    },
+  },
+  { name: "arrived", query: "scenario=busy", ready: arrivesInShort, below: true },
+  {
+    name: "arrived-closed",
+    query: "scenario=busy",
+    ready: async (page) => {
+      await arrivesInShort(page);
+      await page.locator(".news").click();
+      await steady(page);
     },
   },
   { name: "stopped", query: "scenario=busy", hash: channel("bot-pipa"), ready: (page) => page.locator(".letter-stopped").waitFor() },

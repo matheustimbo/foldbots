@@ -64,16 +64,30 @@ message, or one request, as its answer. Without the line it is a message.
   that comes later never takes the field, and a second one gives it back to messages while it is empty.
 - The place is settled when the text starts and is kept with it, for each conversation. Nothing that arrives,
   ends or changes moves it. After anything is sent, the field is back to messages.
-- When the request is gone by the time the owner sends, nothing goes, the text stays, and the line says why and
-  offers to send it as a message.
+- When the request is gone, the line says why and the text stays. If the owner sends it all the same, nothing
+  goes, and only then is there a button that sends it as a message. "Escrever uma mensagem" keeps its place and its
+  meaning: a button that publishes never comes by itself where another one was.
+- A request the owner chose is kept when they leave the conversation, with nothing written too.
 - Words never approve. A request to do something has no such button, and a text beside it is a message.
 
-The log follows its end, but not while a letter that waits is on screen: that letter keeps its place, and a sign
-under the log says what arrived below it. Whenever a letter arrives, leaves, shrinks or moves, other than by the
-owner's own scroll, no button of any letter does anything for a second, by pointer or keyboard, and the buttons
-are dimmed meanwhile (`steady.ts`). The client holds the same second after an answer, against an answer of any kind to
-another request. One second is longer than the slowest double click a system can be set to (900 ms), and
-shorter than it takes to read what another request asks. `ANSWER_GUARD_MS` in `client.ts` is the one number.
+No answer may be under a finger that was on its way to another. Three things see to it, and none is enough alone:
+
+1. **A request that arrives while the conversation is open is closed**: one line with who asks and what, and
+   "Abrir". Its answers are not on the page, and nothing of it is read, until the owner opens it. That holds with nothing
+   else open too: one rule, with no clock in it. What was there when the conversation opened is open. When an open
+   letter goes, another whose place changes with that is closed as well, except the one the field's text answers.
+2. **An open letter in view keeps its place**, whatever arrives, grows or ends above or below it (`useLog`). Where
+   there is nothing to scroll, blank space over the column or under it holds the letter. What arrives out of sight is
+   said by a sign under the log.
+3. **For a second after any letter arrives, opens, leaves, shrinks or moves**, other than by the owner's own scroll,
+   no button or option of any letter does anything, by pointer or keyboard (`steady.ts`). They are dimmed and
+   `aria-disabled` meanwhile, and a press says why nothing happened, over the header, where it moves and hides
+   nothing of a request. The client holds the same second after an answer, against an answer of any kind to another
+   request, and the letter says so. One second is longer than the slowest double click a system can be set to
+   (900 ms), and shorter than it takes to read what another request asks. `ANSWER_GUARD_MS` in `client.ts` is the one
+   number.
+
+`scripts/moving.mjs` clicks where a button was, at once and later than that second, in long and short conversations.
 
 A bot is named by what it does (`job`), and then by its name. Without a job, by its name.
 

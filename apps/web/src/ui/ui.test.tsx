@@ -123,6 +123,15 @@ const offered = async (within_: HTMLElement) => {
     expect(within_.querySelector(".answer-approves:disabled")).toBeNull();
   });
 };
+/** The button that opens a request that arrived with the conversation open, once it is there. */
+const arrivedClosed = async (question: string) => {
+  const closed = await vi.waitFor(() => {
+    const found = [...document.querySelectorAll<HTMLElement>(".letter-closed")].find((el) => el.textContent.includes(question));
+    if (found === undefined) throw new Error(`no closed letter asks ${question}`);
+    return found;
+  });
+  return within(closed).getByRole("button", { expanded: false });
+};
 /** Clicks an approval as soon as it is offered. */
 const approveIn = async (where: HTMLElement) => {
   const button = await within(where).findByRole("button", { name: "Aprovar" });
@@ -868,11 +877,10 @@ describe("where the owner's text goes", () => {
   });
   const field = () => document.querySelector<HTMLInputElement>(".composer input") ?? document.createElement("input");
   /** Where the text goes, as the line above the field says. */
-  const line = () => document.querySelector(".going-to")?.textContent ?? null;
+  const line = () => [...document.querySelectorAll(".going-to")].at(-1)?.textContent ?? null;
   const arrives = async (service: MockService, asked: BotRequest) => {
     act(() => service.ask(asked));
-    await screen.findByRole("heading", { level: 3, name: asked.summary });
-    await offeredField();
+    await arrivedClosed(asked.summary);
   };
   const answersTo = (service: MockService) => service.received("answerBotRequest").map((c) => [c.requestId, c.reply.answer === "reply" ? c.reply.replies[0]?.ownWords : c.reply]);
   const posted = (service: MockService) => service.received("postMessage").map((c) => c.text);
@@ -926,10 +934,48 @@ describe("where the owner's text goes", () => {
     await endedLetter("O bot retirou o pedido");
     await user.type(field(), " vezes{Enter}");
     expect([posted(service), answersTo(service), field().value]).toEqual([[], [], "Três vezes"]);
-    expect(line()).toContain("O bot retirou o pedido. Nada foi enviado");
+    expect(line()).toContain("O bot retirou o pedido. O seu texto continua aqui.");
+    expect(screen.getByText("Nada foi enviado.")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Enviar como mensagem" }));
     await vi.waitFor(() => expect(posted(service)).toEqual(["Três vezes"]));
     expect([answersTo(service), field().value]).toEqual([[], ""]);
+  });
+
+  it("a button that writes a message never becomes one that sends it", async () => {
+    const { service, user } = await mount("busy", { at: channelOf(VEGA) });
+    await screen.findByRole("textbox", { name: /^Responder com suas palavras/ });
+    await user.type(field(), "Três");
+    const write = screen.getByRole("button", { name: "Escrever uma mensagem" });
+    act(() => service.resolve(ROUNDS, { by: "client", clientId: ClientId("client-of-the-phone"), answer: "dismiss" }));
+    await endedLetter("Respondido em outro aparelho");
+    expect(screen.queryByRole("button", { name: "Enviar como mensagem" })).toBeNull();
+    expect(write.isConnected).toBe(true);
+    await user.click(write);
+    expect([posted(service), field().value, line()]).toEqual([[], "Três", null]);
+    await user.type(field(), "{Enter}");
+    await vi.waitFor(() => expect(posted(service)).toEqual(["Três"]));
+  });
+
+  it("says where the text goes from its first letter on, after the question was answered by a button", async () => {
+    const { service, user } = await mount("busy", { at: channelOf(JADE) });
+    await user.click(await inWords("Uso a forma curta ou a completa?"));
+    const short = await screen.findByRole("button", { name: /^Curta/ });
+    await vi.waitFor(() => expect(short).toHaveProperty("disabled", false));
+    await user.click(short);
+    await vi.waitFor(() => expect(service.received("answerBotRequest")).toHaveLength(1));
+    await vi.waitFor(() => expect(field().getAttribute("placeholder")).toMatch(/^Mensagem para/));
+    await user.type(field(), "O");
+    expect(field().labels?.[0]?.textContent).toMatch(/^Mensagem para/);
+    await user.type(field(), "brigado{Enter}");
+    await vi.waitFor(() => expect(posted(service)).toEqual(["Obrigado"]));
+  });
+
+  it("keeps the request the owner chose when they leave with nothing written", async () => {
+    const { user } = await mount("busy", { wide: true, at: channelOf(VEGA), seed: (s) => ({ ...s, requests: [...s.requests, asks("request-delete", "Apago os dados antigos?", VEGA)] }) });
+    await user.click(await inWords("Quantas vezes eu repito a medição?"));
+    await user.click(row(/^Documentação/));
+    await user.click(row(/^Medições/));
+    expect(line()).toContain("Quantas vezes eu repito a medição?");
   });
 
   it("with two questions open it answers neither until the owner chooses one, the older too", async () => {
@@ -989,8 +1035,40 @@ describe("where the owner's text goes", () => {
   });
 });
 
+describe("a request that arrives while the conversation is open", () => {
+  const force = request("request-force", BENTO, Timestamp(new Date().toISOString()), { kind: "runCommand", command: CommandLine("git push --force"), directory: null, destination: [] });
+
+  it("is closed until the owner opens it: no answer, nothing read, and one button", async () => {
+    const { service, user } = await mount("away", { at: channelOf(BENTO) });
+    await offered(letter());
+    act(() => service.ask(force));
+    const opener = await arrivedClosed("Posso rodar este comando?");
+    expect(opener.textContent).toMatch(/^Pedido de Bento/);
+    expect(screen.getAllByRole("button", { name: "Aprovar" })).toHaveLength(1);
+    expect(screen.queryByText("git push --force")).toBeNull();
+    expect(service.received("readRequest").map((c) => c.requestId)).toEqual([PENDING]);
+    opener.focus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText("git push --force")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Negar" })).toHaveLength(2);
+    expect(document.querySelector(".letter-closed")).toBeNull();
+    // The button is gone. The focus is on the letter it opened.
+    expect(document.activeElement?.getAttribute("data-asks")).toBe("request-force");
+  });
+
+  it("is closed with nothing else open too, and open when the owner comes back to the conversation", async () => {
+    const { service, user } = await mount("away", { wide: true, at: channelOf(CORAL) });
+    act(() => service.ask({ ...force, botId: CORAL, channelId: channelOf(CORAL) }));
+    await arrivedClosed("Posso rodar este comando?");
+    await user.click(row(/^Bento/));
+    await user.click(row(/^Coral/));
+    expect(await screen.findByText("git push --force")).toBeTruthy();
+  });
+});
+
 describe("buttons that move", () => {
   const still = () => vi.waitFor(() => expect(document.querySelector("[data-moved]")).toBeNull(), { timeout: 3000 });
+  const force = request("request-force", BENTO, Timestamp(new Date().toISOString()), { kind: "runCommand", command: CommandLine("git push --force"), directory: null, destination: [] });
 
   it("do nothing for a second after a letter arrives, by pointer or keyboard, and then work", async () => {
     const { service, user } = await mount("away", { at: channelOf(BENTO), steady: ANSWER_GUARD_MS });
@@ -1000,8 +1078,8 @@ describe("buttons that move", () => {
     await user.keyboard("{Enter}");
     await still();
     expect(service.received("answerBotRequest")).toEqual([]);
-    act(() => service.ask(request("request-force", BENTO, Timestamp(new Date().toISOString()), { kind: "runCommand", command: CommandLine("git push --force"), directory: null, destination: [] })));
-    await vi.waitFor(() => expect(screen.getAllByRole("button", { name: "Negar" })).toHaveLength(2));
+    act(() => service.ask(force));
+    await arrivedClosed("Posso rodar este comando?");
     await user.click(deny);
     // Another device answers the new one: the letters move again.
     await new Promise((resolve) => setTimeout(resolve, ANSWER_GUARD_MS / 2));
@@ -1013,6 +1091,43 @@ describe("buttons that move", () => {
     await still();
     await user.click(deny);
     await vi.waitFor(() => expect(service.received("answerBotRequest").map((c) => c.requestId)).toEqual([PENDING]));
+  });
+
+  it("say that they wait, and a press on one says why nothing happened", async () => {
+    const { user } = await mount("away", { at: channelOf(BENTO), steady: ANSWER_GUARD_MS });
+    const deny = await within(letter()).findByRole("button", { name: "Negar" });
+    expect(deny.getAttribute("aria-disabled")).toBe("true");
+    const why = "A conversa acabou de mudar. Os botões voltam em um segundo.";
+    expect(screen.queryByText(why)).toBeNull();
+    await user.click(deny);
+    expect(screen.getByText(why).closest("[role=status]")).not.toBeNull();
+    await still();
+    expect(deny.hasAttribute("aria-disabled")).toBe(false);
+    await vi.waitFor(() => expect(screen.queryByText(why)).toBeNull(), { timeout: 4000 });
+  });
+
+  it("include the options of a form", async () => {
+    const { user } = await mount("requests", { at: channelOf(CORAL), steady: ANSWER_GUARD_MS });
+    const [option] = await screen.findAllByRole<HTMLInputElement>("checkbox");
+    if (option === undefined) throw new Error("no option");
+    await user.click(option);
+    await user.click(option.closest("label") ?? option);
+    option.focus();
+    await user.keyboard(" ");
+    expect(option.checked).toBe(false);
+    await still();
+    await user.click(option);
+    expect(option.checked).toBe(true);
+  });
+
+  it("an answer the client does not take yet is said in its letter", async () => {
+    const { service, user } = await mount("away", { at: channelOf(BENTO), seed: (s) => ({ ...s, requests: [...s.requests, force] }) });
+    await vi.waitFor(() => expect(screen.getAllByRole("button", { name: "Negar" })).toHaveLength(2));
+    const second = screen.getAllByRole("button", { name: "Negar" })[1] ?? document.body;
+    await user.click(screen.getAllByRole("button", { name: "Negar" })[0] ?? document.body);
+    await user.click(second);
+    expect(service.received("answerBotRequest")).toHaveLength(1);
+    expect(second.closest(".letter")?.querySelector("[role=status]")?.textContent).toBe("Sua resposta não saiu. Tente de novo em um instante.");
   });
 });
 

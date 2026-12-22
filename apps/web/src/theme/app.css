@@ -954,6 +954,7 @@ button:disabled {
 }
 
 .conversation-header {
+  position: relative;
   flex: none;
   display: flex;
   align-items: center;
@@ -981,6 +982,18 @@ button:disabled {
   width: var(--fb-size-row-face);
   height: var(--fb-size-row-face);
   margin-right: 9px;
+}
+
+.just-moved {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 16px;
+  background: var(--fb-talk-top);
+  text-align: center;
+  pointer-events: none;
 }
 
 .conversation-title {
@@ -1266,6 +1279,41 @@ button:disabled {
   margin-top: 11px;
 }
 
+/* It came while the conversation was open: a line, and what opens it. */
+.letter-closed {
+  padding: 0;
+}
+
+.letter-closed > button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: var(--fb-size-answer);
+  padding: 12px 22px 12px 18px;
+  color: var(--fb-talk-letter-title);
+  text-align: start;
+}
+
+.letter-asks {
+  flex: 1;
+}
+
+.letter-asks > :last-child {
+  color: var(--fb-color-text);
+}
+
+.letter-opens {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--fb-color-text);
+}
+
+.letter-stopped.letter-closed > button {
+  color: var(--fb-color-stopped-talk);
+}
+
 /* The whole of a request. Longer than its room, it scrolls here, by touch or keyboard, and the
    answers stay in view under it. With text so large that not even they fit, the letter scrolls as well. */
 .letter > .request-detail {
@@ -1506,6 +1554,8 @@ button:disabled {
 
 /* The letters just moved: their buttons do nothing for a moment (steady.ts). */
 .log[data-moved] .answers button,
+.log[data-moved] .letter .option,
+.log[data-moved] .letter-closed > button,
 .log[data-moved] ~ .writing .going-to .link {
   opacity: 0.6;
   cursor: default;

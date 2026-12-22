@@ -160,7 +160,7 @@ impl Lab {
                 let asked = Asked {
                     request: key(&channel_key(channel))?,
                     channel: channel.clone(),
-                    summary: "One thing I cannot decide".into(),
+                    summary: question.clone().into(),
                     reason: None,
                     ask: Ask::Questions(vec![AskedQuestion {
                         header: "".into(),

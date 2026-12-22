@@ -2,7 +2,7 @@
 // approves was on screen, and must be offered once it was. What was on screen is asked of the
 // browser (what is painted at each line's place), not of the app.
 import { setTimeout as wait } from "node:timers/promises";
-import { press, steady } from "./moving.mjs";
+import { middle, press, steady } from "./moving.mjs";
 
 /** Window sizes: a desktop, a phone, heights between, and both at 200% zoom (half the CSS pixels). */
 const SIZES = [
@@ -209,7 +209,7 @@ export async function approvalLock(anyPage, base) {
     const ended = pair.locator(".request-ended");
     await press(pair, approve.first());
     await ended.first().waitFor();
-    await approve.first().click(); // the second request's button, where the pointer now lands
+    await pair.mouse.click(...(await middle(approve.first()))); // the second request's button, where the pointer now lands
     await wait(150);
     add("a second click right after an answer approves nothing else", await ended.count(), 1);
     await wait(1100);

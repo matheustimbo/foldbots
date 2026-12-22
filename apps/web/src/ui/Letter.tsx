@@ -89,7 +89,24 @@ export interface Filled {
   readonly note: string | null;
 }
 
-export function Letter({ bot, request, state, inChannel, now, field }: { bot: Bot; request: RequestSummary; state: ClientState; inChannel: boolean; now: Date; field: WordsField }) {
+export function Letter({
+  bot,
+  request,
+  state,
+  inChannel,
+  now,
+  field,
+  opened,
+}: {
+  bot: Bot;
+  request: RequestSummary;
+  state: ClientState;
+  inChannel: boolean;
+  now: Date;
+  field: WordsField;
+  /** The owner just opened it: the button that did it is gone, and the focus comes here. */
+  opened: boolean;
+}) {
   const id = useId();
   const ref = useRef<HTMLElement>(null);
   const answer = state.answers.get(request.requestId);
@@ -105,6 +122,9 @@ export function Letter({ bot, request, state, inChannel, now, field }: { bot: Bo
     if (answered && !wasAnswered.current && focusIsLost()) ref.current?.focus({ preventScroll: true });
     wasAnswered.current = answered;
   }, [answered]);
+  useEffect(() => {
+    if (opened) ref.current?.focus({ preventScroll: true });
+  }, [opened]);
   const stopped = bot.activity === "error";
   return (
     <>
@@ -137,6 +157,29 @@ export function Letter({ bot, request, state, inChannel, now, field }: { bot: Bo
       </section>
       {answer !== undefined && <Balloon answer={answer} fromField={onlyQuestion(readOf(state, request.requestId)) !== undefined} />}
     </>
+  );
+}
+
+/**
+ * A request that arrived while the owner had the conversation open: who asks, and what, and a button that
+ * opens it. Its answers are not there, so none is under a finger that was on its way to something else.
+ */
+export function ClosedLetter({ bot, request, inChannel, onOpen }: { bot: Bot; request: RequestSummary; inChannel: boolean; onOpen: () => void }) {
+  const id = useId();
+  const stopped = bot.activity === "error";
+  return (
+    <section data-closed={request.requestId} className={`letter request-card letter-closed ${stopped ? "letter-stopped" : ""}`} {...dress(bot, inChannel)} aria-labelledby={id}>
+      <button type="button" aria-expanded={false} onClick={onOpen}>
+        <Icon name={stopped ? "stop" : "letter"} size={17} stroke={1.9} />
+        <span id={id} className="letter-asks wraps">
+          <span className="letter-from fb-text-note-strong">{from(bot, stopped, inChannel)}</span> <Said className="fb-text-strong">{questionOf(request)}</Said>
+        </span>
+        <span className="letter-opens fb-text-hint-strong">
+          {t.request.open}
+          <Icon name="chevronDown" size={16} stroke={2.4} />
+        </span>
+      </button>
+    </section>
   );
 }
 
@@ -273,9 +316,13 @@ function Ask({
   const question = useMemo(() => (only === undefined ? questionOf(request) : inFull(only.prompt)), [only, request]);
   const questions = read?.request.detail.kind === "questions" ? read.request.detail.questions : noQuestions;
   const waiting = waitingFor(state, requestId, questions.length > 0);
+  /** The client did not take the last answer: another request was answered a moment ago. */
+  const [notTaken, setNotTaken] = useState(false);
   const send = useCallback(
     (choice: Choice): boolean => {
-      if (!client.answer(requestId, choice)) return false;
+      const taken = client.answer(requestId, choice);
+      setNotTaken(!taken);
+      if (!taken) return false;
       const reply = client.getState().answers.get(requestId)?.reply;
       given.set(requestId, { question, words: reply === undefined ? null : replyText(reply), at: timeNow() });
       return true;
@@ -356,9 +403,9 @@ function Ask({
         <RequestDetailView request={read.request} botName={bot.name} questions={fields} direct={open ? direct : undefined} />
         {only === undefined && <p className="letter-machine fb-text-note">{machine}</p>}
       </div>
-      {answer?.status === "failed" && (
+      {(notTaken || answer?.status === "failed") && (
         <p className="letter-status fb-text-hint danger" role="status">
-          {t.request.notAnswered(refusalText(answer.refusal))}
+          {notTaken || answer?.status !== "failed" ? t.request.notTaken : t.request.notAnswered(refusalText(answer.refusal))}
         </p>
       )}
       {open && (

@@ -20,25 +20,30 @@ export interface Draft {
   readonly to: Destination | null;
 }
 
-/** `offered` is where a text that starts now goes, when nothing else was chosen. */
-export function useDraft(channelId: ChannelId, offered: Destination) {
-  // A text not sent yet waits here for the owner to come back to this conversation.
+/**
+ * `offered` is where a text that starts now goes, when nothing else was chosen. `answered` tells a request
+ * the owner answered some other way: with nothing written, it holds the field no more.
+ */
+export function useDraft(channelId: ChannelId, offered: Destination, answered: (requestId: BotRequestId) => boolean) {
+  // What was not sent yet waits here for the owner to come back to this conversation.
   const { drafts } = useContext(MemoryContext);
   const [draft, setDraft] = useState<Draft>(() => drafts.get(channelId) ?? { text: "", to: null });
-  const to = draft.to ?? offered;
-  const set = (next: Draft) => {
+  const kept = draft.to ?? offered;
+  // The one place that says where the text goes: what the screen shows is what a new text is kept with.
+  const to = kept !== "message" && draft.text === "" && answered(kept.requestId) ? "message" : kept;
+  const set = (next: Draft, keep: boolean) => {
     setDraft(next);
-    if (next.text === "") drafts.delete(channelId);
-    else drafts.set(channelId, next);
+    if (keep) drafts.set(channelId, next);
+    else drafts.delete(channelId);
   };
   return {
     text: draft.text,
     to,
     /** The owner chose it, or wrote something. */
     settled: draft.to !== null,
-    write: (text: string) => set({ text, to }),
-    point: (next: Destination) => set({ text: draft.text, to: next }),
+    write: (text: string) => set({ text, to }, text !== "" || to !== "message"),
+    point: (next: Destination) => set({ text: draft.text, to: next }, true),
     /** It went. What the owner writes next is a message: an answer is one text. */
-    sent: () => set({ text: "", to: "message" }),
+    sent: () => set({ text: "", to: "message" }, false),
   };
 }
