@@ -2,13 +2,19 @@
 //!
 //! ```text
 //! foldbots-central --config <absolute path> [--lab [--lab-kill-at <step>]]
+//! foldbots-central pair --config <absolute path>
+//! foldbots-central devices --config <absolute path>
+//! foldbots-central remove <id> | --all --config <absolute path>
 //! ```
+//!
+//! The last three ask the running service: see [`central::ask`].
 //!
 //! With `--lab`, a new store starts with a small seeded space, and the bots follow the scripts of
 //! [`central::lab`]. Without it no engine is attached: the space can be read, and what the owner
 //! posts waits in the store. `--lab-kill-at` ends the process with SIGKILL at that step of its
 //! work, counted from 1, for the tests of crashes.
 
+use central::ask;
 use central::engine::{Delivery, Engine, EngineError};
 use central::lab::{self, Lab};
 use central::{Central, Clock, Config, Limits, Options, Seed, Store, Web, serve};
@@ -109,11 +115,20 @@ async fn run(args: Args) -> Result<(), Box<dyn Error>> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let Some(args) = args(std::env::args_os().skip(1)) else {
-        eprintln!("{USAGE}");
-        return ExitCode::from(2);
+    let given: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let usage = || {
+        eprintln!("{USAGE}\n{}", ask::USAGE);
+        ExitCode::from(2)
     };
-    match run(args).await {
+    let ran = match ask::asked(&given) {
+        Some(None) => return usage(),
+        Some(Some(asked)) => asked.run(&mut std::io::stdout()).map_err(Into::into),
+        None => match args(given.into_iter()) {
+            None => return usage(),
+            Some(args) => run(args).await,
+        },
+    };
+    match ran {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("foldbots-central: {e}");

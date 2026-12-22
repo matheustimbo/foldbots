@@ -5,7 +5,9 @@ use crate::origin;
 use crate::web::{File, Web};
 use hyper::body::{Body, Bytes, Frame, SizeHint};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
-use hyper::{Method, Request, Response, StatusCode};
+use hyper::http::request::Parts;
+use hyper::{Method, Response, StatusCode};
+use serde::Serialize;
 use std::convert::Infallible;
 use std::io;
 use std::pin::Pin;
@@ -24,13 +26,24 @@ const PIECE: usize = 16 << 10;
 pub(crate) enum Route<'a> {
     Socket,
     File(&'a File),
-    /// A route of the service, asked with another method than GET.
-    NotAllowed,
+    /// A device asks to be let in.
+    Pair,
+    /// A device asks whether it is authorised, and renews its credential.
+    Session,
+    /// A route of the service, asked with another method than these.
+    NotAllowed(&'static str),
     Unknown,
 }
 
-pub(crate) fn route<'a, B>(request: &Request<B>, web: Option<&'a Web>) -> Route<'a> {
-    let path = request.uri().path();
+pub(crate) fn route<'a>(request: &Parts, web: Option<&'a Web>) -> Route<'a> {
+    let path = request.uri.path();
+    let posts = request.method == Method::POST;
+    match path {
+        "/pair" if posts => return Route::Pair,
+        "/session" if posts => return Route::Session,
+        "/session" => return Route::NotAllowed("POST"),
+        _ => {}
+    }
     let file = web.and_then(|web| match path {
         "/" | "/pair" => Some(web.index()),
         _ => web.file(path),
@@ -39,15 +52,15 @@ pub(crate) fn route<'a, B>(request: &Request<B>, web: Option<&'a Web>) -> Route<
     if !socket && file.is_none() {
         return Route::Unknown;
     }
-    if request.method() != Method::GET {
-        return Route::NotAllowed;
+    if request.method != Method::GET {
+        return Route::NotAllowed(if path == "/pair" { "GET, POST" } else { "GET" });
     }
     // Clients opened the socket at `/` before there was anything else to ask for, and still may.
     match file {
-        Some(file) if path != SERVICE && !(socket && asks_for_socket(request.headers())) => {
+        Some(file) if path != SERVICE && !(socket && asks_for_socket(&request.headers)) => {
             Route::File(file)
         }
-        None if path == "/" && !asks_for_socket(request.headers()) => Route::Unknown,
+        None if path == "/" && !asks_for_socket(&request.headers) => Route::Unknown,
         _ => Route::Socket,
     }
 }
@@ -83,13 +96,41 @@ pub(crate) fn refusal(status: StatusCode, why: &'static str) -> Response<Answer>
     let text = HeaderValue::from_static("text/plain; charset=utf-8");
     headers.insert(header::CONTENT_TYPE, text);
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    if status == StatusCode::METHOD_NOT_ALLOWED {
-        headers.insert(header::ALLOW, HeaderValue::from_static("GET"));
-    }
     if status == StatusCode::UPGRADE_REQUIRED {
         headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
         headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
     }
+    response
+}
+
+/// Refuses a method, and names those the route has.
+pub(crate) fn not_allowed(allowed: &'static str) -> Response<Answer> {
+    let status = StatusCode::METHOD_NOT_ALLOWED;
+    let mut response = refusal(status, "this method is not served here");
+    let allowed = HeaderValue::from_static(allowed);
+    response.headers_mut().insert(header::ALLOW, allowed);
+    response
+}
+
+/// An answer to a device, which no one may keep a copy of.
+pub(crate) fn json(status: StatusCode, body: &impl Serialize) -> Response<Answer> {
+    let body = serde_json::to_vec(body)
+        .unwrap_or_else(|e| unreachable!("a contract type is always JSON: {e}"));
+    let mut response = Response::new(Answer(body.into()));
+    *response.status_mut() = status;
+    let headers = response.headers_mut();
+    let kind = HeaderValue::from_static("application/json");
+    headers.insert(header::CONTENT_TYPE, kind);
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// An answer with nothing in it.
+pub(crate) fn done() -> Response<Answer> {
+    let mut response = Response::new(Answer::empty());
+    *response.status_mut() = StatusCode::NO_CONTENT;
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
 

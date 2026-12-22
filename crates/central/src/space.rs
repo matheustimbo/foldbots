@@ -3,7 +3,9 @@
 //! A [`Tx`] is one unit of work: one SQLite transaction, the time it runs at, and the events it
 //! caused. The caller commits it, and only then lets an event or a reply out.
 
-use crate::clock::Now;
+use crate::clock::{Moment, Now};
+use crate::links::Links;
+use crate::roll::{Credentials, Roll};
 use crate::store::{Store, StoreError};
 use client_contract::bounds::{
     BOTS_MAX, CHANNEL_BOTS_MAX, CHANNELS_MAX, ENDED_REQUESTS_MAX, PAGE_MAX, PREVIEW_MAX,
@@ -16,6 +18,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 type Sql<T> = rusqlite::Result<T>;
 
@@ -28,6 +31,8 @@ pub(crate) struct Facts {
     pub owner: PersonId,
     pub machine: String,
     pub secret: Vec<u8>,
+    /// What the door knows of the devices and links. It changes, and only a commit changes it.
+    pub roll: Arc<Roll>,
     /// The space's age when it was opened, and the steady clock's reading then.
     opened: (i64, i64),
 }
@@ -49,12 +54,20 @@ pub(crate) struct Tx<'a> {
     pub now: Now,
     /// The space's [age](Facts::age).
     pub age: i64,
+    /// The steady clock's reading.
+    steady: i64,
     /// The events caused so far, in order.
     pub events: Vec<EventEnvelope>,
     /// The bots that have a new delivery waiting.
     pub wake: BTreeSet<BotId>,
     /// Whether the clients know the space as full.
     pub full: bool,
+    /// The links, when this unit of work read or changed them: see [`Tx::links`].
+    links: Option<Links>,
+    /// Every credential, when one changed.
+    pub credentials: Option<Credentials>,
+    /// The devices that left, by their `ord`.
+    pub left: Vec<i64>,
 }
 
 /// What a commit lets out.
@@ -63,6 +76,9 @@ pub(crate) struct Done {
     pub events: Vec<EventEnvelope>,
     pub wake: BTreeSet<BotId>,
     pub full: bool,
+    pub links: Option<Links>,
+    pub credentials: Option<Credentials>,
+    pub left: Vec<i64>,
 }
 
 /// The part of the space's bound that must be free again before a full space has room: 1/64 of
@@ -85,15 +101,19 @@ pub(crate) fn is_full(sql: &rusqlite::Connection, most: u64, was: bool) -> Sql<b
 
 impl<'a> Tx<'a> {
     pub fn begin(store: &'a mut Store, facts: &'a Facts, full: bool) -> Sql<Self> {
-        let (now, age) = (store.clock.now(), facts.age(store));
+        let (Moment { wall: now, steady }, age) = (store.clock.moment(), facts.age(store));
         Ok(Self {
             sql: store.begin()?,
             facts,
             now,
             age,
+            steady,
             events: Vec::new(),
             wake: BTreeSet::new(),
             full,
+            links: None,
+            credentials: None,
+            left: Vec::new(),
         })
     }
 
@@ -103,7 +123,23 @@ impl<'a> Tx<'a> {
             events: self.events,
             wake: self.wake,
             full: self.full,
+            links: self.links,
+            credentials: self.credentials,
+            left: self.left,
         })
+    }
+
+    pub fn moment(&self) -> Moment {
+        Moment {
+            wall: self.now,
+            steady: self.steady,
+        }
+    }
+
+    /// The links, as this unit of work has them so far.
+    pub fn links(&mut self) -> &mut Links {
+        let roll = &self.facts.roll;
+        self.links.get_or_insert_with(|| roll.links())
     }
 
     /// Records an event under the next `seq`.
@@ -372,7 +408,7 @@ impl<'a> Tx<'a> {
             requests: fits(List::new(requests))?,
             away,
             space_full: Some(self.full),
-            // Version 4, which this service does not speak.
+            // For a device alone, whose connection the caller knows.
             devices: None,
             open_link_id: None,
         })
@@ -667,11 +703,11 @@ pub(crate) fn new_id(prefix: &str) -> String {
     format!("{prefix}_{}", uuid::Uuid::new_v4().simple())
 }
 
-fn random(bytes: &mut [u8]) -> Sql<()> {
+pub(crate) fn random(bytes: &mut [u8]) -> Sql<()> {
     getrandom::fill(bytes).map_err(|_| broken("no randomness"))
 }
 
-fn base64url(bytes: &[u8]) -> String {
+pub(crate) fn base64url(bytes: &[u8]) -> String {
     use base64::Engine as _;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
@@ -838,6 +874,7 @@ impl Store {
                     owner: PersonId(r.get(0)?),
                     machine: r.get(1)?,
                     secret: r.get(2)?,
+                    roll: Arc::default(),
                 })
             })
             .optional()?

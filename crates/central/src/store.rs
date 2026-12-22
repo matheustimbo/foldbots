@@ -22,6 +22,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema/001.sql"),
     include_str!("schema/002.sql"),
     include_str!("schema/003.sql"),
+    include_str!("schema/004.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -52,6 +53,8 @@ pub enum StoreError {
 pub struct Store {
     pub(crate) sql: Connection,
     pub(crate) clock: Clock,
+    /// Where the file is: a folder of its owner's alone.
+    pub(crate) folder: PathBuf,
     /// The lock on the store's folder. It goes last, after SQLite closed the file.
     _folder: FolderLock,
 }
@@ -106,7 +109,8 @@ impl Store {
         let path = &private::within(folder, name)?;
         // SQLite's own locks belong to the process, and closing any descriptor of the file in it
         // drops them all. So a second open must stop here, before it touches the file.
-        let folder = FolderLock::take(path.parent().unwrap_or(path)).map_err(|e| match e {
+        let folder = path.parent().unwrap_or(path);
+        let lock = FolderLock::take(folder).map_err(|e| match e {
             TryLockError::WouldBlock => StoreError::InUse(path.to_owned()),
             TryLockError::Error(e) => StoreError::Io(e),
         })?;
@@ -158,7 +162,8 @@ impl Store {
         Ok(Self {
             sql,
             clock,
-            _folder: folder,
+            folder: folder.to_owned(),
+            _folder: lock,
         })
     }
 
@@ -674,20 +679,23 @@ mod tests {
             let version: i64 = sql
                 .pragma_query_value(None, "user_version", |r| r.get(0))
                 .expect("a version");
-            let new = sql.prepare("SELECT failure FROM messages").is_ok();
-            assert_eq!(new, version == 3, "step {at}: half a step stayed");
+            for (step, made) in [
+                (3, "SELECT failure FROM messages"),
+                (4, "SELECT name FROM devices"),
+            ] {
+                let made = sql.prepare(made).is_ok();
+                assert_eq!(made, version >= step, "step {at}: half a step stayed");
+            }
             drop(sql);
             versions.push(version);
             holds_what_version_two_wrote(&mut lab.open().expect("whole again"));
         }
         println!("killed at {} steps", versions.len());
         // Only the last kill came after the commit.
-        let (last, before) = versions.split_last().expect("kills");
-        assert_eq!(*last, 3);
-        assert!(
-            before.len() >= 7 && before.iter().all(|v| *v == 2),
-            "{versions:?}"
-        );
+        let at = |version| versions.iter().filter(|v| **v == version).count();
+        assert!(versions.is_sorted(), "{versions:?}");
+        assert!(at(2) >= 7 && at(3) >= 3, "{versions:?}");
+        assert_eq!(at(4), 1, "{versions:?}");
     }
 
     #[test]

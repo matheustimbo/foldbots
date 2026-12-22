@@ -1,6 +1,6 @@
 //! The central service: it owns the durable state of one space, and serves the client contract
-//! (`crates/client-contract`, version 3, and 2 as before; not yet 4) to the owner's clients over a WebSocket. It can
-//! serve the files of the web app too, over HTTP on the same port. The system that runs the bots stays
+//! (`crates/client-contract`, version 3, and 2 as before; version 4 to an authorised device) to the
+//! owner's clients over a WebSocket. It can serve the files of the web app too, over HTTP on the same port. The system that runs the bots stays
 //! behind a port ([`engine`]), so this crate names none.
 //!
 //! `foldbots-central` runs it over one configuration file ([`Config`]), which must be its owner's
@@ -17,7 +17,9 @@
 //! service serves the web app, a page of its own may connect too: one whose origin is `http://` and
 //! that same `Host`, the port included. That
 //! stops a web page, not a program, which can send any `Origin` or none. The files of the web app hold
-//! nothing of the space, and go to whoever reaches the port. An Android emulator's
+//! nothing of the space, and go to whoever reaches the port. The service lets the owner's devices in
+//! and knows them again ([below](#the-owners-devices)), but it does not ask for that yet: a client that
+//! brings no credential, or a wrong one, is served all the same. An Android emulator's
 //! own name for this machine, `10.0.2.2`, is not one of them and is refused: run
 //! `adb reverse tcp:<port> tcp:<port>`, and connect to `127.0.0.1:<port>` inside it.
 //!
@@ -78,7 +80,7 @@
 //! | How a client connects | WebSocket at `/service`, one contract frame in each text message, with the subprotocols the contract gives. An upgrade at `/`, where every client of this repository connected before, opens the same. Before, an upgrade at any path opened; another path now gets HTTP 404 |
 //! | Who a client is | Whoever holds its key, as the contract says. The service stores the key's SHA-256, and gives the key a `clientId`. A bad key gets HTTP 400 |
 //! | Which origins connect | Those of the configuration, compared whole, and with `web` that of the service's own page. Another, or two at once, gets HTTP 403. A client that sends none is not a browser, and may connect |
-//! | Versions served | From 2 up. A newer client, one of version 4 too, is welcomed, and told the service speaks 3. What version 4 adds, the devices and their links, gets `unknownCommand`, and no state holds it. A second `hello` is welcomed again. A client of version 2 is sent the same frames: what it does not know, it ignores |
+//! | Versions served | From 2 up. A newer client, one of version 4 too, is welcomed, and told the service speaks 3. What version 4 adds, the devices and their links, gets `unknownCommand`, no state holds it, and no event of it is sent. A connection that brought the credential of an authorised device is told 4, and has all of that. A second `hello` is welcomed again. A client of version 2 is sent the same frames: what it does not know, it ignores |
 //! | A command before `hello` | `helloFirst`. A resend under that id hears it again, after `hello` too, for as long as the id is remembered. A read is not remembered, so the same one sent after `hello` is answered |
 //! | What is wrong with a command, when several things are | `helloFirst`, then `invalid` for a short id, then `idReused`, then what the command itself finds. For an answer to a request: `notFound`, `requestEnded`, `unknownCommand` for an answer it does not know, `notOffered`, `notShown`, then `invalid` when the replies do not fit the questions |
 //! | How long a command id is remembered | 48 hours of the service running, up to 100,000 for one client. A read or a `hello` is not remembered: it changes nothing |
@@ -108,8 +110,13 @@
 //! | `GET /service` | The WebSocket. 426 when it is no upgrade |
 //! | `GET /`, `GET /pair` | The page, `index.html`, never cached. An upgrade at `/` opens the WebSocket |
 //! | `GET /<a file of the build>` | The file. One in `assets` whose name carries a hash may be cached for good. Any other is asked for again each time |
-//! | Another method on one of these | 405. So `POST /pair` gets it: no route takes a body yet |
-//! | Anything else, `/session` included | 404 |
+//! | `POST /pair` | Lets a device in, with `web` or without. The statuses are the contract's (`EntryRefusal`) |
+//! | `POST /session` | 204 for an authorised device, 401 with the reason for another |
+//! | Either, from an origin that may not connect | 403 |
+//! | Either, with a body past 1 KiB (`entry_body`) | 413 |
+//! | Either, while 16 are being answered (`entries`), or when the store fails | 503. It says nothing of the device |
+//! | Another method on one of these | 405, with those it has |
+//! | Anything else | 404 |
 //! | A `Host` that is not the loopback's, or two | 403, whatever it asks for |
 //! | A first line and headers past 16 KiB, or more than 100 headers | 431 |
 //! | Bytes that are no HTTP request | 400 |
@@ -136,6 +143,37 @@
 //! refusal is given 2 seconds (`close_hurried`). The service reads at most 16 KiB of what a client sends
 //! behind its request, so one that sends a large body may lose the answer. A stop waits for no file.
 //!
+//! # The owner's devices
+//!
+//! `foldbots-central pair` prints a link and its QR code, and waits until a device uses it. The link
+//! works once, for 5 minutes. `foldbots-central devices` lists who is in, and `remove <id>` and
+//! `remove --all` take them out. These commands reach the service by a Unix socket, `control.sock` in the
+//! store's folder, which is its owner's alone. The service does not start when it cannot have it, which
+//! includes a folder whose path leaves no room for the socket in the 107 bytes a Unix address holds. It takes
+//! 4 callers at once, each with one line of 4 KiB that has 5 seconds to come, and none of another user.
+//!
+//! - **A link** has 16 random bytes behind its `#`. The service holds its SHA-256, in memory alone: a
+//!   restart ends every link. Its 5 minutes are over when either the steady clock or the wall clock says
+//!   so. One is open at a time, and it ends with the command that asked for it.
+//! - **A credential** is 32 random bytes, of which the store holds the SHA-256. It is good only with the key it
+//!   was given for. A page gets it in the cookie `foldbots-<port>`, which no script reads, and an app in
+//!   the answer. The cookie counts only in a request with an `Origin`, `Authorization` only in one without.
+//! - **A removal takes the device it names and no other.** What that one had let in stays, and passes to
+//!   its author, or to none. The door forgets the credential first, and then its connections end.
+//! - **A device not used for 90 days is forgotten**, the same way. One is used by a connection, a command, or a
+//!   `/session`. The days are those the service ran, and an hour more, since the last use is
+//!   written down once an hour.
+//! - A device that left is told why for 30 days (`remember_gone`), the last 32 of them. Then it is a stranger.
+//! - A device the list has, let in again, gets a new credential, the same id, its old author, and a new
+//!   notice.
+//! - Ten wrong codes in a minute, from all callers together, are looked up. The next hears
+//!   `tooManyAttempts`, and a right one never does.
+//! - After a crash each device and each removal is there whole or not at all. A device that was let in
+//!   while its answer was lost to the crash is in the list, and needs another link.
+//!
+//! No log, error or answer shows a code or a token, but for the line of `pair` that is the link, its QR
+//! code, and the replies the contract gives them.
+//!
 //! # How it closes a connection
 //!
 //! It closes a connection with one of these reasons:
@@ -146,6 +184,7 @@
 //! | 1008 | `unsupportedVersion` | The client's version is older than the oldest served |
 //! | 1008 | `helloTimeout` | No `hello` within 10 seconds of the upgrade. The replies due go first |
 //! | 1013 | `tooManyConnections` | All 64 connections are taken, or this client's 8. Nothing it sent is read |
+//! | 1008 | `deviceRemoved` | The device it belongs to was removed, or forgotten. What waited may not reach it |
 //! | 1008 | `silent` | No byte moved to or from the client for 30 seconds, nor for 30 more after a WebSocket ping. A part of a frame counts |
 //! | 1013 | `slowReader` | The client reads slower than the service writes, past a bound. What waited is dropped, and the frame may not reach it |
 //! | 1001 | `goingAway` | The service is stopping. The replies already made go first, for 2 seconds; a command without one was not applied, or its client finds `alreadyApplied` when it sends it again |
@@ -170,8 +209,8 @@
 //! once the kernel has them, so for those only the 60 seconds count. A client that takes longer, or
 //! pauses for longer, loses the rest and the reason, and sends again what got no reply.
 //!
-//! The other endings have 2 seconds (`close_hurried`): the client left, is `silent`, or is a
-//! `slowReader`, and would only keep its seat. So has every connection when the service stops, one
+//! The other endings have 2 seconds (`close_hurried`): the client left, is `silent`, is a
+//! `slowReader`, or was removed, and would only keep its seat. So has every connection when the service stops, one
 //! that was closing already included: a client on a slow line can then lose a reply that was made.
 //!
 //! The service keeps the socket, and the seat, until the client took everything and ended its side, in
@@ -344,7 +383,8 @@
 //!
 //! A program of this machine can draw many keys and hold all 64 connections, and so keep new
 //! clients out; those connected are still served. It can also fill the list of 1,000 known clients,
-//! and a client the service never met then hears `busy` until one was not seen for 48 hours. Only
+//! and a client the service never met then hears `busy` until one was not seen for 48 hours. The
+//! authorised devices are not in that list, and are not pushed out by it. Only
 //! authentication ends that. When a client was last seen is only for that, and is written down once
 //! an hour: a `ping` and a read write nothing else, so they cost the disk nothing.
 //!
@@ -379,20 +419,27 @@
 //!   they will use.
 //! - It does not split a channel into segments or switch between them, and it has no library and no
 //!   notes.
-//! - It has no tasks, no routines, no push notifications, and no list of the owner's devices.
+//! - It has no tasks, no routines, and no push notifications.
+//! - It lets devices in and does not yet ask a client for a credential. It has no address outside this
+//!   computer, so a link opens on this computer alone, and only a service with `web` has the page to open.
 //! - It does not authenticate clients, and it binds to loopback only. That it serves the page and the
 //!   WebSocket on one port changes nothing of that: no proxy, tunnel or other device may reach it yet.
 
 mod admit;
+pub mod ask;
 mod clock;
 mod commands;
 mod config;
+mod control;
 mod core;
 mod courier;
+mod devices;
 pub mod engine;
+mod entry;
 mod http;
 pub mod lab;
 mod limits;
+mod links;
 mod origin;
 mod outbox;
 mod pace;
@@ -400,6 +447,7 @@ mod places;
 mod private;
 mod queue;
 mod reports;
+mod roll;
 mod server;
 mod space;
 mod store;
@@ -407,7 +455,7 @@ mod web;
 
 pub use crate::core::Step;
 pub use clock::Clock;
-pub use commands::{OLDEST_VERSION, SERVED_VERSION};
+pub use commands::{DEVICE_VERSION, OLDEST_VERSION, SERVED_VERSION};
 pub use config::{Config, ConfigError};
 pub use courier::Reports;
 pub use limits::{Limits, Timing};

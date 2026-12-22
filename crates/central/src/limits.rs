@@ -75,7 +75,44 @@ pub struct Limits {
     /// Bytes the store may hold. At it, no more text of a bot, no new request and no message of the
     /// owner's is taken, until 1/64 of it is free again.
     pub stored_bytes: u64,
+    /// How long a link that authorises a device is good, by the steady clock or the wall clock, whichever
+    /// says so first.
+    pub link_life: Duration,
+    /// Links that ended which the service remembers, to tell a device why its code fails.
+    pub links_remembered: usize,
+    /// How long it remembers them.
+    pub links_remembered_for: Duration,
+    /// Links one device may make in a minute, or the computer's own command. One more is `busy`.
+    pub links_per_minute: usize,
+    /// Wrong codes in a minute, of all callers together, past which the next one hears
+    /// `tooManyAttempts`. A right code never does.
+    pub wrong_codes_per_minute: usize,
+    /// Devices the owner may have authorised, at most the contract's `DEVICES_MAX`.
+    pub devices: usize,
+    /// A device not used for this long is forgotten, counted while the service runs.
+    pub device_unused: Duration,
+    /// How often the service writes down at most when it last heard from a device.
+    pub device_seen_every: Duration,
+    /// Devices that left which the service remembers, to tell each that it did.
+    pub gone_remembered: usize,
+    /// How long it remembers them, counted while the service runs.
+    pub remember_gone: Duration,
+    /// How long a browser keeps the cookie, from when it was last set.
+    pub cookie_life: Duration,
+    /// Bytes in the body of `POST /pair` and of `POST /session`.
+    pub entry_body: usize,
+    /// Such requests at once. One more is refused with an HTTP status that says nothing of the device.
+    pub entries: usize,
+    /// Callers of the control socket at once. One more is closed.
+    pub control_callers: usize,
+    /// Bytes in the line such a caller sends.
+    pub control_line: usize,
+    /// How long that line may take, and how long the caller may take over an answer.
+    pub control_within: Duration,
 }
+
+const HOUR: Duration = Duration::from_secs(3600);
+const DAY: Duration = Duration::from_secs(24 * 3600);
 
 impl Default for Limits {
     fn default() -> Self {
@@ -108,6 +145,22 @@ impl Default for Limits {
             message_parts: 64,
             requests_open: 8,
             stored_bytes: 4 << 30,
+            link_life: Duration::from_secs(5 * 60),
+            links_remembered: 8,
+            links_remembered_for: HOUR,
+            links_per_minute: 10,
+            wrong_codes_per_minute: 10,
+            devices: client_contract::bounds::DEVICES_MAX,
+            device_unused: 90 * DAY,
+            device_seen_every: HOUR,
+            gone_remembered: 32,
+            remember_gone: 30 * DAY,
+            cookie_life: 400 * DAY,
+            entry_body: 1 << 10,
+            entries: 16,
+            control_callers: 4,
+            control_line: 4 << 10,
+            control_within: Duration::from_secs(5),
         }
     }
 }

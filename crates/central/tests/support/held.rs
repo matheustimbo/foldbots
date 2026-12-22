@@ -19,6 +19,10 @@ pub struct Held {
     /// Pings sent, and connections given up.
     pub liveness: (u32, u32),
     pub away: Option<(String, bool)>,
+    /// None until a service tells of them.
+    pub devices: Option<Vec<Device>>,
+    /// The links this client made, and how each ended.
+    pub links: BTreeMap<String, String>,
     pub commands: BTreeMap<String, String>,
     reads: BTreeMap<String, Option<String>>,
     /// Nothing arrived since the last ping, for so long.
@@ -137,6 +141,13 @@ impl Held {
                 self.requests = s.requests.iter().map(|r| (r.clone(), None)).collect();
                 self.space_full = s.space_full;
                 self.away = s.away.as_ref().map(|a| (a.since.0.clone(), a.dismissed));
+                self.devices = s.devices.as_ref().map(|devices| devices.to_vec());
+                for how in self.links.values_mut().filter(|how| *how == "open") {
+                    *how = "over".into();
+                }
+                if let Some(open) = &s.open_link_id {
+                    self.links.insert(open.0.clone(), "open".into());
+                }
                 "answered".into()
             }
             Reply::MessagesRead(p) => {
@@ -158,9 +169,11 @@ impl Held {
                 }
                 "answered".into()
             }
-            Reply::DevicesRemoved(_) | Reply::DeviceLinkMade(_) => {
-                panic!("not a reply of the version the service speaks: {reply:?}")
+            Reply::DeviceLinkMade(made) => {
+                self.links.insert(made.link_id.0.clone(), "open".into());
+                "answered".into()
             }
+            Reply::DevicesRemoved(_) => "answered".into(),
             Reply::CommandAccepted(a) if a.already_applied => "alreadyApplied".into(),
             Reply::CommandAccepted(_) => "accepted".into(),
             Reply::CommandRejected(r) => {
@@ -337,6 +350,15 @@ impl Held {
                 }
             }
             Event::SpaceFullChanged(e) => self.space_full = Some(e.full),
+            Event::DevicesChanged(e) => self.devices = Some(e.devices.to_vec()),
+            Event::DeviceLinkEnded(e) => {
+                if let Some(how) = self.links.get_mut(&e.link_id.0) {
+                    *how = match &e.ending {
+                        DeviceLinkEnding::Used(used) => format!("used {}", used.client_id.0),
+                        other => wire(other)["how"].as_str().expect("a word").into(),
+                    };
+                }
+            }
             other => panic!("not an event this version knows: {other:?}"),
         }
     }
@@ -386,9 +408,8 @@ impl Held {
             "liveness": { "pings": self.liveness.0, "givenUp": self.liveness.1 },
             "away": self.away.as_ref()
                 .map(|(since, dismissed)| json!({ "since": since, "dismissed": dismissed })),
-            // Version 4: this service tells of no device, and makes no link.
-            "devices": null,
-            "links": {},
+            "devices": self.devices,
+            "links": self.links,
             "commands": self.commands,
         })
     }

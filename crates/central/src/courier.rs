@@ -170,6 +170,7 @@ mod tests {
             timing,
             waiting: Total::new(1, &Timing::default()),
             welcomed: AtomicUsize::new(0),
+            roll: Arc::default(),
             deliveries: HashMap::from([(bot(), Notify::new())]),
         })
     }

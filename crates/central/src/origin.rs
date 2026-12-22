@@ -73,6 +73,11 @@ fn split_port(text: &str) -> Option<(&str, Option<u16>)> {
     }
 }
 
+/// The port a browser called, when `host` is one of its `Host` headers over HTTP.
+pub(crate) fn port_of(host: &str) -> u16 {
+    split_port(host).and_then(|(_, port)| port).unwrap_or(80)
+}
+
 fn ipv6(host: &str) -> Option<Ipv6Addr> {
     host.strip_prefix('[')?.strip_suffix(']')?.parse().ok()
 }

@@ -64,7 +64,7 @@ async fn no_request_reaches_what_the_build_did_not_hold_at_the_start() {
         "/assets",
         "/assets/",
         "/late.txt",
-        "/session",
+        "/session/",
         "/service/",
     ] {
         assert_eq!(get(addr, target).await.status, 404, "{target}");
@@ -75,20 +75,32 @@ async fn no_request_reaches_what_the_build_did_not_hold_at_the_start() {
 }
 
 #[tokio::test]
-async fn only_get_is_served() {
+async fn only_get_is_served_but_where_a_device_gets_in() {
     let world = web().await;
     let addr = world.addr();
     for method in ["POST", "HEAD", "PUT", "DELETE", "OPTIONS", "BREW"] {
-        for target in ["/", "/pair", "/service", "/index.html"] {
+        for (target, allowed) in [
+            ("/", "GET"),
+            ("/pair", "GET, POST"),
+            ("/service", "GET"),
+            ("/index.html", "GET"),
+            ("/session", "POST"),
+        ] {
             let body = "Content-Length: 4\r\n";
             let asked = request(addr, method, target, body) + "abcd";
-            let refused = say(addr, asked.as_bytes()).await;
-            assert_eq!(refused.status, 405, "{method} {target}");
-            assert_eq!(refused.header("allow"), Some("GET"));
+            let answer = say(addr, asked.as_bytes()).await;
+            if method == "POST" && allowed.contains(method) {
+                // It was read, and is no body of the contract.
+                assert_eq!(answer.status, 400, "{target}");
+                continue;
+            }
+            assert_eq!(answer.status, 405, "{method} {target}");
+            assert_eq!(answer.header("allow"), Some(allowed));
         }
-        let asked = request(addr, method, "/session", "");
+        let asked = request(addr, method, "/other", "");
         assert_eq!(say(addr, asked.as_bytes()).await.status, 404, "{method}");
     }
+    assert_eq!(get(addr, "/session").await.status, 405);
 }
 
 #[tokio::test]

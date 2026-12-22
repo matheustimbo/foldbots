@@ -50,16 +50,21 @@ pub async fn open(
     protocols: Option<&str>,
     origin: Option<&str>,
 ) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, Error> {
+    let headers = [("sec-websocket-protocol", protocols), ("origin", origin)];
+    let given = headers
+        .into_iter()
+        .filter_map(|(name, value)| Some((name, value?)));
+    open_with(addr, &given.collect::<Vec<_>>()).await
+}
+
+pub async fn open_with(
+    addr: SocketAddr,
+    headers: &[(&'static str, &str)],
+) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, Error> {
     let mut request = format!("ws://{addr}/").into_client_request()?;
-    let headers = request.headers_mut();
-    if let Some(protocols) = protocols {
-        headers.insert(
-            "sec-websocket-protocol",
-            protocols.parse().expect("a header"),
-        );
-    }
-    if let Some(origin) = origin {
-        headers.insert("origin", origin.parse().expect("a header"));
+    for (name, value) in headers {
+        let value = value.parse().expect("a header");
+        request.headers_mut().insert(*name, value);
     }
     soon(connect_async(request)).await.map(|(socket, _)| socket)
 }

@@ -3,6 +3,7 @@
 #![allow(dead_code)] // Each test binary uses its own part.
 
 pub mod client;
+pub mod device;
 pub mod held;
 pub mod http;
 pub mod process;
@@ -277,6 +278,16 @@ impl World {
 
     pub fn path(&self) -> PathBuf {
         self.dir.path().join("store/central.db")
+    }
+
+    /// Where the computer's own command calls the service.
+    pub fn socket(&self) -> PathBuf {
+        self.dir.path().join("store/control.sock")
+    }
+
+    /// Lets a device in by a link of the computer's own command.
+    pub async fn let_in(&self, name: &str) -> device::Machine {
+        device::let_in(self.addr(), &self.socket(), name).await
     }
 
     fn store(&self) -> Store {
