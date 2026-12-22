@@ -104,22 +104,38 @@ const twoTaps = (anyPage, base, size, how) =>
     return page.evaluate(() => ({ done: window.unconfirmed(), asks: window.asking() }));
   });
 
-/** Each act that cannot be taken back: only asked for by one tap, not done by a second one once it moved, and done by one that finds it still there. */
+/** Each act that cannot be taken back: only asked for by one tap, no longer once it moved, so that the next tap asks again, and done by one that finds it still there. */
 const confirmed = (anyPage, base, size, kind, name) =>
   inConversation(anyPage, base, size, { letters: [kind], long: false }, async (page) => {
     const control = await page.locator("[data-asks]").getByRole("button", { name, exact: true }).elementHandle();
     const did = () => page.evaluate(() => window.mock.service.received("answerBotRequest").length);
-    const said = [];
-    const tap = async () => {
-      if (await control.isVisible()) await page.mouse.click(...(await middle(control)));
-      await wait(LATER);
-      said.push(await did());
+    const tap = async () => page.mouse.click(...(await middle(control)));
+    // By what the control says, and not by the clock: a loaded machine is late.
+    const ready = () => page.waitForFunction((el) => el.dataset.asking === "ready", control, { polling: 50 });
+    // On a short screen it can be behind the field.
+    const show = async () => {
+      await control.evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      await steady(page);
     };
+    await show();
     await tap();
-    // Nothing the page watches says this move. The tap follows it to where it is now.
+    await ready();
+    const said = [await did()];
+    // It moves, and what it asked is over. Then a message makes the conversation look at where its letters are, which it
+    // would do sooner or later, and the second in which none answers goes by. The tap follows the control to where it is.
     await page.locator(".column").evaluate((el) => (el.style.translate = "0 -54px"));
+    said.push(await page.waitForFunction((el) => el.dataset.asking === undefined, control, { polling: 50, timeout: 1500 }).then(() => "withdrawn", () => "still asks"));
+    await page.evaluate((channel) => window.mock.service.post(channel, { kind: "bot", botId: "bot-kiko" }, "Mais uma nota."), CHANNEL);
+    await page.waitForFunction(() => [...document.querySelectorAll("[data-message]")].some((el) => el.textContent.includes("Mais uma nota.")), null, { polling: 50 });
+    await show();
     await tap();
+    await wait(200);
+    said.push(await did());
+    await ready();
     await tap();
+    await page.waitForFunction(() => window.mock.service.received("answerBotRequest").length > 0, null, { polling: 50, timeout: 3000 }).catch(() => {});
+    said.push(await did());
     return said;
   });
 
@@ -134,7 +150,7 @@ export async function wrongTaps(anyPage, base, { sizes = SIZES, seeds = SEEDS } 
       const [size, how] = job;
       if (how.kind !== undefined) {
         const said = await confirmed(anyPage, base, size, how.kind, how.name).catch((error) => error.message.slice(0, 200));
-        checks.push({ label: `two taps, ${how.name} of a ${how.kind}, ${size.join(" x ")}: asked, asked again once it moved, and done`, actual: said, expected: [0, 0, 1] });
+        checks.push({ label: `two taps, ${how.name} of a ${how.kind}, ${size.join(" x ")}: asked, withdrawn once it moved, asked again, and done`, actual: said, expected: [0, "withdrawn", 0, 1] });
         continue;
       }
       const { done, asks } = await twoTaps(anyPage, base, size, how).catch((error) => ({ done: [`it did not run: ${error.message.slice(0, 200)}`], asks: [] }));
