@@ -17,13 +17,19 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as wait } from "node:timers/promises";
 import { CONTRACT_VERSION, ChannelId, CommandId, decodeServiceFrame, encodeCommandEnvelope } from "@foldbots/client-contract";
 import { chromium } from "playwright-core";
-import { readWhole } from "./approval-lock.mjs";
+import { BUSY_FIRST_MS, BUSY_TRIES } from "../src/core/client.ts";
+import { read, stands, watch } from "./approval-lock.mjs";
 
 const [binary, lab, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
 if (!lab) throw new Error("usage: central.mjs <foldbots-central> <empty private folder> [chromium path]");
 const dist = new URL("../dist/", import.meta.url).pathname;
 /** For what must happen: long, because a loaded machine is slow and not wrong. */
 const WITHIN = 20_000;
+/** The longest the app itself waits, over all its tries, before it says a service is busy. */
+const BUSY_WAITS = BUSY_FIRST_MS * (2 ** (BUSY_TRIES - 1) - 1);
+
+/** What `promise` gives, or a failure that says what never came. */
+const within = (promise, never) => Promise.race([promise, wait(WITHIN, null, { ref: false }).then(() => assert.fail(`${never} in ${WITHIN / 1000} s`))]);
 
 const stops = [];
 const listen = async (server) => {
@@ -38,6 +44,7 @@ async function serveApp(address) {
   const server = createServer((request, response) => {
     const path = new URL(request.url, "http://app").pathname;
     const name = path === "/" ? "index.html" : path.slice(1);
+    if (name === "favicon.ico") return response.writeHead(204).end(); // the app names no icon, and a browser asks
     if (!files.has(name)) return response.writeHead(404).end();
     const body = readFileSync(join(dist, name));
     response.writeHead(200, { "content-type": types[extname(name)] ?? "application/octet-stream" });
@@ -52,12 +59,16 @@ async function serveApp(address) {
   return port;
 }
 
-/** The network between a page and its service: it carries bytes as they are, and can fail. */
+/**
+ * The network between a page and its service: it carries bytes as they are, and can fail. What goes
+ * the way that `loses` names ("toPage" or "toService") never arrives.
+ */
 async function layWire() {
   const pairs = new Set();
-  const wire = { to: 0, held: false, taken: 0 };
+  const wire = { to: 0, loses: null, down: false, taken: 0, mayFail: false };
   const server = createTcpServer((page) => {
     wire.taken++;
+    if (wire.down) return page.destroy();
     const service = connect(wire.to, "127.0.0.1");
     const pair = [page, service];
     pairs.add(pair);
@@ -66,13 +77,22 @@ async function layWire() {
       for (const socket of pair) socket.destroy();
     };
     for (const socket of pair) socket.on("error", end).on("close", end);
-    page.on("data", (bytes) => service.write(bytes));
-    service.on("data", (bytes) => wire.held || page.write(bytes));
+    page.on("data", (bytes) => wire.loses === "toService" || service.write(bytes));
+    service.on("data", (bytes) => wire.loses === "toPage" || page.write(bytes));
   });
   wire.port = await listen(server);
   /** Cuts every connection, with no close frame. */
   wire.drop = () => {
     for (const pair of pairs) for (const socket of pair) socket.destroy();
+  };
+  /** Cuts every connection and takes no other until `mend`. */
+  wire.cut = () => {
+    wire.down = wire.mayFail = true;
+    wire.drop();
+  };
+  wire.mend = () => {
+    wire.loses = null;
+    wire.down = false;
   };
   stops.push(() => {
     wire.drop();
@@ -96,7 +116,8 @@ class Service {
     this.ended = once(this.child, "exit");
     stops.push(() => this.end("SIGKILL"));
     const lines = createInterface({ input: this.child.stdout });
-    const [line] = await Promise.race([once(lines, "line"), this.ended.then(([code]) => assert.fail(`the service ended with ${code}`))]);
+    const ended = this.ended.then(([code]) => assert.fail(`the service ended with ${code}`));
+    const [line] = await within(Promise.race([once(lines, "line"), ended]), "the service never said where it listens");
     this.port = Number(line.split(":").at(-1));
   }
 
@@ -126,7 +147,8 @@ class Client {
       const frame = decodeServiceFrame(data);
       if ("commandId" in frame) client.replies.get(frame.commandId)?.(frame.reply);
     });
-    await once(client.socket, "open");
+    const closed = once(client.socket, "close").then(() => assert.fail("the service closed the second client's connection"));
+    await within(Promise.race([once(client.socket, "open"), closed]), "the service never took the second client's connection");
     client.id = (await client.ask({ type: "hello", contractVersion: CONTRACT_VERSION })).clientId;
     stops.push(() => client.socket.close());
     return client;
@@ -136,7 +158,7 @@ class Client {
     const commandId = CommandId(randomBytes(18).toString("base64url"));
     const reply = new Promise((resolve) => this.replies.set(commandId, resolve));
     this.socket.send(JSON.stringify(encodeCommandEnvelope({ commandId, command })));
-    return Promise.race([reply, wait(WITHIN, null, { ref: false }).then(() => assert.fail(`no reply to ${command.type}`))]);
+    return within(reply, `the service never answered ${command.type}`);
   }
 
   state = () => this.ask({ type: "readState" });
@@ -183,6 +205,9 @@ const shown = (page) =>
       requests: all(".request-card", (el) => text(el, ".summary")),
     };
   });
+/** The frames of the contract each page sent and received, on every connection it made. */
+const traffic = new WeakMap();
+const welcomes = (page) => traffic.get(page).received.flatMap(({ reply }) => (reply?.type === "welcome" ? [reply.clientId] : []));
 const texts = async (page) => (await shown(page)).messages.map(([, text]) => text);
 const times = (list, text) => list.filter((t) => t === text).length;
 
@@ -229,6 +254,9 @@ const flows = {
     assert.deepEqual(held.map((m) => m.text), ["Olá 👩\u200D💻, uma vez", answerTo("Olá 👩\u200D💻, uma vez")]);
     await page.reload();
     await showsWhatIsHeld(page, client, "ch_nino");
+    const [before, after, ...more] = welcomes(page);
+    assert.ok(before);
+    assert.deepEqual([after, more], [before, []], "the reloaded page is the same client");
     assert.equal(times(await texts(page), "Olá 👩\u200D💻, uma vez"), 1);
     await service.end("SIGTERM");
     assert.equal(service.onStore((db) => db.prepare("SELECT count(*) AS n FROM messages WHERE text = ?").get("Olá 👩\u200D💻, uma vez").n), 1);
@@ -236,11 +264,10 @@ const flows = {
 
   async "a request is read whole, approved with its token, and only once"({ open, client, service }) {
     const page = await open("ch_bento");
-    const frames = { sent: [], received: [] };
-    page.on("websocket", (socket) => {
-      socket.on("framesent", ({ payload }) => frames.sent.push(JSON.parse(payload)));
-      socket.on("framereceived", ({ payload }) => frames.received.push(JSON.parse(payload)));
-    });
+    const frames = traffic.get(page);
+    // The request of the lab fits a common window. In this one it takes a scroll to read.
+    await page.setViewportSize({ width: 1440, height: 400 });
+    await page.addInitScript(watch);
     await page.reload();
     await say(page, "ask");
     const approve = page.getByRole("log").getByRole("button", { name: "Aprovar", exact: true });
@@ -256,7 +283,15 @@ const flows = {
     assert.deepEqual(await answer(client, token), { type: "commandRejected", reason: "notShown" });
     assert.equal((await client.state()).requests.length, 1);
 
-    await readWhole(page);
+    // Part of it was on screen by now. The approval waits for the rest, and then waits no more.
+    const unread = await stands(page, "Aprovar");
+    assert.deepEqual([unread.whole, unread.enabled], [false, false], `opened with ${unread.seen} of ${unread.all} lines seen`);
+    await read(page, async () => {
+      const now = await stands(page, "Aprovar");
+      assert.ok(now.whole || !now.enabled, `an approval is offered with "${now.missing}" never on screen`);
+      return now.whole;
+    });
+    await until(async () => assert.deepEqual(await stands(page, "Aprovar").then((now) => [now.whole, now.enabled]), [true, true]));
     await approve.click();
     await page.getByRole("log").getByText("Você aprovou", { exact: true }).waitFor();
     await page.getByText("You said yes, once.").first().waitFor();
@@ -268,7 +303,7 @@ const flows = {
     assert.deepEqual(approvals.map((f) => f.command.reply), [{ answer: "approveOnce", approvalToken: given }]);
     assert.deepEqual(await answer(theirs, token), { type: "commandRejected", reason: "requestEnded" });
 
-    const me = frames.received.find((f) => f.reply?.type === "welcome").reply.clientId;
+    const me = welcomes(page).at(-1);
     await service.end("SIGTERM");
     const resolution = service.onStore((db) => db.prepare("SELECT resolution FROM requests WHERE request_id = ?").get(request.requestId).resolution);
     assert.deepEqual(JSON.parse(resolution), { by: "client", clientId: me, answer: "approveOnce" });
@@ -283,6 +318,7 @@ const flows = {
     assert.deepEqual(await client.messages("ch_nino"), []);
 
     // The 100,000 commands the service remembers of a client would take over half an hour to send.
+    wire.mayFail = true;
     await service.end("SIGTERM");
     service.onStore((db) => db.exec("UPDATE clients SET remembered = 100000"));
     await service.start();
@@ -290,13 +326,14 @@ const flows = {
     const second = await Client.connect(service.port);
     await until(async () => assert.equal((await shown(page)).banner, null));
     await say(page, "não cabe");
-    await page.getByText("Não enviada. O serviço está ocupado agora.").waitFor();
+    await page.getByText("Não enviada. O serviço está ocupado agora.").waitFor({ timeout: BUSY_WAITS + WITHIN });
     assert.deepEqual(await second.messages("ch_nino"), []);
   },
 
   async "a page of another origin is kept out, and says so"({ appPort, newPage, open, wire }) {
     await open(); // from its own origin, the same page gets in
     const before = wire.taken;
+    wire.mayFail = true;
     const page = await newPage();
     await page.goto(`http://localhost:${appPort}/`);
     await page.getByText("Não foi possível falar com o serviço. Tentando de novo…").waitFor();
@@ -310,19 +347,34 @@ const flows = {
     await page.getByText(answerTo("nota 9")).first().waitFor();
     await showsWhatIsHeld(page, client, "ch_bento");
 
-    // The service takes the message, and the page never hears so.
-    wire.held = true;
-    await say(page, "no escuro");
-    await until(async () => assert.equal(times((await client.messages("ch_bento")).map((m) => m.text), "no escuro"), 1));
-    wire.drop();
+    const heldTimes = async (text) => times((await client.messages("ch_bento")).map((m) => m.text), text);
+
+    // One message leaves the page and never reaches the service. Another is written with no connection.
+    wire.loses = "toService";
+    await say(page, "no caminho");
+    await until(() => assert.equal(traffic.get(page).sent.filter((f) => f.command.text === "no caminho").length, 1));
+    wire.cut();
+    await until(async () => assert.equal((await shown(page)).banner, "Sem conexão. Tentando de novo…"));
+    await say(page, "sem linha");
     await client.post("ch_bento", "enquanto isso");
     await client.post("ch_lola", "e aqui também");
+    assert.deepEqual([await heldTimes("no caminho"), await heldTimes("sem linha")], [0, 0]);
+    wire.mend();
+    await until(async () => assert.deepEqual([await heldTimes("no caminho"), await heldTimes("sem linha")], [1, 1]));
+
+    // The service takes the message, and the page never hears so.
+    wire.loses = "toPage";
+    await say(page, "no escuro");
+    await until(async () => assert.equal(await heldTimes("no escuro"), 1));
+    wire.cut();
     await until(async () => assert.equal((await shown(page)).banner, "Sem conexão. Tentando de novo…"));
-    wire.held = false;
-    await until(async () => assert.equal((await client.messages("ch_bento")).at(-1).text, answerTo("enquanto isso")));
+    wire.mend();
+
+    const written = ["no caminho", "sem linha", "no escuro"];
+    for (const text of [...written, "enquanto isso"]) await until(async () => assert.equal(await heldTimes(answerTo(text)), 1));
     await until(async () => assert.equal((await client.messages("ch_lola")).at(-1).text, answerTo("e aqui também")));
     await endsAsAFreshLoad(page, { open, client });
-    assert.equal(times(await texts(page), "no escuro"), 1);
+    for (const text of written) assert.deepEqual([await heldTimes(text), times(await texts(page), text)], [1, 1], text);
   },
 
   async "a killed service comes back to the same state"({ open, client, service, wire }) {
@@ -330,12 +382,13 @@ const flows = {
     await say(page, "silent");
     await page.getByText("Let me think about").first().waitFor();
     // The service takes a message, and is killed before the page hears so.
-    wire.held = true;
+    wire.loses = "toPage";
+    wire.mayFail = true;
     await say(page, "ask");
     await until(async () => assert.equal((await client.state()).requests.length, 1));
     await service.end("SIGKILL");
     wire.drop();
-    wire.held = false;
+    wire.mend();
     await service.start();
     wire.to = service.port;
     const again = await Client.connect(service.port);
@@ -402,14 +455,26 @@ async function run(browser, name, flow, folder) {
   const wire = await layWire();
   const appPort = await serveApp(`ws://127.0.0.1:${wire.port}`);
   const service = new Service(folder, [`http://127.0.0.1:${appPort}`]);
-  await service.start();
-  wire.to = service.port;
   const pages = [];
+  const errors = [];
   const newPage = async () => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "pt-BR", timezoneId: "America/Sao_Paulo" });
     context.setDefaultTimeout(WITHIN);
-    pages.push(await context.newPage());
-    return pages.at(-1);
+    const page = await context.newPage();
+    pages.push(page);
+    const frames = { sent: [], received: [] };
+    traffic.set(page, frames);
+    page.on("websocket", (socket) => {
+      socket.on("framesent", ({ payload }) => frames.sent.push(JSON.parse(payload)));
+      socket.on("framereceived", ({ payload }) => frames.received.push(JSON.parse(payload)));
+    });
+    page.on("pageerror", (error) => errors.push(`the page threw: ${error.stack}`));
+    page.on("console", (message) => {
+      // The browser itself logs a connection that fails. Only a flow that breaks one may see that.
+      const failed = wire.mayFail && /^WebSocket connection to '[^']+' failed/.test(message.text());
+      if (message.type() === "error" && !failed) errors.push(`the console says: ${message.text()} (${message.location().url})`);
+    });
+    return page;
   };
   /** The app in a browser of its own, once it holds the space. */
   const open = async (channel) => {
@@ -419,11 +484,14 @@ async function run(browser, name, flow, folder) {
     return page;
   };
   try {
+    await service.start();
+    wire.to = service.port;
     await flow({ service, wire, appPort, newPage, open, client: await Client.connect(service.port) });
+    if (errors.length > 0) throw new Error("the page had an error of its own");
     console.log(`ok   ${name}`);
     return true;
   } catch (error) {
-    console.log(`FAIL ${name}\n${error.stack}`);
+    console.log([`FAIL ${name}`, error.stack, ...errors].join("\n"));
     for (const page of pages) console.log(`the page showed: ${await page.evaluate(() => document.body.innerText).catch(String)}`);
     return false;
   } finally {
