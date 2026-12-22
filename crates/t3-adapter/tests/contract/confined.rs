@@ -421,7 +421,7 @@ async fn two_bots_run_at_once_on_the_real_engine_each_in_its_jail() {
             );
         }
         let up = all_have(&bots, "up").await;
-        let ended = node.refused_runs();
+        let ended = refusals(&mut node);
         let passed = bots.each_ref().map(Bot::kinds);
         assert!(
             up,
@@ -447,7 +447,7 @@ async fn two_bots_run_at_once_on_the_real_engine_each_in_its_jail() {
             println!("{}: refreshed beside its session: {status:?}", bot.id);
             assert!(status.installed && status.status == "ready", "{status:?}");
             assert!(second.0 > first.0, "T3 Code did not ask the version anew");
-            assert!(node.refused_runs().is_empty(), "a refresh was refused");
+            assert!(refusals(&mut node).is_empty(), "a refresh was refused");
 
             // Written for the bot's project, it also starts the provider there, which is where a
             // turn starts: that one is refused, and the owner reads why. The rest is answered.
@@ -456,7 +456,7 @@ async fn two_bots_run_at_once_on_the_real_engine_each_in_its_jail() {
             println!("{}: and for its project: {status:?}", bot.id);
             assert!(status.installed && status.status == "ready", "{status:?}");
             assert!(third.1 > second.1, "T3 Code did not ask its abilities anew");
-            let told = node.refused_runs();
+            let told = refusals(&mut node);
             let of_it = |(id, line): &(BotId, String)| {
                 *id == BotId::new(bot.id) && line.contains("another session of this bot is open")
             };
@@ -589,7 +589,7 @@ async fn two_bots_run_at_once_on_the_real_engine_each_in_its_jail() {
         {
             wrong.push(format!("the providers ran in {jailed:?}"));
         }
-        let ended = node.refused_runs();
+        let ended = refusals(&mut node);
         println!(
             "runs the launcher ended for what T3 Code sent: {}",
             ended.len()
@@ -608,4 +608,11 @@ async fn two_bots_run_at_once_on_the_real_engine_each_in_its_jail() {
 
 fn tool_at(path: &str) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+/// What the service tells the owner that the launcher refused, each with its bot.
+fn refusals(node: &mut Node<T3Engine>) -> Vec<(BotId, String)> {
+    let mut told = Vec::new();
+    node.refused_runs(|bot, why| told.push((bot.clone(), why.to_owned())));
+    told
 }

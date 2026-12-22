@@ -618,15 +618,15 @@ impl<E: Engine> Node<E> {
             .collect()
     }
 
-    /// What the launcher refused and was not told yet, each with its bot and why: a run ended for
-    /// what the engine sent, or a second session. Each is told once, by this start or a later one,
-    /// however many come at once; one from before this start is told at the first call.
-    pub fn refused_runs(&mut self) -> Vec<(BotId, String)> {
-        let each = self.running.iter_mut().flat_map(|r| {
-            let lines = r.refused.untold().into_iter();
-            lines.map(|why| (r.id.clone(), why)).collect::<Vec<_>>()
-        });
-        each.collect()
+    /// Gives `tell` what the launcher refused and was not told yet, each with its bot and why: a
+    /// run ended for what the engine sent, or a second session. Each is told once, by this start or
+    /// a later one, however many come at once; one from before this start is told at the first
+    /// call. The launcher's file of each goes only after `tell` returns, so one a service was
+    /// telling as it was killed is told again by the next.
+    pub fn refused_runs(&mut self, mut tell: impl FnMut(&BotId, &str)) {
+        for r in &mut self.running {
+            r.refused.untold(|why| tell(&r.id, why));
+        }
     }
 
     /// The broker: the owner's grants go through it.
@@ -779,10 +779,9 @@ where
             tokio::select! {
                 _ = look.tick() => {
                     // Off the runtime's workers: it reads a small folder for each bot.
-                    let refused = tokio::task::block_in_place(|| node.refused_runs());
-                    for (bot, why) in refused {
-                        say(&format!("bot {bot}: {why}"));
-                    }
+                    tokio::task::block_in_place(|| {
+                        node.refused_runs(|bot, why| say(&format!("bot {bot}: {why}")));
+                    });
                 }
                 _ = term.recv() => break,
                 _ = int.recv() => break,
