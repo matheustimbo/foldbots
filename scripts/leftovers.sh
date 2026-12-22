@@ -102,6 +102,8 @@ clean_lab() {
     sleep 0.3
     look
   done
+  # A test may leave a folder closed to all. This follows no link.
+  chmod -R u+rwX "$LAB" 2>/dev/null || true
   rm -rf "$LAB" "$OUT" "$BIN" || true
   look
 }

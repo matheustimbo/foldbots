@@ -37,6 +37,11 @@ const LEFT: &[(&str, &str, &str)] = &[
         "leftover mount",
     ),
     ("a-file", "touch \"$LAB/kept\"", "leftover files"),
+    (
+        "a-folder-no-one-may-enter",
+        "mkdir -p \"$LAB/x/y\"; chmod 000 \"$LAB/x/y\" \"$LAB/x\"",
+        "leftover files",
+    ),
 ];
 
 /// The end of a run says each thing the run left, fails for it and cleans it up. It waits for what
