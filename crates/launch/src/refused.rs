@@ -4,14 +4,16 @@
 //! it told, once it told it: one told again after a crash is better than one never told.
 //!
 //! At most [`KEPT`] stay while no one takes them, and a few more when several launchers write at
-//! once. To make room for one, the oldest refused session goes, since the next one refused says the
-//! same. Only when there is none does the oldest of the rest go: why a run ended is told nowhere
-//! else. A session refused when no session's place is left to take is only said on standard error.
+//! once. To make room for one, the oldest refused session goes whose reason a later one gives too,
+//! and the oldest of them all when each gives its own. Only when there is no refused session does the
+//! oldest of the rest go: why a run ended is told nowhere else. A session refused when no session's
+//! place is left to take is only said on standard error.
 //!
 //! The provider shares the launcher's standard error and can write the same words there. This
 //! folder it cannot reach: the jail never shows the launcher's folder. The reason holds no value of
 //! the engine's ([`crate::input`], [`crate::args`]).
 
+use std::collections::HashSet;
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
@@ -63,7 +65,7 @@ pub fn write(dir: &Path, what: What, reason: &str) -> Result<(), Error> {
         Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(fail(e)),
         _ => {}
     }
-    if !room(dir, what).map_err(fail)? {
+    if !room(dir, what, reason).map_err(fail)? {
         return Ok(());
     }
     let at = SystemTime::now()
@@ -107,20 +109,38 @@ fn publish(name: &Path, text: &[u8]) -> std::io::Result<()> {
     written
 }
 
-/// Makes room in `dir` for one more refusal of `what`, or says there is none for it.
-fn room(dir: &Path, what: What) -> std::io::Result<bool> {
+/// Makes room in `dir` for one more refusal of `what` for `reason`, or says there is none for it.
+fn room(dir: &Path, what: What, reason: &str) -> std::io::Result<bool> {
     let kept = names(dir)?;
     let over = (kept.len() + 1).saturating_sub(KEPT);
     if over == 0 {
         return Ok(true);
     }
-    let is_session = |path: &PathBuf| one(path).is_ok_and(|r| r.what == What::Session);
-    let (sessions, rest): (Vec<_>, Vec<_>) = kept.into_iter().partition(is_session);
+    let (mut sessions, mut rest) = (Vec::new(), Vec::new());
+    for path in kept {
+        match one(&path) {
+            Ok(record) if record.what == What::Session => sessions.push((path, record.reason)),
+            _ => rest.push(path),
+        }
+    }
     // More than one place is missing when others wrote at once.
     if what == What::Session && sessions.len() < over {
         return Ok(false);
     }
-    for path in sessions.into_iter().chain(rest).take(over) {
+    // From the newest: the first of each reason to come up is the last to have given it.
+    let mut given: HashSet<String> = HashSet::new();
+    if what == What::Session {
+        given.insert(reason.to_owned());
+    }
+    let (mut again, mut alone) = (Vec::new(), Vec::new());
+    for (path, reason) in sessions.into_iter().rev() {
+        match given.insert(reason) {
+            true => alone.push(path),
+            false => again.push(path),
+        }
+    }
+    let oldest = again.into_iter().rev().chain(alone.into_iter().rev());
+    for path in oldest.chain(rest).take(over) {
         let _ = std::fs::remove_file(path);
     }
     Ok(true)
@@ -310,6 +330,28 @@ mod tests {
             assert_eq!(kept(What::Run), KEPT);
         }
         assert_eq!(records(&dir)[0].reason, "the oldest of all");
+    }
+
+    /// A session may be refused for one reason once and for another many times after: the owner
+    /// reads of both.
+    #[test]
+    fn a_reason_goes_only_when_a_later_refusal_says_the_same() {
+        let lab = tempfile::tempdir().unwrap();
+        let dir = lab.path().join("refused");
+        let of = |reason: &str| records(&dir).iter().filter(|r| r.reason == reason).count();
+        write(&dir, What::Session, "still mounted").unwrap();
+        for _ in 0..KEPT + 5 {
+            write(&dir, What::Session, "another one is open").unwrap();
+        }
+        assert_eq!((of("still mounted"), of("another one is open")), (1, 63));
+        // Said again, the later one is enough.
+        write(&dir, What::Session, "still mounted").unwrap();
+        assert_eq!((of("still mounted"), of("another one is open")), (1, 63));
+        // A run takes the place of any session.
+        for _ in 0..KEPT {
+            write(&dir, What::Run, "a run").unwrap();
+        }
+        assert_eq!(of("a run"), KEPT);
     }
 
     #[test]
