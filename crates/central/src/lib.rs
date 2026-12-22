@@ -143,7 +143,9 @@
 //! A program can use that: it holds all 64 seats, breaks the contract on each, and reads nothing. A
 //! seat then comes back after 30 seconds, or 60 when the kernel has all that was due. With 64 that
 //! came back as soon as they could, for 100 seconds, an owner who tried ten times a second was let in
-//! twice at most, and was out for 57 seconds or more at a stretch. The service does not hurry these
+//! one to three times, and was out for 30 to 72 seconds at a stretch. Before these bounds it was 19
+//! to 35 times and 14 to 21 seconds, and cost the program about 2,200 connections where it now costs
+//! 256: the seat that is kept longer serves the program too. The service does not hurry these
 //! closes when the seats run out. The same program keeps every seat for good if it stays connected
 //! and answers the pings, so hurrying would stop no such program, and would cost a client on a slow
 //! line its reply.
@@ -209,7 +211,10 @@
 //!
 //! - A client that asks for one page and is busy before it reads is not closed for those that ask for
 //!   two: it goes only once it waited about four times as long as each of them, the half seconds
-//!   included. Beside connections that were all just made, that is 1.5 seconds.
+//!   included. Beside connections that were all just made, that is 1.5 seconds. This holds while the
+//!   usual size is two pages or more. Where most of what waits is in connections of one page, the
+//!   usual size is one page, those of two count as one, and the one that waited longer goes: the one
+//!   page after 1 second before the two after 0.9.
 //! - One that asks for more than the others is judged by its time alone, and not for how much more it
 //!   is.
 //! - The tabs of one browser share a key, and which key a connection has plays no part. So eight tabs
@@ -223,6 +228,18 @@
 //! closed as soon as others that hold as much go past the 64 MiB. One that asks for several pages at
 //! once goes too, when it is busy for longer than the others last. A client that is 8 MiB behind is
 //! closed however steadily it reads.
+//!
+//! Two cases were measured worse for an honest client than before these bounds, on a loaded machine:
+//!
+//! - A program can shape what waits so that the cap at the usual size shelters its own large and
+//!   recent connections, and the owner's are what is left. With 36 connections of one page that came
+//!   back every 1.2 seconds and 8 of three pages that read one every 0.3, an owner who paused a
+//!   second before reading lost 65 in 100 of the tabs, where it was 52. Without the cap those tabs
+//!   are spared, and a single tab with three pages waiting goes 79 times in 100.
+//! - A client that is cut is now reset, learns of it sooner, and comes back about 1.8 times as often.
+//!   That is more asked of the service, and so more cuts: of four tabs that each asked for four pages
+//!   beside 50 slow readers, 28 in 100 were cut where it was 7, and of one such tab 11 where it was 5.
+//!   With clients that come back no more than once in 30 seconds there is no difference.
 //!
 //! **The lowest rate this tolerates** follows from the client's own kernel. Once its buffer is full,
 //! it takes no byte more until the client emptied most of it, and nothing on the service's side can
