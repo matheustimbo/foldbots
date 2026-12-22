@@ -221,6 +221,12 @@ impl Tools {
         ];
         let root = host_root()?;
         for (what, tool) in tools {
+            if tool.is_dir() {
+                return Err(error!(
+                    "the tool {what} at {} is a folder, not a program",
+                    tool.display()
+                ));
+            }
             trusted_by(info, root, what, tool, places)?;
         }
         let tools: Vec<&Path> = tools.iter().map(|(_, tool)| *tool).collect();
@@ -297,8 +303,11 @@ fn apart_on_disk(info: &[u8], what: &str, path: &Path, places: &[PathBuf]) -> Re
     Ok(())
 }
 
-#[cfg(test)]
-fn trusted(what: &str, tool: &Path, places: &[PathBuf]) -> Result<(), Error> {
+/// `tool` against the rules of this module, by this process's own mount namespace: named as it
+/// resolves, apart from every place by path and on disk, it and every folder above it of root's
+/// or this user's and closed to others' writes, and a file of this user's with one name. Other
+/// crates judge their own programs and files with it.
+pub fn trusted(what: &str, tool: &Path, places: &[PathBuf]) -> Result<(), Error> {
     trusted_by(
         &crate::mounts::own_mountinfo()?,
         host_root()?,
@@ -356,7 +365,8 @@ fn trusted_by(
         }
     }
     let meta = std::fs::metadata(tool).map_err(|e| error!("the tool {what}: {e}"))?;
-    if meta.uid() == me && meta.nlink() > 1 {
+    // A folder's link count is its subfolders' too: the rule is for files.
+    if meta.uid() == me && !meta.is_dir() && meta.nlink() > 1 {
         return Err(error!(
             "the tool {what} at {} has another name, a hard link, through which it can be \
              changed wherever that name lives",

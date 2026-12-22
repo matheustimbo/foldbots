@@ -538,3 +538,213 @@ async fn hang_ups_never_leave_more_t3_processes_than_the_bound() {
         .count();
     assert!(busy > 0, "the bound never held a call back");
 }
+
+/// T3 Code's settings as it writes them: an owner's instance in an odd key order, with `null`
+/// fields, a 20-digit integer, a field of a type the adapter's own type would refuse (`enabled`
+/// as a string) and spacing of its own; a bot's instance a node registered earlier; and one named
+/// for a bot with no binary.
+const SETTINGS: &str = r#"{"providerInstances":{"claudeAgent_owner":{"zeta":null,"enabled":"yes","driver":"claudeAgent", "count":12345678901234567890123,"config":{"launchArgs":{"nested":[true,null,1.5]},"binaryPath":"/usr/bin/claude","homePath":null}},"claudeAgent_foldbots_blue":{"driver":"claudeAgent","enabled":true,"config":{"binaryPath":"/srv/run/blue/provider"}},"claudeAgent_foldbots_nobinary":{"driver":"claudeAgent","enabled":true}},"other":1}"#;
+
+/// A socket that answers `server.getSettings` with `settings`, written as is, and records each
+/// `server.updateSettings` request as the text the adapter sent. `refuse` fails each write.
+async fn settings_socket(settings: &'static str, refuse: bool) -> (T3Client, Asked) {
+    use futures_util::StreamExt;
+    let writes = Asked::default();
+    let seen = writes.clone();
+    let endpoint = with_socket(move |mut ws| {
+        let seen = seen.clone();
+        async move {
+            while let Some(Ok(message)) = ws.next().await {
+                let tokio_tungstenite::tungstenite::Message::Text(text) = message else {
+                    continue;
+                };
+                let frame: Value = serde_json::from_str(&text).unwrap_or_default();
+                if frame["_tag"] != "Request" {
+                    continue;
+                }
+                let id = frame["id"].as_str().unwrap_or_default().to_owned();
+                let tag = frame["tag"].as_str().unwrap_or_default().to_owned();
+                let exit = match tag.as_str() {
+                    "server.getSettings" => format!(r#"{{"_tag":"Success","value":{settings}}}"#),
+                    "server.updateSettings" if refuse => {
+                        r#"{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"Refused"}}]}"#
+                            .to_owned()
+                    }
+                    _ => r#"{"_tag":"Success","value":{"providerInstances":{}}}"#.to_owned(),
+                };
+                if tag == "server.updateSettings" {
+                    seen.0
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push((tag, Value::String(text.to_string())));
+                }
+                let reply = format!(r#"{{"_tag":"Exit","requestId":"{id}","exit":{exit}}}"#);
+                send_text(&mut ws, &reply).await;
+            }
+        }
+    })
+    .await;
+    let client = T3Client::connect(&endpoint, &token())
+        .await
+        .expect("connect");
+    (client, writes)
+}
+
+/// An engine over [`settings_socket`], with the text of each settings write it sends.
+async fn settings_lab(refuse: bool) -> (T3Engine, Asked, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (client, writes) = settings_socket(SETTINGS, refuse).await;
+    let engine = T3Engine::new(client, stand_in(dir.path()), HashMap::new());
+    (engine, writes, dir)
+}
+
+/// The text of each settings write.
+fn writes(asked: &Asked) -> Vec<String> {
+    asked
+        .all()
+        .into_iter()
+        .map(|(_, text)| text.as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// What the one settings write in `asked` sends.
+fn the_write(asked: &Asked) -> Value {
+    let sent = writes(asked);
+    let [write] = sent.as_slice() else {
+        panic!("one write: {sent:?}");
+    };
+    let frame: Value = serde_json::from_str(write).expect("a frame");
+    frame["payload"].clone()
+}
+
+/// The bot's instance as the engine writes it.
+fn written(program: &str) -> Value {
+    json!({ "driver": "claudeAgent", "enabled": true, "config": { "binaryPath": program } })
+}
+
+fn start(program: &str) -> broker::ProviderStart {
+    broker::ProviderStart {
+        program: PathBuf::from(program),
+    }
+}
+
+/// Registering sends the bot's instance alone. The owner's instance and the other bots' are not in
+/// the write, so nothing of them can change. The bot's is created, so T3 Code refuses it if
+/// someone took the name after the read.
+#[tokio::test(flavor = "multi_thread")]
+async fn registering_sends_the_bots_instance_alone() {
+    use broker::Provision;
+    let (engine, asked, _dir) = settings_lab(false).await;
+    engine
+        .register(&BotId::new("green"), &start("/srv/run/green/provider"))
+        .await
+        .expect("registered");
+    assert_eq!(
+        the_write(&asked),
+        json!({ "patch": {}, "providerInstanceMutation": {
+            "operation": "create",
+            "instanceId": "claudeAgent_foldbots_green",
+            "instance": written("/srv/run/green/provider") } })
+    );
+}
+
+/// An instance under the bot's name that starts another program, or names none, is not this
+/// node's: registering fails, writes nothing, and the instance stays. The node's own instance
+/// is replaced.
+#[tokio::test(flavor = "multi_thread")]
+async fn registering_never_overwrites_an_instance_it_cannot_prove_its_own() {
+    use broker::Provision;
+    for (bot, program) in [
+        ("blue", "/srv/other-run/blue/provider"),
+        ("nobinary", "/srv/run/nobinary/provider"),
+    ] {
+        let (engine, asked, _dir) = settings_lab(false).await;
+        assert_eq!(
+            engine.register(&BotId::new(bot), &start(program)).await,
+            Err(EngineError),
+            "{bot}"
+        );
+        assert!(writes(&asked).is_empty(), "{bot} wrote");
+    }
+    let (engine, asked, _dir) = settings_lab(false).await;
+    engine
+        .register(&BotId::new("blue"), &start("/srv/run/blue/provider"))
+        .await
+        .expect("its own, again");
+    assert_eq!(
+        the_write(&asked),
+        json!({ "patch": {}, "providerInstanceMutation": {
+            "operation": "upsert",
+            "instanceId": "claudeAgent_foldbots_blue",
+            "instance": written("/srv/run/blue/provider") } })
+    );
+}
+
+/// The registrations are the instances named for a bot, each with its binary, empty when it
+/// names none; an owner's instance of any shape fails nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_registrations_are_the_bots_instances_with_their_program() {
+    use broker::Provision;
+    let (engine, _asked, _dir) = settings_lab(false).await;
+    let listed = engine.registered().await.expect("listed");
+    let shown: Vec<(&str, &Path)> = listed
+        .iter()
+        .map(|(bot, start)| (bot.as_str(), start.program.as_path()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("blue", Path::new("/srv/run/blue/provider")),
+            ("nobinary", Path::new(""))
+        ]
+    );
+}
+
+/// Withdrawing names the bot's instance alone, and only when it starts the program named. Another
+/// program's stays and fails the call. A bot with no instance writes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn withdrawing_removes_the_bots_own_instance_alone() {
+    use broker::Provision;
+    let (engine, asked, _dir) = settings_lab(false).await;
+    engine
+        .unregister(&BotId::new("blue"), &start("/srv/run/blue/provider"))
+        .await
+        .expect("withdrawn");
+    assert_eq!(
+        the_write(&asked),
+        json!({ "patch": {}, "providerInstanceMutation": {
+            "operation": "remove", "instanceId": "claudeAgent_foldbots_blue" } })
+    );
+
+    let (engine, asked, _dir) = settings_lab(false).await;
+    assert_eq!(
+        engine
+            .unregister(&BotId::new("blue"), &start("/srv/other/blue/provider"))
+            .await,
+        Err(EngineError)
+    );
+    engine
+        .unregister(&BotId::new("green"), &start("/srv/run/green/provider"))
+        .await
+        .expect("nothing to withdraw");
+    assert!(writes(&asked).is_empty());
+}
+
+/// A write T3 Code refuses fails the registration and the withdrawal.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_write_fails_registration_and_withdrawal() {
+    use broker::Provision;
+    let (engine, _asked, _dir) = settings_lab(true).await;
+    assert_eq!(
+        engine
+            .register(&BotId::new("green"), &start("/srv/run/green/provider"))
+            .await,
+        Err(EngineError)
+    );
+    assert_eq!(
+        engine
+            .unregister(&BotId::new("blue"), &start("/srv/run/blue/provider"))
+            .await,
+        Err(EngineError)
+    );
+}

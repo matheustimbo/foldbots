@@ -1581,6 +1581,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "service"
+version = "0.0.0"
+dependencies = [
+ "broker",
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "jail",
+ "launch",
+ "node",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "sha1"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1743,6 +1763,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "service",
  "tempfile",
  "thiserror",
  "tokio",

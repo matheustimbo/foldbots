@@ -1,0 +1,1107 @@
+//! The node's configuration: one JSON file the owner writes, read once at start.
+//!
+//! ```json
+//! {
+//!   "format": 1,
+//!   "run": "/home/owner/.local/state/foldbots/run",
+//!   "launcher": "/usr/local/bin/foldbots-launch",
+//!   "policy": "/home/owner/.config/foldbots/policy.json",
+//!   "upstream": {
+//!     "origin": "https://api.anthropic.com",
+//!     "credential": "/home/owner/.config/foldbots/model-key",
+//!     "kind": "x-api-key"
+//!   },
+//!   "bots": [
+//!     {
+//!       "id": "green",
+//!       "provider": "claude-code",
+//!       "socket_dir": "/home/owner/.local/state/foldbots/exits/green",
+//!       "launch": { "project": "...", "private": "...", "state": "...", "tools": {}, "...": "..." }
+//!     }
+//!   ],
+//!   "engine": { }
+//! }
+//! ```
+//!
+//! - `run` is the service's own folder: per bot, the launcher settings it writes and the program
+//!   the engine runs in place of the provider. Mode `0700`, this user's.
+//! - `launch` is a bot's launcher settings ([`launch::settings::Settings`]) less the fields the
+//!   service owns: `socket`, `port` and `strip_mcp_servers`. The service reads every other field
+//!   into a typed value and checks it ([`Launch`]); it never hands the launcher a field it did
+//!   not read. Who checks each field:
+//!   - `project`, `private`, `state`, `read_only`: a bot's places, here.
+//!   - `home`: an owner's path with its own rule ([`OwnerKind::Home`]), here.
+//!   - `tools.*`: owner's programs, here; the launcher judges them again at each start.
+//!   - `env`: here, by name against [`crate::OWNER_VARIABLES`], and by the jail's own rule
+//!     ([`jail::check_env`]) with a bound on each value and no line break.
+//!   - `inside`, `provider`: paths inside the jail, spelled plainly here
+//!     ([`jail::lexically_normal`]); the jail judges the rest.
+//!   - `path`: the launcher's own rule ([`launch::tools::check_path`]), here.
+//!   - `protect`: the launcher.
+//!   - `label`: here, no NUL and no line break.
+//!
+//!   The launcher and the jail judge the settings whole twice: before the bot registers, when the
+//!   service runs their checks on the file it wrote ([`launch::run::check`]), and at each start
+//!   of the provider.
+//! - `engine` is the engine's own section, which the engine reads with its own rules, its paths
+//!   through [`Owner::check`].
+//!
+//! The file holds no credential, only the path of one. It is read like the launcher reads its
+//! settings, and stricter: a regular file of this user, not a link, closed to group and others,
+//! at most [`MAX_CONFIG_FILE`] bytes, every field known, every path absolute.
+//!
+//! # Two kinds of path
+//!
+//! Every path the service names on the host is the owner's or a bot's.
+//!
+//! - **A bot's places**: its socket folder, launcher folder, state, project and read-only paths.
+//!   Each is named as it resolves, with no link in any part. Two bots share none of them, a read-
+//!   only path with another read-only path aside; within one bot they are apart from each other,
+//!   again but for two read-only paths, which may meet (one install of the provider and a folder
+//!   of it). Two bots never share a project: a shared work tree lets one bot plant scripts, hooks
+//!   and settings the other runs in its own jail, with its own identity. Each bot works on its own
+//!   checkout.
+//! - **The owner's paths** ([`OwnerPath`], made only by [`Owner::check`]): `run`, `launcher`,
+//!   `policy`, the credential, `upstream.extra_root`, this file, every bot's `launch.tools` and
+//!   `launch.home`, and the paths of the engine's section (`cli`, `session`, `base_dir`). Each is
+//!   named as it resolves, byte for byte; it and every folder above it belong to this user or
+//!   root and are closed to others' writes, as the launcher judges its own tools
+//!   ([`launch::tools::trusted`]); the folder that holds it is closed to others' writes even
+//!   with the sticky bit, so no other user can rename in it or plant a name there after the
+//!   check; a file of this user's has one name; none sits on, or holds, an overlay or FUSE
+//!   mount; and it is apart from every place of every bot, both ways. A home is judged by a rule
+//!   of its own: never at or below a bot's place, while a bot's place may sit below it, and never
+//!   on an overlay or FUSE mount, while it may hold one, as homes do. A home its group can write
+//!   (mode `0775`) refuses the bot, on purpose: whoever writes there changes the owner's git.
+//!
+//! "Apart" is judged on disk, never by comparing path strings alone: by the device and inode of
+//! each folder above a path, and by `mountinfo`, which sees the folder a bind mount shows: two
+//! paths are apart when neither shows the other's subtree, and when no mount at or below one
+//! shows the same subtree as a mount at or below the other ([`launch::mounts`]). A place or an
+//! owner's path on an overlay, FUSE or eCryptfs mount, or holding one, is refused: such a mount shows
+//! folders of another, a lower or upper folder or a program's, which neither device numbers nor
+//! `mountinfo` tie back to it. The filter's mount at a bot's launcher folder is not a place: the
+//! launcher makes it at each start, in its own mount namespace, after this check; the place is
+//! the launcher folder, which is checked.
+//!
+//! What fails here falls in two kinds. A file that cannot be read or parsed, an owner's path every
+//! bot shares that fails its check, or two bots that share a place, refuse the whole file
+//! ([`ConfigError`]): which bot is right is the owner's to say. A bot whose own places are not
+//! named as they resolve or are not apart from each other, whose settings or tools fail their
+//! check, or whose provider is not supported confined, is refused alone ([`Refusal`]) and the
+//! others run.
+//!
+//! A bot refused alone keeps its places: its provider from an earlier run may still be alive. So
+//! every bot's places are read and compared before anything else of a bot is judged, and every
+//! owner's path is checked against them too. A place named through a link is compared where the
+//! link leads, one that does not exist yet where it would be. One that cannot be compared (missing
+//! from `launch`, no absolute path, a link that leads nowhere) refuses the whole file. A refused
+//! bot's place on an overlay, FUSE or eCryptfs mount is compared by its path and that mount alone:
+//! what the mount takes from another folder is not seen.
+
+use std::collections::HashSet;
+use std::fs::OpenOptions;
+use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Component, Path, PathBuf};
+
+use node::{BotId, CredentialKind};
+use rustix::fs::OFlags;
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
+/// The one format this service reads.
+pub const CONFIG_FORMAT: u64 = 1;
+
+/// A configuration file over this many bytes is not read.
+pub const MAX_CONFIG_FILE: u64 = 1 << 20;
+
+/// The most bytes a bot's id may have. It names the bot's folder in `run` and its git namespace,
+/// as the broker's policy does (`broker::git::MAX_BOT_NAME`).
+pub const MAX_BOT_ID: usize = 32;
+
+/// The launcher settings the service writes itself. A bot's `launch` that names one is refused.
+pub const SERVICE_OWNED: [&str; 3] = ["socket", "port", "strip_mcp_servers"];
+
+/// The provider kinds a confined bot may run, by the name the configuration gives them.
+///
+/// Only one: a provider that takes the engine's tool servers in a `--mcp-config` argument, which
+/// the launcher strips before the provider starts. The launcher's end-to-end suite drives that
+/// form with a synthetic token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderKind {
+    /// `claude-code`: Anthropic's command-line agent. Its MCP servers come in `--mcp-config`, its
+    /// model API in `ANTHROPIC_BASE_URL`.
+    ClaudeCode,
+}
+
+impl ProviderKind {
+    fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "claude-code" => Ok(Self::ClaudeCode),
+            other => Err(format!(
+                "the provider kind {other:?} is not supported for a confined bot. The engine hands \
+                 each provider a token for its own tool server, and that token is treated as \
+                 reaching everything: only a provider that takes it in a --mcp-config argument, \
+                 which the launcher strips, can run confined. One that takes it on standard \
+                 input, in a file or in its environment would hand it to the bot. Supported: \
+                 \"claude-code\""
+            )),
+        }
+    }
+}
+
+/// The whole file is refused.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ConfigError(pub String);
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+/// One bot is refused, and the others run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub bot: String,
+    pub reason: String,
+}
+
+/// What an owner's path must be, besides what every owner's path is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnerKind {
+    /// A program run outside every jail.
+    Program,
+    /// A folder.
+    Folder,
+    /// A regular file of this user's that others may read and never write: at most mode `0644`.
+    File,
+    /// A regular file of this user's closed to everyone else: at most mode `0600`.
+    Secret,
+    /// The owner's home, which the owner's git reads its settings from outside every jail: a
+    /// folder, never at or below a bot's place. A bot's place may sit below it.
+    Home,
+}
+
+/// A path of the owner's, checked. [`Owner::check`] is the only way to make one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnerPath(PathBuf);
+
+impl OwnerPath {
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for OwnerPath {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// Every place of every bot in the file, against which an owner's path is checked.
+#[derive(Clone, Debug)]
+pub struct Owner {
+    places: Vec<Place>,
+}
+
+#[derive(Clone, Debug)]
+struct Place {
+    bot: String,
+    role: Role,
+    path: PathBuf,
+}
+
+impl Owner {
+    /// `path` as an owner's path of `kind`, or why not. `field` names it in the answer.
+    pub fn check(&self, field: &str, path: &Path, kind: OwnerKind) -> Result<OwnerPath, String> {
+        let fail = |what: String| format!("{field} {}: {what}", path.display());
+        if !path.is_absolute() {
+            return Err(fail("is not an absolute path".into()));
+        }
+        jail::canonical(path, "owner's path")
+            .map_err(|e| fail(format!("must be named as it resolves, byte for byte: {e}")))?;
+        let parent = path.parent().unwrap_or(path);
+        let held = std::fs::symlink_metadata(parent).map_err(|e| fail(e.to_string()))?;
+        if held.mode() & 0o022 != 0 {
+            return Err(fail(format!(
+                "its folder {} is one others can write or rename in, the sticky bit or not: \
+                 another user could put another file in its place after this check",
+                parent.display()
+            )));
+        }
+        let places: Vec<PathBuf> = self.places.iter().map(|p| p.path.clone()).collect();
+        // A home holds bots' places by design; its own rule is below.
+        let against: &[PathBuf] = if kind == OwnerKind::Home {
+            &[]
+        } else {
+            &places
+        };
+        launch::tools::trusted(field, path, against).map_err(|e| fail(e.0))?;
+        let meta = std::fs::metadata(path).map_err(|e| fail(e.to_string()))?;
+        let mine = meta.uid() == rustix::process::geteuid().as_raw();
+        let wrong = match kind {
+            OwnerKind::Program => (!meta.is_file()).then_some("must be a regular file"),
+            OwnerKind::Folder | OwnerKind::Home => (!meta.is_dir()).then_some("must be a folder"),
+            OwnerKind::File => (!meta.is_file() || !mine || meta.mode() & 0o7133 != 0)
+                .then_some("must be a regular file of this user's, at most mode 0644"),
+            OwnerKind::Secret => (!meta.is_file() || !mine || meta.mode() & 0o7177 != 0)
+                .then_some("must be a regular file of this user's, at most mode 0600"),
+        };
+        if let Some(wrong) = wrong {
+            return Err(fail(wrong.into()));
+        }
+        let info = mountinfo().map_err(|e| fail(e.0))?;
+        let layered = if kind == OwnerKind::Home {
+            launch::mounts::layered(&info, path).map(|kind| (path.to_owned(), kind))
+        } else {
+            layered_at_or_below(&info, path)
+        };
+        if let Some((at, kind)) = layered {
+            return Err(fail(format!(
+                "{} is on a mount of type {kind}, whose files another folder or a program supplies",
+                at.display()
+            )));
+        }
+        for place in &self.places {
+            let kept = if kind == OwnerKind::Home {
+                not_at_or_below(&info, path, &place.path)
+            } else {
+                apart(&info, path, &place.path)
+            };
+            if !kept.map_err(fail)? {
+                let how = if kind == OwnerKind::Home {
+                    "is or is held by"
+                } else {
+                    "is, holds or is held by"
+                };
+                return Err(fail(format!(
+                    "{how} bot {}'s {} {} on disk",
+                    place.bot,
+                    place.role.name(),
+                    place.path.display()
+                )));
+            }
+        }
+        Ok(OwnerPath(path.to_owned()))
+    }
+}
+
+/// The policy file, checked at load, with what it was then: every later read judges the open
+/// file against it ([`PolicyFile::open`]).
+#[derive(Clone, Debug)]
+pub struct PolicyFile {
+    path: OwnerPath,
+    stamp: Stamp,
+}
+
+/// What a file is, by its descriptor or its path: owner, mode, link count, type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    uid: u32,
+    mode: u32,
+    links: u64,
+}
+
+impl Stamp {
+    fn of(meta: &std::fs::Metadata) -> Stamp {
+        Stamp {
+            uid: meta.uid(),
+            mode: meta.mode(),
+            links: meta.nlink(),
+        }
+    }
+}
+
+impl PolicyFile {
+    pub fn path(&self) -> &Path {
+        self.path.path()
+    }
+
+    /// The policy file, opened without following a link and judged by its descriptor: the same
+    /// owner, mode, link count and file type as at load, or refused. The broker then reads that
+    /// descriptor, so the file judged is the file read. A file another user planted after the
+    /// owner's was removed, or one made writable to others since, is refused.
+    pub fn open(&self) -> Result<std::fs::File, String> {
+        let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(flags.bits() as i32)
+            .open(self.path())
+            .map_err(|e| format!("cannot open it: {e}"))?;
+        let meta = file
+            .metadata()
+            .map_err(|e| format!("cannot read it: {e}"))?;
+        let now = Stamp::of(&meta);
+        if now != self.stamp {
+            return Err(format!(
+                "it is not the file checked at start: owner {} mode {:o} links {}, then owner {} \
+                 mode {:o} links {}",
+                now.uid, now.mode, now.links, self.stamp.uid, self.stamp.mode, self.stamp.links
+            ));
+        }
+        Ok(file)
+    }
+}
+
+/// The node's configuration, checked.
+#[derive(Debug)]
+pub struct Config {
+    /// This file.
+    pub file: OwnerPath,
+    /// The service's own folder.
+    pub run: OwnerPath,
+    pub launcher: OwnerPath,
+    pub policy: PolicyFile,
+    pub upstream: UpstreamConfig,
+    /// The bots that passed every check here, in the file's order.
+    pub bots: Vec<BotConfig>,
+    /// The bots refused alone.
+    pub refused: Vec<Refusal>,
+    pub engine: Value,
+    /// Every bot's places: the engine checks its own paths with it.
+    pub owner: Owner,
+}
+
+#[derive(Clone, Debug)]
+pub struct UpstreamConfig {
+    pub origin: String,
+    /// The path of the credential, never the credential.
+    pub credential: OwnerPath,
+    pub kind: Kind,
+    /// One more root certificate the upstream's chain may end in.
+    pub extra_root: Option<OwnerPath>,
+}
+
+/// How the upstream takes the credential.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub enum Kind {
+    #[serde(rename = "x-api-key")]
+    ApiKey,
+    #[serde(rename = "bearer")]
+    Bearer,
+}
+
+impl From<Kind> for CredentialKind {
+    fn from(kind: Kind) -> Self {
+        match kind {
+            Kind::ApiKey => CredentialKind::ApiKey,
+            Kind::Bearer => CredentialKind::Bearer,
+        }
+    }
+}
+
+/// One bot, as the file names it, every field read and checked.
+#[derive(Clone, Debug)]
+pub struct BotConfig {
+    pub id: BotId,
+    pub provider: ProviderKind,
+    /// The exit's socket folder, named as it resolves.
+    pub socket_dir: PathBuf,
+    pub launch: Launch,
+}
+
+/// A bot's launcher settings, each field read into its own type and checked: what the service
+/// writes for the launcher, with the fields it owns ([`SERVICE_OWNED`]).
+#[derive(Clone, Debug)]
+pub struct Launch {
+    pub project: PathBuf,
+    pub inside: Option<PathBuf>,
+    pub private: PathBuf,
+    pub state: PathBuf,
+    pub home: OwnerPath,
+    pub read_only: Vec<PathBuf>,
+    pub env: Vec<(String, String)>,
+    pub provider: PathBuf,
+    pub protect: Vec<String>,
+    pub path: Option<Vec<PathBuf>>,
+    pub label: Option<String>,
+    /// The programs the launcher runs, by their name in `launch.tools` ([`TOOLS`]).
+    pub tools: Vec<(&'static str, OwnerPath)>,
+}
+
+/// The most bytes the value of one variable of `launch.env` may hold.
+pub const MAX_ENV_VALUE: usize = 4096;
+
+/// The fields of `launch.tools`, as [`launch::settings::Tools`] names them.
+pub const TOOLS: [&str; 5] = ["bwrap", "gitfilter", "entry", "git", "fusermount"];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    format: u64,
+    run: PathBuf,
+    launcher: PathBuf,
+    policy: PathBuf,
+    upstream: UpstreamFile,
+    bots: Vec<BotFile>,
+    #[serde(default)]
+    engine: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpstreamFile {
+    origin: String,
+    credential: PathBuf,
+    kind: Kind,
+    #[serde(default)]
+    extra_root: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BotFile {
+    id: String,
+    provider: String,
+    socket_dir: PathBuf,
+    launch: Map<String, Value>,
+}
+
+/// `launch` as the file holds it: every field of [`launch::settings::Settings`] but those of
+/// [`SERVICE_OWNED`], and no other. A test holds the two lists equal, so a field the launcher
+/// gains fails it until the service reads that field too.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LaunchFile {
+    project: PathBuf,
+    #[serde(default)]
+    inside: Option<PathBuf>,
+    private: PathBuf,
+    state: PathBuf,
+    home: PathBuf,
+    #[serde(default)]
+    read_only: Vec<PathBuf>,
+    #[serde(default)]
+    env: Vec<Value>,
+    provider: PathBuf,
+    #[serde(default)]
+    protect: Vec<String>,
+    #[serde(default)]
+    path: Option<Vec<PathBuf>>,
+    #[serde(default)]
+    label: Option<String>,
+    tools: launch::settings::Tools,
+}
+
+/// The places a bot's `launch` names, read before and apart from the rest of it: a bot whose other
+/// settings do not read still has its places compared.
+#[derive(Deserialize)]
+struct PlacesFile {
+    project: PathBuf,
+    private: PathBuf,
+    state: PathBuf,
+    #[serde(default)]
+    read_only: Vec<PathBuf>,
+}
+
+/// What a place is to its bot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    /// The exit's socket folder.
+    Socket,
+    /// The launcher's folder: the bot's git directory, the mount point, the lock.
+    Private,
+    /// The bot's state folder, which it writes.
+    State,
+    /// The owner's project, which the bot writes through the filter.
+    Project,
+    /// A folder or file the jail shows read-only.
+    ReadOnly,
+}
+
+impl Role {
+    fn name(self) -> &'static str {
+        match self {
+            Role::Socket => "socket folder",
+            Role::Private => "launcher folder",
+            Role::State => "state folder",
+            Role::Project => "project",
+            Role::ReadOnly => "read-only path",
+        }
+    }
+}
+
+/// Whether two places, of one bot or of two, must be apart: all but two read-only paths.
+fn kept_apart(a: Role, b: Role) -> bool {
+    !(a == Role::ReadOnly && b == Role::ReadOnly)
+}
+
+/// A bot that passed its own checks.
+struct Placed {
+    id: BotId,
+    provider: ProviderKind,
+    socket_dir: PathBuf,
+    launch: LaunchFile,
+    env: Vec<(String, String)>,
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Config, ConfigError> {
+        let text = read_private(path)?;
+        let file: File = serde_json::from_slice(&text)
+            .map_err(|e| ConfigError(format!("{} is not valid: {e}", path.display())))?;
+        if file.format != CONFIG_FORMAT {
+            return Err(ConfigError(format!(
+                "{} has format {}; this service reads format {CONFIG_FORMAT}",
+                path.display(),
+                file.format
+            )));
+        }
+        let mut absolute = vec![
+            ("run", &file.run),
+            ("launcher", &file.launcher),
+            ("policy", &file.policy),
+            ("upstream.credential", &file.upstream.credential),
+        ];
+        absolute.extend(
+            file.upstream
+                .extra_root
+                .iter()
+                .map(|p| ("upstream.extra_root", p)),
+        );
+        absolute.extend(file.bots.iter().map(|b| ("socket_dir", &b.socket_dir)));
+        for (field, path) in absolute {
+            if !path.is_absolute() {
+                return Err(ConfigError(format!(
+                    "{field} {} is not an absolute path",
+                    path.display()
+                )));
+            }
+        }
+        let info = mountinfo()?;
+
+        // Every bot's places, compared before anything else of any bot is judged: a bot refused
+        // below may still have a provider of an earlier run alive in them.
+        let mut ids = HashSet::new();
+        let mut places = Vec::new();
+        for bot in &file.bots {
+            check_id(&bot.id)?;
+            if !ids.insert(bot.id.to_ascii_lowercase()) {
+                return Err(ConfigError(format!(
+                    "two bots are named {:?}, in this or another letter case",
+                    bot.id
+                )));
+            }
+            if let Some(field) = SERVICE_OWNED.iter().find(|f| bot.launch.contains_key(**f)) {
+                return Err(ConfigError(format!(
+                    "bot {}: launch names {field:?}, which the service writes itself",
+                    bot.id
+                )));
+            }
+            places.extend(declared(bot)?);
+        }
+        apart_bots(&info, &places)?;
+        let owner = Owner { places };
+
+        let mut placed = Vec::new();
+        let mut refused = Vec::new();
+        for bot in file.bots {
+            match place(&info, bot) {
+                Ok(bot) => placed.push(bot),
+                Err(refusal) => refused.push(refusal),
+            }
+        }
+        let shared =
+            |field: &str, path: &Path, kind| owner.check(field, path, kind).map_err(ConfigError);
+        let config_file = std::path::absolute(path)
+            .map_err(|e| ConfigError(format!("{}: {e}", path.display())))?;
+        let config_file = shared("the configuration", &config_file, OwnerKind::Secret)?;
+        let run = shared("run", &file.run, OwnerKind::Folder)?;
+        private_folder(run.path())?;
+        let upstream = UpstreamConfig {
+            origin: file.upstream.origin,
+            credential: shared(
+                "upstream.credential",
+                &file.upstream.credential,
+                OwnerKind::Secret,
+            )?,
+            kind: file.upstream.kind,
+            extra_root: file
+                .upstream
+                .extra_root
+                .map(|root| shared("upstream.extra_root", &root, OwnerKind::File))
+                .transpose()?,
+        };
+        let launcher = shared("launcher", &file.launcher, OwnerKind::Program)?;
+        let policy = shared("policy", &file.policy, OwnerKind::File)?;
+        let stamp = std::fs::symlink_metadata(policy.path())
+            .map(|meta| Stamp::of(&meta))
+            .map_err(|e| ConfigError(format!("policy {}: {e}", policy.path().display())))?;
+        let policy = PolicyFile {
+            path: policy,
+            stamp,
+        };
+
+        let mut bots = Vec::new();
+        for bot in placed {
+            let id = bot.id.to_string();
+            match owners_of(&owner, bot) {
+                Ok(bot) => bots.push(bot),
+                Err(reason) => refused.push(Refusal { bot: id, reason }),
+            }
+        }
+        Ok(Config {
+            file: config_file,
+            run,
+            launcher,
+            policy,
+            upstream,
+            bots,
+            refused,
+            engine: file.engine,
+            owner,
+        })
+    }
+}
+
+/// A bot whose places passed, with its home and its tools checked as owner's paths.
+fn owners_of(owner: &Owner, bot: Placed) -> Result<BotConfig, String> {
+    let file = bot.launch;
+    let home = owner.check("launch.home", &file.home, OwnerKind::Home)?;
+    let named = |name: &str| match name {
+        "bwrap" => Some(&file.tools.bwrap),
+        "gitfilter" => Some(&file.tools.gitfilter),
+        "entry" => Some(&file.tools.entry),
+        "git" => Some(&file.tools.git),
+        "fusermount" => file.tools.fusermount.as_ref(),
+        _ => None,
+    };
+    let tools = TOOLS
+        .into_iter()
+        .filter_map(|name| named(name).map(|path| (name, path)))
+        .map(|(name, path)| {
+            owner
+                .check(&format!("launch.tools.{name}"), path, OwnerKind::Program)
+                .map(|checked| (name, checked))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(BotConfig {
+        id: bot.id,
+        provider: bot.provider,
+        socket_dir: bot.socket_dir,
+        launch: Launch {
+            project: file.project,
+            inside: file.inside,
+            private: file.private,
+            state: file.state,
+            home,
+            read_only: file.read_only,
+            env: bot.env,
+            provider: file.provider,
+            protect: file.protect,
+            path: file.path,
+            label: file.label,
+            tools,
+        },
+    })
+}
+
+fn mountinfo() -> Result<Vec<u8>, ConfigError> {
+    launch::mounts::own_mountinfo().map_err(|e| ConfigError(e.0))
+}
+
+/// `path` and the mount points below it.
+fn points(info: &[u8], path: &Path) -> Vec<PathBuf> {
+    let mut all = vec![path.to_owned()];
+    all.extend(
+        launch::mounts::points_within(info, path)
+            .into_iter()
+            .filter(|point| point != path),
+    );
+    all
+}
+
+/// The first of `path` and the mounts below it that is on an overlay or FUSE mount, with its
+/// filesystem type.
+fn layered_at_or_below(info: &[u8], path: &Path) -> Option<(PathBuf, String)> {
+    points(info, path)
+        .into_iter()
+        .find_map(|at| launch::mounts::layered(info, &at).map(|kind| (at, kind)))
+}
+
+/// Whether `a` and `b` are apart on disk: neither is the other or holds it, by the device and
+/// inode of each folder above each of them, by `mountinfo`'s view of where each lives, and no
+/// mount at or below one shows the same subtree as one at or below the other.
+fn apart(info: &[u8], a: &Path, b: &Path) -> Result<bool, String> {
+    if within(a, b) || within(b, a) {
+        return Ok(false);
+    }
+    let nested =
+        |x: &Path, y: &Path| launch::mounts::one_inside_the_other(info, x, y).map_err(|e| e.0);
+    if nested(a, b)? {
+        return Ok(false);
+    }
+    for x in points(info, a) {
+        for y in points(info, b) {
+            if (x.as_path(), y.as_path()) != (a, b) && nested(&x, &y)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Whether `home` is apart from `place` the one way a home must be: not the place nor below it,
+/// by device and inode, and not at or below what the place or a mount below it shows.
+fn not_at_or_below(info: &[u8], home: &Path, place: &Path) -> Result<bool, String> {
+    if within(home, place) {
+        return Ok(false);
+    }
+    for at in points(info, place) {
+        if launch::mounts::at_or_below(info, home, &at).map_err(|e| e.0)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether `a` or a folder above it is `b`, by device and inode.
+fn within(a: &Path, b: &Path) -> bool {
+    let Ok(b) = std::fs::metadata(b) else {
+        return false;
+    };
+    a.ancestors()
+        .any(|at| std::fs::metadata(at).is_ok_and(|m| (m.dev(), m.ino()) == (b.dev(), b.ino())))
+}
+
+/// The file's bytes, if it is a regular file of this user, not a link, closed to group and
+/// others, and within [`MAX_CONFIG_FILE`].
+fn read_private(path: &Path) -> Result<Vec<u8>, ConfigError> {
+    let fail = |what: String| ConfigError(format!("the configuration {}: {what}", path.display()));
+    // As the exit reads a credential: no link followed, no FIFO waited on, no terminal taken.
+    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(path)
+        .map_err(|e| fail(format!("cannot open it: {e}")))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| fail(format!("cannot read it: {e}")))?;
+    if !meta.file_type().is_file() {
+        return Err(fail("not a regular file".into()));
+    }
+    if meta.uid() != rustix::process::geteuid().as_raw() {
+        return Err(fail("belongs to another user".into()));
+    }
+    if meta.mode() & 0o077 != 0 {
+        return Err(fail(
+            "group or others have access to it; make it private (mode 0600)".into(),
+        ));
+    }
+    let mut text = Vec::new();
+    file.take(MAX_CONFIG_FILE + 1)
+        .read_to_end(&mut text)
+        .map_err(|e| fail(format!("cannot read it: {e}")))?;
+    if text.len() as u64 > MAX_CONFIG_FILE {
+        return Err(fail(format!("larger than {MAX_CONFIG_FILE} bytes")));
+    }
+    Ok(text)
+}
+
+/// The service's own folder is this user's and closed to everyone else: no access for group and
+/// others, and no set-id or sticky bit.
+fn private_folder(path: &Path) -> Result<(), ConfigError> {
+    let fail = |what: &str| ConfigError(format!("run {}: {what}", path.display()));
+    let meta = std::fs::symlink_metadata(path).map_err(|e| fail(&e.to_string()))?;
+    if !meta.is_dir() || meta.uid() != rustix::process::geteuid().as_raw() {
+        return Err(fail("must be a folder this user owns"));
+    }
+    if meta.mode() & 0o7077 != 0 {
+        return Err(fail(
+            "must be private to its owner (mode 0700), with no set-id or sticky bit",
+        ));
+    }
+    Ok(())
+}
+
+/// 1 to [`MAX_BOT_ID`] ASCII letters, digits, `-` and `_`, the first a letter or a digit.
+fn check_id(id: &str) -> Result<(), ConfigError> {
+    let fits = (1..=MAX_BOT_ID).contains(&id.len())
+        && id.as_bytes()[0].is_ascii_alphanumeric()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if fits {
+        Ok(())
+    } else {
+        Err(ConfigError(format!(
+            "the bot id {id:?} is not 1 to {MAX_BOT_ID} ASCII letters, digits, - and _, starting \
+             with a letter or a digit"
+        )))
+    }
+}
+
+/// The owner's `launch.env`: `[name, value]` pairs of strings, each name in
+/// [`crate::OWNER_VARIABLES`] and given once, each value at most [`MAX_ENV_VALUE`] bytes with no
+/// NUL and no line break. The jail's own rule judges the whole ([`jail::check_env`]).
+fn owner_variables(env: Vec<Value>) -> Result<Vec<(String, String)>, String> {
+    use crate::bot::{OWNER_VARIABLES, SERVICE_VARIABLES};
+    let mut pairs = Vec::new();
+    for pair in env {
+        let Some([name, value]) = pair.as_array().map(Vec::as_slice) else {
+            return Err("launch.env holds an entry that is not a [name, value] pair".into());
+        };
+        let Some(name) = name.as_str() else {
+            return Err(format!(
+                "launch.env names a variable that is not a string: {name}"
+            ));
+        };
+        if name.contains(['=', '\0']) {
+            return Err(format!(
+                "launch.env names {:?}, which holds '=' or a NUL",
+                name.escape_debug().to_string()
+            ));
+        }
+        let Some(value) = value.as_str() else {
+            return Err(format!(
+                "launch.env gives {name} a value that is not a string"
+            ));
+        };
+        if SERVICE_VARIABLES.contains(&name) {
+            return Err(format!(
+                "launch.env sets {name}, which the service sets for the provider"
+            ));
+        }
+        if !OWNER_VARIABLES.contains(&name) {
+            return Err(format!(
+                "launch.env sets {name}, which is not among the variables a bot's provider may \
+                 be given: {}",
+                OWNER_VARIABLES.join(", ")
+            ));
+        }
+        if value.len() > MAX_ENV_VALUE {
+            return Err(format!(
+                "launch.env gives {name} a value of {} bytes, past {MAX_ENV_VALUE}",
+                value.len()
+            ));
+        }
+        if value.contains(['\n', '\r']) {
+            return Err(format!("launch.env gives {name} a value with a line break"));
+        }
+        pairs.push((name.to_owned(), value.to_owned()));
+    }
+    let as_jail: Vec<(String, std::ffi::OsString)> = pairs
+        .iter()
+        .map(|(name, value)| (name.clone(), value.into()))
+        .collect();
+    jail::check_env(&as_jail).map_err(|e| format!("launch.env: {e}"))?;
+    Ok(pairs)
+}
+
+/// Every place `bot` names, where it leads on disk, whatever else is wrong with the bot. A place
+/// that cannot be compared refuses the whole file.
+fn declared(bot: &BotFile) -> Result<Vec<Place>, ConfigError> {
+    let fail = |what: String| {
+        ConfigError(format!(
+            "bot {}: its places cannot be compared with the other bots': {what}",
+            bot.id
+        ))
+    };
+    let launch: PlacesFile = serde_json::from_value(Value::Object(bot.launch.clone()))
+        .map_err(|e| fail(e.to_string()))?;
+    let own = [
+        (Role::Socket, &bot.socket_dir),
+        (Role::Private, &launch.private),
+        (Role::State, &launch.state),
+        (Role::Project, &launch.project),
+    ];
+    own.into_iter()
+        .chain(launch.read_only.iter().map(|path| (Role::ReadOnly, path)))
+        .map(|(role, path)| {
+            Ok(Place {
+                bot: bot.id.clone(),
+                role,
+                path: leads_to(path)
+                    .map_err(|e| fail(format!("{} {}: {e}", role.name(), path.display())))?,
+            })
+        })
+        .collect()
+}
+
+/// Where `path` leads on disk, every link followed. What does not exist yet is named from the
+/// closest folder above it that does. A link that leads nowhere is an error, and so is `..` after
+/// a name that does not exist: neither says where it would be.
+fn leads_to(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err("not an absolute path".into());
+    }
+    let absent = |at: &Path| {
+        std::fs::symlink_metadata(at).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    };
+    let mut real = Err("nothing above it exists".to_owned());
+    for at in path.ancestors() {
+        real = at
+            .canonicalize()
+            .map_err(|e| e.to_string())
+            .and_then(|real| {
+                let rest = path.strip_prefix(at).map_err(|e| e.to_string())?;
+                if rest.components().any(|c| c == Component::ParentDir) {
+                    return Err("holds `..` below a folder that does not exist".into());
+                }
+                // Joining an empty rest would add a trailing slash.
+                Ok(real.components().chain(rest.components()).collect())
+            });
+        if !absent(at) {
+            break;
+        }
+    }
+    real
+}
+
+/// The bot's provider kind, its launcher settings read, and its places, each named as it
+/// resolves and apart from the others. A bot whose places do not all exist yet, are named through
+/// a link or otherwise than byte for byte as they resolve, sit on an overlay or FUSE mount, meet
+/// each other, whose settings do not read, or whose provider cannot run confined, is refused
+/// alone.
+fn place(info: &[u8], bot: BotFile) -> Result<Placed, Refusal> {
+    let refuse = |reason: String| Refusal {
+        bot: bot.id.clone(),
+        reason,
+    };
+    let provider = ProviderKind::parse(&bot.provider).map_err(refuse)?;
+    if !bot.launch.contains_key("tools") {
+        return Err(refuse("its launch settings name no tools".into()));
+    }
+    let mut launch: LaunchFile = serde_json::from_value(Value::Object(bot.launch.clone()))
+        .map_err(|e| refuse(format!("its launch settings are not valid: {e}")))?;
+    let env = owner_variables(std::mem::take(&mut launch.env)).map_err(refuse)?;
+    for (field, path) in [("launch.inside", launch.inside.as_ref())]
+        .into_iter()
+        .chain([("launch.provider", Some(&launch.provider))])
+    {
+        if let Some(path) = path {
+            jail::lexically_normal(path, "path inside the jail")
+                .map_err(|e| refuse(format!("its {field}: {e}")))?;
+        }
+    }
+    if let Some(path) = &launch.path {
+        launch::tools::check_path(path).map_err(|e| refuse(format!("its launch.path: {e}")))?;
+    }
+    if let Some(label) = &launch.label
+        && label.contains(['\0', '\n', '\r'])
+    {
+        return Err(refuse(
+            "its launch.label holds a NUL or a line break".into(),
+        ));
+    }
+    let as_resolves = |field: &str, path: &Path| {
+        let real = path.canonicalize().map_err(|e| {
+            refuse(format!(
+                "cannot resolve its {field} {}: {e}",
+                path.display()
+            ))
+        })?;
+        if real.as_os_str() != path.as_os_str() {
+            return Err(refuse(format!(
+                "its {field} {} must be named as it resolves, byte for byte, {}",
+                path.display(),
+                real.display()
+            )));
+        }
+        Ok(real)
+    };
+    let socket_dir = {
+        jail::lexically_normal(&bot.socket_dir, "socket folder")
+            .map_err(|e| refuse(format!("its socket_dir: {e}")))?;
+        let Some(parent) = bot
+            .socket_dir
+            .parent()
+            .filter(|_| bot.socket_dir.file_name().is_some())
+        else {
+            return Err(refuse(format!(
+                "socket_dir {} does not end in a folder name",
+                bot.socket_dir.display()
+            )));
+        };
+        as_resolves("socket folder's parent", parent)?;
+        if std::fs::symlink_metadata(&bot.socket_dir).is_ok() {
+            as_resolves("socket folder", &bot.socket_dir)?;
+        }
+        bot.socket_dir.clone()
+    };
+    let mut places = vec![
+        (Role::Socket, socket_dir.clone()),
+        (
+            Role::Private,
+            as_resolves("launcher folder", &launch.private)?,
+        ),
+        (Role::State, as_resolves("state folder", &launch.state)?),
+        (Role::Project, as_resolves("project", &launch.project)?),
+    ];
+    for path in &launch.read_only {
+        places.push((Role::ReadOnly, as_resolves("read-only path", path)?));
+    }
+    for (role, path) in &places {
+        // A socket folder not made yet will live on its parent's own mount: what else is mounted
+        // below the parent is not the bot's.
+        let found = if path.exists() {
+            layered_at_or_below(info, path)
+        } else {
+            let parent = path.parent().unwrap_or(path);
+            launch::mounts::layered(info, parent).map(|kind| (parent.to_owned(), kind))
+        };
+        if let Some((at, kind)) = found {
+            return Err(refuse(format!(
+                "its {} {} is on or holds a mount of type {kind} at {}, whose files another folder \
+                 or a program supplies",
+                role.name(),
+                path.display(),
+                at.display()
+            )));
+        }
+    }
+    for (i, (role_a, a)) in places.iter().enumerate() {
+        for (role_b, b) in &places[i + 1..] {
+            if kept_apart(*role_a, *role_b) && !apart(info, a, b).map_err(refuse)? {
+                return Err(refuse(format!(
+                    "its {} {} and its {} {} are the same or one inside the other on disk",
+                    role_a.name(),
+                    a.display(),
+                    role_b.name(),
+                    b.display()
+                )));
+            }
+        }
+    }
+    Ok(Placed {
+        id: BotId::new(bot.id.clone()),
+        provider,
+        socket_dir,
+        launch,
+        env,
+    })
+}
+
+/// Every pair of places of different bots is apart, two read-only paths aside.
+fn apart_bots(info: &[u8], places: &[Place]) -> Result<(), ConfigError> {
+    for (i, a) in places.iter().enumerate() {
+        for b in &places[i + 1..] {
+            if a.bot != b.bot
+                && kept_apart(a.role, b.role)
+                && !apart(info, &a.path, &b.path).map_err(ConfigError)?
+            {
+                return Err(ConfigError(format!(
+                    "bots {} and {} share a place: {}'s {} {} and {}'s {} {} are the same or one \
+                     inside the other on disk",
+                    a.bot,
+                    b.bot,
+                    a.bot,
+                    a.role.name(),
+                    a.path.display(),
+                    b.bot,
+                    b.role.name(),
+                    b.path.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

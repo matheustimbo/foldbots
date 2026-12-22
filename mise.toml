@@ -48,6 +48,10 @@ description = "The central service end to end: the contract's recorded sequences
 tools = { node = "26.13.1" }
 run = "scripts/central.sh"
 
+[tasks.node]
+description = "The node service end to end: two bots at once, each in a real jail over a real filter mount with a real exit, hostile providers inside, judged from the host"
+run = "scripts/node.sh"
+
 [tasks.gitferry]
 description = "The git ferry against a hostile bot git directory, its commits, and a local remote. Needs git 2.43 or newer (FOLDBOTS_GITFERRY_GIT names another git by absolute path); also part of check"
 run = "cargo test -p gitferry"

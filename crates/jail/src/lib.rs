@@ -234,5 +234,6 @@ pub use argv::HOSTNAME;
 pub use command::{JailCommand, bwrap_command};
 pub use entry::{ENTRY_FAILED, Entry, MAX_CONNECTIONS, PORT_ENV};
 pub use error::JailError;
-pub use spec::{Jail, Project, ProjectSource, ReadOnlyAt, Spec, View};
+pub use paths::{canonical, lexically_normal};
+pub use spec::{Jail, Project, ProjectSource, ReadOnlyAt, Spec, View, check_env};
 pub use system::SYSTEM;

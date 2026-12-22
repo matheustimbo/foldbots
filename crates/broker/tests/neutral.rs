@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 /// The crates held to the rule. A crate that does not exist on this branch is skipped.
-const NEUTRAL: [&str; 6] = ["broker", "central", "jail", "gitfilter", "gitferry", "node"];
+const NEUTRAL: [&str; 7] = ["broker", "central", "jail", "gitfilter", "gitferry", "node", "service"];
 
 /// The lines of another branch's crate that named the engine when the rule came, by file and
 /// by their text without the indentation, each as many times as it occurs. They are that

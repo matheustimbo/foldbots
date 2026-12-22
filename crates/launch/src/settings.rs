@@ -104,6 +104,7 @@ impl Settings {
             program: self.tools.git.clone(),
             home: self.home.clone(),
             path: self.search_path(),
+            caller: None,
         }
     }
 

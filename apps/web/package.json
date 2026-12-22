@@ -6,11 +6,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite --mode mock",
-    "build": "pnpm tokens:check && tsc -b && eslint --max-warnings 0 . && vite build",
+    "build": "pnpm tokens:check && pnpm invisible:check && tsc -b && eslint --max-warnings 0 . && vite build",
     "build:mock": "vite build --mode mock --outDir dist-mock",
     "test": "vitest run",
     "tokens": "node ../../design/tokens2css.mjs ../../design/tokens.json src/theme/tokens.css",
     "tokens:check": "node ../../design/tokens2css.mjs ../../design/tokens.json src/theme/tokens.css --check",
+    "invisible": "node scripts/invisible.mjs",
+    "invisible:check": "node scripts/invisible.mjs --check",
     "capture": "node scripts/capture.mjs"
   },
   "dependencies": {

@@ -117,7 +117,7 @@ pub(crate) struct Bound<'a> {
 
 /// Checks that `path` is absolute, exists, and is its own canonical form, byte for byte: no
 /// symlink, `.` or `..` anywhere in it.
-pub(crate) fn canonical(path: &Path, what: &'static str) -> Result<PathBuf, JailError> {
+pub fn canonical(path: &Path, what: &'static str) -> Result<PathBuf, JailError> {
     lexically_normal(path, what)?;
     match std::fs::canonicalize(path) {
         Ok(found) if found.as_os_str() == path.as_os_str() => Ok(found),
@@ -149,7 +149,7 @@ pub(crate) fn folder(path: &Path, what: &'static str) -> Result<(), JailError> {
 
 /// Checks the raw bytes: `/`, or `/` then segments that are neither empty, `.` nor `..`, and no
 /// NUL. `Path`'s own comparison drops `.` segments and repeated slashes, so it cannot tell.
-pub(crate) fn lexically_normal(path: &Path, what: &'static str) -> Result<(), JailError> {
+pub fn lexically_normal(path: &Path, what: &'static str) -> Result<(), JailError> {
     let bytes = path.as_os_str().as_encoded_bytes();
     let normal = bytes == b"/"
         || bytes.first() == Some(&b'/')

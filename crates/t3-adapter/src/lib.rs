@@ -22,6 +22,7 @@ pub mod engine;
 pub mod error;
 pub mod ids;
 pub mod model;
+pub mod node;
 pub mod requests;
 pub mod rpc;
 pub mod secret;
