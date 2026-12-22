@@ -405,7 +405,7 @@ function whatStays(anyPage, base, add) {
         // With more than fills the log: here only the scroll keeps the letter, and the sign takes room under it.
         const page = await open(width, height, ["ls -la"]);
         await page.evaluate(() => { for (let i = 0; i < 40; i++) window.mock.service.post("channel-bot-kiko", { kind: "bot", botId: "bot-kiko" }, `Mais uma nota, a ${i + 1}`); });
-        await page.getByText("Mais uma nota, a 40").waitFor({ state: "attached" });
+        await page.getByRole("log").getByText("Mais uma nota, a 40").waitFor({ state: "attached" });
         await steady(page);
         const before = await every(page);
         await runs(page, "request-more", "rm -rf ~/projetos/lume/tiles");
@@ -473,7 +473,7 @@ function whatStays(anyPage, base, add) {
       // The owner reads higher up. The sign takes them to the end, where a letter has its buttons under the pointer.
       const page = await open(width, height, ["ls -la"]);
       await page.evaluate(() => { for (let i = 0; i < 40; i++) window.mock.service.post("channel-bot-kiko", { kind: "bot", botId: "bot-kiko" }, `Mais uma nota, a ${i + 1}`); });
-      await page.getByText("Mais uma nota, a 40").waitFor({ state: "attached" });
+      await page.getByRole("log").getByText("Mais uma nota, a 40").waitFor({ state: "attached" });
       await page.getByRole("log").evaluate((log) => (log.scrollTop -= 900));
       await page.waitForFunction(() => document.querySelector("[data-asks]").getBoundingClientRect().top > window.innerHeight);
       await page.evaluate(() => window.mock.service.post("channel-bot-kiko", { kind: "bot", botId: "bot-kiko" }, "A última nota"));
@@ -512,7 +512,7 @@ function whatStays(anyPage, base, add) {
       // The note takes more room than the answers it stands for, and all of its letter stays on screen.
       const page = await open(width, height, ["ls -la"]);
       await page.evaluate(() => { for (let i = 0; i < 40; i++) window.mock.service.post("channel-bot-kiko", { kind: "bot", botId: "bot-kiko" }, `Mais uma nota, a ${i + 1}`); });
-      await page.getByText("Mais uma nota, a 40").waitFor({ state: "attached" });
+      await page.getByRole("log").getByText("Mais uma nota, a 40").waitFor({ state: "attached" });
       await press(page, button(page, "Negar com um recado"));
       await page.getByRole("textbox", { name: /^Recado para/ }).waitFor();
       await drawn(page);

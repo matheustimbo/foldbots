@@ -27,7 +27,7 @@ beforeEach(() => {
 
 const tree = (of: string, { ms = LEAST, key = "", outer = () => {} } = {}) => (
   <GuardContext value={ms}>
-    <div onKeyDown={outer}>
+    <div tabIndex={-1} data-testid="around" onKeyDown={outer}>
       <Confirm key={key} className="answer" of={of} says="Negar" does="O bot segue sem isso." onConfirm={done} />
       <button type="button">Outro</button>
       <textarea />
@@ -35,6 +35,13 @@ const tree = (of: string, { ms = LEAST, key = "", outer = () => {} } = {}) => (
   </GuardContext>
 );
 const mount = (how?: Parameters<typeof tree>[1]) => ({ user: userEvent.setup(), ...render(tree("a request", how)) });
+/** As WebKit does: a button that is pressed gets no focus, and what is around it does, or nothing. */
+const safari = (e: MouseEvent) => {
+  const pressed = e.target instanceof Element && e.target.closest("button");
+  if (pressed === false || pressed === null || e.defaultPrevented) return;
+  e.preventDefault();
+  screen.getByTestId("around").focus();
+};
 const button = () => screen.getByRole("button", { name: /^Negar/ });
 const asks = () => button().textContent === "Negar?";
 
@@ -155,6 +162,36 @@ describe("a press that is not a new one", () => {
   });
 });
 
+describe("where the browser puts the focus", () => {
+  afterEach(() => window.removeEventListener("mousedown", safari));
+
+  it("does not matter to a pointer: Safari takes it from the button at each press", async () => {
+    window.addEventListener("mousedown", safari);
+    const { user } = mount();
+    await user.click(button());
+    expect(asks()).toBe(true);
+    await later();
+    await user.click(button());
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["nowhere", () => button().blur()],
+    ["to what is around it", () => screen.getByTestId("around").focus()],
+    ["to another control", () => screen.getByRole("button", { name: "Outro" }).focus()],
+  ])("does not matter when it goes %s with no key or press of the owner's", async (_, go) => {
+    const { user } = mount();
+    await user.click(button());
+    await later();
+    act(go);
+    expect(asks()).toBe(true);
+    fireEvent.pointerDown(button());
+    act(go);
+    fireEvent.click(button());
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("the question goes away by itself", () => {
   it("after a few seconds, and a press is again a first one", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -167,6 +204,9 @@ describe("the question goes away by itself", () => {
     expect(button().dataset.asking).toBe("ready");
     act(() => void vi.advanceTimersByTime(ASKS_MS - ANSWER_GUARD_MS));
     expect(asks()).toBe(false);
+    // It is said, for a while: who does not see the button would press it as if it still asked.
+    expect(screen.getByRole("status").textContent).toBe("Sem a confirmação, nada foi feito.");
+    act(() => void vi.advanceTimersByTime(ASKS_MS));
     expect(screen.getByRole("status").textContent).toBe("");
     fireEvent.click(button());
     expect(done).not.toHaveBeenCalled();
@@ -178,13 +218,43 @@ describe("the question goes away by itself", () => {
     expect(asks()).toBe(true);
     place.low = 2;
     await vi.waitFor(() => expect(asks()).toBe(false));
+    expect(screen.getByRole("status").textContent).toBe("Sem a confirmação, nada foi feito.");
   });
 
-  it("when the focus leaves it", async () => {
+  it.each([
+    ["a phone's keyboard opens", { offsetTop: 60, scale: 1 }],
+    ["the page is zoomed", { offsetTop: 0, scale: 1.5 }],
+  ])("when the control moves on the screen, though not in the page: %s", async (_, to) => {
+    const view = { offsetLeft: 0, offsetTop: 0, scale: 1 };
+    vi.stubGlobal("visualViewport", view);
+    try {
+      const { user } = mount();
+      await user.click(button());
+      await later();
+      expect(asks()).toBe(true);
+      Object.assign(view, to);
+      await user.click(button());
+      expect(done).not.toHaveBeenCalled();
+      expect(asks()).toBe(true); // that was a first press
+      Object.assign(view, { offsetTop: 0, scale: 1 });
+      await vi.waitFor(() => expect(asks()).toBe(false));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    ["Tab", "{Tab}"],
+    ["Shift and Tab", "{Shift>}{Tab}{/Shift}"],
+  ])("when the owner goes on with %s, and does not come back with the focus", async (_, keys) => {
     const { user } = mount();
     await user.click(button());
-    await user.tab();
+    await later();
+    await user.keyboard(keys);
     expect(asks()).toBe(false);
+    button().focus();
+    await user.keyboard("{Enter}");
+    expect(done).not.toHaveBeenCalled();
   });
 
   it("when the owner presses something else, or writes", async () => {

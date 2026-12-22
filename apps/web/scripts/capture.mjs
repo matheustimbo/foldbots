@@ -14,6 +14,7 @@ import { chromium } from "playwright-core";
 import { approvalLock, readWhole } from "./approval-lock.mjs";
 import { arrivesInShort, movingLetters, press, steady, unfold } from "./moving.mjs";
 import { wrongTaps } from "./wrong-taps.mjs";
+import { confirms } from "./confirms.mjs";
 
 const [out, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
 if (!out) throw new Error("usage: capture.mjs <out dir> [chromium path]");
@@ -662,6 +663,7 @@ try {
   await Promise.all(Object.entries({ widths, measures, keyboard, themes, forcedDark, requests, hostile, enlarged, stillness }).map(([name, part]) => run(name, part)));
   // Last, and alone: it opens several windows at once.
   await run("two taps", async () => checks.push(...(await wrongTaps(newPage, base))));
+  await run("confirmed", async () => checks.push(...(await confirms(newPage, base))));
   await run("moving letters", async () => checks.push(...(await movingLetters(newPage, base))));
   await run("approval lock", async () => checks.push(...(await approvalLock(newPage, base))));
 } finally {

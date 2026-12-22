@@ -112,6 +112,8 @@ The confirmation does not cover what takes one press. Three things keep an answe
 `scripts/moving.mjs` clicks where a button was, at once and later than that second, in long and short conversations.
 `scripts/wrong-taps.mjs` taps twice at one point, the second time later than any lock, while the first changes the screen:
 nothing that cannot be taken back may come of it. Its cases come from a fixed list of seeds.
+`scripts/confirms.mjs` does each of those acts on purpose, by two presses, with the focus where Safari puts it: a button
+that is pressed there gets none. It also dismisses the shortest notice of what happened at many widths and font sizes.
 
 A bot is named by what it does (`job`), and then by its name. Without a job, by its name.
 

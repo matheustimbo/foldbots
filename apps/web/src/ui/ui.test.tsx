@@ -20,7 +20,7 @@ import {
 } from "@foldbots/client-contract";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ACCESS, APP, BENTO, CORAL, FILES, IRIS, JADE, LABELS, MUSGO, NEW_KIND, PENDING, PIPA, PLURAL, READ, RELEASE, ROUNDS, SECOND, TEAM, TOME, VEGA, channelOf, request, scenario, type ScenarioName } from "../../mock/scenario.ts";
 import { MockService, OWNER, PAGE, THIS_CLIENT, type MockOptions, type MockSeed } from "../../mock/service.ts";
 import { ANSWER_GUARD_MS, FoldClient } from "../core/client.ts";
@@ -1291,6 +1291,30 @@ describe("what cannot be taken back", () => {
     expect(service.received("answerBotRequest")).toEqual([]);
   });
 
+  it("asks again when the note is no longer the one it asked about, however it changed", async () => {
+    const mounted = await mount("away", { at: channelOf(BENTO) });
+    await noted(mounted);
+    const send = screen.getByRole("button", { name: "Negar e enviar o recado" });
+    await mounted.user.click(send);
+    await vi.waitFor(() => expect(send.dataset.asking).toBe("ready"));
+    // Dictated or put in by the keyboard's own suggestions: no key says so.
+    fireEvent.change(within(letter()).getByRole("textbox"), { target: { value: "Pode seguir" } });
+    expect(send.dataset.asking).toBeUndefined();
+    await mounted.user.click(send);
+    expect(answers(mounted)).toEqual([]);
+  });
+
+  it("says aloud what the notice of what happened asks, and that nothing was done", async () => {
+    const { user } = await mount("away");
+    const button = screen.getByRole("button", { name: "Dispensar o aviso" });
+    const aloud = () => [...(button.closest(".away")?.querySelectorAll(".visually-hidden[role=status]") ?? [])].map((el) => el.textContent);
+    expect(aloud()).toEqual([""]);
+    await user.click(button);
+    expect(aloud()).toEqual(["Confirma mais uma vez. Ele não volta."]);
+    await user.keyboard("{Escape}");
+    expect(aloud()).toEqual(["Sem a confirmação, nada foi feito."]);
+  });
+
   it("everything else takes one press", async () => {
     const approved = await mount("away", { at: channelOf(BENTO) });
     await approveIn(letter());
@@ -1769,16 +1793,63 @@ describe("the connection, as the owner sees it", () => {
     expect(screen.getByRole("button", { name: "Recarregar" })).toBeTruthy();
   });
 
-  it("asks before a new version of the page throws away what was not sent", async () => {
-    const { service, user } = await mount("away", { at: channelOf(BENTO) });
-    await user.type(await screen.findByRole("textbox", { name: "Mensagem para Bento" }), "Ainda não enviei");
-    act(() => {
-      service.refuseNext("unsupportedVersion", "hello");
-      service.dropConnections();
+  describe("a new version of the page", () => {
+    type Mounted = Awaited<ReturnType<typeof mount>>;
+    const reload = vi.fn();
+    beforeEach(() => {
+      reload.mockReset();
+      const at = window.location;
+      const watched = {
+        get hash() {
+          return at.hash;
+        },
+        set hash(to: string) {
+          at.hash = to;
+        },
+        reload,
+      };
+      vi.stubGlobal("location", watched);
     });
-    const reload = await screen.findByRole("button", { name: "Recarregar" }, { timeout: 3000 });
-    await user.click(reload);
-    expect(reload.textContent).toBe("Recarregar?");
+    afterEach(() => void vi.unstubAllGlobals());
+    const field = () => screen.findByRole("textbox", { name: "Mensagem para Bento" });
+    const pressReload = async ({ service, user }: Mounted) => {
+      act(() => {
+        service.refuseNext("unsupportedVersion", "hello");
+        service.dropConnections();
+      });
+      const button = await screen.findByRole("button", { name: "Recarregar" }, { timeout: 3000 });
+      await user.click(button);
+      return button.textContent;
+    };
+
+    it.each<[string, (m: Mounted) => Promise<void>, (s: MockService) => void]>([
+      ["a message", async ({ user }) => user.type(await field(), "Ainda não enviei"), () => {}],
+      ["a message in another conversation", async ({ user }) => {
+        await user.type(await field(), "Ainda não enviei");
+        await user.click(screen.getByRole("button", { name: "Voltar ao início" }));
+      }, () => {}],
+      ["a note", async ({ user }) => {
+        await user.click(await within(letter()).findByRole("button", { name: "Negar com um recado" }));
+        await user.type(within(letter()).getByRole("textbox"), "Espere o CI");
+      }, () => {}],
+      ["a message the service refused", async ({ user }) => {
+        await user.type(await field(), "Texto recusado{Enter}");
+        await screen.findByText(/^Não enviada/);
+      }, (s) => s.refuseNext("invalid", "postMessage")],
+    ])("asks before it throws away %s that was not sent", async (_, write, before) => {
+      const mounted = await mount("away", { at: channelOf(BENTO), before });
+      await write(mounted);
+      expect(await pressReload(mounted)).toBe("Recarregar?");
+      expect(reload).not.toHaveBeenCalled();
+    });
+
+    it("comes at one press when there is nothing to lose, also after something was written and erased", async () => {
+      const mounted = await mount("away", { at: channelOf(BENTO) });
+      await mounted.user.type(await field(), "Oi");
+      await mounted.user.clear(await field());
+      await pressReload(mounted);
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("says why the service turns the page away", async () => {

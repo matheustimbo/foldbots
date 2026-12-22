@@ -236,6 +236,8 @@ export const ptBR = {
     asks: (says: string) => `${says}?`,
     /** Read out with it. */
     again: (does: string) => `Confirma mais uma vez. ${does}`,
+    /** Read out when it no longer asks. */
+    withdrawn: "Sem a confirmação, nada foi feito.",
     discardDoes: "O texto some e não volta.",
     reloadDoes: "O que você escreveu e não enviou some.",
     awayDoes: "Ele não volta.",

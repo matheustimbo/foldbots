@@ -9,7 +9,7 @@ import { Confirm } from "./Confirm.tsx";
 import { Conversation } from "./Conversation.tsx";
 import { EmptySide } from "./EmptySide.tsx";
 import { Home, freshHome } from "./Home.tsx";
-import { MemoryContext, newMemory } from "./memory.ts";
+import { MemoryContext, hasUnsent, newMemory } from "./memory.ts";
 import { Panel } from "./Panel.tsx";
 import { useStateReactions } from "./reactions.ts";
 import { forDisplay } from "./text.tsx";
@@ -118,7 +118,9 @@ export function App() {
     <div className="notice connection-banner fb-text-hint">
       <span role="status">{state.status === "outdated" ? t.app.outdated : (closed ?? t.app.reconnecting)}</span>
       {/* What was written and not sent lives in the page. */}
-      {state.status === "outdated" && <Confirm className="link fb-text-hint-strong" of="page" says={t.app.reload} does={t.confirm.reloadDoes} onConfirm={reloadPage} />}
+      {state.status === "outdated" && (
+        <Confirm className="link fb-text-hint-strong" of="page" says={t.app.reload} does={t.confirm.reloadDoes} loses={() => hasUnsent(memory, state)} onConfirm={reloadPage} />
+      )}
     </div>
   );
   const go = (channelId: ChannelId) => open(channelId, beside);

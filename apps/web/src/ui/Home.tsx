@@ -9,6 +9,7 @@ import { Avatar } from "./Avatar.tsx";
 import { ChannelFaces } from "./ChannelFaces.tsx";
 import { channelName, directBot } from "./channels.ts";
 import { useClient } from "./client-context.ts";
+import { Aloud } from "./Confirm.tsx";
 import { useConfirm } from "./confirming.ts";
 import { colorOf, faceOf } from "./face.ts";
 import { groupsOf, namesOf, type TalkRow, type WaitingRow, type WorkingRow } from "./groups.ts";
@@ -468,21 +469,23 @@ function Talk({ row, state, now, selected, onOpen }: RowProps<TalkRow>) {
   );
 }
 
-/** No device shows it again once it is dismissed, so it asks first: beside the cross, where the notice's own text was. */
+/**
+ * No device shows it again once it is dismissed, so it asks first: beside the cross, where the notice's own text was.
+ * Each text has its room from the start.
+ */
 function Away({ away, onDismiss }: { away: AwayNotice; onDismiss: () => void }) {
-  const { asking, control } = useConfirm(`${away.since} ${awayText(away)}`, onDismiss);
+  const { asking, withdrawn, control } = useConfirm(`${away.since} ${awayText(away)}`, onDismiss);
   return (
     <div className="notice away">
       <p className="away-text" role="status">
-        <span aria-hidden={asking !== null}>
+        <span data-shown={asking === null} aria-hidden={asking !== null}>
           <span className="fb-text-hint-strong">{t.away.since(shortTime(away.since))}</span> <span className="fb-text-hint">{awayText(away)}</span>
         </span>
-        {asking && (
-          <span className="away-asks danger">
-            <span className="fb-text-hint-strong">{t.confirm.asks(t.away.dismiss)}</span> <span className="fb-text-hint">{t.confirm.awayDoes}</span>
-          </span>
-        )}
+        <span className="danger" data-shown={asking !== null} aria-hidden>
+          <span className="fb-text-hint-strong">{t.confirm.asks(t.away.dismiss)}</span> <span className="fb-text-hint">{t.confirm.awayDoes}</span>
+        </span>
       </p>
+      <Aloud asking={asking} withdrawn={withdrawn} does={t.confirm.awayDoes} />
       <button type="button" className="icon-button confirm" aria-label={asking ? t.confirm.asks(t.away.dismiss) : t.away.dismiss} {...control}>
         <Icon name="close" size={18} />
       </button>

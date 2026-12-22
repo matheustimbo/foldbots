@@ -785,7 +785,7 @@ button:disabled {
   padding: 2px 0 2px 12px;
 }
 
-/* What it asks stands where its text was, and takes no other room. */
+/* What it asks stands where its text was, and both have their room from the start: nothing moves when it asks. */
 .away-text {
   flex: 1;
   display: grid;
@@ -798,7 +798,7 @@ button:disabled {
   grid-area: 1 / 1;
 }
 
-.away-text > [aria-hidden="true"] {
+.away-text > [data-shown="false"] {
   visibility: hidden;
 }
 

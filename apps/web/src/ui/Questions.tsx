@@ -15,7 +15,7 @@ export const emptyDraft: Draft = { chosen: [], ownWords: "" };
 /** The contract's bound for the owner's words, in code points. The field counts UTF-16 units, which are never fewer. */
 export const NOTE_MAX = 4_000;
 
-const isEmpty = (draft: Draft) => draft.chosen.length === 0 && isBlank(draft.ownWords);
+export const isEmpty = (draft: Draft) => draft.chosen.length === 0 && isBlank(draft.ownWords);
 
 /** The questions that must be answered and are not. */
 export const unanswered = (questions: readonly Question[], drafts: readonly Draft[]): number[] =>
