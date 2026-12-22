@@ -139,7 +139,8 @@ struct Inner {
     bytes: usize,
     /// How many of them are pongs.
     pongs: usize,
-    /// When the client last took something, or when the oldest byte came if that was later.
+    /// When the client last took a whole frame, or when the oldest byte came if that was later. One
+    /// that is still taking a large frame does not move it.
     moved: Instant,
     /// Why the connection ends, once the items before it are written.
     ending: Option<CloseReason>,

@@ -667,6 +667,45 @@ async fn a_reply_that_was_due_arrives_however_long_the_core_took() {
 
 // ---------- a reader that does not read ----------
 
+/// The socket the service took for the connection of `client`, once it did: the test and the
+/// service are one process.
+async fn accepted(world: &World, client: &TcpStream) -> TcpSocket {
+    use rustix::process::{PidfdFlags, PidfdGetfdFlags, getpid, pidfd_getfd, pidfd_open};
+    let port = client.local_addr().expect("connected").port();
+    let ends = [world.addr().port(), port].map(|port| format!(":{port:04X}"));
+    let inode = || {
+        let sockets = std::fs::read_to_string("/proc/net/tcp").expect("the kernel's list");
+        sockets.lines().find_map(|line| {
+            let of: Vec<_> = line.split_whitespace().collect();
+            let found = of[1].ends_with(&ends[0]) && of[2].ends_with(&ends[1]) && of[9] != "0";
+            found.then(|| of[9].to_owned())
+        })
+    };
+    until("it is accepted", || inode().is_some()).await;
+    let name = format!("socket:[{}]", inode().expect("it is open"));
+    let fd = std::fs::read_dir("/proc/self/fd")
+        .expect("this process's files")
+        .flatten()
+        .find(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to.as_os_str() == name.as_str()))
+        .and_then(|fd| fd.file_name().to_str()?.parse().ok())
+        .expect("the service holds it");
+    let this = pidfd_open(getpid(), PidfdFlags::empty()).expect("this process");
+    let copy = pidfd_getfd(this, fd, PidfdGetfdFlags::empty()).expect("a copy");
+    TcpSocket::from_std_stream(copy.into())
+}
+
+#[tokio::test]
+async fn the_kernel_holds_no_more_for_a_connection_than_the_service_asked_of_it() {
+    let world = World::new().await;
+    let client = TcpStream::connect(world.addr()).await.expect("connected");
+    // Linux grants another size than the one asked for, and no more than this machine allows.
+    let asked = TcpSocket::new_v4().expect("a socket");
+    asked.set_send_buffer_size(128 << 10).expect("set");
+    let granted = asked.send_buffer_size().expect("asked");
+    let held = accepted(&world, &client).await.send_buffer_size();
+    assert_eq!(held.expect("asked"), granted);
+}
+
 #[tokio::test]
 async fn a_client_that_pings_and_never_reads_the_pongs_is_closed() {
     let world = limited(Limits {

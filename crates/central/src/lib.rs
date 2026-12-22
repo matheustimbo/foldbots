@@ -105,6 +105,12 @@
 //! A client has 2 seconds to read what is due, from the moment the last of it is ready, however
 //! long the service took to make it. One that does not loses the rest.
 //!
+//! A known limit: the close frame comes after what is due, so it is lost too when that does not
+//! leave in time. The kernel takes about 200 KB for the service, beside what the client's own socket
+//! takes in; past that, a client that stops reading for those 2 seconds gets neither the replies
+//! nor the reason. One that asked for a page of 1.6 MB, sent a frame no one can decode, and read
+//! nothing for 3 seconds got no reply and no `undecodableFrame`. It sends again what got no reply.
+//!
 //! # What the contract cannot say
 //!
 //! The space can be full (see the limits below), and no reply, event or state of version 2 has a
@@ -126,10 +132,27 @@
 //! be, 256 KiB for each connection as Linux counts it, because the kernel's own default lets it
 //! grow to megabytes. What a client's socket took in beyond that is the client's.
 //!
+//! These bounds do not add up to a ceiling on memory. Two things are outside them:
+//!
+//! - The socket of a client that does not read outlives its connection. The service closes it and
+//!   gives the seat back, and the kernel keeps the bytes it took (FIN-WAIT-1) for as long as it
+//!   goes on trying to send them: 20 such sockets held about 260 KB each, and all were still there
+//!   after 85 seconds. So a client that connects again and again, and never reads, adds more of
+//!   them for as long as the kernel keeps them, and the service neither counts nor limits them. The
+//!   likely fix is `TCP_USER_TIMEOUT`, or a linger setting, on each socket. It is not done.
+//! - The frame being written to a connection that was cut does not count against the 64 MiB. It is
+//!   in memory until the service gives up on it, within 2 seconds.
+//!
 //! Past the 64 MiB, the service closes the connection whose bytes waited the most: how many they
 //! are, the frame being written included, times how long since the client last took one. So a
 //! client that reads what it is sent is not the one, even when it just asked for a page as large
-//! as what a deaf one holds. What a closed connection still held is freed within 2 seconds.
+//! as what a deaf one holds. What a closed connection still held in the service is freed within 2
+//! seconds.
+//!
+//! A known limit, which follows from the code and was not reproduced: an honest client on a slow
+//! link may be the one. A frame counts whole until the last of it leaves, and only then did the
+//! client take one. So a client in the middle of a large page looks as if it had stopped, and the
+//! small send buffer makes that last longer, since less of the page is in the kernel's hands.
 //!
 //! The store holds 4 GiB ([`Limits::stored_bytes`], `storedBytes` in the configuration), counted
 //! by SQLite's own count of pages in use, so counting costs nothing. At that bound a report that
