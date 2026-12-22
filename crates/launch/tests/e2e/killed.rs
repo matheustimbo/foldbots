@@ -11,12 +11,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use launch::mounts::holders;
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::{Pid, Resource, Rlimit, Signal, getrlimit, kill_process, prlimit};
 
 use crate::input::{initialize, lines, prompt};
 use crate::lab::{
-    BWRAP, ENGINE, Lab, assert_nothing_left, becomes, eventually, finish, processes_naming, signal,
-    text, wait_for_file,
+    BWRAP, ENGINE, Lab, assert_nothing_left, becomes, ended, eventually, finish, processes_naming,
+    signal, text, wait_for_file,
 };
 use crate::lifecycle::{WAIT, opened, wait_for_place, waits};
 
@@ -166,7 +166,7 @@ pub fn stuck_before_it_runs() {
         std::thread::sleep(Duration::from_millis(200));
         signal(find(id, who).expect("the one to kill"), sig);
         // Its pipes may stay open in what is left, so they are not read.
-        let ended = left.wait().expect("wait");
+        let ended = ended(&mut left);
         std::thread::sleep(Duration::from_millis(500));
         let stuck = Path::new(&format!("/proc/{first}")).exists();
         let free = asks_only || lock_is_free(&lab);
@@ -252,18 +252,25 @@ const HELD: [&str; 7] = [
     "the other's plan, sealed",
 ];
 
-/// Waits at most `limit` for `child`, and gives the most memory it had, in KiB.
+/// Waits at most `limit` for `child`, a launcher, and gives the most memory it had, in KiB.
+///
+/// A child just started may still have its parent's memory for a moment, this process's, and is told
+/// from one that has its own by its name, which the kernel changes after.
 fn most_memory(child: &mut Child, limit: Duration) -> u64 {
     let deadline = Instant::now() + limit;
     let mut most = 0;
     while child.try_wait().expect("wait").is_none() && Instant::now() < deadline {
         let status = fs::read_to_string(format!("/proc/{}/status", child.id()));
         let status = status.unwrap_or_default();
+        if !status.starts_with("Name:\tfoldbots-launch\n") {
+            continue;
+        }
         let peak = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
         let peak = peak.and_then(|line| line.split_whitespace().next()?.parse().ok());
         most = most.max(peak.unwrap_or(0));
         std::thread::sleep(Duration::from_millis(2));
     }
+    assert!(most > 0, "control: its memory was never seen");
     most
 }
 
@@ -282,7 +289,7 @@ pub fn others_hold_no_start_up() {
         let first = sought(left.id(), Who::First, Duration::from_secs(20)).expect("a namespace");
         std::thread::sleep(Duration::from_millis(200));
         signal(left.id(), Signal::KILL);
-        let _ = left.wait();
+        ended(&mut left);
         std::thread::sleep(Duration::from_millis(500));
         let stuck = || Path::new(&format!("/proc/{first}")).exists();
         assert!(stuck(), "control: nothing was left");
@@ -332,6 +339,81 @@ pub fn others_hold_no_start_up() {
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
+/// A provider that keeps 300 descriptors in flight, sent over a socket and never taken. The kernel
+/// counts them for the user, over all of its processes.
+const IN_FLIGHT: &str = r#"
+import os, socket, time
+here, there = socket.socketpair()
+null = os.open("/dev/null", os.O_RDONLY)
+for _ in range(2): socket.send_fds(here, [b"x"], [null] * 150)
+open(os.environ["HOME"] + "/up", "w").close()
+while True: time.sleep(1)
+"#;
+
+/// A start whose lock cannot be sent ends, says why, and leaves the lock free. The kernel refuses to
+/// send a descriptor for one whose user has more in flight than the sender itself may have open. That
+/// limit is the start's alone here, and far below any other program's of the user, which so sends on.
+pub fn others_keep_no_lock_from_a_start() {
+    let other = Lab::new();
+    let script = becomes(Path::new("/usr/bin/python3"), &["-I", "-c", IN_FLIGHT]);
+    let provider = other.launch_script(&script, &ENGINE).spawn();
+    let mut provider = provider.expect("another bot");
+    wait_for_file(&other.state.join("up"), &mut provider);
+    let mut wrong = Vec::new();
+    for asks_only in [false, true] {
+        let mut lab = waits(3);
+        let quick = lab.settings["tools"]["bwrap"].clone();
+        let go = lab.root.join("tmp/go");
+        let held = format!(
+            "while [ ! -e '{}' ]; do sleep 0.05 </dev/null; done\nexec {BWRAP} \"$@\"",
+            go.display()
+        );
+        program(&mut lab, "bwrap", &held);
+        let start = |lab: &Lab| match asks_only {
+            true => asking(lab, "exit 0"),
+            false => lab.launch(&["-c", "exit 0"]),
+        };
+        let mut first = start(&lab).spawn().expect("the launcher");
+        let id = Pid::from_raw(first.id() as i32);
+        let most = getrlimit(Resource::Nofile).maximum;
+        let few = Rlimit {
+            current: Some(200),
+            maximum: most,
+        };
+        prlimit(id, Resource::Nofile, few).expect("a limit");
+        let from = Instant::now();
+        fs::write(go, "").expect("go");
+        let ended = eventually(Duration::from_secs(10), || {
+            first.try_wait().expect("wait").is_some()
+        });
+        let took = from.elapsed();
+        lab.settings["tools"]["bwrap"] = quick;
+        let free = asks_only || lock_is_free(&lab);
+        let next = start(&lab).spawn().expect("the next launcher");
+        let next = finish(next, Duration::from_secs(60));
+        let first = finish(first, Duration::ZERO);
+        let told = launch::refused::read(&lab.private.join("refused")).unwrap_or_default();
+        let told = told.iter().filter_map(|(_, one)| one.as_ref().ok());
+        let told: Vec<&str> = told.map(|one| one.reason.as_str()).collect();
+        println!(
+            "  asks only {asks_only}: ended {ended} in {:.1} s with {}, lock free {free}, told \
+             {told:?}, the next start: {}",
+            took.as_secs_f32(),
+            first.status,
+            next.status
+        );
+        let says = told.len() == 1 && told[0].contains("lock");
+        if !ended || first.status.code() != Some(125) || !free || !says || !next.status.success() {
+            wrong.push(format!("{}; next {}", text(&first), text(&next)));
+        }
+        assert_nothing_left(&lab);
+    }
+    signal(provider.id(), Signal::TERM);
+    let _ = finish(provider, Duration::from_secs(60));
+    assert_nothing_left(&other);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The launcher killed, and bubblewrap not told: the inner half sees it and ends the session, which
 /// takes a while here. The bot's lock stays with it, so no other session starts until it has ended.
 pub fn session_keeps_its_lock() {
@@ -343,7 +425,7 @@ pub fn session_keeps_its_lock() {
     wait_for_file(&lab.project.join(".lab-up"), &mut first);
     let inner = find(first.id(), Who::Inner).expect("the inner half");
     signal(first.id(), Signal::KILL);
-    let _ = first.wait();
+    ended(&mut first);
 
     lab.settings["tools"] = quick;
     let second = lab.launch(&["-c", "exit 0"]).spawn();
@@ -372,7 +454,7 @@ pub fn asks_keeps_its_folder() {
     wait_for_file(&lab.state.join("up"), &mut first);
     let inner = find(first.id(), Who::Inner).expect("the inner half");
     signal(first.id(), Signal::KILL);
-    let _ = first.wait();
+    ended(&mut first);
 
     lab.settings["tools"] = quick;
     let run = || {
@@ -505,7 +587,7 @@ pub fn launcher_killed_as_it_starts() {
             assert!(there, "bot {bot}, {n}: the lock was not free");
             spin(Duration::from_micros(((n * BOTS + bot) * 37 % 4000) as u64));
             signal(id, Signal::KILL);
-            let _ = start.wait();
+            ended(&mut start);
             starts.push(start);
         }
         let what = format!("bot {bot}");

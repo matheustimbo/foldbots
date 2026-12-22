@@ -15,7 +15,7 @@ use launch::refused::{Record, What};
 use rustix::process::Signal;
 
 use crate::lab::{
-    ENGINE, Lab, assert_nothing_left, eventually, finish, nonce, processes_naming, signal,
+    ENGINE, Lab, assert_nothing_left, eventually, finish, joined, nonce, processes_naming, signal,
     stand_in, text, wait_for_file,
 };
 use crate::lifecycle::waits;
@@ -69,7 +69,7 @@ fn run(mut command: Command, input: Vec<u8>) -> Output {
     let mut child = command.stdin(Stdio::piped()).spawn().expect("the launcher");
     let writer = feed(&mut child, input);
     let out = finish(child, LIMIT);
-    writer.join().expect("the engine's side");
+    joined(writer);
     out
 }
 
@@ -226,7 +226,7 @@ pub fn a_refused_line_ends_the_run() {
             stdin
         });
         let out = finish(child, LIMIT);
-        drop(writer.join().expect("the engine's side"));
+        drop(joined(writer));
         println!("  {what}: {}, {:?}", out.status, left(&lab));
         assert_eq!(out.status.code(), Some(123), "{what}: {}", text(&out));
         assert_eq!(left(&lab).as_deref(), Some(reason), "{what}");
@@ -304,7 +304,7 @@ except BlockingIOError: pass
         }
         let engine = feed(&mut child, input);
         let out = finish(child, LIMIT);
-        engine.join().expect("the engine's side");
+        joined(engine);
         println!("  {what}: {}, {:?}", out.status, left(&lab));
         assert_eq!(out.status.code(), Some(123), "{what}");
         assert!(left(&lab).is_some(), "{what}: the owner is not told");
@@ -525,7 +525,7 @@ pub fn input_ends_cleanly_however_it_ends() {
     std::thread::sleep(Duration::from_secs(1));
     signal(child.id(), Signal::TERM);
     let out = finish(child, LIMIT);
-    writer.join().expect("the engine's side");
+    joined(writer);
     assert_eq!(out.status.code(), Some(143), "{}", text(&out));
     assert_eq!(left(&lab), None);
     assert_nothing_left(&lab);
@@ -560,7 +560,7 @@ pub fn the_longest_line_takes_no_more_memory_than_is_reserved() {
         .expect("a peak");
     fs::write(lab.project.join(".lab-stop"), "").expect("stop");
     let out = finish(child, LIMIT);
-    writer.join().expect("the engine's side");
+    joined(writer);
     assert!(out.status.success(), "{}", text(&out));
     let count: usize = read(&lab.project.join(".lab-count"))
         .trim()

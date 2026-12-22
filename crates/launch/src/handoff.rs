@@ -12,16 +12,18 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, IoSlice, IoSliceMut, Read, Seek, SeekFrom, Write};
 use std::mem::MaybeUninit;
+use std::net::Shutdown;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::time::{Duration, Instant};
 
 use command_fds::{CommandFdExt, FdMapping};
-use rustix::event::{PollFd, PollFlags, poll};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{MemfdFlags, OFlags, SealFlags, fcntl_add_seals, fcntl_get_seals, memfd_create};
-use rustix::io::retry_on_intr;
+use rustix::io::{Errno, retry_on_intr};
 use rustix::net::{
     RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
     SendAncillaryMessage, SendFlags, recvmsg, sendmsg,
@@ -38,6 +40,9 @@ pub const ARGS_FD: i32 = 4;
 /// The inner half's end of a socket whose other end only the launcher holds: the lock comes over
 /// it, and it ends when the launcher does.
 pub const LAUNCHER_FD: i32 = 5;
+
+/// How long the inner half has to ask for its lock: as long as the filter has to mount.
+pub const ASKS_WITHIN: Duration = Duration::from_secs(30);
 
 /// What the plan's memory file is called.
 const PLAN: &str = "foldbots-plan";
@@ -168,39 +173,80 @@ impl Session {
     /// Waits for the namespace to end, and gives the inner half `lock` when it asks. The bubblewrap
     /// that watches it may be killed before it let the namespace's first process go on, which then
     /// waits for ever, so all of the group is killed with it.
-    pub fn wait(mut self, lock: &File) -> io::Result<std::process::ExitStatus> {
+    ///
+    /// An error when the lock could not be given, once all of the group is killed: the inner half
+    /// would wait for it, and this process for the inner half.
+    pub fn wait(self, lock: &File) -> io::Result<std::process::ExitStatus> {
+        self.wait_within(ASKS_WITHIN, lock)
+    }
+
+    fn wait_within(mut self, asks: Duration, lock: &File) -> io::Result<std::process::ExitStatus> {
         let group = Pid::from_child(&self.monitor);
-        let ends = pidfd_open(group, PidfdFlags::empty())?;
-        let mut fds = [
-            PollFd::new(&ends, PollFlags::IN),
-            PollFd::new(&self.launcher, PollFlags::IN),
-        ];
-        retry_on_intr(|| poll(&mut fds, None))?;
-        if fds[0].revents().is_empty() {
-            // One that ended before it asked needs none, and neither does one that ends now.
-            let _ = give_when_asked(&self.launcher, lock);
+        let given = self.give(group, asks, lock);
+        if given.is_err() {
+            let _ = kill_process_group(group, Signal::KILL);
+            let _ = self.launcher.shutdown(Shutdown::Both);
         }
         // Not reaped yet, so no other group has its number.
         let ended = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
         retry_on_intr(|| waitid(WaitId::Pid(group), ended))?;
         let _ = kill_process_group(group, Signal::KILL);
-        self.monitor.wait()
+        let status = self.monitor.wait();
+        given.and(status)
+    }
+
+    /// Gives the inner half `lock` when it asks, within `asks`. One that ended needs none.
+    fn give(&self, monitor: Pid, asks: Duration, lock: &File) -> io::Result<()> {
+        let ends = pidfd_open(monitor, PidfdFlags::empty())?;
+        let mut fds = [
+            PollFd::new(&ends, PollFlags::IN),
+            PollFd::new(&self.launcher, PollFlags::IN),
+        ];
+        let until = Instant::now() + asks;
+        let ready = retry_on_intr(|| {
+            let left = until.saturating_duration_since(Instant::now());
+            let left = Timespec {
+                tv_sec: left.as_secs() as i64,
+                tv_nsec: left.subsec_nanos().into(),
+            };
+            poll(&mut fds, Some(&left))
+        })?;
+        if ready == 0 {
+            return Err(io::Error::other(format!(
+                "it was not asked for in {asks:?}"
+            )));
+        }
+        if !fds[0].revents().is_empty() {
+            return Ok(());
+        }
+        give_when_asked(&self.launcher, lock)
     }
 }
 
 /// Waits for the inner half at the other end of `inner` to ask, or to end, and sends it `lock`, the
 /// open file itself: it stays locked until both sides have closed it.
-pub fn give_when_asked(mut inner: &UnixStream, lock: &File) -> io::Result<()> {
-    if inner.read(&mut [0])? == 0 {
-        return Ok(());
-    }
+///
+/// An error when it cannot be sent to one that waits for it. The kernel refuses one while this user
+/// has more descriptors in flight, sent and not yet taken, than this process may have open, and any
+/// process of the user may keep them so.
+pub fn give_when_asked(inner: &UnixStream, lock: &File) -> io::Result<()> {
+    let gone = |e| matches!(e, Errno::PIPE | Errno::CONNRESET);
+    match retry_on_intr(|| rustix::io::read(inner, &mut [0])) {
+        Ok(0) => return Ok(()),
+        Err(e) if gone(e) => return Ok(()),
+        asked => asked?,
+    };
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut message = SendAncillaryBuffer::new(&mut space);
     let lock = [lock.as_fd()];
     message.push(SendAncillaryMessage::ScmRights(&lock));
     let byte = [IoSlice::new(&[0])];
-    retry_on_intr(|| sendmsg(inner, &byte, &mut message, SendFlags::NOSIGNAL))?;
-    Ok(())
+    // There is room for one byte, so a wait would be for nothing.
+    let flags = SendFlags::NOSIGNAL | SendFlags::DONTWAIT;
+    match retry_on_intr(|| sendmsg(inner, &byte, &mut message, flags)) {
+        Err(e) if !gone(e) => Err(e.into()),
+        _ => Ok(()),
+    }
 }
 
 /// The launcher, as the inner half sees it.

@@ -42,7 +42,7 @@ pub enum What {
     /// A run, for what the engine sent: it ended, or never started its provider.
     Run,
     /// A session, for another one of the bot's: one that is open, and goes on, or one that left
-    /// its project mounted.
+    /// its project mounted. Or any start that could not be given its lock, and so never ran.
     Session,
 }
 

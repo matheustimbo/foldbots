@@ -236,7 +236,7 @@ fn confined(
     let jail = Jail::new(spec, &settings.home).map_err(|e| error!("{e}"))?;
     let plan = plan(settings, text(jail.args())?, input)?;
     let plan_json = serde_json::to_vec(&plan).map_err(|e| error!("the plan: {e}"))?;
-    let status = run_namespace(settings, &plan_json, lock)?;
+    let status = run_namespace(settings, &plan_json, lock, &plan.input.refused)?;
     confirm_unmounted(settings)?;
     Ok(status)
 }
@@ -353,8 +353,14 @@ const NAMESPACE: &[&str] = &[
 /// A stop signal goes to the inner half, which stops the jail and the filter; past
 /// [`STOP_GRACE`] the namespace is killed whole. One that comes before there is a namespace waits
 /// for it. The thread that forwards signals ends here, with any kill still pending.
-/// The inner half gets `lock` once it runs ([`handoff::Session::wait`]).
-fn run_namespace(settings: &Settings, plan: &[u8], lock: &File) -> Result<i32, Error> {
+/// The inner half gets `lock` once it runs ([`handoff::Session::wait`]). When it cannot be given,
+/// nothing ran, and the owner is told in the folder `refused`.
+fn run_namespace(
+    settings: &Settings,
+    plan: &[u8],
+    lock: &File,
+    refused: &Path,
+) -> Result<i32, Error> {
     let signals =
         Signals::new([SIGTERM, SIGINT, SIGHUP]).map_err(|e| error!("cannot watch signals: {e}"))?;
     let me = std::env::current_exe().map_err(|e| error!("this program's own path: {e}"))?;
@@ -379,10 +385,15 @@ fn run_namespace(settings: &Settings, plan: &[u8], lock: &File) -> Result<i32, E
     let forwarder = Forwarder::start(signals, Arc::clone(&signalled), group, me)?;
     let status = session.wait(lock);
     forwarder.stop();
-    let status = status.map_err(|e| error!("wait for the namespace: {e}"))?;
-    match signalled.load(Ordering::SeqCst) {
-        0 => Ok(exit_code(status)),
-        signal => Ok(128 + signal),
+    let signal = signalled.load(Ordering::SeqCst);
+    match status {
+        _ if signal != 0 => Ok(128 + signal),
+        Ok(status) => Ok(exit_code(status)),
+        Err(e) => {
+            let why = format!("the bot's lock could not be given to the session: {e}");
+            refused::tell(refused, What::Session, &why);
+            Err(error!("the session was ended before it ran"))
+        }
     }
 }
 

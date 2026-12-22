@@ -263,3 +263,37 @@ fn only_what_holds_this_bots_plan_is_ended() {
         assert!(lives(other), "{what} was ended");
     }
 }
+
+/// One that never asks is not waited for, and nothing of it is left.
+#[test]
+fn a_session_that_does_not_ask_for_its_lock_is_ended() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let bwrap = dir.path().join("bwrap");
+    let child = dir.path().join("child");
+    let script = format!(
+        "#!/bin/sh\nsleep 60 &\necho $! >'{}'\nwait\n",
+        child.display()
+    );
+    std::fs::write(&bwrap, script).expect("a script");
+    std::fs::set_permissions(&bwrap, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let env = [("PATH", "/usr/bin:/bin".as_ref())];
+    let outer = Outer::new(&bwrap, &["-"], &["x".into()], b"{}", &env).expect("a command");
+    let session = outer.spawn().expect("start");
+    let second = std::time::Duration::from_secs(1);
+    let soon = || std::time::Instant::now() + 20 * second;
+    let started = crate::inner::eventually(soon(), || {
+        std::fs::read_to_string(&child).is_ok_and(|pid| pid.ends_with('\n'))
+    });
+    assert!(started, "control: the stand-in did not start");
+    let lock = tempfile::tempfile().expect("a file");
+    let from = std::time::Instant::now();
+    let error = session
+        .wait_within(second, &lock)
+        .expect_err("no one asked");
+    assert!(error.to_string().contains("asked"), "{error}");
+    assert!(from.elapsed() < 20 * second, "it was waited for");
+    let pid = std::fs::read_to_string(&child).expect("its number");
+    let stat = Path::new("/proc").join(pid.trim()).join("stat");
+    let gone = || std::fs::read_to_string(&stat).map_or(true, |s| s.contains(") Z "));
+    assert!(crate::inner::eventually(soon(), gone), "its child is left");
+}

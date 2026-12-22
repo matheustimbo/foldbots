@@ -14,8 +14,8 @@ use rustix::process::Signal;
 
 use crate::escape::{host_filter, stop_host_filter};
 use crate::lab::{
-    Lab, Shape, assert_nothing_left, eventually, finish, kill_group, nonce, processes_naming, sh,
-    signal, text, wait_for_file,
+    Lab, Shape, assert_nothing_left, ended, eventually, finish, kill_group, nonce,
+    processes_naming, sh, signal, text, wait_for_file,
 };
 use crate::procs::{Role, chain};
 
@@ -77,7 +77,7 @@ pub fn launcher_killed() {
         "the mount while it runs"
     );
     signal(child.id(), Signal::KILL);
-    let _ = child.wait();
+    ended(&mut child);
     assert_nothing_left(&lab);
     let out = lab.run_script("exit 0", &[]);
     assert!(out.status.success(), "the next start: {}", text(&out));
@@ -186,7 +186,7 @@ pub fn waiting_for_a_killed_start() {
         let second = lab.launch(&["-c", "exit 0"]).spawn().expect("a second");
         wait_for_place(&lab, &second, 1);
         signal(first.id(), Signal::KILL);
-        let _ = first.wait();
+        ended(&mut first);
         let out = finish(second, Duration::from_secs(60));
         assert!(out.status.success(), "{}", text(&out));
         assert_nothing_left(&lab);
@@ -290,7 +290,7 @@ pub fn leftover_mount() {
     let mut holder = mount_holder(&lab);
     let refused_ns = lab.run_script("touch \"$P/.lab-ran\"", &[]);
     kill_group(holder.id());
-    let _ = holder.wait();
+    ended(&mut holder);
     assert_eq!(refused_ns.status.code(), Some(125), "{}", text(&refused_ns));
     let said = String::from_utf8_lossy(&refused_ns.stderr).into_owned();
     assert!(
@@ -339,7 +339,7 @@ pub fn mount_that_goes_late() {
     std::thread::sleep(Duration::from_millis(500));
     let waits = start.try_wait().expect("wait").is_none();
     kill_group(holder.id());
-    let _ = holder.wait();
+    ended(&mut holder);
     let out = finish(start, Duration::from_secs(60));
     assert!(there && waits, "it gave the mount no time: {}", text(&out));
     assert!(out.status.success(), "{}", text(&out));

@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -384,6 +385,9 @@ pub fn an_inner_half_in_the_launchers_namespaces_starts_nothing() {
             .env_clear()
             .current_dir(lab.path())
             .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
             .fd_mappings(vec![
                 FdMapping {
                     parent_fd: fs::File::open(&file).expect("the plan").into(),
@@ -399,7 +403,12 @@ pub fn an_inner_half_in_the_launchers_namespaces_starts_nothing() {
         // Open to the end, unless this launcher is gone.
         let socket = launcher_lives.then_some(socket);
         std::thread::scope(|scope| {
-            let command = scope.spawn(move || command.output().expect("the inner half"));
+            let command = scope.spawn(move || {
+                let child = command.spawn().expect("the inner half");
+                // Its descriptors go with it, and so end when the inner half does.
+                drop(command);
+                finish(child, Duration::from_secs(60))
+            });
             if let Some(socket) = &socket {
                 launch::handoff::give_when_asked(socket, &lock).expect("the inner half's end");
             }

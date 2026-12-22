@@ -190,6 +190,11 @@
 //!   that one is known: a memory file at descriptor 3 that no one can change and that begins with
 //!   this bot's mount point. A process that forges one is ended, and it alone
 //!   (`killed_others_hold_no_start_up`, unit tests in `handoff` and [`asks`]).
+//! - Nothing a process outside this bot's own start can do makes the launcher wait without bound
+//!   while it holds the lock. The inner half has [`handoff::ASKS_WITHIN`] to ask for it. When it does
+//!   not, or the lock cannot be sent to it, the launcher kills the namespace, tells the owner why and
+//!   ends with 125, and the lock is free (`killed_others_keep_no_lock_from_a_start`, unit tests in
+//!   `handoff`).
 //! - A second launcher for the same bot, two starts racing before either mounts, or a mount left
 //!   at the mount point on the host or in any namespace, stops the start when it outlasts
 //!   [`queue::WAIT`] (`lifecycle_*`;
@@ -269,6 +274,9 @@
 //!   provider reaches none of them (no process, no signal, no keyring call: the jail's probe
 //!   holds `keyring-*`, `processes`, `signal` and `procroot` through the launcher), but nothing
 //!   here limits what they do themselves.
+//! - A start while another process of the user, the provider of another bot among them, keeps more
+//!   descriptors in flight over sockets than the launcher may have open. The kernel then sends none
+//!   for the launcher: the start ends at once, and says why.
 //! - A mount made on the host between the launcher's check and the jail's start. The rules of
 //!   [`tools`] on mounts and layers read `mountinfo` once, before the start: a bind or an overlay
 //!   made after that read, at or below a folder the bot writes or a tool's, is not seen.

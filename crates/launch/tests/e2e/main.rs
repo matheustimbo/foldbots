@@ -157,6 +157,10 @@ const TESTS: &[(&str, fn())] = &[
         killed::others_hold_no_start_up,
     ),
     (
+        "killed_others_keep_no_lock_from_a_start",
+        killed::others_keep_no_lock_from_a_start,
+    ),
+    (
         "killed_session_keeps_its_lock",
         killed::session_keeps_its_lock,
     ),
