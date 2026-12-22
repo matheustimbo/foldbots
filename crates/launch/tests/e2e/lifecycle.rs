@@ -487,8 +487,8 @@ fn thread_capabilities(pid: u32) -> Vec<(String, bool, bool)> {
 
 /// While the jail runs, no thread of the inner half holds a capability: the threads it starts
 /// come after it drops them, the one that carries the provider's standard input among them, which
-/// lives while the engine keeps its end open. The control is the filter, which holds `CAP_SYS_ADMIN` in the
-/// namespace to mount, read the same way.
+/// lives while the engine keeps its end open. The control is the filter, which holds
+/// `CAP_SYS_ADMIN` in the namespace to mount, read the same way.
 pub fn inner_half_threads_hold_no_capability() {
     let lab = Lab::new();
     let mut command = lab.launch(&["-c", WAIT]);
