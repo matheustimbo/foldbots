@@ -95,7 +95,7 @@ A device is authorised by a link that works once: `<address>/pair#<code>`. The c
 |---|---|---|
 | `POST /pair` | `PairRequest`: the link's `code`, the device's `name`, its `key` | 200 with `PairAnswer`: the `clientId`, and the `token` only for a request without an `Origin`, which is an app. A browser gets a cookie |
 | `POST /session` | `SessionRequest`: the `key` | 204 without a body, and the credential is renewed |
-| Either, refused | | `EntryRefused` with its `reason`, from an open set, and the HTTP status that reason has (`src/entry.rs`). Refused before the body is read, by the status alone: 403 for the `Host` or the `Origin`, 413 for a body that is too long, 503 when too many requests wait |
+| Either, refused | | `EntryRefused` with its `reason`, from an open set, and the HTTP status that reason has (`src/entry.rs`). Three are refused by the status alone: 403 for the `Host` or the `Origin`, before the body is read; 413 for a body that is too long, as soon as the service knows that it is; 503 when too many requests wait or the service could not hear this one through, which may come after the whole body was read |
 
 - A device that got no answer from `/pair` sends the same body again, and gets a new credential in place of the first while the link has time left. Only while it is still authorised: once it was removed, the answer is `linkUsed` and no credential is made.
 - Only a 401 from `/session` says that the device is not authorised. Any other answer, and none, says nothing of the device: a client does not ask for a new link on a 503.
