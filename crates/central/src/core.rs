@@ -6,9 +6,10 @@
 //! So on one connection everything before a state read or a page is at or below its position, and
 //! everything after is above.
 
+use crate::bots::Bots;
 use crate::clock::millis;
 use crate::commands::{self, Answered, Sender};
-use crate::engine::{Body, Delivery, Refused, Report};
+use crate::engine::{Body, Delivery, Key, Refused, Report, Written};
 use crate::limits::{Limits, Timing};
 use crate::outbox::{Ending, Outbox, Total};
 use crate::queue::Queue;
@@ -17,11 +18,11 @@ use crate::server::Seat;
 use crate::space::{Done, Facts, Tx, is_full, parse};
 use crate::store::{Store, StoreError};
 use client_contract::{
-    BotActivity, BotId, CloseReason, CommandEnvelope, CommandId, CommandRejected, CommandRejection,
-    Reply, ReplyEnvelope, ServiceFrame,
+    BotActivity, BotId, ChannelId, CloseReason, CommandEnvelope, CommandId, CommandRejected,
+    CommandRejection, Reply, ReplyEnvelope, ServiceFrame,
 };
 use rusqlite::OptionalExtension;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::sync::{Notify, OwnedSemaphorePermit, oneshot};
@@ -74,6 +75,9 @@ pub(crate) enum Job {
         OwnedSemaphorePermit,
         oneshot::Sender<Result<(), Refused>>,
     ),
+    /// Where a message of the bot stands, with the question's place among its reports. No answer when
+    /// the store cannot be read.
+    Written(BotId, Key, OwnedSemaphorePermit, oneshot::Sender<Written>),
     /// The bot's oldest delivery. No answer when the store cannot be read.
     NextDelivery(BotId, oneshot::Sender<Option<Delivery>>),
     /// The engine has this delivery for good.
@@ -90,8 +94,15 @@ pub(crate) struct Shared {
     pub waiting: Arc<Total>,
     /// Connections welcomed and not ended.
     pub welcomed: AtomicUsize,
-    /// Told when a bot has a new delivery. The bots never change while the store is open.
-    pub deliveries: HashMap<BotId, Notify>,
+    /// The bots the engine hears of. Neither they nor their channels change while the store is open.
+    pub served: BTreeMap<BotId, Served>,
+}
+
+/// A bot the engine hears of.
+pub(crate) struct Served {
+    pub channels: Vec<ChannelId>,
+    /// Told when it has a new delivery.
+    pub waiting: Notify,
 }
 
 pub(crate) struct Core {
@@ -115,54 +126,76 @@ const HERE_EVERY: i64 = 60_000;
 impl Core {
     /// Takes the store over from the last process: what was being written then has no one
     /// writing it now, so it ends as failed, and a bot that was at work is paused until its
-    /// engine says otherwise.
+    /// engine says otherwise. The bots of the space become those of the configuration in the same
+    /// unit of work.
     pub fn start(
-        store: Store,
+        mut store: Store,
+        bots: Option<&Bots>,
         limits: Limits,
         timing: Timing,
         on_step: Option<OnStep>,
     ) -> Result<Self, StoreError> {
         let facts = store.facts()?;
-        let bots: Vec<BotId> = store
-            .sql
-            .prepare("SELECT bot_id FROM bots ORDER BY ord")?
-            .query_map([], |r| Ok(BotId(r.get(0)?)))?
-            .collect::<rusqlite::Result<_>>()?;
+        let mut full = false;
+        let started = unit(
+            &mut store,
+            &facts,
+            &limits,
+            on_step.as_ref(),
+            &mut full,
+            |tx, limits| {
+                let left = match bots.map_or(Ok(0), |bots| bots.apply(tx)) {
+                    Err(StoreError::Sql(e)) => return Err(e),
+                    Err(refused) => return Ok((Err(refused), false)),
+                    Ok(left) => left,
+                };
+                reports::fail_silent(tx, None)?;
+                let mut served = BTreeMap::new();
+                for bot in tx.bot_ids()? {
+                    let at_work = tx.bot(&bot)?.is_some_and(|b| {
+                        matches!(
+                            b.activity,
+                            BotActivity::Thinking | BotActivity::Working | BotActivity::Writing
+                        )
+                    });
+                    if at_work {
+                        reports::set_activity(tx, &bot, &BotActivity::Paused)?;
+                    }
+                    if bots.is_none_or(|bots| bots.iter().any(|declared| declared.id == bot)) {
+                        let channels = tx.channels_of(&bot)?;
+                        let waiting = Notify::new();
+                        served.insert(bot, Served { channels, waiting });
+                    }
+                }
+                tx.full = is_full(&tx.sql, limits.stored_bytes, false)?;
+                Ok((Ok((served, left)), true))
+            },
+        );
+        // No client is connected yet, so no one has to hear of what this did.
+        let (served, left) = started?.0?;
+        if left > 0 {
+            eprintln!(
+                "foldbots-central: bots of the space that the configuration does not name: {left}. They are paused, and keep their history"
+            );
+        }
         let shared = Arc::new(Shared {
             queue: Queue::new(),
             waiting: Total::new(limits.bytes_in_total, &timing),
             limits,
             timing,
             welcomed: AtomicUsize::new(0),
-            deliveries: bots.iter().map(|b| (b.clone(), Notify::new())).collect(),
+            served,
         });
-        let mut core = Self {
+        Ok(Self {
             store,
             facts,
             shared,
             conns: HashMap::new(),
             on_step,
             last_here: i64::MIN,
-            full: false,
+            full,
             said_full: false,
-        };
-        core.run_tx(|tx, limits| {
-            reports::fail_silent(tx, None)?;
-            for bot in &bots {
-                let at_work = tx.bot(bot)?.is_some_and(|b| {
-                    matches!(
-                        b.activity,
-                        BotActivity::Thinking | BotActivity::Working | BotActivity::Writing
-                    )
-                });
-                if at_work {
-                    reports::set_activity(tx, bot, &BotActivity::Paused)?;
-                }
-            }
-            tx.full = is_full(&tx.sql, limits.stored_bytes, false)?;
-            Ok(((), true))
-        })?;
-        Ok(core)
+        })
     }
 
     /// Serves jobs until the queue closes.
@@ -216,6 +249,13 @@ impl Core {
                 self.step(Step::Told);
                 // An engine that stopped waiting for the answer changes nothing.
                 answer.send(taken).ok();
+            }
+            Job::Written(bot, key, _place, answer) => {
+                match reports::written(&self.store.sql, &bot, &key) {
+                    // An engine that stopped waiting for the answer needs none.
+                    Ok(written) => drop(answer.send(written)),
+                    Err(e) => log(&e),
+                }
             }
             Job::NextDelivery(bot, answer) => match next_delivery(&self.store, &bot) {
                 Ok(next) => drop(answer.send(next)),
@@ -329,8 +369,7 @@ impl Core {
         self.run_tx(|tx, _| Ok((tx.here()?, true))).ok();
     }
 
-    /// Runs one unit of work. When `work` says to keep it, commits it and tells every client;
-    /// otherwise, or on an error, nothing of it stays.
+    /// Runs one unit of work, and tells every client what it did.
     fn run_tx<T>(
         &mut self,
         work: impl FnOnce(&mut Tx<'_>, &Limits) -> rusqlite::Result<(T, bool)>,
@@ -343,26 +382,7 @@ impl Core {
             full,
             ..
         } = self;
-        let on_step = on_step.as_ref();
-        let step = |s| {
-            if let Some(on_step) = on_step {
-                on_step(s);
-            }
-        };
-        let ran = (|| {
-            let mut tx = Tx::begin(store, facts, *full)?;
-            step(Step::Begun);
-            let (out, keep) = work(&mut tx, &shared.limits)?;
-            if !keep {
-                return Ok((out, Done::default()));
-            }
-            step(Step::Applied);
-            let done = tx.commit()?;
-            *full = done.full;
-            step(Step::Committed);
-            Ok((out, done))
-        })();
-        let (out, done) = ran.inspect_err(log)?;
+        let (out, done) = unit(store, facts, &shared.limits, on_step.as_ref(), full, work)?;
         self.tell(done);
         Ok(out)
     }
@@ -375,8 +395,8 @@ impl Core {
             }
         }
         for bot in done.wake {
-            if let Some(waiting) = self.shared.deliveries.get(&bot) {
-                waiting.notify_one();
+            if let Some(served) = self.shared.served.get(&bot) {
+                served.waiting.notify_one();
             }
         }
     }
@@ -386,6 +406,37 @@ impl Core {
             on_step(step);
         }
     }
+}
+
+/// One unit of work: when `work` says to keep it, commits it; otherwise, or on an error, nothing of
+/// it stays.
+fn unit<T>(
+    store: &mut Store,
+    facts: &Facts,
+    limits: &Limits,
+    on_step: Option<&OnStep>,
+    full: &mut bool,
+    work: impl FnOnce(&mut Tx<'_>, &Limits) -> rusqlite::Result<(T, bool)>,
+) -> rusqlite::Result<(T, Done)> {
+    let step = |s| {
+        if let Some(on_step) = on_step {
+            on_step(s);
+        }
+    };
+    let ran = (|| {
+        let mut tx = Tx::begin(store, facts, *full)?;
+        step(Step::Begun);
+        let (out, keep) = work(&mut tx, limits)?;
+        if !keep {
+            return Ok((out, Done::default()));
+        }
+        step(Step::Applied);
+        let done = tx.commit()?;
+        *full = done.full;
+        step(Step::Committed);
+        Ok((out, done))
+    })();
+    ran.inspect_err(log)
 }
 
 fn next_delivery(store: &Store, bot: &BotId) -> rusqlite::Result<Option<Delivery>> {
