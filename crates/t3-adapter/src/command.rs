@@ -14,7 +14,10 @@ pub enum Command {
     MessageDispatch(MessageDispatch),
     #[serde(rename = "thread.stop", rename_all = "camelCase")]
     ThreadStop { thread_id: ThreadId },
-    /// How the thread's next turn acts.
+    /// How the thread's next turns act. The mode stays with the thread.
+    ///
+    /// T3 Code refuses it while a turn runs. Making the thread again does not change its mode, and
+    /// the adapter does not read which one a thread has.
     #[serde(rename = "thread.runtime-mode.set", rename_all = "camelCase")]
     ThreadRuntimeModeSet {
         thread_id: ThreadId,
@@ -33,9 +36,13 @@ pub struct ModelSelection {
     pub model: String,
 }
 
+/// What a thread's agent may do without asking the owner.
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RuntimeMode {
+    /// Every command runs, also outside the project's folder. Of those, T3 Code itself refuses
+    /// only a removal the provider calls dangerous. The confinement the agent runs in is the only
+    /// wall.
     FullAccess,
     Auto,
     AutoAcceptEdits,

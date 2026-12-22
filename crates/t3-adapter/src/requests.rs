@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use crate::T3Error;
 use crate::ids::{QuestionId, RuntimeRequestId, ThreadId};
@@ -744,6 +745,10 @@ pub enum RequestRefusal {
     /// Feedback the request does not take, from a provider that does not support it.
     #[error("the request does not take feedback")]
     FeedbackNotTaken,
+    /// T3 Code refused another answer or dismiss under this command id before, and refuses
+    /// whatever comes under it from then on, a good answer too. Send it under a new id.
+    #[error("the command id was refused before")]
+    RefusedBefore,
 }
 
 impl RequestRefusal {
@@ -773,6 +778,10 @@ impl RequestRefusal {
             return Some(Self::ThreadNotFound);
         }
         let detail = error["detail"].as_str()?;
+        // Before the rest: the first reason follows, and would read as this one's.
+        if detail.starts_with("Command ") && detail.contains(" was previously rejected: ") {
+            return Some(Self::RefusedBefore);
+        }
         match command {
             RESPOND => Self::of_respond(detail),
             DISMISS => match detail {
@@ -860,19 +869,41 @@ pub(crate) struct RequestRecord {
     decision: Option<ApprovalDecision>,
     #[serde(default)]
     feedback: Option<FreeText>,
-    #[serde(default)]
-    answers: Option<BTreeMap<QuestionId, Given>>,
+    #[serde(default, deserialize_with = "answers_in_shape")]
+    answers: Option<BTreeMap<QuestionId, Vec<FreeText>>>,
 }
 
-/// An answer to a question as T3 Code keeps it: one text, or several for a multiple choice.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(untagged)]
-enum Given {
-    One(FreeText),
-    Several(Vec<FreeText>),
+/// Reads the answers T3 Code keeps for each question: one text, or several for a multiple choice.
+///
+/// T3 Code keeps whatever a client sent, so what is not text is dropped. One odd answer must not
+/// make the whole thread unreadable.
+fn answers_in_shape<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<QuestionId, Vec<FreeText>>>, D::Error> {
+    let Value::Object(answers) = Value::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let read = |given: Value| match given {
+        Value::String(text) => Some(vec![text.into()]),
+        Value::Array(several) => {
+            let texts = several.iter().filter_map(Value::as_str);
+            Some(texts.map(FreeText::from).collect())
+        }
+        _ => None,
+    };
+    let answers = answers.into_iter();
+    Ok(Some(
+        answers
+            .filter_map(|(question, given)| Some((QuestionId::new(question), read(given)?)))
+            .collect(),
+    ))
 }
 
 /// The answer that ended a request, from whichever client it came.
+///
+/// T3 Code took this one, whatever other answers it said yes to. It does not say that the
+/// provider heard it: the request ends first, and T3 Code hands the answer over after. See
+/// [`TurnChange::AnswerUnconfirmed`](crate::turn::TurnChange::AnswerUnconfirmed).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GivenAnswer {
     Decision {
@@ -891,15 +922,9 @@ impl RequestRecord {
         if self.status != RequestStatus::Resolved {
             return None;
         }
-        if let Some(answers) = &self.answers {
-            let answers = answers.iter().map(|(question, given)| {
-                let given = match given {
-                    Given::One(text) => vec![text.clone()],
-                    Given::Several(texts) => texts.clone(),
-                };
-                (question.clone(), given)
-            });
-            return Some(GivenAnswer::Answers(answers.collect()));
+        // T3 Code takes answers for an approval too, where they mean nothing.
+        if let (RequestKind::UserInput, Some(answers)) = (&self.kind, &self.answers) {
+            return Some(GivenAnswer::Answers(answers.clone()));
         }
         Some(GivenAnswer::Decision {
             decision: self.decision.clone()?,
@@ -2319,6 +2344,27 @@ mod tests {
             RequestRefusal::read(&error),
             Some(RequestRefusal::FeedbackNotTaken)
         );
+    }
+
+    #[test]
+    fn an_id_refused_before_reads_as_such_whatever_the_first_reason() {
+        for command in [RESPOND, DISMISS] {
+            for reason in [
+                "Feedback requires a live approval that supports it and a decline decision.",
+                "Runtime request r-1 is resolved.",
+                "This question has already been answered.",
+                "Previously rejected.",
+            ] {
+                let detail = format!("Command c-1 was previously rejected: {reason}");
+                assert_eq!(
+                    RequestRefusal::read(&refused(command, &detail)),
+                    Some(RequestRefusal::RefusedBefore),
+                    "{command}: {reason}"
+                );
+            }
+        }
+        let other = refused("thread.stop", "Command c-1 was previously rejected: no.");
+        assert_eq!(RequestRefusal::read(&other), None);
     }
 
     #[test]

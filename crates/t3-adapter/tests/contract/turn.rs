@@ -1,6 +1,7 @@
 //! Whole turns on real T3 Code servers, with a stand-in that speaks as Claude Code: what the
 //! adapter reads of each, what T3 Code tells the provider, and what a restart leaves.
 
+mod reader;
 mod stage;
 
 use serde_json::Value;
@@ -25,6 +26,21 @@ fn one_tool(id: &str, tool: &str, input: &Value, more: Value) -> Vec<String> {
         gave(id),
         ends(None),
     ]
+}
+
+fn in_words(action: &ToolAction) -> String {
+    match action {
+        ToolAction::Command(line) => format!("command {}", line.as_str()),
+        ToolAction::ChangeFile { path } => format!("change {}", path.as_str()),
+        ToolAction::Web(about) => {
+            let about: Vec<_> = about.iter().map(|text| text.as_str()).collect();
+            format!("web {}", about.join(" "))
+        }
+        ToolAction::Other { name, input } => {
+            let name = name.as_ref().map_or("", |name| name.as_str());
+            format!("other {name} {}", input.as_json())
+        }
+    }
 }
 
 /// The decisions a request offers.
@@ -137,6 +153,7 @@ async fn each_tool_waits_with_what_t3_code_knows_of_it() {
         let named = |tool: &str, input: &Value| Some(format!("other {tool} {input}"));
         let read = json!({ "file_path": path });
         let app = json!({ "a": 1 });
+        let runner = json!({ "command": "make lab" });
         let edit = json!({ "file_path": path, "old_string": "a\nb", "new_string": "c" });
         let write = json!({ "file_path": path, "content": "one\ntwo\n" });
         let page = json!({ "url": "http://example.invalid/", "prompt": "x" });
@@ -188,6 +205,13 @@ async fn each_tool_waits_with_what_t3_code_knows_of_it() {
                 RequestKind::Command,
                 named("mcp__lab__do", &app),
             ),
+            (
+                "runner",
+                "mcp__lab__run",
+                runner.clone(),
+                RequestKind::Command,
+                named("mcp__lab__run", &runner),
+            ),
             ("agent", "Agent", agent, RequestKind::Command, None),
         ];
         let on = &stage;
@@ -208,23 +232,12 @@ async fn each_tool_waits_with_what_t3_code_knows_of_it() {
             let Ask::Approval(approval) = request.ask() else {
                 panic!("{name} is no approval")
             };
+            // Whatever the tool, an input with a `command` is shown by it.
             let exact = approval.prompt() == input["command"].as_str();
-            assert_eq!(exact, name == "bash", "whether {name} shows a command");
-            let shown = scene
-                .watch
-                .tool_of(&request)
-                .map(|tool| match tool.action() {
-                    ToolAction::Command(line) => format!("command {}", line.as_str()),
-                    ToolAction::ChangeFile { path } => format!("change {}", path.as_str()),
-                    ToolAction::Web(about) => {
-                        let about: Vec<_> = about.iter().map(|text| text.as_str()).collect();
-                        format!("web {}", about.join(" "))
-                    }
-                    ToolAction::Other { name, input } => {
-                        let name = name.as_ref().map_or("", |name| name.as_str());
-                        format!("other {name} {}", input.as_json())
-                    }
-                });
+            let has_command = matches!(name, "bash" | "runner");
+            assert_eq!(exact, has_command, "whether {name} shows a command");
+            let tool = scene.watch.tool_of(&request);
+            let shown = tool.map(|tool| in_words(tool.action()));
             assert_sent!(shown, item, format!("the item of {name}"));
             let accept = decide(&request, ApprovalDecision::Accept);
             on.client.call(accept).await.expect("accept");
@@ -546,15 +559,8 @@ async fn an_app_asks_by_its_own_name() {
     each_binary(|bin| async move {
         let stage = Stage::start(&bin).await;
         let mut scene = stage.scene(RuntimeMode::FullAccess).await;
-        let asks = json!({
-            "type": "control_request", "request_id": "ask-app",
-            "request": {
-                "subtype": "elicitation", "mcp_server_name": "lab-app", "message": "May I?",
-                "mode": "form", "requested_schema": { "type": "object", "properties": {} }
-            }
-        });
         let message = stage
-            .play(&scene, "app", &[asks.to_string(), waits(), ends(None)])
+            .play(&scene, "app", &[asks_as_app("app"), waits(), ends(None)])
             .await;
         let request = scene.request().await;
         assert_sent!(request.kind(), &RequestKind::McpElicitation, "the kind");
@@ -790,8 +796,13 @@ async fn a_restart_with_requests_waiting(bin: Binary, crash: bool, approval_ends
         .call(answers(&kept))
         .await
         .expect("the answers");
+    let mut unsent = Vec::new();
     let begun = question
         .until("a new turn for the answers", |change| match change {
+            TurnChange::Message(message) if message.role == Role::User => {
+                unsent.push((message.id.clone(), message.creation_source.clone()));
+                None
+            }
             TurnChange::Run(run) if run.message_id != questioned && run.status.ended() => {
                 Some(run.clone())
             }
@@ -803,11 +814,23 @@ async fn a_restart_with_requests_waiting(bin: Binary, crash: bool, approval_ends
         RunStatus::Completed,
         "the turn the answers began"
     );
+    // The answers show as a message of the owner's that nobody sent.
+    assert_sent!(
+        unsent.last(),
+        Some(&(begun.message_id, CreationSource::Server)),
+        "the message of that turn"
+    );
 
     aside.reopen(&stage).await;
     let kept = aside.request().await;
     let dismiss = kept.dismiss().expect("a question of a turn that is over");
-    stage.client.call(dismiss).await.expect("the dismiss");
+    let dismiss = dismiss.with_command_id(CommandId::random());
+    let first = stage.client.call(dismiss.clone()).await;
+    let id = dismiss.command_id().clone();
+    let again = kept.dismiss().expect("the same question");
+    let again = stage.client.call(again.with_command_id(id)).await;
+    let first = first.expect("the dismiss");
+    assert_sent!(again.expect("the same dismiss"), first, "the receipt");
     let given = GivenAnswer::Decision {
         decision: ApprovalDecision::Cancel,
         feedback: None,
@@ -870,28 +893,25 @@ async fn a_setting_decides_whether_a_cut_turn_goes_on() {
             let message = stage.play(&scene, "long", &long).await;
             let cut = scene.run(&message, RunStatus::Running).await;
             // A turn the provider had not begun does not go on.
-            scene
-                .until("the turn's first words", |change| {
-                    matches!(change, TurnChange::Message(m) if m.role == Role::Assistant)
-                        .then_some(())
-                })
-                .await;
+            scene.first_words().await;
+            let queued = stage.say(&scene, "and then?").await;
+            stage.restart(false).await;
+            scene.reopen(&stage).await;
             if on {
-                stage.restart(false).await;
-                scene.reopen(&stage).await;
                 scene
                     .until("the turn to go on", |change| match change {
                         TurnChange::Run(run) => {
-                            (run.continues.as_ref() == Some(&cut.id)).then_some(())
+                            let goes_on = run.continues.as_ref() == Some(&cut.id);
+                            (goes_on && run.status.ended()).then_some(())
                         }
                         _ => None,
                     })
                     .await;
+                let mut late = stage.follow(scene.thread.clone()).await;
+                let queued = late.run(&queued, RunStatus::Queued).await;
+                assert!(queued.held, "the turn that went on let the queue go");
                 continue;
             }
-            let queued = stage.say(&scene, "and then?").await;
-            stage.restart(false).await;
-            scene.reopen(&stage).await;
             let queued = scene.run(&queued, RunStatus::Queued).await;
             assert!(
                 queued.held,

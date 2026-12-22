@@ -238,6 +238,18 @@ impl RespondToRequest {
 
     /// Sends the answer under `command_id`, an id the caller keeps, so that the same answer sent
     /// again, by this value or by another made later, stays one answer.
+    ///
+    /// Keep one id for one answer to one request. T3 Code looks only at the id, also after a
+    /// restart, and gives a second command under it the outcome of the first:
+    ///
+    /// - Another decision succeeds, and only the first one counts.
+    /// - An answer to another request of the thread succeeds, and that request goes on waiting.
+    /// - Once an answer was refused, every later one is, a good one too:
+    ///   [`RequestRefusal::RefusedBefore`](crate::requests::RequestRefusal::RefusedBefore).
+    ///   After a refusal, send under a new id.
+    ///
+    /// So a success does not say that this answer counted. The `answer` of
+    /// [`RequestChange::Ended`](crate::requests::RequestChange::Ended) says which one did.
     #[must_use]
     pub fn with_command_id(self, command_id: CommandId) -> Self {
         Self { command_id, ..self }
@@ -279,7 +291,8 @@ impl DismissRequest {
         &self.command_id
     }
 
-    /// Sends the dismiss under `command_id`, as [`RespondToRequest::with_command_id`] does.
+    /// Sends the dismiss under `command_id`, as [`RespondToRequest::with_command_id`] does, and
+    /// with the same rules for the id.
     #[must_use]
     pub fn with_command_id(self, command_id: CommandId) -> Self {
         Self { command_id, ..self }

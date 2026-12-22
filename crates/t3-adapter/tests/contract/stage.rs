@@ -88,25 +88,26 @@ impl Stage {
         }
     }
 
+    /// The command that makes `thread`, whose turns act as `mode` says.
+    pub fn create(&self, thread: &ThreadId, mode: RuntimeMode) -> Command {
+        Command::ThreadCreate(ThreadCreate {
+            thread_id: thread.clone(),
+            project_id: self.project.clone(),
+            title: "Lab thread".into(),
+            model_selection: selection(),
+            runtime_mode: mode,
+            interaction_mode: InteractionMode::Default,
+            branch: None,
+            worktree_path: None,
+            created_by: Actor::User,
+            creation_source: CreationSource::Web,
+        })
+    }
+
     /// A new thread whose turns act as `mode` says, with its stream open.
     pub async fn scene(&self, mode: RuntimeMode) -> Scene {
         let thread = ThreadId::random();
-        dispatch(
-            &self.client,
-            Command::ThreadCreate(ThreadCreate {
-                thread_id: thread.clone(),
-                project_id: self.project.clone(),
-                title: "Lab thread".into(),
-                model_selection: selection(),
-                runtime_mode: mode,
-                interaction_mode: InteractionMode::Default,
-                branch: None,
-                worktree_path: None,
-                created_by: Actor::User,
-                creation_source: CreationSource::Web,
-            }),
-        )
-        .await;
+        dispatch(&self.client, self.create(&thread, mode)).await;
         self.follow(thread).await
     }
 
@@ -254,6 +255,14 @@ impl Scene {
         .await
     }
 
+    /// The provider said something: its turn has begun.
+    pub async fn first_words(&mut self) {
+        self.until("the turn's first words", |change| {
+            matches!(change, TurnChange::Message(m) if m.role == Role::Assistant).then_some(())
+        })
+        .await;
+    }
+
     /// The next request that says what it asks.
     pub async fn request(&mut self) -> PendingRequest {
         self.until("a request", |change| match change {
@@ -369,6 +378,28 @@ pub fn asks(id: &str, tool: &str, input: &Value, more: Value) -> String {
         .to_string()
 }
 
+/// An app behind a tool server asks, with no tool of its own.
+pub fn asks_as_app(id: &str) -> String {
+    json!({
+        "type": "control_request", "request_id": format!("ask-{id}"),
+        "request": {
+            "subtype": "elicitation", "mcp_server_name": "lab-app", "message": "May I?",
+            "mode": "form", "requested_schema": { "type": "object", "properties": {} }
+        }
+    })
+    .to_string()
+}
+
+/// The provider's call to its model failed for the `attempt`th time, and it tries again.
+pub fn retries(attempt: u32) -> String {
+    json!({
+        "type": "system", "subtype": "api_retry", "attempt": attempt, "max_retries": 10,
+        "retry_delay_ms": 100, "error_status": 529, "error": "overloaded",
+        "session_id": "@SESSION@", "uuid": "@UUID@"
+    })
+    .to_string()
+}
+
 /// What the tool gave back.
 pub fn gave(id: &str) -> String {
     json!({
@@ -414,6 +445,11 @@ pub fn is_cut() -> String {
 /// A play waits here for an answer to one of the provider's requests.
 pub fn waits() -> String {
     "?".into()
+}
+
+/// A play waits here for [`Stage::cue`], and the provider reads nothing meanwhile.
+pub fn hears_nothing_until(name: &str) -> String {
+    format!("={name}")
 }
 
 /// A play waits here for [`Stage::cue`].

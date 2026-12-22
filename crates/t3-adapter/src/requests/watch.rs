@@ -1021,4 +1021,42 @@ mod tests {
         );
         assert_eq!(answered("command", json!({})), None);
     }
+
+    /// T3 Code keeps whatever `answers` a client sent. What is not text is dropped, and an
+    /// approval ends with its decision all the same.
+    #[test]
+    fn answers_out_of_shape_are_dropped_and_the_rest_is_read() {
+        let given = |kind: &str, more: Value| {
+            let mut resolved = record(REQUEST, kind, "resolved");
+            for (key, value) in more.as_object().expect("fields") {
+                resolved[key] = value.clone();
+            }
+            let record: RequestRecord = serde_json::from_value(resolved).expect("decodes");
+            record.given()
+        };
+        let accepted = Some(GivenAnswer::Decision {
+            decision: ApprovalDecision::Accept,
+            feedback: None,
+        });
+        for answers in [
+            json!({ "anything": 1 }),
+            json!("text"),
+            json!([1]),
+            Value::Null,
+        ] {
+            let more = json!({ "decision": "accept", "answers": answers });
+            assert_eq!(given("command", more), accepted);
+        }
+        let mixed = json!({ "answers": {
+            "color": "Red", "size": ["S", 2, "L"], "number": 1, "none": [], "nested": { "a": "b" }
+        }});
+        assert_eq!(
+            given("user_input", mixed),
+            Some(GivenAnswer::Answers(BTreeMap::from([
+                (QuestionId::new("color"), vec!["Red".into()]),
+                (QuestionId::new("none"), vec![]),
+                (QuestionId::new("size"), vec!["S".into(), "L".into()]),
+            ])))
+        );
+    }
 }

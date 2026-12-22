@@ -11,6 +11,7 @@
 #   {...}     write this line, with @SESSION@ and @UUID@ filled in
 #   ?         wait until T3 Code answers one of the stand-in's own requests
 #   ~name     wait until the file `name` is there, beside this script
+#   =name     the same, and read nothing T3 Code sends meanwhile
 #   !         exit at once, as a provider that crashed
 #
 # T3 Code's interrupt ends a play with the result Claude Code gives then. A turn that plays
@@ -82,6 +83,7 @@ play() {
     case "$step" in
       '?') return ;;
       '~'*) [ -e "$here/${step#\~}" ] || return ;;
+      '='*) until [ -e "$here/${step#=}" ]; do sleep 0.05; done ;;
       '!') exit 3 ;;
       *) send "$step" ;;
     esac

@@ -183,7 +183,9 @@ pub struct Message {
     pub role: Role,
     /// The whole text so far.
     pub text: String,
-    /// The text still grows.
+    /// Whether the text still grows. `false` does not say that it is whole: a stop, an error or a
+    /// restart cuts it and says `false` too, before the run says how it ended. The message is over
+    /// when its run is, and [`RunStatus`](crate::turn::RunStatus) says whether it was cut.
     pub streaming: bool,
     pub created_by: Actor,
     pub creation_source: CreationSource,

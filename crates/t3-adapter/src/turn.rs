@@ -2,12 +2,24 @@
 //! agent uses, why it failed, and the requests it waits on.
 //!
 //! [`SubscribeTurns`](crate::rpc::SubscribeTurns) opens the stream and a [`TurnWatch`] reads it.
+//!
+//! For a reader of the stream:
+//!
+//! - Each new subscription tells every run, message, tool and failure of the thread again. Tell
+//!   them apart by their ids, and do not count them twice.
+//! - A watch tells the end of a request only if it knew the request. A new one, as after the
+//!   reader's own restart, tells nothing of a request that ended meanwhile. Compare what you held
+//!   as waiting with [`TurnWatch::pending`] after the snapshot.
+//! - After a restart of T3 Code the answer to a question comes as a [`Message`] of the user that
+//!   nobody sent. Its `creation_source` is `Server`.
+//! - After that restart a queued message stays [`held`](Run::held), whatever T3 Code is set to do
+//!   with the turn it cut, until the owner's next message.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-use crate::ids::{MessageId, RunId, ThreadId};
+use crate::ids::{MessageId, RunId, RuntimeRequestId, ThreadId};
 use crate::model::{Message, open_enum};
 use crate::requests::{
     FreeText, PendingRequest, RequestChange, RequestStreamItem, RequestWatch, RequestWatchError,
@@ -15,7 +27,10 @@ use crate::requests::{
 
 open_enum!(
     redacted
-    /// Where a run stands. `Waiting` is on a request.
+    /// Where a run stands.
+    ///
+    /// A run whose agent waits for an answer stays `Running`. Whether it waits, and on what, is
+    /// read from [`TurnWatch::pending`]. `Waiting` is a word T3 Code has and was not seen to use.
     RunStatus {
         Preparing = "preparing",
         Queued = "queued",
@@ -88,7 +103,9 @@ impl ToolStatus {
 /// One use of a tool by the agent, as T3 Code's own item for it says.
 ///
 /// T3 Code makes it from the first it hears of the tool. When the provider then asks to run the
-/// tool with another input, the item keeps the first one: see [`Tool::is_command`].
+/// tool with another input, the item keeps the first one. So a path, an address or an input read
+/// here is what the agent first said, and not proof of what is done. For a command the request
+/// says what runs: see [`Tool::is_command`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tool {
     id: String,
@@ -101,14 +118,17 @@ pub struct Tool {
 /// What a tool does, as far as T3 Code says it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolAction {
-    /// A command line, without the blanks around it.
+    /// A command line, without the blanks around it. The first one heard, a claim as the rest.
     Command(FreeText),
     /// A change to one file, named by its path. What changes is not known while the change waits
-    /// for approval: T3 Code reads it from the tool's result.
+    /// for approval: T3 Code reads it from the tool's result. The path is a claim: the change can
+    /// go to another file than the one the agent first named.
     ChangeFile { path: FreeText },
     /// A search of the web or the read of a page: the words searched, or the page's address.
+    /// A claim too.
     Web(Vec<FreeText>),
-    /// Any other tool, by the provider's name for it, with its input as the provider gave it.
+    /// Any other tool, by the provider's name for it, with its input as the provider first gave it.
+    /// A claim too.
     Other {
         name: Option<FreeText>,
         input: ToolInput,
@@ -175,6 +195,9 @@ open_enum!(
 );
 
 /// Why a run failed, in T3 Code's words. It comes apart from the run's own `failed`.
+///
+/// The message can name T3 Code or the provider. Do not pass it as it is to a crate that names
+/// neither: [`Failure::class`] says the kind of trouble without a name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
     pub run_id: Option<RunId>,
@@ -201,6 +224,7 @@ enum News {
     Message(Message),
     Tool(Tool),
     Failure(Failure),
+    AnswerUnconfirmed(RuntimeRequestId),
 }
 
 impl<'de> Deserialize<'de> for TurnStreamItem {
@@ -298,7 +322,9 @@ enum Item {
     },
     #[serde(rename_all = "camelCase")]
     Error {
+        id: String,
         run_id: Option<RunId>,
+        status: ToolStatus,
         failure: ItemFailure,
     },
     #[serde(other)]
@@ -329,6 +355,10 @@ struct ItemFailure {
     message: FreeText,
 }
 
+/// How the id of the item begins that says an answer may not have reached the provider. The id of
+/// the request follows.
+const ANSWER_UNCONFIRMED: &str = "turn-item:runtime-request-delivery-failure:";
+
 impl Item {
     fn into_news(self) -> Option<News> {
         let (base, action) = match self {
@@ -348,7 +378,17 @@ impl Item {
                     input: ToolInput(input),
                 },
             ),
-            Self::Error { run_id, failure } => {
+            // Any other status is a call the provider tries again, or one that then worked.
+            Self::Error { status, .. } if status != ToolStatus::Failed => return None,
+            Self::Error {
+                id,
+                run_id,
+                failure,
+                ..
+            } => {
+                if let Some(request) = id.strip_prefix(ANSWER_UNCONFIRMED) {
+                    return Some(News::AnswerUnconfirmed(RuntimeRequestId::new(request)));
+                }
                 return Some(News::Failure(Failure {
                     run_id,
                     class: failure.class,
@@ -376,12 +416,16 @@ impl Item {
 pub enum TurnChange {
     /// A run began, or stands somewhere else.
     Run(Run),
-    /// A message as it stands: its whole text, and whether it still grows.
+    /// A message as it stands: its text so far, and whether it still grows. Only the end of its
+    /// run ends it: see [`Message::streaming`].
     Message(Message),
     /// A tool as it stands.
     Tool(Tool),
     /// Why a run failed.
     Failure(Failure),
+    /// T3 Code took an answer to this request and could not confirm that it reached the provider.
+    /// The run may go on, or wait for ever.
+    AnswerUnconfirmed(RuntimeRequestId),
     /// A request began or stopped to wait.
     Request(RequestChange),
 }
@@ -429,19 +473,21 @@ impl TurnWatch {
             News::Message(message) => TurnChange::Message(message),
             News::Tool(tool) => TurnChange::Tool(tool),
             News::Failure(failure) => TurnChange::Failure(failure),
+            News::AnswerUnconfirmed(request) => TurnChange::AnswerUnconfirmed(request),
         });
         Ok(news
             .chain(requests.into_iter().map(TurnChange::Request))
             .collect())
     }
 
-    /// The requests that wait now.
+    /// The requests that wait now. This, and not the run's status, says whether the agent waits.
     pub fn pending(&self) -> &[PendingRequest] {
         self.requests.pending()
     }
 
     /// The tool `request` asks about: the one the provider gave the same id. `None` when T3 Code
     /// keeps no item for it, as for a request of an app or to start a subagent, or none yet.
+    /// `None` is no reason to wait: only [`Ask::Unread`](crate::requests::Ask::Unread) is.
     pub fn tool_of(&self, request: &PendingRequest) -> Option<&Tool> {
         self.tools.iter().find(|tool| tool.is_asked_by(request))
     }
@@ -628,6 +674,54 @@ mod tests {
             assert_eq!(changes.len(), 1);
             assert!(!format!("{changes:?}").contains(secret));
         }
+    }
+
+    fn error(id: &str, status: &str) -> Value {
+        json!({
+            "type": "error", "id": id, "threadId": THREAD, "runId": "r", "status": status,
+            "title": null,
+            "failure": { "class": "provider_error", "message": "m", "code": null, "retryable": null }
+        })
+    }
+
+    /// The error of a call the provider tries again is `running`, and `completed` once it worked.
+    #[test]
+    fn only_a_failed_error_is_a_failure() {
+        for status in [
+            "pending",
+            "running",
+            "waiting",
+            "completed",
+            "cancelled",
+            "new",
+        ] {
+            let changes = apply(
+                &mut watch(),
+                &event("turn-item.updated", error("e", status)),
+            );
+            assert_eq!(changes.len(), 0, "{status}");
+        }
+        let changes = apply(
+            &mut watch(),
+            &event("turn-item.updated", error("e", "failed")),
+        );
+        assert!(matches!(&changes[..], [TurnChange::Failure(_)]));
+        let listed = snapshot(vec![], vec![error("e", "completed"), error("f", "failed")]);
+        let failures = apply(&mut watch(), &listed)
+            .into_iter()
+            .filter(|change| matches!(change, TurnChange::Failure(_)));
+        assert_eq!(failures.count(), 1);
+    }
+
+    /// It is an error item too, and the run it names may go on.
+    #[test]
+    fn an_answer_that_may_not_have_arrived_is_no_failure_of_the_run() {
+        let item = error("turn-item:runtime-request-delivery-failure:q:1", "failed");
+        let changes = apply(&mut watch(), &event("turn-item.updated", item));
+        let [TurnChange::AnswerUnconfirmed(id)] = &changes[..] else {
+            panic!("expected one answer")
+        };
+        assert_eq!(id, &RuntimeRequestId::new("q:1"));
     }
 
     /// What the adapter reads must be there: T3 Code left it out, so the item fails loudly.
