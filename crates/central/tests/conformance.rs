@@ -506,12 +506,10 @@ fn known(sequence: &str) -> Known {
                 ("state-2/reply/bots/1", lola),
                 ("state-2/reply/channels/0/unread", json!(0)),
                 ("state-3/reply/away/counts/0/kind", json!("requests")),
-                // The recording's marker is at m_1 after it accepted a mark at m_2.
-                ("state-3/reply/channels/0/readUpTo", json!("m_2")),
             ],
             // The message counts as unread when it ends.
             lost: &["unreadChanged"],
-            ends: &[("/channels/ch_bento/readUpTo", "m_2")],
+            ends: &[],
         },
         "lost_piece" => Known {
             differs: vec![],
