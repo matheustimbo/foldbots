@@ -6,9 +6,10 @@
 //! takes a [`SessionRequest`], renews the credential, and answers 204 with no body.
 //!
 //! Either one refuses with an [`EntryRefused`], and the HTTP status its reason has. Three refusals
-//! come before the body is read, and may come without one: 403 for a `Host` or an `Origin` the
-//! service does not answer to, 413 for a body that is too long, and 503 when too many requests
-//! wait at once. A client reads those from the status alone.
+//! may come without one, and a client reads those from the status alone: 403 for a `Host` or an
+//! `Origin` the service does not answer to, before the body is read; 413 for a body that is too
+//! long, as soon as the service knows that it is; and 503 when too many requests wait at once or
+//! the service could not hear this one through, which may come after the whole body was read.
 
 use crate::bounded::Text;
 use crate::bounds::DEVICE_NAME_MAX;
