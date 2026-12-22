@@ -381,13 +381,13 @@ async fn a_client_that_only_answers_pings_is_never_given_up() {
     let timing = Timing {
         ping_after: Duration::from_millis(50),
         // Long enough for its answer, however busy the machine.
-        give_up_after: Duration::from_secs(5),
+        give_up_after: Duration::from_secs(10),
         ..Timing::default()
     };
     // A core that is slow over the hello holds the first ping back until this is over. The time to
     // answer it starts then.
     let limits = Limits {
-        hello_within: Duration::from_secs(6),
+        hello_within: Duration::from_secs(11),
         ..Limits::default()
     };
     let world = World::with(seed(), limits, timing).await;
@@ -1257,10 +1257,10 @@ async fn a_client_that_reads_is_not_the_one_cut_for_what_deaf_ones_hold() {
 }
 
 #[tokio::test]
-async fn a_client_that_reads_slowly_is_not_the_one_cut_for_a_deaf_one() {
-    // Three of the largest pages and a little more.
+async fn a_client_that_reads_slowly_is_not_the_one_cut_for_a_deaf_one_with_more_waiting() {
+    // Two pages for each of three that do not read, one for the slow one, and a little more.
     let world = limited(fast_bots(Limits {
-        bytes_in_total: 3 * PAGE_BYTES,
+        bytes_in_total: 7 * PAGE_BYTES,
         ..Limits::default()
     }))
     .await;
@@ -1273,22 +1273,23 @@ async fn a_client_that_reads_slowly_is_not_the_one_cut_for_a_deaf_one() {
     let mut taken = vec![];
     slow.take_raw(&mut taken, 600 << 10).await;
     let mut deaf = vec![];
-    for _ in 0..2 {
-        let mut client = small(&world, "deaf").await;
+    for n in 0..3 {
+        let mut client = small(&world, &format!("deaf-{n}")).await;
+        client.send(&newest_page()).await;
         client.send(&newest_page()).await;
         deaf.push(client);
     }
-    until("all three pages wait", || world.waiting() > 4_500_000).await;
-    // The slow one has waited twice as long. They hold twice as much, which counts four times.
+    until("all seven pages wait", || world.waiting() > 10_500_000).await;
+    // The slow one has waited twice as long. Each of them holds more, which counts squared.
     tokio::time::sleep(asked.elapsed()).await;
     let mut healthy = world.client("healthy").await;
     for _ in 0..50 {
         healthy.ask_with(&newest_page()).await;
-        if world.connected() < 4 {
+        if world.connected() < 5 {
             break;
         }
     }
-    assert_eq!(world.connected(), 3, "one was cut");
+    assert_eq!(world.connected(), 4, "one was cut");
     let mut slow = slow.and_read(taken).await;
     let reply = slow.reply_to(&page.command_id).await;
     assert!(matches!(reply, Reply::MessagesRead(_)));
@@ -1340,6 +1341,46 @@ async fn many_that_read_slowly_do_not_get_a_client_cut_that_pauses() {
         _ = four("one") => unreachable!("they go on"),
         _ = four("two") => unreachable!("they go on"),
         () = owner => {}
+    }
+}
+
+/// The tabs of one browser share a key, and a hostile program draws one for each connection. What the
+/// tabs hold together must not count against each.
+#[tokio::test]
+async fn the_tabs_of_one_client_do_not_weigh_against_each_other() {
+    // Two pages for each of four that do not read, one for each of four tabs, and half a page.
+    let world = limited(fast_bots(Limits {
+        bytes_in_total: 12 * PAGE_BYTES + PAGE_BYTES / 2,
+        ..Limits::default()
+    }))
+    .await;
+    worst_page(&world).await;
+    let mut deaf = vec![];
+    for n in 0..4 {
+        let mut client = small(&world, &format!("deaf-{n}")).await;
+        client.send(&newest_page()).await;
+        client.send(&newest_page()).await;
+        deaf.push(client);
+    }
+    until("theirs waits", || world.waiting() > 7 * PAGE_BYTES).await;
+    let mut tabs = vec![];
+    for _ in 0..4 {
+        let mut tab = small(&world, "owner").await;
+        let page = newest_page();
+        tab.send(&page).await;
+        tabs.push((tab, page));
+    }
+    until("all waits", || world.waiting() > 11 * PAGE_BYTES).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(world.connected(), 8, "there is room for all of it");
+    let mut more = small(&world, "late").await;
+    more.send(&newest_page()).await;
+    until("one was cut", || world.connected() < 9).await;
+    for (mut tab, page) in tabs {
+        let reply = tab.reply_to(&page.command_id).await;
+        assert!(matches!(reply, Reply::MessagesRead(_)));
+        // One that was cut may still get what was being written.
+        served(&mut tab).await;
     }
 }
 

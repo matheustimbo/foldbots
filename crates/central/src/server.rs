@@ -451,11 +451,9 @@ async fn connection(stream: TcpStream, door: Arc<Door>, slot: OwnedSemaphorePerm
     let shared = &door.shared;
     let conn = Arc::new(Conn {
         id: door.next_id.fetch_add(1, Ordering::Relaxed),
-        out: shared.waiting.outbox(
-            seat.key_hash,
-            shared.limits.bytes_per_connection,
-            pace.clone(),
-        ),
+        out: shared
+            .waiting
+            .outbox(shared.limits.bytes_per_connection, pace.clone()),
         seat,
         in_flight: AtomicUsize::new(0),
         greeted: AtomicBool::new(false),
@@ -558,8 +556,9 @@ async fn let_go(stream: &mut TcpStream, most: usize) {
     while read < most {
         match stream.read(&mut dropped).await {
             Ok(n) if n > 0 => read += n,
-            // It may have ended its side before it read all, and still be reading. The socket has a
-            // peer until the last byte reached it, or the connection broke.
+            // It may have ended its side before it read all, and still be reading. On Linux the socket
+            // has a peer until the last byte reached it, or the connection broke. The crate's docs say
+            // what follows where that is not so.
             _ => {
                 while stream.peer_addr().is_ok() {
                     sleep(Duration::from_millis(20)).await;

@@ -3,7 +3,7 @@
 use crate::limits::Timing;
 use crate::pace::Pace;
 use client_contract::CloseReason;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
@@ -49,7 +49,7 @@ pub(crate) const PONGS_MAX: usize = 64 << 10;
 /// queue.
 const PING_COST: usize = 64;
 
-/// Counted on top of the time each byte waited, so that a client that fills the bound at once weighs
+/// Counted on top of the time a connection waited, so that one that fills the bound at once weighs
 /// something from the start.
 const WAITED_ALREADY: Duration = Duration::from_millis(500);
 
@@ -76,8 +76,8 @@ impl Total {
         self.bytes.load(Ordering::Relaxed)
     }
 
-    /// The outbox of a new connection of this client, with this pace. It holds at most `max` bytes.
-    pub fn outbox(self: &Arc<Self>, client: [u8; 32], max: usize, pace: Arc<Pace>) -> Arc<Outbox> {
+    /// The outbox of a new connection, with this pace. It holds at most `max` bytes.
+    pub fn outbox(self: &Arc<Self>, max: usize, pace: Arc<Pace>) -> Arc<Outbox> {
         let outbox = Arc::new(Outbox {
             inner: Mutex::new(Inner {
                 items: VecDeque::new(),
@@ -89,7 +89,6 @@ impl Total {
             }),
             changed: Notify::new(),
             ended: Notify::new(),
-            client,
             max,
             pace,
             total: self.clone(),
@@ -104,12 +103,13 @@ impl Total {
         self.outboxes.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Past the bound, cuts connections until it holds. The first is of the client whose bytes
-    /// waited the most: each byte for as long as its connection has not taken a whole frame, and all
-    /// of that times how many they are. So one that asks for little is not cut for those that ask for
-    /// much, however late it reads and however many connections they share it over. A client that
-    /// took no byte for `takes_within` goes before one that did, when it has as much waiting. What a
-    /// cut connection still holds is on its way out, and counts against no one else.
+    /// Past the bound, cuts connections until it holds. The first to go has the most of this: its
+    /// bytes, up to the [`usual`] size, squared, times how long it has not taken a whole frame. So
+    /// one that asks for little is not cut for those that ask for much, and one that asks for more
+    /// than the others is judged by its time alone. A connection that took no byte for `takes_within`
+    /// goes before one that did, when it counts for as many bytes. Which client it is of plays no
+    /// part: a program draws a key for each, and only an honest client's share one. What a cut
+    /// connection still holds is on its way out, and counts against no one else.
     fn keep(&self) {
         if self.bytes() <= self.max {
             return;
@@ -120,28 +120,19 @@ impl Total {
             .filter_map(Weak::upgrade)
             .filter_map(|out| Holding::of(out, self.takes_within))
             .collect();
-        loop {
-            // What waits for each client, and for how long.
-            let mut clients = HashMap::<_, (usize, u128)>::new();
-            for held in &holding {
-                let (bytes, waited) = clients.entry(held.out.client).or_default();
-                *bytes += held.bytes;
-                *waited += held.waited;
-            }
-            if clients.values().map(|(bytes, _)| bytes).sum::<usize>() <= self.max {
-                return;
-            }
-            let of = |n: usize| clients[&holding[n].out.client];
+        while holding.iter().map(|held| held.bytes).sum::<usize>() > self.max {
+            let usual = usual(holding.iter().map(|held| held.bytes).collect());
+            let counted = |n: usize| holding[n].bytes.min(usual);
             let weight = |n: &usize| {
-                let (bytes, waited) = of(*n);
-                (bytes as u128 * waited, holding[*n].waited)
+                let squared = (counted(*n) as u128).pow(2);
+                (squared * holding[*n].waited.as_micros(), holding[*n].bytes)
             };
             let all = 0..holding.len();
             let Some(mut first) = all.clone().max_by_key(weight) else {
                 return;
             };
             if !holding[first].deaf {
-                let deaf = all.filter(|&n| holding[n].deaf && of(n).0 >= of(first).0);
+                let deaf = all.filter(|&n| holding[n].deaf && counted(n) >= counted(first));
                 first = deaf.max_by_key(weight).unwrap_or(first);
             }
             let first = holding.swap_remove(first);
@@ -150,14 +141,26 @@ impl Total {
     }
 }
 
+/// The size that connections hold no more than, to at least half of all the bytes. Many that hold
+/// next to nothing do not make it smaller.
+fn usual(mut held: Vec<usize>) -> usize {
+    held.sort_unstable();
+    let all: usize = held.iter().sum();
+    let mut up_to = 0;
+    let reaches_half = |bytes: &usize| {
+        up_to += bytes;
+        2 * up_to >= all
+    };
+    held.iter().copied().find(reaches_half).unwrap_or(0)
+}
+
 /// What a connection holds while too much waits for all.
 struct Holding {
     bytes: usize,
     /// Its client took no byte for longer than one that reads may.
     deaf: bool,
-    /// Its bytes, times the microseconds since the client last took a whole frame, and
-    /// [`WAITED_ALREADY`].
-    waited: u128,
+    /// Since its client last took a whole frame, and [`WAITED_ALREADY`].
+    waited: Duration,
     out: Arc<Outbox>,
 }
 
@@ -170,7 +173,7 @@ impl Holding {
         (!cut && bytes > 0).then(|| Self {
             bytes,
             deaf: moved.max(out.pace.took()).elapsed() > takes_within,
-            waited: bytes as u128 * (moved.elapsed() + WAITED_ALREADY).as_micros(),
+            waited: moved.elapsed() + WAITED_ALREADY,
             out,
         })
     }
@@ -180,8 +183,6 @@ pub(crate) struct Outbox {
     inner: Mutex<Inner>,
     changed: Notify,
     ended: Notify,
-    /// The hash of the client's key.
-    client: [u8; 32],
     max: usize,
     pace: Arc<Pace>,
     total: Arc<Total>,
@@ -372,10 +373,8 @@ mod tests {
         Total::new(max, &Timing::default())
     }
 
-    /// The outbox of a client with no other.
     fn outbox(total: &Arc<Total>, max: usize) -> Arc<Outbox> {
-        let known = u8::try_from(total.lock().len()).expect("few");
-        total.outbox([100 + known; 32], max, Arc::default())
+        total.outbox(max, Arc::default())
     }
 
     #[tokio::test]
@@ -485,38 +484,62 @@ mod tests {
         assert!(!slow.is_ending() && !other.is_ending());
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn past_the_total_what_waits_counts_by_client_and_not_by_connection() {
-        let total = total(100);
-        let pauses = total.outbox([1; 32], 100, Arc::default());
-        pauses.push("x".repeat(30).into());
-        advance(Duration::from_secs(5)).await;
-        // Each has less waiting than it, and for less long. Together they are one client.
-        let reads: Vec<_> = (0..4)
-            .map(|_| total.outbox([2; 32], 100, Arc::default()))
-            .collect();
-        for out in &reads {
-            advance(Duration::from_secs(2)).await;
-            out.push("x".repeat(20).into());
-        }
-        assert!(!pauses.is_ending());
-        let cut: Vec<_> = reads.iter().map(|out| out.is_ending()).collect();
-        assert_eq!(cut, [true, false, false, false]);
+    #[test]
+    fn the_usual_size_is_that_of_the_connections_that_hold_half_of_all_the_bytes() {
+        assert_eq!(usual(vec![]), 0);
+        assert_eq!(usual(vec![7]), 7);
+        assert_eq!(usual(vec![30, 20, 20, 20, 20]), 20);
+        assert_eq!(usual(vec![10, 80, 10]), 80);
+        assert_eq!(usual(vec![1, 1, 40, 1, 1, 1, 60, 1, 1, 40, 1]), 40);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn one_that_fills_the_bound_at_once_goes_before_one_that_is_at_it_for_long() {
-        let total = total(100);
-        let slow = total.outbox([1; 32], 100, Arc::default());
-        slow.push("x".repeat(10).into());
-        advance(Duration::from_secs(25)).await;
-        let floods: Vec<_> = (0..8)
-            .map(|_| total.outbox([2; 32], 100, Arc::default()))
-            .collect();
-        for out in &floods {
-            out.push("x".repeat(12).into());
+    async fn one_with_twice_as_much_waiting_goes_unless_the_other_waited_four_times_as_long() {
+        for (longer, goes) in [(6_900, "much"), (7_100, "little")] {
+            let total = total(100);
+            let little = outbox(&total, 100);
+            little.push("x".repeat(20).into());
+            advance(Duration::from_millis(longer)).await;
+            let much = outbox(&total, 100);
+            much.push("x".repeat(40).into());
+            advance(Duration::from_millis(1_800)).await;
+            // The usual size is 40. And 4 x (1.8 + 0.5) = 8.7 + 0.5.
+            let new = outbox(&total, 100);
+            new.push("x".repeat(41).into());
+            let cut = (little.is_ending(), much.is_ending());
+            assert_eq!(cut, (goes == "little", goes == "much"), "{longer}");
+            assert!(!new.is_ending());
         }
-        assert!(!slow.is_ending());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_that_asks_for_more_than_the_others_is_judged_by_its_time() {
+        let total = total(100);
+        let others: Vec<_> = (0..4).map(|_| outbox(&total, 100)).collect();
+        for out in &others {
+            out.push("x".repeat(18).into());
+        }
+        advance(Duration::from_secs(1)).await;
+        let asks = outbox(&total, 100);
+        // Half as much again as each of them, who waited for five thirds of its time.
+        asks.push("x".repeat(18).into());
+        advance(Duration::from_secs(1)).await;
+        asks.push("x".repeat(11).into());
+        assert!(!asks.is_ending());
+        assert_eq!(others.iter().filter(|out| out.is_ending()).count(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_that_pauses_is_not_cut_for_those_that_fill_the_bound_at_once() {
+        let total = total(100);
+        let pauses = outbox(&total, 100);
+        pauses.push("x".repeat(10).into());
+        advance(Duration::from_secs(1)).await;
+        let floods: Vec<_> = (0..5).map(|_| outbox(&total, 100)).collect();
+        for out in &floods {
+            out.push("x".repeat(20).into());
+        }
+        assert!(!pauses.is_ending());
         assert!(floods.iter().any(|out| out.is_ending()));
     }
 
@@ -541,7 +564,7 @@ mod tests {
         for (deaf_for, goes) in [(29, "slow"), (31, "deaf")] {
             let total = total(100);
             let pace = Arc::new(Pace::default());
-            let slow = total.outbox([1; 32], 100, pace.clone());
+            let slow = total.outbox(100, pace.clone());
             slow.push("x".repeat(40).into());
             advance(Duration::from_secs(20)).await;
             let deaf = outbox(&total, 100);
@@ -558,7 +581,7 @@ mod tests {
     async fn one_that_takes_no_byte_is_not_cut_for_one_that_has_more_waiting() {
         let total = total(100);
         let pace = Arc::new(Pace::default());
-        let slow = total.outbox([1; 32], 100, pace.clone());
+        let slow = total.outbox(100, pace.clone());
         slow.push("x".repeat(60).into());
         let pauses = outbox(&total, 100);
         pauses.push("x".repeat(20).into());

@@ -26,7 +26,8 @@ pub struct Limits {
     pub busy_past_bytes: usize,
     /// Bytes waiting for a connection past which it is closed, with the reason `slowReader`.
     pub bytes_per_connection: usize,
-    /// Bytes waiting for all connections. Past it, those whose bytes waited the most are closed.
+    /// Bytes waiting for all connections. Past it, those that hold much and have waited long are
+    /// closed. The crate's docs say which goes first.
     pub bytes_in_total: usize,
     /// The send buffer the service asks of the kernel for each connection. Linux grants twice that,
     /// for its own bookkeeping, and by default allows any process a little more than this.
