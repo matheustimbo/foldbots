@@ -1,6 +1,6 @@
 import type { geometryData } from '../generated/geometry.ts';
 import { eyeShapes, modifierKeys, numericChannels, reactionKeys, stateKeys } from '../generated/keys.ts';
-import type { temperaments } from '../generated/look.ts';
+import type { mouths, temperaments } from '../generated/look.ts';
 import type { motionData } from '../generated/motion.ts';
 
 export { eyeShapes, modifierKeys, numericChannels, reactionKeys, stateKeys };
@@ -12,8 +12,8 @@ export type EyeShape = (typeof eyeShapes)[number];
 export type CurveName = keyof typeof motionData.curves;
 /** The look's temperaments: the motion table must define each. */
 export type TemperamentKey = (typeof temperaments)[number];
-export type FoldColor = keyof typeof geometryData.foldColors;
-export type Sign = keyof typeof geometryData.signs;
+/** `own` is the bot's colour mixed with white. */
+export type FoldColor = keyof typeof geometryData.foldColors | 'own';
 
 export type Pose = Partial<Record<NumericChannel, number>>;
 export type NumberKey = readonly [number, number] | readonly [number, number, CurveName];
@@ -43,8 +43,9 @@ export interface ReducedPose {
 export interface StateDef {
   readonly pose: Pose;
   readonly eyes: EyeShape;
-  readonly mouth: 'dot' | null;
-  readonly fold: { readonly color: FoldColor; readonly sign: Sign | null };
+  /** Drawn over the look's own mouth, or null. */
+  readonly mouth: (typeof mouths)[number] | null;
+  readonly fold: FoldColor;
   readonly cycle: Cycle | null;
   readonly entry: readonly Track[] | null;
 }
@@ -100,6 +101,8 @@ export interface MotionTable {
   readonly guided: {
     readonly longPressMs: number;
     readonly longPressLean: number;
+    /** How far a gaze of 1 turns the face, right and down, in box units. */
+    readonly gazeFace: readonly [number, number];
     readonly tapWindowMs: number;
     readonly dragThresholdPx: number;
     readonly scrollThreshold: number;

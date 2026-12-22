@@ -1,4 +1,5 @@
-import { cheeks, eyeStyles, lookJsonMaxBytes, mouths, paints, shapes, temperaments } from './generated/look.ts';
+import { lookV1 } from './generated/look-v1.ts';
+import { cheeks, eyeStyles, lookJsonMaxBytes, lookVersion, mouths, paints, shapes, temperaments } from './generated/look.ts';
 
 export { cheeks, eyeStyles, lookCount, lookJsonMaxBytes, mouths, paints, shapes, temperaments } from './generated/look.ts';
 
@@ -6,12 +7,13 @@ export type Shape = (typeof shapes)[number];
 export type Paint = (typeof paints)[number];
 export type EyeStyle = (typeof eyeStyles)[number];
 export type Mouth = (typeof mouths)[number];
+/** The extra on the face. Named after the cheek marks of version 1, which it took over from. */
 export type Cheek = (typeof cheeks)[number];
 export type Temperament = (typeof temperaments)[number];
 
 /** What a bot looks like and how it moves: the data a client stores and sends. */
 export interface FoldieLook {
-  readonly version: 1;
+  readonly version: typeof lookVersion;
   readonly shape: Shape;
   readonly paint: Paint;
   readonly eyes: EyeStyle;
@@ -30,27 +32,50 @@ export const lookParts = {
 } as const;
 export type LookPart = keyof typeof lookParts;
 
+/** Any value a part has had: of version 1 or of this one. A value in both means the same part. */
+export type EverPart<P extends LookPart> = keyof (typeof lookV1)[P] | FoldieLook[P];
+export type EverLookParts = { readonly [P in LookPart]: EverPart<P> };
+
+/** The look these parts draw as now: a part of version 1 becomes what data/look-v1.json says. */
+export function upgradeLook(parts: EverLookParts): FoldieLook {
+  const now = <P extends LookPart>(part: P): FoldieLook[P] => {
+    const map: Readonly<Record<string, string>> = lookV1[part];
+    const value = parts[part] as string;
+    return (Object.hasOwn(map, value) ? map[value] : value) as FoldieLook[P];
+  };
+  return {
+    version: lookVersion,
+    shape: now('shape'),
+    paint: now('paint'),
+    eyes: now('eyes'),
+    mouth: now('mouth'),
+    cheek: now('cheek'),
+    temperament: now('temperament'),
+  };
+}
+
 export type LookResult = { readonly ok: true; readonly look: FoldieLook } | { readonly ok: false; readonly error: string };
 
-/** Validates a look from storage or the wire. Each field is read once, so what passes is what returns. */
+/**
+ * Validates a look from storage or the wire. Each field is read once, so what passes is what returns.
+ * A version 1 look is held to version 1's sets and returned as the look it draws as now.
+ */
 export function parseLook(input: unknown): LookResult {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return { ok: false, error: 'a look is an object' };
   const record = input as Record<string, unknown>;
   for (const key of Object.keys(record)) {
     if (key !== 'version' && !Object.hasOwn(lookParts, key)) return { ok: false, error: `unknown field "${key}"` };
   }
-  if (record['version'] !== 1) return { ok: false, error: 'version must be 1' };
+  const version = record['version'];
+  if (version !== 1 && version !== lookVersion) return { ok: false, error: `version must be 1 or ${lookVersion}` };
   const read: Record<string, unknown> = {};
-  for (const [part, values] of Object.entries(lookParts)) {
+  for (const part of Object.keys(lookParts) as LookPart[]) {
+    const values: readonly unknown[] = version === 1 ? Object.keys(lookV1[part]) : lookParts[part];
     const value = record[part];
-    if (!(values as readonly unknown[]).includes(value)) return { ok: false, error: `${part} must be one of ${values.join(', ')}` };
+    if (!values.includes(value)) return { ok: false, error: `${part} must be one of ${values.join(', ')}` };
     read[part] = value;
   }
-  const r = read as Omit<FoldieLook, 'version'>;
-  return {
-    ok: true,
-    look: { version: 1, shape: r.shape, paint: r.paint, eyes: r.eyes, mouth: r.mouth, cheek: r.cheek, temperament: r.temperament },
-  };
+  return { ok: true, look: upgradeLook(read as EverLookParts) };
 }
 
 /** Parses a stored look. Input over lookJsonMaxBytes UTF-8 bytes is refused before parsing. */

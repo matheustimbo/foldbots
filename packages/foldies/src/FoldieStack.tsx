@@ -53,7 +53,7 @@ export function FoldieStack({ bots, background, reducedMotion, strings = ptBR }:
         ))}
       </span>
       {extra > 0 ? (
-        <span role="img" aria-label={strings.moreLabel(extra)} style={{ maxWidth: stack.moreWidth, font: '600 13px/17px Geist, system-ui, sans-serif', color: '#C5CAD1', whiteSpace: 'nowrap' }}>
+        <span role="img" aria-label={strings.moreLabel(extra)} style={{ maxWidth: stack.moreWidth, fontSize: 13, lineHeight: '17px', fontWeight: 600, whiteSpace: 'nowrap' }}>
           {strings.more(extra)}
         </span>
       ) : null}

@@ -2,11 +2,11 @@ import { act } from 'react';
 import { createRoot, hydrateRoot, type Root } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { boundedName, Foldie, FoldieStack, nameLimit, type FoldieLook, type FoldieState, type StackBot } from '../src/index.ts';
+import { boundedName, Foldie, FoldieStack, nameLimit, stateKeys, type FoldieLook, type FoldieState, type StackBot } from '../src/index.ts';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const look: FoldieLook = { version: 1, shape: 'cat', paint: 'peach', eyes: 'sparkle', mouth: 'double', cheek: 'freckles', temperament: 'calm' };
+const look: FoldieLook = { version: 2, shape: 'ears', paint: 'peach', eyes: 'round', mouth: 'smile', cheek: 'spot', temperament: 'calm' };
 let host: HTMLDivElement;
 let root: Root;
 
@@ -43,18 +43,17 @@ describe('<Foldie>', () => {
     expect(svg().hasAttribute('aria-label')).toBe(false);
   });
 
-  it('paints the state’s fold and sign before the first frame', () => {
+  it('paints the state’s fold before the first frame', () => {
     render(<Foldie look={look} state="error" name="Bento" size={48} reducedMotion />);
     const fold = svg().querySelector('[data-part="fold"]')!;
-    expect(fold.getAttribute('fill')).toBe('#F2777A');
-    const shown = [...svg().querySelectorAll('[data-part^="sign-"]')].filter(g => g.getAttribute('display') === 'inline');
-    expect(shown.map(g => g.getAttribute('data-part'))).toEqual(['sign-cross']);
-    expect(svg().querySelector('[data-part="skin"]')!.getAttribute('fill')).toBe('#ff9f6e');
+    expect(fold.getAttribute('fill')).toBe('#EB8080');
+    expect(fold.getAttribute('d')).not.toBe('');
+    expect(svg().querySelector('[data-part="skin"]')!.getAttribute('fill')).toBe('#ee9a6e');
   });
 
   it('greys the body when paused', () => {
     render(<Foldie look={look} state="paused" name="Bento" size={48} reducedMotion />);
-    expect(svg().querySelector('[data-part="skin"]')!.getAttribute('fill')).toBe('#858b95');
+    expect(svg().querySelector('[data-part="skin"]')!.getAttribute('fill')).toBe('#8b8892');
   });
 
   it('draws an unknown state as idle instead of failing', () => {
@@ -71,41 +70,26 @@ describe('<Foldie>', () => {
 });
 
 describe('small sizes', () => {
-  const shownSign = () => [...svg().querySelectorAll('[data-part^="sign-"]')].find(g => g.getAttribute('display') === 'inline')?.getAttribute('data-part') ?? null;
-  const marks = (sign: string) => [...svg().querySelectorAll(`[data-part="sign-${sign}"] > *`)];
+  const mouth = () => svg().querySelector('[data-part="mouth"]');
 
-  it('draws idle, thinking, working and writing with heavier marks at 32 px and below', () => {
-    const at = (state: FoldieState, size: number) => {
-      render(<Foldie key={`${state}-${size}`} look={look} state={state} name="Bento" size={size} reducedMotion />);
-      return shownSign();
-    };
-    for (const size of [24, 32]) {
-      expect([at('idle', size), at('thinking', size), at('working', size), at('writing', size)]).toEqual([null, 'sign-bubble', 'sign-dots', 'sign-lines']);
-      expect(marks('bubble').map(m => m.getAttribute('stroke-width'))).toEqual(['5.5']);
-      expect(marks('dots').map(m => m.getAttribute('r'))).toEqual(['5.2', '4.6', '4.2']);
-      expect(marks('lines').map(m => [m.getAttribute('d'), m.getAttribute('stroke-width'), m.getAttribute('visibility')])).toEqual([
-        ['M59 61H79', '6', 'visible'],
-        ['M59 72H72', '6', 'visible'],
-      ]);
+  it('draw no mouth at 32 px and below, in any state', () => {
+    for (const state of stateKeys) {
+      render(<Foldie key={`${state}-32`} look={look} state={state} name="Bento" size={32} reducedMotion />);
+      expect(mouth(), state).toBeNull();
+      render(<Foldie key={`${state}-33`} look={look} state={state} name="Bento" size={33} reducedMotion />);
+      expect(mouth(), state).not.toBeNull();
     }
-    at('writing', 48);
-    expect(marks('bubble').map(m => m.getAttribute('stroke-width'))).toEqual(['3.4']);
-    expect(marks('dots').map(m => m.getAttribute('r'))).toEqual(['3.8', '2.9', '2.4']);
-    expect(marks('lines').map(m => m.getAttribute('d'))).toEqual(['M60 60H78', 'M60 67H78', 'M60 74H71']);
   });
 
-  it('redraws the marks when the size crosses 32 px, and paints the new ones', () => {
-    render(<Foldie look={look} state="writing" name="Bento" size={48} reducedMotion />);
+  it('redraw when the size crosses 32 px, and paint the new face', () => {
+    render(<Foldie look={look} state="asking" name="Bento" size={48} reducedMotion />);
     const before = svg();
-    render(<Foldie look={look} state="writing" name="Bento" size={32} reducedMotion />);
+    render(<Foldie look={look} state="asking" name="Bento" size={32} reducedMotion />);
     expect(svg()).not.toBe(before);
-    expect(shownSign()).toBe('sign-lines');
-    expect(marks('lines').map(m => [m.getAttribute('stroke-width'), m.getAttribute('visibility')])).toEqual([
-      ['6', 'visible'],
-      ['6', 'visible'],
-    ]);
-    render(<Foldie look={look} state="writing" name="Bento" size={48} reducedMotion />);
-    expect(marks('lines').map(m => m.getAttribute('stroke-width'))).toEqual(['4', '4', '4']);
+    expect(mouth()).toBeNull();
+    expect(svg().querySelector('[data-part="fold"]')!.getAttribute('fill')).toBe('#BDE384');
+    render(<Foldie look={look} state="asking" name="Bento" size={48} reducedMotion />);
+    expect(mouth()).not.toBeNull();
   });
 });
 
@@ -174,22 +158,21 @@ describe('server-rendered markup', () => {
 
   it('already has the look’s fills and the state’s still pose', () => {
     const at = parse(html('error'));
-    expect(at('skin', 'fill')).toBe('#ff9f6e');
-    expect(at('fold', 'fill')).toBe('#F2777A');
-    expect(at('fold', 'd')).toMatch(/^M57 91Q/);
-    expect(at('sign-cross', 'display')).toBe('inline');
-    expect(at('sign-dots', 'display')).toBe('none');
+    expect(at('skin', 'fill')).toBe('#ee9a6e');
+    expect(at('fold', 'fill')).toBe('#EB8080');
+    expect(at('fold', 'd')).toMatch(/^M/);
     expect(at('drawnEye0', 'd')).not.toBe('');
     expect(at('pupil0', 'visibility')).toBe('hidden');
-    expect(at('mouthDot', 'visibility')).toBe('visible');
+    expect(at('mouthLine', 'd')).toBe('M-4 0Q0 0 4 0');
     expect(at('body', 'transform')).toContain('translate(0 0)');
     expect(at('sleep', 'opacity')).toBe('0');
   });
 
   it('draws each state the way reduced motion holds it', () => {
-    expect(parse(html('thinking'))('body', 'transform')).toContain('rotate(2.5 50 95)');
-    expect(parse(html('paused'))('skin', 'fill')).toBe('#858b95');
-    expect(parse(html('writing'))('sign-lines-2', 'visibility')).toBe('visible');
+    expect(parse(html('idle'))('body', 'transform')).toContain('rotate(3 50 91)');
+    expect(parse(html('thinking'))('body', 'transform')).toContain('rotate(0 50 91)');
+    expect(parse(html('paused'))('skin', 'fill')).toBe('#8b8892');
+    expect(parse(html('writing'))('mouthDot', 'visibility')).toBe('visible');
   });
 
   it('hydrates without a mismatch', () => {

@@ -2,7 +2,7 @@
 // writes data/fixtures.json with it and the fixture test replays the file's cases through it.
 import { FoldieEngine, type Target } from '../../src/engine.ts';
 import { numericChannels } from '../../src/generated/keys.ts';
-import type { EyeShape, FoldColor, FoldieState, Modifier, NumericChannel, Reaction, Sign, TemperamentKey } from '../../src/motion/types.ts';
+import type { EyeShape, FoldColor, FoldieState, Modifier, NumericChannel, Reaction, StateDef, TemperamentKey } from '../../src/motion/types.ts';
 import { seeded } from '../../src/random.ts';
 
 /** Every tick advances this many ms; dt is this over 1000. */
@@ -45,9 +45,8 @@ export interface FixtureScript {
 export interface FixtureFrames {
   readonly t: number[];
   readonly eyes: EyeShape[];
-  readonly mouthDot: boolean[];
+  readonly mouth: StateDef['mouth'][];
   readonly foldColor: FoldColor[];
-  readonly sign: (Sign | null)[];
   readonly foldClose: number[];
   readonly small: boolean[];
   /** How many reactions play after the tick, the state's entry included. */
@@ -70,9 +69,8 @@ export function runCase(script: FixtureScript): FixtureFrames {
   const frames: FixtureFrames = {
     t: [],
     eyes: [],
-    mouthDot: [],
+    mouth: [],
     foldColor: [],
-    sign: [],
     foldClose: [],
     small: [],
     reactions: [],
@@ -122,9 +120,8 @@ export function runCase(script: FixtureScript): FixtureFrames {
     if (i % script.every !== 0) continue;
     frames.t.push(now);
     frames.eyes.push(frame.eyes);
-    frames.mouthDot.push(frame.mouthDot);
+    frames.mouth.push(frame.mouth);
     frames.foldColor.push(frame.foldColor);
-    frames.sign.push(frame.sign);
     frames.foldClose.push(round(frame.foldClose));
     frames.small.push(frame.small);
     frames.reactions.push(engine.reactionCount);
@@ -146,9 +143,8 @@ export function storeFrames(f: FixtureFrames): StoredFrames {
   return {
     t: f.t,
     eyes: pack(f.eyes),
-    mouthDot: pack(f.mouthDot),
+    mouth: pack(f.mouth),
     foldColor: pack(f.foldColor),
-    sign: pack(f.sign),
     foldClose: pack(f.foldClose),
     small: pack(f.small),
     reactions: pack(f.reactions),
@@ -161,9 +157,8 @@ export function loadFrames(f: StoredFrames): FixtureFrames {
   return {
     t: f.t,
     eyes: unpack(f.eyes, n),
-    mouthDot: unpack(f.mouthDot, n),
+    mouth: unpack(f.mouth, n),
     foldColor: unpack(f.foldColor, n),
-    sign: unpack(f.sign, n),
     foldClose: unpack(f.foldClose, n),
     small: unpack(f.small, n),
     reactions: unpack(f.reactions, n),
@@ -173,7 +168,7 @@ export function loadFrames(f: StoredFrames): FixtureFrames {
 
 /** Where a replayed case first differs from its recorded frames, or null when it matches. */
 export function firstMismatch(expected: FixtureFrames, actual: FixtureFrames): string | null {
-  const exact = ['t', 'eyes', 'mouthDot', 'foldColor', 'sign', 'small', 'reactions'] as const;
+  const exact = ['t', 'eyes', 'mouth', 'foldColor', 'small', 'reactions'] as const;
   for (const field of exact) {
     const a = actual[field];
     const e = expected[field];
