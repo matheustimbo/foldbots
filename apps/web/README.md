@@ -13,16 +13,48 @@ mise run web-capture /abs/out/dir # the visual check in headless Chromium (defau
 | Path | What it holds |
 |---|---|
 | `src/core/` | The client core, free of React, on version 3 of the client contract. It also works with a service on version 2, which says less (below). `model.ts` is the pure state: it takes each command sent and each frame received, and replays `crates/client-contract/sequences/` to their recorded ends. `client.ts` connects, sends, and reads again: hello, the state, then the events, with a bounded number of reads after a loss. It gives up a service that says nothing within the contract's bound. `transport.ts` is the seam: the text of one frame at a time. `socket.ts` is the transport to a real service, `address.ts` where that service is, `key.ts` who this client is to it |
-| `src/ui/` | The screens. `seen.ts` knows whether the whole of a request was on screen. A bot's face is a Foldie from `packages/foldies`: `face.ts` turns the contract's look and activity into it, `reactions.ts` holds what its faces react to. `RequestDetail.tsx` and `Questions.tsx` show the whole of a request, by kind. `words.ts` has a sentence for each activity, refusal, way a request ends and reason a message stopped, and the heading of each kind of request. `text.tsx` holds what makes chosen text safe to show: cleaned names, bidi isolation, wrapping, and characters written out |
+| `src/ui/` | The screens. `App.tsx` is the shell and the layout of each width, `Home.tsx` the list in its groups (`groups.ts`), `Conversation.tsx` the log and the field, `Letter.tsx` what a bot needs of the owner, `Panel.tsx` the third column, `EmptySide.tsx` what stands beside the list with nothing open. `memory.ts` is what the page remembers while it is open. `seen.ts` knows whether the whole of a request was on screen. A bot's face is a Foldie from `packages/foldies`: `face.ts` turns the contract's look and activity into it, `reactions.ts` holds what its faces react to. `RequestDetail.tsx` and `Questions.tsx` show the whole of a request, by kind. `words.ts` has a sentence for each activity, refusal, way a request ends and reason a message stopped, and the question of each kind of request. `text.tsx` holds what makes chosen text safe to show: cleaned names, bidi isolation, wrapping, and characters written out |
 | `src/i18n/` | Every string, in one catalogue per language |
-| `src/theme/tokens.css` | Generated from `design/tokens.json` by `design/tokens2css.mjs`. Do not edit |
+| `src/theme/` | `tokens.css` is generated from `design/tokens.json` by `design/tokens2css.mjs`, with the bots' colours from `packages/foldies/data/geometry.json`: do not edit it. `app.css` is the layout. `theme.ts` follows the device and keeps which dark the owner chose |
 | `mock/` | The in-memory service and its scenarios, behind the same seam and the same decoders as the socket, and a WebSocket server in Node (`socket-server.mjs`) for the tests that need a real one. Tests and `--mode mock` only: a production build fails when a module of it ships (`vite.config.ts`), and `scripts/check-bundle.mjs` fails on any of its strings in the build |
 
 On the mock, `?scenario=ordinary` shows the ordinary return, `?scenario=requests` one request of
-each kind and a channel with two bots, `?scenario=pair` two requests of one bot, `?scenario=hostile`
+each kind and a channel with two bots, `?scenario=busy` many conversations of every kind and channels of two
+to six bots, `?scenario=pair` two requests of one bot, `?scenario=hostile`
 bots that choose hostile text (an unbroken run, a very long request, a bidi override, invisible
-characters in names), and `?refuse=<reason>` makes the service refuse the owner's first message or
+characters in names), `?full` a full space, `?offline` a lost connection, and `?refuse=<reason>` makes the service refuse the owner's first message or
 answer (`busy`, `invalid`, ...).
+
+## Layout and themes
+
+| Window | What it shows |
+|---|---|
+| up to 599 px | the list or one conversation, with the places at the foot of the list |
+| 600 to 839 px | the list and the conversation, in two equal halves; nothing crosses the middle |
+| 840 to 1199 px | the places at the side, the list, and the conversation |
+| from 1200 px | the same, and a third column on who the owner talks to |
+
+A window that changes size keeps the open conversation and the text in its field. Where the log is
+under 360 px high, as at 200% zoom, a letter scrolls with the conversation and has no scroll of its own.
+
+There are three themes: dark, blue and light. The app is light or dark as the device is, and changes with it at
+once. The owner chooses which of the two darks, at the end of the list; the choice is kept in
+`localStorage` (`foldbots.dark`). The page says `color-scheme: only light` or `only dark`, in a `meta` and in the
+stylesheet, so a browser that darkens pages by itself leaves it alone.
+
+Figtree, Bricolage Grotesque and Geist Mono come with the build, from the `@fontsource` packages. All three are
+under the SIL Open Font License 1.1.
+
+## What the owner sees of the bots
+
+The list only points at a request. The owner opens the conversation, where the request is a letter: the
+question, all of what it asks, and the answers, of equal weight. Only an option the bot recommends stands out,
+and an approval never does. A letter with one question of one choice sends the option that is pressed, and takes
+the owner's own words from the conversation's field. A refused answer leaves in the letter what the owner filled in.
+An answered letter shrinks to a line, and the answer follows as the owner's message. The words of an answer
+are the page's own memory: after a reload the app knows only which answer it was.
+
+A bot is named by what it does (`job`), and then by its name. Without a job, by its name.
 
 A bot's name shows with every character a reader may not see (controls, bidi overrides and isolates,
 zero widths, separators, fillers and blanks) replaced by a space, then trimmed, so it cannot reorder
@@ -85,7 +117,7 @@ arrives; the app then asks for it less and less often, up to every 30 seconds af
 ## A full space
 
 While the service says the space is full, it refuses the owner's messages as it does the bots'. The
-conversation says so above the field, with the way out: a larger bound in the service's configuration
+list says so, or the open conversation above its field, with the way out: a larger bound in the service's configuration
 (`storedBytes`), and a restart. That takes no message. A refused message stays in the conversation
 with its whole text, until the owner sends it again or drops it. It lives in the page, as every
 message not sent does, so a reload loses it.

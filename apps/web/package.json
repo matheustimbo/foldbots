@@ -9,8 +9,8 @@
     "build": "pnpm tokens:check && pnpm invisible:check && tsc -b && eslint --max-warnings 0 . && vite build",
     "build:mock": "vite build --mode mock --outDir dist-mock",
     "test": "vitest run",
-    "tokens": "node ../../design/tokens2css.mjs ../../design/tokens.json src/theme/tokens.css",
-    "tokens:check": "node ../../design/tokens2css.mjs ../../design/tokens.json src/theme/tokens.css --check",
+    "tokens": "node ../../design/tokens2css.mjs ../../design/tokens.json ../../packages/foldies/data/geometry.json src/theme/tokens.css",
+    "tokens:check": "node ../../design/tokens2css.mjs ../../design/tokens.json ../../packages/foldies/data/geometry.json src/theme/tokens.css --check",
     "invisible": "node scripts/invisible.mjs",
     "invisible:check": "node scripts/invisible.mjs --check",
     "capture": "node scripts/capture.mjs"
@@ -18,8 +18,9 @@
   "dependencies": {
     "@foldbots/client-contract": "workspace:*",
     "@foldbots/foldies": "workspace:*",
-    "@fontsource-variable/geist": "5.3.1",
     "@fontsource-variable/geist-mono": "5.3.1",
+    "@fontsource/bricolage-grotesque": "5.3.2",
+    "@fontsource/figtree": "5.3.1",
     "react": "19.2.9",
     "react-dom": "19.2.9"
   },

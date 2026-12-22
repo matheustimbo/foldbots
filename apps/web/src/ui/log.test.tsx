@@ -1,7 +1,7 @@
 // What a long conversation costs, counted rather than timed: the live faces' engines, their entries
 // in the animation loop, their visibility observers and their reaction listeners stay as many
 // whatever the length of the log, and a piece of a message renders the last message again, no other.
-import { ApprovalToken, BotId, BotRequestId, ChannelId, ClaimedSummary, FilePath, MessageId, PersonId, Timestamp, type BotRequest, type Message } from "@foldbots/client-contract";
+import { ApprovalToken, BotId, BotRequestId, ChannelId, ClaimedSummary, FilePath, MessageId, PersonId, Timestamp, type BotRequest, type Channel, type Message } from "@foldbots/client-contract";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // The package does not export its engine; its prototype is where every face's frame is computed.
@@ -46,7 +46,10 @@ vi.mock("./text.tsx", async (importOriginal) => {
 const NILO = BotId("bot-nilo");
 const DM = ChannelId("nilo-dm");
 
-function withMessages(n: number): ClientState {
+/** A channel with the bot and another, where every line has its writer's face beside it. */
+const CHANNEL = { name: "versão", botIds: [NILO, BotId("bot-lola")] };
+
+function withMessages(n: number, over: Partial<Channel> = {}): ClientState {
   const messages = Array.from({ length: n }, (_, i): Message => ({
     messageId: MessageId(`m-${i}`),
     channelId: DM,
@@ -64,7 +67,7 @@ function withMessages(n: number): ClientState {
     owner: PersonId("person-me"),
     position: 1n,
     bots: [{ botId: NILO, name: "Nilo", role: "", look, activity: "working", pinned: false }],
-    channels: [{ channelId: DM, name: null, botIds: [NILO], unread: 0, readUpTo: null, lastMessage: null }],
+    channels: [{ channelId: DM, name: null, botIds: [NILO], unread: 0, readUpTo: null, lastMessage: null, ...over }],
     histories: new Map([[DM, { messages, hasOlder: false }]]),
   };
 }
@@ -115,9 +118,9 @@ function show(state: ClientState, wide = false) {
   return { container, listening: () => listening, update: (s: ClientState) => act(() => rerender(view(s))) };
 }
 
-function cost(n: number) {
+function cost(n: number, over: Partial<Channel> = {}) {
   ticks.mockClear();
-  const { container, listening } = show(withMessages(n));
+  const { container, listening } = show(withMessages(n, over));
   const counted = { frames: ticks.mock.calls.length, observed: page.observed.size, listening: listening() };
   const faces = container.querySelectorAll("[role=log] svg[data-state]").length;
   cleanup();
@@ -127,12 +130,14 @@ function cost(n: number) {
 describe("a long conversation", () => {
   it("runs as many engines, loop entries, observers and listeners with 400 bot messages as with 10", () => {
     // A state's still frame is computed once, ever: the first show pays it.
-    cost(10);
-    const few = cost(10);
-    const many = cost(400);
+    cost(10, CHANNEL);
+    const few = cost(10, CHANNEL);
+    const many = cost(400, CHANNEL);
     expect(few.faces).toBe(10);
     expect(many.faces).toBe(400);
     expect(many.counted).toEqual(few.counted);
+    // In the bot's own conversation its face is at the top alone.
+    expect(cost(400)).toEqual({ counted: cost(10).counted, faces: 0 });
   });
 
   it("renders only the last message again when a piece of it arrives", () => {
@@ -157,6 +162,28 @@ describe("a long conversation", () => {
     expect(page.exact).toHaveLength(80);
     update(read(state, "token-of-the-second-read-2"));
     expect(page.exact).toHaveLength(160);
+  });
+
+  it("stays at its end when its text grows by itself, as when a font arrives", () => {
+    const watched = new Map<Element, () => void>();
+    vi.stubGlobal("ResizeObserver", class {
+      readonly #changed: () => void;
+      constructor(changed: () => void) {
+        this.#changed = changed;
+      }
+      observe(el: Element) {
+        watched.set(el, this.#changed);
+      }
+      disconnect() {}
+    });
+    const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(1000);
+    const { container } = show(withMessages(3));
+    const log = container.querySelector("[role=log]");
+    const text = container.querySelector("[data-message]")?.parentElement;
+    if (!log || !text) throw new Error("no log");
+    height.mockReturnValue(1200);
+    watched.get(text)?.();
+    expect(log.scrollTop).toBe(1200);
   });
 
   it("follows its end, and leaves the owner where they scrolled", () => {

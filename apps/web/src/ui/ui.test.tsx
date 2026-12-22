@@ -21,7 +21,7 @@ import {
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ACCESS, APP, BENTO, CORAL, FILES, IRIS, LABELS, MUSGO, NEW_KIND, PENDING, PIPA, READ, TEAM, TOME, VEGA, channelOf, request, scenario, type ScenarioName } from "../../mock/scenario.ts";
+import { ACCESS, APP, BENTO, CORAL, FILES, IRIS, JADE, LABELS, MUSGO, NEW_KIND, PENDING, PIPA, PLURAL, READ, RELEASE, ROUNDS, TEAM, TOME, VEGA, channelOf, request, scenario, type ScenarioName } from "../../mock/scenario.ts";
 import { MockService, OWNER, PAGE, THIS_CLIENT, type MockOptions, type MockSeed } from "../../mock/service.ts";
 import { FoldClient } from "../core/client.ts";
 import { ENDED_HELD, TEXT_MAX } from "../core/model.ts";
@@ -39,17 +39,37 @@ afterEach(() => {
   window.location.hash = "";
 });
 
-function setWidth(wide: boolean) {
-  vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: query.includes("min-width") && wide,
-    media: query,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-  }));
+/** The window's width, which a media query reads and `resize` changes. */
+let width = 390;
+const queries = new Set<() => void>();
+
+function setWidth(to: number) {
+  width = to;
+  queries.clear();
+  vi.stubGlobal("matchMedia", (query: string) => {
+    const least = /min-width: (\d+)px/.exec(query)?.[1];
+    return {
+      get matches() {
+        return least !== undefined && width >= Number(least);
+      },
+      media: query,
+      addEventListener: (_: string, notify: () => void) => queries.add(notify),
+      removeEventListener: (_: string, notify: () => void) => queries.delete(notify),
+    };
+  });
 }
 
+const resize = (to: number) =>
+  act(() => {
+    width = to;
+    for (const notify of [...queries]) notify();
+  });
+
 interface MountOptions {
+  /** A desktop with room for the list, the conversation and the third column. */
   wide?: boolean;
+  /** Another width of the window, in px. */
+  px?: number;
   /** The conversation open on arrival. */
   at?: ChannelId;
   seed?: (seed: MockSeed) => MockSeed;
@@ -59,8 +79,8 @@ interface MountOptions {
   version?: MockOptions["version"];
 }
 
-async function mount(name: ScenarioName, { wide = false, at, seed = (s) => s, before, speed = 1, version = 3 }: MountOptions = {}) {
-  setWidth(wide);
+async function mount(name: ScenarioName, { wide = false, px = wide ? 1440 : 390, at, seed = (s) => s, before, speed = 1, version = 3 }: MountOptions = {}) {
+  setWidth(px);
   window.location.hash = at === undefined ? "" : `#/c/${at}`;
   const service = new MockService(seed(scenario(name)), { schedule: () => {}, version });
   before?.(service);
@@ -86,12 +106,17 @@ async function mount(name: ScenarioName, { wide = false, at, seed = (s) => s, be
   return { service, client, played, held, user: userEvent.setup() };
 }
 
-const waitingSection = () => screen.getByRole("region", { name: "Esperam você" });
-const recentNames = () => within(screen.getByRole("region", { name: "Recentes" })).getAllByRole("button").map((b) => b.textContent);
-const card = (summary: RegExp | string = /Posso enviar a correção de HEIC\?/) => screen.getByRole("region", { name: summary });
+const group = (name: string) => screen.getByRole("region", { name });
+const waitingSection = () => group("Precisam de você");
+const rowsIn = (name: string) => within(group(name)).getAllByRole("listitem").map((row) => row.textContent);
+const row = (name: RegExp) => within(document.querySelector<HTMLElement>(".home") ?? document.body).getByRole("button", { name });
+const letter = (title: RegExp | string = /Posso rodar este comando\?/) => screen.getByRole("region", { name: title });
 /** Waits until everything there was on screen, so an approval is offered: a frame after it is drawn. */
 const offered = async (within_: HTMLElement) => {
-  await vi.waitFor(() => expect(within_.querySelector(".answers .button-primary:disabled")).toBeNull());
+  await vi.waitFor(() => {
+    expect(within_.querySelector(".answer-approves")).not.toBeNull();
+    expect(within_.querySelector(".answer-approves:disabled")).toBeNull();
+  });
 };
 /** Clicks an approval as soon as it is offered. */
 const approveIn = async (where: HTMLElement) => {
@@ -99,41 +124,137 @@ const approveIn = async (where: HTMLElement) => {
   await offered(where);
   fireEvent.click(button);
 };
-/** Opens the phone's sheet for the one request on screen, with the whole of it read. */
-async function openSheet(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByRole("button", { name: "Ver respostas" }));
-  const sheet = screen.getByRole("dialog");
-  await within(sheet).findByRole("group", { name: /, inteiro$/ });
-  await offered(sheet);
-  return sheet;
-}
+/** The line of a request that ended, once it is there. */
+const endedLetter = async (head = "Respondido", timeout = 1000) => {
+  const line = (await within(screen.getByRole("log")).findByText(head, { selector: ".request-ended *" }, { timeout })).closest<HTMLElement>(".request-ended");
+  if (line === null) throw new Error("no line of an ended request");
+  return line;
+};
+/** The owner's balloon that follows a letter, or null. */
+const answerUnder = (line: HTMLElement) => (line.nextElementSibling?.classList.contains("message-owner") ? line.nextElementSibling.textContent : null);
+
+/** A browser's storage. jsdom has none on this page. */
+const keptIn = (kept: Map<string, string>) => ({ getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value) });
 
 describe("home", () => {
   it("counts what waits for the owner and the unread messages after time away", async () => {
     await mount("away");
-    expect(within(waitingSection()).getByText("1 pedido")).toBeTruthy();
-    expect(within(waitingSection()).getByText("Posso rodar este comando?")).toBeTruthy();
+    // Bento asks, and Pipa stopped. Coral works, in a closed group.
+    expect(within(waitingSection()).getByRole("button", { name: /^Precisam de você/ }).textContent).toBe("Precisam de você2");
+    expect(rowsIn("Precisam de você")).toEqual([expect.stringMatching(/^BentoPosso enviar a correção de HEIC\?Pergunta/), expect.stringMatching(/^PipaDois testes falharam no Android\.Parou/)]);
     expect(within(waitingSection()).getByText("2 mensagens não lidas")).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toContain("4 mensagens, 1 pedido, 1 falha");
-    // Bento waits, so Recentes holds the other two, and counts every unread message of the space.
-    expect(within(screen.getByRole("region", { name: "Recentes" })).getByText("4 não lidas")).toBeTruthy();
-    expect(recentNames()).toEqual([expect.stringContaining("Pipa"), expect.stringContaining("Coral")]);
+    expect(screen.getByText("4 mensagens, 1 pedido, 1 falha").closest("[role=status]")).not.toBeNull();
+  });
+
+  it("starts with who needs the owner and the conversations open, and with who works closed, saying who", async () => {
+    const { user } = await mount("busy");
+    const head = (name: string) => within(group(name)).getByRole("button", { name: new RegExp(`^${name}`) });
+    expect(["Precisam de você", "Trabalhando", "Conversas"].map((name) => head(name).getAttribute("aria-expanded"))).toEqual(["true", "false", "true"]);
+    expect(head("Trabalhando").textContent).toBe(`Trabalhando4${isolate("Alertas")} e mais 3`);
+    expect(within(group("Trabalhando")).queryAllByRole("listitem")).toEqual([]);
+    const order = () => [...document.querySelectorAll(".group-name")].map((name) => name.textContent);
+    const before = order();
+    await user.click(head("Trabalhando"));
+    expect(rowsIn("Trabalhando")).toHaveLength(4);
+    await user.click(head("Precisam de você"));
+    // Closed, it keeps its place and says who is inside.
+    expect(order()).toEqual(before);
+    expect(within(waitingSection()).queryAllByRole("listitem")).toEqual([]);
+    expect(head("Precisam de você").textContent).toBe(`Precisam de você4${isolate("Compilação")} e mais 3`);
+    await user.click(head("Conversas"));
+    expect(head("Conversas").textContent).toBe("Conversas1 terminou, 3 novas");
   });
 
   it("puts first the conversation whose newest message arrived last, whatever its time says", async () => {
-    const { service } = await mount("away");
-    expect(recentNames()).toEqual([expect.stringContaining("Pipa"), expect.stringContaining("Coral")]);
+    const { service } = await mount("away", { seed: (s) => ({ ...s, bots: s.bots.map((b) => (b.botId === BENTO ? b : { ...b, activity: "idle" })) }) });
+    expect(rowsIn("Conversas")).toEqual([expect.stringContaining("Pipa"), expect.stringContaining("Coral")]);
     act(() => void service.post(channelOf(CORAL), { kind: "bot", botId: CORAL }, "Mais recente", { sentAt: Timestamp("2026-01-01T00:00:00Z") }));
-    await vi.waitFor(() => expect(recentNames()).toEqual([expect.stringContaining("Mais recente"), expect.stringContaining("Pipa")]));
-    expect(within(screen.getByRole("region", { name: "Recentes" })).getByText("5 não lidas")).toBeTruthy();
+    await vi.waitFor(() => expect(rowsIn("Conversas")).toEqual([expect.stringContaining("Mais recente"), expect.stringContaining("Pipa")]));
+    expect(within(group("Conversas")).getByText("2 mensagens não lidas")).toBeTruthy();
   });
 
-  it("shows no request section and no away notice on an ordinary return", async () => {
+  it("shows no one waiting and no away notice on an ordinary return", async () => {
     await mount("ordinary");
-    expect(screen.queryByRole("region", { name: "Esperam você" })).toBeNull();
-    expect(screen.queryByRole("status")).toBeNull();
-    expect(screen.getByText("2 não lidas")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Abrir conversa com Coral" }).textContent).not.toMatch(/\d/);
+    expect(screen.queryByRole("region", { name: "Precisam de você" })).toBeNull();
+    expect(screen.getByText("Ninguém precisa de você agora.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Dispensar o aviso" })).toBeNull();
+    expect(screen.getAllByText("1 mensagem não lida")).toHaveLength(2);
+    expect(row(/^Coral/).textContent).not.toContain("não lida");
+  });
+
+  it("only points at a request: the owner reads it and answers in the conversation", async () => {
+    const { service, user } = await mount("away");
+    expect(service.received("readRequest")).toEqual([]);
+    expect(screen.queryByRole("button", { name: "Aprovar" })).toBeNull();
+    await user.click(row(/^Bento/));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1, name: "Bento" }));
+    // Back in the list, the focus is on the row the owner left from.
+    await user.click(screen.getByRole("button", { name: "Voltar ao início" }));
+    await vi.waitFor(() => expect(document.activeElement).toBe(row(/^Bento/)));
+    await user.keyboard("{Enter}");
+    await approveIn(letter());
+    await endedLetter();
+    expect(service.received("answerBotRequest")).toHaveLength(1);
+    // Answered, the bot works again, in a closed group: the focus is on the page's title.
+    await user.click(screen.getByRole("button", { name: "Voltar ao início" }));
+    await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1, name: "Lume" })));
+  });
+
+  it("finds a bot by what it does or by its name, and a channel, in a closed group too", async () => {
+    const { user } = await mount("busy");
+    await user.click(screen.getByRole("button", { name: "Buscar" }));
+    const field = screen.getByRole("searchbox", { name: "Buscar bot ou canal" });
+    expect(document.activeElement).toBe(field);
+    const found = () => [...document.querySelectorAll(".row-name")].map((name) => name.textContent);
+    await user.type(field, "ALERT");
+    expect(found()).toEqual(["Alertas Íris"]);
+    await user.clear(field);
+    await user.type(field, "sol");
+    expect(found()).toEqual(["Notas da versão Sol"]);
+    await user.clear(field);
+    await user.type(field, "#site");
+    expect(found()).toEqual(["#site"]);
+    await user.clear(field);
+    await user.type(field, "zebra");
+    expect(screen.getByText(`Nenhum bot ou canal com “${isolate("zebra")}”.`)).toBeTruthy();
+    await user.keyboard("{Escape}");
+    await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Buscar" })));
+    expect(found().length).toBeGreaterThan(5);
+  });
+
+  it("goes from row to row with the arrows, and opens with Enter", async () => {
+    const { user } = await mount("busy");
+    within(waitingSection()).getByRole("button", { name: /^Precisam de você/ }).focus();
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(row(/^Compilação/));
+    await user.keyboard("{ArrowDown}{ArrowDown}{ArrowUp}{Enter}");
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Medições Vega");
+  });
+
+  it("says which places this version does not have yet", async () => {
+    const { user } = await mount("ordinary");
+    const places = within(screen.getByRole("navigation", { name: "Lugares" }));
+    expect(places.getByRole("button", { name: "Bots" }).getAttribute("aria-current")).toBe("page");
+    for (const place of ["Tarefas", "Rotinas", "Biblioteca", "Novo pedido"]) {
+      const button = screen.getByRole("button", { name: place });
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+      await user.click(button);
+      expect(screen.getByText(`${place}: ainda não existe nesta versão.`).getAttribute("role")).toBe("status");
+    }
+  });
+
+  it("lets the owner choose which dark the app uses, and remembers it", async () => {
+    vi.stubGlobal("localStorage", keptIn(new Map()));
+    const { user } = await mount("ordinary");
+    const dark = within(screen.getByRole("group", { name: "Tema escuro" }));
+    expect(dark.getByRole<HTMLInputElement>("radio", { name: "Escuro" }).checked).toBe(true);
+    await user.click(dark.getByRole("radio", { name: "Azul" }));
+    expect(document.documentElement.dataset.dark).toBe("blue");
+    cleanup();
+    const later = await mount("ordinary");
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Azul" }).checked).toBe(true);
+    await later.user.click(screen.getByRole("radio", { name: "Escuro" }));
+    expect(document.documentElement.dataset.dark).not.toBe("blue");
   });
 
   it("dismisses the away notice, and leaves the focus on the page's title", async () => {
@@ -148,27 +269,105 @@ describe("home", () => {
     await mount("away", {
       seed: (s) => ({ ...s, away: s.away && { ...s.away, counts: [{ kind: "failures", count: 2 }, { kind: { raw: "deploys" }, count: 3 }, { kind: { raw: "reviews" }, count: 1 }] } }),
     });
-    expect(screen.getByRole("status").textContent).toContain("2 falhas, 4 outros eventos");
+    expect(screen.getByText("2 falhas, 4 outros eventos")).toBeTruthy();
   });
 
   it("lists a channel with several bots by its own name, and opens it", async () => {
     const { user } = await mount("requests");
-    await user.click(screen.getByRole("button", { name: /#Versão 2\.4/ }));
+    await user.click(row(/^#Versão 2\.4/));
     act(() => void window.dispatchEvent(new HashChangeEvent("hashchange")));
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("#Versão 2.4");
-    expect(screen.getByText("Você e 2 bots")).toBeTruthy();
+    expect(screen.getByText("Você e mais 2 bots")).toBeTruthy();
     const log = within(screen.getByRole("log"));
     expect((await log.findByText("Vou combinar com a Pipa.")).closest(".message")?.textContent).toContain("Bento");
     expect(log.getByText(/entram depois do envio/).closest(".message")?.textContent).toContain("Pipa");
   });
 
   it("keeps counting a request the owner answered until the service says it ended", async () => {
-    const { service } = await mount("away", { wide: true });
+    const { service } = await mount("away", { wide: true, at: channelOf(BENTO) });
     service.loseNextReply();
-    await approveIn(card());
-    expect(within(waitingSection()).getByText("1 pedido")).toBeTruthy();
-    expect(within(waitingSection()).getByText("Enviando sua resposta…")).toBeTruthy();
-    await vi.waitFor(() => expect(screen.queryByRole("region", { name: "Esperam você" })).toBeNull(), { timeout: 3000 });
+    await approveIn(letter());
+    expect(row(/^Precisam de você/).textContent).toBe("Precisam de você2");
+    expect(row(/^Bento/).textContent).toContain("Enviando sua resposta…");
+    await vi.waitFor(() => expect(row(/^Precisam de você/).textContent).toBe("Precisam de você1"), { timeout: 3000 });
+  });
+});
+
+describe("the layout, by the width of the window", () => {
+  const parts = () => ({
+    layout: document.querySelector<HTMLElement>(".app")?.dataset.width,
+    list: document.querySelector(".home") !== null,
+    conversation: screen.queryByRole("log") !== null,
+    back: screen.queryByRole("button", { name: "Voltar ao início" }) !== null,
+    panel: screen.queryByRole("complementary") !== null,
+  });
+
+  it("shows one thing at a time on a phone, then two, and from 1200 px a third column", async () => {
+    await mount("away", { px: 599, at: channelOf(BENTO) });
+    expect(parts()).toEqual({ layout: "phone", list: false, conversation: true, back: true, panel: false });
+    for (const [px, layout] of [[600, "halves"], [839, "halves"], [840, "side"], [1199, "side"], [1200, "three"]] as const) {
+      resize(px);
+      expect(parts(), String(px)).toEqual({ layout, list: true, conversation: true, back: false, panel: layout === "three" });
+    }
+  });
+
+  it("keeps the open conversation, and what the owner is writing, while a device opens and closes", async () => {
+    const { user } = await mount("away", { at: channelOf(BENTO) });
+    const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Mensagem para Bento" });
+    await user.type(field, "Pode");
+    for (const px of [720, 1440, 390]) {
+      resize(px);
+      expect(screen.getByRole("textbox", { name: "Mensagem para Bento" }), String(px)).toBe(field);
+      expect(field.value).toBe("Pode");
+      expect(document.activeElement).toBe(field);
+    }
+  });
+
+  it("keeps a text not sent yet for the owner to come back to", async () => {
+    const { user } = await mount("away", { wide: true, at: channelOf(BENTO) });
+    await user.type(screen.getByRole("textbox", { name: "Mensagem para Bento" }), "Espere o");
+    await user.click(row(/^Pipa/));
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Mensagem para Pipa" }).value).toBe("");
+    await user.click(row(/^Bento/));
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Mensagem para Bento" }).value).toBe("Espere o");
+  });
+
+  it("has who needs the owner standing beside the list while nothing is open, and each opens their conversation", async () => {
+    const { user } = await mount("busy", { px: 1024 });
+    const side = within(screen.getByRole("region", { name: "Nenhuma conversa aberta" }));
+    expect(side.getByRole("heading", { level: 2 }).textContent).toBe("4 bots precisam de você.");
+    expect(side.getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Compilação, Bento", "Medições, Vega", "Traduções, Jade", "Testes do Android, Pipa"].map((name) => `Abrir a conversa com ${name}`));
+    expect(screen.queryByRole("log")).toBeNull();
+    await user.click(side.getByRole("button", { name: /Jade/ }));
+    expect(screen.getByRole("heading", { level: 1, name: /Jade/ })).toBeTruthy();
+    expect(row(/^Traduções/).getAttribute("aria-current")).toBe("true");
+  });
+
+  it("goes back with Escape: first to the open row, and then the conversation closes", async () => {
+    const { service, user } = await mount("away", { wide: true, at: channelOf(BENTO) });
+    await user.click(screen.getByRole("textbox", { name: "Mensagem para Bento" }));
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(row(/^Bento/));
+    expect(screen.getByRole("log")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    await screen.findByRole("region", { name: "Nenhuma conversa aberta" });
+    expect(screen.queryByRole("log")).toBeNull();
+    expect(service.received("answerBotRequest")).toEqual([]);
+  });
+
+  it("says in the third column what each answer does, and who is in a channel", async () => {
+    const { user } = await mount("requests", { wide: true, at: channelOf(BENTO) });
+    const about = within(screen.getByRole("complementary", { name: "Sobre Bento" }));
+    expect(about.getByText("Compilação e versões")).toBeTruthy();
+    const does = await about.findByRole("region", { name: "O que cada resposta faz" });
+    for (const answer of ["Aprovar", "Aprovar nesta sessão", "Negar", "Negar com um recado", "Cancelar a tarefa"]) expect(within(does).getByText(answer)).toBeTruthy();
+    // It explains. It does not answer.
+    expect(within(does).queryByRole("button")).toBeNull();
+    await user.click(about.getByRole("button", { name: /#Versão 2\.4/ }));
+    const here = within(screen.getByRole("complementary", { name: "Sobre #Versão 2.4" }));
+    expect(here.getAllByRole("listitem").map((member) => member.textContent)).toEqual([expect.stringMatching(/^Bento.*Pergunta$/), expect.stringMatching(/^Pipa.*Pergunta$/)]);
+    await user.click(here.getByRole("button", { name: /^Pipa/ }));
+    expect(screen.getByRole("heading", { level: 1, name: "Pipa" })).toBeTruthy();
   });
 });
 
@@ -180,7 +379,7 @@ describe("a request", () => {
       [PIPA, "Posso mudar estes arquivos?"],
       [IRIS, "Posso usar este app?"],
       [MUSGO, "Posso acessar este app?"],
-      [CORAL, "Preciso de uma resposta sua"],
+      [CORAL, "Quais rótulos eu uso?"], // what the bot wants to know, in its words
       [TOME, "Preciso de uma decisão sua"],
     ];
     for (const [botId, heading] of headings) {
@@ -190,52 +389,61 @@ describe("a request", () => {
     }
     // A service that says no kind says it only in its own language, which the owner may not read.
     await mount("away", { at: channelOf(BENTO), version: 2 });
-    expect(within(card()).getByRole("heading", { level: 3 }).textContent).toBe("Preciso de uma decisão sua");
+    expect(within(letter("Pedido de Bento Preciso de uma decisão sua")).getByRole("heading", { level: 3 })).toBeTruthy();
     expect(document.body.textContent).not.toContain("May I");
   });
 
   it("shows the heading, and the bot's line as the bot's words", async () => {
     await mount("away", { at: channelOf(BENTO) });
-    expect(within(card()).getByRole("heading", { level: 3 }).textContent).toBe("Posso rodar este comando?");
-    expect(within(card()).getByText(t.request.asks(isolate("Bento")))).toBeTruthy();
-    const line = within(card()).getByText("Posso enviar a correção de HEIC?");
+    expect(within(letter()).getByRole("heading", { level: 3 }).textContent).toBe("Posso rodar este comando?");
+    await within(letter()).findByRole("group", { name: /, inteiro$/ });
+    expect(within(letter()).getByText(/^Pedido de/).textContent).toBe("Pedido de Bento");
+    const line = within(letter()).getByText("Posso enviar a correção de HEIC?");
     expect(line.parentElement?.textContent).toBe(`${t.request.says(isolate("Bento"))} Posso enviar a correção de HEIC?`);
     expect(line.getAttribute("dir")).toBe("auto");
   });
 
-  it("opens the sheet on a phone, reads the whole request there, and approves it with that read's token", async () => {
+  it("is read whole in the conversation, approved with that read's token, and shrinks to a line with the answer as the owner's", async () => {
     const { service, client, user } = await mount("away", { at: channelOf(BENTO) });
-    expect(service.received("readRequest")).toEqual([]);
-    const sheet = await openSheet(user);
+    await offered(letter());
     const token = client.getState().details.get(PENDING)?.approvalToken;
-    await user.click(within(sheet).getByRole("button", { name: "Aprovar" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    const ended = await screen.findByText("Você aprovou");
+    await user.click(within(letter()).getByRole("button", { name: "Aprovar" }));
+    const line = await endedLetter();
     expect(service.received("answerBotRequest").map((c) => c.reply)).toEqual([{ answer: "approveOnce", approvalToken: token }]);
-    expect(screen.queryByRole("region", { name: /HEIC/ })).toBeNull();
-    // The sheet, its buttons and the card are gone: focus lands on the line that says how it ended.
-    await vi.waitFor(() => expect(document.activeElement).toBe(ended.closest(".request-ended")));
+    expect(line.textContent).toBe("RespondidoagoraPosso rodar este comando?");
+    expect(within(line).queryByRole("button")).toBeNull();
+    expect(answerUnder(line)).toBe("Aprovar");
+    expect(document.querySelectorAll(".letter")).toHaveLength(1);
+    // The buttons are gone: focus lands on the line that says how it ended.
+    await vi.waitFor(() => expect(document.activeElement).toBe(line));
   });
 
   it("puts the whole request before the answers, in a region the keyboard reaches", async () => {
-    const { user } = await mount("away", { at: channelOf(BENTO) });
-    const sheet = await openSheet(user);
-    const detail = within(sheet).getByRole("group", { name: "O que Bento pede, inteiro" });
+    await mount("away", { at: channelOf(BENTO) });
+    const detail = await within(letter()).findByRole("group", { name: "O que Bento pede, inteiro" });
     expect(detail.tabIndex).toBe(0);
     expect(detail.textContent).toContain("Posso enviar a correção de HEIC?");
     expect(detail.textContent).toContain("git push origin fix/heic-arm64");
-    const buttons = within(sheet).getAllByRole("button").slice(1); // the first closes the sheet
+    const buttons = within(letter()).getAllByRole("button");
     expect(buttons.map((b) => b.textContent)).toEqual(["Aprovar", "Aprovar nesta sessão", "Negar", "Negar com um recado", "Cancelar a tarefa"]);
     for (const button of buttons) expect(detail.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it("gives every answer of an approval the same weight, also when the service recommends one", async () => {
+    await mount("away", { at: channelOf(BENTO), seed: (s) => ({ ...s, requests: s.requests.map((r) => ({ ...r, recommended: { question: 0, option: "Aprovar" } })) }) });
+    await offered(letter());
+    const kinds = within(letter()).getAllByRole("button").map((b) => b.className.replace(" answer-approves", ""));
+    expect(new Set(kinds).size).toBe(1);
+    expect(document.querySelector(".answer-recommended")).toBeNull();
+  });
+
   it("offers no answer before the whole request arrived", async () => {
-    const { service } = await mount("away", { wide: true, before: (s) => s.refuseNext("invalid", "readRequest") });
-    await within(card()).findByText("O pedido inteiro não veio. O serviço não aceitou o conteúdo.");
-    expect(within(card()).queryByRole("button", { name: "Aprovar" })).toBeNull();
-    expect(within(card()).queryByRole("button", { name: "Negar" })).toBeNull();
-    fireEvent.click(within(card()).getByRole("button", { name: "Tentar de novo" }));
-    expect(await within(card()).findByRole("button", { name: "Aprovar" })).toBeTruthy();
+    const { service } = await mount("away", { wide: true, at: channelOf(BENTO), before: (s) => s.refuseNext("invalid", "readRequest") });
+    await within(letter()).findByText("O pedido inteiro não veio. O serviço não aceitou o conteúdo.");
+    expect(within(letter()).queryByRole("button", { name: "Aprovar" })).toBeNull();
+    expect(within(letter()).queryByRole("button", { name: "Negar" })).toBeNull();
+    fireEvent.click(within(letter()).getByRole("button", { name: "Tentar de novo" }));
+    expect(await within(letter()).findByRole("button", { name: "Aprovar" })).toBeTruthy();
     expect(service.received("readRequest")).toHaveLength(2);
   });
 
@@ -263,36 +471,36 @@ describe("a request", () => {
       document.body.append(style);
       return () => [...document.querySelectorAll(".request-detail *")].filter((el) => el.childElementCount === 0).length * line;
     }
-    const button = (name = "Aprovar") => within(card()).findByRole<HTMLButtonElement>("button", { name });
+    const button = (name = "Aprovar") => within(letter()).findByRole<HTMLButtonElement>("button", { name });
     const frame = () => act(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const scrolled = async () => {
-      fireEvent.scroll(within(card()).getByRole("group", { name: /, inteiro$/ }));
+      fireEvent.scroll(within(letter()).getByRole("group", { name: /, inteiro$/ }));
       await frame();
     };
 
     it("in its own room, whatever is refused meanwhile", async () => {
       const at = { outer: 0, inner: 0, room: 300 };
       const length = layOut(at);
-      await mount("away", { wide: true });
+      await mount("away", { wide: true, at: channelOf(BENTO) });
       const approve = await button();
       const session = await button("Aprovar nesta sessão");
       await frame();
       expect([approve.disabled, session.disabled]).toEqual([true, true]);
       expect((await button("Negar")).disabled).toBe(false);
-      expect(within(card()).getByText(t.request.readToEnd)).toBeTruthy();
+      expect(within(letter()).getByText(t.request.readToEnd)).toBeTruthy();
       const end = length() - at.room;
       at.inner = end; // the end, with the middle never shown
       await scrolled();
       expect(approve.disabled).toBe(true);
       for (at.inner = 0; at.inner < end; at.inner += 250) await scrolled();
       expect([approve.disabled, session.disabled]).toEqual([false, false]);
-      expect(within(card()).queryByText(t.request.readToEnd)).toBeNull();
+      expect(within(letter()).queryByText(t.request.readToEnd)).toBeNull();
     });
 
     it("also the middle of a line taller than its room", async () => {
       const at = { outer: 0, inner: 100, room: 300 };
       const length = layOut(at, 400);
-      await mount("away", { wide: true });
+      await mount("away", { wide: true, at: channelOf(BENTO) });
       const approve = await button();
       // Every line's end, and no line's first 100 px.
       for (at.inner = 100; at.inner < length(); at.inner += 400) await scrolled();
@@ -304,7 +512,7 @@ describe("a request", () => {
     it("and not cut by the conversation around it", async () => {
       const at = { outer: 100, inner: 0, room: 0 };
       const length = layOut(at);
-      await mount("away", { wide: true });
+      await mount("away", { wide: true, at: channelOf(BENTO) });
       const approve = await button();
       at.room = length(); // it needs no scroll of its own, but its start is above the log
       for (at.outer = at.room - 300; at.outer > 0; at.outer -= 100) {
@@ -319,7 +527,7 @@ describe("a request", () => {
     it("since it was last read: another read starts over", async () => {
       const at = { outer: 0, inner: 0, room: 300 };
       const length = layOut(at);
-      const { service, client } = await mount("away", { wide: true, before: (s) => s.refuseNext("notShown", "answerBotRequest") });
+      const { service, client } = await mount("away", { wide: true, at: channelOf(BENTO), before: (s) => s.refuseNext("notShown", "answerBotRequest") });
       const approve = await button();
       const readAll = async () => {
         for (at.inner = 0; at.inner <= length() - at.room; at.inner += 100) await scrolled();
@@ -327,7 +535,7 @@ describe("a request", () => {
       await readAll();
       expect(approve.disabled).toBe(false);
       fireEvent.click(approve);
-      await within(card()).findByText(/leia o pedido de novo/);
+      await within(letter()).findByText(/leia o pedido de novo/);
       await vi.waitFor(() => expect(client.getState().details.has(PENDING)).toBe(true));
       await frame();
       expect(service.received("readRequest")).toHaveLength(2);
@@ -338,8 +546,8 @@ describe("a request", () => {
   });
 
   it("says why it cannot be approved while disconnected, and takes a refusal", async () => {
-    const { service } = await mount("away", { wide: true });
-    const approve = await within(card()).findByRole<HTMLButtonElement>("button", { name: "Aprovar" });
+    const { service } = await mount("away", { wide: true, at: channelOf(BENTO) });
+    const approve = await within(letter()).findByRole<HTMLButtonElement>("button", { name: "Aprovar" });
     await vi.waitFor(() => expect(approve.disabled).toBe(false));
     act(() => {
       service.refuseConnections(true);
@@ -347,35 +555,35 @@ describe("a request", () => {
     });
     expect(approve.disabled).toBe(true);
     expect(document.getElementById(approve.getAttribute("aria-describedby") ?? "")?.textContent).toBe("Sem conexão. Para aprovar, o pedido precisa ser lido de novo quando ela voltar.");
-    fireEvent.click(within(card()).getByRole("button", { name: "Negar" }));
-    expect(within(card()).getByText("Enviando sua resposta…")).toBeTruthy();
+    fireEvent.click(within(letter()).getByRole("button", { name: "Negar" }));
+    expect(within(letter()).getByText("Enviando sua resposta…")).toBeTruthy();
   });
 
   it("does not approve the next request with the second click of a double click", async () => {
-    const { service } = await mount("pair", { wide: true });
+    const { service } = await mount("pair", { wide: true, at: channelOf(BENTO) });
     const approve = () => screen.findAllByRole<HTMLButtonElement>("button", { name: "Aprovar" });
     await vi.waitFor(async () => expect((await approve()).map((b) => b.disabled)).toEqual([false, false]));
     fireEvent.click((await approve())[0] ?? document.body);
-    await screen.findByText("Você aprovou");
+    await endedLetter();
     const [next] = await approve();
     if (next === undefined) throw new Error("the second request is gone");
     fireEvent.click(next);
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(service.received("answerBotRequest").map((c) => c.requestId)).toEqual([PENDING]);
-    expect(screen.getAllByText("Você aprovou")).toHaveLength(1);
+    expect(document.querySelectorAll(".request-ended")).toHaveLength(1);
   });
 
   it("takes the approvals back while a request read before a reconnect is not read again", async () => {
-    const { service } = await mount("away", { wide: true });
-    const approve = () => within(card()).findByRole<HTMLButtonElement>("button", { name: "Aprovar" });
+    const { service } = await mount("away", { wide: true, at: channelOf(BENTO) });
+    const approve = () => within(letter()).findByRole<HTMLButtonElement>("button", { name: "Aprovar" });
     await vi.waitFor(async () => expect((await approve()).disabled).toBe(false));
     act(() => {
       service.refuseNext("invalid", "readRequest");
       service.dropConnections();
     });
-    await within(card()).findByText("O pedido inteiro não veio. O serviço não aceitou o conteúdo.", {}, { timeout: 3000 });
+    await within(letter()).findByText("O pedido inteiro não veio. O serviço não aceitou o conteúdo.", {}, { timeout: 3000 });
     expect((await approve()).disabled).toBe(true);
-    expect(within(card()).getByRole<HTMLButtonElement>("button", { name: "Negar" }).disabled).toBe(false);
+    expect(within(letter()).getByRole<HTMLButtonElement>("button", { name: "Negar" }).disabled).toBe(false);
   });
 
   it("shows every part of each kind, facts apart from what the bot says", async () => {
@@ -413,33 +621,33 @@ describe("a request", () => {
     await screen.findByText(t.request.unknownKind);
     expect([...document.querySelectorAll(".request-card .answers button")].map((b) => b.textContent)).toEqual(["Negar", "Negar com um recado", "Cancelar a tarefa"]);
     await user.click(screen.getByRole("button", { name: "Negar" }));
-    await screen.findByText("Você negou");
+    expect(answerUnder(await endedLetter())).toBe("Negar");
     expect(service.received("answerBotRequest").map((c) => c.requestId)).toEqual([NEW_KIND]);
   });
 
   it("offers no answer this build cannot name", async () => {
     const odd = (s: MockSeed): MockSeed => ({ ...s, requests: s.requests.map((r) => ({ ...r, approvals: [{ raw: "approveForever" }, "approveOnce"], refusals: [{ raw: "denyForever" }, "deny"] })) });
-    await mount("away", { wide: true, seed: odd });
-    await within(card()).findByRole("button", { name: "Aprovar" });
+    await mount("away", { wide: true, at: channelOf(BENTO), seed: odd });
+    await within(letter()).findByRole("button", { name: "Aprovar" });
     expect([...document.querySelectorAll(".request-card .answers button")].map((b) => b.textContent)).toEqual(["Aprovar", "Negar"]);
   });
 
   it("refuses with a note the owner writes, and goes back to the answers without one", async () => {
-    const { service, user } = await mount("away", { wide: true });
-    await user.click(await within(card()).findByRole("button", { name: "Negar com um recado" }));
-    const note = within(card()).getByRole("textbox");
+    const { service, user } = await mount("away", { wide: true, at: channelOf(BENTO) });
+    await user.click(await within(letter()).findByRole("button", { name: "Negar com um recado" }));
+    const note = within(letter()).getByRole("textbox");
     expect(document.activeElement).toBe(note);
-    const sendNote = within(card()).getByRole<HTMLButtonElement>("button", { name: "Negar e enviar o recado" });
+    const sendNote = within(letter()).getByRole<HTMLButtonElement>("button", { name: "Negar e enviar o recado" });
     expect(sendNote.disabled).toBe(true);
     fireEvent.change(note, { target: { value: " \u0085" } }); // blank for the contract, and not for `trim`
     expect(sendNote.disabled).toBe(true);
     fireEvent.change(note, { target: { value: "" } });
-    await user.click(within(card()).getByRole("button", { name: "Voltar às respostas" }));
+    await user.click(within(letter()).getByRole("button", { name: "Voltar às respostas" }));
     await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Negar com um recado"));
-    await user.click(within(card()).getByRole("button", { name: "Negar com um recado" }));
-    await user.type(within(card()).getByRole("textbox"), "Espere o CI");
-    await user.click(within(card()).getByRole("button", { name: "Negar e enviar o recado" }));
-    await screen.findByText("Você negou com um recado");
+    await user.click(within(letter()).getByRole("button", { name: "Negar com um recado" }));
+    await user.type(within(letter()).getByRole("textbox"), "Espere o CI");
+    await user.click(within(letter()).getByRole("button", { name: "Negar e enviar o recado" }));
+    expect(answerUnder(await endedLetter())).toBe("Negar\nEspere o CI");
     expect(service.received("answerBotRequest")[0]?.reply).toEqual({ answer: "denyWithNote", note: "Espere o CI" });
   });
 
@@ -471,7 +679,7 @@ describe("a request", () => {
     await user.click(within(summary).getByRole("radio", { name: "Sim" }));
     await user.click(within(summary).getByRole("radio", { name: "Não" }));
     await user.click(send);
-    await screen.findByText("Você respondeu");
+    expect(answerUnder(await endedLetter())).toBe("bug, android, heic\nNão");
     expect(service.received("answerBotRequest")[0]).toMatchObject({ requestId: LABELS, reply: { answer: "reply", replies: [{ chosen: ["bug", "android"], ownWords: "heic" }, { chosen: ["Não"] }] } });
   });
 
@@ -487,7 +695,7 @@ describe("a request", () => {
     expect(service.received("answerBotRequest")).toEqual([]);
     await user.click(within(labels).getByRole("checkbox", { name: /bug/ }));
     await user.click(send);
-    await screen.findByText("Você respondeu");
+    await endedLetter();
     expect(service.received("answerBotRequest")[0]).toMatchObject({ reply: { replies: [{ chosen: ["bug"] }, { chosen: [] }] } });
     expect(JSON.stringify(service.received("answerBotRequest"))).not.toContain("ownWords");
   });
@@ -518,27 +726,113 @@ describe("a request", () => {
         }),
       ],
     });
-    await mount("away", { wide: true, seed });
+    await mount("away", { wide: true, at: channelOf(BENTO), seed });
     const detail = await screen.findByRole("group", { name: /, inteiro$/ });
     expect(within(detail).getByText("ls\\u{A}\\u{202E}rm -rf ~\\u{200B} <img src=x onerror=alert(1)>").tagName).toBe("CODE");
     expect(within(detail).getByText("👩\u200D💻 e 👩\\u{E0041}")).toBeTruthy();
-    expect(within(card(/Aprovado/)).getByText("<b>Aprovado</b>\\u{2066}")).toBeTruthy();
+    expect(within(letter()).getByText("<b>Aprovado</b>\\u{2066}")).toBeTruthy();
     expect(document.querySelector(".request-card img, .request-card b")).toBeNull();
   });
 
-  it("closes the sheet with Escape and sends nothing", async () => {
-    const { service, user } = await mount("away", { at: channelOf(BENTO) });
-    await openSheet(user);
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(service.received("answerBotRequest")).toEqual([]);
+  it("answers from the keyboard on a desktop", async () => {
+    const { user } = await mount("away", { wide: true, at: channelOf(BENTO) });
+    (await within(letter()).findByRole("button", { name: "Negar" })).focus();
+    await user.keyboard("{Enter}");
+    expect(answerUnder(await endedLetter())).toBe("Negar");
   });
 
-  it("answers from the keyboard on a desktop", async () => {
-    const { user } = await mount("away", { wide: true });
-    (await within(card()).findByRole("button", { name: "Negar" })).focus();
-    await user.keyboard("{Enter}");
-    await screen.findByText("Você negou");
+  it("in a channel says which bot asks, by what it does", async () => {
+    const seed = (s: MockSeed): MockSeed => ({ ...s, requests: s.requests.map((r) => ({ ...r, channelId: RELEASE })) });
+    await mount("busy", { at: RELEASE, seed });
+    expect(screen.getAllByRole("region", { name: /^Pedido de/ }).map((r) => r.querySelector(".letter-from")?.textContent)).toEqual(["Pedido de Compilação Bento", "Pedido de Medições Vega", "Pedido de Traduções Jade"]);
+  });
+});
+
+describe("a request that asks one thing", () => {
+  const ask = () => letter(/Uso a forma curta ou a completa\?/);
+
+  it("is the letter's question, and an answer goes at once", async () => {
+    const { service, user } = await mount("busy", { at: channelOf(JADE) });
+    await screen.findByRole("heading", { level: 3, name: "Uso a forma curta ou a completa?" });
+    await offered(ask());
+    await user.click(within(ask()).getByRole("button", { name: "Completa" }));
+    const line = await endedLetter();
+    expect(line.textContent).toBe("RespondidoagoraUso a forma curta ou a completa?");
+    expect(answerUnder(line)).toBe("Completa");
+    expect(service.received("answerBotRequest").map((c) => [c.requestId, c.reply])).toEqual([[PLURAL, expect.objectContaining({ answer: "reply", replies: [{ chosen: ["Completa"] }] })]]);
+  });
+
+  it("marks only the answer the bot recommends, to a screen reader too", async () => {
+    await mount("busy", { at: channelOf(JADE) });
+    await offered(ask());
+    expect([...document.querySelectorAll(".answer-recommended")].map((b) => b.textContent)).toEqual(["Curta, Recomendada pelo bot"]);
+    expect(within(ask()).getByRole("button", { name: "Completa" })).toBeTruthy();
+  });
+
+  it("takes the owner's own words from the conversation's field, which then writes messages again", async () => {
+    const { service, user } = await mount("busy", { at: channelOf(JADE) });
+    const field = await screen.findByRole<HTMLInputElement>("textbox", { name: "Responder com suas palavras: Uso a forma curta ou a completa?" });
+    await offered(ask());
+    await user.type(field, "A curta no celular{Enter}");
+    expect(answerUnder(await endedLetter())).toBe("A curta no celular");
+    expect(service.received("answerBotRequest")[0]?.reply).toMatchObject({ answer: "reply", replies: [{ chosen: [], ownWords: "A curta no celular" }] });
+    expect(service.received("postMessage")).toEqual([]);
+    expect(screen.getByRole("textbox", { name: "Mensagem para Traduções" })).toBe(field);
+    expect(field.value).toBe("");
+    await user.type(field, "Obrigado{Enter}");
+    await vi.waitFor(() => expect(service.received("postMessage").map((c) => c.text)).toEqual(["Obrigado"]));
+  });
+
+  it("keeps the owner's words, and says why, when they cannot go yet", async () => {
+    const { service, user } = await mount("busy", { at: channelOf(VEGA) });
+    const field = await screen.findByRole<HTMLInputElement>("textbox", { name: /^Responder com suas palavras/ });
+    await vi.waitFor(() => expect(screen.queryByText(t.request.answerToEnd)).toBeNull()); // all of it was on screen
+    fireEvent.change(field, { target: { value: "a".repeat(4001) } });
+    await user.type(field, "{Enter}");
+    expect(screen.getByText("Uma resposta vai até 4.000 caracteres. O texto continua aqui para você encurtar.")).toBeTruthy();
+    act(() => {
+      service.refuseConnections(true);
+      service.dropConnections();
+    });
+    fireEvent.change(field, { target: { value: "Três" } });
+    await user.type(field, "{Enter}");
+    expect(within(document.querySelector<HTMLElement>(".writing") ?? document.body).getByText("Sem conexão. Para responder, o pedido precisa ser lido de novo quando ela voltar.")).toBeTruthy();
+    expect(field.value).toBe("Três");
+    expect(service.received("answerBotRequest")).toEqual([]);
+    service.refuseConnections(false);
+    await vi.waitFor(
+      () => {
+        fireEvent.submit(field);
+        expect(service.received("answerBotRequest").map((c) => c.requestId)).toEqual([ROUNDS]);
+      },
+      { timeout: 5000 },
+    );
+    expect(answerUnder(await endedLetter())).toBe("Três");
+  });
+
+  it("can be left, or have its task stopped, like any other question", async () => {
+    const { service, user } = await mount("busy", { at: channelOf(JADE) });
+    await offered(ask());
+    await user.click(within(ask()).getByRole("button", { name: "Dispensar a pergunta" }));
+    expect(answerUnder(await endedLetter())).toBe("Dispensar a pergunta");
+    expect(service.received("answerBotRequest")[0]?.reply).toEqual({ answer: "dismiss" });
+  });
+});
+
+describe("a bot that stopped", () => {
+  it("and asks nothing says so in a letter with nothing to press", async () => {
+    await mount("away", { at: channelOf(PIPA) });
+    const stopped = await screen.findByRole("region", { name: "Tarefa interrompida A tarefa parou antes do fim" });
+    expect(stopped.textContent).toContain("Escreva abaixo o que fazer agora.");
+    expect(within(stopped).queryByRole("button")).toBeNull();
+    expect(document.querySelector(".situation")?.textContent).toBe("Parou");
+  });
+
+  it("and asks heads its request so, with the answers it offers", async () => {
+    await mount("away", { at: channelOf(BENTO), seed: (s) => ({ ...s, bots: s.bots.map((b) => (b.botId === BENTO ? { ...b, activity: "error" } : b)) }) });
+    const stopped = letter("Tarefa interrompida Posso rodar este comando?");
+    expect(await within(stopped).findByRole("button", { name: "Cancelar a tarefa" })).toBeTruthy();
+    expect(document.querySelectorAll(".letter")).toHaveLength(1);
   });
 });
 
@@ -561,21 +855,22 @@ describe("an answer the service rejects", () => {
     const refusal: CommandRejection = decodeCommandRejection(reason);
     await mount("away", {
       wide: true,
+      at: channelOf(BENTO),
       speed: 50,
       before: (s) => {
         for (let i = 0; i < (reason === "busy" ? 5 : 1); i++) s.refuseNext(refusal, "answerBotRequest");
       },
     });
-    await approveIn(card());
+    await approveIn(letter());
     // `unsupportedVersion` also ends the connection; the sentence stays.
-    await within(card()).findByText(`Sua resposta não foi aceita. ${sentence}`, {}, { timeout: 3000 });
-    expect(within(card()).queryByRole("button", { name: "Negar" }) !== null).toBe(again);
+    await within(letter()).findByText(`Sua resposta não foi aceita. ${sentence}`, {}, { timeout: 3000 });
+    expect(within(letter()).queryByRole("button", { name: "Negar" }) !== null).toBe(again);
     if (reason !== "notShown") return;
     // The request is read again, and only then can be approved.
-    const approve = within(card()).getByRole<HTMLButtonElement>("button", { name: "Aprovar" });
+    const approve = within(letter()).getByRole<HTMLButtonElement>("button", { name: "Aprovar" });
     await vi.waitFor(() => expect(approve.disabled).toBe(false));
     fireEvent.click(approve);
-    await screen.findByText("Você aprovou");
+    await endedLetter();
   });
 
   it("keeps what the owner filled in", async () => {
@@ -586,46 +881,59 @@ describe("an answer the service rejects", () => {
     await within(screen.getByRole("log")).findByText(/^Sua resposta não foi aceita/);
     expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /triagem/ }).checked).toBe(true);
     await user.click(screen.getByRole("button", { name: "Enviar resposta" }));
-    await screen.findByText("Você respondeu");
+    await endedLetter();
+  });
+
+  it("keeps the note, and the words from the field, where the owner sees them", async () => {
+    const refusing = (s: MockService) => s.refuseNext("invalid", "answerBotRequest");
+    const noted = await mount("away", { at: channelOf(BENTO), before: refusing });
+    await noted.user.click(await within(letter()).findByRole("button", { name: "Negar com um recado" }));
+    await noted.user.type(within(letter()).getByRole("textbox"), "Espere o CI");
+    await noted.user.click(within(letter()).getByRole("button", { name: "Negar e enviar o recado" }));
+    await within(letter()).findByText(/^Sua resposta não foi aceita/);
+    expect(within(letter()).getByRole<HTMLTextAreaElement>("textbox").value).toBe("Espere o CI");
+    cleanup();
+    const asked = await mount("busy", { at: channelOf(JADE), before: refusing });
+    const field = await screen.findByRole("textbox", { name: /^Responder com suas palavras/ });
+    await offered(document.body);
+    await asked.user.type(field, "A curta no celular{Enter}");
+    await screen.findByText(/^Sua resposta não foi aceita/, { selector: ".letter *" });
+    expect(screen.getByText("A curta no celular").closest(".message-failed")).not.toBeNull();
   });
 });
 
 describe("how a request ends", () => {
   const other = ClientId("client-of-the-phone");
-  const ways: [Resolution, string][] = [
-    [{ by: "client", clientId: THIS_CLIENT, answer: "approveForSession" }, "Você aprovou nesta sessão"],
-    [{ by: "client", clientId: THIS_CLIENT, answer: "cancelTask" }, "Você cancelou a tarefa"],
-    [{ by: "client", clientId: THIS_CLIENT, answer: "dismiss" }, "Você dispensou a pergunta"],
-    [{ by: "client", clientId: other, answer: "approveOnce" }, "Você aprovou em outro aparelho"],
-    [{ by: "client", clientId: other, answer: decodeRequestAnswer("snooze") }, "Você respondeu de um jeito que esta versão não conhece em outro aparelho"],
-    [{ by: "engine", answer: "deny" }, "Você negou fora do FoldBots"],
-    [{ by: "expired" }, "O prazo do pedido acabou"],
-    [{ by: "withdrawn" }, "O bot retirou o pedido"],
-    [{ by: "taskCancelled" }, "A tarefa foi cancelada"],
-    [{ by: "$unknown", raw: { by: "merged" } }, "O pedido terminou de um jeito que esta versão não conhece"],
+  // How it ended, the head of its letter, and the answer as the owner's balloon.
+  const ways: [Resolution, string, string | null][] = [
+    [{ by: "client", clientId: THIS_CLIENT, answer: "approveForSession" }, "Respondido", "Aprovar nesta sessão"],
+    [{ by: "client", clientId: THIS_CLIENT, answer: "cancelTask" }, "Respondido", "Cancelar a tarefa"],
+    [{ by: "client", clientId: THIS_CLIENT, answer: "dismiss" }, "Respondido", "Dispensar a pergunta"],
+    [{ by: "client", clientId: other, answer: "approveOnce" }, "Respondido em outro aparelho", "Aprovar"],
+    [{ by: "client", clientId: other, answer: decodeRequestAnswer("snooze") }, "Respondido em outro aparelho", null],
+    [{ by: "engine", answer: "deny" }, "Respondido fora do FoldBots", "Negar"],
+    [{ by: "expired" }, "O prazo do pedido acabou", null],
+    [{ by: "withdrawn" }, "O bot retirou o pedido", null],
+    [{ by: "taskCancelled" }, "A tarefa foi cancelada", null],
+    [{ by: "$unknown", raw: { by: "merged" } }, "O pedido terminou de um jeito que esta versão não conhece", null],
   ];
-  it.each(ways)("%o", async (resolution, sentence) => {
+  it.each(ways)("%o", async (resolution, head, answer) => {
     const { service } = await mount("away", { at: channelOf(BENTO) });
+    await offered(letter());
     act(() => service.resolve(PENDING, resolution));
-    const line = await within(screen.getByRole("log")).findByText(sentence);
-    expect(line.closest(".request-ended")?.textContent).toContain("Posso rodar este comando?");
-    expect(screen.queryByRole("button", { name: "Ver respostas" })).toBeNull();
+    const line = await endedLetter(head);
+    expect(line.textContent).toContain("Posso rodar este comando?");
+    expect(answerUnder(line)).toBe(answer);
+    expect(within(line).getByRole("status").textContent).toContain(head);
+    // The answers the owner was looking at are gone with it.
+    expect(document.querySelectorAll(".letter")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Aprovar" })).toBeNull();
   });
 
-  it("says so in the sheet the owner has open, and takes the answers away", async () => {
-    const { service, user } = await mount("away", { at: channelOf(BENTO) });
-    const sheet = await openSheet(user);
-    act(() => service.resolve(PENDING, { by: "client", clientId: other, answer: "deny" }));
-    await within(sheet).findByText("Você negou em outro aparelho");
-    expect(within(sheet).queryByRole("button", { name: "Aprovar" })).toBeNull();
-    await user.click(within(sheet).getAllByRole("button", { name: "Fechar" }).at(-1) ?? sheet);
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
-  it("says so in the open sheet even when the request left the list of ended ones, which an older service does not keep", async () => {
-    const { service, user } = await mount("away", { at: channelOf(BENTO), version: 2 });
-    const sheet = await openSheet(user);
+  it("takes its answers away even when it left the list of ended ones, which an older service does not keep", async () => {
+    const { service } = await mount("away", { at: channelOf(BENTO), version: 2 });
     const [ask] = scenario("away").requests as [BotRequest];
+    await offered(letter("Pedido de Bento Preciso de uma decisão sua"));
     act(() => {
       service.resolve(PENDING, { by: "expired" });
       for (let i = 0; i < ENDED_HELD; i++) {
@@ -633,9 +941,9 @@ describe("how a request ends", () => {
         service.resolve(BotRequestId(`request-later-${i}`), { by: "expired" });
       }
     });
-    await within(sheet).findByText("Este pedido já terminou");
-    expect(within(sheet).queryByText(t.request.loading)).toBeNull();
-    expect(within(sheet).queryByRole("button", { name: "Aprovar" })).toBeNull();
+    await vi.waitFor(() => expect(document.querySelectorAll(".request-ended")).toHaveLength(ENDED_HELD));
+    expect(screen.queryByText(t.request.loading)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Aprovar" })).toBeNull();
   });
 
   it("says how a request ended while the owner was offline, or only that it did when the service does not keep it", async () => {
@@ -661,12 +969,13 @@ describe("how a request ends", () => {
       speed: 10,
     });
     (document.activeElement as HTMLElement).blur(); // the focus is nowhere when the line comes
-    const line = (await screen.findByText("Você aprovou")).closest(".request-ended");
-    expect(line?.textContent).toContain("Posso rodar este comando?");
-    expect(line?.compareDocumentPosition(screen.getByText("Enviado.")) ?? 0).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(screen.getByText(/Os 212 testes passaram/).compareDocumentPosition(line ?? document) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const line = await endedLetter("Respondido", 3000);
+    expect(answerUnder(line)).toBe("Aprovar");
+    expect(line.textContent).toContain("Posso rodar este comando?");
+    expect(line.compareDocumentPosition(screen.getByText("Enviado."))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.getByText(/Os 212 testes passaram/).compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // It is history: it takes no focus and is not read out as news.
-    expect(line?.getAttribute("role")).toBeNull();
+    expect(line.querySelector("[role=status]")).toBeNull();
     expect(document.activeElement).toBe(document.body);
   });
 
@@ -716,7 +1025,7 @@ describe("conversation", () => {
     expect(bubble("Do dono")?.classList.contains("message-owner")).toBe(true);
     for (const [text, author] of [["De outra pessoa", "Outra pessoa"], ["Do Coral", "Coral"], ["De um tipo novo", "Autor desconhecido"]] as const) {
       expect(bubble(text)?.classList.contains("message-owner"), text).toBe(false);
-      expect(bubble(text)?.textContent).toContain(author);
+      expect(bubble(text)?.querySelector("header:not(.visually-hidden)")?.textContent, text).toContain(author);
     }
   });
 
@@ -748,7 +1057,7 @@ describe("conversation", () => {
     const live = document.querySelector("[aria-live=polite]");
     const [ask] = scenario("away").requests as [BotRequest];
     act(() => service.ask(ask));
-    await vi.waitFor(() => expect(live?.textContent).toBe("Bento pede sua resposta. Bento diz: Posso enviar a correção de HEIC?"), { timeout: ANNOUNCE_QUIET_MS + 1000 });
+    await vi.waitFor(() => expect(live?.textContent).toBe(`Pedido de Bento. ${t.request.says("Bento")}: Posso enviar a correção de HEIC?`), { timeout: ANNOUNCE_QUIET_MS + 1000 });
     cleanup();
     await mount("away", { at: DM });
     await screen.findByText(/Os 212 testes/);
@@ -764,7 +1073,7 @@ describe("conversation", () => {
     try {
       await screen.findAllByText("Mais uma.");
       act(() => service.ask(ask));
-      await vi.waitFor(() => expect(document.querySelector("[aria-live=polite]")?.textContent).toMatch(/^Bento pede sua resposta/), { timeout: 0.7 * ANNOUNCE_QUIET_MS });
+      await vi.waitFor(() => expect(document.querySelector("[aria-live=polite]")?.textContent).toMatch(/^Pedido de Bento/), { timeout: 0.7 * ANNOUNCE_QUIET_MS });
     } finally {
       clearInterval(chatter);
     }
@@ -942,20 +1251,6 @@ describe("conversation", () => {
       spy.mockRestore();
     });
 
-    it("nothing behind the open sheet, and what is there once it closes", async () => {
-      layOut(() => 0);
-      const { service, user } = await mount("away", { at: DM, seed: (s) => ({ ...s, channels: s.channels.map((c) => ({ ...c, unread: 0 })) }) });
-      await screen.findByText(/Os 212 testes passaram/);
-      await openSheet(user);
-      act(() => void service.post(DM, bento, "Atrás da folha"));
-      await screen.findByText("Atrás da folha");
-      fireEvent.scroll(screen.getByRole("log", { hidden: true }));
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(service.received("markRead")).toEqual([]);
-      await user.keyboard("{Escape}");
-      await vi.waitFor(() => expect(service.received("markRead")).toHaveLength(1));
-    });
-
     it("no conversation that is not open", async () => {
       const { service } = await mount("away");
       expect(service.received("markRead")).toEqual([]);
@@ -966,7 +1261,7 @@ describe("conversation", () => {
 
 describe("the connection, as the owner sees it", () => {
   it("asks for a new version of the page when the service no longer serves this one", async () => {
-    setWidth(false);
+    setWidth(390);
     const service = new MockService(scenario("away"));
     service.refuseNext("unsupportedVersion", "hello");
     const client = new FoldClient(service.transport);
@@ -983,7 +1278,7 @@ describe("the connection, as the owner sees it", () => {
 
   it("says why the service turns the page away", async () => {
     const reason = "tooManyConnections";
-    setWidth(false);
+    setWidth(390);
     const service = new MockService(scenario("away"));
     service.turnAway(reason);
     const client = new FoldClient(service.transport);
@@ -1020,10 +1315,11 @@ describe("bot faces", () => {
   const faceIn = (element: HTMLElement) => element.querySelector("svg[data-state]");
 
   it("draws each bot in the state of its activity, hidden beside its name", async () => {
-    await mount("away");
-    expect(faceIn(screen.getByRole("button", { name: "Abrir conversa com Bento" }))?.getAttribute("data-state")).toBe("awaitingApproval");
-    expect(faceIn(screen.getByRole("button", { name: "Abrir conversa com Coral" }))?.getAttribute("data-state")).toBe("working");
-    expect(faceIn(screen.getByRole("button", { name: "Abrir conversa com Pipa" }))?.getAttribute("data-state")).toBe("error");
+    const { user } = await mount("away");
+    await user.click(row(/^Trabalhando/));
+    expect(faceIn(row(/^Bento/))?.getAttribute("data-state")).toBe("awaitingApproval");
+    expect(faceIn(row(/^Coral/))?.getAttribute("data-state")).toBe("working");
+    expect(faceIn(row(/^Pipa/))?.getAttribute("data-state")).toBe("error");
     for (const face of document.querySelectorAll(".home svg[data-state]")) expect(face.getAttribute("aria-hidden")).toBe("true");
     expect(screen.queryAllByRole("img")).toEqual([]);
   });
@@ -1034,12 +1330,22 @@ describe("bot faces", () => {
     expect(faceIn(document.querySelector<HTMLElement>(".conversation-header") ?? document.body)?.getAttribute("data-state")).toBe("working");
   });
 
-  it("shows each bot's face only in its own row, with no strip of the bots at work", async () => {
-    await mount("away");
+  it("shows each bot's face once in the list, in its own row", async () => {
+    const { user } = await mount("away");
+    await user.click(row(/^Trabalhando/));
     const faces = [...document.querySelectorAll(".home svg[data-state]")];
-    expect(faces.length).toBeGreaterThan(0);
-    for (const face of faces) expect(face.closest("li"), "a face outside its bot's row").not.toBeNull();
-    expect(screen.queryByRole("group")).toBeNull();
+    expect(faces).toHaveLength(3);
+    expect(new Set(faces.map((face) => face.closest("li"))).size).toBe(3);
+  });
+
+  it("shows a bot at the top only of its own conversation, and beside each of its lines in a channel, small", async () => {
+    await mount("away", { at: channelOf(BENTO) });
+    await screen.findByText(/Os 212 testes passaram/);
+    expect(document.querySelectorAll(".conversation svg[data-state]")).toHaveLength(1);
+    cleanup();
+    await mount("requests", { at: TEAM });
+    const line = (await screen.findByText("Vou combinar com a Pipa.")).closest<HTMLElement>(".message");
+    expect(line?.querySelector("svg[data-state]")?.getAttribute("width")).toBe("36");
   });
 
   it("follows what the owner types to the bot", async () => {
@@ -1125,15 +1431,15 @@ describe("bot faces", () => {
       window.location.hash = "/";
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     });
-    await screen.findByRole("region", { name: "Recentes" });
+    await screen.findByRole("region", { name: "Precisam de você" });
     expect(held).toHaveBeenLastCalledWith(BENTO, "typing", false);
   });
 
   it("reacts to a message from the bot and to an answer the service accepted", async () => {
-    const { service, played } = await mount("away", { wide: true });
+    const { service, played } = await mount("away", { wide: true, at: channelOf(BENTO) });
     act(() => void service.post(channelOf(CORAL), { kind: "bot", botId: CORAL }, "Pronto."));
     await vi.waitFor(() => expect(played).toHaveBeenCalledWith(CORAL, "hasNews"));
-    await approveIn(card());
+    await approveIn(letter());
     await vi.waitFor(() => expect(played).toHaveBeenCalledWith(BENTO, "approved"));
     expect(played.mock.calls.filter(([, reaction]) => reaction === "approved")).toHaveLength(1);
   });
@@ -1194,7 +1500,7 @@ describe("text a bot chooses", () => {
     const title = screen.getByRole("heading", { level: 1 });
     expect(title.textContent).toBe("Bot sem nome");
     expect(title.getAttribute("dir")).toBe("auto");
-    expect(screen.getByText(t.request.asks(isolate("Bot sem nome")))).toBeTruthy();
+    expect(screen.getByRole("region", { name: /^Pedido de Bot sem nome/ })).toBeTruthy();
   });
 
   it("shows what a bot does before its name, as the text it is, and the name alone without it", async () => {
@@ -1202,10 +1508,12 @@ describe("text a bot chooses", () => {
     const { service } = await mount("away", { at: channelOf(BENTO), wide: true, seed: doing("<b>Convites</b>\u202E") });
     const log = screen.getByRole("log");
     await within(log).findByText(/Os 212 testes passaram/);
-    const names = () => [...log.querySelectorAll(".message-head")].map((head) => head.firstElementChild?.textContent);
+    const names = () => [...log.querySelectorAll(".message header")].map((head) => head.firstElementChild?.textContent);
     expect(screen.getByRole("heading", { level: 1, name: /Bento/ }).textContent).toBe("<b>Convites</b> Bento");
     expect(new Set(names())).toEqual(new Set(["<b>Convites</b> Bento"]));
-    expect(within(screen.getByRole("complementary", { name: "Sobre Bento" })).getByRole("heading", { level: 2 }).textContent).toBe("<b>Convites</b> Bento");
+    expect(screen.getByRole("complementary", { name: "Sobre <b>Convites</b>, Bento" })).toBeTruthy();
+    expect(document.querySelector(".letter-from")?.textContent).toBe("Pedido de <b>Convites</b> Bento");
+    expect(row(/Bento/).querySelector(".row-name")?.textContent).toBe("<b>Convites</b> Bento");
     // The owner takes it away: the messages already drawn say so too.
     act(() => {
       const bento = scenario("away").bots.find((b) => b.botId === BENTO);
@@ -1219,7 +1527,7 @@ describe("text a bot chooses", () => {
 
   it("holds the most a request can carry", async () => {
     const files = Array.from({ length: 80 }, (_, i) => ({ path: FilePath(`${i}/${"p".repeat(4000)}`), added: 1, removed: 1 }));
-    await mount("away", { wide: true, seed: (s) => ({ ...s, requests: [request("request-big", BENTO, Timestamp("2026-12-21T10:00:00Z"), { kind: "changeFiles", files })] }) });
+    await mount("away", { wide: true, at: channelOf(BENTO), seed: (s) => ({ ...s, requests: [request("request-big", BENTO, Timestamp("2026-12-21T10:00:00Z"), { kind: "changeFiles", files })] }) });
     const detail = await screen.findByRole("group", { name: /, inteiro$/ });
     expect(within(detail).getAllByRole("listitem")).toHaveLength(80);
     for (const { path } of files) expect(detail.textContent).toContain(path);

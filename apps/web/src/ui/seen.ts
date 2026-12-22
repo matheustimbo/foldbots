@@ -15,10 +15,10 @@ const SLACK = 1;
 /** An element that draws something itself: it holds text, or nothing at all. */
 const draws = (el: Element) => el.childElementCount === 0 || [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.nodeValue?.trim() !== "");
 
-/** The boxes around `el`, and itself, up to the page or the dialog it is in: a modal dialog is cut by nothing outside it. */
+/** The boxes around `el`, and itself, up to the page. */
 function around(el: Element): Element[] {
   const boxes = [el];
-  for (let at = el; !(at instanceof HTMLDialogElement) && at.parentElement !== null && at.parentElement !== document.body; boxes.push(at)) at = at.parentElement;
+  for (let at = el; at.parentElement !== null && at.parentElement !== document.body; boxes.push(at)) at = at.parentElement;
   return boxes;
 }
 

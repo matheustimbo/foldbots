@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// The visual check: serves the mock build, captures every screen and state at 390 x 844 and
-// 1440 x 900, measures the layout against the tokens, and walks it by keyboard. Then the text bots
-// choose: an unbroken run, a very long request, an override, at 390 px, at 200% zoom, and with a
-// large default font. Then the approval lock at many window sizes (approval-lock.mjs).
+// The visual check. It serves the mock build and takes a picture of every screen and state at four
+// widths in the three themes, and in each measures what a picture can hide: text or a control that
+// is cut, and text with too little contrast. Then the design's measures against the tokens, the
+// widths from 320 to 1920, the keyboard, a browser that darkens pages by itself, the text bots
+// choose, 200% zoom, a large default font, and the approval lock (approval-lock.mjs).
 // Usage: pnpm build:mock && node scripts/capture.mjs <out dir> [chromium path]
 // Writes PNGs and measures.json to <out dir>. Never writes inside the repository.
 import { spawn } from "node:child_process";
@@ -14,7 +15,17 @@ import { approvalLock, readWhole } from "./approval-lock.mjs";
 const [out, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
 if (!out) throw new Error("usage: capture.mjs <out dir> [chromium path]");
 mkdirSync(out, { recursive: true });
-const tokens = JSON.parse(readFileSync(new URL("../../../design/tokens.json", import.meta.url), "utf8"));
+const { size } = JSON.parse(readFileSync(new URL("../../../design/tokens.json", import.meta.url), "utf8"));
+
+const WIDTHS = [[390, 844], [720, 844], [1024, 768], [1440, 900]];
+const THEMES = ["dark", "blue", "light"];
+/** From a small phone to a large desktop, with both sides of each change of layout. */
+const EVERY_WIDTH = [320, 360, 390, 430, 599, 600, 720, 839, 840, 1024, 1199, 1200, 1920];
+/** Pages open at once. */
+const AT_ONCE = 6;
+/** The least contrast of text, and of what is not text. */
+const TEXT_CONTRAST = 4.5;
+const SHAPE_CONTRAST = 3;
 
 const port = 4700 + Math.floor(Math.random() * 200);
 const server = spawn("pnpm", ["exec", "vite", "preview", "--outDir", "dist-mock", "--port", String(port), "--strictPort", "--host", "127.0.0.1"], {
@@ -28,182 +39,373 @@ await new Promise((resolve, reject) => {
 });
 const base = `http://127.0.0.1:${port}/`;
 const browser = await chromium.launch({ executablePath, headless: true });
-const measures = {};
 const checks = [];
-const expectEqual = (label, actual, expected) => {
-  const ok = Math.abs(actual - expected) < 0.51;
-  checks.push({ label, actual, expected, ok });
+const add = (label, actual, expected) => checks.push({ label, actual, expected });
+const near = (label, actual, expected) => checks.push({ label, actual, expected, ok: Math.abs(actual - expected) < 0.51 });
+
+/** Runs every job, `AT_ONCE` at a time. */
+async function all(jobs, work) {
+  const left = [...jobs];
+  await Promise.all(
+    Array.from({ length: AT_ONCE }, async () => {
+      for (let job = left.shift(); job !== undefined; job = left.shift()) await work(job);
+    }),
+  );
+}
+
+async function newPage(width, height, { theme = "dark", from = browser, ...options } = {}) {
+  const context = await from.newContext({
+    viewport: { width, height },
+    deviceScaleFactor: 1,
+    locale: "pt-BR",
+    timezoneId: "America/Sao_Paulo",
+    colorScheme: theme === "light" ? "light" : "dark",
+    ...options,
+  });
+  if (theme === "blue") await context.addInitScript(() => localStorage.setItem("foldbots.dark", "blue"));
+  context.setDefaultTimeout(10_000); // everything is local: a longer wait is a failure
+  const page = await context.newPage();
+  page.on("pageerror", (error) => add(`no error in the page (${page.url()})`, error.message, null));
+  page.on("requestfailed", (request) => add(`every file loads (${page.url()})`, `${request.url()} ${request.failure()?.errorText}`, null));
+  return page;
+}
+
+const channel = (name) => `#/c/channel-${name}`;
+const go = (page, query, hash = "") => page.goto(`${base}?${query}${hash}`);
+const shot = async (page, name) => {
+  await page.evaluate(() => document.fonts.ready);
+  await page.screenshot({ path: join(out, `${name}.png`) });
+};
+const box = (page, selector) => page.locator(selector).first().boundingBox();
+const answer = (page, name) => page.getByRole("log").getByRole("button", { name, exact: true });
+const FONTS = ['400 16px "Figtree"', '600 16px "Figtree"', '800 20px "Bricolage Grotesque"', '400 14px "Geist Mono Variable"'];
+const settled = async (page) => {
+  await page.locator("h1").first().waitFor();
+  await page.evaluate((fonts) => Promise.all(fonts.map((font) => document.fonts.load(font))), FONTS);
+  await page.waitForTimeout(150);
+};
+/** What `read` gives once it is as expected, or what it still gives after two seconds: a loaded machine draws late. */
+async function eventually(read, expected) {
+  for (const until = Date.now() + 2000; ; await new Promise((resolve) => setTimeout(resolve, 100))) {
+    const now = await read();
+    if (JSON.stringify(now) === JSON.stringify(expected) || Date.now() > until) return now;
+  }
+}
+
+/** What the page cuts: text out of the box drawn around it, anything out of what clips it or out of the window, a control under another thing, a page that scrolls. */
+const cut = (page) => eventually(() => page.evaluate(cuts), []);
+const cuts = () => {
+  const bad = [];
+  const name = (el) => `${el.tagName.toLowerCase()}.${[...el.classList].join(".")} "${el.textContent.slice(0, 24)}"`;
+  const shown = (el) => el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && !el.closest(".visually-hidden");
+  const boxes = ".balloon, .fact-box, .option, .answer, .notice, .letter, .theme-option, .toast, .composer, .panel-row";
+  const clips = (el) => {
+    for (let at = el.parentElement; at; at = at.parentElement) if (getComputedStyle(at).overflowX !== "visible") return at;
+    return document.documentElement;
+  };
+  for (const el of document.querySelectorAll(".said, .wraps, button, input, h1, h2, h3, p")) {
+    if (!shown(el) || el.parentElement.closest(".ellipsis")) continue;
+    for (const around of [clips(el), el.parentElement.closest(boxes)]) {
+      if (around === null) continue;
+      const [r, a] = [el.getBoundingClientRect(), around.getBoundingClientRect()];
+      if (r.width > 0 && (r.right > a.right + 1 || r.left < a.left - 1)) bad.push(`${name(el)} leaves ${around.tagName.toLowerCase()}.${around.className}`);
+    }
+  }
+  // Text on one line ends in "…" when it does not fit. Any other text shows whole.
+  for (const el of document.querySelectorAll("button, h1, h2, h3, p, span, legend, label, time")) {
+    if (!shown(el) || el.closest(".ellipsis, .standing-name, svg") || el.querySelector(".ellipsis")) continue;
+    if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0 && getComputedStyle(el).overflowX !== "visible") bad.push(`${name(el)} hides ${el.scrollWidth - el.clientWidth} px`);
+  }
+  // Each control in view is what a finger there would press.
+  for (const el of document.querySelectorAll("button, input")) {
+    const r = el.getBoundingClientRect();
+    const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
+    const within = [...function* up(p) { for (; p; p = p.parentElement) if (getComputedStyle(p).overflowY !== "visible") yield p.getBoundingClientRect(); }(el.parentElement)];
+    if (!shown(el) || y < 0 || y > window.innerHeight || within.some((w) => y < w.top || y > w.bottom)) continue;
+    const at = document.elementFromPoint(x, y);
+    if (at !== null && !el.contains(at) && !at.contains(el) && !at.closest(".group-head, label")) bad.push(`${name(el)} is under ${name(at)}`);
+  }
+  if (document.documentElement.scrollWidth > window.innerWidth) bad.push(`the page is ${document.documentElement.scrollWidth} px wide in ${window.innerWidth} px`);
+  if (document.documentElement.scrollHeight > window.innerHeight + 1) bad.push(`the page is ${document.documentElement.scrollHeight} px high in ${window.innerHeight} px`);
+  const log = document.querySelector("[role=log]");
+  if (log && log.scrollHeight - log.scrollTop - log.clientHeight > 32) bad.push("the log is not at its end");
+  return bad;
 };
 
-try {
-  const page = async (width, height, options = {}) => {
-    const context = await browser.newContext({
-      viewport: { width, height },
-      deviceScaleFactor: 1,
-      locale: "pt-BR",
-      timezoneId: "America/Sao_Paulo",
-      colorScheme: "dark",
-      ...options,
-    });
-    context.setDefaultTimeout(8000); // everything is local: a longer wait is a failure
-    return context.newPage();
-  };
-  const shot = async (p, name) => {
-    await p.evaluate(() => document.fonts.ready);
-    await p.screenshot({ path: join(out, `${name}.png`) });
-  };
-  const box = (p, selector) => p.locator(selector).first().boundingBox();
-  const style = (p, selector, property) => p.locator(selector).first().evaluate((el, prop) => getComputedStyle(el)[prop], property);
-  /** Every element holding chosen text that leaves its parent's box, and a page that scrolls sideways. */
-  const overflows = (p) =>
-    p.evaluate(() => {
-      const bad = [];
-      for (const el of document.querySelectorAll(".said, .wraps")) {
-        const r = el.getBoundingClientRect();
-        const box = el.parentElement.getBoundingClientRect();
-        if (r.width > 0 && (r.right > box.right + 1 || r.left < box.left - 1)) {
-          bad.push(`${el.className}: ${Math.round(r.width)} px in ${Math.round(box.width)} px, "${el.textContent.slice(0, 24)}"`);
-        }
+/** Text whose contrast with what is painted behind it is under `least`. A control that is off is exempt, and named apart. */
+const faint = (page, least) =>
+  page.evaluate((least) => {
+    const canvas = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+    const rgb = (color) => {
+      canvas.clearRect(0, 0, 1, 1);
+      canvas.fillStyle = color;
+      canvas.fillRect(0, 0, 1, 1);
+      return canvas.getImageData(0, 0, 1, 1).data;
+    };
+    const light = ([r, g, b]) => [r, g, b].map((v) => v / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const ratio = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    const behind = (el) => {
+      for (let at = el; at; at = at.parentElement) {
+        const color = rgb(getComputedStyle(at).backgroundColor);
+        if (color[3] === 255) return color;
       }
-      // Boxes the app draws must not cover one another: the away notice's text, the pinned avatars.
-      const inside = (child, parent) => {
-        const c = child.getBoundingClientRect();
-        const p = parent.getBoundingClientRect();
-        return c.top >= p.top - 1 && c.bottom <= p.bottom + 1;
-      };
-      for (const text of document.querySelectorAll(".away > span")) {
-        if (!inside(text, text.parentElement)) bad.push(`away notice: "${text.textContent}" leaves its box`);
-      }
-      const avatars = [...document.querySelectorAll(".pinned .avatar")].map((a) => a.getBoundingClientRect());
-      for (let i = 1; i < avatars.length; i++) {
-        if (avatars[i].left < avatars[i - 1].right - 1) bad.push(`pinned avatars ${i - 1} and ${i} overlap`);
-      }
-      const page = document.documentElement.scrollWidth;
-      if (page > window.innerWidth) bad.push(`the page is ${page} px wide in ${window.innerWidth} px`);
-      // The columns, the log, and the sheet scroll; the page and the dialog never do.
-      for (const still of [document.documentElement, ...document.querySelectorAll("dialog")]) {
-        if (still.scrollHeight > still.clientHeight + 1) bad.push(`${still.tagName} scrolls: ${still.scrollHeight} px in ${still.clientHeight} px`);
-      }
-      const end = document.querySelector("[role=log]");
-      if (end && end.scrollHeight - end.scrollTop - end.clientHeight > 32) bad.push("the log does not open at its end");
-      return bad;
-    });
-  const expectNoOverflow = async (p, label) => checks.push({ label: `${label}: no chosen text leaves its box`, actual: await overflows(p), expected: [] });
+      return rgb(getComputedStyle(document.body).backgroundColor);
+    };
+    const bad = new Set();
+    let least_ = Infinity;
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const el = node.parentElement;
+      if (node.data.trim() === "" || el.closest(".visually-hidden, svg, script, :disabled") || !el.checkVisibility({ checkOpacity: true })) continue;
+      const is = ratio(light(rgb(getComputedStyle(el).color)), light(behind(el)));
+      least_ = Math.min(least_, is);
+      if (is < least) bad.add(`${is.toFixed(2)} .${[...el.classList].join(".")} "${node.data.slice(0, 20)}"`);
+    }
+    return { bad: [...bad], least: least_ };
+  }, least);
 
-  // Phone
-  const phone = await page(390, 844);
-  await phone.goto(base);
-  await phone.getByText("Esperam você").waitFor();
-  await shot(phone, "phone-01-home-away");
-  const row = await box(phone, ".request-row");
-  const balloon = await box(phone, ".request-row-balloon");
-  const search = await box(phone, ".search");
-  const recentRow = await box(phone, ".recent-row");
-  const pinned = await box(phone, ".pinned .avatar");
-  measures.phoneHome = { row, balloon, search, recentRow, pinned };
-  expectEqual("request row height", row.height, tokens.size.requestRow);
-  expectEqual("request balloon starts after the margin", balloon.x - tokens.size.listMargin, tokens.size.requestBalloonStart);
-  expectEqual("search height", search.height, tokens.size.searchHeight);
-  expectEqual("recent row pitch", recentRow.height, tokens.size.rowPitch);
-  expectEqual("pinned avatar on a phone", pinned.width, tokens.avatar.pinnedPhone);
-  expectEqual("list margin", row.x, tokens.size.listMargin);
-  checks.push({ label: "request name font", actual: await style(phone, ".request-row .fb-text-request-name", "font"), expected: "600 18px / 23.4px Geist, \"Geist Variable\", system-ui, sans-serif" });
-  checks.push({ label: "balloon color (peach)", actual: await style(phone, ".request-row-balloon", "backgroundColor"), expected: "rgb(45, 34, 29)" });
-  checks.push({
-    label: "fonts bundled and loaded",
-    actual: await phone.evaluate(() => [...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family).join(", ")),
-    expected: "Geist Variable, Geist Mono Variable",
+const openGroup = (page, name) => page.getByRole("button", { name: new RegExp(`^${name}`) }).click();
+
+/** Every state, as its address and what brings the page to it. */
+const states = [
+  { name: "home", query: "scenario=busy", beside: "empty-side" },
+  { name: "home-open", query: "scenario=busy", ready: (page) => openGroup(page, "Trabalhando") },
+  { name: "home-closed", query: "scenario=busy", ready: async (page) => { await openGroup(page, "Precisam de você"); await openGroup(page, "Conversas"); } },
+  { name: "home-away", query: "scenario=away" },
+  { name: "home-nobody", query: "scenario=ordinary" },
+  { name: "home-full", query: "scenario=busy&full" },
+  { name: "question", query: "scenario=busy", hash: channel("bot-jade"), ready: (page) => answer(page, "Completa").waitFor() },
+  { name: "approval", query: "scenario=busy", hash: channel("bot-bento"), ready: (page) => answer(page, "Negar").waitFor() },
+  { name: "questions", query: "scenario=requests", hash: channel("bot-coral"), ready: (page) => answer(page, "Enviar resposta").waitFor() },
+  { name: "stopped", query: "scenario=busy", hash: channel("bot-pipa"), ready: (page) => page.locator(".letter-stopped").waitFor() },
+  {
+    name: "answered",
+    query: "scenario=busy",
+    hash: channel("bot-jade"),
+    ready: async (page) => {
+      await answer(page, "Completa").click();
+      await page.locator(".request-ended").waitFor();
+      await page.getByText(/^Tudo certo|^Certo|^Obrigad/).first().waitFor({ timeout: 700 }).catch(() => {});
+    },
+  },
+  { name: "channel", query: "scenario=busy", hash: channel("release"), ready: (page) => page.locator("[data-message]").first().waitFor() },
+  {
+    name: "full",
+    query: "scenario=busy&full",
+    hash: channel("bot-coral"),
+    ready: async (page) => {
+      await page.getByRole("textbox", { name: "Mensagem para Triagem" }).fill("Feche as issues repetidas.");
+      await page.keyboard.press("Enter");
+      await page.getByText(/^Não enviada\. O espaço está cheio\./).waitFor();
+    },
+  },
+  {
+    name: "refused",
+    query: "scenario=away&refuse=invalid",
+    hash: channel("bot-coral"),
+    ready: async (page) => {
+      await page.getByRole("textbox", { name: "Mensagem para Coral" }).fill("Uma mensagem que o serviço recusa");
+      await page.keyboard.press("Enter");
+      await page.getByText("Não enviada. O serviço não aceitou o conteúdo.").waitFor();
+    },
+  },
+  { name: "home-offline", query: "scenario=away&offline", ready: (page) => page.locator(".connection-banner").waitFor() },
+  { name: "offline", query: "scenario=away&offline", hash: channel("bot-bento"), ready: (page) => page.getByText(/^Sem conexão\. Para aprovar/).waitFor() },
+];
+const show = async (page, { query, hash, ready }) => {
+  await go(page, query, hash);
+  await settled(page);
+  await ready?.(page);
+  await page.waitForTimeout(150);
+};
+
+async function pictures() {
+  const least = { dark: Infinity, blue: Infinity, light: Infinity };
+  const jobs = WIDTHS.flatMap(([width, height]) => THEMES.flatMap((theme) => states.map((state) => ({ width, height, theme, state }))));
+  await all(jobs, async ({ width, height, theme, state }) => {
+    const page = await newPage(width, height, { theme });
+    const label = `${state.name} at ${width} in ${theme}`;
+    await show(page, state);
+    await shot(page, `${state.name}-${width}-${theme}`);
+    add(`${label}: nothing is cut`, await cut(page), []);
+    const contrast = await faint(page, TEXT_CONTRAST);
+    least[theme] = Math.min(least[theme], contrast.least);
+    add(`${label}: no faint text`, contrast.bad, []);
+    await page.context().close();
   });
+  for (const theme of THEMES) console.log(`     the least contrast of text in ${theme}: ${least[theme].toFixed(2)}`);
+}
 
-  // Keyboard order on the phone home.
-  const order = [];
-  await phone.keyboard.press("Tab");
-  checks.push({ label: "visible focus outline on a button", actual: await phone.evaluate(() => { const s = getComputedStyle(document.activeElement); return `${s.outlineStyle} ${s.outlineWidth} ${s.outlineColor}`; }), expected: "solid 2px rgb(180, 240, 106)" });
-  await shot(phone, "phone-02-home-keyboard-focus");
-  for (let i = 0; i < 7; i++) {
-    order.push(await phone.evaluate(() => document.activeElement?.getAttribute("aria-label") || document.activeElement?.textContent?.trim().slice(0, 40) || document.activeElement?.tagName));
+/** One page per state, through every width: what a window that is resized, or a device that opens, does. */
+async function widths() {
+  const chosen = states.filter(({ name }) => ["home-open", "question", "approval", "questions", "channel", "full"].includes(name));
+  await all(chosen, async (state) => {
+    const page = await newPage(1920, 900, { theme: "light" });
+    await show(page, state);
+    for (const width of EVERY_WIDTH) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.waitForTimeout(80);
+      add(`${state.name} at ${width}: nothing is cut`, await cut(page), []);
+    }
+    await page.context().close();
+  });
+}
+
+async function measures() {
+  const phone = await newPage(390, 844);
+  await show(phone, states[0]);
+  near("row height", (await box(phone, ".row")).height, size.row);
+  near("sheet margin", (await box(phone, ".rows")).x, size.sheetMargin);
+  near("top bar", (await box(phone, ".top")).height, size.topBar);
+  near("the menu at the foot", (await box(phone, ".places")).height, size.menu);
+  near("a bot in a row", (await box(phone, ".row .avatar")).width, size.rowBot);
+  await show(phone, states.find(({ name }) => name === "question"));
+  add(
+    "the fonts of the design, bundled and loaded",
+    await phone.evaluate(() => [...new Set([...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family))].sort()),
+    ["Bricolage Grotesque", "Figtree", "Geist Mono Variable"],
+  );
+  near("the top of a conversation", (await box(phone, ".conversation-header")).height, size.talkTop);
+  near("the least height of an answer", (await box(phone, ".answer")).height, size.answer);
+  near("the field", (await box(phone, ".composer")).height, size.field);
+  await phone.context().close();
+
+  const halves = await newPage(720, 844);
+  await show(halves, states.find(({ name }) => name === "full"));
+  const [list, side] = [await box(halves, ".home"), await box(halves, ".side")];
+  near("the halves are equal", list.width, side.width);
+  add(
+    "nothing crosses the middle",
+    await halves.evaluate(() => [...document.querySelectorAll("body *")].filter((el) => { const r = el.getBoundingClientRect(); return r.left < 359 && r.right > 361 && getComputedStyle(el).backgroundColor !== "rgba(0, 0, 0, 0)" && el.checkVisibility(); }).map((el) => el.className)),
+    [],
+  );
+  await halves.context().close();
+
+  const desk = await newPage(1440, 900);
+  await show(desk, states.find(({ name }) => name === "question"));
+  near("the menu at the side", (await box(desk, ".places")).width, size.menuSide);
+  near("the list and the menu", (await box(desk, ".home")).width, size.menuSide + size.list);
+  near("the third column", (await box(desk, ".panel")).width, size.panel);
+  near("the letter's width", (await box(desk, ".letter")).width, size.letterMax);
+  await desk.context().close();
+}
+
+/** Every step of the keyboard shows where it is, in each theme. */
+async function keyboard() {
+  await all(THEMES, async (theme) => {
+    const page = await newPage(1440, 900, { theme });
+    await show(page, states.find(({ name }) => name === "approval"));
+    await readWhole(page);
+    await page.locator("h1").first().focus();
+    const steps = [];
+    const unseen = [];
+    for (let i = 0; i < 60; i++) {
+      await page.keyboard.press("Tab");
+      const step = await page.evaluate((least) => {
+        const el = document.activeElement;
+        if (el === null || el === document.body) return null;
+        const drawn = el.matches(".theme-option input") ? el.closest(".theme-option") : el.closest(".composer, .search") ?? el;
+        const canvas = document.createElement("canvas").getContext("2d");
+        const light = (color) => {
+          canvas.fillStyle = color;
+          canvas.fillRect(0, 0, 1, 1);
+          return [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3).map((v) => v / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+        };
+        const { outlineStyle, outlineWidth, outlineColor, outlineOffset, boxShadow } = getComputedStyle(drawn);
+        // The field draws its focus as a line inside its edge. An outline outside a control is seen on what is around it.
+        const line = drawn.matches(".composer") ? (/rgba?\([^)]*\)/.exec(boxShadow)?.[0] ?? "transparent") : outlineStyle === "solid" && parseFloat(outlineWidth) >= 2 ? outlineColor : "transparent";
+        let ground = parseFloat(outlineOffset) > 0 ? drawn.parentElement : drawn;
+        while (ground.parentElement && getComputedStyle(ground).backgroundColor === "rgba(0, 0, 0, 0)") ground = ground.parentElement;
+        const [a, b] = [light(line), light(getComputedStyle(ground).backgroundColor)];
+        const contrast = line === "transparent" ? 1 : (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        const name = (el.getAttribute("aria-label") ?? el.textContent.trim()).slice(0, 40) || el.className;
+        return { name, seen: contrast >= least, how: contrast.toFixed(2) };
+      }, SHAPE_CONTRAST);
+      if (step === null) break;
+      steps.push(step.name);
+      if (!step.seen) unseen.push(`${step.name}: ${step.how}`);
+    }
+    add(`keyboard in ${theme}: every step has a visible focus`, unseen, []);
+    add(`keyboard in ${theme}: it reaches the letter's answers and the field`, ["Aprovar", "Negar", "Cancelar a tarefa"].every((name) => steps.includes(name)) && steps.some((name) => name.startsWith("fb-text-body")), true);
+    if (theme === "light") await shot(page, "keyboard-focus-1440-light");
+    await page.context().close();
+  });
+}
+
+/** The device turns dark or light with a conversation open, and the owner chooses the other dark. */
+async function themes() {
+  const page = await newPage(1440, 900, { theme: "light", reducedMotion: "reduce" });
+  await show(page, states.find(({ name }) => name === "question"));
+  const now = () => page.evaluate(() => `${getComputedStyle(document.documentElement).colorScheme}, ${document.querySelector("meta[name=color-scheme]").content}, ${getComputedStyle(document.querySelector(".top")).backgroundColor}`);
+  await page.getByRole("textbox", { name: /^Responder/ }).fill("A curta");
+  const reads = async (scheme) => (await page.waitForFunction((only) => document.querySelector("meta[name=color-scheme]").content === only, `only ${scheme}`), now());
+  const light = await reads("light");
+  await page.emulateMedia({ colorScheme: "dark" });
+  const dark = await reads("dark");
+  await page.getByRole("radio", { name: "Azul" }).check();
+  const blue = await now();
+  await page.reload();
+  await settled(page);
+  add("the choice of dark is remembered", await now(), blue);
+  await page.emulateMedia({ colorScheme: "light" });
+  add("a theme for the device, and the two darks differ", [light, dark, blue].map((said) => said.split(", ").slice(0, 2).join(", ")), ["light only, only light", "dark only, only dark", "dark only, only dark"]);
+  add("three grounds", new Set([light, dark, blue]).size, 3);
+  add("the conversation stays open through it", await page.locator(".conversation-header h1").textContent(), "Traduções Jade");
+  await page.context().close();
+}
+
+/** A picture once two in a row are the same. */
+async function atRest(page) {
+  for (let last = await page.screenshot({ caret: "hide" }), tries = 0; ; tries++) {
+    await page.waitForTimeout(200);
+    const next = await page.screenshot({ caret: "hide" });
+    if (next.equals(last) || tries === 20) return next;
+    last = next;
   }
-  measures.phoneTabOrder = order;
-  await phone.getByRole("searchbox").focus();
-  checks.push({ label: "search field shows focus with a lime border", actual: await style(phone, ".search", "borderColor"), expected: "rgb(180, 240, 106)" });
+}
 
-  await phone.goto(`${base}?scenario=ordinary`);
-  await phone.getByText("Recentes").waitFor();
-  await shot(phone, "phone-03-home-ordinary");
+/** How many pixels of two pictures differ by more than the noise of an edge. */
+const differs = (page, a, b) =>
+  page.evaluate(async (pictures) => {
+    const [x, y] = await Promise.all(
+      pictures.map(async (data) => {
+        const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob());
+        const canvas = new OffscreenCanvas(image.width, image.height).getContext("2d");
+        canvas.drawImage(image, 0, 0);
+        return canvas.getImageData(0, 0, image.width, image.height).data;
+      }),
+    );
+    let count = 0;
+    for (let i = 0; i < x.length; i += 4) if ([0, 1, 2].some((c) => Math.abs(x[i + c] - y[i + c]) > 16)) count++;
+    return count;
+  }, [a.toString("base64"), b.toString("base64")]);
 
-  await phone.goto(`${base}#/c/channel-bot-bento`);
-  await phone.getByText(/pede sua resposta/).first().waitFor();
-  await shot(phone, "phone-04-conversation-request");
-  measures.phoneConversationCard = { balloon: await box(phone, ".request-card-balloon"), card: await box(phone, ".request-card") };
-  expectEqual("conversation avatar", (await box(phone, ".message-bot .avatar")).width, tokens.avatar.conversation);
-  expectEqual("card balloon starts 64 below the card's top", measures.phoneConversationCard.balloon.y - measures.phoneConversationCard.card.y, tokens.size.requestConversationBalloonTop);
+/** A browser that darkens light pages by itself leaves this one alone, in the light theme too. */
+async function forcedDark() {
+  const forcing = await chromium.launch({ executablePath, headless: true, args: ["--enable-features=WebContentsForceDark"] });
+  try {
+    const judge = await newPage(100, 100);
+    const taken = async (from, name) => {
+      const page = await newPage(1440, 900, { theme: "light", from, reducedMotion: "reduce" });
+      await page.clock.setFixedTime(new Date("2026-12-22T15:00:00Z")); // both pictures say the same times
+      if (name === null) await page.goto("data:text/html,<body style='background:white'>Text");
+      else await show(page, states.find((state) => state.name === name));
+      const picture = await atRest(page);
+      if (from === forcing && name !== null) writeFileSync(join(out, `forced-dark-${name}-1440-light.png`), picture);
+      await page.context().close();
+      return picture;
+    };
+    const compare = async (name) => differs(judge, await taken(browser, name), await taken(forcing, name));
+    add("forced dark: it does darken a page that says nothing", (await compare(null)) > 1_000_000, true);
+    for (const name of ["home", "question", "channel"]) add(`forced dark: the light ${name} is the same picture`, (await compare(name)) < 100, true); // of 1,296,000 pixels
+    await judge.context().close();
+  } finally {
+    await forcing.close();
+  }
+}
 
-  await phone.getByRole("button", { name: "Ver respostas" }).click();
-  const dialog = phone.getByRole("dialog");
-  await dialog.waitFor();
-  await phone.waitForTimeout(400);
-  await shot(phone, "phone-05-sheet");
-  const approve = await box(phone, ".sheet .button-primary");
-  const deny = await box(phone, ".sheet .button-secondary");
-  const sheet = await box(phone, ".sheet-body");
-  expectEqual("sheet primary button height", approve.height, tokens.size.primaryButton);
-  expectEqual("sheet secondary button height", deny.height, tokens.size.secondaryButton);
-  expectEqual("sheet margin", approve.x - sheet.x, tokens.size.sheetMargin);
-  expectEqual("sheet button gap", deny.y - (approve.y + approve.height), tokens.size.buttonGap);
-  checks.push({ label: "sheet top radius", actual: await style(phone, ".sheet-body", "borderTopLeftRadius"), expected: `${tokens.radius.sheet}px` });
-  checks.push({ label: "focus inside the sheet on open", actual: await phone.evaluate(() => Boolean(document.activeElement?.closest("dialog"))), expected: true });
-  await phone.keyboard.press("Escape");
-  checks.push({ label: "Escape closes the sheet (real dialog)", actual: await dialog.count(), expected: 0 });
-
-  await phone.getByRole("button", { name: "Ver respostas" }).click();
-  await phone.getByRole("dialog").getByRole("button", { name: "Aprovar", exact: true }).click();
-  await phone.getByText("Você aprovou").waitFor();
-  checks.push({
-    label: "focus after answering from the sheet",
-    actual: await phone.evaluate(() => document.activeElement?.classList[0]),
-    expected: "request-ended",
-  });
-  await phone.getByText(/^Obrigado\. Enviei/).waitFor();
-  await phone.waitForTimeout(150);
-  await shot(phone, "phone-06-answered-streaming");
-  await phone.getByText("Obrigado. Enviei a correção e abri o PR. Estou de olho no CI.").waitFor();
-  await shot(phone, "phone-07-answered-streamed");
-
-  await phone.getByRole("textbox", { name: "Mensagem para Bento" }).fill("Pode abrir o PR como rascunho?");
-  await phone.keyboard.press("Enter");
-  await phone.getByText(/^Certo\./).waitFor();
-  await shot(phone, "phone-08-owner-message-streaming");
-
-  // Desktop
-  const desk = await page(1440, 900);
-  await desk.goto(base);
-  await desk.getByText(/pede sua resposta/).first().waitFor();
-  await shot(desk, "desktop-01-away-request");
-  const list = await box(desk, ".desktop-list");
-  const conversation = await box(desk, ".desktop-conversation");
-  const panel = await box(desk, ".bot-panel");
-  measures.desktop = { list, conversation, panel };
-  expectEqual("desktop list width", list.width, tokens.size.desktopList);
-  expectEqual("desktop conversation width", conversation.width, tokens.size.desktopConversation);
-  expectEqual("desktop panel width", panel.width, tokens.size.desktopPanel);
-  expectEqual("pinned avatar on a desktop", (await box(desk, ".pinned .avatar")).width, tokens.avatar.pinnedDesktop);
-  expectEqual("panel avatar", (await box(desk, ".bot-panel .avatar")).width, tokens.avatar.panel);
-  checks.push({ label: "open conversation's card outlined in lime", actual: await style(desk, ".request-row-balloon[aria-current]", "outlineColor"), expected: "rgb(180, 240, 106)" });
-
-  await desk.getByRole("region", { name: /Posso enviar a correção de HEIC\?/ }).getByRole("button", { name: "Negar", exact: true }).click();
-  await desk.getByRole("log").getByText("Você negou").waitFor();
-  await desk.getByRole("log").getByText(/^Tudo bem, não envio\. A correção fica no branch até você decidir\.$/).waitFor();
-  await shot(desk, "desktop-02-denied-streamed");
-
-  await desk.getByRole("button", { name: "Abrir conversa com Coral" }).click();
-  await desk.getByRole("heading", { level: 1, name: "Coral" }).waitFor();
-  await shot(desk, "desktop-03-other-conversation");
-
-  await desk.goto(`${base}?scenario=ordinary`);
-  await desk.getByRole("heading", { level: 1, name: "Bento" }).waitFor();
-  await shot(desk, "desktop-04-ordinary");
-
-  // Every kind of request, a channel with two bots, and a message that stopped.
+/** Every kind of request, on a phone and a desktop, and what an answer can go through. */
+async function requests() {
   const kinds = [
     ["bento", "command", "Aprovar"],
     ["pipa", "change-files", "Aprovar"],
@@ -213,199 +415,149 @@ try {
     ["coral", "questions", "Enviar resposta"],
     ["tome", "unknown-kind", "Negar"],
   ];
-  const ask = await page(390, 844);
-  await ask.goto(`${base}?scenario=requests`);
-  await ask.getByText("Esperam você").waitFor();
-  await shot(ask, "requests-00-home");
-  await expectNoOverflow(ask, "requests home 390");
-  for (const [bot, kind, answer] of kinds) {
-    await ask.goto(`${base}?scenario=requests#/c/channel-bot-${bot}`);
-    await ask.getByRole("button", { name: "Ver respostas" }).click();
-    await ask.getByRole("dialog").getByRole("button", { name: answer, exact: true }).waitFor();
-    await ask.waitForTimeout(300);
-    await shot(ask, `requests-phone-${kind}`);
-    await expectNoOverflow(ask, `${kind} sheet 390`);
-    checks.push({
-      label: `${kind}: every answer stays in view on a phone`,
-      actual: await ask.locator(".sheet .answers button").evaluateAll((all) => all.every((b) => b.getBoundingClientRect().bottom <= window.innerHeight)),
-      expected: true,
-    });
-    await desk.goto(`${base}?scenario=requests#/c/channel-bot-${bot}`);
-    await desk.getByRole("log").getByRole("button", { name: answer, exact: true }).waitFor();
-    await shot(desk, `requests-desktop-${kind}`);
-    await expectNoOverflow(desk, `${kind} card 1440`);
-  }
-  checks.push({
-    label: "an unknown kind offers no approval",
-    actual: await ask.locator(".sheet .answers button").allTextContents(),
-    expected: ["Negar", "Negar com um recado", "Cancelar a tarefa"],
-  });
-  await ask.getByRole("button", { name: "Negar com um recado" }).click();
-  await ask.getByRole("textbox", { name: /^Recado para/ }).fill("Me explica antes o que isso faz.");
-  await shot(ask, "requests-phone-note");
-  await ask.goto(`${base}?scenario=requests#/c/channel-team`);
-  await ask.getByText("Vou combinar com a Pipa.").waitFor();
-  await shot(ask, "requests-phone-channel");
-  await ask.context().close();
-
-  await desk.goto(`${base}?scenario=requests#/c/channel-bot-coral`);
-  await desk.getByRole("log").getByRole("button", { name: "Enviar resposta" }).waitFor();
-  await readWhole(desk);
-  await desk.getByRole("log").getByRole("button", { name: "Enviar resposta" }).click();
-  await desk.getByText("Falta responder esta pergunta.").waitFor();
-  await shot(desk, "requests-desktop-question-missing");
-  await desk.goto(`${base}?scenario=requests#/c/channel-team`);
-  await desk.getByText("Vou combinar com a Pipa.").waitFor();
-  await shot(desk, "requests-desktop-channel");
-  await desk.goto(`${base}?scenario=requests&refuse=notShown#/c/channel-bot-bento`);
-  await desk.getByRole("log").getByRole("button", { name: "Aprovar", exact: true }).click();
-  await desk.getByRole("log").getByText(/^Sua resposta não foi aceita/).waitFor();
-  await shot(desk, "requests-desktop-refused-answer");
-
-  // Reduced motion: the sheet does not slide.
-  const still = await page(390, 844, { reducedMotion: "reduce" });
-  await still.goto(`${base}#/c/channel-bot-bento`);
-  await still.getByRole("button", { name: "Ver respostas" }).click();
-  checks.push({ label: "reduced motion: sheet animation", actual: await style(still, ".sheet-body", "animationName"), expected: "none" });
-  await still.context().close();
-
-  // Text bots choose, at 390 x 844.
-  const hostile = await page(390, 844);
-  await hostile.goto(`${base}?scenario=hostile`);
-  await hostile.getByText("Esperam você").waitFor();
-  await shot(hostile, "hostile-01-home");
-  await expectNoOverflow(hostile, "hostile home 390");
-  checks.push({
-    label: "a name with invisible and control characters shows cleaned",
-    actual: await hostile.locator(".pinned .fb-text-pinned-name").first().textContent(),
-    expected: "Be nto",
-  });
-  await hostile.goto(`${base}?scenario=hostile#/c/channel-bot-bento`);
-  await hostile.getByRole("log").waitFor();
-  await hostile.waitForTimeout(200);
-  await shot(hostile, "hostile-02-conversation");
-  await expectNoOverflow(hostile, "hostile conversation 390");
-  const override = hostile.getByRole("log").locator("p.said", { hasText: "odasivA" });
-  checks.push({ label: "an override stays inside its message", actual: await override.evaluate((el) => `${el.dir} ${getComputedStyle(el).unicodeBidi}`), expected: "auto isolate" });
-  const card = await box(hostile, ".request-card-balloon");
-  checks.push({ label: "card with an unbroken run fits the phone", actual: card.x + card.width <= 390, expected: true });
-
-  // Follow the stream only from the end: scrolled up, the owner stays where they are.
-  await hostile.getByRole("button", { name: "Ver respostas" }).click();
-  const hostileSheet = hostile.getByRole("dialog");
-  await hostileSheet.waitFor();
-  await hostile.waitForTimeout(300);
-  await shot(hostile, "hostile-03-sheet-unbroken");
-  const summary = await hostile.locator(".sheet .request-detail").evaluate((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }));
-  checks.push({ label: "sheet: the unbroken request wraps, no sideways scroll", actual: summary.scrollWidth <= summary.clientWidth, expected: true });
-  await expectNoOverflow(hostile, "hostile sheet 390");
-  await readWhole(hostile);
-  await hostileSheet.getByRole("button", { name: "Aprovar", exact: true }).click();
-  // A window short enough for the conversation to scroll.
-  await hostile.getByRole("dialog").waitFor({ state: "detached" });
-  await hostile.setViewportSize({ width: 390, height: 480 });
-  await hostile.getByRole("log").evaluate((log) => (log.scrollTop = 0));
-  await hostile.getByText(/^Obrigado\. Enviei a correção e abri o PR\. Estou de olho no CI\.$/).waitFor({ state: "attached" });
-  checks.push({ label: "scrolled up, a streamed reply leaves the owner where they are", actual: await hostile.getByRole("log").evaluate((log) => log.scrollTop), expected: 0 });
-  await hostile.getByRole("textbox").fill("Pode seguir.");
-  await hostile.keyboard.press("Enter");
-  await hostile.getByText(/^Certo\. Assim que você responder ao pedido eu sigo com o envio\.$/).waitFor();
-  await hostile.waitForTimeout(100);
-  checks.push({
-    label: "at the end, the log follows the stream",
-    actual: await hostile.getByRole("log").evaluate((log) => log.scrollHeight - log.scrollTop - log.clientHeight <= 32),
-    expected: true,
-  });
-  checks.push({
-    label: "a finished reply is read out once",
-    actual: await hostile.waitForFunction(() => document.querySelector("p[aria-live=polite]")?.textContent.startsWith("Be nto: Certo."), null, { timeout: 4000 }).then(() => true, () => false),
-    expected: true,
+  await all(kinds.flatMap((kind) => [[390, 844], [1440, 900]].map((window) => [kind, window])), async ([[bot, kind, name], [width, height]]) => {
+    const page = await newPage(width, height);
+    await go(page, "scenario=requests", channel(`bot-${bot}`));
+    await answer(page, name).waitFor();
+    await page.waitForTimeout(150);
+    await shot(page, `request-${kind}-${width}`);
+    add(`${kind} at ${width}: nothing is cut`, await cut(page), []);
+    add(`${kind} at ${width}: every answer is in view`, await page.locator(".letter > .answers button").evaluateAll((every) => every.length > 0 && every.every((b) => { const r = b.getBoundingClientRect(); return b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); })), true);
+    if (kind === "unknown-kind") {
+      add(`${kind} at ${width}: it offers no approval`, await page.locator(".letter .answers button").allTextContents(), ["Negar", "Negar com um recado", "Cancelar a tarefa"]);
+      await answer(page, "Negar com um recado").click();
+      await page.getByRole("textbox", { name: /^Recado para/ }).fill("Me explica antes o que isso faz.");
+      await shot(page, `request-note-${width}`);
+      add(`a note at ${width}: nothing is cut`, await cut(page), []);
+    }
+    if (kind === "questions") {
+      await readWhole(page);
+      await answer(page, name).click();
+      await page.getByText("Falta responder esta pergunta.").waitFor();
+      await shot(page, `request-question-missing-${width}`);
+    }
+    await page.context().close();
   });
 
-  await hostile.setViewportSize({ width: 390, height: 844 });
-  // The very long request in the sheet: the whole of it scrolls above the answers, which stay in view.
-  await hostile.goto(`${base}?scenario=hostile#/c/channel-bot-coral`);
-  await hostile.getByRole("button", { name: "Ver respostas" }).click();
-  await hostile.getByRole("dialog").waitFor();
-  await hostile.waitForTimeout(300);
-  await shot(hostile, "hostile-04-sheet-long");
-  const long = await hostile.locator(".sheet .request-detail").evaluate((el) => ({ scrolls: el.scrollHeight > el.clientHeight, style: getComputedStyle(el).overflowY }));
-  checks.push({ label: "sheet: a very long request scrolls in its own region", actual: `${long.scrolls} ${long.style}`, expected: "true auto" });
-  const approveLong = await box(hostile, ".sheet .button-primary");
-  const denyLong = await box(hostile, ".sheet .button-secondary");
-  checks.push({ label: "sheet: the answers stay in view below a very long request", actual: denyLong.y + denyLong.height <= 844 && approveLong.y > 0, expected: true });
-  await hostile.locator(".sheet .request-detail").focus();
-  await hostile.keyboard.press("End");
-  await hostile.waitForTimeout(100);
-  checks.push({
-    label: "sheet: the keyboard reaches the end of the request",
-    actual: await hostile.locator(".sheet .request-detail").evaluate((el) => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1),
-    expected: true,
-  });
-  await shot(hostile, "hostile-05-sheet-long-end");
-  await hostile.context().close();
-
-  // A refused command shows as failed, and the owner can drop it.
-  const refused = await page(390, 844);
-  await refused.goto(`${base}?refuse=invalid#/c/channel-bot-coral`);
-  await refused.getByRole("textbox").fill("Uma mensagem que o serviço recusa");
-  await refused.keyboard.press("Enter");
-  await refused.getByText("Não enviada. O serviço não aceitou o conteúdo.").waitFor();
-  await shot(refused, "phone-09-refused-message");
-  checks.push({ label: "a refused message does not leave the connection retrying", actual: await refused.locator(".connection-banner").count(), expected: 0 });
+  const refused = await newPage(390, 844);
+  await go(refused, "scenario=away&refuse=notShown", channel("bot-bento"));
+  await readWhole(refused);
+  await answer(refused, "Aprovar").click();
+  await refused.getByRole("log").getByText(/^Sua resposta não foi aceita/).waitFor();
+  await shot(refused, "request-refused-answer-390");
   await refused.context().close();
 
-  // 200% zoom on a 390 px phone is a 195 px layout viewport at twice the pixels.
-  const zoom = await page(195, 422, { deviceScaleFactor: 2 });
-  for (const [name, url] of [
-    ["zoom-01-home", `${base}?scenario=hostile`],
-    ["zoom-02-conversation", `${base}?scenario=hostile#/c/channel-bot-bento`],
-  ]) {
-    await zoom.goto(url);
-    await zoom.getByRole("heading", { level: 1 }).first().waitFor();
-    await zoom.waitForTimeout(200);
-    await shot(zoom, name);
-    await expectNoOverflow(zoom, name);
+  const answered = await newPage(390, 844);
+  await go(answered, "scenario=away", channel("bot-bento"));
+  await readWhole(answered);
+  await answer(answered, "Aprovar").click();
+  await answered.locator(".request-ended").waitFor();
+  add("after answering, the focus is on the line that says so", await answered.evaluate(() => document.activeElement?.classList.contains("request-ended")), true);
+  await answered.getByText("Obrigado. Enviei a correção e abri o PR. Estou de olho no CI.").waitFor();
+  await shot(answered, "request-answered-390");
+  await answered.context().close();
+}
+
+/** Text bots choose: an unbroken run, a very long request, an override. */
+async function hostile() {
+  const page = await newPage(390, 844);
+  await go(page, "scenario=hostile");
+  await settled(page);
+  await shot(page, "hostile-home-390");
+  add("hostile home: nothing is cut", await cut(page), []);
+  add("a name with invisible and control characters shows cleaned", await page.locator(".row-name").first().textContent(), "Be nto");
+  await go(page, "scenario=hostile", channel("bot-bento"));
+  await answer(page, "Aprovar").waitFor();
+  await page.waitForTimeout(200);
+  await shot(page, "hostile-letter-390");
+  add("hostile letter: nothing is cut", await cut(page), []);
+  const override = page.getByRole("log").locator(".message-text", { hasText: "odasivA" });
+  add("an override stays inside its message", await override.evaluate((el) => `${el.dir} ${getComputedStyle(el).unicodeBidi}`), "auto isolate");
+  add("an unbroken request wraps, with no sideways scroll", await page.locator(".request-detail").evaluate((el) => el.scrollWidth <= el.clientWidth), true);
+
+  // Follow the stream only from the end: scrolled up, the owner stays where they are.
+  await readWhole(page);
+  await answer(page, "Aprovar").click();
+  await page.locator(".request-ended").waitFor();
+  await page.setViewportSize({ width: 390, height: 480 });
+  await page.getByRole("log").evaluate((log) => (log.scrollTop = 0));
+  await page.getByText("Obrigado. Enviei a correção e abri o PR. Estou de olho no CI.").waitFor({ state: "attached" });
+  add("scrolled up, a streamed reply leaves the owner where they are", await page.getByRole("log").evaluate((log) => log.scrollTop), 0);
+  await page.getByRole("textbox").fill("Pode seguir.");
+  await page.keyboard.press("Enter");
+  await page.getByText("Certo. Assim que você responder ao pedido eu sigo com o envio.").waitFor();
+  await page.waitForTimeout(100);
+  add("at the end, the log follows the stream", await page.getByRole("log").evaluate((log) => log.scrollHeight - log.scrollTop - log.clientHeight <= 32), true);
+  add(
+    "a finished reply is read out once",
+    await page.waitForFunction(() => document.querySelector("p[aria-live=polite]")?.textContent.startsWith("Be nto: Certo."), null, { timeout: 4000 }).then(() => true, () => false),
+    true,
+  );
+  await page.setViewportSize({ width: 390, height: 844 });
+  await go(page, "scenario=hostile", channel("bot-coral"));
+  await answer(page, "Aprovar").waitFor();
+  await page.waitForTimeout(200);
+  await shot(page, "hostile-long-390");
+  const detail = page.locator(".request-detail");
+  add("a very long request scrolls in its own region", await detail.evaluate((el) => `${el.scrollHeight > el.clientHeight} ${getComputedStyle(el).overflowY}`), "true auto");
+  add("a very long request: nothing is cut", await cut(page), []);
+  await detail.focus();
+  await page.keyboard.press("End");
+  add("the keyboard reaches the end of the request", await page.waitForFunction(() => { const el = document.querySelector(".request-detail"); return Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1; }, null, { timeout: 2000 }).then(() => true, () => false), true);
+  await page.context().close();
+}
+
+/** 200% zoom, which is half the CSS pixels, and a reader whose default font is 32 px. */
+async function enlarged() {
+  const places = [["home", "scenario=hostile", ""], ["letter", "scenario=hostile", channel("bot-bento")], ["question", "scenario=busy", channel("bot-jade")], ["channel", "scenario=busy", channel("release")]];
+  for (const [name, query, hash] of places) {
+    const zoom = await newPage(195, 422, { deviceScaleFactor: 2 });
+    await go(zoom, query, hash);
+    await settled(zoom);
+    await shot(zoom, `zoom-${name}`);
+    add(`${name} at 200% zoom: nothing is cut`, await cut(zoom), []);
+    await zoom.context().close();
+
+    const large = await newPage(390, 844);
+    const cdp = await large.context().newCDPSession(large);
+    await cdp.send("Page.setFontSizes", { fontSizes: { standard: 32, fixed: 32 } });
+    await go(large, query, hash);
+    await settled(large);
+    await shot(large, `large-font-${name}`);
+    add(`${name} in a large font: nothing is cut`, await cut(large), []);
+    if (name === "home") add("a row grows with its text", (await box(large, ".row")).height > size.row, true);
+    await large.context().close();
   }
-  await zoom.getByRole("button", { name: "Ver respostas" }).click();
-  await zoom.waitForTimeout(300);
-  await shot(zoom, "zoom-03-sheet");
-  await expectNoOverflow(zoom, "zoom-03-sheet");
-  await zoom.context().close();
+}
 
-  // A reader whose default font is 32 px instead of 16: every text size follows.
-  const large = await page(390, 844);
-  const cdp = await large.context().newCDPSession(large);
-  await cdp.send("Page.setFontSizes", { fontSizes: { standard: 32, fixed: 32 } });
-  await large.goto(base);
-  await large.getByText("Esperam você").waitFor();
-  checks.push({ label: "large default font: a request name follows it (18 -> 36 px)", actual: await style(large, ".request-row .fb-text-request-name", "fontSize"), expected: "36px" });
-  await shot(large, "large-font-01-home");
-  await expectNoOverflow(large, "large-font home");
-  const largeRow = await box(large, ".request-row");
-  checks.push({ label: "large default font: the request row grows with its text", actual: largeRow.height > tokens.size.requestRow, expected: true });
-  await large.goto(`${base}#/c/channel-bot-bento`);
-  await large.getByRole("log").waitFor();
-  await shot(large, "large-font-02-conversation");
-  await expectNoOverflow(large, "large-font conversation");
-  await large.getByRole("button", { name: "Ver respostas" }).click();
-  await large.waitForTimeout(300);
-  await shot(large, "large-font-03-sheet");
-  await expectNoOverflow(large, "large-font sheet");
-  await large.context().close();
+async function stillness() {
+  const page = await newPage(390, 844, { reducedMotion: "reduce" });
+  await show(page, states[0]);
+  const moving = await page.evaluate(() => document.getAnimations().length);
+  const before = await page.screenshot();
+  await page.waitForTimeout(1200);
+  add("reduced motion: no animation, and the home is the same a second later", [moving, before.equals(await page.screenshot())], [0, true]);
+  await page.context().close();
+}
 
+/** Runs a part of the check. One that breaks is a difference, and stops no other. */
+const run = async (name, part) => {
+  const from = Date.now();
+  await part().catch((error) => add(`${name} runs to its end`, error.message, null));
+  console.log(`     ${name}: ${((Date.now() - from) / 1000).toFixed(1)} s`);
+};
+try {
+  await run("pictures", pictures);
+  await Promise.all(Object.entries({ widths, measures, keyboard, themes, forcedDark, requests, hostile, enlarged, stillness }).map(([name, part]) => run(name, part)));
   // Last, and alone: it opens several windows at once.
-  checks.push(...(await approvalLock(page, base)));
+  await run("approval lock", async () => checks.push(...(await approvalLock(newPage, base))));
 } finally {
   await browser.close();
   process.kill(-server.pid, "SIGTERM");
 }
 
-writeFileSync(join(out, "measures.json"), JSON.stringify({ checks, measures }, null, 2));
-let diffs = 0;
-for (const c of checks) {
-  const ok = c.ok ?? JSON.stringify(c.actual) === JSON.stringify(c.expected);
-  if (!ok) diffs++;
-  console.log(`${ok ? "ok  " : "DIFF"} ${c.label}: ${JSON.stringify(c.actual)} (expected ${JSON.stringify(c.expected)})`);
-}
-console.log(`${checks.length - diffs}/${checks.length} checks ok`);
+writeFileSync(join(out, "measures.json"), JSON.stringify(checks, null, 2));
+const wrong = checks.filter((c) => !(c.ok ?? JSON.stringify(c.actual) === JSON.stringify(c.expected)));
+for (const c of wrong) console.log(`DIFF ${c.label}: ${JSON.stringify(c.actual)} (expected ${JSON.stringify(c.expected)})`);
+console.log(`${checks.length - wrong.length}/${checks.length} checks ok`);
+process.exitCode = wrong.length === 0 ? 0 : 1;

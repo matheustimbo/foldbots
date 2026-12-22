@@ -1,8 +1,9 @@
 // The app's words for what the contract leaves open: a value this build does not know has its own
 // sentence, and never borrows another's.
-import type { AwayNotice, BotActivity, ClientId, CloseReason, Message, RequestAnswer, RequestSummary } from "@foldbots/client-contract";
+import type { AwayNotice, BotActivity, ClientId, CloseReason, Message, RequestReply, RequestSummary } from "@foldbots/client-contract";
 import type { EndedRequest, Refusal } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
+import { inFull } from "./text.tsx";
 
 export const activityText = (activity: BotActivity): string => (typeof activity === "string" ? t.activity[activity] : t.unknownActivity);
 
@@ -15,29 +16,45 @@ export const closedText = (reason: CloseReason | null): string | null => (reason
 export const failedText = ({ failure }: Message): string => (typeof failure === "string" ? `${t.conversation.failed} ${t.conversation.failedWhy[failure]}` : t.conversation.failed);
 
 /**
- * What a request asks for. A service older than version 3 says no kind: its own heading is in
- * English, so the general words stand for it, as for a kind this build does not know.
+ * A request's question, when only its summary is known. The app words an approval; a bot words what
+ * it wants to know. A service older than version 3 says no kind: its own heading is in English, so
+ * the general words stand for it, as for a kind this build does not know.
  */
-export const headingOf = ({ kind }: RequestSummary): string => (typeof kind === "string" ? t.request.heading[kind] : t.request.unknownHeading);
+export function questionOf({ kind, summary }: RequestSummary): string {
+  if (kind === "questions") return inFull(summary);
+  return typeof kind === "string" ? t.request.heading[kind] : t.request.unknownHeading;
+}
 
-const answerText = (answer: RequestAnswer): string => (typeof answer === "string" ? t.ended.here[answer] : t.ended.unknownAnswer);
+/** The owner's answer in their own balloon. Null when this build has no words for it. */
+export function replyText(reply: RequestReply): string | null {
+  switch (reply.answer) {
+    case "reply":
+      return reply.replies.map(({ chosen, ownWords }) => [...chosen, ...(ownWords === undefined ? [] : [ownWords])].join(", ")).filter((said) => said !== "").join("\n") || null;
+    case "denyWithNote":
+      return `${t.ended.answer.deny}\n${reply.note}`;
+    case "$unknown":
+      return null;
+    default:
+      return t.ended.answer[reply.answer];
+  }
+}
 
-/** How a request ended, and where the answer came from. */
-export function endedText({ resolution }: Pick<EndedRequest, "resolution">, me: ClientId | null): string {
-  if (resolution === null) return t.ended.missed;
+/** How a request ended: the head of its letter, and the answer, when the owner gave one. */
+export function endedText({ resolution }: Pick<EndedRequest, "resolution">, me: ClientId | null): { head: string; answered: boolean; words: string | null } {
+  if (resolution === null) return { head: t.ended.missed, answered: false, words: null };
   switch (resolution.by) {
     case "client":
-      return resolution.clientId === me ? answerText(resolution.answer) : t.ended.elsewhere(answerText(resolution.answer));
-    case "engine":
-      return t.ended.outside(answerText(resolution.answer));
+    case "engine": {
+      const { answer } = resolution;
+      const head = resolution.by === "engine" ? t.ended.outside : resolution.clientId === me ? t.ended.here : t.ended.elsewhere;
+      return { head, answered: true, words: typeof answer === "string" ? t.ended.answer[answer] : null };
+    }
     case "expired":
-      return t.ended.expired;
     case "withdrawn":
-      return t.ended.withdrawn;
     case "taskCancelled":
-      return t.ended.taskCancelled;
+      return { head: t.ended[resolution.by], answered: false, words: null };
     case "$unknown":
-      return t.ended.unknown;
+      return { head: t.ended.unknown, answered: false, words: null };
   }
 }
 

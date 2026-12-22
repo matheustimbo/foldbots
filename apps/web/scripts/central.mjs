@@ -210,16 +210,19 @@ const shown = (page) =>
     const all = (selector, read) => [...document.querySelectorAll(selector)].map(read);
     return {
       banner: text(document, ".connection-banner"),
-      pinned: all(".pinned-bot", (el) => [text(el, ".fb-text-pinned-name"), text(el, ".unread .fb-text-meta")]),
-      waiting: all(".request-row", (el) => [text(el, ".fb-text-request-name"), text(el, ".fb-text-request-preview")]),
-      recent: all(".recent-row", (el) => [text(el, ".fb-text-row-name"), text(el, ".fb-text-preview"), text(el, ".unread .fb-text-meta")]),
-      bot: [text(document, ".conversation-header h1"), text(document, ".conversation-header .fb-text-status")],
+      groups: all(".group-button", (el) => el.textContent),
+      rows: all(".row", (el) => [el.closest(".rows").dataset.rows, text(el, ".row-name"), text(el, ".row-hint"), text(el, ".unread [aria-hidden]")]),
+      standing: all(".standing-bot", (el) => el.textContent),
+      bot: [text(document, ".conversation-header h1"), text(document, ".conversation-header .situation")],
       messages: all("[data-message]", (el) => [el.dataset.message, text(el, ".message-text"), text(el, ".message-stopped")]),
-      // Each line that says how a request ended, and the message it stands after.
-      ended: all(".request-ended", (el) => [el.closest("[data-message]")?.dataset.message ?? null, ...[...el.children].map((part) => part.textContent)]),
+      // Each letter whose request ended, the message it stands after, and the owner's answer under it.
+      ended: all(".request-ended", (el) => {
+        const answer = el.nextElementSibling;
+        return [el.closest("[data-message]")?.dataset.message ?? null, text(el, ".letter-from"), text(el, ".letter-question"), answer?.matches(".message-owner") ? answer.textContent : null];
+      }),
       full: [...document.querySelectorAll(".composer-note")].some((el) => el.textContent.startsWith("O espaço está cheio.")),
-      own: all(".log > .message-owner", (el) => el.textContent), // not yet replaced by the service's copy
-      requests: all(".request-card", (el) => text(el, ".summary")),
+      own: all(".column > .message-owner", (el) => (el.previousElementSibling?.matches(".letter") ? null : el.textContent)).filter((said) => said !== null), // not yet replaced by the service's copy
+      requests: all(".request-card", (el) => text(el, ".letter-question")),
     };
   });
 /** The frames of the contract each page sent and received, on every connection it made. */
@@ -251,14 +254,17 @@ const answerTo = (text) => `You said: ${text}. I am a bot of the lab, and this i
 const flows = {
   async "opens on the seeded space"({ open, client }) {
     const page = await open();
-    await showsWhatIsHeld(page, client, "ch_bento");
     const { bots, channels } = await client.state();
     const now = await shown(page);
     assert.equal(await page.locator(".home h1").textContent(), "Lume");
-    assert.deepEqual(now.pinned, [["Bento", null]]);
-    assert.deepEqual(now.recent.slice(0, 2), [["Bento", "Can you fix the HEIC test?", null], ["Lola", "No alert since yesterday.", "1"]]);
-    assert.deepEqual(now.recent.slice(2).map(([name]) => name).sort(), ["#Release", "Nino"]);
-    assert.equal(now.recent.length, channels.length);
+    // Bento is pinned. A bot goes by what it does, and then by its name.
+    assert.deepEqual(now.rows.slice(0, 2), [["talks", "Release Bento", "Você: Can you fix the HEIC test?", null], ["talks", "Alerts Lola", "No alert since yesterday.", "1 nova"]]);
+    assert.deepEqual(now.rows.slice(2).map(([group, name]) => [group, name]).sort(), [["talks", "#Release"], ["talks", "Nino"]]);
+    assert.equal(now.rows.length, channels.length);
+    // Nothing is open, and nobody needs the owner.
+    assert.equal(await page.locator(".empty-side h2").textContent(), "Ninguém precisa de você agora.");
+    await page.getByRole("button", { name: /^Release Bento/ }).click();
+    await showsWhatIsHeld(page, client, "ch_bento");
     assert.deepEqual(bots.map((b) => b.name), ["Bento", "Lola", "Nino"]);
     assert.deepEqual(await texts(page), ["Good morning", "Can you fix the HEIC test?"]);
   },
@@ -311,7 +317,7 @@ const flows = {
     });
     await until(async () => assert.deepEqual(await stands(page, "Aprovar").then((now) => [now.whole, now.enabled]), [true, true]));
     await approve.click();
-    await page.getByRole("log").getByText("Você aprovou", { exact: true }).waitFor();
+    await page.getByRole("log").locator(".request-ended").getByText("Respondido", { exact: true }).waitFor();
     await page.getByText("You said yes, once.").first().waitFor();
     assert.deepEqual((await shown(page)).requests, []);
     assert.deepEqual((await client.state()).requests, []);
@@ -326,6 +332,24 @@ const flows = {
     await service.end("SIGTERM");
     const resolution = service.onStore((db) => db.prepare("SELECT resolution FROM requests WHERE request_id = ?").get(request.requestId).resolution);
     assert.deepEqual(JSON.parse(resolution), { by: "client", clientId: me, answer: "approveOnce" });
+  },
+
+  async "a request is a sign in the list, and is answered in its conversation"({ open, client }) {
+    const page = await open();
+    await client.post("ch_nino", "ask");
+    await until(async () => assert.deepEqual((await shown(page)).standing, ["Nino"]));
+    const { requests } = await client.state();
+    const waiting = async () => (await shown(page)).rows.filter(([group]) => group === "waiting").map(([, name, hint]) => [name, hint]);
+    assert.deepEqual(await waiting(), [["Nino", requests[0].summary]]);
+    assert.equal(await page.getByRole("button", { name: "Aprovar" }).count(), 0);
+    const sent = (type) => traffic.get(page).sent.filter((f) => f.command.type === type).length;
+    assert.equal(sent("readRequest"), 0, "the list does not read the request");
+    await page.locator(".standing-bot").click();
+    await page.getByRole("log").getByRole("button", { name: "Aprovar", exact: true }).click();
+    await page.getByRole("log").getByText("You said yes, once.").waitFor();
+    assert.equal(sent("answerBotRequest"), 1);
+    assert.deepEqual((await client.state()).requests, []);
+    await until(async () => assert.deepEqual([await waiting(), (await shown(page)).ended.map(([, ...line]) => line)], [[], [["Respondido", "Posso rodar este comando?", "Aprovar"]]]));
   },
 
   async "a refusal shows its sentence"({ open, client, service, wire }) {
@@ -371,7 +395,7 @@ const flows = {
     await ninth.goto(`http://127.0.0.1:${appPort}/`);
     await ninth.getByText("O serviço já tem todas as conexões que aceita. Feche outra aba do FoldBots.").waitFor();
     tabs[0].leave();
-    await ninth.locator(".desktop").waitFor();
+    await ninth.locator(".app").waitFor();
     assert.deepEqual(welcomes(ninth), welcomes(page), "it is the same client");
   },
 
@@ -398,7 +422,7 @@ const flows = {
     await page.getByRole("log").getByText(answerTo("depois")).waitFor();
     const held = await showsWhatIsHeld(page, client, "ch_nino");
     const asked = held.find((m) => m.text === "ask").messageId;
-    const line = [[asked, "Você negou", "Posso rodar este comando?"]];
+    const line = [[asked, "Respondido", "Posso rodar este comando?", "Negar"]];
     assert.deepEqual((await shown(page)).ended, line);
     const kept = await client.ask({ type: "readEndedRequests", channelId: ChannelId("ch_nino") });
     assert.deepEqual(kept.requests.map(({ request, resolution }) => [request.kind, request.place, resolution.by]), [["runCommand", { after: asked }, "client"]]);
@@ -406,7 +430,7 @@ const flows = {
     await until(async () => assert.deepEqual((await shown(page)).ended, line));
     // Another client of the owner reads the same line, and that the answer was not its own.
     const other = await open("ch_nino");
-    await until(async () => assert.deepEqual((await shown(other)).ended, [[asked, "Você negou em outro aparelho", "Posso rodar este comando?"]]));
+    await until(async () => assert.deepEqual((await shown(other)).ended, [[asked, "Respondido em outro aparelho", "Posso rodar este comando?", "Negar"]]));
   },
 
   async "a service that goes silent is noticed within the contract's bound"({ open, wire }) {
@@ -531,11 +555,11 @@ const flows = {
   },
 
   async "reading moves the marker, and it stays"({ open, client }) {
-    const unread = async (page) => (await shown(page)).recent.find(([name]) => name === "Lola")[2];
+    const unread = async (page) => (await shown(page)).rows.find(([, name]) => name === "Alerts Lola")[3];
     const page = await open("ch_bento");
-    assert.equal(await unread(page), "1");
+    assert.equal(await unread(page), "1 nova");
     assert.deepEqual([(await client.channel("ch_lola")).unread, (await client.channel("ch_lola")).readUpTo], [1, null]);
-    await page.getByRole("button", { name: /^Lola/ }).click();
+    await page.getByRole("button", { name: /^Alerts Lola/ }).click();
     await until(async () => assert.equal(await unread(page), null));
     const { unread: left, readUpTo } = await client.channel("ch_lola");
     assert.deepEqual([left, readUpTo], [0, (await client.messages("ch_lola")).at(-1).messageId]);
@@ -608,7 +632,7 @@ async function run(browser, name, flow, folder) {
   const open = async (channel) => {
     const page = await newPage();
     await page.goto(`http://127.0.0.1:${appPort}/${channel ? `#/c/${channel}` : ""}`);
-    await page.locator(".desktop").waitFor();
+    await page.locator(".app").waitFor();
     return page;
   };
   try {

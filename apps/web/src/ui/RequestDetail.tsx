@@ -5,7 +5,7 @@ import type { BotRequest } from "@foldbots/client-contract";
 import { memo, useId, type ReactNode } from "react";
 import { t } from "../i18n/index.ts";
 import { Icon } from "./Icon.tsx";
-import { QuestionFields, type Draft } from "./Questions.tsx";
+import { DirectAnswers, QuestionFields, type Draft } from "./Questions.tsx";
 import { Exact, Said, inFull, isolate } from "./text.tsx";
 
 export interface QuestionDrafts {
@@ -15,8 +15,16 @@ export interface QuestionDrafts {
   readonly onChange: (index: number, draft: Draft) => void;
 }
 
+/** A question whose answers send themselves: the letter says the question, and here are its answers. */
+export interface DirectAnswer {
+  readonly ready: boolean;
+  /** The element that says what the answers still wait for. */
+  readonly waitingId: string;
+  readonly onPick: (label: string) => void;
+}
+
 /** Drawn once per read, and when the owner fills in an answer: a request can hold 80 paths, and a bot that writes renders its card 20 times a second. */
-export const RequestDetailView = memo(function RequestDetailView({ request, botName, questions }: { request: BotRequest; botName: string; questions: QuestionDrafts }) {
+export const RequestDetailView = memo(function RequestDetailView({ request, botName, questions, direct }: { request: BotRequest; botName: string; questions: QuestionDrafts; direct?: DirectAnswer | undefined }) {
   const { detail, reason, recommended } = request;
   const { claims } = t.request;
   const why = reason !== null && ([claims.reason, <Said key="reason">{inFull(reason)}</Said>] as const);
@@ -55,7 +63,7 @@ export const RequestDetailView = memo(function RequestDetailView({ request, botN
             <ul className="files">
               {detail.paths.map((path, i) => (
                 <li key={i} className="fact-box file">
-                  <Icon name="file" size={18} />
+                  <Icon name="file" size={17} />
                   <Exact>{path}</Exact>
                 </li>
               ))}
@@ -71,10 +79,10 @@ export const RequestDetailView = memo(function RequestDetailView({ request, botN
             <ul className="files">
               {detail.files.map(({ path, added, removed }, i) => (
                 <li key={i} className="fact-box file">
-                  <Icon name="file" size={18} />
+                  <Icon name="file" size={17} />
                   <Exact>{path}</Exact>
                   <span className="file-lines fb-text-command" aria-hidden="true">
-                    <span className="success">+{added}</span> <span className="danger">−{removed}</span>
+                    <span className="added">+{added}</span> <span className="removed">−{removed}</span>
                   </span>
                   <span className="visually-hidden">{t.request.lines(added, removed)}</span>
                 </li>
@@ -90,13 +98,26 @@ export const RequestDetailView = memo(function RequestDetailView({ request, botN
         <Claims
           botName={botName}
           rows={[
-            [claims.app, detail.app === null ? <span className="muted">{t.request.noApp}</span> : <Said>{inFull(detail.app)}</Said>],
+            [claims.app, detail.app === null ? <span className="quiet">{t.request.noApp}</span> : <Said>{inFull(detail.app)}</Said>],
             [detail.kind === "appPermission" ? claims.use : claims.access, <Said key="action">{inFull(detail.action)}</Said>],
             why,
           ]}
         />
       );
-    case "questions":
+    case "questions": {
+      const [only] = detail.questions;
+      if (direct !== undefined && only !== undefined) {
+        return (
+          <>
+            {reason !== null && (
+              <Said as="p" className="fb-text-body">
+                {inFull(reason)}
+              </Said>
+            )}
+            <DirectAnswers question={only} recommended={recommended?.question === 0 ? recommended.option : null} {...direct} />
+          </>
+        );
+      }
       return (
         <Claims botName={botName} rows={[why]}>
           {detail.questions.map((question, i) => (
@@ -111,6 +132,7 @@ export const RequestDetailView = memo(function RequestDetailView({ request, botN
           ))}
         </Claims>
       );
+    }
     case "$unknown":
       return (
         <>
@@ -126,7 +148,7 @@ function Facts({ heading, children }: { heading: string; children: ReactNode }) 
   const id = useId();
   return (
     <div role="group" aria-labelledby={id} className="facts">
-      <p id={id} className="fb-text-small support">
+      <p id={id} className="fb-text-note">
         {heading}
       </p>
       {children}
@@ -141,15 +163,15 @@ function Claims({ botName, rows, children }: { botName: string; rows: readonly (
   if (said.length === 0 && children === undefined) return null;
   return (
     <div role="group" aria-labelledby={id} className="claims">
-      <p id={id} className="claims-by fb-text-request-kind wraps">
+      <p id={id} className="claims-by fb-text-note wraps">
         {t.request.says(isolate(botName))}
       </p>
       {children}
       {said.length > 0 && (
-        <dl className="fb-text-preview">
+        <dl className="fb-text-body">
           {said.map(([label, value]) => (
             <div key={label}>
-              <dt className="fb-text-small muted">{label}</dt>
+              <dt className="fb-text-note">{label}</dt>
               <dd>{value}</dd>
             </div>
           ))}

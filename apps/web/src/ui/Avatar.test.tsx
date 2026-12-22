@@ -1,11 +1,10 @@
 // The face moves only as the package moves it: still under reduced motion, no frame while the tab
 // is hidden. The package's own loop runs here on a hand-driven animation frame.
-import { BotId, type Bot, type BotActivity } from "@foldbots/client-contract";
+import { BotId, type Bot, type BotActivity, type ChannelId } from "@foldbots/client-contract";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import userEvent from "@testing-library/user-event";
-import { BENTO, channelOf, scenario } from "../../mock/scenario.ts";
+import { BENTO, RELEASE, channelOf, scenario } from "../../mock/scenario.ts";
 import { MockService } from "../../mock/service.ts";
 import { FoldClient } from "../core/client.ts";
 import css from "../theme/app.css?raw";
@@ -163,16 +162,20 @@ describe("the app around every face", () => {
     style.textContent = css;
     document.head.append(style);
     try {
-      for (const wide of [true, false]) {
-        await showApp(wide);
-        if (!wide) {
-          await userEvent.click(screen.getByRole("button", { name: "Ver respostas" }));
-          screen.getByRole("dialog");
-        }
+      // The list, a conversation, a channel, and the bots that stand beside the list.
+      const screens: [width: number, at: ChannelId | null, faces: number][] = [
+        [1440, channelOf(BENTO), 11],
+        [1440, RELEASE, 20],
+        [1024, null, 15],
+        [390, RELEASE, 7],
+        [390, null, 12],
+      ];
+      for (const [width, at, count] of screens) {
+        await showApp(width, at);
         const faces = [...document.querySelectorAll("svg[data-state]")];
-        expect(faces.length).toBeGreaterThan(wide ? 5 : 2);
+        expect(faces.length, `${width} ${at ?? "home"}`).toBeGreaterThan(count);
         const moving = faces.flatMap((svg) => ancestors(svg).flatMap((el) => motionUnderReducedMotion(el).map((d) => `${describe_(el)} ${d}`)));
-        expect([...new Set(moving)], wide ? "desktop" : "phone with the sheet open").toEqual([]);
+        expect([...new Set(moving)], `${width} ${at ?? "home"}`).toEqual([]);
         cleanup();
       }
     } finally {
@@ -186,18 +189,18 @@ describe("the app around every face", () => {
     document.head.append(style);
     try {
       const { container } = render(
-        <div className="sheet-body">
-          <div className="calm">
+        <div className="dots">
+          <i className="calm">
             <div className="moving" style={{ transition: "transform 1s" }}>
               <Avatar bot={nilo} size={48} />
             </div>
-          </div>
+          </i>
         </div>,
       );
       const svg = container.querySelector("svg");
       if (svg === null) throw new Error("no face drawn");
       const moving = ancestors(svg).flatMap((el) => motionUnderReducedMotion(el).map((d) => `${describe_(el)} ${d}`));
-      // The app's reduced-motion rule stops the sheet and the inline transition; it cannot stop an !important animation.
+      // The app's reduced-motion rule stops the dot and the inline transition; it cannot stop an !important animation.
       expect(moving).toEqual(["div.moving animation-name: drift !important"]);
     } finally {
       style.remove();
@@ -205,15 +208,15 @@ describe("the app around every face", () => {
   });
 });
 
-async function showApp(wide: boolean) {
-  window.location.hash = `#/c/${channelOf(BENTO)}`;
+async function showApp(width: number, at: ChannelId | null) {
+  window.location.hash = at === null ? "" : `#/c/${at}`;
   vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: query.includes("min-width") ? wide : query.includes("reduce") && reduce,
+    matches: query.includes("min-width") ? width >= Number(/\d+/.exec(query)?.[0]) : query.includes("reduce") && reduce,
     media: query,
     addEventListener: () => {},
     removeEventListener: () => {},
   }));
-  const service = new MockService(scenario("away"), { schedule: () => {} });
+  const service = new MockService(scenario("busy"), { schedule: () => {} });
   const client = new FoldClient(service.transport);
   client.start();
   render(
@@ -222,6 +225,7 @@ async function showApp(wide: boolean) {
     </ClientContext>,
   );
   await screen.findAllByRole("heading", { level: 1 });
+  if (at !== null) await vi.waitFor(() => expect(document.querySelector("[data-message]")).not.toBeNull());
 }
 
 const ancestors = (el: Element): Element[] => (el.parentElement ? [el.parentElement, ...ancestors(el.parentElement)] : []);

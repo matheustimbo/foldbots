@@ -25,9 +25,10 @@ import { OWNER, type MockSeed } from "./service.ts";
  * `away`: the return after time away, with one request waiting. `ordinary`: a day with nothing
  * waiting. `requests`: a request of each kind, one of a kind this build does not know, a long
  * history, a message that failed, and a channel with two bots. `hostile`: bots that choose
- * hostile text. `pair`: one bot with two requests, one above the other.
+ * hostile text. `pair`: one bot with two requests, one above the other. `busy`: many conversations of
+ * every kind, bots with a job, channels of two to six bots, one question with a recommended answer.
  */
-export const scenarioNames = ["away", "ordinary", "requests", "hostile", "pair"] as const;
+export const scenarioNames = ["away", "ordinary", "requests", "hostile", "pair", "busy"] as const;
 export type ScenarioName = (typeof scenarioNames)[number];
 
 export const BENTO = BotId("bot-bento");
@@ -109,6 +110,8 @@ export function scenario(name: ScenarioName, now: Date = new Date()): MockSeed {
       return everyRequest(at);
     case "hostile":
       return hostile(at);
+    case "busy":
+      return busy(at);
     case "pair": {
       const seed = returnHome(true, at);
       const second = request(SECOND, BENTO, at(3), { kind: "runCommand", command: CommandLine("git push --tags"), directory: null, destination: [] }, { summary: ClaimedSummary("Posso enviar as tags?") });
@@ -311,5 +314,122 @@ function hostile(at: Ago): MockSeed {
         { summary: ClaimedSummary(LONG_SUMMARY) },
       ),
     ],
+  };
+}
+
+export const JADE = BotId("bot-jade");
+export const OTO = BotId("bot-oto");
+export const SOL = BotId("bot-sol");
+export const DUNA = BotId("bot-duna");
+export const KIKO = BotId("bot-kiko");
+export const RELEASE = ChannelId("channel-release");
+export const PLURAL = BotRequestId("request-plural");
+export const ROUNDS = BotRequestId("request-rounds");
+
+function busy(at: Ago): MockSeed {
+  const works = (it: Bot, job: string, activity: BotActivity): Bot => ({ ...it, job, activity, pinned: false });
+  const bots = [
+    works(bento("idle"), "Compilação", "awaitingApproval"),
+    works(coral("idle"), "Triagem", "idle"),
+    works(pipa("idle"), "Testes do Android", "error"),
+    works(bot(IRIS, "Íris", "Serviços e alertas", look("sprout", "iris", "sparkle", "smile", "dashes", "curious"), "idle"), "Alertas", "thinking"),
+    works(bot(MUSGO, "Musgo", "Documentação", look("clover", "leaf", "seed", "none", "plain", "calm"), "idle"), "Documentação", "done"),
+    works(bot(VEGA, "Vega", "Desempenho", look("bolt", "sun", "moon", "smile", "freckles", "lively"), "idle"), "Medições", "asking"),
+    works(bot(TOME, "Tomé", "Infraestrutura", look("curl", "pitanga", "sparkle", "dot", "dashes", "shy"), "idle"), "Infraestrutura", "working"),
+    works(bot(JADE, "Jade", "Traduz o app e confere cada frase com quem fala a língua.", look("wave", "sky", "seed", "smile", "heart", "curious"), "idle"), "Traduções", "asking"),
+    works(bot(OTO, "Oto", "Confere contraste, foco e leitor de tela.", look("cat", "grape", "star", "dot", "plain", "calm"), "idle"), "Acessibilidade", "writing"),
+    works(bot(SOL, "Sol", "Escreve o que muda em cada versão.", look("flame", "sun", "sparkle", "double", "spot", "lively"), "idle"), "Notas da versão", "rateLimited"),
+    works(bot(DUNA, "Duna", "Atualiza as bibliotecas que o app usa.", look("sprout", "sand", "moon", "none", "dashes", "calm"), "idle"), "Bibliotecas", "paused"),
+    bot(KIKO, "Kiko", "", look("bolt", "ice", "seed", "dot", "freckles", "curious"), "idle"),
+  ];
+  const lines: [BotId, number, string][] = [
+    [KIKO, 2900, "Nenhum aviso novo de segurança."],
+    [DUNA, 1700, "Parei na metade, como você pediu."],
+    [SOL, 95, "Falta a lista de correções para eu fechar o texto."],
+    [OTO, 61, "O foco some em dois botões. Estou anotando onde."],
+    [TOME, 47, "Troquei o disco e estou copiando os dados."],
+    [IRIS, 33, "Dois alertas repetidos. Vou ver a origem."],
+    [CORAL, 24, "As issues da semana estão rotuladas."],
+    [MUSGO, 19, "Reescrevi o guia de instalação."],
+    [PIPA, 16, "O emulador não abriu depois de três tentativas."],
+  ];
+  const inChannel = (channelId: ChannelId, id: string, author: Message["author"], minutes: number, text: string): Message => ({
+    messageId: MessageId(`message-${id}`),
+    channelId,
+    author,
+    sentAt: at(minutes),
+    text,
+    attachments: [],
+    state: "complete",
+  });
+  const by = (botId: BotId): Message["author"] => ({ kind: "bot", botId });
+  const owner: Message["author"] = { kind: "person", personId: OWNER };
+  const named = (id: string, name: string, botIds: BotId[], unread = 0) => ({ channelId: ChannelId(id), name, botIds, unread, readUpTo: null });
+  return {
+    space: { name: "Lume" },
+    bots,
+    channels: [
+      ...bots.map((b) => ({ channelId: channelOf(b.botId), name: null, botIds: [b.botId], unread: b.botId === MUSGO ? 1 : 0, readUpTo: null })),
+      named(RELEASE, "versão", [BENTO, SOL, OTO, PIPA, JADE, MUSGO], 3),
+      named("channel-site", "site", [VEGA, OTO]),
+      named("channel-support", "suporte", [CORAL, IRIS, TOME]),
+      named("channel-docs", "guias", [MUSGO, JADE, SOL, OTO]),
+    ],
+    messages: [
+      ...lines.map(([botId, minutes, text]) => said(botId, at(minutes), text)),
+      inChannel(ChannelId("channel-docs"), "docs-1", by(MUSGO), 4400, "O guia novo tem uma página só."),
+      inChannel(ChannelId("channel-support"), "support-1", by(TOME), 2950, "O serviço voltou às 3h."),
+      inChannel(ChannelId("channel-site"), "site-1", owner, 1500, "Podem deixar para segunda."),
+      inChannel(RELEASE, "release-1", by(BENTO), 1520, "A versão 2.4 compila nas três plataformas."),
+      inChannel(RELEASE, "release-2", by(OTO), 1510, "Achei dois botões sem foco. Corrijo antes do envio."),
+      inChannel(RELEASE, "release-3", owner, 64, "O que falta para fechar?"),
+      inChannel(RELEASE, "release-4", by(SOL), 62, "A lista de correções."),
+      inChannel(RELEASE, "release-5", by(JADE), 21, "Faltam três frases em alemão. Entrego hoje."),
+      inChannel(RELEASE, "release-6", by(BENTO), 20, "Então eu envio amanhã cedo."),
+      inChannel(channelOf(JADE), "jade-1", owner, 40, "Traduza as frases novas da tela inicial."),
+      inChannel(channelOf(JADE), "jade-2", by(JADE), 38, "Peguei. São onze frases em três línguas."),
+      inChannel(channelOf(JADE), "jade-3", owner, 36, "Ótimo. Mantenha o tom curto."),
+      inChannel(channelOf(JADE), "jade-4", by(JADE), 5, "Dez estão prontas. Fiquei em dúvida em uma."),
+      said(BENTO, at(12), "Os 212 testes passaram."),
+      said(VEGA, at(9), "Medi a tela inicial três vezes. A média ficou em 480 ms."),
+    ].sort((a, b) => Date.parse(a.sentAt) - Date.parse(b.sentAt)),
+    requests: [
+      { ...pushRequest(at(12)), requestId: BotRequestId("request-busy-push") },
+      request(
+        ROUNDS,
+        VEGA,
+        at(8),
+        { kind: "questions", questions: [{ header: "Medições", prompt: "Quantas vezes eu repito a medição?", options: [], multiple: false, ownWords: true, required: true }] },
+        { summary: ClaimedSummary("Quantas vezes repetir a medição") },
+      ),
+      request(
+        PLURAL,
+        JADE,
+        at(4),
+        {
+          kind: "questions",
+          questions: [
+            {
+              header: "Alemão",
+              prompt: "Uso a forma curta ou a completa?",
+              options: [
+                { label: "Curta", description: "" },
+                { label: "Completa", description: "" },
+              ],
+              multiple: false,
+              ownWords: true,
+              required: true,
+            },
+          ],
+        },
+        {
+          summary: ClaimedSummary("Forma do plural em alemão"),
+          reason: ClaimedReason("A curta cabe no botão. A completa é mais clara, mas quebra a linha em telas estreitas."),
+          recommended: { question: 0, option: "Curta" },
+        },
+      ),
+    ],
+    away: null,
+    replies,
   };
 }

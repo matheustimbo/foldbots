@@ -9,13 +9,14 @@ const SIZES = [
   [390, 460], [390, 520], [390, 600], [390, 700], [390, 844], [844, 390],
   [720, 450, 2], [720, 200, 2], [195, 422, 2], [195, 260, 2],
 ];
-/** A short request, one with fields, and the longest a bot can make. */
+/** A short request, one with fields, the longest a bot can make, and one question whose options answer at once. */
 const REQUESTS = [
   ["command", "scenario=away", "bento", "Aprovar"],
   ["questions", "scenario=requests", "coral", "Enviar resposta"],
   ["long", "scenario=hostile", "bento", "Aprovar"],
+  ["question", "scenario=busy", "jade", "Completa"],
 ];
-const AT_ONCE = 6;
+const AT_ONCE = 12;
 
 /**
  * Runs in the page before the app. In every frame it notes the lines of the request painted then,
@@ -59,28 +60,28 @@ const frames = (page) => page.evaluate(() => new Promise((done) => requestAnimat
 
 async function open(page, base, [, query, bot, answer]) {
   await page.goto(`${base}?${query}#/c/channel-bot-${bot}`);
-  const sheet = page.getByRole("button", { name: "Ver respostas" });
   const button = page.locator(".answers button", { hasText: new RegExp(`^${answer}$`) });
-  await sheet.or(button).first().waitFor();
-  if (await sheet.count()) await sheet.click();
   await button.waitFor();
-  await wait(320); // the sheet's entrance
   await frames(page);
 }
 
 /**
- * Reads the request as a person does: down the box that scrolls around it, from its start to its
- * end, and in each place down its own. `each` returns true to stop.
+ * Reads the request as a person does: down its letter, from its start to its end, and in each place
+ * down the request's own box. Where there is little height, only the conversation scrolls. `each`
+ * returns true to stop.
  */
 export async function read(page, each) {
+  await page.locator(".request-detail").waitFor();
   const to = async (outer, inner) => {
     const more = await page.evaluate(([y, x]) => {
       const box = document.querySelector(".request-detail");
-      const around = box.closest(".sheet-body") ?? box.closest(".log");
-      const step = Math.max(8, Math.min(box.clientHeight, around.clientHeight) * 0.45);
-      const top = box.getBoundingClientRect().top - around.getBoundingClientRect().top;
-      const past = Math.max(0, box.clientHeight - around.clientHeight);
-      around.scrollTop += top + Math.min(y * step, past);
+      const letter = box.closest(".letter");
+      const log = box.closest(".log");
+      log.scrollTop += letter.getBoundingClientRect().top - log.getBoundingClientRect().top - 10;
+      const step = Math.max(8, Math.min(box.clientHeight, letter.clientHeight, log.clientHeight) * 0.45);
+      const past = Math.max(letter.scrollHeight - letter.clientHeight, letter.clientHeight + 20 - log.clientHeight);
+      log.scrollTop += Math.min(y * step, Math.max(0, letter.clientHeight + 20 - log.clientHeight));
+      letter.scrollTop = y * step;
       box.scrollTop = x * step;
       return { outer: y * step < past, inner: x * step < box.scrollHeight - box.clientHeight };
     }, [outer, inner]);
@@ -171,7 +172,7 @@ export async function approvalLock(anyPage, base) {
     await frames(pair);
     await pair.getByRole("log").evaluate((log) => (log.scrollTop = log.scrollHeight));
     await frames(pair);
-    const ended = pair.getByRole("log").getByText("Você aprovou", { exact: true });
+    const ended = pair.locator(".request-ended");
     await approve.first().click();
     await ended.first().waitFor();
     await approve.first().click(); // the second request's button, where the pointer now lands
