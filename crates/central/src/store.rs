@@ -40,6 +40,14 @@ pub enum StoreError {
     AlreadySeeded,
     #[error("the seed is not a valid space: {0}")]
     BadSeed(&'static str),
+    #[error(
+        "the space would hold {found} {what}, with those of bots that left the configuration, and it holds at most {most}"
+    )]
+    TooMany {
+        what: &'static str,
+        found: i64,
+        most: usize,
+    },
     #[error("the store holds no space yet")]
     Empty,
     #[error("the store: {0}")]

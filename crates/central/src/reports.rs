@@ -2,12 +2,12 @@
 
 use crate::admit::{Admitted, admit};
 use crate::commands::end_request;
-use crate::engine::{Asked, Denial, Ended, Key, RawText, Refused, Report};
+use crate::engine::{Asked, Denial, Ended, Key, RawText, Refused, Report, Written};
 use crate::limits::Limits;
 use crate::space::{Tx, digest, json, named, new_id, signed, summary};
 use client_contract::bounds::{MESSAGE_TEXT_MAX, OPEN_REQUESTS_MAX};
 use client_contract::*;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 type Sql<T> = rusqlite::Result<T>;
 
@@ -69,6 +69,35 @@ fn writing(tx: &Tx<'_>, bot: &BotId, key: &Key) -> Sql<Option<Writing>> {
             },
         )
         .optional()
+}
+
+/// Where the message of a key stands. A text longer than one message holds is several in the store,
+/// all but the last one whole, so the last one says how the text ended.
+pub(crate) fn written(sql: &Connection, bot: &BotId, key: &Key) -> Sql<Written> {
+    let held = sql
+        .query_row(
+            "SELECT before + length, state, failure
+             FROM writings JOIN messages ON ord = message_ord WHERE writings.bot_id = ?1 AND key = ?2",
+            [&bot.0, key.as_str()],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?.unsigned_abs(),
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    Ok(match held {
+        None => Written::NotHeld,
+        Some((have, state, failure)) => match named(&state)? {
+            MessageState::Writing => Written::Writing { have },
+            MessageState::Complete => Written::Finished,
+            _ => Written::Failed {
+                reason: failure.map(|reason| named(&reason)).transpose()?,
+            },
+        },
+    })
 }
 
 fn wrote(

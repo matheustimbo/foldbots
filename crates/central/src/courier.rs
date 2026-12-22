@@ -1,10 +1,10 @@
 //! Hands the owner's messages and answers to the engine, and the engine's reports to the core.
 
 use crate::core::{Job, Lane, Shared};
-use crate::engine::{Denial, Engine, Refused, Report};
+use crate::engine::{Denial, Engine, Key, Refused, Report, Written};
 use crate::limits::Bucket;
-use client_contract::BotId;
 use client_contract::bounds::ID_MAX;
+use client_contract::{BotId, ChannelId};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,7 +26,7 @@ struct Gate {
 impl Reports {
     pub(crate) fn new(shared: Arc<Shared>) -> Self {
         let bots = shared
-            .deliveries
+            .served
             .keys()
             .map(|bot| {
                 let gate = Gate {
@@ -69,6 +69,30 @@ impl Reports {
         answered.await.unwrap_or(Err(Refused::Unavailable))
     }
 
+    /// The bots the engine hears of, each with its channels. They are the same for as long as the
+    /// service runs. A bot that is not here gets no delivery, and nothing it reports is taken.
+    pub fn bots(&self) -> impl Iterator<Item = (&BotId, &[ChannelId])> {
+        let served = self.shared.served.iter();
+        served.map(|(bot, served)| (bot, &served.channels[..]))
+    }
+
+    /// Where the message a bot writes under `key` stands. It changes nothing and does not count in
+    /// the bot's rate, so an engine that starts can ask it of every message it finds, and send only
+    /// what is missing. It waits behind the reports the bot has in flight, and counts among them.
+    ///
+    /// [`Refused::Unknown`] when the engine hears nothing of the bot, [`Refused::Unavailable`] when
+    /// the service cannot say now.
+    pub async fn message(&self, bot: &BotId, key: &Key) -> Result<Written, Refused> {
+        let gate = self.bots.get(bot).ok_or(Refused::Unknown)?;
+        let room = gate.room.clone().acquire_owned().await;
+        let place = room.map_err(|_| Refused::Unavailable)?;
+        let (answer, answered) = oneshot::channel();
+        let job = Job::Written(bot.clone(), key.clone(), place, answer);
+        let queued = self.shared.queue.push(Lane::Bot(bot.clone()), job);
+        queued.map_err(|_| Refused::Unavailable)?;
+        answered.await.map_err(|_| Refused::Unavailable)
+    }
+
     /// Refuses a report past its bounds, or drops its text, before it is queued: so what waits for
     /// the core is bounded, and so is what one report costs it.
     fn within_size(&self, report: Report) -> Result<Report, Refused> {
@@ -97,7 +121,7 @@ impl Reports {
 
 /// Hands one bot's deliveries over, one at a time and in order, for as long as the service runs.
 pub(crate) async fn carry<E: Engine>(shared: Arc<Shared>, engine: Arc<E>, bot: BotId) {
-    let Some(waiting) = shared.deliveries.get(&bot) else {
+    let Some(served) = shared.served.get(&bot) else {
         return;
     };
     let mut wait = shared.timing.retry;
@@ -124,7 +148,7 @@ pub(crate) async fn carry<E: Engine>(shared: Arc<Shared>, engine: Arc<E>, bot: B
                 }
             }
             Ok(None) => {
-                waiting.notified().await;
+                served.waiting.notified().await;
                 continue;
             }
             // The store could not be read. There may be a delivery, and no one will say so.
@@ -146,11 +170,13 @@ async fn forget(shared: &Shared, bot: &BotId, id: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::Served;
     use crate::engine::{Body, Delivery, EngineError, Key};
     use crate::limits::{Limits, Timing};
     use crate::outbox::Total;
     use crate::queue::Queue;
-    use client_contract::{ChannelId, MessageId};
+    use client_contract::MessageId;
+    use std::collections::BTreeMap;
     use std::sync::atomic::AtomicUsize;
     use tokio::sync::{Notify, mpsc};
 
@@ -170,7 +196,13 @@ mod tests {
             timing,
             waiting: Total::new(1, &Timing::default()),
             welcomed: AtomicUsize::new(0),
-            deliveries: HashMap::from([(bot(), Notify::new())]),
+            served: BTreeMap::from([(
+                bot(),
+                Served {
+                    channels: vec![],
+                    waiting: Notify::new(),
+                },
+            )]),
         })
     }
 

@@ -7,13 +7,16 @@
 //! the contract's bounds before any of it reaches the store or a client.
 
 use client_contract::{
-    Approval, BotActivity, BotId, ChannelId, MessageId, QuestionReply, Refusal, RequestAnswer,
+    Approval, BotActivity, BotId, ChannelId, FailureReason, MessageId, QuestionReply, Refusal,
+    RequestAnswer,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::future::Future;
 
-/// What the service asks of an engine.
+/// What the service asks of an engine: to take what the owner says to a bot. The broker has a trait of
+/// the same name (`crates/broker`) for what a bot asks through its tools. They stay apart, so nothing
+/// a bot can call answers for the owner.
 pub trait Engine: Send + Sync + 'static {
     /// Hands one delivery to a bot's conversation. `Ok` means the engine has it for good: the
     /// service forgets it and hands over the bot's next one.
@@ -248,6 +251,22 @@ pub enum Ended {
     Withdrawn,
     /// The work the bot asked for was cancelled.
     TaskCancelled,
+}
+
+/// Where a message stands that an engine reports under a key, as
+/// [`Reports::message`](crate::Reports::message) says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Written {
+    /// The service holds nothing under the key. No client saw any of it.
+    NotHeld,
+    /// It is being written. The next piece starts at `have`, in code points of the whole text.
+    Writing { have: u64 },
+    /// It finished, and the owner has it whole.
+    Finished,
+    /// It ended before it was whole, and takes no more. `serviceRestarted` says that the service cut
+    /// it and not the bot, so the rest may still be there: the engine sends the whole text again,
+    /// under another key. No reason when it failed under a version of the service that kept none.
+    Failed { reason: Option<FailureReason> },
 }
 
 /// Why the service did not take a report.
