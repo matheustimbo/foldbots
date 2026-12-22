@@ -1771,7 +1771,15 @@
             "flame",
             "clover",
             "bolt",
-            "curl"
+            "curl",
+            "sheet",
+            "pebble",
+            "arch",
+            "tent",
+            "kite",
+            "ears",
+            "drop",
+            "loaf"
           ]
         },
         {
@@ -1815,8 +1823,17 @@
             "sparkle",
             "moon",
             "star",
-            "seed"
+            "seed",
+            "round",
+            "oval",
+            "block",
+            "wide"
           ]
+        },
+        {
+          "type": "string",
+          "const": "line",
+          "description": "An upright stroke."
         },
         {
           "type": "string",
@@ -1832,7 +1849,10 @@
           "enum": [
             "smile",
             "double",
-            "dot"
+            "dot",
+            "straight",
+            "smirk",
+            "frown"
           ]
         },
         {
@@ -1855,13 +1875,25 @@
             "dashes",
             "freckles",
             "spot",
-            "heart"
+            "heart",
+            "glasses",
+            "brows"
           ]
         },
         {
           "type": "string",
           "const": "plain",
           "description": "No mark is drawn."
+        },
+        {
+          "type": "string",
+          "const": "crease",
+          "description": "A darker strip down the left side."
+        },
+        {
+          "type": "string",
+          "const": "band",
+          "description": "A lighter band above the eyes."
         },
         {
           "type": "string",

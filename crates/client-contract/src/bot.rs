@@ -59,6 +59,14 @@ open_enum!(
         Clover = "clover",
         Bolt = "bolt",
         Curl = "curl",
+        Sheet = "sheet",
+        Pebble = "pebble",
+        Arch = "arch",
+        Tent = "tent",
+        Kite = "kite",
+        Ears = "ears",
+        Drop = "drop",
+        Loaf = "loaf",
     }
 );
 
@@ -84,6 +92,12 @@ open_enum!(
         Moon = "moon",
         Star = "star",
         Seed = "seed",
+        Round = "round",
+        Oval = "oval",
+        /// An upright stroke.
+        Line = "line",
+        Block = "block",
+        Wide = "wide",
     }
 );
 
@@ -94,6 +108,9 @@ open_enum!(
         Dot = "dot",
         /// No mouth is drawn.
         None = "none",
+        Straight = "straight",
+        Smirk = "smirk",
+        Frown = "frown",
     }
 );
 
@@ -105,6 +122,12 @@ open_enum!(
         Heart = "heart",
         /// No mark is drawn.
         Plain = "plain",
+        Glasses = "glasses",
+        Brows = "brows",
+        /// A darker strip down the left side.
+        Crease = "crease",
+        /// A lighter band above the eyes.
+        Band = "band",
     }
 );
 

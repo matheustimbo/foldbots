@@ -2306,7 +2306,15 @@ enum ShapeKnown implements Shape {
   flame('flame'),
   clover('clover'),
   bolt('bolt'),
-  curl('curl');
+  curl('curl'),
+  sheet('sheet'),
+  pebble('pebble'),
+  arch('arch'),
+  tent('tent'),
+  kite('kite'),
+  ears('ears'),
+  drop('drop'),
+  loaf('loaf');
 
   const ShapeKnown(this.wire);
   final String wire;
@@ -2377,7 +2385,14 @@ enum EyesKnown implements Eyes {
   sparkle('sparkle'),
   moon('moon'),
   star('star'),
-  seed('seed');
+  seed('seed'),
+  round('round'),
+  oval('oval'),
+  block('block'),
+  wide('wide'),
+
+  /// An upright stroke.
+  line('line');
 
   const EyesKnown(this.wire);
   final String wire;
@@ -2409,6 +2424,9 @@ enum MouthKnown implements Mouth {
   smile('smile'),
   double('double'),
   dot('dot'),
+  straight('straight'),
+  smirk('smirk'),
+  frown('frown'),
 
   /// No mouth is drawn.
   none('none');
@@ -2444,9 +2462,17 @@ enum CheekKnown implements Cheek {
   freckles('freckles'),
   spot('spot'),
   heart('heart'),
+  glasses('glasses'),
+  brows('brows'),
 
   /// No mark is drawn.
-  plain('plain');
+  plain('plain'),
+
+  /// A darker strip down the left side.
+  crease('crease'),
+
+  /// A lighter band above the eyes.
+  band('band');
 
   const CheekKnown(this.wire);
   final String wire;

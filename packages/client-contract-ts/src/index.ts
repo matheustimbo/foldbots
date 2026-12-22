@@ -2043,7 +2043,7 @@ export function encodeLook(v: Look): Record<string, unknown> {
 }
 
 /** The outline of the body. */
-export type Shape = "sprout" | "cat" | "wave" | "flame" | "clover" | "bolt" | "curl" | ShapeUnknown;
+export type Shape = "sprout" | "cat" | "wave" | "flame" | "clover" | "bolt" | "curl" | "sheet" | "pebble" | "arch" | "tent" | "kite" | "ears" | "drop" | "loaf" | ShapeUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
 export interface ShapeUnknown {
   readonly raw: string;
@@ -2058,6 +2058,14 @@ export function decodeShape(j: unknown, at = "$"): Shape {
     case "clover":
     case "bolt":
     case "curl":
+    case "sheet":
+    case "pebble":
+    case "arch":
+    case "tent":
+    case "kite":
+    case "ears":
+    case "drop":
+    case "loaf":
       return s;
     default:
       return { raw: s };
@@ -2095,7 +2103,7 @@ export function encodeBotColor(v: BotColor): string {
   return typeof v === "string" ? v : v.raw;
 }
 
-export type Eyes = "sparkle" | "moon" | "star" | "seed" | EyesUnknown;
+export type Eyes = "sparkle" | "moon" | "star" | "seed" | "round" | "oval" | "block" | "wide" | "line" | EyesUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
 export interface EyesUnknown {
   readonly raw: string;
@@ -2107,6 +2115,11 @@ export function decodeEyes(j: unknown, at = "$"): Eyes {
     case "moon":
     case "star":
     case "seed":
+    case "round":
+    case "oval":
+    case "block":
+    case "wide":
+    case "line":
       return s;
     default:
       return { raw: s };
@@ -2116,7 +2129,7 @@ export function encodeEyes(v: Eyes): string {
   return typeof v === "string" ? v : v.raw;
 }
 
-export type Mouth = "smile" | "double" | "dot" | "none" | MouthUnknown;
+export type Mouth = "smile" | "double" | "dot" | "straight" | "smirk" | "frown" | "none" | MouthUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
 export interface MouthUnknown {
   readonly raw: string;
@@ -2127,6 +2140,9 @@ export function decodeMouth(j: unknown, at = "$"): Mouth {
     case "smile":
     case "double":
     case "dot":
+    case "straight":
+    case "smirk":
+    case "frown":
     case "none":
       return s;
     default:
@@ -2137,7 +2153,7 @@ export function encodeMouth(v: Mouth): string {
   return typeof v === "string" ? v : v.raw;
 }
 
-export type Cheek = "dashes" | "freckles" | "spot" | "heart" | "plain" | CheekUnknown;
+export type Cheek = "dashes" | "freckles" | "spot" | "heart" | "glasses" | "brows" | "plain" | "crease" | "band" | CheekUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
 export interface CheekUnknown {
   readonly raw: string;
@@ -2149,7 +2165,11 @@ export function decodeCheek(j: unknown, at = "$"): Cheek {
     case "freckles":
     case "spot":
     case "heart":
+    case "glasses":
+    case "brows":
     case "plain":
+    case "crease":
+    case "band":
       return s;
     default:
       return { raw: s };

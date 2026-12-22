@@ -161,6 +161,126 @@
         },
         "pinned": false,
         "activity": "rateLimited"
+      },
+      {
+        "botId": "bot_folha",
+        "name": "Folha",
+        "role": "Keeps the release green",
+        "look": {
+          "shape": "sheet",
+          "color": "iris",
+          "eyes": "round",
+          "mouth": "straight",
+          "cheek": "glasses",
+          "temperament": "calm"
+        },
+        "pinned": false,
+        "activity": "idle"
+      },
+      {
+        "botId": "bot_seixo",
+        "name": "Seixo",
+        "role": "Keeps the release green",
+        "look": {
+          "shape": "pebble",
+          "color": "peach",
+          "eyes": "oval",
+          "mouth": "smirk",
+          "cheek": "brows",
+          "temperament": "shy"
+        },
+        "pinned": false,
+        "activity": "thinking"
+      },
+      {
+        "botId": "bot_arco",
+        "name": "Arco",
+        "role": "Keeps the release green",
+        "look": {
+          "shape": "arch",
+          "color": "mint",
+          "eyes": "line",
+          "mouth": "frown",
+          "cheek": "crease",
+          "temperament": "lively"
+        },
+        "pinned": false,
+        "activity": "working"
+      },
+      {
+        "botId": "bot_tenda",
+        "name": "Tenda",
+        "role": "Keeps the release green",
+        "look": {
+          "shape": "tent",
+          "color": "sky",
+          "eyes": "block",
+          "mouth": "smile",
+          "cheek": "band",
+          "temperament": "curious"
+        },
+        "pinned": false,
+        "activity": "writing"
+      },
+      {
+        "botId": "bot_gina",
+        "name": "Gina",
+        "role": "Keeps the release green",
+        "look": {
+          "shape": "kite",
+          "color": "leaf",
+          "eyes": "wide",
+          "mouth": "none",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "pinned": false,
+        "activity": "done"
+      },
+      {
+        "botId": "bot_bola",
+        "name": "Bola",
+        "role": "Keeps the release green",
+        "look": {
+          "shape": "ears",
+          "color": "sun",
+          "eyes": "round",
+          "mouth": "dot",
+          "cheek": "spot",
+          "temperament": "shy"
+        },
+        "pinned": false,
+        "activity": "paused"
+      },
+      {
+        "botId": "bot_gota",
+        "name": "Gota",
+        "role": "Keeps the release green",
+        "look": {
+          "shape": "drop",
+          "color": "pitanga",
+          "eyes": "oval",
+          "mouth": "straight",
+          "cheek": "glasses",
+          "temperament": "lively"
+        },
+        "pinned": false,
+        "activity": "asking"
+      },
+      {
+        "botId": "bot_fofa",
+        "name": "Fofa",
+        "role": "Keeps the release green",
+        "look": {
+          "shape": "loaf",
+          "color": "sand",
+          "eyes": "line",
+          "mouth": "smirk",
+          "cheek": "brows",
+          "temperament": "curious"
+        },
+        "pinned": false,
+        "activity": "error"
       }
     ],
     "channels": [

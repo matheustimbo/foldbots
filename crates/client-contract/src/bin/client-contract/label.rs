@@ -149,6 +149,14 @@ fn look(look: &Look) -> String {
         Shape::Clover => "clover".into(),
         Shape::Bolt => "bolt".into(),
         Shape::Curl => "curl".into(),
+        Shape::Sheet => "sheet".into(),
+        Shape::Pebble => "pebble".into(),
+        Shape::Arch => "arch".into(),
+        Shape::Tent => "tent".into(),
+        Shape::Kite => "kite".into(),
+        Shape::Ears => "ears".into(),
+        Shape::Drop => "drop".into(),
+        Shape::Loaf => "loaf".into(),
         Shape::Unknown(value) => format!("?{}", value.as_str()),
     };
     let color = match &look.color {
@@ -169,6 +177,11 @@ fn look(look: &Look) -> String {
         Eyes::Moon => "moon".into(),
         Eyes::Star => "star".into(),
         Eyes::Seed => "seed".into(),
+        Eyes::Round => "round".into(),
+        Eyes::Oval => "oval".into(),
+        Eyes::Line => "line".into(),
+        Eyes::Block => "block".into(),
+        Eyes::Wide => "wide".into(),
         Eyes::Unknown(value) => format!("?{}", value.as_str()),
     };
     let mouth = match &look.mouth {
@@ -176,6 +189,9 @@ fn look(look: &Look) -> String {
         Mouth::Double => "double".into(),
         Mouth::Dot => "dot".into(),
         Mouth::None => "none".into(),
+        Mouth::Straight => "straight".into(),
+        Mouth::Smirk => "smirk".into(),
+        Mouth::Frown => "frown".into(),
         Mouth::Unknown(value) => format!("?{}", value.as_str()),
     };
     let cheek = match &look.cheek {
@@ -184,6 +200,10 @@ fn look(look: &Look) -> String {
         Cheek::Spot => "spot".into(),
         Cheek::Heart => "heart".into(),
         Cheek::Plain => "plain".into(),
+        Cheek::Glasses => "glasses".into(),
+        Cheek::Brows => "brows".into(),
+        Cheek::Crease => "crease".into(),
+        Cheek::Band => "band".into(),
         Cheek::Unknown(value) => format!("?{}", value.as_str()),
     };
     let temperament = match &look.temperament {

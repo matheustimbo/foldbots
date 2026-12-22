@@ -228,6 +228,14 @@ function shape(value: Shape): string {
     case "clover":
     case "bolt":
     case "curl":
+    case "sheet":
+    case "pebble":
+    case "arch":
+    case "tent":
+    case "kite":
+    case "ears":
+    case "drop":
+    case "loaf":
       return value;
     default:
       return exhaustive(value);
@@ -260,6 +268,11 @@ function eyes(value: Eyes): string {
     case "moon":
     case "star":
     case "seed":
+    case "round":
+    case "oval":
+    case "line":
+    case "block":
+    case "wide":
       return value;
     default:
       return exhaustive(value);
@@ -273,6 +286,9 @@ function mouth(value: Mouth): string {
     case "double":
     case "dot":
     case "none":
+    case "straight":
+    case "smirk":
+    case "frown":
       return value;
     default:
       return exhaustive(value);
@@ -287,6 +303,10 @@ function cheek(value: Cheek): string {
     case "spot":
     case "heart":
     case "plain":
+    case "glasses":
+    case "brows":
+    case "crease":
+    case "band":
       return value;
     default:
       return exhaustive(value);
