@@ -182,6 +182,8 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.4",
  "hmac",
+ "hyper",
+ "hyper-util",
  "rusqlite",
  "rustix",
  "serde",

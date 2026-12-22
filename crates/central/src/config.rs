@@ -28,6 +28,11 @@ pub struct Config {
     /// `http://127.0.0.1:5173`. None when only apps connect.
     #[serde(default)]
     pub origins: Vec<Origin>,
+    /// The folder the web app was built into: an absolute path. The service serves what it holds, and
+    /// its page may connect without being named in `origins`. Without it only clients that bring
+    /// their own page, or none, are served. Keep it out of every folder a bot can write to: a bot
+    /// could else change the page that shows its own requests.
+    pub web: Option<PathBuf>,
     /// How many bytes the store may hold, in place of the default
     /// ([`Limits::stored_bytes`](crate::Limits::stored_bytes)).
     pub stored_bytes: Option<u64>,
@@ -79,6 +84,9 @@ impl Config {
             serde_json::from_str(&text).map_err(|e| ConfigError::Invalid(path.to_owned(), e))?;
         if !config.store.is_absolute() {
             return Err(ConfigError::NotAbsolute(config.store));
+        }
+        if let Some(web) = config.web.as_ref().filter(|web| !web.is_absolute()) {
+            return Err(ConfigError::NotAbsolute(web.clone()));
         }
         if !config.listen.ip().is_loopback() {
             return Err(ConfigError::NotLoopback(config.listen));
@@ -170,6 +178,7 @@ mod tests {
     fn a_config_that_says_something_else_is_refused() {
         for (from, to) in [
             ("\"space\"", "\"spaces\":1,\"space\""),
+            ("\"space\"", "\"web\":\"dist\",\"space\""),
             ("/srv/central.db", "central.db"),
             ("127.0.0.1:0", "localhost"),
             ("127.0.0.1:0", "0.0.0.0:0"),

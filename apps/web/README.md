@@ -46,6 +46,8 @@ request this build does not know can only be refused.
 Nothing is built in. The app takes the first that says something:
 
 1. `<meta name="foldbots-service" content="…">` in the page, which whoever serves the page fills in.
+   The central service serves the build itself when its configuration names the folder (`web`), and
+   writes its own path there.
 2. `VITE_FOLDBOTS_SERVICE_URL` at build time.
 
 It is a `ws:` or `wss:` address, an `http:` or `https:` one, or a path on the page's own host
@@ -60,7 +62,10 @@ browser are one client, and the service takes 8 connections of one client. A bro
 nothing is a new client on each load. The key is an identity and not a login: the service has none
 yet.
 
-The service takes a page only from an origin of its configuration (`origins`). It tells a ninth tab
+The service takes a page it served itself, or one from an origin of its configuration (`origins`). It
+answers with a content policy that lets nothing inline run and nothing load from another origin: a
+`<style>` or `<script>` element with text in it, a `style` attribute in markup, and a `data:` address do
+not work there. `mise run web-central` holds the app to it. React's `style` property does work. It tells a ninth tab
 why it closes, and that has its sentence. A page from another origin gets HTTP 403. A service that is
 down, a network that is gone and an upgrade refused with an HTTP status look the same to a page, by
 the browser's own rule, and show the same sentence: the app cannot reach the service.
