@@ -27,8 +27,8 @@ macro_rules! shown {
 // `Name (secret)` is a credential, or half of one: its `Debug` shows nothing of it. A secret in the
 // wrong field stays unseen too, as far as this goes: no error of a `from_text` shows a text it found,
 // and an unknown union member shows none in its `Debug`. What it does not cover: a secret written in
-// a field of text (a device's name, say), in an id (`commandId`, `clientId`, `linkId`), in
-// `approvalToken`, or as an unknown value of an enum is that field's own value, and `Debug` shows it.
+// a field of text (a device's name, say), in an id (`commandId`, `clientId`, `linkId`), or as an
+// unknown value of an enum is that field's own value, and `Debug` shows it.
 macro_rules! branded_strings {
     ($($(#[doc = $doc:literal])* $name:ident $(($secret:ident))?: $max:expr $(; min $min:expr)? $(; shape $pattern:literal $shape:path)?),* $(,)?) => {$(
         $(#[doc = $doc])*
@@ -143,7 +143,7 @@ branded_strings!(
     /// It proves the service sent the full request to that client. It does not prove that a
     /// person read it: what the client shows, and whether the owner looked, the service cannot
     /// see. Written in the base64url alphabet, without padding.
-    ApprovalToken: APPROVAL_TOKEN_MAX; min APPROVAL_TOKEN_MIN; shape "^[A-Za-z0-9_-]*$" base64url,
+    ApprovalToken (secret): APPROVAL_TOKEN_MAX; min APPROVAL_TOKEN_MIN; shape "^[A-Za-z0-9_-]*$" base64url,
 );
 
 // What lets a device in. Whoever holds one can act with it, so each has a `Debug` that shows none
