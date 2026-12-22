@@ -125,8 +125,8 @@ open_enum!(
         TooManyConnections = "tooManyConnections",
         /// Nothing arrived from the client for too long, not even the answer to a ping.
         Silent = "silent",
-        /// This device was removed, alone or in the chain of another. The client drops everything
-        /// it holds of the space, and does not connect again until a link authorises it anew.
+        /// This device was removed. The client drops everything it holds of the space, and does not
+        /// connect again until a link authorises it anew.
         DeviceRemoved = "deviceRemoved",
     }
 );

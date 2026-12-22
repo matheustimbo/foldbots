@@ -1,6 +1,6 @@
 {
   "contractVersion": 4,
-  "about": "A device makes a link and a second one comes in by it. The second makes a link of its own, and a third comes in by that. The first dismisses their notices, loses its connection with a link open, ends that link, and loses another to a service that starts again. It removes the second, and the third goes with it. Another branch stays. Its first device is not used for 90 days and is forgotten, and the one it authorised passes to the first of all.",
+  "about": "A device makes a link and a second one comes in by it. The second makes a link of its own, and a third comes in by that. The first dismisses their notices, loses its connection with a link open, ends that link, and loses another to a service that starts again. It removes the second, and the third stays and passes to the first. In another branch, a device is not used for 90 days and is forgotten, and the one it authorised passes to the first too.",
   "steps": [
     {
       "step": "connect"
@@ -836,8 +836,7 @@
         "reply": {
           "type": "devicesRemoved",
           "clientIds": [
-            "client_phone",
-            "client_tablet"
+            "client_phone"
           ]
         }
       }
@@ -875,6 +874,15 @@
               "way": "network",
               "noticed": true,
               "addedBy": "client_desktop"
+            },
+            {
+              "clientId": "client_tablet",
+              "name": "Chrome on Android",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
             }
           ]
         }
@@ -925,6 +933,15 @@
               "way": "network",
               "noticed": true,
               "addedBy": "client_web_1"
+            },
+            {
+              "clientId": "client_tablet",
+              "name": "Chrome on Android",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
             }
           ]
         }
@@ -969,6 +986,15 @@
         "name": "Firefox on Android",
         "addedAt": "2026-09-02T09:00:00Z",
         "lastSeenAt": "2026-12-21T06:30:00Z",
+        "way": "network",
+        "noticed": true,
+        "addedBy": "client_web_1"
+      },
+      {
+        "clientId": "client_tablet",
+        "name": "Chrome on Android",
+        "addedAt": "2026-12-21T07:45:00Z",
+        "lastSeenAt": "2026-12-21T07:45:00Z",
         "way": "network",
         "noticed": true,
         "addedBy": "client_web_1"

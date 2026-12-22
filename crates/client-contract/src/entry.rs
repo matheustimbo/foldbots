@@ -23,8 +23,8 @@ use serde::{Deserialize, Serialize};
 /// A device that got no answer sends the same body again. While the link has time left, the
 /// service knows the `code` and the `key` as a pair, and answers for the same device with a new
 /// credential in place of the first. It does so only while that device is still authorised. If it
-/// was removed since, alone or in a chain, the answer is `linkUsed` and no credential is made, or
-/// a removed device would let itself in again. Another key hears `linkUsed` too.
+/// was removed since, the answer is `linkUsed` and no credential is made, or a removed device would
+/// let itself in again. Another key hears `linkUsed` too.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PairRequest {
