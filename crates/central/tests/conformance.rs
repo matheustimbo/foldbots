@@ -14,13 +14,14 @@
 mod support;
 
 use central::engine::{Ended, Refused, Report};
-use central::{Limits, SERVED_VERSION, Seed, SeedChannel, Timing};
+use central::{DEVICE_VERSION, Limits, SERVED_VERSION, Seed, SeedChannel, Timing};
 use client_contract::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use support::client::*;
+use support::device::{Machine, key_of, paired};
 use support::held::Held;
 use support::*;
 use tokio_tungstenite::tungstenite::Message as Ws;
@@ -58,7 +59,9 @@ fn names(key: &str) -> Option<&'static str> {
         "messageId" | "lastMessageId" | "readUpTo" | "upTo" | "after" => "message",
         "before" => "cursor",
         "requestId" => "request",
-        "clientId" => "client",
+        "clientId" | "clientIds" | "addedBy" => "client",
+        "linkId" | "openLinkId" => "link",
+        "code" => "code",
         "approvalToken" => "token",
         "since" => "since",
         "seq" | "position" => "seq",
@@ -114,6 +117,7 @@ impl Names {
                 .map(|(key, value)| {
                     let value = match (names(key), value) {
                         (Some(kind), Value::String(name)) => self.actual(kind, name).into(),
+                        (None, Value::Object(links)) if key == "links" => self.links(links),
                         _ => self.translate(value),
                     };
                     (key.clone(), value)
@@ -122,6 +126,19 @@ impl Names {
             Value::Array(items) => items.iter().map(|v| self.translate(v)).collect(),
             other => other.clone(),
         }
+    }
+
+    /// How each link ended, by its id: `used` says by whom.
+    fn links(&self, recorded: &serde_json::Map<String, Value>) -> Value {
+        let link = |(id, how): (&String, &Value)| {
+            let how = how.as_str().expect("a word");
+            let how = match how.strip_prefix("used ") {
+                Some(client) => format!("used {}", self.actual("client", client)),
+                None => how.to_owned(),
+            };
+            (self.actual("link", id), Value::from(how))
+        };
+        recorded.iter().map(link).collect()
     }
 
     /// A value of the service with the recorded names in it, where the recording has one.
@@ -191,6 +208,8 @@ impl Names {
                 for n in 0..most {
                     let place = format!("{at}/{n}");
                     match (item(r, n), item(a, n)) {
+                        (Some(Value::String(r)), Some(Value::String(a)))
+                            if at.ends_with("/clientIds") && self.is("client", &r, &a) => {}
                         (Some(r), Some(a)) => self.compare(&place, &r, &a, differ),
                         (_, a) => differ.push((place, self.back(&a.unwrap_or(Value::Null)))),
                     }
@@ -223,6 +242,8 @@ struct Run {
     steps: Vec<Value>,
     differ: Differences,
     lost: Vec<String>,
+    /// The devices of `device_chain`, by their keys. The first is the client's own.
+    devices: BTreeMap<&'static str, Machine>,
 }
 
 /// How a recorded frame reaches the client.
@@ -276,6 +297,10 @@ impl Run {
             }
             match frame {
                 ServiceFrame::Reply(_) => self.early.push_back(frame),
+                // It sends what a command caused before the reply, and the recording after it.
+                ServiceFrame::Event(_) if self.name == "device_chain" => {
+                    self.early.push_back(frame);
+                }
                 ServiceFrame::Event(_) => self.lost.push(kind_of(&frame)),
             }
         }
@@ -303,6 +328,62 @@ impl Run {
             how,
         };
         self.world.report(ended).await.expect("taken");
+    }
+
+    /// A device gets in by a code, and calls itself `shown`.
+    async fn let_in(&mut self, device: &'static str, code: &str, shown: &str) {
+        let body = json!({ "code": code, "name": shown, "key": key_of(device) });
+        let addr = self.world.addr();
+        let answer = support::device::post(addr, "/pair", "", &body.to_string()).await;
+        self.devices.insert(device, paired(&answer, device));
+    }
+
+    /// The code of a link this device makes.
+    async fn link_of(&self, device: &str) -> String {
+        let mut client = self.devices[device].client(self.world.addr()).await;
+        match client.ask(Command::MakeDeviceLink).await {
+            Reply::DeviceLinkMade(made) => made.code.0,
+            other => panic!("no link: {other:?}"),
+        }
+    }
+
+    /// The time before `device_chain`: three devices came in, and one was not used since September.
+    async fn chain_begins(&mut self) {
+        const MINUTE: i64 = 60_000;
+        const DAY: i64 = 24 * 60 * MINUTE;
+        let now = self.world.now.clone();
+        let at = |before: i64| now.store(START - before, std::sync::atomic::Ordering::SeqCst);
+        self.world.stop().await;
+        at(111 * DAY + 45 * MINUTE);
+        self.world.start().await;
+        let (_call, code) = support::device::Call::pair(&self.world.socket()).await;
+        self.let_in("web", &code, "Firefox on Linux").await;
+        at(111 * DAY + 35 * MINUTE);
+        let code = self.link_of("web").await;
+        self.let_in("desktop", &code, "Chrome on Windows").await;
+        at(110 * DAY - 75 * MINUTE);
+        let code = self.link_of("desktop").await;
+        self.let_in("reader", &code, "Firefox on Android").await;
+        let mut client = self.devices["web"].client(self.world.addr()).await;
+        for device in ["desktop", "reader"] {
+            let client_id = self.devices[device].id.clone();
+            let notice = Command::NoticeDevice(NoticeDevice { client_id });
+            assert_eq!(client.ask(notice).await, ACCEPTED);
+        }
+        drop(client);
+        self.world.gone().await;
+        for (before, device) in [
+            (90 * DAY + 65 * MINUTE, "desktop"),
+            (60 * DAY, "web"),
+            (60 * DAY, "reader"),
+            (75 * MINUTE, "reader"),
+            (5 * MINUTE, "web"),
+        ] {
+            at(before);
+            let refused = self.devices[device].refused(self.world.addr()).await;
+            assert_eq!(refused, None, "{device}");
+        }
+        at(0);
     }
 
     async fn activity(&self, bot: BotId, activity: BotActivity) {
@@ -541,6 +622,32 @@ impl Run {
                 assert!(self.names.is("token", recorded, &token.0));
             }
 
+            ("device_chain", "connect") if self.held.position.is_none() => {}
+            ("device_chain", "connect")
+                if !self.held.links.values().any(|how| how == "cancelled") =>
+            {
+                // Something happens while the client is away.
+                self.world.gone().await;
+                self.activity(bento(), BotActivity::Working).await;
+                self.activity(bento(), BotActivity::Idle).await;
+            }
+            ("device_chain", "connect") => {
+                self.world.gone().await;
+                self.world.stop().await;
+                self.world.start().await;
+            }
+            ("device_chain", "receive 801") => {
+                let code = self.names.actual("code", "CCCCCCCCCCCCCCCCCCCCCC");
+                self.let_in("phone", &code, "Safari on iPhone").await;
+            }
+            ("device_chain", "receive 804") => {
+                let code = self.link_of("phone").await;
+                self.let_in("tablet", &code, "Chrome on Android").await;
+            }
+            ("device_chain", "receive 811") => {
+                self.world.pass(Duration::from_secs(5 * 60));
+            }
+
             ("older_page_after_state", "receive 401") => {
                 // The service answers `older-1` first. The reply stays on the way until its step.
                 let reply = self.client().next().await.expect("a frame");
@@ -564,7 +671,10 @@ impl Run {
         match step["step"].as_str().expect("a step") {
             "connect" => {
                 self.before("connect").await;
-                self.client = Some(self.world.stranger("web").await);
+                self.client = Some(match self.devices.get("web") {
+                    Some(device) => device.connect(self.world.addr()).await,
+                    None => self.world.stranger("web").await,
+                });
                 self.steps.push(step.clone());
             }
             "disconnect" => {
@@ -731,7 +841,7 @@ fn known(sequence: &str) -> Known {
                 ),
             ],
         },
-        "ended_older_than_page" | "silent_peer" => Known {
+        "device_chain" | "ended_older_than_page" | "silent_peer" => Known {
             differs: vec![],
             lost: &[],
             ends: vec![],
@@ -774,6 +884,10 @@ fn space(sequence: &str, recorded: &Value) -> (Seed, Limits) {
     }
     if ["request_place", "ended_older_than_page"].contains(&sequence) {
         limits.page_ended_requests = 2;
+    }
+    if sequence == "device_chain" {
+        // The recorded service forgets a device while the test looks, and this one before the start.
+        limits.device_unused += Duration::from_secs(10 * 60);
     }
     let fills = sequence == "failed_message";
     let bots = [("bot_bento", "Bento"), ("bot_lola", "Lola")]
@@ -820,6 +934,10 @@ async fn play(path: &Path) -> (Value, Value) {
     let timing = Timing {
         // The test's clock jumps hours ahead while a bot writes.
         silence: Duration::from_secs(1 << 30),
+        tick: match name.as_str() {
+            "device_chain" => Duration::from_millis(5),
+            _ => Timing::default().tick,
+        },
         ..Timing::default()
     };
     let mut run = Run {
@@ -834,7 +952,11 @@ async fn play(path: &Path) -> (Value, Value) {
         steps: vec![],
         differ: vec![],
         lost: vec![],
+        devices: BTreeMap::new(),
     };
+    if name == "device_chain" {
+        run.chain_begins().await;
+    }
     for step in recorded["steps"].as_array().expect("steps") {
         run.step(step).await;
     }
@@ -845,7 +967,7 @@ async fn play(path: &Path) -> (Value, Value) {
         .map(|(place, value)| (place.to_owned(), value))
         .collect();
     // The recording is of a service that speaks the contract's own version. This one says at each
-    // `hello` that it speaks an older one.
+    // `hello` that it speaks an older one, but to a device.
     let (versions, others): (Differences, Differences) = run
         .differ
         .into_iter()
@@ -856,12 +978,35 @@ async fn play(path: &Path) -> (Value, Value) {
         .filter(|step| step["envelope"]["command"]["type"] == "hello")
         .count();
     let told: Vec<Value> = versions.into_iter().map(|(_, told)| told).collect();
-    assert_eq!(told, vec![json!(SERVED_VERSION); hellos], "{name}: hello");
+    if name == "device_chain" {
+        assert!(told.is_empty(), "{name}: hello");
+        assert_eq!(DEVICE_VERSION, CONTRACT_VERSION);
+    } else {
+        assert_eq!(told, vec![json!(SERVED_VERSION); hellos], "{name}: hello");
+    }
+    // The recorded service has an outside address, which this one does not have yet.
+    let (outside, others): (Differences, Differences) = others
+        .into_iter()
+        .partition(|(place, _)| place.ends_with("/way") || place.ends_with("/reply/address"));
+    for (place, here) in &outside {
+        let told = if place.ends_with("/way") {
+            json!("thisComputer")
+        } else {
+            Value::Null
+        };
+        assert_eq!(*here, told, "{name}: {place}");
+    }
+    assert_eq!(outside.is_empty(), name != "device_chain", "{name}");
     assert_eq!(others, differs, "{name}: other differences");
     assert_eq!(run.lost, known.lost, "{name}: other events");
     let mut expected = recorded["expected"].clone();
     for (member, value) in known.ends {
         *expected.pointer_mut(member).expect("the member") = value;
+    }
+    if name == "device_chain" {
+        for device in expected["devices"].as_array_mut().expect("devices") {
+            device["way"] = json!("thisComputer");
+        }
     }
     let mut expected = run.names.translate(&expected);
     if name == "failed_message" {
@@ -877,34 +1022,21 @@ async fn play(path: &Path) -> (Value, Value) {
     (json!(run.steps), ended)
 }
 
-/// The sequences of what the service speaks. `device_chain` is of version 4, the devices and their
-/// links, which this service answers `unknownCommand`. The day it speaks version 4, this fails
-/// until the sequence is played.
-fn served_sequences() -> Vec<PathBuf> {
-    let (later, served): (Vec<_>, Vec<_>) = files("sequences")
-        .into_iter()
-        .partition(|path| stem(path) == "device_chain");
-    assert_eq!(later.len(), 1, "device_chain is recorded");
-    assert_eq!(SERVED_VERSION, 3, "play device_chain too");
-    println!("not played: device_chain, of version 4, which the service does not speak");
-    served
-}
-
 #[tokio::test]
 async fn every_recorded_sequence_leaves_a_client_in_its_recorded_state() {
-    let sequences = served_sequences();
+    let sequences = files("sequences");
     for path in &sequences {
         play(path).await;
     }
     println!("{} sequences", sequences.len());
-    assert_eq!(sequences.len(), 8);
+    assert_eq!(sequences.len(), 9);
 }
 
 /// The same frames, to the contract's own TypeScript client.
 #[tokio::test]
 #[ignore = "needs Node: run it with `mise run central`"]
 async fn the_contracts_own_client_ends_in_the_same_state() {
-    for path in served_sequences() {
+    for path in files("sequences") {
         let (steps, ended) = play(&path).await;
         let dir = tempfile::tempdir().expect("a scratch folder");
         let file = dir.path().join("steps.json");

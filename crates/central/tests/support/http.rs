@@ -47,6 +47,18 @@ pub async fn say(addr: SocketAddr, bytes: &[u8]) -> Answered {
     Answered::read(&answer)
 }
 
+/// The same to a service that may die meanwhile: none when no whole answer came.
+pub async fn try_say(addr: SocketAddr, bytes: &[u8]) -> Option<Answered> {
+    let mut stream = TcpStream::connect(addr).await.ok()?;
+    stream.write_all(bytes).await.ok()?;
+    let mut answer = vec![];
+    soon(stream.read_to_end(&mut answer)).await.ok()?;
+    let headed = answer.windows(4).any(|w| w == b"\r\n\r\n");
+    let answer = headed.then(|| Answered::read(&answer))?;
+    let length = answer.header("content-length").unwrap_or("0");
+    (length.parse() == Ok(answer.body.len())).then_some(answer)
+}
+
 pub fn request(addr: SocketAddr, method: &str, target: &str, more: &str) -> String {
     format!("{method} {target} HTTP/1.1\r\nHost: {addr}\r\n{more}\r\n")
 }

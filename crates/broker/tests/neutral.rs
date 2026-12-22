@@ -5,13 +5,14 @@
 use std::path::{Path, PathBuf};
 
 /// The crates held to the rule. A crate that does not exist on this branch is skipped.
-const NEUTRAL: [&str; 7] = [
+const NEUTRAL: [&str; 8] = [
     "broker",
     "central",
     "jail",
     "gitfilter",
     "gitferry",
     "node",
+    "private-socket",
     "service",
 ];
 

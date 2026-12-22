@@ -1,10 +1,11 @@
-//! The place an exit's socket lives: a private directory, and in it one owner-only socket.
+//! The place a private Unix socket lives: a directory of its owner's alone, and in it one owner-only
+//! socket. The exits of `crates/node` and the control socket of `crates/central` are such sockets.
 //!
 //! The directory's parent is resolved to its canonical path first, and every directory from the
 //! root down to that parent must belong to this process's user or to root and be closed to
 //! writes from group and others, unless its sticky bit is set. So, by owner and mode bits, no
-//! other user can rename or replace any component of the path, and binding and the probe for a live socket, which have no
-//! handle form, can go by that path. The steps on the directory itself run on an open handle of
+//! other user can rename or replace any component of the path, and binding and the probe for a live
+//! socket, which have no handle form, can go by that path. The steps on the directory itself run on an open handle of
 //! it where `rustix` has a form that also works on macOS: `fstat`, `fchmod`, `statat`,
 //! `unlinkat` and `chmodat`.
 
@@ -20,27 +21,68 @@ use rustix::net::SocketFlags;
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketType};
 use tokio::net::UnixListener;
 
-use crate::error::ExitError;
-
-/// The longest socket path an exit accepts, in bytes: the size of `sun_path` in a Unix socket
+/// The longest socket path [`bind`] accepts, in bytes: the size of `sun_path` in a Unix socket
 /// address, less its closing NUL.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub const MAX_SOCKET_PATH: usize = 107;
-/// The longest socket path an exit accepts, in bytes: the size of `sun_path` in a Unix socket
+/// The longest socket path [`bind`] accepts, in bytes: the size of `sun_path` in a Unix socket
 /// address, less its closing NUL.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub const MAX_SOCKET_PATH: usize = 103;
 
+/// The reason in [`SocketError::UnsafeDir`] of a directory whose mode lets others write.
+pub const OPEN_TO_OTHERS: &str =
+    "an ancestor of the socket directory can be written by group or others and is not sticky";
+
+/// Why there is no socket.
+#[derive(Debug, thiserror::Error)]
+pub enum SocketError {
+    /// Something already sits where the socket goes, and it is not a leftover socket.
+    #[error("{path} exists and is a {kind}, not a leftover socket; refusing to remove it")]
+    PathTaken { path: PathBuf, kind: &'static str },
+
+    /// The socket's directory is a symlink or not a directory.
+    #[error("socket directory {path}: {reason}")]
+    InvalidDir { path: PathBuf, reason: &'static str },
+
+    /// The socket's directory, or a directory on the way to it, could be changed by someone
+    /// other than this process's user. `path` names that directory. Nothing was changed.
+    #[error("{path}: {reason}")]
+    UnsafeDir { path: PathBuf, reason: &'static str },
+
+    /// Something answers on the socket path already. Nothing was changed.
+    #[error("{path} is in use by a running server")]
+    InUse { path: PathBuf },
+
+    /// The socket path does not fit in a Unix socket address. Nothing was created or removed.
+    #[error("socket path {path} is longer than the {limit} bytes a Unix socket address holds")]
+    PathTooLong { path: PathBuf, limit: usize },
+
+    /// A file system or network call failed.
+    #[error("{context}: {source}")]
+    Io {
+        context: &'static str,
+        #[source]
+        source: io::Error,
+    },
+}
+
+impl SocketError {
+    fn io(context: &'static str) -> impl FnOnce(io::Error) -> Self {
+        move |source| Self::Io { context, source }
+    }
+}
+
 /// A socket bound by [`bind`]: its listener, its canonical path, and its entry.
-pub(crate) struct Bound {
-    pub(crate) listener: UnixListener,
-    pub(crate) path: PathBuf,
-    pub(crate) entry: Entry,
+pub struct Bound {
+    pub listener: UnixListener,
+    pub path: PathBuf,
+    pub entry: Entry,
 }
 
 /// A bound socket's entry, held through an open handle of its directory, with the file it was
 /// bound as.
-pub(crate) struct Entry {
+pub struct Entry {
     dir: OwnedFd,
     name: &'static str,
     bound: Stat,
@@ -50,7 +92,7 @@ impl Entry {
     /// Removes the entry if it is still the socket that was bound. It goes through the
     /// directory's handle, so a relative path or a changed working directory does not matter,
     /// and a newer socket in the same place is left alone. Best effort.
-    pub(crate) fn remove(&self) {
+    pub fn remove(&self) {
         let ours = rustix::fs::statat(&self.dir, self.name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(
             |found| (found.st_dev, found.st_ino) == (self.bound.st_dev, self.bound.st_ino),
         );
@@ -63,8 +105,8 @@ impl Entry {
 /// Makes `dir` a directory only its owner can enter, clears a leftover socket named `name` in
 /// it, and binds a new one only its owner can connect to. Anything else in the socket's place
 /// stays, and the call fails. Every check that can fail runs before the step it guards.
-pub(crate) fn bind(dir: &Path, name: &'static str) -> Result<Bound, ExitError> {
-    let invalid_dir = |reason| ExitError::InvalidSocketDir {
+pub fn bind(dir: &Path, name: &'static str) -> Result<Bound, SocketError> {
+    let invalid_dir = |reason| SocketError::InvalidDir {
         path: dir.to_owned(),
         reason,
     };
@@ -76,11 +118,11 @@ pub(crate) fn bind(dir: &Path, name: &'static str) -> Result<Bound, ExitError> {
         _ => Path::new("."),
     };
     let parent = std::fs::canonicalize(parent)
-        .map_err(ExitError::io("resolve the socket directory's parent"))?;
+        .map_err(SocketError::io("resolve the socket directory's parent"))?;
     let dir = parent.join(dir_name);
     let socket = dir.join(name);
     if socket.as_os_str().len() > MAX_SOCKET_PATH {
-        return Err(ExitError::SocketPathTooLong {
+        return Err(SocketError::PathTooLong {
             path: socket,
             limit: MAX_SOCKET_PATH,
         });
@@ -99,7 +141,7 @@ pub(crate) fn bind(dir: &Path, name: &'static str) -> Result<Bound, ExitError> {
     let dir_fd = match open_dir(&parent_fd, dir_name, OFlags::NOFOLLOW) {
         Ok(fd) => fd,
         Err(Errno::LOOP | Errno::NOTDIR) => {
-            return Err(ExitError::InvalidSocketDir {
+            return Err(SocketError::InvalidDir {
                 path: dir,
                 reason: "a symlink or not a directory",
             });
@@ -108,7 +150,7 @@ pub(crate) fn bind(dir: &Path, name: &'static str) -> Result<Bound, ExitError> {
     };
     let found = rustix::fs::fstat(&dir_fd).map_err(io_error("stat socket directory"))?;
     if found.st_uid != rustix::process::geteuid().as_raw() {
-        return Err(ExitError::UnsafeSocketDir {
+        return Err(SocketError::UnsafeDir {
             path: dir,
             reason: "the directory belongs to another user",
         });
@@ -121,19 +163,19 @@ pub(crate) fn bind(dir: &Path, name: &'static str) -> Result<Bound, ExitError> {
         Err(error) => return Err(io_error("stat socket path")(error)),
         Ok(found) if FileType::from_raw_mode(found.st_mode) == FileType::Socket => {
             if answers(&socket)? {
-                return Err(ExitError::SocketInUse { path: socket });
+                return Err(SocketError::InUse { path: socket });
             }
             rustix::fs::unlinkat(&dir_fd, name, AtFlags::empty())
                 .map_err(io_error("remove leftover socket"))?;
         }
         Ok(found) => {
-            return Err(ExitError::SocketPathTaken {
+            return Err(SocketError::PathTaken {
                 path: socket,
                 kind: kind(FileType::from_raw_mode(found.st_mode)),
             });
         }
     }
-    let listener = UnixListener::bind(&socket).map_err(ExitError::io("bind exit socket"))?;
+    let listener = UnixListener::bind(&socket).map_err(SocketError::io("bind the socket"))?;
     rustix::fs::chmodat(&dir_fd, name, Mode::from_raw_mode(0o600), AtFlags::empty())
         .map_err(io_error("make socket owner-only"))?;
     let bound = rustix::fs::statat(&dir_fd, name, AtFlags::SYMLINK_NOFOLLOW)
@@ -167,11 +209,11 @@ fn open_dir(
 /// sticky directory only an entry's owner can rename or remove it, and the next step checks that
 /// owner. Checking from the root down means each directory is checked through ancestors that are
 /// already known to stay put.
-fn check_ancestors(parent: &Path) -> Result<(), ExitError> {
+fn check_ancestors(parent: &Path) -> Result<(), SocketError> {
     let me = rustix::process::geteuid().as_raw();
     let ancestors: Vec<&Path> = parent.ancestors().collect();
     for &ancestor in ancestors.iter().rev() {
-        let unsafe_ancestor = |reason| ExitError::UnsafeSocketDir {
+        let unsafe_ancestor = |reason| SocketError::UnsafeDir {
             path: ancestor.to_owned(),
             reason,
         };
@@ -189,9 +231,7 @@ fn check_ancestors(parent: &Path) -> Result<(), ExitError> {
         }
         let mode = Mode::from_raw_mode(found.st_mode);
         if mode.intersects(Mode::WGRP | Mode::WOTH) && !mode.contains(Mode::SVTX) {
-            return Err(unsafe_ancestor(
-                "an ancestor of the socket directory can be written by group or others and is not sticky",
-            ));
+            return Err(unsafe_ancestor(OPEN_TO_OTHERS));
         }
     }
     Ok(())
@@ -199,7 +239,7 @@ fn check_ancestors(parent: &Path) -> Result<(), ExitError> {
 
 /// Whether something accepts connections on the socket at `path`. A full backlog counts as an
 /// answer.
-fn answers(path: &Path) -> Result<bool, ExitError> {
+fn answers(path: &Path) -> Result<bool, SocketError> {
     let probe = probe_socket().map_err(io_error("open a probe socket"))?;
     let address = SocketAddrUnix::new(path).map_err(io_error("address the socket path"))?;
     match rustix::net::connect(&probe, &address) {
@@ -226,8 +266,8 @@ fn probe_socket() -> rustix::io::Result<OwnedFd> {
     Ok(probe)
 }
 
-fn io_error(context: &'static str) -> impl FnOnce(Errno) -> ExitError {
-    move |errno| ExitError::Io {
+fn io_error(context: &'static str) -> impl FnOnce(Errno) -> SocketError {
+    move |errno| SocketError::Io {
         context,
         source: io::Error::from(errno),
     }
