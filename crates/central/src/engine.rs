@@ -292,6 +292,8 @@ pub enum Written {
     ///
     /// - [`NotHeld`](Self::NotHeld): the rest goes under this key.
     /// - [`Finished`](Self::Finished): nothing is missing.
+    /// - [`Writing`](Self::Writing): the engine started again and the service did not, so nothing cut this
+    ///   key. The rest goes on under it, from `have`. Under the next key it would be there twice.
     /// - `Failed` for any other reason, or for none that is known: the text ended there. Going on to the
     ///   next key would show its end twice.
     ///
