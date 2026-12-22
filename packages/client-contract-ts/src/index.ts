@@ -729,13 +729,16 @@ export function encodeReadEndedRequests(v: ReadEndedRequests): Record<string, un
  * Remove the device it names, and no other. It takes effect at once: no later command of that
  * device applies, and the service closes its connections with
  * [`DeviceRemoved`](crate::CloseReason::DeviceRemoved). The devices it authorised stay, and pass
- * to its own author (see `addedBy` in [`Device`](crate::Device)).
+ * to its own author (see `addedBy` in [`Device`](crate::Device)). Before it sends this, a client
+ * can show the devices whose `addedBy` is that one: they stay, and after the removal the list no
+ * longer tells them apart.
  *
  * The service answers with [`DevicesRemoved`](crate::DevicesRemoved), which names that device
  * alone, and sends `devicesChanged`. A device already removed gets `commandAccepted` with
  * `alreadyApplied`, one the service does not know `notFound`. Any device may remove another, its
- * own author included, and may remove itself: it may then hear only the close reason. A client
- * sends this only to a service whose `welcome` says version 4 or later.
+ * own author included, and may remove itself: it may then hear only the close reason. The last
+ * device can remove itself too: the list is then empty, and only the computer's command lets a
+ * device in. A client sends this only to a service whose `welcome` says version 4 or later.
  */
 export interface RemoveDevice {
   readonly type: "removeDevice";
@@ -2739,7 +2742,7 @@ export function encodeRequestAnswer(v: RequestAnswer): string {
  *
  * Every authorised device may authorise another, and may remove another, its own author included.
  * [`RemoveDevice`](crate::RemoveDevice) removes the device it names and no other. `addedBy` is a
- * fact to show the owner, who let each device in: nothing is computed from it for a removal.
+ * fact to show the owner, where each device stands: nothing is computed from it for a removal.
  */
 export interface Device {
   /** The id `welcome` told the device, and by which `botRequestResolved` names who answered. */
@@ -2760,20 +2763,25 @@ export interface Device {
    */
   readonly noticed: boolean;
   /**
-   * The device that let this one in: its author, whose link authorised it, or the author's own
-   * author once the first left the list. Absent when that is the computer's own command.
+   * Where the device stands: its author, whose link authorised it, and once that one left the
+   * list, the author's own author. Absent when the computer's own command authorised it, or when
+   * every device above it left. The list does not tell a device that moved up from one its author
+   * let in, so a client words this as where the device stands, not as proof of who let it in.
    *
    * A device leaves the list when it is removed, and when the service forgets it because it was
    * not used for 90 days. Either way the devices it authorised stay, and pass to its own author:
    * this field moves up to it, or goes absent if it had none. The service sends
    * `devicesChanged` then, and never leaves a device here whose author is not in the list.
+   * A removal changes nothing in another device but its `addedBy`: a notice not yet dismissed
+   * stays.
    *
    * A device the list still has, let in again by a link, keeps its `addedBy`, so no list can
    * loop.
    *
    * A client that reads an author the list does not have all the same shows the device as
    * authorised by one it does not know. A client that follows `addedBy` from device to device
-   * visits each once, so that even a list that loops, which no service sends, comes to an end.
+   * visits each once, so that even a list that loops, which no service sends, comes to an end. It
+   * still shows every device of such a list.
    */
   readonly addedBy?: ClientId;
 }
@@ -3108,13 +3116,17 @@ export interface StateRead {
    *
    * It was used if the list has a device with this client as its `addedBy` that was not in the
    * list when the link was made, and every device that had this client as its `addedBy` then
-   * still has it. Not when the client last read the list: it may have heard of the device, and
-   * lost the connection before `deviceLinkEnded`.
+   * still has it. The list to compare with is the one the client holds when `deviceLinkMade`
+   * arrives, after it has read the state on that connection. It is not the list the client read
+   * last: it may have heard of the device, and lost the connection before `deviceLinkEnded`.
    *
    * The second condition is there because `addedBy` moves up. A device this client authorised
    * earlier can make a link, which ends this one, let another in, and be removed or forgotten.
    * The new device then has this client as its `addedBy` and did not use its link. Nothing in the
    * list tells it from one that did, so the client does not say that the link was used.
+   *
+   * Tabs that share a `ClientId` are one client here, and a device let in by another tab's link
+   * meets both conditions: a client that cannot rule that out says only that the link is over.
    *
    * Unless both hold, the client says only that the link is over, and not that nobody used it: a
    * device the list had all along may have used it to be authorised again.

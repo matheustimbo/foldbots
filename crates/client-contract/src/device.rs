@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 ///
 /// Every authorised device may authorise another, and may remove another, its own author included.
 /// [`RemoveDevice`](crate::RemoveDevice) removes the device it names and no other. `addedBy` is a
-/// fact to show the owner, who let each device in: nothing is computed from it for a removal.
+/// fact to show the owner, where each device stands: nothing is computed from it for a removal.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Device {
@@ -28,20 +28,25 @@ pub struct Device {
     /// added while the list is empty has no other to show it. Every other device shows the notice
     /// while this is false.
     pub noticed: bool,
-    /// The device that let this one in: its author, whose link authorised it, or the author's own
-    /// author once the first left the list. Absent when that is the computer's own command.
+    /// Where the device stands: its author, whose link authorised it, and once that one left the
+    /// list, the author's own author. Absent when the computer's own command authorised it, or when
+    /// every device above it left. The list does not tell a device that moved up from one its author
+    /// let in, so a client words this as where the device stands, not as proof of who let it in.
     ///
     /// A device leaves the list when it is removed, and when the service forgets it because it was
     /// not used for 90 days. Either way the devices it authorised stay, and pass to its own author:
     /// this field moves up to it, or goes absent if it had none. The service sends
     /// `devicesChanged` then, and never leaves a device here whose author is not in the list.
+    /// A removal changes nothing in another device but its `addedBy`: a notice not yet dismissed
+    /// stays.
     ///
     /// A device the list still has, let in again by a link, keeps its `addedBy`, so no list can
     /// loop.
     ///
     /// A client that reads an author the list does not have all the same shows the device as
     /// authorised by one it does not know. A client that follows `addedBy` from device to device
-    /// visits each once, so that even a list that loops, which no service sends, comes to an end.
+    /// visits each once, so that even a list that loops, which no service sends, comes to an end. It
+    /// still shows every device of such a list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_by: Option<ClientId>,
 }

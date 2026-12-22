@@ -153,13 +153,17 @@ pub struct StateRead {
     ///
     /// It was used if the list has a device with this client as its `addedBy` that was not in the
     /// list when the link was made, and every device that had this client as its `addedBy` then
-    /// still has it. Not when the client last read the list: it may have heard of the device, and
-    /// lost the connection before `deviceLinkEnded`.
+    /// still has it. The list to compare with is the one the client holds when `deviceLinkMade`
+    /// arrives, after it has read the state on that connection. It is not the list the client read
+    /// last: it may have heard of the device, and lost the connection before `deviceLinkEnded`.
     ///
     /// The second condition is there because `addedBy` moves up. A device this client authorised
     /// earlier can make a link, which ends this one, let another in, and be removed or forgotten.
     /// The new device then has this client as its `addedBy` and did not use its link. Nothing in the
     /// list tells it from one that did, so the client does not say that the link was used.
+    ///
+    /// Tabs that share a `ClientId` are one client here, and a device let in by another tab's link
+    /// meets both conditions: a client that cannot rule that out says only that the link is over.
     ///
     /// Unless both hold, the client says only that the link is over, and not that nobody used it: a
     /// device the list had all along may have used it to be authorised again.

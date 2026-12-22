@@ -222,13 +222,16 @@ pub struct DismissAway {
 /// Remove the device it names, and no other. It takes effect at once: no later command of that
 /// device applies, and the service closes its connections with
 /// [`DeviceRemoved`](crate::CloseReason::DeviceRemoved). The devices it authorised stay, and pass
-/// to its own author (see `addedBy` in [`Device`](crate::Device)).
+/// to its own author (see `addedBy` in [`Device`](crate::Device)). Before it sends this, a client
+/// can show the devices whose `addedBy` is that one: they stay, and after the removal the list no
+/// longer tells them apart.
 ///
 /// The service answers with [`DevicesRemoved`](crate::DevicesRemoved), which names that device
 /// alone, and sends `devicesChanged`. A device already removed gets `commandAccepted` with
 /// `alreadyApplied`, one the service does not know `notFound`. Any device may remove another, its
-/// own author included, and may remove itself: it may then hear only the close reason. A client
-/// sends this only to a service whose `welcome` says version 4 or later.
+/// own author included, and may remove itself: it may then hear only the close reason. The last
+/// device can remove itself too: the list is then empty, and only the computer's command lets a
+/// device in. A client sends this only to a service whose `welcome` says version 4 or later.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoveDevice {

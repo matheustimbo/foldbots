@@ -105,6 +105,42 @@ fn every_line_ends(devices: &[Device]) -> bool {
     })
 }
 
+/// Every device under its author, as a view draws the list: an author before those it authorised,
+/// and each device once.
+fn view(devices: &[Device]) -> Vec<&ClientId> {
+    fn walk<'a>(devices: &'a [Device], from: &'a ClientId, shown: &mut Vec<&'a ClientId>) {
+        if shown.contains(&from) {
+            return;
+        }
+        shown.push(from);
+        for d in devices.iter().filter(|d| d.added_by.as_ref() == Some(from)) {
+            walk(devices, &d.client_id, shown);
+        }
+    }
+    let unknown = of_unknown_author(devices);
+    let top = |d: &&Device| d.added_by.is_none() || unknown.contains(&&d.client_id);
+    let mut shown = Vec::new();
+    for d in devices.iter().filter(top) {
+        walk(devices, &d.client_id, &mut shown);
+    }
+    // What no top leads to: a loop.
+    for d in devices {
+        walk(devices, &d.client_id, &mut shown);
+    }
+    shown
+}
+
+/// What the client `me` says of a link that ended while it was away: it held the list `before`
+/// when it made the link, and reads the list `after`.
+fn of_ended_link(me: &ClientId, before: &[Device], after: &[Device]) -> &'static str {
+    let mine = |d: &&Device| d.added_by.as_ref() == Some(me);
+    let is_in = |list: &[Device], d: &Device| list.iter().any(|x| x.client_id == d.client_id);
+    let mine_now: Vec<Device> = after.iter().filter(mine).cloned().collect();
+    let added = mine_now.iter().any(|d| !is_in(before, d));
+    let kept = before.iter().filter(mine).all(|d| is_in(&mine_now, d));
+    if added && kept { "used" } else { "over" }
+}
+
 fn devices_of(list: &Value) -> Vec<Device> {
     serde_json::from_value(list.clone()).expect("devices")
 }
@@ -139,6 +175,35 @@ fn an_author_the_list_does_not_have_is_unknown() {
         let unknown = json!(of_unknown_author(&devices));
         assert_eq!(unknown, case["unknownAuthor"], "{}", case["about"]);
     }
+}
+
+#[test]
+fn a_view_by_author_shows_every_device_once() {
+    let cases = cases();
+    for case in cases["authors"].as_array().expect("authors") {
+        let devices = devices_of(&case["devices"]);
+        let mut shown = view(&devices);
+        shown.sort_by_key(|id| &id.0);
+        let mut all: Vec<&ClientId> = devices.iter().map(|d| &d.client_id).collect();
+        all.sort_by_key(|id| &id.0);
+        assert_eq!(shown, all, "{}", case["about"]);
+    }
+}
+
+#[test]
+fn a_client_that_was_away_says_of_its_link_what_the_list_shows() {
+    let cases = cases();
+    let links = cases["openLinks"].as_array().expect("openLinks");
+    assert!(!links.is_empty());
+    let mut wrong = Vec::new();
+    for case in links {
+        let me = serde_json::from_value(case["me"].clone()).expect("an id");
+        let [before, after] = ["before", "after"].map(|list| devices_of(&case[list]));
+        if of_ended_link(&me, &before, &after) != case["then"] {
+            wrong.push(case["about"].to_string());
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// What a client does with the answer to `makeDeviceLink`, by whether the owner still waits.
