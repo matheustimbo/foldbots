@@ -726,15 +726,16 @@ export function encodeReadEndedRequests(v: ReadEndedRequests): Record<string, un
   };
 }
 /**
- * Remove a device, and every device in its chain (see [`Device`](crate::Device)). It takes
- * effect at once: no later command of theirs applies, and the service closes their connections
- * with [`DeviceRemoved`](crate::CloseReason::DeviceRemoved).
+ * Remove the device it names, and no other. It takes effect at once: no later command of that
+ * device applies, and the service closes its connections with
+ * [`DeviceRemoved`](crate::CloseReason::DeviceRemoved). The devices it authorised stay, and pass
+ * to its own author (see `addedBy` in [`Device`](crate::Device)).
  *
- * The service answers with [`DevicesRemoved`](crate::DevicesRemoved), which names all that left,
- * and sends `devicesChanged`. A device already removed gets `commandAccepted` with
- * `alreadyApplied`, one the service does not know `notFound`. A device may remove itself, or one
- * whose chain it is in. It leaves too, and may hear only the close reason. A client sends this
- * only to a service whose `welcome` says version 4 or later.
+ * The service answers with [`DevicesRemoved`](crate::DevicesRemoved), which names that device
+ * alone, and sends `devicesChanged`. A device already removed gets `commandAccepted` with
+ * `alreadyApplied`, one the service does not know `notFound`. Any device may remove another, its
+ * own author included, and may remove itself: it may then hear only the close reason. A client
+ * sends this only to a service whose `welcome` says version 4 or later.
  */
 export interface RemoveDevice {
   readonly type: "removeDevice";
@@ -766,10 +767,9 @@ export function encodeRemoveDevice(v: RemoveDevice): Record<string, unknown> {
  * Today every other device may, the one that authorised it included. Almost every device
  * descends from the computer, so barring those a device descends from would leave notices that
  * nobody can dismiss. It follows that a stolen device can authorise another and dismiss its
- * notice. The list still shows who authorised whom, and removing the first removes both while the
- * first is still in the list. That is a limit: once the first was forgotten for not being used,
- * what it authorised stands under the first's own author. It then has to be removed by itself, or
- * by removing that author.
+ * notice. The list shows who authorised whom while both are in it. That is a limit: removing the
+ * first leaves the second, which then stands under the first's own author, and the owner has to
+ * remove it by itself.
  *
  * A client sends this only to a service whose `welcome` says version 4 or later.
  */
@@ -1785,9 +1785,9 @@ export function encodeSpaceFullChanged(v: SpaceFullChanged): Record<string, unkn
   };
 }
 /**
- * The owner's devices changed: one was added, removed with its chain, noticed, or forgotten
- * because it was not used for 90 days, or the service wrote when one was last seen, which it does
- * at most once an hour for each. The list is whole and replaces what the client held.
+ * The owner's devices changed: one was added, removed, noticed, or forgotten because it was not
+ * used for 90 days, or the service wrote when one was last seen, which it does at most once an
+ * hour for each. The list is whole and replaces what the client held.
  */
 export interface DevicesChanged {
   readonly type: "devicesChanged";
@@ -2737,10 +2737,9 @@ export function encodeRequestAnswer(v: RequestAnswer): string {
 /**
  * A [Device](crate#glossary) the owner authorised, as the list of them shows it.
  *
- * Every authorised device may authorise another and remove each one. Removing one removes with it
- * every device it authorised, and those they authorised, and so on: its chain. A client finds
- * the chain in the list alone, by following `addedBy`, and tells the owner who leaves too before
- * it sends [`RemoveDevice`](crate::RemoveDevice).
+ * Every authorised device may authorise another, and may remove another, its own author included.
+ * [`RemoveDevice`](crate::RemoveDevice) removes the device it names and no other. `addedBy` is a
+ * fact to show the owner, who let each device in: nothing is computed from it for a removal.
  */
 export interface Device {
   /** The id `welcome` told the device, and by which `botRequestResolved` names who answered. */
@@ -2761,22 +2760,20 @@ export interface Device {
    */
   readonly noticed: boolean;
   /**
-   * The device this one descends from: its author, whose link authorised it, or the author's
-   * own author once the service forgot the first. Absent when that is the computer's own
-   * command.
+   * The device that let this one in: its author, whose link authorised it, or the author's own
+   * author once the first left the list. Absent when that is the computer's own command.
    *
-   * The service forgets a device that was not used for 90 days. That is no removal, and the
-   * devices it authorised do not leave with it. They pass to its own author: this field moves
-   * up to it, or goes absent if it had none. So no chain is cut in the middle, and removing a
-   * device further up still removes them. The service sends `devicesChanged` then, as after a
-   * removal, and neither leaves a device here whose author is not in the list.
+   * A device leaves the list when it is removed, and when the service forgets it because it was
+   * not used for 90 days. Either way the devices it authorised stay, and pass to its own author:
+   * this field moves up to it, or goes absent if it had none. The service sends
+   * `devicesChanged` then, and never leaves a device here whose author is not in the list.
    *
-   * A device the list still has, let in again by a link, keeps its `addedBy`: a removal reaches
-   * it through the one that first let it in, and no list can loop.
+   * A device the list still has, let in again by a link, keeps its `addedBy`, so no list can
+   * loop.
    *
-   * A client that reads one all the same shows it as authorised by a device it does not know,
-   * and counts it in the chain of none. It visits each device once, so that even a list that
-   * loops, which no service sends, comes to an end.
+   * A client that reads an author the list does not have all the same shows the device as
+   * authorised by one it does not know. A client that follows `addedBy` from device to device
+   * visits each once, so that even a list that loops, which no service sends, comes to an end.
    */
   readonly addedBy?: ClientId;
 }
@@ -3110,10 +3107,17 @@ export interface StateRead {
    * the link ended while it was away.
    *
    * It was used if the list has a device with this client as its `addedBy` that was not in the
-   * list when the link was made. Not when the client last read the list: it may have heard of
-   * the device, and lost the connection before `deviceLinkEnded`. Without such a device the
-   * client says only that the link is over, and not that nobody used it: a device the list had
-   * all along may have used it to be authorised again.
+   * list when the link was made, and every device that had this client as its `addedBy` then
+   * still has it. Not when the client last read the list: it may have heard of the device, and
+   * lost the connection before `deviceLinkEnded`.
+   *
+   * The second condition is there because `addedBy` moves up. A device this client authorised
+   * earlier can make a link, which ends this one, let another in, and be removed or forgotten.
+   * The new device then has this client as its `addedBy` and did not use its link. Nothing in the
+   * list tells it from one that did, so the client does not say that the link was used.
+   *
+   * Unless both hold, the client says only that the link is over, and not that nobody used it: a
+   * device the list had all along may have used it to be authorised again.
    */
   readonly openLinkId?: DeviceLinkId;
 }
@@ -3313,12 +3317,19 @@ export function encodeEndedRequestsRead(v: EndedRequestsRead): Record<string, un
     hasOlder: v.hasOlder,
   };
 }
-/** The devices that `removeDevice` removed. */
+/**
+ * The device that `removeDevice` removed.
+ *
+ * Two frames of `golden/v4` hold more than one id: `rpl_devices_removed.json` and
+ * `rpl_devices_removed_bounds.json`. They date from the rule version 4 was first published with, by
+ * which a removal also took what the device had authorised. That rule was withdrawn, and they
+ * stand for the shape only.
+ */
 export interface DevicesRemoved {
   readonly type: "devicesRemoved";
   /**
-   * The one the command names first, then its chain, in the order of the list. The chain can
-   * hold a device the client did not know of when it asked: one authorised in between.
+   * Exactly the one the command names. A reader still takes a list of up to 32, and concludes
+   * nothing from a longer one but that these devices are gone.
    */
   readonly clientIds: readonly ClientId[];
 }
@@ -4093,8 +4104,8 @@ export function encodeCloseReason(v: CloseReason): string {
  * A device that got no answer sends the same body again. While the link has time left, the
  * service knows the `code` and the `key` as a pair, and answers for the same device with a new
  * credential in place of the first. It does so only while that device is still authorised. If it
- * was removed since, alone or in a chain, the answer is `linkUsed` and no credential is made, or
- * a removed device would let itself in again. Another key hears `linkUsed` too.
+ * was removed since, the answer is `linkUsed` and no credential is made, or a removed device would
+ * let itself in again. Another key hears `linkUsed` too.
  */
 export interface PairRequest {
   /** From the link: what follows its `#`. */

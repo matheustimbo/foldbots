@@ -1,6 +1,7 @@
 // The rules no frame carries, against cases.json: which texts are blank, which close reasons this
-// build knows, which devices leave when one is removed, and what a client does with the answer to
-// `makeDeviceLink`. The last two read their devices and replies with the generated decoder.
+// build knows, which devices are left when one is removed, which have an author the list does not
+// hold, and what a client does with the answer to `makeDeviceLink`. The last three read their
+// devices and replies with the generated decoder.
 //
 //   dart run tool/cases.dart <cases.json>
 
@@ -9,21 +10,21 @@ import 'dart:io';
 
 import 'package:foldbots_client_contract/foldbots_client_contract.dart';
 
-/// Who leaves when [named] is removed: it, then its chain in the order of the list. A pass that
-/// finds nobody new ends it, so a loop does too.
-List<String> leaving(List<Device> devices, String named) {
-  final gone = {named};
-  for (var before = 0; before != gone.length;) {
-    before = gone.length;
-    for (final d in devices) {
-      if (gone.contains(d.addedBy?.value)) gone.add(d.clientId.value);
-    }
-  }
+/// The list after [named] is removed: without it, and what it authorised under its own author.
+List<Device> left(List<Device> devices, String named) {
+  final author = devices.firstWhere((d) => d.clientId.value == named).addedBy;
   return [
-    named,
     for (final d in devices)
-      if (d.clientId.value != named && gone.contains(d.clientId.value))
-        d.clientId.value,
+      if (d.clientId.value != named)
+        Device(
+          clientId: d.clientId,
+          name: d.name,
+          addedAt: d.addedAt,
+          lastSeenAt: d.lastSeenAt,
+          way: d.way,
+          noticed: d.noticed,
+          addedBy: d.addedBy?.value == named ? author : d.addedBy,
+        ),
   ];
 }
 
@@ -59,13 +60,15 @@ void main(List<String> args) {
       .cast<Map<String, Object?>>();
   final removals = (cases['removals']! as List<Object?>)
       .cast<Map<String, Object?>>();
+  final authors = (cases['authors']! as List<Object?>)
+      .cast<Map<String, Object?>>();
   final answers = (cases['linkAnswers']! as List<Object?>)
       .cast<Map<String, Object?>>();
-  List<Device> devicesOf(Map<String, Object?> one) => [
-    for (final d in one['devices']! as List<Object?>) Device.fromJson(d),
+  List<Device> devicesOf(Object? list) => [
+    for (final d in list! as List<Object?>) Device.fromJson(d),
   ];
   final wrong = <String>[
-    if ([blank, known, removals, answers].any((list) => list.isEmpty))
+    if ([blank, known, removals, authors, answers].any((list) => list.isEmpty))
       'no case',
     for (final one in blank)
       if (isBlank(one['text']! as String) != one['blank'])
@@ -77,11 +80,15 @@ void main(List<String> args) {
       if (CloseReason.fromJson(reason) is! CloseReasonUnknown)
         'unknown $reason',
     for (final one in removals)
-      if (jsonEncode(leaving(devicesOf(one), one['remove']! as String)) !=
-              jsonEncode(one['leave']) ||
-          jsonEncode(ofUnknownAuthor(devicesOf(one))) !=
-              jsonEncode(one['unknownAuthor']))
+      if (jsonEncode(
+            left(devicesOf(one['devices']), one['remove']! as String),
+          ) !=
+          jsonEncode(devicesOf(one['left'])))
         'removal: ${one['about']}',
+    for (final one in authors)
+      if (jsonEncode(ofUnknownAuthor(devicesOf(one['devices']))) !=
+          jsonEncode(one['unknownAuthor']))
+        'author: ${one['about']}',
     for (final one in answers)
       if (next(Reply.fromJson(one['reply']), one['waiting']! as bool) !=
           one['then'])
@@ -93,6 +100,7 @@ void main(List<String> args) {
   }
   print(
     '   ok: dart agrees on ${blank.length} texts, ${known.length} close reasons, '
-    '${removals.length} removals, and ${answers.length} answers to makeDeviceLink',
+    '${removals.length} removals, ${authors.length} lists of authors, '
+    'and ${answers.length} answers to makeDeviceLink',
   );
 }

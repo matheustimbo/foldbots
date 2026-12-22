@@ -152,10 +152,17 @@ pub struct StateRead {
     /// the link ended while it was away.
     ///
     /// It was used if the list has a device with this client as its `addedBy` that was not in the
-    /// list when the link was made. Not when the client last read the list: it may have heard of
-    /// the device, and lost the connection before `deviceLinkEnded`. Without such a device the
-    /// client says only that the link is over, and not that nobody used it: a device the list had
-    /// all along may have used it to be authorised again.
+    /// list when the link was made, and every device that had this client as its `addedBy` then
+    /// still has it. Not when the client last read the list: it may have heard of the device, and
+    /// lost the connection before `deviceLinkEnded`.
+    ///
+    /// The second condition is there because `addedBy` moves up. A device this client authorised
+    /// earlier can make a link, which ends this one, let another in, and be removed or forgotten.
+    /// The new device then has this client as its `addedBy` and did not use its link. Nothing in the
+    /// list tells it from one that did, so the client does not say that the link was used.
+    ///
+    /// Unless both hold, the client says only that the link is over, and not that nobody used it: a
+    /// device the list had all along may have used it to be authorised again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_link_id: Option<DeviceLinkId>,
 }
@@ -215,12 +222,17 @@ pub struct RequestRead {
     pub approval_token: ApprovalToken,
 }
 
-/// The devices that `removeDevice` removed.
+/// The device that `removeDevice` removed.
+///
+/// Two frames of `golden/v4` hold more than one id: `rpl_devices_removed.json` and
+/// `rpl_devices_removed_bounds.json`. They date from the rule version 4 was first published with, by
+/// which a removal also took what the device had authorised. That rule was withdrawn, and they
+/// stand for the shape only.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DevicesRemoved {
-    /// The one the command names first, then its chain, in the order of the list. The chain can
-    /// hold a device the client did not know of when it asked: one authorised in between.
+    /// Exactly the one the command names. A reader still takes a list of up to 32, and concludes
+    /// nothing from a longer one but that these devices are gone.
     pub client_ids: List<ClientId, DEVICES_MAX>,
 }
 

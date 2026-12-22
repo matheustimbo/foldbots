@@ -356,9 +356,9 @@ pub struct SpaceFullChanged {
     pub full: bool,
 }
 
-/// The owner's devices changed: one was added, removed with its chain, noticed, or forgotten
-/// because it was not used for 90 days, or the service wrote when one was last seen, which it does
-/// at most once an hour for each. The list is whole and replaces what the client held.
+/// The owner's devices changed: one was added, removed, noticed, or forgotten because it was not
+/// used for 90 days, or the service wrote when one was last seen, which it does at most once an
+/// hour for each. The list is whole and replaces what the client held.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DevicesChanged {

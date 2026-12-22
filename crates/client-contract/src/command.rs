@@ -219,15 +219,16 @@ pub struct DismissAway {
     pub since: Timestamp,
 }
 
-/// Remove a device, and every device in its chain (see [`Device`](crate::Device)). It takes
-/// effect at once: no later command of theirs applies, and the service closes their connections
-/// with [`DeviceRemoved`](crate::CloseReason::DeviceRemoved).
+/// Remove the device it names, and no other. It takes effect at once: no later command of that
+/// device applies, and the service closes its connections with
+/// [`DeviceRemoved`](crate::CloseReason::DeviceRemoved). The devices it authorised stay, and pass
+/// to its own author (see `addedBy` in [`Device`](crate::Device)).
 ///
-/// The service answers with [`DevicesRemoved`](crate::DevicesRemoved), which names all that left,
-/// and sends `devicesChanged`. A device already removed gets `commandAccepted` with
-/// `alreadyApplied`, one the service does not know `notFound`. A device may remove itself, or one
-/// whose chain it is in. It leaves too, and may hear only the close reason. A client sends this
-/// only to a service whose `welcome` says version 4 or later.
+/// The service answers with [`DevicesRemoved`](crate::DevicesRemoved), which names that device
+/// alone, and sends `devicesChanged`. A device already removed gets `commandAccepted` with
+/// `alreadyApplied`, one the service does not know `notFound`. Any device may remove another, its
+/// own author included, and may remove itself: it may then hear only the close reason. A client
+/// sends this only to a service whose `welcome` says version 4 or later.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoveDevice {
@@ -245,10 +246,9 @@ pub struct RemoveDevice {
 /// Today every other device may, the one that authorised it included. Almost every device
 /// descends from the computer, so barring those a device descends from would leave notices that
 /// nobody can dismiss. It follows that a stolen device can authorise another and dismiss its
-/// notice. The list still shows who authorised whom, and removing the first removes both while the
-/// first is still in the list. That is a limit: once the first was forgotten for not being used,
-/// what it authorised stands under the first's own author. It then has to be removed by itself, or
-/// by removing that author.
+/// notice. The list shows who authorised whom while both are in it. That is a limit: removing the
+/// first leaves the second, which then stands under the first's own author, and the owner has to
+/// remove it by itself.
 ///
 /// A client sends this only to a service whose `welcome` says version 4 or later.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
