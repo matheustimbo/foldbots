@@ -115,6 +115,7 @@ struct State {
     position: u64,
     bots: Vec<Bot>,
     unread: u32,
+    read_up_to: &'static str,
     last: Message,
     requests: Vec<RequestSummary>,
     away: Option<AwayNotice>,
@@ -131,7 +132,7 @@ fn state_read(s: State) -> Reply {
             name: None,
             bot_ids: list(vec![bento()]),
             unread: s.unread,
-            read_up_to: Some(MessageId("m_1".into())),
+            read_up_to: Some(MessageId(s.read_up_to.into())),
             last_message: Some(preview(&s.last)),
         }]),
         requests: list(s.requests),
@@ -235,6 +236,7 @@ fn reconnect_mid_stream() -> Sequence {
                 position: 100,
                 bots: vec![bento_bot(BotActivity::Working)],
                 unread: 0,
+                read_up_to: "m_1",
                 last: asked(),
                 requests: vec![],
                 away: None,
@@ -272,6 +274,7 @@ fn reconnect_mid_stream() -> Sequence {
                 position: 107,
                 bots: vec![bento_bot(BotActivity::AwaitingApproval)],
                 unread: 1,
+                read_up_to: "m_1",
                 last: asked(),
                 requests: vec![request.clone()],
                 away: Some(away.clone()),
@@ -368,6 +371,7 @@ fn reconnect_mid_stream() -> Sequence {
                     bot("bot_lola", "Lola", BotActivity::Thinking),
                 ],
                 unread: 0,
+                read_up_to: "m_2",
                 last: message(
                     "m_2",
                     bot_author(),
@@ -390,7 +394,7 @@ fn reconnect_mid_stream() -> Sequence {
         "stale": [],
         "bots": { "bot_bento": "idle", "bot_lola": "done" },
         "channels": {
-            "ch_bento": { "unread": 0, "readUpTo": "m_1", "lastMessageId": "m_2", "page": null },
+            "ch_bento": { "unread": 0, "readUpTo": "m_2", "lastMessageId": "m_2", "page": null },
         },
         "requests": [],
         "away": { "since": "2026-12-20T23:10:00Z", "dismissed": true },
@@ -431,6 +435,7 @@ fn lost_piece() -> Sequence {
                 position: 200,
                 bots: vec![bot("bot_bento", "Bento", BotActivity::Writing)],
                 unread: 0,
+                read_up_to: "m_1",
                 last: asked(),
                 requests: vec![],
                 away: None,
@@ -509,6 +514,7 @@ fn approve_with_token() -> Sequence {
                 position: 300,
                 bots: vec![bot("bot_bento", "Bento", BotActivity::AwaitingApproval)],
                 unread: 0,
+                read_up_to: "m_1",
                 last: asked(),
                 requests: vec![request.clone()],
                 away: None,
@@ -603,6 +609,7 @@ fn older_page_after_state() -> Sequence {
             position,
             bots,
             unread: 0,
+            read_up_to: "m_1",
             last: asked(),
             requests: vec![],
             away: None,
@@ -1096,6 +1103,36 @@ mod tests {
                 sequence.name
             );
         }
+    }
+
+    /// A state read after the first repeats the read marker the run left: the one of the read
+    /// before it, or of an `unreadChanged` since. No run moves the marker out of the client's
+    /// sight.
+    #[test]
+    fn every_state_read_holds_the_read_marker_the_run_left() {
+        let mut checked = 0;
+        for sequence in all() {
+            let steps = sequence.json["steps"].as_array().expect("steps");
+            for (i, step) in steps.iter().enumerate() {
+                let reply = &step["envelope"]["reply"];
+                if reply["type"] != "stateRead" {
+                    continue;
+                }
+                let before = replay(&steps[..i]);
+                for channel in reply["channels"].as_array().expect("channels") {
+                    let id = channel["channelId"].as_str().expect("channelId");
+                    if let Some(held) = before["channels"].get(id) {
+                        assert_eq!(
+                            channel["readUpTo"], held["readUpTo"],
+                            "{}: step {i}, {id}",
+                            sequence.name
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 0, "no run reads the state twice");
     }
 
     /// Every run keeps the ordering rule: on one connection, `seq` grows strictly, and every
