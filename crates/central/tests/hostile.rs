@@ -252,13 +252,15 @@ async fn one_client_and_all_together_hold_only_so_many_connections() {
 #[tokio::test]
 async fn a_connection_that_never_says_hello_is_closed_in_time() {
     // Long enough for the ones that do say it, however busy the machine.
+    let hello_within = Duration::from_secs(4);
     let world = limited(Limits {
-        hello_within: Duration::from_secs(4),
+        hello_within,
         handshakes: 4,
         ..Limits::default()
     })
     .await;
     let mut greeted = world.client("web").await;
+    let connecting = Instant::now();
     // It keeps talking, and still never says hello.
     let mut rude = world.stranger("rude").await;
     let mut stalled = vec![];
@@ -276,6 +278,12 @@ async fn a_connection_that_never_says_hello_is_closed_in_time() {
         // Closed, by an end or a reset.
         soon(stream.read_to_end(&mut left)).await.ok();
     }
+    // The rest is for a machine that is busy.
+    let took = connecting.elapsed();
+    assert!(
+        took < hello_within + Duration::from_secs(26),
+        "closed after {took:?}"
+    );
     served(&mut greeted).await;
     world.client("late").await;
 }
