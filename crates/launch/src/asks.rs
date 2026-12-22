@@ -114,7 +114,8 @@ fn remove(at: &Path) {
     }
 }
 
-/// Opens the folder `name` of `parent`, which this user may read, write and enter from then on.
+/// Opens the folder `name` of `parent`, never through a link of that name, which this user may
+/// read, write and enter from then on.
 fn opened<P: rustix::path::Arg>(
     parent: impl AsFd,
     name: P,
@@ -165,9 +166,9 @@ fn empty(folder: &OwnedFd) -> Result<(), Errno> {
     }
 }
 
+/// The folder `name` that `parent` holds, unless something is mounted there.
 fn child(parent: &OwnedFd, name: &CStr) -> Result<OwnedFd, Errno> {
-    let below = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV;
-    opened(parent, name, below)
+    opened(parent, name, ResolveFlags::NO_XDEV)
 }
 
 /// Removes `name` of `folder` when it is no folder, and says whether it was none.
@@ -197,7 +198,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
-    use super::{Asks, PREFIX};
+    use super::{Asks, Errno, PREFIX, child};
 
     #[test]
     fn a_folder_goes_with_its_start_and_a_left_one_with_the_next() {
@@ -255,6 +256,32 @@ mod tests {
         let after = std::fs::metadata(&outside).unwrap().permissions().mode();
         assert_eq!(after & 0o7777, 0o500, "through a link");
         assert!(outside.join("kept").is_dir(), "through a link");
+    }
+
+    /// A link in the place of a left folder, and one that takes a folder's place as it is looked at.
+    #[test]
+    fn no_link_is_taken_for_a_folder() {
+        let lab = tempfile::tempdir().unwrap();
+        let (private, outside) = (lab.path().join("private"), lab.path().join("outside"));
+        std::fs::create_dir(&private).unwrap();
+        std::fs::create_dir_all(outside.join("kept")).unwrap();
+        mode(&outside, 0o500);
+        let link = format!("{PREFIX}1-0");
+        std::os::unix::fs::symlink(&outside, private.join(&link)).unwrap();
+
+        drop(Asks::new(&private).unwrap());
+        let folder = std::fs::File::open(&private).unwrap().into();
+        let link = std::ffi::CString::new(link).unwrap();
+        assert_eq!(child(&folder, &link).unwrap_err(), Errno::NOTDIR);
+        let after = std::fs::metadata(&outside).unwrap().permissions().mode();
+        assert_eq!(after & 0o7777, 0o500, "through the link");
+        assert!(outside.join("kept").is_dir(), "through the link");
+    }
+
+    #[test]
+    fn a_mount_is_not_entered() {
+        let root = std::fs::File::open("/").unwrap().into();
+        assert_eq!(child(&root, c"proc").unwrap_err(), Errno::XDEV);
     }
 
     /// Deeper than a process may hold descriptors, and than one path may name.
