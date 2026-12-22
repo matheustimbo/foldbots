@@ -1,13 +1,14 @@
-// The transport to a real service: a WebSocket, one frame of the contract per text message.
+// The transport to a real service: a WebSocket, one frame of the contract per text message. The
+// contract does not say how a client says who it is. The service takes a key as a subprotocol.
 import type { Transport } from "./transport.ts";
 
 /** A normal end (RFC 6455, 7.4.1): the only code a page may give besides its own. */
 const NORMAL = 1000;
 
-export const webSocketTransport = (address: string): Transport => ({
+export const webSocketTransport = (address: string, key: string): Transport => ({
   connect: (handlers, signal) =>
     new Promise((resolve, reject) => {
-      const socket = new WebSocket(address);
+      const socket = new WebSocket(address, ["foldbots", `foldbots.key.${key}`]);
       /** This side ended it, or it already told of its end. */
       let over = false;
       const end = (reason: string) => {

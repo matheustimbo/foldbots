@@ -1,5 +1,7 @@
 /** One client of the server. Nothing is sent once it ended. */
 export interface ServerConnection {
+  /** The key the client says who it is with. */
+  readonly key: string;
   send(text: string): void;
   /** One text message in fragments of `size` bytes. */
   sendInPieces(text: string, size: number): void;
