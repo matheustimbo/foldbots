@@ -2,7 +2,7 @@
 //! the mount namespace, its stop, and the check that nothing is left mounted.
 
 use std::fs::{DirBuilder, File};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, mpsc};
@@ -12,9 +12,10 @@ use jail::{Jail, JailError, Project, ProjectSource, ReadOnlyAt, Spec, View};
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
+use crate::args::{self, Own};
 use crate::botgit::{self, OBJECTS_INSIDE};
 use crate::handoff::Outer;
-use crate::inner::{self, Plan, eventually, exit_code};
+use crate::inner::{self, INPUT_REFUSED, Input, Plan, eventually, exit_code};
 use crate::mounts::holders;
 use crate::owner::{self, Caller, Error, Git, error};
 use crate::settings::{LABEL_ENV, Settings};
@@ -66,17 +67,45 @@ pub fn check(settings: &Settings, caller: Caller) -> Result<(), Error> {
     };
     let prepared = read(settings, &git)?;
     botgit::missing(&settings.private().git(), prepared.owner.as_ref())?;
-    plan(settings, &prepared, &[], Jail::before_view).map(drop)
+    // What an engine asks first, for the names of our own tool servers to be judged too.
+    let args = ["--input-format=stream-json", "--output-format=stream-json"].map(str::to_owned);
+    let input = input(settings, &args, false);
+    let start = args::provider(&args, &input.own).map_err(|e| error!("mcp_servers: {e}"))?;
+    plan(settings, &prepared, &start.args, input, Jail::before_view).map(drop)
 }
 
 /// The jail's own check of a [`Spec`], with the owner's home.
 type JailCheck = fn(Spec, &Path) -> Result<Jail, JailError>;
+
+/// What the inner half judges the provider's standard input with.
+fn input(settings: &Settings, args: &[String], elsewhere: bool) -> Input {
+    Input {
+        args: args.to_vec(),
+        own: Own {
+            servers: settings.mcp_servers.clone(),
+            ..Own::default()
+        },
+        elsewhere,
+        refused: settings.private().refused(),
+    }
+}
+
+/// Whether this process runs in `project` itself, by the folder and not by its name.
+fn runs_in(project: &Path) -> Result<bool, Error> {
+    let folder = |path: &Path| {
+        std::fs::metadata(path)
+            .map(|meta| (meta.dev(), meta.ino()))
+            .map_err(|e| error!("cannot read {}: {e}", path.display()))
+    };
+    Ok(folder(Path::new("."))? == folder(project)?)
+}
 
 /// All the inner half will run, the jail's arguments among it.
 fn plan(
     settings: &Settings,
     prepared: &Prepared,
     args: &[String],
+    input: Input,
     checked: JailCheck,
 ) -> Result<Plan, Error> {
     let private = settings.private();
@@ -92,13 +121,25 @@ fn plan(
         label: settings.label.clone(),
         bwrap: settings.tools.bwrap.clone(),
         jail: text(jail.args())?,
+        input,
         launcher_namespaces: inner::namespaces()?,
     })
 }
 
-/// Runs the bot's provider with `args` and returns the status to exit with.
+/// Runs the bot's provider with what [`args::provider`] makes of the engine's `args` and returns
+/// the status to exit with.
 pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
     let private = settings.private();
+    let input = input(settings, args, !runs_in(&settings.project)?);
+    let start = match args::provider(args, &input.own) {
+        Ok(start) => start,
+        Err(refusal) => {
+            let reason = refusal.to_string();
+            eprintln!("foldbots-launch: refused: {reason}");
+            crate::refused::write(&private.refused(), &reason)?;
+            return Ok(INPUT_REFUSED);
+        }
+    };
     let lock = File::options()
         .create(true)
         .truncate(false)
@@ -118,9 +159,8 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
             private.mount().display()
         ));
     }
-    let args =
-        crate::mcp::strip_servers(args, &settings.strip_mcp_servers).map_err(|e| error!("{e}"))?;
-    let plan = plan(settings, &prepare(settings)?, &args, Jail::new)?;
+    let prepared = prepare(settings)?;
+    let plan = plan(settings, &prepared, &start.args, input, Jail::new)?;
     let plan_json = serde_json::to_vec(&plan).map_err(|e| error!("the plan: {e}"))?;
     let status = run_namespace(settings, &plan_json)?;
     confirm_unmounted(settings)?;
@@ -491,6 +531,30 @@ mod tests {
             .expect("a jail")
             .args();
         assert!(args.iter().any(|a| Path::new(a) == tool), "bound read-only");
+    }
+
+    /// The folder counts, not its name: a link to it is it, and the one above or below is not.
+    #[test]
+    fn the_project_is_told_from_any_other_folder() {
+        let here = std::env::current_dir().unwrap();
+        let lab = tempfile::tempdir().unwrap();
+        let link = lab.path().join("link");
+        std::os::unix::fs::symlink(&here, &link).unwrap();
+        for (project, runs) in [
+            (here.as_path(), true),
+            (&link, true),
+            (here.parent().unwrap(), false),
+            (&here.join("src"), false),
+            (lab.path(), false),
+        ] {
+            assert_eq!(
+                super::runs_in(project).unwrap(),
+                runs,
+                "{}",
+                project.display()
+            );
+        }
+        assert!(super::runs_in(&lab.path().join("none")).is_err());
     }
 
     #[test]

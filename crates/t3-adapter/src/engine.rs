@@ -39,10 +39,13 @@
 //!   **Listing** the registrations reads, of every instance whose id starts with
 //!   [`INSTANCE_PREFIX`], its binary alone. The session needs `settings:write` and
 //!   `providers:manage` besides `orchestration:read` and `orchestration:operate`.
-//! - **The tool server** T3 Code hands a `claudeAgent` provider is [`TOOL_SERVER`], with a bearer
-//!   token in its headers. T3 Code 0.1.17 hands it on the provider's standard input
-//!   ([`TOOL_SERVER_CHANNEL`]), not in `--mcp-config`, as the contract suite observes; so the
-//!   engine says so ([`Provision::tool_server_channel`]) and a node runs no bot confined with it.
+//! - **The tool servers** T3 Code hands a `claudeAgent` provider are its own, with a bearer token
+//!   in its headers, and the owner's. T3 Code 0.1.17 hands them on the provider's standard input,
+//!   in a `mcp_set_servers` control request after `initialize`, not in `--mcp-config`, as the
+//!   contract suite observes (`the_channel_t3_code_hands_its_tool_servers_by_is_the_one_named`);
+//!   so the engine says so ([`Provision::tool_server_channel`]), and the node's launcher keeps
+//!   them from a confined provider there
+//!   (`two_bots_run_at_once_on_the_real_engine_each_in_its_jail`).
 //!
 //! The shapes read here are pinned against the stable T3 Code by the contract suite
 //! (`engine_contract` in `tests/contract.rs`).
@@ -83,16 +86,6 @@ use crate::rpc::{
 
 /// The title of a launched thread whose bot gave none.
 pub const DEFAULT_TITLE: &str = "Delegated work";
-
-/// The tool server T3 Code hands each `claudeAgent` provider, by its name.
-pub const TOOL_SERVER: &str = "t3-code";
-
-/// How T3 Code 0.1.17 hands [`TOOL_SERVER`] to a `claudeAgent` provider, as the contract suite
-/// observes it (`the_tool_servers_t3_code_hands_a_bots_provider`): no `--mcp-config` argument,
-/// but a `mcp_set_servers` control request on the provider's standard input, after
-/// `initialize`, with the server's URL and an `Authorization` header.
-pub const TOOL_SERVER_CHANNEL: &str = "on standard input, in a `mcp_set_servers` control \
-    request with the server's URL and an Authorization header (T3 Code 0.1.17, claudeAgent)";
 
 /// The driver of every bot's provider instance: the only provider kind a confined bot runs.
 pub const BOT_DRIVER: &str = "claudeAgent";
@@ -197,12 +190,8 @@ impl Engine for T3Engine {
 }
 
 impl Provision for T3Engine {
-    fn tool_servers(&self) -> Vec<String> {
-        vec![TOOL_SERVER.to_owned()]
-    }
-
     fn tool_server_channel(&self) -> ToolServerChannel {
-        ToolServerChannel::Other(TOOL_SERVER_CHANNEL.into())
+        ToolServerChannel::StandardInput
     }
 
     fn descriptors_per_call(&self) -> usize {

@@ -227,8 +227,8 @@ fn fields_the_service_writes_are_refused_in_launch() {
     }
 }
 
-/// A provider that would receive the engine's token another way than an argument the launcher
-/// strips is refused, saying why, and the other bots still load.
+/// A provider that would receive the engine's token in a form the launcher does not know is
+/// refused, saying why, and the other bots still load.
 #[test]
 fn an_unsupported_provider_kind_refuses_that_bot_alone() {
     let lab = Lab::new();
@@ -243,7 +243,7 @@ fn an_unsupported_provider_kind_refuses_that_bot_alone() {
         "{reason}"
     );
     assert!(
-        reason.contains("standard input, in a file or in its environment"),
+        reason.contains("whose arguments and standard input the launcher knows"),
         "{reason}"
     );
 }
@@ -757,7 +757,7 @@ fn the_written_settings_carry_every_field_checked() {
     a["launch"]["tools"]["fusermount"] = json!("/usr/bin/true");
     let config = lab.load(&lab.file(vec![a])).unwrap();
     let bot = &config.bots[0];
-    let written = crate::bot::written(&bot.launch, &bot.socket_dir, &["engine".into()]);
+    let written = crate::bot::written(&bot.launch, &bot.socket_dir);
     let mut keys: Vec<&str> = written
         .as_object()
         .unwrap()

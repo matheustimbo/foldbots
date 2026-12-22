@@ -244,12 +244,17 @@ pub struct StatusCheck {
 
 impl Lab {
     pub async fn start(bin: &Binary) -> Lab {
-        Self::start_inner(bin, None, None, false).await
+        Self::start_inner(bin, None, None, false, &[]).await
+    }
+
+    /// A lab where `programs` may run too: those that confine a provider.
+    pub async fn start_with_programs(bin: &Binary, programs: &[PathBuf]) -> Lab {
+        Self::start_inner(bin, None, None, false, programs).await
     }
 
     /// A lab whose `PATH` holds `stand_in` as a harmless `codex`, to see the provider guard fire.
     pub async fn start_with_provider_stand_in(bin: &Binary, stand_in: &'static str) -> Lab {
-        Self::start_inner(bin, Some(stand_in), None, true).await
+        Self::start_inner(bin, Some(stand_in), None, true, &[]).await
     }
 
     /// A lab with one more provider instance, `SCRIPTED_INSTANCE`, whose binary is `script`, a
@@ -257,7 +262,7 @@ impl Lab {
     /// nothing else: every other provider must stay unresolved, and every process must still run
     /// an allowed executable, so the script may use only the shell and `TOOLS`.
     pub async fn start_with_scripted_provider(bin: &Binary, script: &'static str) -> Lab {
-        Self::start_inner(bin, None, Some(script), false).await
+        Self::start_inner(bin, None, Some(script), false, &[]).await
     }
 
     /// A lab for the guard's own tests, with a `codex` stand-in in `PATH`, a scripted provider,
@@ -267,7 +272,7 @@ impl Lab {
         stand_in: Option<&'static str>,
         scripted: Option<&'static str>,
     ) -> Lab {
-        Self::start_inner(bin, stand_in, scripted, true).await
+        Self::start_inner(bin, stand_in, scripted, true, &[]).await
     }
 
     async fn start_inner(
@@ -275,6 +280,7 @@ impl Lab {
         stand_in: Option<&'static str>,
         scripted: Option<&'static str>,
         guard_test: bool,
+        programs: &[PathBuf],
     ) -> Lab {
         fs::create_dir_all(lab_root()).expect("lab root");
         let dir = tempfile::Builder::new()
@@ -282,7 +288,7 @@ impl Lab {
             .tempdir_in(lab_root())
             .expect("lab directory")
             .keep();
-        let watch = ProcessWatch::start(&dir, &bin.path);
+        let watch = ProcessWatch::start(&dir, &bin.path, programs);
         let mut lab = Lab {
             bin: bin.clone(),
             dir,
@@ -871,10 +877,11 @@ struct ProcessWatch {
 }
 
 impl ProcessWatch {
-    fn start(dir: &Path, server: &Path) -> Self {
+    fn start(dir: &Path, server: &Path, programs: &[PathBuf]) -> Self {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
-        let allowed = Allowed::new(dir, server);
+        let mut allowed = Allowed::new(dir, server);
+        allowed.files.extend(programs.iter().cloned());
         let thread = std::thread::spawn({
             let (seen, stop) = (seen.clone(), stop.clone());
             move || {

@@ -26,7 +26,7 @@
 //! - `run` is the service's own folder: per bot, the launcher settings it writes and the program
 //!   the engine runs in place of the provider. Mode `0700`, this user's.
 //! - `launch` is a bot's launcher settings ([`launch::settings::Settings`]) less the fields the
-//!   service owns: `socket`, `port` and `strip_mcp_servers`. The service reads every other field
+//!   service owns: `socket`, `port` and `mcp_servers`. The service reads every other field
 //!   into a typed value and checks it ([`Launch`]); it never hands the launcher a field it did
 //!   not read. Who checks each field:
 //!   - `project`, `private`, `state`, `read_only`: a bot's places, here.
@@ -121,17 +121,17 @@ pub const MAX_CONFIG_FILE: u64 = 1 << 20;
 pub const MAX_BOT_ID: usize = 32;
 
 /// The launcher settings the service writes itself. A bot's `launch` that names one is refused.
-pub const SERVICE_OWNED: [&str; 3] = ["socket", "port", "strip_mcp_servers"];
+pub const SERVICE_OWNED: [&str; 3] = ["socket", "port", "mcp_servers"];
 
 /// The provider kinds a confined bot may run, by the name the configuration gives them.
 ///
-/// Only one: a provider that takes the engine's tool servers in a `--mcp-config` argument, which
-/// the launcher strips before the provider starts. The launcher's end-to-end suite drives that
-/// form with a synthetic token.
+/// Only one: a provider that takes the engine's tool servers in a `--mcp-config` argument and in
+/// JSON lines on its standard input, the two channels whose every form the launcher knows and
+/// closes ([`launch::args`], [`launch::input`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProviderKind {
-    /// `claude-code`: Anthropic's command-line agent. Its MCP servers come in `--mcp-config`, its
-    /// model API in `ANTHROPIC_BASE_URL`.
+    /// `claude-code`: Anthropic's command-line agent. Its MCP servers come in `--mcp-config` and
+    /// on its standard input, its model API in `ANTHROPIC_BASE_URL`.
     ClaudeCode,
 }
 
@@ -142,10 +142,9 @@ impl ProviderKind {
             other => Err(format!(
                 "the provider kind {other:?} is not supported for a confined bot. The engine hands \
                  each provider a token for its own tool server, and that token is treated as \
-                 reaching everything: only a provider that takes it in a --mcp-config argument, \
-                 which the launcher strips, can run confined. One that takes it on standard \
-                 input, in a file or in its environment would hand it to the bot. Supported: \
-                 \"claude-code\""
+                 reaching everything: only a provider whose arguments and standard input the \
+                 launcher knows line by line can run confined. Any other would hand it to the \
+                 bot. Supported: \"claude-code\""
             )),
         }
     }

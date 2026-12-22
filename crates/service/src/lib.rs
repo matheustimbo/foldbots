@@ -40,15 +40,18 @@
 //!   (`the_service_reads_every_field_of_the_launchers_settings`).
 //! - **Identity is the exit's.** Each bot has its own exit, opened with its own id, and one
 //!   broker serves them all, as `node` and `broker` require.
-//! - **The engine's tool servers never reach a confined provider.** Every bot's settings strip
-//!   the servers the engine names ([`broker::Provision::tool_servers`]) from the provider's
-//!   `--mcp-config`; an engine that names none, or hands them another way
-//!   ([`broker::Provision::tool_server_channel`]), runs no bot; and only a provider that takes
-//!   them in an argument is configured ([`config::ProviderKind`]). The node suite passes a
-//!   `--mcp-config` through each bot's registered program and sees the engine's server gone
-//!   and another kept (`two_bots_at_once`).
-//! - **The owner's settings cannot redirect the provider.** The socket, the port, the servers to
-//!   strip and the variables of [`SERVICE_VARIABLES`] are the service's; `launch.env` may name
+//! - **Neither the engine's tool servers nor the owner's reach a confined provider.** The
+//!   launcher drops every one, in an argument and on the provider's standard input, whatever its
+//!   name ([`launch::input`]), and gives ours ([`bot::TOOL_SERVER`]) alone. An engine that hands
+//!   them another way ([`broker::Provision::tool_server_channel`]) runs no bot, and only a
+//!   provider whose input the launcher knows is configured ([`config::ProviderKind`]). The node
+//!   suite sends both through each bot's registered program, with two bots at once
+//!   (`two_bots_at_once`, `a_refused_run_ends_alone`).
+//! - **A run the launcher refuses is told, and ends alone.** The launcher ends a bot's run at the
+//!   first argument or line it does not know, and leaves why where no bot can write. The service
+//!   says it with the bot's name ([`Node::ended_runs`]); the other bots run on.
+//! - **The owner's settings cannot redirect the provider.** The socket, the port, the tool
+//!   server and the variables of [`SERVICE_VARIABLES`] are the service's; `launch.env` may name
 //!   only the variables of [`OWNER_VARIABLES`].
 //! - **One bot's checks hold the others back for a bounded time.** At start the service runs the
 //!   launcher's checks for each bot, the owner's git among them, for [`bot::CHECK_LIMIT`] at most.
@@ -90,9 +93,9 @@
 //!   refused.
 //! - **A cap on the process's memory.** Each exit bounds its own; the process holds the sum.
 //!   See [`fds`] for descriptors, the one resource the service sums itself.
-//! - **How the engine hands its tool-server token.** Only the `--mcp-config` argument is
-//!   stripped. An engine that says it hands its tool servers another way runs no bot; one that
-//!   says so wrongly is caught only by its own contract suite.
+//! - **How the engine hands its tool-server token.** An argument and standard input are closed.
+//!   An engine that says it hands its tool servers another way runs no bot; one that says so
+//!   wrongly is caught only by its own contract suite.
 //! - **Which thread ids exist.** A bot can make the service ask the engine to locate any thread
 //!   id. The answer is the same refusal for a thread missing and one out of reach; their timing
 //!   may differ, bounded by the bot's engine call slots.
@@ -128,6 +131,9 @@ pub type Refused = (String, String, usize);
 
 /// How long [`run`] waits, once it has stopped, for a bot's checks that still run.
 const STOP_GRACE: Duration = Duration::from_secs(2);
+
+/// How often [`run`] looks whether the launcher ended a bot's run.
+const ENDED_RUNS_EVERY: Duration = Duration::from_secs(1);
 
 /// How many kinds of refused request [`run`] reports per bot when it stops.
 pub const REFUSALS_SHOWN: usize = 20;
@@ -484,6 +490,15 @@ impl<E: Engine> Node<E> {
             .collect()
     }
 
+    /// The runs the launcher ended for what the engine sent and that were not told yet, each with
+    /// its bot and why. A run ended before this start is told at the first call.
+    pub fn ended_runs(&mut self) -> Vec<(BotId, String)> {
+        self.running
+            .iter_mut()
+            .filter_map(|r| r.ended.untold().map(|why| (r.id.clone(), why)))
+            .collect()
+    }
+
     /// The broker: the owner's grants go through it.
     pub fn broker(&self) -> &Broker<Shared<E>> {
         &self.broker
@@ -590,7 +605,7 @@ where
                 return ExitCode::from(130);
             }
         };
-        let node = match node {
+        let mut node = match node {
             Ok(node) => node,
             Err(e) => {
                 say(&e);
@@ -621,8 +636,17 @@ where
             return ExitCode::from(1);
         }
         say("ready");
+        let mut look = tokio::time::interval(ENDED_RUNS_EVERY);
+        look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
+                _ = look.tick() => {
+                    // Off the runtime's workers: it reads one small file for each bot.
+                    let ended = tokio::task::block_in_place(|| node.ended_runs());
+                    for (bot, why) in ended {
+                        say(&format!("bot {bot}: {why}"));
+                    }
+                }
                 _ = term.recv() => break,
                 _ = int.recv() => break,
                 _ = hup.recv() => {

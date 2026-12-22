@@ -135,7 +135,7 @@ pub fn first_launch_after_a_commit() {
         home,
         &["commit", "-q", "--allow-empty", "-m", "later"],
     );
-    let status = bot.command(&["argv", "first"]).status().unwrap();
+    let status = bot.command(&["session", "first"]).status().unwrap();
     assert!(status.success(), "{status}");
     let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap();
     let owners = read(project.join(".git/refs/heads/later"));

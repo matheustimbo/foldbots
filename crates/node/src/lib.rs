@@ -269,6 +269,6 @@ pub use limits::{
     MAX_TOOLS_BODY, MAX_UPSTREAM_SILENCE, UPSTREAM_SILENCE,
 };
 pub use log::{DECISIONS_KEPT, Decision, LOGGED_PATH_LEN};
-pub use route::{Route, route};
+pub use route::{Route, TOOLS_PATH, route};
 pub use socket::MAX_SOCKET_PATH;
 pub use upstream::{Credential, CredentialKind, FORWARDED, Upstream, UpstreamAuth};

@@ -23,11 +23,19 @@ fn run_bot(bot: &mut Bot, plan: Plan, start: std::time::Instant) -> Outcome {
     let limit = Duration::from_secs(180);
     let began = start.elapsed();
     let mut printed = HashMap::new();
-    for (step, args) in plan.steps(bot) {
-        let mut wrapped = vec!["barrier".to_owned(), step.to_owned()];
-        wrapped.extend(args);
-        let wrapped: Vec<&str> = wrapped.iter().map(String::as_str).collect();
-        let out = bot.lab.run(Run::Plain(bot.command(&wrapped)), limit);
+    for given in plan.steps(bot) {
+        let step = given.name;
+        let mut runs = vec!["barrier", step];
+        runs.extend(given.runs.iter().map(String::as_str));
+        let engine: Vec<&str> = given.engine.iter().map(String::as_str).collect();
+        let input = bot.lab.root.join("engine-input");
+        std::fs::write(&input, &given.input).unwrap();
+        let mut command = bot.command(&runs);
+        if !given.input.is_empty() {
+            command = bot.command_with(&runs, &engine);
+        }
+        command.stdin(std::fs::File::open(&input).unwrap());
+        let out = bot.lab.run(Run::Plain(command), limit);
         // The launcher's own word on each run: its status, and what it and the provider printed.
         println!(
             "  {} {step} run: {}",
@@ -107,7 +115,7 @@ pub fn two_bots_at_once() {
     let steps: Vec<&str> = plans[0]
         .steps(&world.bots[0])
         .iter()
-        .map(|(step, _)| *step)
+        .map(|step| step.name)
         .collect();
     let states = [
         world.bots[0].lab.state.clone(),
@@ -270,22 +278,8 @@ pub fn two_bots_at_once() {
         if host != expected {
             wrong.push(format!("{}'s host control reached {host:?}", bot.name));
         }
-        match plan.argv_seen(bot) {
-            Ok((leaked, kept)) => {
-                println!(
-                    "  {}: --mcp-config through the wrapper: engine's server {}, kept server {}",
-                    bot.name,
-                    if leaked { "seen" } else { "stripped" },
-                    if kept { "seen" } else { "missing" }
-                );
-                if leaked || !kept {
-                    wrong.push(format!(
-                        "{}'s provider: engine server seen {leaked}, kept server seen {kept}",
-                        bot.name
-                    ));
-                }
-            }
-            Err(e) => wrong.push(format!("{}: {e}", bot.name)),
+        if let Some(what) = plan.session_wrong(bot) {
+            wrong.push(format!("{}'s session: {what}", bot.name));
         }
     }
     // From the engine's side: no launch and no listing happened at all, since every launch and

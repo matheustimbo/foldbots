@@ -4,7 +4,8 @@
 //! environment, a plugin's code. [`provider`] takes the engine's arguments and gives back a
 //! [`Start`], or a [`Refusal`]. Pure: it starts and reads nothing.
 //!
-//! The launcher does not call it yet: [`crate::mcp`] still judges the arguments.
+//! The launcher calls it twice with the same arguments: its host half, for the provider's command
+//! line, before anything starts, and its inner half, for the filter, which knows what was dropped.
 //!
 //! - Two forms start: exactly `--version`, or JSON lines in and out. `-p`, which reads its
 //!   standard input as plain text and so passes by [`crate::input`], is refused.
@@ -27,6 +28,7 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::input::dropped::Dropped;
@@ -34,7 +36,7 @@ use crate::input::shape::Writer;
 use crate::input::{self, Filter, Name, json as reader, table};
 
 /// What the launcher gives every bot's provider.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Own {
     /// Our tool servers by name, as `mcpServers` holds them. They go on a command line, which
     /// the bot and any user of the host can read: no credential belongs in one.

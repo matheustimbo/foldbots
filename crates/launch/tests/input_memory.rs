@@ -4,13 +4,13 @@
 
 use std::process::{Child, Command, Stdio};
 
-use launch::input::{Filter, LONGEST_LINE, MOST_BYTES, MOST_VALUES};
+use launch::input::{Filter, LONGEST_LINE, MOST_BYTES, MOST_VALUES, RESERVED};
 
 const MIB: usize = 1 << 20;
 
 /// The most memory a session takes, its longest line included. The filter's doc says it, and who
 /// starts a session counts on it.
-const CEILING: usize = 176 * MIB;
+const CEILING: usize = RESERVED;
 
 /// Set in a case's own process, to its place in [`CASES`].
 const CASE: &str = "FOLDBOTS_INPUT_MEMORY_CASE";

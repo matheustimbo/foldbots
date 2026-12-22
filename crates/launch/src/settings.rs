@@ -22,7 +22,7 @@ pub struct Settings {
     #[serde(default)]
     pub inside: Option<PathBuf>,
     /// The launcher's own folder for this bot, mode `0700`, outside everything the jail shows:
-    /// the bot's git directory, the mount point and the lock.
+    /// the bot's git directory, the mount point, the lock and the last refusal.
     pub private: PathBuf,
     /// The bot's state folder, read-write in the jail.
     pub state: PathBuf,
@@ -51,9 +51,12 @@ pub struct Settings {
     /// has more than one hard link ([`crate::protected`]). A path that does not exist passes.
     #[serde(default)]
     pub protect: Vec<String>,
-    /// MCP servers to remove from the provider's `--mcp-config` arguments before it starts.
+    /// The provider's tool servers by name, as `mcpServers` of its configuration holds them, and
+    /// its only ones: none of the engine's reaches it, by an argument or on its standard input.
+    /// Names are 1 to 64 letters, digits, `-` or `_`. They go on the provider's command line,
+    /// which the bot reads: put no credential in one.
     #[serde(default)]
-    pub strip_mcp_servers: Vec<String>,
+    pub mcp_servers: serde_json::Map<String, serde_json::Value>,
     /// The search path of the owner's git, the namespace's bubblewrap, the inner half and the
     /// filter: absolute folders at or below the system's ([`jail::SYSTEM`]). The caller's own
     /// `PATH` reaches none of them. `/usr/local/bin`, `/usr/bin` and `/bin` when absent.
@@ -70,6 +73,9 @@ pub struct Settings {
 /// The largest settings file the launcher reads, in bytes: far above any bot's settings, and
 /// a bound on what a file named by mistake, such as a device, makes it read.
 pub const SETTINGS_BYTES: u64 = 1 << 20;
+
+/// The file in [`Settings::private`] that says why a run was refused ([`crate::refused`]).
+pub const REFUSED: &str = "refused.json";
 
 /// The variable that carries [`Settings::label`].
 pub const LABEL_ENV: &str = "FOLDBOTS_LAUNCH_LABEL";
@@ -256,6 +262,11 @@ impl Private<'_> {
     /// Held locked while a launcher runs this bot.
     pub fn lock(&self) -> PathBuf {
         self.0.join("lock")
+    }
+
+    /// Why the bot's last refused run ended ([`crate::refused`]).
+    pub fn refused(&self) -> PathBuf {
+        self.0.join(REFUSED)
     }
 
     pub fn root(&self) -> &Path {

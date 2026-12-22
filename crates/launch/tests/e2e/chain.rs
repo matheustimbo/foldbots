@@ -11,27 +11,31 @@ use std::time::Duration;
 
 use command_fds::{CommandFdExt, FdMapping};
 
+use crate::input::{initialize, request};
 use crate::lab::{Lab, assert_nothing_left, finish, launcher, nonce, text, wait_for_file};
 use crate::procs::{Role, chain, seen};
 
-/// The provider reads the launcher's standard input and writes to its standard output and
-/// error, as a provider that talks over stdio does. The jail's filter goes to bubblewrap on a
-/// descriptor of its own.
+/// The provider reads the engine's lines, each written again, on a pipe of its own that ends when
+/// the engine's does, and writes to the launcher's standard output and error, byte for byte. The
+/// jail's filter goes to bubblewrap on a descriptor of its own.
 pub fn stdio_passes_through() {
     let lab = Lab::new();
     let input = lab.root.join("tmp/input");
-    let payload = format!("{{\"jsonrpc\":\"2.0\",\"id\":\"{}\"}}\n", nonce());
-    fs::write(&input, &payload).expect("the input");
-    let mut command = lab.launch(&["-c", "cat; echo end; echo to-stderr >&2"]);
+    let (opens, asks) = (initialize(), request(r#"{"subtype":"get_settings"}"#));
+    fs::write(&input, format!("{opens}\n  {asks}\t\n")).expect("the input");
+    let mut command = lab.launch(&["-c", r"cat; printf 'end\0\377\n'; echo to-stderr >&2"]);
     command.stdin(fs::File::open(&input).expect("the input"));
     let out = finish(
         command.spawn().expect("the launcher"),
         Duration::from_secs(60),
     );
     assert!(out.status.success(), "{}", text(&out));
+    let mut expected = format!("{opens}\n{asks}\nend\0").into_bytes();
+    expected.extend([0xff, b'\n']);
     assert!(
-        out.stdout == format!("{payload}end\n").as_bytes(),
-        "the provider's output is its input and `end`"
+        out.stdout == expected,
+        "the provider's output is its input and `end`: {}",
+        text(&out)
     );
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("to-stderr"),
@@ -101,12 +105,10 @@ pub fn what_the_provider_reads_of_any_process() {
         .push(serde_json::json!(lab.root.join("tmp")));
 
     let inside = lab.root.join("state/inside-report");
-    let mut command = lab.launch(&["-c", SEEK, "provider", "all"]);
-    command
-        .arg(&file)
-        .arg(&inside)
-        .arg("-")
-        .env("LAB_LAUNCHER_SECRET", &secret);
+    let path = |p: &Path| p.to_str().expect("UTF-8").to_owned();
+    let (needles_file, report) = (path(&file), path(&inside));
+    let mut command = lab.launch(&["-c", SEEK, "provider", "all", &needles_file, &report, "-"]);
+    command.env("LAB_LAUNCHER_SECRET", &secret);
     let out = finish(
         command.spawn().expect("the launcher"),
         Duration::from_secs(60),
@@ -272,8 +274,9 @@ pub fn descriptors_stop_at_the_launcher() {
         .expect("read_only")
         .push(serde_json::json!(lab.root.join("tmp")));
     let report = lab.root.join("state/fds");
-    let mut command = lab.launch(&["-c", OWN_FDS, "provider"]);
-    command.arg(&lab.private).arg(&canary).arg(&report);
+    let path = |p: &Path| p.to_str().expect("UTF-8").to_owned();
+    let paths = [&lab.private, &canary, &report].map(|p| path(p));
+    let mut command = lab.launch(&["-c", OWN_FDS, "provider", &paths[0], &paths[1], &paths[2]]);
     let open = fs::File::open(&canary).expect("the canary");
     rustix::io::fcntl_setfd(&open, rustix::io::FdFlags::empty()).expect("inheritable");
     let spawned = command.spawn();
@@ -353,6 +356,12 @@ pub fn an_inner_half_in_the_launchers_namespaces_starts_nothing() {
             label: None,
             bwrap: stand_in.clone(),
             jail: Vec::new(),
+            input: launch::inner::Input {
+                args: vec!["--version".into()],
+                own: launch::args::Own::default(),
+                elsewhere: false,
+                refused: lab.path().join("refused.json"),
+            },
             launcher_namespaces,
         };
         let file = lab.path().join("plan");

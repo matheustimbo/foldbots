@@ -5,7 +5,7 @@
 //! line reaches the provider as it came: [`Filter::line`] takes one and gives back the line to
 //! write in its place, or a [`Refusal`], after which the session is over.
 //!
-//! The launcher does not call it yet: the provider still inherits the standard input.
+//! The launcher's inner half carries each line through it ([`crate::pump`]).
 //!
 //! - **Closed.** A type, subtype or field that is not in the table (`input/table.rs`) refuses.
 //! - **Written again.** What goes out is written from the parsed value, never copied from the
@@ -66,6 +66,11 @@ pub(crate) mod table;
 /// more: one byte past it, the line refuses whatever follows.
 pub const LONGEST_LINE: usize = table::LINE;
 
+/// The memory to reserve for each provider process: the most the filter of one was measured to
+/// take is under it, the longest line included. `tests/input_memory.rs` holds the filter to it, and
+/// `the_longest_line_takes_no_more_memory_than_is_reserved` the launcher's process.
+pub const RESERVED: usize = 176 << 20;
+
 /// One session's input. A provider process gets a filter of its own: the one that
 /// [`crate::args::provider`] gives with its arguments, which knows the credentials dropped there.
 #[derive(Debug, Default)]
@@ -73,6 +78,8 @@ pub struct Filter {
     state: State,
     lines: u64,
     dropped: Dropped,
+    /// Set when the launcher was started in another folder than the bot's project.
+    elsewhere: bool,
 }
 
 #[derive(Debug, Default)]
@@ -93,6 +100,13 @@ impl Filter {
             dropped,
             ..Filter::default()
         }
+    }
+
+    /// The same filter for a launcher started `elsewhere` than in the bot's project: no `user`
+    /// line passes, so no turn runs. An engine asks a provider what it can do from any folder,
+    /// but a turn asked for in another folder is another project's.
+    pub fn elsewhere(self, elsewhere: bool) -> Filter {
+        Filter { elsewhere, ..self }
     }
 
     /// How many times what finds the credentials was built.
@@ -148,6 +162,9 @@ impl Filter {
             (State::New, false) => return Err(whole(Rule::BeforeInitialize)),
             (State::Open, true) => return Err(whole(Rule::InitializedTwice)),
             _ => {}
+        }
+        if self.elsewhere && message.get("type").and_then(Value::as_str) == Some("user") {
+            return Err(whole(Rule::OtherFolder));
         }
         // Before the line is judged: its own credentials may be in the rest of it too.
         if let Some(servers) = message.pointer("/request/servers") {
@@ -205,6 +222,8 @@ pub enum Rule {
     WrongValue,
     BeforeInitialize,
     InitializedTwice,
+    /// A turn asked for in another folder than the bot's project.
+    OtherFolder,
     /// A text holds a value that was dropped from a server list, and where it was there.
     DroppedCameBack(Origin),
     /// More dropped values, or more lists with new ones, than the filter remembers.
@@ -226,6 +245,9 @@ impl fmt::Display for Rule {
             Rule::WrongValue => f.write_str("not a value this place takes"),
             Rule::BeforeInitialize => f.write_str("it came before `initialize`"),
             Rule::InitializedTwice => f.write_str("a second `initialize`"),
+            Rule::OtherFolder => {
+                f.write_str("a turn in another folder than the bot's project, which the launcher was started in")
+            }
             Rule::DroppedCameBack(origin) => {
                 write!(f, "it holds a credential dropped from a tool server list: {origin}")
             }

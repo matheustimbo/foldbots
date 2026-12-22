@@ -22,6 +22,19 @@ if ! [ -r /proc/mounts ] || ! grep -qa 'PATH=' /proc/self/environ; then
   exit 1
 fi
 
+# Two bots run confined on the real engine: the launcher, its filter and its jail.
+if ! [ -r /dev/fuse ] || ! [ -w /dev/fuse ]; then
+  echo "the contract lab needs /dev/fuse, readable and writable. On Debian or Ubuntu: apt-get install fuse3 && modprobe fuse" >&2
+  exit 1
+fi
+for tool in /usr/bin/bwrap /usr/bin/curl /usr/bin/git fusermount3; do
+  command -v "$tool" >/dev/null || { echo "the contract lab needs ${tool}. On Debian or Ubuntu: apt-get install bubblewrap curl git fuse3" >&2; exit 1; }
+done
+unshare -Urm true 2>/dev/null || {
+  echo "the contract lab needs unprivileged user namespaces. On Ubuntu: sysctl kernel.apparmor_restrict_unprivileged_userns=0" >&2
+  exit 1
+}
+
 if [ -z "${T3_BINS:-}" ]; then
   stable="$(scripts/fetch-t3.sh)"
   T3_BINS="stable=${stable}"
@@ -113,6 +126,7 @@ on_exit() {
     [ "$code" -ne 0 ] || code=1
   fi
   clean_lab
+  [ -z "${BIN:-}" ] || rm -rf "$BIN"
   if [ -e "$T3_LAB_ROOT" ] || [ -n "$(lab_processes)" ] || [ -n "$(lab_mounts)" ]; then
     echo "could not clean ${T3_LAB_ROOT}:" >&2
     report_leftovers || true
@@ -121,12 +135,23 @@ on_exit() {
   exit "$code"
 }
 # Short and outside any profile: the AppImage mounts itself under the lab's TMPDIR.
+BIN=
 T3_LAB_ROOT="$(mktemp -d /tmp/foldbots-lab.XXXXXX)"
 export T3_LAB_ROOT
 
 trap on_exit EXIT
 trap 'interrupted=INT; exit 130' INT
 trap 'interrupted=TERM; exit 143' TERM
+
+# Cargo gives each binary a second name in target/debug/deps, a hard link, and the launcher
+# refuses a tool of its user's with another name: the tests run copies, one name each.
+cargo build -q -p gitfilter --bin foldbots-gitfilter -p jail --bin jail-entry -p launch --bin foldbots-launch
+target="$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
+BIN="$(mktemp -d /tmp/foldbots-lab-bin.XXXXXX)"
+cp "${target}/debug/foldbots-gitfilter" "${target}/debug/jail-entry" "${target}/debug/foldbots-launch" "$BIN/"
+export FOLDBOTS_GITFILTER_BIN="${BIN}/foldbots-gitfilter"
+export FOLDBOTS_JAIL_ENTRY="${BIN}/jail-entry"
+export FOLDBOTS_LAUNCH_BIN="${BIN}/foldbots-launch"
 
 status=0
 summary=()

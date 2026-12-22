@@ -648,6 +648,23 @@ fn a_session_starts_with_one_initialize() {
     );
 }
 
+/// An engine asks a provider what it can do from any folder, and asks for a turn in a thread's own.
+#[test]
+fn a_turn_in_another_folder_is_refused_and_a_question_is_not() {
+    let asks = request(json!({"subtype": "get_settings"}));
+    for elsewhere in [false, true] {
+        let mut filter = Filter::default().elsewhere(elsewhere);
+        pass(&mut filter, &initialize());
+        pass(&mut filter, &asks);
+        let turn = filter.line(prompt(json!("hi")).to_string().as_bytes());
+        assert_eq!(turn.is_err(), elsewhere);
+        if let Err(refusal) = turn {
+            assert_eq!((refusal.line, &refusal.rule), (3, &Rule::OtherFolder));
+            assert!(filter.line(asks.to_string().as_bytes()).is_err());
+        }
+    }
+}
+
 #[test]
 fn nothing_passes_after_a_refusal() {
     let mut filter = open();

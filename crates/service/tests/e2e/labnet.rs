@@ -20,9 +20,6 @@ use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 
-/// The tool server the lab engine says it hands each provider.
-pub const LAB_TOOL_SERVER: &str = "lab-engine-tools";
-
 /// The text every message of thread `t-<x>` holds: seen by a bot, it read that thread.
 pub fn canary(thread: &str) -> String {
     format!("canary-of-{thread}")
@@ -322,12 +319,8 @@ impl Engine for RemoteEngine {
 }
 
 impl Provision for RemoteEngine {
-    fn tool_servers(&self) -> Vec<String> {
-        vec![LAB_TOOL_SERVER.to_owned()]
-    }
-
     fn tool_server_channel(&self) -> broker::ToolServerChannel {
-        broker::ToolServerChannel::Argument
+        broker::ToolServerChannel::StandardInput
     }
 
     fn descriptors_per_call(&self) -> usize {

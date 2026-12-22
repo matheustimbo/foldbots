@@ -212,22 +212,22 @@ pub struct ProviderStart {
 /// How an engine hands its tool servers, and the token each carries, to a provider it starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolServerChannel {
-    /// Only in the provider's `--mcp-config` argument, which the node's launcher strips.
+    /// Only in the provider's `--mcp-config` argument, which the node's launcher replaces.
     Argument,
-    /// Some other way, described: standard input, a file, the environment. No launcher strips it.
+    /// On the provider's standard input, as JSON lines, which the node's launcher reads and
+    /// writes again without them. Also in the argument, if at all.
+    StandardInput,
+    /// Some other way, described: a file, the environment. No launcher keeps it from a provider.
     Other(String),
 }
 
 /// What a node needs from an engine to run its bots confined: where to start each bot's provider,
-/// and which of the engine's own tool servers to keep from it.
+/// and how the engine hands a provider the tool servers a confined one must not have.
 pub trait Provision: Send + Sync + 'static {
-    /// The names of the tool servers the engine hands each provider it starts, as they appear in
-    /// the provider's MCP configuration. Each comes with a token whose reach is unknown, so it is
-    /// treated as everything: the node strips every one before a confined provider starts.
-    fn tool_servers(&self) -> Vec<String>;
-
-    /// How the engine hands those servers to a provider it starts. A node strips them only from
-    /// an argument, so it runs no bot confined with an engine that hands them any other way.
+    /// How the engine hands its tool servers to a provider it starts, its own and the owner's.
+    /// Each may come with a token whose reach is unknown, so it is treated as everything: the node
+    /// keeps every one from a confined provider, whatever its name. It can in an argument and on
+    /// standard input, so it runs no bot with an engine that hands them any other way.
     fn tool_server_channel(&self) -> ToolServerChannel;
 
     /// The most file descriptors one call of this engine holds open in the node's process while
