@@ -22,6 +22,7 @@ mod input;
 mod inside;
 mod jailprobe;
 mod lab;
+mod leftovers;
 mod lifecycle;
 mod procs;
 mod routes;
@@ -149,6 +150,7 @@ const TESTS: &[(&str, fn())] = &[
         lifecycle::waiting_for_a_killed_start,
     ),
     ("lifecycle_leftover_mount", lifecycle::leftover_mount),
+    ("leftovers_are_seen", leftovers::leftovers_are_seen),
     ("lifecycle_racing_starts", lifecycle::racing_starts),
     ("lifecycle_held_start", lifecycle::held_start),
     (
