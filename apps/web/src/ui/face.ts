@@ -48,3 +48,12 @@ export function lookOf(look: Look): FoldieLook {
 
 /** The bot's colour, on its face, its name, and its requests. */
 export const colorOf = (look: Look): FoldieLook["paint"] => known(look.color, "sand");
+
+const mouthless = new WeakMap<Look, FoldieLook>();
+
+/** The same bot among the lines of a channel, small and without its mouth. */
+export function smallLookOf(look: Look): FoldieLook {
+  let drawn = mouthless.get(look);
+  if (drawn === undefined) mouthless.set(look, (drawn = { ...lookOf(look), mouth: "none" }));
+  return drawn;
+}

@@ -2,6 +2,7 @@
 // approves was on screen, and must be offered once it was. What was on screen is asked of the
 // browser (what is painted at each line's place), not of the app.
 import { setTimeout as wait } from "node:timers/promises";
+import { middle, press, steady } from "./moving.mjs";
 
 /** Window sizes: a desktop, a phone, heights between, and both at 200% zoom (half the CSS pixels). */
 const SIZES = [
@@ -9,13 +10,14 @@ const SIZES = [
   [390, 460], [390, 520], [390, 600], [390, 700], [390, 844], [844, 390],
   [720, 450, 2], [720, 200, 2], [195, 422, 2], [195, 260, 2],
 ];
-/** A short request, one with fields, and the longest a bot can make. */
+/** A short request, one with fields, the longest a bot can make, and one question whose options answer at once. */
 const REQUESTS = [
   ["command", "scenario=away", "bento", "Aprovar"],
   ["questions", "scenario=requests", "coral", "Enviar resposta"],
   ["long", "scenario=hostile", "bento", "Aprovar"],
+  ["question", "scenario=busy", "jade", "Completa"],
 ];
-const AT_ONCE = 6;
+const AT_ONCE = 12;
 
 /**
  * Runs in the page before the app. In every frame it notes the lines of the request painted then,
@@ -59,28 +61,29 @@ const frames = (page) => page.evaluate(() => new Promise((done) => requestAnimat
 
 async function open(page, base, [, query, bot, answer]) {
   await page.goto(`${base}?${query}#/c/channel-bot-${bot}`);
-  const sheet = page.getByRole("button", { name: "Ver respostas" });
   const button = page.locator(".answers button", { hasText: new RegExp(`^${answer}$`) });
-  await sheet.or(button).first().waitFor();
-  if (await sheet.count()) await sheet.click();
   await button.waitFor();
-  await wait(320); // the sheet's entrance
+  await page.evaluate(() => document.fonts.ready);
   await frames(page);
 }
 
 /**
- * Reads the request as a person does: down the box that scrolls around it, from its start to its
- * end, and in each place down its own. `each` returns true to stop.
+ * Reads the request as a person does: down its letter, from its start to its end, and in each place
+ * down the request's own box. Where there is little height, only the conversation scrolls. `each`
+ * returns true to stop.
  */
 export async function read(page, each) {
+  await page.locator(".request-detail").waitFor();
   const to = async (outer, inner) => {
     const more = await page.evaluate(([y, x]) => {
       const box = document.querySelector(".request-detail");
-      const around = box.closest(".sheet-body") ?? box.closest(".log");
-      const step = Math.max(8, Math.min(box.clientHeight, around.clientHeight) * 0.45);
-      const top = box.getBoundingClientRect().top - around.getBoundingClientRect().top;
-      const past = Math.max(0, box.clientHeight - around.clientHeight);
-      around.scrollTop += top + Math.min(y * step, past);
+      const letter = box.closest(".letter");
+      const log = box.closest(".log");
+      log.scrollTop += letter.getBoundingClientRect().top - log.getBoundingClientRect().top - 10;
+      const step = Math.max(8, Math.min(box.clientHeight, letter.clientHeight, log.clientHeight) * 0.45);
+      const past = Math.max(letter.scrollHeight - letter.clientHeight, letter.clientHeight + 20 - log.clientHeight);
+      log.scrollTop += Math.min(y * step, Math.max(0, letter.clientHeight + 20 - log.clientHeight));
+      letter.scrollTop = y * step;
       box.scrollTop = x * step;
       return { outer: y * step < past, inner: x * step < box.scrollHeight - box.clientHeight };
     }, [outer, inner]);
@@ -100,6 +103,36 @@ export async function read(page, each) {
 
 /** Reads the whole request on screen, which an approval waits for. */
 export const readWhole = (page) => read(page, () => false);
+
+/**
+ * The fonts come while the owner reads, when the first part of the request is already out of sight, or a
+ * second after the page when nothing is there to read yet. One reading must be enough.
+ */
+async function lateFonts(newPage, base) {
+  const late = async ([kind, query, bot, answer]) => {
+    const page = await newPage(390, 460);
+    let come;
+    const coming = new Promise((resolve) => (come = resolve));
+    await page.route(/\.woff2?$/, async (route) => {
+      await coming;
+      await route.continue();
+    });
+    await page.goto(`${base}?${query}#/c/channel-bot-${bot}`);
+    setTimeout(come, 1000);
+    let part = 0;
+    await read(page, async () => {
+      if (++part !== 4) return;
+      come();
+      await page.evaluate(() => document.fonts.ready);
+      await frames(page);
+    });
+    await wait(300);
+    const once = await stands(page, answer);
+    await page.context().close();
+    return { label: `approval lock: ${kind}: with fonts that come while it is read, one reading is enough`, actual: once.enabled, expected: true };
+  };
+  return Promise.all(REQUESTS.map(late));
+}
 
 /** `anyPage(width, height, options)` opens a page of its own context. Returns checks for the report. */
 export async function approvalLock(anyPage, base) {
@@ -162,6 +195,8 @@ export async function approvalLock(anyPage, base) {
   add("a jump to the end of a long request does not offer it", `${end.enabled} ${end.whole}`, "false false");
   await jumped.context().close();
 
+  checks.push(...(await lateFonts(newPage, base)));
+
   // Two requests, one above the other. Answering the first brings the second under the pointer.
   const pair = await newPage(1440, 900);
   await pair.goto(`${base}?scenario=pair#/c/channel-bot-bento`);
@@ -171,13 +206,14 @@ export async function approvalLock(anyPage, base) {
     await frames(pair);
     await pair.getByRole("log").evaluate((log) => (log.scrollTop = log.scrollHeight));
     await frames(pair);
-    const ended = pair.getByRole("log").getByText("Você aprovou", { exact: true });
-    await approve.first().click();
+    const ended = pair.locator(".request-ended");
+    await press(pair, approve.first());
     await ended.first().waitFor();
-    await approve.first().click(); // the second request's button, where the pointer now lands
+    await pair.mouse.click(...(await middle(approve.first()))); // the second request's button, where the pointer now lands
     await wait(150);
     add("a second click right after an answer approves nothing else", await ended.count(), 1);
     await wait(1100);
+    await steady(pair);
     if (await approve.count()) await approve.first().click();
     await ended.nth(1).waitFor();
     add("the second request takes an approval a moment later", await ended.count(), 2);

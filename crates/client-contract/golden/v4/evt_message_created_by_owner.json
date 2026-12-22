@@ -1,0 +1,20 @@
+{
+  "seq": "104",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "messageCreated",
+    "message": {
+      "messageId": "m_4",
+      "channelId": "ch_bento",
+      "author": {
+        "kind": "person",
+        "personId": "p_owner"
+      },
+      "sentAt": "2026-12-21T07:02:00Z",
+      "text": "thanks",
+      "attachments": [],
+      "commandId": "cmd_post_2-0f3a9c2e7b5d",
+      "state": "complete"
+    }
+  }
+}

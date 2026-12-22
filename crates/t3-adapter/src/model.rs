@@ -1,7 +1,9 @@
 //! What T3 Code answers, reduced to the fields this project reads. Unknown fields are ignored.
 //! A declared field that is missing fails the decode, which surfaces as `T3Error::Decode`.
 
-use crate::ids::{AttachmentId, EnvironmentId, MessageId, ProjectId, ProviderInstanceId, ThreadId};
+use crate::ids::{
+    AttachmentId, EnvironmentId, MessageId, ProjectId, ProviderInstanceId, RunId, ThreadId,
+};
 use crate::secret::SignedPath;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
@@ -175,8 +177,16 @@ pub struct ThreadSummary {
 pub struct Message {
     pub id: MessageId,
     pub thread_id: ThreadId,
+    /// The turn the message belongs to, once it has one.
+    #[serde(default)]
+    pub run_id: Option<RunId>,
     pub role: Role,
+    /// The whole text so far.
     pub text: String,
+    /// Whether the text still grows. `false` does not say that it is whole: a stop, an error or a
+    /// restart cuts it and says `false` too, before the run says how it ended. The message is over
+    /// when its run is, and [`RunStatus`](crate::turn::RunStatus) says whether it was cut.
+    pub streaming: bool,
     pub created_by: Actor,
     pub creation_source: CreationSource,
     pub attachments: Vec<Attachment>,
@@ -304,7 +314,7 @@ mod tests {
     fn a_message_without_created_by_fails_to_decode() {
         let message = serde_json::from_value::<Message>(json!({
             "id": "m", "threadId": "t", "role": "user", "text": "hi",
-            "creationSource": "web", "attachments": []
+            "creationSource": "web", "attachments": [], "streaming": false
         }));
         assert!(message.is_err());
     }

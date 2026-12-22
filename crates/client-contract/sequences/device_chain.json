@@ -1,0 +1,1027 @@
+{
+  "contractVersion": 4,
+  "about": "A device makes a link and a second one comes in by it. The second makes a link of its own, and a third comes in by that. The first dismisses their notices, loses its connection with a link open, ends that link, and loses another to a service that starts again. It removes the second, and the third stays and passes to the first. In another branch, a device is not used for 90 days and is forgotten, and the one it authorised passes to the first too.",
+  "steps": [
+    {
+      "step": "connect"
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "hello-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "hello",
+          "contractVersion": 4
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "hello-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "welcome",
+          "contractVersion": 4,
+          "oldestContractVersion": 2,
+          "clientId": "client_web_1"
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "state-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "readState"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "state-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "stateRead",
+          "position": "800",
+          "space": {
+            "name": "Lume"
+          },
+          "owner": "p_owner",
+          "bots": [
+            {
+              "botId": "bot_bento",
+              "name": "Bento",
+              "role": "Keeps the release green",
+              "look": {
+                "shape": "cat",
+                "color": "peach",
+                "eyes": "sparkle",
+                "mouth": "double",
+                "cheek": "freckles",
+                "temperament": "calm"
+              },
+              "pinned": false,
+              "activity": "idle"
+            }
+          ],
+          "channels": [
+            {
+              "channelId": "ch_bento",
+              "name": null,
+              "botIds": [
+                "bot_bento"
+              ],
+              "unread": 0,
+              "readUpTo": "m_1",
+              "lastMessage": {
+                "messageId": "m_1",
+                "author": {
+                  "kind": "person",
+                  "personId": "p_owner"
+                },
+                "sentAt": "2026-12-21T07:40:00Z",
+                "text": "Can you fix the HEIC test?"
+              }
+            }
+          ],
+          "requests": [],
+          "away": null,
+          "spaceFull": false,
+          "devices": [
+            {
+              "clientId": "client_web_1",
+              "name": "Firefox on Linux",
+              "addedAt": "2026-09-01T07:00:00Z",
+              "lastSeenAt": "2026-12-21T07:40:00Z",
+              "way": "thisComputer",
+              "noticed": true
+            },
+            {
+              "clientId": "client_desktop",
+              "name": "Chrome on Windows",
+              "addedAt": "2026-09-01T07:10:00Z",
+              "lastSeenAt": "2026-09-22T06:40:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            },
+            {
+              "clientId": "client_reader",
+              "name": "Firefox on Android",
+              "addedAt": "2026-09-02T09:00:00Z",
+              "lastSeenAt": "2026-12-21T06:30:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_desktop"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "make-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "makeDeviceLink"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "make-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "deviceLinkMade",
+          "linkId": "link_1",
+          "code": "CCCCCCCCCCCCCCCCCCCCCC",
+          "endsAt": "2026-12-21T07:50:00Z",
+          "address": "https://lab.example.ts.net"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "801",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "devicesChanged",
+          "devices": [
+            {
+              "clientId": "client_web_1",
+              "name": "Firefox on Linux",
+              "addedAt": "2026-09-01T07:00:00Z",
+              "lastSeenAt": "2026-12-21T07:40:00Z",
+              "way": "thisComputer",
+              "noticed": true
+            },
+            {
+              "clientId": "client_desktop",
+              "name": "Chrome on Windows",
+              "addedAt": "2026-09-01T07:10:00Z",
+              "lastSeenAt": "2026-09-22T06:40:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            },
+            {
+              "clientId": "client_reader",
+              "name": "Firefox on Android",
+              "addedAt": "2026-09-02T09:00:00Z",
+              "lastSeenAt": "2026-12-21T06:30:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_desktop"
+            },
+            {
+              "clientId": "client_phone",
+              "name": "Safari on iPhone",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
+              "way": "network",
+              "noticed": false,
+              "addedBy": "client_web_1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "802",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "deviceLinkEnded",
+          "linkId": "link_1",
+          "ending": {
+            "how": "used",
+            "clientId": "client_phone"
+          }
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "notice-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "noticeDevice",
+          "clientId": "client_phone"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "notice-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "commandAccepted",
+          "alreadyApplied": false
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "803",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "devicesChanged",
+          "devices": [
+            {
+              "clientId": "client_web_1",
+              "name": "Firefox on Linux",
+              "addedAt": "2026-09-01T07:00:00Z",
+              "lastSeenAt": "2026-12-21T07:40:00Z",
+              "way": "thisComputer",
+              "noticed": true
+            },
+            {
+              "clientId": "client_desktop",
+              "name": "Chrome on Windows",
+              "addedAt": "2026-09-01T07:10:00Z",
+              "lastSeenAt": "2026-09-22T06:40:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            },
+            {
+              "clientId": "client_reader",
+              "name": "Firefox on Android",
+              "addedAt": "2026-09-02T09:00:00Z",
+              "lastSeenAt": "2026-12-21T06:30:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_desktop"
+            },
+            {
+              "clientId": "client_phone",
+              "name": "Safari on iPhone",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "make-2-7c1e44b09a2d4f63",
+        "command": {
+          "type": "makeDeviceLink"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "make-2-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "deviceLinkMade",
+          "linkId": "link_2",
+          "code": "DDDDDDDDDDDDDDDDDDDDDD",
+          "endsAt": "2026-12-21T07:50:00Z",
+          "address": "https://lab.example.ts.net"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "804",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "deviceLinkEnded",
+          "linkId": "link_2",
+          "ending": {
+            "how": "replaced"
+          }
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "805",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "devicesChanged",
+          "devices": [
+            {
+              "clientId": "client_web_1",
+              "name": "Firefox on Linux",
+              "addedAt": "2026-09-01T07:00:00Z",
+              "lastSeenAt": "2026-12-21T07:40:00Z",
+              "way": "thisComputer",
+              "noticed": true
+            },
+            {
+              "clientId": "client_desktop",
+              "name": "Chrome on Windows",
+              "addedAt": "2026-09-01T07:10:00Z",
+              "lastSeenAt": "2026-09-22T06:40:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            },
+            {
+              "clientId": "client_reader",
+              "name": "Firefox on Android",
+              "addedAt": "2026-09-02T09:00:00Z",
+              "lastSeenAt": "2026-12-21T06:30:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_desktop"
+            },
+            {
+              "clientId": "client_phone",
+              "name": "Safari on iPhone",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            },
+            {
+              "clientId": "client_tablet",
+              "name": "Chrome on Android",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
+              "way": "network",
+              "noticed": false,
+              "addedBy": "client_phone"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "806",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "deviceLinkEnded",
+          "linkId": "link_3",
+          "ending": {
+            "how": "used",
+            "clientId": "client_tablet"
+          }
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "notice-2-7c1e44b09a2d4f63",
+        "command": {
+          "type": "noticeDevice",
+          "clientId": "client_tablet"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "notice-2-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "commandAccepted",
+          "alreadyApplied": false
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "807",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "devicesChanged",
+          "devices": [
+            {
+              "clientId": "client_web_1",
+              "name": "Firefox on Linux",
+              "addedAt": "2026-09-01T07:00:00Z",
+              "lastSeenAt": "2026-12-21T07:40:00Z",
+              "way": "thisComputer",
+              "noticed": true
+            },
+            {
+              "clientId": "client_desktop",
+              "name": "Chrome on Windows",
+              "addedAt": "2026-09-01T07:10:00Z",
+              "lastSeenAt": "2026-09-22T06:40:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            },
+            {
+              "clientId": "client_reader",
+              "name": "Firefox on Android",
+              "addedAt": "2026-09-02T09:00:00Z",
+              "lastSeenAt": "2026-12-21T06:30:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_desktop"
+            },
+            {
+              "clientId": "client_phone",
+              "name": "Safari on iPhone",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            },
+            {
+              "clientId": "client_tablet",
+              "name": "Chrome on Android",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_phone"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "make-3-7c1e44b09a2d4f63",
+        "command": {
+          "type": "makeDeviceLink"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "make-3-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "deviceLinkMade",
+          "linkId": "link_4",
+          "code": "EEEEEEEEEEEEEEEEEEEEEE",
+          "endsAt": "2026-12-21T07:50:00Z",
+          "address": "https://lab.example.ts.net"
+        }
+      }
+    },
+    {
+      "step": "disconnect"
+    },
+    {
+      "step": "connect"
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "hello-2-7c1e44b09a2d4f63",
+        "command": {
+          "type": "hello",
+          "contractVersion": 4
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "hello-2-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "welcome",
+          "contractVersion": 4,
+          "oldestContractVersion": 2,
+          "clientId": "client_web_1"
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "state-2-7c1e44b09a2d4f63",
+        "command": {
+          "type": "readState"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "state-2-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "stateRead",
+          "position": "808",
+          "space": {
+            "name": "Lume"
+          },
+          "owner": "p_owner",
+          "bots": [
+            {
+              "botId": "bot_bento",
+              "name": "Bento",
+              "role": "Keeps the release green",
+              "look": {
+                "shape": "cat",
+                "color": "peach",
+                "eyes": "sparkle",
+                "mouth": "double",
+                "cheek": "freckles",
+                "temperament": "calm"
+              },
+              "pinned": false,
+              "activity": "idle"
+            }
+          ],
+          "channels": [
+            {
+              "channelId": "ch_bento",
+              "name": null,
+              "botIds": [
+                "bot_bento"
+              ],
+              "unread": 0,
+              "readUpTo": "m_1",
+              "lastMessage": {
+                "messageId": "m_1",
+                "author": {
+                  "kind": "person",
+                  "personId": "p_owner"
+                },
+                "sentAt": "2026-12-21T07:40:00Z",
+                "text": "Can you fix the HEIC test?"
+              }
+            }
+          ],
+          "requests": [],
+          "away": null,
+          "spaceFull": false,
+          "devices": [
+            {
+              "clientId": "client_web_1",
+              "name": "Firefox on Linux",
+              "addedAt": "2026-09-01T07:00:00Z",
+              "lastSeenAt": "2026-12-21T07:40:00Z",
+              "way": "thisComputer",
+              "noticed": true
+            },
+            {
+              "clientId": "client_desktop",
+              "name": "Chrome on Windows",
+              "addedAt": "2026-09-01T07:10:00Z",
+              "lastSeenAt": "2026-09-22T06:40:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            },
+            {
+              "clientId": "client_reader",
+              "name": "Firefox on Android",
+              "addedAt": "2026-09-02T09:00:00Z",
+              "lastSeenAt": "2026-12-21T06:30:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_desktop"
+            },
+            {
+              "clientId": "client_phone",
+              "name": "Safari on iPhone",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            },
+            {
+              "clientId": "client_tablet",
+              "name": "Chrome on Android",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_phone"
+            }
+          ],
+          "openLinkId": "link_4"
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "end-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "endDeviceLink",
+          "linkId": "link_4"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "end-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "commandAccepted",
+          "alreadyApplied": false
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "809",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "deviceLinkEnded",
+          "linkId": "link_4",
+          "ending": {
+            "how": "cancelled"
+          }
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "make-4-7c1e44b09a2d4f63",
+        "command": {
+          "type": "makeDeviceLink"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "make-4-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "deviceLinkMade",
+          "linkId": "link_5",
+          "code": "FFFFFFFFFFFFFFFFFFFFFF",
+          "endsAt": "2026-12-21T07:50:00Z",
+          "address": "https://lab.example.ts.net"
+        }
+      }
+    },
+    {
+      "step": "disconnect"
+    },
+    {
+      "step": "connect"
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "hello-3-7c1e44b09a2d4f63",
+        "command": {
+          "type": "hello",
+          "contractVersion": 4
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "hello-3-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "welcome",
+          "contractVersion": 4,
+          "oldestContractVersion": 2,
+          "clientId": "client_web_1"
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "state-3-7c1e44b09a2d4f63",
+        "command": {
+          "type": "readState"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "state-3-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "stateRead",
+          "position": "809",
+          "space": {
+            "name": "Lume"
+          },
+          "owner": "p_owner",
+          "bots": [
+            {
+              "botId": "bot_bento",
+              "name": "Bento",
+              "role": "Keeps the release green",
+              "look": {
+                "shape": "cat",
+                "color": "peach",
+                "eyes": "sparkle",
+                "mouth": "double",
+                "cheek": "freckles",
+                "temperament": "calm"
+              },
+              "pinned": false,
+              "activity": "idle"
+            }
+          ],
+          "channels": [
+            {
+              "channelId": "ch_bento",
+              "name": null,
+              "botIds": [
+                "bot_bento"
+              ],
+              "unread": 0,
+              "readUpTo": "m_1",
+              "lastMessage": {
+                "messageId": "m_1",
+                "author": {
+                  "kind": "person",
+                  "personId": "p_owner"
+                },
+                "sentAt": "2026-12-21T07:40:00Z",
+                "text": "Can you fix the HEIC test?"
+              }
+            }
+          ],
+          "requests": [],
+          "away": null,
+          "spaceFull": false,
+          "devices": [
+            {
+              "clientId": "client_web_1",
+              "name": "Firefox on Linux",
+              "addedAt": "2026-09-01T07:00:00Z",
+              "lastSeenAt": "2026-12-21T07:40:00Z",
+              "way": "thisComputer",
+              "noticed": true
+            },
+            {
+              "clientId": "client_desktop",
+              "name": "Chrome on Windows",
+              "addedAt": "2026-09-01T07:10:00Z",
+              "lastSeenAt": "2026-09-22T06:40:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            },
+            {
+              "clientId": "client_reader",
+              "name": "Firefox on Android",
+              "addedAt": "2026-09-02T09:00:00Z",
+              "lastSeenAt": "2026-12-21T06:30:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_desktop"
+            },
+            {
+              "clientId": "client_phone",
+              "name": "Safari on iPhone",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            },
+            {
+              "clientId": "client_tablet",
+              "name": "Chrome on Android",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_phone"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "remove-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "removeDevice",
+          "clientId": "client_phone"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "remove-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "devicesRemoved",
+          "clientIds": [
+            "client_phone"
+          ]
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "810",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "devicesChanged",
+          "devices": [
+            {
+              "clientId": "client_web_1",
+              "name": "Firefox on Linux",
+              "addedAt": "2026-09-01T07:00:00Z",
+              "lastSeenAt": "2026-12-21T07:40:00Z",
+              "way": "thisComputer",
+              "noticed": true
+            },
+            {
+              "clientId": "client_desktop",
+              "name": "Chrome on Windows",
+              "addedAt": "2026-09-01T07:10:00Z",
+              "lastSeenAt": "2026-09-22T06:40:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            },
+            {
+              "clientId": "client_reader",
+              "name": "Firefox on Android",
+              "addedAt": "2026-09-02T09:00:00Z",
+              "lastSeenAt": "2026-12-21T06:30:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_desktop"
+            },
+            {
+              "clientId": "client_tablet",
+              "name": "Chrome on Android",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "remove-2-7c1e44b09a2d4f63",
+        "command": {
+          "type": "removeDevice",
+          "clientId": "client_phone"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "remove-2-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "commandAccepted",
+          "alreadyApplied": true
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "811",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "devicesChanged",
+          "devices": [
+            {
+              "clientId": "client_web_1",
+              "name": "Firefox on Linux",
+              "addedAt": "2026-09-01T07:00:00Z",
+              "lastSeenAt": "2026-12-21T07:40:00Z",
+              "way": "thisComputer",
+              "noticed": true
+            },
+            {
+              "clientId": "client_reader",
+              "name": "Firefox on Android",
+              "addedAt": "2026-09-02T09:00:00Z",
+              "lastSeenAt": "2026-12-21T06:30:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            },
+            {
+              "clientId": "client_tablet",
+              "name": "Chrome on Android",
+              "addedAt": "2026-12-21T07:45:00Z",
+              "lastSeenAt": "2026-12-21T07:45:00Z",
+              "way": "network",
+              "noticed": true,
+              "addedBy": "client_web_1"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "expected": {
+    "clientId": "client_web_1",
+    "position": "811",
+    "ignored": 0,
+    "stale": [],
+    "bots": {
+      "bot_bento": "idle"
+    },
+    "channels": {
+      "ch_bento": {
+        "unread": 0,
+        "readUpTo": "m_1",
+        "lastMessageId": "m_1",
+        "page": null,
+        "ended": null
+      }
+    },
+    "requests": [],
+    "spaceFull": false,
+    "liveness": {
+      "pings": 0,
+      "givenUp": 0
+    },
+    "away": null,
+    "devices": [
+      {
+        "clientId": "client_web_1",
+        "name": "Firefox on Linux",
+        "addedAt": "2026-09-01T07:00:00Z",
+        "lastSeenAt": "2026-12-21T07:40:00Z",
+        "way": "thisComputer",
+        "noticed": true
+      },
+      {
+        "clientId": "client_reader",
+        "name": "Firefox on Android",
+        "addedAt": "2026-09-02T09:00:00Z",
+        "lastSeenAt": "2026-12-21T06:30:00Z",
+        "way": "network",
+        "noticed": true,
+        "addedBy": "client_web_1"
+      },
+      {
+        "clientId": "client_tablet",
+        "name": "Chrome on Android",
+        "addedAt": "2026-12-21T07:45:00Z",
+        "lastSeenAt": "2026-12-21T07:45:00Z",
+        "way": "network",
+        "noticed": true,
+        "addedBy": "client_web_1"
+      }
+    ],
+    "links": {
+      "link_1": "used client_phone",
+      "link_2": "replaced",
+      "link_4": "cancelled",
+      "link_5": "over"
+    },
+    "commands": {
+      "hello-1-7c1e44b09a2d4f63": "answered",
+      "state-1-7c1e44b09a2d4f63": "answered",
+      "make-1-7c1e44b09a2d4f63": "answered",
+      "notice-1-7c1e44b09a2d4f63": "accepted",
+      "make-2-7c1e44b09a2d4f63": "answered",
+      "notice-2-7c1e44b09a2d4f63": "accepted",
+      "make-3-7c1e44b09a2d4f63": "answered",
+      "hello-2-7c1e44b09a2d4f63": "answered",
+      "state-2-7c1e44b09a2d4f63": "answered",
+      "end-1-7c1e44b09a2d4f63": "accepted",
+      "make-4-7c1e44b09a2d4f63": "answered",
+      "hello-3-7c1e44b09a2d4f63": "answered",
+      "state-3-7c1e44b09a2d4f63": "answered",
+      "remove-1-7c1e44b09a2d4f63": "answered",
+      "remove-2-7c1e44b09a2d4f63": "alreadyApplied"
+    }
+  }
+}

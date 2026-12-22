@@ -123,7 +123,7 @@ fn an_unknown_event_kind_keeps_what_arrived() {
     let Event::Unknown(kept) = &env.event else {
         panic!("{env:?}")
     };
-    assert_eq!(Value::Object(kept.clone()), raw);
+    assert_eq!(Value::Object(kept.0.clone()), raw);
     assert_eq!(encode(&env)["event"], raw);
 }
 
@@ -136,7 +136,7 @@ fn an_unknown_command_kind_keeps_what_arrived() {
     let Command::Unknown(kept) = &env.command else {
         panic!("{env:?}")
     };
-    assert_eq!(Value::Object(kept.clone()), raw);
+    assert_eq!(Value::Object(kept.0.clone()), raw);
     assert_eq!(encode(&env)["command"], raw);
 }
 
@@ -154,7 +154,7 @@ fn an_unknown_member_of_a_nested_union_keeps_what_arrived() {
     let TaskState::Unknown(kept) = &changed.state else {
         panic!("{changed:?}")
     };
-    assert_eq!(Value::Object(kept.clone()), state);
+    assert_eq!(Value::Object(kept.0.clone()), state);
     assert_eq!(encode(&event)["state"], state);
 
     let author = json!({ "kind": "x-unknown-author", "deviceId": "d_1" });
@@ -162,7 +162,7 @@ fn an_unknown_member_of_a_nested_union_keeps_what_arrived() {
     let Event::MessageAdded(m) = &event else {
         panic!("{event:?}")
     };
-    assert!(matches!(&m.author, Author::Unknown(kept) if Value::Object(kept.clone()) == author));
+    assert!(matches!(&m.author, Author::Unknown(kept) if Value::Object(kept.0.clone()) == author));
 }
 
 #[test]
@@ -325,8 +325,8 @@ fn the_schema_reads_only_an_unknown_tag_as_unknown() {
         );
     }
     assert_eq!(
-        unions, 8,
-        "Command, Event, Reply, Author, TaskState, RequestDetail, RequestReply, Resolution"
+        unions, 9,
+        "Command, Event, Reply, Author, TaskState, RequestDetail, RequestReply, Resolution, DeviceLinkEnding"
     );
 }
 
@@ -478,24 +478,25 @@ fn an_approval_carries_the_token_of_a_read() {
     );
     let shortest = &token[..22];
     let longest = "A-_z".repeat(32);
-    for good in [shortest, longest.as_str()] {
+    for (i, good) in [shortest, longest.as_str()].into_iter().enumerate() {
         let taken = answer(&format!(
             r#"{{"answer":"approveOnce","approvalToken":"{good}"}}"#
         ));
-        assert!(taken.is_ok(), "{good}: {taken:?}");
+        assert!(taken.is_ok(), "good token {i}: {taken:?}");
     }
     let too_long = "A".repeat(129);
-    for bad in [
+    let bad = [
         &token[..21],
         too_long.as_str(),
         "Qm90UmVxdWVzdFRva2VuMDAx=",
         "Qm90UmVxdWVzdFRva2VuMDA+",
         "Qm90UmVxdWVzdFRva2VuMDAé",
-    ] {
+    ];
+    for (i, bad) in bad.into_iter().enumerate() {
         let refused = answer(&format!(
             r#"{{"answer":"approveOnce","approvalToken":"{bad}"}}"#
         ));
-        assert!(refused.is_err(), "{bad} was taken");
+        assert!(refused.is_err(), "bad token {i} was taken");
     }
 }
 

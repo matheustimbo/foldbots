@@ -1,77 +1,100 @@
 #!/usr/bin/env node
-// Writes the CSS custom properties and text style classes of design/tokens.json.
-// Usage: node design/tokens2css.mjs <tokens.json> <out.css> [--check]
+// Writes the CSS custom properties and text style classes of design/tokens.json. The bots' colours
+// are the paints of the package that draws their faces, so a face and its conversation cannot differ.
+// Usage: node design/tokens2css.mjs <tokens.json> <geometry.json> <out.css> [--check]
 // With --check it writes nothing and fails when <out.css> differs from what it would write.
 import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const kebab = (name) => name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
-const px = (n) => `${n}px`;
 /** Text sizes follow the reader's default font size: 16 px is 1rem. */
 const rem = (n) => `${n / 16}rem`;
-const visible = (entries) => entries.filter(([k]) => !k.startsWith("$"));
+const visible = (object) => Object.entries(object).filter(([k]) => !k.startsWith("$"));
+const mapped = (object, f) => Object.fromEntries(visible(object).map(([k, v]) => [k, f(v)]));
 
-/** The request balloon behind a bot's words: `mix` of the bot's color over `background`, per channel. */
-export function balloon(botHex, backgroundHex, mix) {
+/** `from` led towards `to` by `by`, per channel. */
+function mix(from, to, by) {
   const channels = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-  const bot = channels(botHex);
-  const bg = channels(backgroundHex);
-  return `#${bot.map((c, i) => Math.round(mix * c + (1 - mix) * bg[i]).toString(16).padStart(2, "0").toUpperCase()).join("")}`;
+  const target = channels(to);
+  return `#${channels(from).map((c, i) => Math.round(c + (target[i] - c) * by).toString(16).padStart(2, "0").toUpperCase()).join("")}`;
 }
 
-export function tokensToCss(tokens) {
-  const vars = [];
-  for (const [name, value] of visible(Object.entries(tokens.color))) vars.push([`color-${kebab(name)}`, value]);
-  for (const [name, value] of Object.entries(tokens.bot.colors)) {
-    vars.push([`bot-${kebab(name)}`, value]);
-    vars.push([`bot-${kebab(name)}-balloon`, balloon(value, tokens.color.background, tokens.bot.balloonMix)]);
-  }
-  vars.push(["font-sans", `"${tokens.font.sans}", "${tokens.font.sans} Variable", system-ui, sans-serif`]);
-  vars.push(["font-mono", `"${tokens.font.mono}", "${tokens.font.mono} Variable", ui-monospace, monospace`]);
-  vars.push(["line-height", String(tokens.font.lineHeight)]);
-  for (const [name, value] of visible(Object.entries(tokens.radius))) vars.push([`radius-${kebab(name)}`, px(value)]);
-  for (const [name, value] of visible(Object.entries(tokens.size))) {
-    vars.push([`size-${kebab(name)}`, name === "iconStroke" ? String(value) : px(value)]);
-  }
-  for (const [name, value] of visible(Object.entries(tokens.avatar))) vars.push([`avatar-${kebab(name)}`, px(value)]);
-  vars.push(["balloon-tip-width", px(tokens.balloonTip.width)]);
-  vars.push(["balloon-tip-height", px(tokens.balloonTip.height)]);
-  for (const side of ["left", "up"]) {
-    const tip = tokens.balloonTip[side];
-    vars.push([`balloon-tip-${side}-x`, px(tip.x)]);
-    vars.push([`balloon-tip-${side}-y`, px(tip.y)]);
-    vars.push([`balloon-tip-${side}-path`, `path("${tip.path}")`]);
-  }
-  for (const [name, [a, b, c, d]] of Object.entries(tokens.motion.curve)) vars.push([`curve-${kebab(name)}`, `cubic-bezier(${a}, ${b}, ${c}, ${d})`]);
-  vars.push(["motion-state-close", `${tokens.motion.stateCloseMs}ms`]);
-  vars.push(["motion-state-reopen", `${tokens.motion.stateReopenMs}ms`]);
-
-  const classes = [];
-  for (const [name, style] of visible(Object.entries(tokens.text))) {
-    if (style.size < tokens.font.minimumSize) throw new Error(`text.${name}: size ${style.size} is below the minimum ${tokens.font.minimumSize}`);
-    const tracking = style.family === "sans" && style.size >= tokens.font.titleTrackingFrom ? tokens.font.titleTracking : 0;
-    const lineHeight = style.lineStep === undefined ? `var(--fb-line-height)` : rem(style.lineStep);
-    classes.push(
-      `.fb-text-${kebab(name)} {\n` +
-        `  font-family: var(--fb-font-${style.family});\n` +
-        `  font-size: ${rem(style.size)};\n` +
-        `  font-weight: ${style.weight};\n` +
-        `  line-height: ${lineHeight};\n` +
-        `  letter-spacing: ${tracking === 0 ? "0" : px(tracking)};\n` +
-        `}`,
+/** Every colour of a theme: the fixed ones, and those of each bot's and of a channel's row and conversation. */
+export function coloursOf(tokens, paints, theme) {
+  const { color, row, channelRow, talk, channelTalk } = tokens.themes[theme];
+  const { names: soft, by: softened } = tokens.softPaints;
+  const forBot = (rules) =>
+    Object.fromEntries(
+      Object.entries(paints).map(([name, bot]) => {
+        const hex = (value) => (value === "bot" ? bot : value);
+        return [name, mapped(rules, (rule) => (typeof rule === "string" ? hex(rule) : mix(hex(rule.from), hex(rule.to), rule.by * (rule.soft && soft.includes(name) ? softened : 1))))];
+      }),
     );
-  }
+  return { color, rows: { ...forBot(row), channel: channelRow }, talks: { ...forBot(talk), channel: channelTalk } };
+}
 
+const declarations = (prefix, values) => Object.entries(values).map(([k, v]) => `--fb-${prefix}${kebab(k)}: ${v};`);
+
+/** A theme's rules. `root` selects the page in that theme. Colours that no bot changes are written once. */
+function themeRules(tokens, paints, theme, root) {
+  const { color, rows, talks } = coloursOf(tokens, paints, theme);
+  const rule = (selector, lines) => `${selector} {\n${lines.map((l) => `  ${l}`).join("\n")}\n}`;
+  const perBot = (attribute, prefix, of) => {
+    const groups = new Map();
+    for (const [name, values] of Object.entries(of)) {
+      const body = declarations(prefix, values);
+      const key = body.join();
+      groups.set(key, { body, names: [...(groups.get(key)?.names ?? []), name] });
+    }
+    return [...groups.values()].map(({ body, names }) => rule(names.map((n) => `${root} [${attribute}="${n}"]`).join(",\n"), body));
+  };
+  return [
+    rule(root, [`color-scheme: only ${theme === "light" ? "light" : "dark"};`, ...declarations("color-", color)]),
+    ...perBot("data-bot", "row-", rows),
+    ...perBot("data-talk", "talk-", talks),
+  ].join("\n\n");
+}
+
+const inMedia = (query, css) => `@media (${query}) {\n${css.replace(/^(?=.)/gm, "  ")}\n}`;
+
+export function tokensToCss(tokens, paints) {
+  const shared = [
+    ...Object.entries(paints).map(([name, hex]) => `--fb-bot-${kebab(name)}: ${hex};`),
+    ...visible(tokens.sign).map(([name, hex]) => `--fb-sign-${kebab(name)}: ${hex};`),
+    `--fb-font-sans: "${tokens.font.sans}", system-ui, sans-serif;`,
+    `--fb-font-letter: "${tokens.font.letter}", "${tokens.font.sans}", system-ui, sans-serif;`,
+    `--fb-font-mono: "${tokens.font.mono}", "${tokens.font.mono} Variable", ui-monospace, monospace;`,
+    ...visible(tokens.size).map(([name, value]) => `--fb-size-${kebab(name)}: ${value}px;`),
+  ];
+  const classes = visible(tokens.text).map(([name, { family, size, line, weight, tracking = 0 }]) => {
+    if (size < tokens.font.minimumSize) throw new Error(`text.${name}: size ${size} is below the minimum ${tokens.font.minimumSize}`);
+    return (
+      `.fb-text-${kebab(name)} {\n` +
+      `  font-family: var(--fb-font-${family});\n` +
+      `  font-size: ${rem(size)};\n` +
+      `  font-weight: ${weight};\n` +
+      `  line-height: ${rem(line)};\n` +
+      `  letter-spacing: ${tracking === 0 ? "0" : `${tracking}em`};\n` +
+      `}`
+    );
+  });
   return (
-    "/* GENERATED by design/tokens2css.mjs from design/tokens.json. Do not edit. Run `pnpm --filter @foldbots/web tokens`. */\n" +
-    `:root {\n${vars.map(([k, v]) => `  --fb-${k}: ${v};`).join("\n")}\n}\n\n` +
-    `${classes.join("\n\n")}\n`
+    "/* GENERATED by design/tokens2css.mjs from design/tokens.json and the paints of packages/foldies. Do not edit. Run `pnpm --filter @foldbots/web tokens`. */\n" +
+    [
+      `:root {\n${shared.map((l) => `  ${l}`).join("\n")}\n}`,
+      themeRules(tokens, paints, "dark", ":root"),
+      inMedia("prefers-color-scheme: dark", themeRules(tokens, paints, "blue", ':root[data-dark="blue"]')),
+      inMedia("prefers-color-scheme: light", themeRules(tokens, paints, "light", ":root")),
+      ...classes,
+    ].join("\n\n") +
+    "\n"
   );
 }
 
-function main([source, out, flag]) {
-  if (!source || !out) throw new Error("usage: tokens2css.mjs <tokens.json> <out.css> [--check]");
-  const css = tokensToCss(JSON.parse(readFileSync(source, "utf8")));
+function main([source, geometry, out, flag]) {
+  if (!source || !geometry || !out) throw new Error("usage: tokens2css.mjs <tokens.json> <geometry.json> <out.css> [--check]");
+  const read = (path) => JSON.parse(readFileSync(path, "utf8"));
+  const css = tokensToCss(read(source), read(geometry).paints);
   if (flag === "--check") {
     let current = "";
     try {

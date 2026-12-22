@@ -21,6 +21,10 @@ client-contract = { path = "../client-contract" }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4"
 hmac = "0.13"
+hyper = { version = "1.13.1", features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", features = ["tokio"] }
+private-socket = { path = "../private-socket" }
+qrcodegen = "1.8"
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 serde = { version = "1.0.230", features = ["derive"] }
@@ -32,7 +36,11 @@ tokio = { version = "1.54.2", features = ["rt-multi-thread", "io-util", "macros"
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 uuid = { version = "1.29.3", features = ["v4"] }
 
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+socket2 = { version = "0.6.7", features = ["all"] }
+
 [dev-dependencies]
 tempfile = "3.27.0"
+socket2 = { version = "0.6.7", features = ["all"] }
 tokio = { version = "1.54.2", features = ["process", "test-util"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake"] }

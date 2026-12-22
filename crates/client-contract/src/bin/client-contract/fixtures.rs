@@ -1,11 +1,12 @@
 //! The fixture set: one envelope per case the wire must carry, as the current contract writes it.
 //! `write` records it under `golden/v<CONTRACT_VERSION>/`.
 
+mod devices;
 mod screens;
 
 use client_contract::bounds::{EMOJI_MAX, REACTIONS_MAX};
 use client_contract::*;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -71,11 +72,16 @@ impl Case {
     }
 }
 
+/// What a fixture is: a frame's envelope, or a body that travels over HTTP, which has none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Envelope {
     Command,
     Event,
     Reply,
+    PairRequest,
+    SessionRequest,
+    PairAnswer,
+    EntryRefused,
 }
 
 impl Envelope {
@@ -84,6 +90,10 @@ impl Envelope {
             Envelope::Command => "command",
             Envelope::Event => "event",
             Envelope::Reply => "reply",
+            Envelope::PairRequest => "pairRequest",
+            Envelope::SessionRequest => "sessionRequest",
+            Envelope::PairAnswer => "pairAnswer",
+            Envelope::EntryRefused => "entryRefused",
         }
     }
 }
@@ -332,6 +342,7 @@ pub fn all() -> Vec<Fixture> {
     ]
     .into_iter()
     .chain(screens::all())
+    .chain(devices::all())
     .collect()
 }
 
@@ -418,9 +429,9 @@ fn reactions<const N: usize>(
     TextMap::new(BTreeMap::from(entries)).unwrap_or_else(|e| panic!("{e}"))
 }
 
-pub fn raw(value: Value) -> Map<String, Value> {
+pub fn raw(value: Value) -> UnknownMember {
     match value {
-        Value::Object(fields) => fields,
+        Value::Object(fields) => UnknownMember(fields),
         other => panic!("an unknown member is an object, got {other}"),
     }
 }

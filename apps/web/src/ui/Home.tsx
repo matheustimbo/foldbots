@@ -1,207 +1,518 @@
-// Home: the notice after time away, the pinned bots, the requests that wait for the owner, and the
-// other conversations, the one with the newest message first.
-import type { AwayNotice, Bot, Channel, ChannelId, RequestSummary } from "@foldbots/client-contract";
-import { useId, useRef, useState } from "react";
-import { botById, channelById, type ClientState } from "../core/model.ts";
+// The home: one list, grouped by what each conversation needs of the owner. A row is a sign only:
+// what a bot asks is answered in its conversation.
+import type { AwayNotice, Bot, Channel, ChannelId, Timestamp } from "@foldbots/client-contract";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
+import { botById, type ClientState } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
+import { chooseDark, darkChoice, subscribeDark, type Dark } from "../theme/theme.ts";
 import { Avatar } from "./Avatar.tsx";
-import { channelName, channelOfBot, directBot } from "./channels.ts";
+import { ChannelFaces } from "./ChannelFaces.tsx";
+import { channelName, directBot } from "./channels.ts";
 import { useClient } from "./client-context.ts";
+import { Aloud } from "./Confirm.tsx";
+import { useConfirm } from "./confirming.ts";
+import { colorOf, faceOf } from "./face.ts";
+import { groupsOf, namesOf, type TalkRow, type WaitingRow, type WorkingRow } from "./groups.ts";
 import { Icon } from "./Icon.tsx";
-import { RequestRow, UnreadBadge } from "./Request.tsx";
-import { Said, isolate } from "./text.tsx";
-import { shortTime } from "./time.ts";
-import { awayText } from "./words.ts";
+import { NewRequest, Places } from "./Places.tsx";
+import { Ring, Sign } from "./Sign.tsx";
+import { BotName, Said, calledBy, inFull, isolate } from "./text.tsx";
+import { agoTime, shortTime, useNow } from "./time.ts";
+import { activityText, awayText, refusalText } from "./words.ts";
 
-export function Home({ state, wide, openChannel, onOpen }: { state: ClientState; wide: boolean; openChannel: ChannelId | null; onOpen: (channelId: ChannelId) => void }) {
+type Group = "waiting" | "working" | "talks";
+
+/** What the home comes back to, after a conversation took its place. */
+export interface HomeMemory {
+  readonly open: Readonly<Record<Group, boolean>>;
+  readonly scroll: number;
+  /** The conversation the owner went to from here. */
+  readonly from: ChannelId | null;
+}
+
+export const freshHome: HomeMemory = { open: { waiting: true, working: false, talks: true }, scroll: 0, from: null };
+
+/** How long the notice that a place does not exist stays, in ms. */
+const NOTICE_MS = 5000;
+/** The owner is past the start of a group when this far below it, in px. */
+const PAST_SLACK = 4;
+
+export interface HomeProps {
+  state: ClientState;
+  /** The places and the new request are at the side, not at the foot. */
+  side: boolean;
+  /** Beside the list. Null when nothing is open there, or when there is no room for it. */
+  openChannel: ChannelId | null;
+  memory: HomeMemory;
+  onMemory: (memory: HomeMemory) => void;
+  onOpen: (channelId: ChannelId) => void;
+  /** What the app says above everything, such as a lost connection. */
+  notice: ReactNode;
+}
+
+export function Home({ state, side, openChannel, memory, onMemory, onOpen, notice }: HomeProps) {
   const client = useClient();
-  const [query, setQuery] = useState("");
-  const searchId = useId();
+  const now = useNow();
+  const [query, setQuery] = useState<string | null>(null);
+  const [missing, setMissing] = useState<string | null>(null);
   const title = useRef<HTMLElement>(null);
-  const wanted = query.replace(/^@/, "").trim().toLocaleLowerCase(t.locale);
-  const match = (name: string) => name.toLocaleLowerCase(t.locale).includes(wanted);
+  const searchButton = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
 
-  const pinned = state.bots.filter((b) => b.pinned && match(b.name));
-  const waiting = waitingRows(state).filter((w) => match(w.bot.name));
-  const waitingCount = waiting.reduce((n, w) => n + w.requests.length, 0);
-  const waits = new Set(waitingRows(state).map((w) => w.channel.channelId));
-  const recent = state.recent.flatMap((id) => {
-    const channel = channelById(state, id);
-    if (channel === undefined || waits.has(id)) return [];
-    const name = channelName(state, channel);
-    return match(name) ? [{ channel, name, bot: directBot(state, channel) }] : [];
-  });
-  const unread = state.channels.reduce((sum, c) => sum + c.unread, 0);
-  const selected = (id: ChannelId) => (wide && id === openChannel ? "page" : undefined);
+  const [arrived] = useState(memory);
+  useLayoutEffect(() => {
+    if (list.current === null) return;
+    list.current.scrollTop = arrived.scroll;
+    // A conversation the owner answered may have gone to a closed group, with no row to come back to.
+    if (arrived.from !== null) (rowOf(list.current, arrived.from) ?? title.current)?.focus({ preventScroll: true });
+  }, [arrived]);
+  useEffect(() => {
+    if (missing === null) return;
+    const timer = setTimeout(() => setMissing(null), NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [missing]);
+
+  const wanted = (query ?? "").replace(/^[@#]/, "").trim().toLocaleLowerCase(t.locale);
+  const match = ({ bot, channel }: { bot: Bot | undefined; channel: Channel }) =>
+    [bot?.job, bot?.name, channel.name].some((name) => (name ?? "").toLocaleLowerCase(t.locale).includes(wanted));
+  const all = groupsOf(state);
+  const waiting = all.waiting.filter(match);
+  const working = all.working.filter(match);
+  const talks = all.talks.filter(match);
+
+  const closeSearch = () => {
+    setQuery(null);
+    requestAnimationFrame(() => searchButton.current?.focus());
+  };
+  const open = (channelId: ChannelId) => {
+    onMemory({ ...memory, scroll: list.current?.scrollTop ?? 0, from: channelId });
+    onOpen(channelId);
+  };
+  const toggle = (group: Group) => {
+    const box = list.current;
+    const rows = box?.querySelector<HTMLElement>(`[data-rows="${group}"]`);
+    if (memory.open[group]) {
+      // Its name is pinned while its rows pass under it: the first tap goes back to its start.
+      const start = box && rows ? startOf(box, rows) : 0;
+      if (box && box.scrollTop > start + PAST_SLACK) scrollTo(box, start);
+      else onMemory({ ...memory, open: { ...memory.open, [group]: false } });
+      return;
+    }
+    onMemory({ ...memory, open: { ...memory.open, [group]: true } });
+    requestAnimationFrame(() => {
+      const opened = box?.querySelector<HTMLElement>(`[data-rows="${group}"]`);
+      if (box && opened && opened.offsetTop + opened.offsetHeight > box.scrollTop + box.clientHeight) scrollTo(box, startOf(box, opened));
+    });
+  };
+
+  const section = (group: Group, name: string, count: number | null, inside: string, rows: ReactNode) => (
+    <GroupOfRows key={group} group={group} name={name} count={count} inside={inside} open={memory.open[group] || wanted !== ""} onToggle={() => toggle(group)}>
+      {rows}
+    </GroupOfRows>
+  );
+  const selected = (channelId: ChannelId) => channelId === openChannel;
 
   return (
-    <div className="home">
-      <header className="home-top">
-        <span className="space-mark" aria-hidden="true" />
-        <Said as="h1" ref={title} tabIndex={-1} className="fb-text-space-name">
-          {state.space?.name}
-        </Said>
+    <>
+      <header className="top">
+        {query === null ? (
+          <>
+            <Said as="h1" ref={title} tabIndex={-1} className="top-name fb-text-space ellipsis">
+              {state.space?.name}
+            </Said>
+            <button type="button" ref={searchButton} className="icon-button" aria-label={t.home.openSearch} onClick={() => setQuery("")}>
+              <Icon name="search" size={22} />
+            </button>
+          </>
+        ) : (
+          <search
+            className="search"
+            onKeyDown={(e) => {
+              if (e.key !== "Escape") return;
+              e.preventDefault();
+              e.stopPropagation();
+              closeSearch();
+            }}
+          >
+            <Said as="h1" className="visually-hidden">
+              {state.space?.name}
+            </Said>
+            <Icon name="search" size={20} />
+            <input
+              type="search"
+              className="fb-text-body"
+              aria-label={t.home.search}
+              placeholder={t.home.search}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              autoComplete="off"
+              autoFocus
+            />
+            <button type="button" className="icon-button" aria-label={t.home.closeSearch} onClick={closeSearch}>
+              <Icon name="close" size={22} />
+            </button>
+          </search>
+        )}
+        {side && <NewRequest onMissing={setMissing} />}
       </header>
 
-      {/* A desktop says it in the conversation beside this list. */}
-      {!wide && state.spaceFull === true && (
-        <p className="fb-text-small support" role="status">
-          {t.app.spaceFull}
-        </p>
-      )}
+      <div className="list" ref={list} onKeyDown={walk}>
+        {notice}
+        {state.spaceFull === true && openChannel === null && (
+          <p className="notice fb-text-hint" role="status">
+            {t.app.spaceFull}
+          </p>
+        )}
+        {state.away && !state.away.dismissed && (
+          <Away
+            away={state.away}
+            onDismiss={() => {
+              client.dismissAway();
+              title.current?.focus();
+            }}
+          />
+        )}
 
-      {state.away && !state.away.dismissed && (
-        <Away
-          away={state.away}
-          onDismiss={() => {
-            client.dismissAway();
-            title.current?.focus();
-          }}
-        />
-      )}
+        {all.waiting.length === 0 && wanted === "" && <p className="none-waiting fb-text-hint">{t.home.noneWaiting}</p>}
+        {waiting.length > 0 &&
+          section(
+            "waiting",
+            t.home.waiting,
+            waiting.length,
+            named(waiting),
+            waiting.map((row) => <Waiting key={`${row.channel.channelId} ${row.bot.botId}`} row={row} state={state} now={now} selected={selected(row.channel.channelId)} onOpen={open} />),
+          )}
+        {working.length > 0 &&
+          section(
+            "working",
+            t.home.working,
+            working.length,
+            [named(working), unreadIn(working)].filter((part) => part !== "").join(", "),
+            working.map((row) => <Working key={row.channel.channelId} row={row} state={state} now={now} selected={selected(row.channel.channelId)} onOpen={open} />),
+          )}
+        {talks.length > 0 &&
+          section(
+            "talks",
+            t.home.talks,
+            null,
+            newsIn(talks),
+            talks.map((row) => <Talk key={row.channel.channelId} row={row} state={state} now={now} selected={selected(row.channel.channelId)} onOpen={open} />),
+          )}
+        {waiting.length + working.length + talks.length === 0 && wanted !== "" && <p className="none-waiting fb-text-hint wraps">{t.home.noMatch(isolate(query ?? ""))}</p>}
 
-      {pinned.length > 0 && (
-        <nav aria-label={t.home.pinned}>
-          <ul className="pinned">
-            {pinned.map((bot) => {
-              const channel = channelOfBot(state, bot.botId);
-              return (
-                <li key={bot.botId}>
-                  <button
-                    type="button"
-                    className="pinned-bot"
-                    disabled={channel === undefined}
-                    onClick={() => channel && onOpen(channel.channelId)}
-                    aria-label={t.home.open(bot.name)}
-                  >
-                    <Avatar bot={bot} size={wide ? 78 : 102} />
-                    <span className="pinned-name">
-                      <Said className="fb-text-pinned-name">{bot.name}</Said>
-                      <UnreadBadge count={channel?.unread ?? 0} />
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </nav>
-      )}
-
-      {waiting.length > 0 && (
-        <section className="home-section" aria-labelledby={`${searchId}-waiting`}>
-          <div className="section-head">
-            <h2 id={`${searchId}-waiting`} className="fb-text-section">
-              {t.home.waiting}
-            </h2>
-            <span className="fb-text-meta accent">{t.home.requestCount(waitingCount)}</span>
-          </div>
-          <ul className="request-rows">
-            {waiting.map(({ bot, channel, requests }) => (
-              <RequestRow
-                key={`${channel.channelId} ${bot.botId}`}
-                bot={bot}
-                requests={requests}
-                state={state}
-                unread={channel.unread}
-                selected={selected(channel.channelId) !== undefined}
-                onOpen={() => onOpen(channel.channelId)}
-              />
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {recent.length > 0 && (
-        <section className="home-section" aria-labelledby={`${searchId}-recent`}>
-          <div className="section-head">
-            <h2 id={`${searchId}-recent`} className="fb-text-section">
-              {t.home.recent}
-            </h2>
-            {unread > 0 && <span className="fb-text-meta muted">{t.home.unreadCount(unread)}</span>}
-          </div>
-          <ul className="recent-rows">
-            {recent.map(({ channel, name, bot }) => (
-              <li key={channel.channelId}>
-                <button type="button" className="recent-row" aria-current={selected(channel.channelId)} onClick={() => onOpen(channel.channelId)}>
-                  {bot ? (
-                    <Avatar bot={bot} size={48} />
-                  ) : (
-                    <span className="channel-mark" aria-hidden="true">
-                      <Icon name="hash" />
-                    </span>
-                  )}
-                  <span className="recent-row-text">
-                    <span className="recent-row-top">
-                      <Said className="fb-text-row-name ellipsis">{name}</Said>
-                      <UnreadBadge count={channel.unread} />
-                      {channel.lastMessage && (
-                        <time className="fb-text-meta muted push" dateTime={channel.lastMessage.sentAt}>
-                          {shortTime(channel.lastMessage.sentAt)}
-                        </time>
-                      )}
-                    </span>
-                    <Said className={`fb-text-preview ellipsis ${channel.unread > 0 ? "" : "muted"}`}>{channel.lastMessage?.text}</Said>
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {pinned.length + waiting.length + recent.length === 0 && query !== "" && (
-        <p className="fb-text-support support empty">{t.home.noMatch(isolate(query))}</p>
-      )}
-
-      <div className="search">
-        <label htmlFor={searchId} className="visually-hidden">
-          {t.home.searchLabel}
-        </label>
-        <Icon name="search" />
-        <input
-          id={searchId}
-          type="search"
-          className="fb-text-preview"
-          placeholder={t.home.search}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          autoComplete="off"
-        />
+        <ThemeChoice />
       </div>
-    </div>
+
+      <Places waiting={all.waiting.length} onMissing={setMissing}>
+        {!side && <NewRequest onMissing={setMissing} />}
+      </Places>
+      <p className={missing === null ? "visually-hidden" : "toast fb-text-hint"} role="status">
+        {missing === null ? "" : t.places.notYet(missing)}
+      </p>
+    </>
   );
 }
 
-function Away({ away, onDismiss }: { away: AwayNotice; onDismiss: () => void }) {
+const rowOf = (list: HTMLElement, channelId: ChannelId) => [...list.querySelectorAll<HTMLElement>("[data-channel]")].find((row) => row.dataset.channel === channelId);
+
+const quick = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const scrollTo = (box: HTMLElement, top: number) => box.scrollTo({ top, behavior: quick() ? "auto" : "smooth" });
+
+/** Where `rows` starts under the names pinned above it. */
+function startOf(box: HTMLElement, rows: HTMLElement): number {
+  const heads = [...box.querySelectorAll<HTMLElement>(".group-head")];
+  const own = heads.findIndex((head) => rows.previousElementSibling === head);
+  const pinned = (heads[own]?.offsetHeight ?? 0) + (own > 0 && heads[0]?.dataset.head === "waiting" ? heads[0].offsetHeight : 0);
+  return Math.max(0, rows.offsetTop - pinned);
+}
+
+/** The arrows go from one button of the list to the next. */
+function walk(e: KeyboardEvent<HTMLElement>) {
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !(e.target instanceof HTMLButtonElement)) return;
+  const buttons = [...e.currentTarget.querySelectorAll<HTMLButtonElement>("button")];
+  const at = buttons.indexOf(e.target);
+  const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: buttons.length - 1 }[e.key];
+  if (to === undefined) return;
+  e.preventDefault();
+  buttons[to]?.focus();
+}
+
+const named = (rows: readonly { bot: Bot }[]) => namesOf([...new Map(rows.map(({ bot }) => [bot.botId, isolate(calledBy(bot))])).values()]);
+
+const hasFinished = ({ bot, channel }: TalkRow) => bot?.activity === "done" && channel.unread > 0;
+
+/** "3 novas" in all of them, or nothing. */
+function unreadIn(rows: readonly { channel: Channel }[]): string {
+  const unread = rows.reduce((sum, { channel }) => sum + channel.unread, 0);
+  return unread > 0 ? t.home.newCount(unread) : "";
+}
+
+/** "1 terminou, 3 novas": what the closed group of conversations has to say. */
+function newsIn(talks: readonly TalkRow[]): string {
+  const finished = talks.filter(hasFinished).length;
+  return [finished > 0 ? t.home.finishedCount(finished) : "", unreadIn(talks.filter((row) => !hasFinished(row)))].filter((part) => part !== "").join(", ");
+}
+
+function GroupOfRows({
+  group,
+  name,
+  count,
+  inside,
+  open,
+  onToggle,
+  children,
+}: {
+  group: Group;
+  name: string;
+  count: number | null;
+  /** What it holds, said while it is closed. */
+  inside: string;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  const id = useId();
   return (
-    <div className="away">
+    <section className="group" aria-labelledby={id}>
+      <h2 className="group-head" data-head={group}>
+        <button type="button" className="group-button" aria-expanded={open} onClick={onToggle}>
+          <span id={id} className="group-name fb-text-group">
+            {name}
+          </span>
+          {count !== null && <span className="group-count fb-text-group">{count}</span>}
+          {!open && <span className="group-inside fb-text-situation ellipsis">{inside}</span>}
+          <Icon name={open ? "chevronDown" : "chevronRight"} size={16} stroke={2.4} className="group-arrow" />
+        </button>
+      </h2>
+      {open && (
+        <ul className="rows" data-rows={group}>
+          {children}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+interface RowProps<T> {
+  row: T;
+  state: ClientState;
+  now: Date;
+  selected: boolean;
+  onOpen: (channelId: ChannelId) => void;
+}
+
+function Row({
+  state,
+  channel,
+  bot,
+  selected,
+  quiet = false,
+  hint,
+  sign,
+  under,
+  onOpen,
+}: {
+  state: ClientState;
+  channel: Channel;
+  /** Undefined for a channel: it shows its bots. */
+  bot: Bot | undefined;
+  selected: boolean;
+  /** Nothing happens in it now. */
+  quiet?: boolean;
+  hint: string;
+  sign: ReactNode;
+  /** Below the sign. */
+  under: ReactNode;
+  onOpen: (channelId: ChannelId) => void;
+}) {
+  return (
+    <li>
+      <button
+        type="button"
+        className={quiet ? "row row-quiet" : "row"}
+        data-channel={channel.channelId}
+        data-bot={bot ? colorOf(bot.look) : "channel"}
+        aria-current={selected ? "true" : undefined}
+        onClick={() => onOpen(channel.channelId)}
+      >
+        <span className="row-face">{bot ? <Avatar bot={bot} size={42} /> : <ChannelFaces state={state} channel={channel} />}</span>
+        <span className="row-text">
+          {bot ? <BotName bot={bot} className="row-name fb-text-strong ellipsis" /> : <Said className="row-name fb-text-strong ellipsis">{channelName(state, channel)}</Said>}
+          <Said className="row-hint fb-text-hint ellipsis">{hint}</Said>
+        </span>
+        <span className="row-end fb-text-note">
+          <span>{sign}</span>
+          <span className="row-under">{under}</span>
+        </span>
+      </button>
+    </li>
+  );
+}
+
+/** "3 novas", and in full to a screen reader. */
+function Unread({ count }: { count: number }) {
+  return (
+    <span className="unread">
+      <span aria-hidden="true">{t.home.newCount(count)}</span>
+      <span className="visually-hidden">{t.home.unreadLabel(count)}</span>
+    </span>
+  );
+}
+
+function When({ at, now, ago = false }: { at: Timestamp; now: Date; ago?: boolean }) {
+  return <time dateTime={at}>{ago ? agoTime(at, now) : shortTime(at, now)}</time>;
+}
+
+/** The newest message as the row says it: who wrote it, when that is not the row's own bot. */
+function lastWords(state: ClientState, channel: Channel): string {
+  const last = channel.lastMessage;
+  if (!last) return "";
+  if (last.author.kind === "person") return last.author.personId === state.owner ? t.home.you(last.text) : last.text;
+  if (directBot(state, channel) !== undefined || last.author.kind !== "bot") return last.text;
+  const author = botById(state, last.author.botId);
+  return author === undefined ? last.text : t.conversation.said(calledBy(author), last.text);
+}
+
+function Waiting({ row: { bot, channel, requests }, state, now, selected, onOpen }: RowProps<WaitingRow>) {
+  const [first] = requests;
+  const unread = channel.unread > 0 && <Unread count={channel.unread} />;
+  if (first === undefined) {
+    const last = channel.lastMessage;
+    return (
+      <Row
+        state={state}
+        channel={channel}
+        bot={bot}
+        selected={selected}
+        hint={lastWords(state, channel)}
+        sign={<Sign kind="stopped" />}
+        under={
+          <>
+            {unread}
+            {last && <When at={last.sentAt} now={now} ago />}
+          </>
+        }
+        onOpen={onOpen}
+      />
+    );
+  }
+  const answer = state.answers.get(first.requestId);
+  const asks = directBot(state, channel) === undefined ? t.home.inChannel(channelName(state, channel), inFull(first.summary)) : inFull(first.summary);
+  const hint =
+    answer === undefined ? asks : answer.status === "failed" ? t.request.notAnswered(refusalText(answer.refusal)) : answer.status === "sending" ? t.request.sending : t.request.accepted;
+  return (
+    <Row
+      state={state}
+      channel={channel}
+      bot={bot}
+      selected={selected}
+      hint={hint}
+      sign={bot.activity === "error" ? <Sign kind="stopped" /> : <Sign kind="question">{requests.length > 1 ? t.home.requestCount(requests.length) : undefined}</Sign>}
+      under={
+        <>
+          {unread}
+          <When at={first.openedAt} now={now} ago />
+        </>
+      }
+      onOpen={onOpen}
+    />
+  );
+}
+
+function Working({ row: { bot, channel }, state, now, selected, onOpen }: RowProps<WorkingRow>) {
+  return (
+    <Row
+      state={state}
+      channel={channel}
+      bot={bot}
+      selected={selected}
+      hint={lastWords(state, channel)}
+      sign={<Ring inLine={faceOf(bot.activity) === "rateLimited"}>{activityText(bot.activity)}</Ring>}
+      under={
+        <>
+          {channel.unread > 0 && <Unread count={channel.unread} />}
+          {channel.lastMessage && <When at={channel.lastMessage.sentAt} now={now} />}
+        </>
+      }
+      onOpen={onOpen}
+    />
+  );
+}
+
+function Talk({ row, state, now, selected, onOpen }: RowProps<TalkRow>) {
+  const { bot, channel } = row;
+  const { unread, lastMessage } = channel;
+  const when = lastMessage && <When at={lastMessage.sentAt} now={now} />;
+  const finished = hasFinished(row);
+  const paused = bot?.activity === "paused";
+  return (
+    <Row
+      state={state}
+      channel={channel}
+      bot={bot}
+      selected={selected}
+      quiet
+      hint={lastWords(state, channel)}
+      sign={finished ? <Sign kind="finished" /> : unread > 0 ? <Unread count={unread} /> : paused ? t.activity.paused : when}
+      under={
+        finished ? (
+          <>
+            <Unread count={unread} />
+            {when}
+          </>
+        ) : (
+          (unread > 0 || paused) && when
+        )
+      }
+      onOpen={onOpen}
+    />
+  );
+}
+
+/**
+ * No device shows it again once it is dismissed, so it asks first: beside the cross, where the notice's own text was.
+ * Each text has its room from the start.
+ */
+function Away({ away, onDismiss }: { away: AwayNotice; onDismiss: () => void }) {
+  const { asking, withdrawn, control } = useConfirm(`${away.since} ${awayText(away)}`, onDismiss);
+  return (
+    <div className="notice away">
       <p className="away-text" role="status">
-        <Icon name="moon" size={20} className="away-icon" />
-        <span className="fb-text-away-label">{t.away.since(shortTime(away.since))}</span>
-        <span className="fb-text-support support">{awayText(away)}</span>
+        <span data-shown={asking === null} aria-hidden={asking !== null}>
+          <span className="fb-text-hint-strong">{t.away.since(shortTime(away.since))}</span> <span className="fb-text-hint">{awayText(away)}</span>
+        </span>
+        <span className="danger" data-shown={asking !== null} aria-hidden>
+          <span className="fb-text-hint-strong">{t.confirm.asks(t.away.dismiss)}</span> <span className="fb-text-hint">{t.confirm.awayDoes}</span>
+        </span>
       </p>
-      <button type="button" className="icon-button" onClick={onDismiss} aria-label={t.away.dismiss}>
-        <Icon name="close" size={20} />
+      <Aloud asking={asking} withdrawn={withdrawn} does={t.confirm.awayDoes} />
+      <button type="button" className="icon-button confirm" aria-label={asking ? t.confirm.asks(t.away.dismiss) : t.away.dismiss} {...control}>
+        <Icon name="close" size={18} />
       </button>
     </div>
   );
 }
 
-/**
- * What waits for the owner is what the service holds as open, whatever the owner answered: a
- * request leaves when the service says it ended. One row per bot and channel, the oldest first.
- */
-function waitingRows(state: ClientState): { bot: Bot; channel: Channel; requests: RequestSummary[] }[] {
-  const rows = new Map<string, { bot: Bot; channel: Channel; requests: RequestSummary[] }>();
-  for (const request of state.requests) {
-    const key = `${request.channelId} ${request.botId}`;
-    const row = rows.get(key);
-    if (row) row.requests.push(request);
-    else {
-      const bot = botById(state, request.botId);
-      const channel = channelById(state, request.channelId);
-      if (bot && channel) rows.set(key, { bot, channel, requests: [request] });
-    }
-  }
-  return [...rows.values()];
+const darks: readonly Dark[] = ["dark", "blue"];
+
+/** The one setting this version has: which dark the page uses when the device is dark. */
+function ThemeChoice() {
+  const name = useId();
+  const dark = useSyncExternalStore(subscribeDark, darkChoice);
+  return (
+    <fieldset className="theme-choice" aria-describedby={`${name}-hint`}>
+      <legend className="fb-text-group">{t.theme.label}</legend>
+      <div className="theme-options">
+        {darks.map((choice) => (
+          <label key={choice} className="theme-option fb-text-group">
+            <input type="radio" name={name} checked={dark === choice} onChange={() => chooseDark(choice)} />
+            {t.theme[choice]}
+          </label>
+        ))}
+      </div>
+      <p id={`${name}-hint`} className="fb-text-situation">
+        {t.theme.follows}
+      </p>
+    </fieldset>
+  );
 }

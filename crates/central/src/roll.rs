@@ -1,0 +1,151 @@
+//! What the service holds in memory of its devices and links. The core changes it after each commit.
+//! The door reads it, so a stranger costs the core no job and the disk no read.
+
+use crate::clock::Moment;
+use crate::entry::Carried;
+use crate::limits::Limits;
+use crate::links::{Fate, Hash, Links, Verdict};
+use client_contract::{ClientId, DeviceLinkId, EntryRefusal};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use tokio::sync::Notify;
+
+const MINUTE: i64 = 60_000;
+
+/// A device, as it was authorised once: see `ord` in the schema.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Authorised {
+    pub ord: i64,
+    pub client: ClientId,
+}
+
+/// What a token is good for.
+#[derive(Clone)]
+pub(crate) struct Credential {
+    /// The hash of the key it was given with. A browser sends its cookie to every port of the computer,
+    /// so on the loopback the token counts only with that key.
+    pub key: Hash,
+    pub standing: Standing,
+}
+
+#[derive(Clone)]
+pub(crate) enum Standing {
+    In(Authorised),
+    Removed,
+    Expired,
+}
+
+/// Every credential the service knows, by the hash of its token.
+pub(crate) type Credentials = HashMap<Hash, Credential>;
+
+#[derive(Default)]
+pub(crate) struct Roll {
+    inner: Mutex<Inner>,
+    /// Told when a link may have ended.
+    changed: Notify,
+}
+
+#[derive(Default)]
+struct Inner {
+    links: Links,
+    credentials: Credentials,
+    /// When a wrong code came in the last minute, on the steady clock.
+    wrong: VecDeque<i64>,
+}
+
+impl Roll {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn links(&self) -> Links {
+        self.lock().links.clone()
+    }
+
+    /// Takes what a commit changed.
+    pub fn publish(&self, links: Option<Links>, credentials: Option<Credentials>) {
+        let mut inner = self.lock();
+        if let Some(credentials) = credentials {
+            inner.credentials = credentials;
+        }
+        if let Some(links) = links {
+            inner.links = links;
+            drop(inner);
+            self.changed.notify_waiters();
+        }
+    }
+
+    /// Whom a token with this hash belongs to, when it comes with its key.
+    fn whose(&self, token: &Hash, key: &Hash) -> Result<Authorised, EntryRefusal> {
+        match self.lock().credentials.get(token) {
+            Some(known) if known.key == *key => match &known.standing {
+                Standing::In(device) => Ok(device.clone()),
+                Standing::Removed => Err(EntryRefusal::DeviceRemoved),
+                Standing::Expired => Err(EntryRefusal::DeviceExpired),
+            },
+            _ => Err(EntryRefusal::NotPaired),
+        }
+    }
+
+    /// The first of these that is good with this key, or why none is: what the service knows of one says
+    /// more than that it knows nothing of another.
+    pub fn best<'a, 'h>(
+        &self,
+        carried: &'a [Carried<'h>],
+        key: &Hash,
+    ) -> Result<(Authorised, &'a Carried<'h>), EntryRefusal> {
+        let mut why = EntryRefusal::NotPaired;
+        for one in carried {
+            match self.whose(&one.hash, key) {
+                Ok(device) => return Ok((device, one)),
+                Err(EntryRefusal::NotPaired) => {}
+                Err(known) => why = known,
+            }
+        }
+        Err(why)
+    }
+
+    pub fn is_in(&self, device: &Authorised) -> bool {
+        let is = |c: &Credential| matches!(&c.standing, Standing::In(found) if found == device);
+        self.lock().credentials.values().any(is)
+    }
+
+    /// Whether the core should hear of a code. A wrong one counts against the bound of all callers, which
+    /// never refuses a right one: anyone could else keep the owner's devices out by guessing.
+    pub fn admits(
+        &self,
+        code: &Hash,
+        key: &Hash,
+        now: Moment,
+        limits: &Limits,
+    ) -> Result<(), EntryRefusal> {
+        let mut inner = self.lock();
+        match inner.links.judge(code, key, now, limits) {
+            Verdict::Open | Verdict::Again(_) => Ok(()),
+            Verdict::Used => Err(EntryRefusal::LinkUsed),
+            Verdict::Over => Err(EntryRefusal::LinkExpired),
+            Verdict::Unknown => {
+                let wrong = &mut inner.wrong;
+                wrong.retain(|at| now.steady.saturating_sub(*at) < MINUTE);
+                if wrong.len() >= limits.wrong_codes_per_minute {
+                    return Err(EntryRefusal::TooManyAttempts);
+                }
+                wrong.push_back(now.steady);
+                Err(EntryRefusal::LinkUnknown)
+            }
+        }
+    }
+
+    /// Resolves once the link `id` ended, and says how.
+    pub async fn ended(&self, id: &DeviceLinkId) -> Fate {
+        loop {
+            let mut changed = std::pin::pin!(self.changed.notified());
+            changed.as_mut().enable();
+            let fate = self.lock().links.fate(id);
+            if let Some(fate) = fate {
+                return fate;
+            }
+            changed.await;
+        }
+    }
+}

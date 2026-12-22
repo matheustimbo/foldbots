@@ -19,7 +19,7 @@ mise run launch     # crates/launch end to end: a hostile provider in the jail o
 mise run node       # crates/service end to end: two bots at once, each with its jail, filter mount and exit
 mise run unicode-tables  # the fold and masking tables are what crates/gitferry/src/fold/table.py writes (Python 3.14; part of check)
 mise run web-check  # web app: token tests, unit and component tests, build with tsc and eslint, no mock in the build
-mise run web-capture <abs dir>  # web app: the visual check in headless Chromium at 390 x 844 and 1440 x 900
+mise run web-capture <abs dir>  # web app: the visual check in headless Chromium, at four widths in the three themes
 mise run web-central  # web app and crates/central together: the production build in headless Chromium against the real service
 mise run foldies    # packages/foldies: install from the lockfile, type check, unit tests, gallery build
 mise run foldies-gallery  # the Foldies gallery on 127.0.0.1:5199
@@ -51,7 +51,7 @@ Changes under these paths need a full independent review before push. The list g
 - Confinement launchers and anything that builds a sandbox command line
 - `crates/jail`: the bubblewrap jail that confines a bot's provider process, its entry, and the hostile probe that tests it
 - `crates/gitfilter`: the FUSE filter that gives a bot its own git directory and keeps it from making the host's git run a program
-- `crates/central`: the service that holds the owner's space; until clients authenticate, its bind to loopback and its list of origins are all that keeps others out
+- `crates/central`: the service that holds the owner's space; until clients authenticate, its bind to loopback and the origins it takes (its own page's, and those of its configuration) are all that keeps others out
 - `crates/service`: the node service that runs every bot's exit, the broker and the launcher settings, and keeps bots apart from each other
 - The broker: policy checks, identity, single-use grants
 - The coordinator: leases, fences, the effect ledger

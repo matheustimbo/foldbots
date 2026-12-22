@@ -12,17 +12,110 @@ mise run web-capture /abs/out/dir # the visual check in headless Chromium (defau
 
 | Path | What it holds |
 |---|---|
-| `src/core/` | The client core, free of React, on version 3 of the client contract. It also works with a service on version 2, which says less (below). `model.ts` is the pure state: it takes each command sent and each frame received, and replays `crates/client-contract/sequences/` to their recorded ends. `client.ts` connects, sends, and reads again: hello, the state, then the events, with a bounded number of reads after a loss. It gives up a service that says nothing within the contract's bound. `transport.ts` is the seam: the text of one frame at a time. `socket.ts` is the transport to a real service, `address.ts` where that service is, `key.ts` who this client is to it |
-| `src/ui/` | The screens. `seen.ts` knows whether the whole of a request was on screen. A bot's face is a Foldie from `packages/foldies`: `face.ts` turns the contract's look and activity into it, `reactions.ts` holds what its faces react to. `RequestDetail.tsx` and `Questions.tsx` show the whole of a request, by kind. `words.ts` has a sentence for each activity, refusal, way a request ends and reason a message stopped, and the heading of each kind of request. `text.tsx` holds what makes chosen text safe to show: cleaned names, bidi isolation, wrapping, and characters written out |
+| `src/core/` | The client core, free of React, on version 4 of the client contract, of which it shows neither the devices nor their links yet. It works with a service on version 3, which is what there is, and also with a service on version 2, which says less (below). `model.ts` is the pure state: it takes each command sent and each frame received, and replays `crates/client-contract/sequences/` to their recorded ends. `client.ts` connects, sends, and reads again: hello, the state, then the events, with a bounded number of reads after a loss. It gives up a service that says nothing within the contract's bound. `transport.ts` is the seam: the text of one frame at a time. `socket.ts` is the transport to a real service, `address.ts` where that service is, `key.ts` who this client is to it |
+| `src/ui/` | The screens. `App.tsx` is the shell and the layout of each width, `Home.tsx` the list in its groups (`groups.ts`), `Conversation.tsx` the log and the field, `Letter.tsx` what a bot needs of the owner, `Panel.tsx` the third column, `EmptySide.tsx` what stands beside the list with nothing open. `memory.ts` is what the page remembers while it is open. `draft.ts` is the text in the field and where it goes. `seen.ts` knows whether the whole of a request was on screen, `fonts.ts` holds its text back until its fonts are here, `confirming.ts` is the rule for what cannot be taken back, and `Confirm.tsx` the button that follows it. `lock.ts` is the second in which no letter answers, and `scroll.ts` tells the owner's scroll from the app's. A bot's face is a Foldie from `packages/foldies`: `face.ts` turns the contract's look and activity into it, `reactions.ts` holds what its faces react to. `RequestDetail.tsx` and `Questions.tsx` show the whole of a request, by kind. `words.ts` has a sentence for each activity, refusal, way a request ends and reason a message stopped, and the question of each kind of request. `text.tsx` holds what makes chosen text safe to show: cleaned names, bidi isolation, wrapping, and characters written out |
 | `src/i18n/` | Every string, in one catalogue per language |
-| `src/theme/tokens.css` | Generated from `design/tokens.json` by `design/tokens2css.mjs`. Do not edit |
+| `src/theme/` | `tokens.css` is generated from `design/tokens.json` by `design/tokens2css.mjs`, with the bots' colours from `packages/foldies/data/geometry.json`: do not edit it. `app.css` is the layout. `theme.ts` follows the device and keeps which dark the owner chose |
 | `mock/` | The in-memory service and its scenarios, behind the same seam and the same decoders as the socket, and a WebSocket server in Node (`socket-server.mjs`) for the tests that need a real one. Tests and `--mode mock` only: a production build fails when a module of it ships (`vite.config.ts`), and `scripts/check-bundle.mjs` fails on any of its strings in the build |
 
 On the mock, `?scenario=ordinary` shows the ordinary return, `?scenario=requests` one request of
-each kind and a channel with two bots, `?scenario=pair` two requests of one bot, `?scenario=hostile`
+each kind and a channel with two bots, `?scenario=busy` many conversations of every kind and channels of two
+to six bots, `?scenario=pair` two requests of one bot, `?scenario=hostile`
 bots that choose hostile text (an unbroken run, a very long request, a bidi override, invisible
-characters in names), and `?refuse=<reason>` makes the service refuse the owner's first message or
-answer (`busy`, `invalid`, ...).
+characters in names), `?full` a full space, `?offline` a lost connection, and `?refuse=<reason>` makes the service refuse the owner's first message or
+answer (`busy`, `invalid`, ...). The page has the service at `window.mock.service`, and `window.mock.request`
+to build one: `scripts/moving.mjs` makes requests arrive and end with them while it clicks.
+
+## Layout and themes
+
+| Window | What it shows |
+|---|---|
+| up to 599 px | the list or one conversation, with the places at the foot of the list |
+| 600 to 839 px | the list and the conversation, in two equal halves; nothing crosses the middle |
+| 840 to 1199 px | the places at the side, the list, and the conversation |
+| from 1200 px | the same, and a third column on who the owner talks to |
+
+A window that changes size keeps the open conversation and the text in its field. Where the log is
+under 360 px high, as at 200% zoom, a letter scrolls with the conversation and has no scroll of its own.
+
+There are three themes: dark, blue and light. The app is light or dark as the device is, and changes with it at
+once. The owner chooses which of the two darks, at the end of the list; the choice is kept in
+`localStorage` (`foldbots.dark`). The page says `color-scheme: only light` or `only dark`, in a `meta` and in the
+stylesheet, so a browser that darkens pages by itself leaves it alone.
+
+Figtree, Bricolage Grotesque and Geist Mono come with the build, from the `@fontsource` packages. All three are
+under the SIL Open Font License 1.1. Its text for each is in `public/licenses/`, and goes into the build.
+
+## What the owner sees of the bots
+
+The list only points at a request. The owner opens the conversation, where the request is a letter: the
+question, all of what it asks, and the answers, of equal weight. Only an option the bot recommends stands out,
+and an approval never does. A letter with one question of one choice sends the option that is pressed. When the question may stay
+without an answer, it is a form with a button that sends it, blank too. A refused answer leaves in the letter what the owner filled in.
+So does a letter the owner leaves
+and comes back to while the page is open. An answered letter shrinks to a line, and the answer follows as the owner's message. The words of an answer
+are the page's own memory: after a reload the app knows only which answer it was.
+
+What the owner writes in the field goes to one place, which a line above the field names: everyone, as a
+message, or one request, as its answer. Without the line it is a message.
+
+- Only the owner points the field at a request, with "Responder com suas palavras" in its letter. One case is
+  given: a conversation that opens with a single request, one that takes words, starts pointed at it. A request
+  that comes later never takes the field, and a second one gives it back to messages while it is empty.
+- The place is settled when the owner goes to the field, before the first letter, and is kept with the text, for each
+  conversation. Nothing that arrives, ends, changes or is read meanwhile moves it. An empty field that they leave is
+  settled no more. After anything is sent, the field is back to messages.
+- When the request is gone, or asks another thing by now, the line says why and the text stays. If the owner sends it all the same, nothing
+  goes, and only then, for that same request, is there a button that sends it as a message. "Escrever uma mensagem" keeps its place and its
+  meaning: a button that publishes never comes by itself where another one was.
+- A request the owner chose is kept when they leave the conversation, with nothing written too.
+- Words never approve. A request to do something has no such button, and a text beside it is a message.
+
+**What cannot be taken back asks first** (`confirming.ts`). The first press only changes the control: the act with a
+question mark, in the colour of what stopped, in the same place and the same room. The second press does it, if it
+
+- began a second or more after the last one (`ANSWER_GUARD_MS`), by when it was made and not by when a busy page heard of it,
+- is a new one: a held key, or a finger that went down too soon, is not,
+- is on the same control, which has not moved on screen since by a pixel, whatever moved it,
+- and is still about the same request, asking the same thing, with the same note.
+
+Otherwise it is a first press again. The question goes away by itself after six seconds, when the control moves, when
+the owner presses, writes or goes anywhere else, and with Escape, which then does nothing more. Pointer, Enter and Space
+follow the one rule, and a screen reader is told what will happen. One hook has it all, so an act is either under it or not:
+
+| Asks first | One press |
+|---|---|
+| "Negar", "Negar e enviar o recado", "Cancelar a tarefa", "Dispensar a pergunta" | Approving, and every answer: an option, a form, the owner's words |
+| "Descartar", for a message that was not sent: its text is nowhere else | Sending, sending again, "Enviar como mensagem" |
+| "Recarregar", in a page too old for its service: what was written and not sent lives in the page | Reading a page or a request again |
+| "Dispensar o aviso", of what happened while the owner was away: no device shows it again | Opening, closing, going back, "Escrever uma mensagem" |
+| | "Negar com um recado" and "Voltar às respostas": they open and close the note, and what is written in it stays |
+| | "Limpar a escolha", which the owner makes again |
+
+The confirmation does not cover what takes one press. Three things keep an answer from being under a finger that was on its way to another:
+
+1. **A request that arrives while the conversation is open is closed**: one line with who asks and what, and
+   "Abrir". Its answers are not on the page, and nothing of it is read, until the owner opens it. That holds with nothing
+   else open too: one rule, with no clock in it. What was there when the conversation opened is open.
+2. **An open letter in view keeps its place in the window**, whatever arrives, grows or ends around it (`useLog`): the one
+   with the focus, or else the last one with its answers in view. Where there is nothing to scroll, blank space over the
+   column or under it holds the letter, for as long as it is needed. What arrives out of sight is said by a sign under
+   the log. The notices of the connection and of a full space take no room from the log.
+3. **For a second after any letter arrives, opens, leaves, shrinks or moves, also when the sign took the owner to it**,
+   no button or option of any letter does anything, by pointer or keyboard (`lock.ts`). The owner's own scroll starts no second.
+   They are dimmed and `aria-disabled` meanwhile, and a press says why nothing happened, over the header, where it moves
+   and hides nothing of a request. The client holds the same second after an answer, against an answer of any kind to
+   another request, and that is said there too. One second is longer than the slowest double click a system can be set to
+   (900 ms), and shorter than it takes to read what another request asks. `ANSWER_GUARD_MS` in `client.ts` is the one
+   number.
+
+`scripts/moving.mjs` clicks where a button was, at once and later than that second, in long and short conversations.
+`scripts/wrong-taps.mjs` taps twice at one point, the second time later than any lock, while the first changes the screen:
+nothing that cannot be taken back may come of it. Its cases come from a fixed list of seeds.
+`scripts/confirms.mjs` does each of those acts on purpose, by two presses, with the focus where Safari puts it: a button
+that is pressed there gets none. It also dismisses the shortest notice of what happened at many widths and font sizes.
+
+A bot is named by what it does (`job`), and then by its name. Without a job, by its name.
 
 A bot's name shows with every character a reader may not see (controls, bidi overrides and isolates,
 zero widths, separators, fillers and blanks) replaced by a space, then trimmed, so it cannot reorder
@@ -37,8 +130,9 @@ or reorder the rest is written out, such as `\u{202E}`; in a command or a path, 
 inside an emoji and every space but the common one. What the service knows (the command, the files)
 stands apart from what the bot says, which is under the bot's name. An approval waits until the
 whole request was read by this client on this connection, and every part of it was on screen since:
-inside the window, and not cut by anything that scrolls around it. For a second after an answer no
-other request can be approved, because the next one may have moved under the pointer. A kind of
+inside the window, and not cut by anything that scrolls around it. Text drawn again in another font has
+its lines elsewhere, and would have to be read again, so a request shows once its fonts are here, or after
+3 seconds without them. A kind of
 request this build does not know can only be refused.
 
 ## The service's address
@@ -46,6 +140,8 @@ request this build does not know can only be refused.
 Nothing is built in. The app takes the first that says something:
 
 1. `<meta name="foldbots-service" content="…">` in the page, which whoever serves the page fills in.
+   The central service serves the build itself when its configuration names the folder (`web`), and
+   writes its own path there.
 2. `VITE_FOLDBOTS_SERVICE_URL` at build time.
 
 It is a `ws:` or `wss:` address, an `http:` or `https:` one, or a path on the page's own host
@@ -60,14 +156,17 @@ browser are one client, and the service takes 8 connections of one client. A bro
 nothing is a new client on each load. The key is an identity and not a login: the service has none
 yet.
 
-The service takes a page only from an origin of its configuration (`origins`). It tells a ninth tab
+The service takes a page it served itself, or one from an origin of its configuration (`origins`). It
+answers with a content policy that lets nothing inline run and nothing load from another origin: a
+`<style>` or `<script>` element with text in it, a `style` attribute in markup, and a `data:` address do
+not work there. `mise run web-central` holds the app to it. React's `style` property does work. It tells a ninth tab
 why it closes, and that has its sentence. A page from another origin gets HTTP 403. A service that is
 down, a network that is gone and an upgrade refused with an HTTP status look the same to a page, by
 the browser's own rule, and show the same sentence: the app cannot reach the service.
 
 ## A service on version 2
 
-The app says hello with version 3, and a version 2 service takes it. From then on the app shows
+The app says hello with version 4, and a version 2 service takes it. From then on the app shows
 what that service tells: a message that stopped gives no reason, a request is headed by general
 words, how a request ended is known only for those that ended while the page was open, and nothing
 says the space is full. The app never asks it for the requests that ended, and sends it no `ping`:
@@ -78,14 +177,19 @@ went silent only from a command that gets no answer.
 
 A page hears of a frame only when all of it arrived. While a long one is on its way, nothing tells it
 from silence, and no code in a page can. So a connection given up for silence doubles the wait of the
-next, from 15 seconds after a ping to 60, and does not start the waits between connections over. The
-first ping answered in time takes both back. A frame that needs more than about 70 seconds never
-arrives; the app then asks for it less and less often, up to every 30 seconds after each try.
+next, from 15 seconds after a ping to 240, and does not start the waits between connections over. The
+first ping answered in time takes both back. A frame that needs more than about 250 seconds never
+arrives, which for the largest is a line under 9 kB a second; the app then asks for it less and less
+often, up to every 30 seconds after each try. The price is on a network that died: after four
+connections in a row given up for silence, the app takes up to 250 seconds to notice the fifth. A
+command without an answer is borne for as long at most, whatever else arrives. Until then the page
+looks connected: no banner says that nothing comes. What the owner sends meanwhile says that it is
+being sent, and goes again on the next connection.
 
 ## A full space
 
 While the service says the space is full, it refuses the owner's messages as it does the bots'. The
-conversation says so above the field, with the way out: a larger bound in the service's configuration
+list says so, or the open conversation, after its last message, with the way out: a larger bound in the service's configuration
 (`storedBytes`), and a restart. That takes no message. A refused message stays in the conversation
 with its whole text, until the owner sends it again or drops it. It lives in the page, as every
 message not sent does, so a reload loses it.

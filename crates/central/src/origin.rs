@@ -16,9 +16,9 @@ pub struct Origin(String);
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "{0:?} is not an origin: write http://host or https://host, with :port when it is not the scheme's own, and nothing after"
+    "not an origin: write http://host or https://host, with :port when it is not the scheme's own, and nothing after"
 )]
-pub struct NotAnOrigin(String);
+pub struct NotAnOrigin;
 
 impl Origin {
     pub fn as_str(&self) -> &str {
@@ -47,7 +47,7 @@ impl FromStr for Origin {
         text.split_once("://")
             .and_then(host_and_port)
             .map(|()| Self(text.to_owned()))
-            .ok_or_else(|| NotAnOrigin(text.to_owned()))
+            .ok_or(NotAnOrigin)
     }
 }
 
@@ -71,6 +71,11 @@ fn split_port(text: &str) -> Option<(&str, Option<u16>)> {
             (port > 0 && port.to_string() == written).then_some((host, Some(port)))
         }
     }
+}
+
+/// The port a browser called, when `host` is one of its `Host` headers over HTTP.
+pub(crate) fn port_of(host: &str) -> u16 {
+    split_port(host).and_then(|(_, port)| port).unwrap_or(80)
 }
 
 fn ipv6(host: &str) -> Option<Ipv6Addr> {

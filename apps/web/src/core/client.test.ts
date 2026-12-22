@@ -1,6 +1,6 @@
 // The client against the mock service: both speak text frames, so every command and event here
 // crosses the contract's codec.
-import { ApprovalToken, BotRequestId, GIVE_UP_AFTER_MAX_MS, GIVE_UP_AFTER_MS, PING_AFTER_MS, ClientId, CommandId, CommandLine, MessageId, Timestamp, encodeCommandEnvelope, type Command, type Event } from "@foldbots/client-contract";
+import { ApprovalToken, BotRequestId, FRAME_BYTES_MAX, GIVE_UP_AFTER_MAX_MS, GIVE_UP_AFTER_MS, PING_AFTER_MS, ClientId, CommandId, CommandLine, MessageId, Timestamp, encodeCommandEnvelope, type Command, type Event } from "@foldbots/client-contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Clock } from "../../mock/clock.ts";
 import { ACCESS, BENTO, CORAL, LABELS, NEW_KIND, PENDING, channelOf, request, scenario, type ScenarioName } from "../../mock/scenario.ts";
@@ -102,7 +102,7 @@ describe("a connection", () => {
   it("says hello with the version, reads the state, and only then sends the rest", async () => {
     const { client, sent, state, clock } = await setup();
     expect(sent.map(kinds)).toEqual([["hello", "readState"]]);
-    expect(JSON.parse(sent[0]?.[0] ?? "")).toMatchObject({ command: { type: "hello", contractVersion: 3 } });
+    expect(JSON.parse(sent[0]?.[0] ?? "")).toMatchObject({ command: { type: "hello", contractVersion: 4 } });
     expect(state()).toMatchObject({ status: "live", clientId: THIS_CLIENT, position: 1000n, space: { name: "Lume" } });
     client.show(DM);
     await clock.settle();
@@ -296,12 +296,24 @@ describe("a slow network", () => {
     expect(service.received("hello").length).toBeLessThanOrEqual(3);
   });
 
+  it("brings in the end a page of the largest size at 10 kB a second", async () => {
+    const { service, client, clock, texts, state } = await setup("away", { takes: page(FRAME_BYTES_MAX / 10) });
+    client.show(DM);
+    await clock.advance(10 * 60_000);
+    expect(texts()?.length).toBeGreaterThan(0);
+    expect(state().status).toBe("live");
+    // Each connection waited twice as long as the one before it, and the fifth long enough.
+    expect(service.received("hello").length).toBeLessThanOrEqual(5);
+  });
+
   it("asks less and less often for a page it cannot bring", async () => {
     const { service, client, clock } = await setup("away", { takes: page(10 * 60_000) });
     client.show(DM);
     await clock.advance(20 * 60_000);
     const growing = [500, 1000, 2000, 4000, 8000, 16_000];
     expect(clock.waits.map(Math.round).filter((ms) => growing.includes(ms))).toEqual(growing);
+    // Neither the silence nor a command without an answer is borne for longer than this.
+    expect(Math.max(...clock.waits.filter((ms) => ms !== 10 * 60_000))).toBeLessThanOrEqual(PING_AFTER_MS + GIVE_UP_AFTER_MAX_MS);
     // Each connection waits the longest there is, and then the longest between two.
     expect(service.received("hello").length).toBeLessThan((20 * 60_000) / (PING_AFTER_MS + GIVE_UP_AFTER_MAX_MS) + 4);
   });
@@ -695,12 +707,19 @@ describe("requests", () => {
     expect(client.answer(ACCESS, { answer: "approveOnce" })).toBe(true);
   });
 
-  it("takes a refusal of another request right after an answer", async () => {
-    const { client, clock } = await setup("requests");
-    for (const id of [PENDING, ACCESS]) client.showRequest(id);
+  it("ignores a refusal of another request right after an answer too, and takes it a moment later", async () => {
+    const { service, client, clock } = await setup("requests");
+    for (const id of [PENDING, ACCESS, LABELS]) client.showRequest(id);
     await clock.settle();
-    client.answer(PENDING, { answer: "approveOnce" });
+    expect(client.answer(PENDING, { answer: "deny" })).toBe(true);
+    expect(client.answer(ACCESS, { answer: "deny" })).toBe(false);
+    expect(client.answer(ACCESS, { answer: "denyWithNote", note: "Não" })).toBe(false);
+    expect(client.answer(ACCESS, { answer: "cancelTask" })).toBe(false);
+    expect(client.answer(LABELS, { answer: "dismiss" })).toBe(false);
+    await clock.advance(ANSWER_GUARD_MS);
     expect(client.answer(ACCESS, { answer: "deny" })).toBe(true);
+    await clock.settle();
+    expect(service.received("answerBotRequest").map((c) => c.requestId)).toEqual([PENDING, ACCESS]);
   });
 
   it("reads at most a few whole requests at a time, and the others as those arrive", async () => {

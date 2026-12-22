@@ -1,0 +1,233 @@
+//! The service as a program: one configuration file, one engine, and a stop by signal.
+
+use crate::ask;
+use crate::bots::Bots;
+use crate::config::{Config, EngineSection};
+use crate::core::OnStep;
+use crate::courier::Reports;
+use crate::engine::Engine;
+use crate::server::{Central, Options, ServeError, serve_on};
+use crate::space::Seed;
+use crate::store::Place;
+use crate::{Clock, Limits, Web, control};
+use std::error::Error;
+use std::ffi::OsString;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use tokio::signal::unix::{Signal, SignalKind, signal};
+
+pub(crate) type Failure = Box<dyn Error>;
+
+/// What the configuration says to an engine.
+#[derive(Clone, Debug)]
+pub struct Setup {
+    /// The file's `engine` section. This crate does not read it.
+    pub section: EngineSection,
+    /// The bots the file declares: the only ones the engine will hear of. Empty for a file with no
+    /// `bots`, which is refused later when the space has any.
+    pub bots: Bots,
+}
+
+/// Runs the service until SIGTERM or SIGINT, over the configuration file that `args` name:
+/// `<program> --config <absolute path>`, the program's own name first, as
+/// [`std::env::args_os`] gives them. It has a runtime of its own, so call it from outside any.
+///
+/// `args` may name one of the owner's commands instead: `<program> pair`, `<program> devices`, and
+/// `<program> remove <id>` or `--all`, each with the same `--config`. It asks the service that runs over
+/// that file, says what it answered, and is done, without `prepare`. What they print names the program as
+/// `args` do.
+///
+/// The engine comes in two steps. `prepare` reads its section and judges it. It runs once the file is
+/// judged and before the store is opened, so what it refuses changes nothing. Its error is printed as
+/// it is: name what is wrong, and never what a file of a secret holds. **An engine that cannot be
+/// reached now is not an error**, since the two may start in any order: prepare it all the same, and
+/// have it answer [`EngineError`](crate::engine::EngineError) until it is there. What `prepare` gives
+/// is then called with the handle the bots report through, and makes the engine. That call must not
+/// wait: work that goes on beside the deliveries belongs in a task it spawns.
+///
+/// **`prepare` runs before the store is locked**, so it runs in a second process over the same file too,
+/// which only then stops. The start can be refused after it for other reasons too: a file that forgot
+/// its `bots` gives `prepare` an empty list, and is refused once the store is read. So it must do nothing
+/// to what the engine runs, and turn nothing off because a bot is not on the list: read, connect, and
+/// no more.
+///
+/// ```no_run
+/// # use central::engine::{Delivery, Engine, EngineError};
+/// # struct Mine(central::Reports);
+/// # impl Engine for Mine {
+/// #     async fn deliver(&self, _: Delivery) -> Result<(), EngineError> { Ok(()) }
+/// # }
+/// fn main() -> std::process::ExitCode {
+///     central::run(std::env::args_os(), async |setup: central::Setup| {
+///         let section = setup.section.into_value();
+///         if section.is_null() {
+///             return Err("the configuration has no `engine` section".to_owned());
+///         }
+///         Ok(|reports| Mine(reports))
+///     })
+/// }
+/// ```
+///
+/// It prints where it listens on the standard output, and what went wrong on the standard error.
+/// Returns the process's status: 0 after a stop by signal, 2 for arguments it does not know, 1 for
+/// anything else.
+pub fn run<E, M, W>(
+    args: impl IntoIterator<Item = OsString>,
+    prepare: impl AsyncFnOnce(Setup) -> Result<M, W>,
+) -> ExitCode
+where
+    E: Engine,
+    M: FnOnce(Reports) -> E,
+    W: Into<Failure>,
+{
+    let mut args = args.into_iter();
+    let name = args.next().unwrap_or_default();
+    let given: Vec<OsString> = args.collect();
+    let program = Path::new(&name).file_name().unwrap_or_default();
+    let program = program.to_string_lossy();
+    // The one program that has the flag, and it gives this name.
+    let has_lab = name == LAB_PROGRAM;
+    let path = match (ask::asked(&program, &given), &given[..]) {
+        (Some(Some(asked)), _) => return command(&asked, &program),
+        (None, [flag, path]) if flag == "--config" => PathBuf::from(path),
+        _ => return usage(&program, has_lab),
+    };
+    in_runtime(async {
+        let mut told = Told::listen()?;
+        let config = Config::read(&path)?;
+        let bots = config.bots.clone().unwrap_or_default();
+        let section = config.engine.clone();
+        let make = tokio::select! {
+            made = prepare(Setup { section, bots }) => made.map_err(Into::into)?,
+            () = told.wait() => return Ok(()),
+        };
+        let central = start(config, None, None, make).await.map_err(|e| {
+            if e.is::<NoList>() && has_lab {
+                format!("{e}. A space the lab made goes on with `--lab`").into()
+            } else {
+                e
+            }
+        })?;
+        until_told(central, told).await
+    })
+}
+
+const LAB_PROGRAM: &str = "foldbots-central";
+
+fn usage(program: &str, has_lab: bool) -> ExitCode {
+    let lab = if has_lab {
+        " [--lab [--lab-kill-at <step>]]"
+    } else {
+        ""
+    };
+    eprintln!("usage: {program} --config <absolute path>{lab}");
+    for command in ask::USAGE {
+        eprintln!("       {program} {command} --config <absolute path>");
+    }
+    ExitCode::from(2)
+}
+
+fn command(asked: &ask::Asked, program: &str) -> ExitCode {
+    match asked.run(&mut io::stdout()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{program}: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+pub(crate) fn in_runtime(work: impl Future<Output = Result<(), Failure>>) -> ExitCode {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build();
+    match runtime
+        .map_err(Failure::from)
+        .and_then(|runtime| runtime.block_on(work))
+    {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("foldbots-central: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The signals that stop the program, heard from here on.
+pub(crate) struct Told {
+    terminate: Signal,
+    interrupt: Signal,
+}
+
+impl Told {
+    pub fn listen() -> io::Result<Self> {
+        Ok(Self {
+            terminate: signal(SignalKind::terminate())?,
+            interrupt: signal(SignalKind::interrupt())?,
+        })
+    }
+
+    async fn wait(&mut self) {
+        tokio::select! {
+            _ = self.terminate.recv() => {}
+            _ = self.interrupt.recv() => {}
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "the configuration has no `bots`, and the space has bots: put the list back. To let every one of them go, write `\"bots\": []`: they are paused, and keep their history"
+)]
+struct NoList;
+
+/// Starts the service the configuration asks for. A new store starts as `seed`, or empty. With a
+/// `seed`, a configuration without `bots` leaves those of the space as they are. Without one it is
+/// refused when the space has any: a list that was forgotten must not pause them all.
+///
+/// The control socket comes between the lock on the store's folder and the store's file. So a second
+/// process hears of the store, and a socket that cannot be had leaves the file as it was.
+pub(crate) async fn start<E: Engine>(
+    mut config: Config,
+    seed: Option<Seed>,
+    on_step: Option<OnStep>,
+    engine: impl FnOnce(Reports) -> E,
+) -> Result<Central, Failure> {
+    let web = config.web.as_deref();
+    let web = web.map(|folder| Web::read(folder, &Limits::default()));
+    let web = web.transpose()?;
+    let place = Place::take(&config.store)?;
+    let socket = control::Socket::bind(&place.folder).map_err(ServeError::from)?;
+    let mut store = place.open(Clock::system())?;
+    if config.bots.is_none() && seed.is_none() {
+        if store.has_bots()? {
+            return Err(NoList.into());
+        }
+        config.bots = Some(Bots::default());
+    }
+    if !store.has_space()? {
+        let empty = || Seed::empty(config.space, config.machine);
+        store.seed(&seed.unwrap_or_else(empty))?;
+    }
+    let mut options = Options::new(config.listen);
+    options.origins = config.origins;
+    options.web = web;
+    options.bots = config.bots;
+    options.on_step = on_step;
+    if let Some(most) = config.stored_bytes {
+        options.limits.stored_bytes = most;
+    }
+    Ok(serve_on(socket, store, options, engine).await?)
+}
+
+/// Says where the service listens, and serves until a signal says to stop.
+pub(crate) async fn until_told(mut central: Central, mut told: Told) -> Result<(), Failure> {
+    println!("listening on ws://{}", central.addr());
+    tokio::select! {
+        () = told.wait() => {}
+        () = central.failed() => return Err("the core stopped".into()),
+    }
+    central.stop().await;
+    Ok(())
+}

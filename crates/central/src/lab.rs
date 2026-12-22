@@ -5,6 +5,7 @@
 //! |---|---|
 //! | `ask` | Asks to run a command, and says what the owner answered |
 //! | `question` | Asks two questions, and says what the owner answered |
+//! | `wonder` | Asks the rest of the message as one question, to answer in the owner's own words |
 //! | `fail` | Stops in the middle of its message |
 //! | `silent` | Stops in the middle of its message and never says so |
 //! | `long` | Writes more than one message holds |
@@ -15,13 +16,18 @@
 //! under keys made from the delivery's id and answers `Ok` only once every report was taken, so a
 //! delivery handed over again repeats reports the service has.
 
-use crate::Reports;
+use crate::config::Config;
 use crate::engine::{
     Answer, Ask, Asked, AskedQuestion, Body, Delivery, Engine, EngineError, Key, Recommended,
     Refused, Report,
 };
+use crate::program::{self, Told};
 use crate::space::{Seed, SeedChannel};
+use crate::{Reports, Step};
 use client_contract::*;
+use std::path::Path;
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 pub struct Lab {
@@ -75,8 +81,8 @@ impl Lab {
     }
 
     /// Says that every bot is up, as an engine does when it starts.
-    pub async fn wake(reports: &Reports, bots: &[BotId]) {
-        for bot in bots {
+    async fn wake(reports: &Reports) {
+        for (bot, _) in reports.bots() {
             let idle = Report::Activity(BotActivity::Idle);
             // A service that is stopping needs no news.
             reports.report(bot, idle).await.ok();
@@ -149,6 +155,29 @@ impl Lab {
                         question: 0,
                         option: "mobile".into(),
                     }),
+                };
+                self.report(bot, Report::Asked(Box::new(asked))).await?;
+                self.activity(bot, BotActivity::Asking).await
+            }
+            "wonder" => {
+                let rest = text.trim_start().get(word.len()..).unwrap_or_default();
+                let question: String = rest.trim().chars().take(200).collect();
+                let asked = Asked {
+                    request: key(&channel_key(channel))?,
+                    channel: channel.clone(),
+                    summary: question.clone().into(),
+                    reason: None,
+                    ask: Ask::Questions(vec![AskedQuestion {
+                        header: "".into(),
+                        prompt: question.into(),
+                        options: vec![],
+                        multiple: false,
+                        own_words: true,
+                        required: true,
+                    }]),
+                    approvals: vec![Approval::Reply],
+                    refusals: vec![Refusal::Dismiss],
+                    recommended: None,
                 };
                 self.report(bot, Report::Asked(Box::new(asked))).await?;
                 self.activity(bot, BotActivity::Asking).await
@@ -285,6 +314,32 @@ impl Lab {
 
 fn channel_key(channel: &ChannelId) -> String {
     format!("{}:", channel.0)
+}
+
+/// Runs the service over the configuration file at `config` with the lab as its engine, until SIGTERM
+/// or SIGINT. Without `bots` in the file, a new store starts as [`seed`], and the lab plays every bot
+/// a store has, one that left an earlier list included. `kill_at` ends the process with SIGKILL at that step of its work, counted
+/// from 1, and takes the pauses out of the scripts.
+pub fn run(config: &Path, kill_at: Option<u64>) -> ExitCode {
+    program::in_runtime(async {
+        let told = Told::listen()?;
+        let config = Config::read(config)?;
+        let seed = config.bots.is_none().then(seed).transpose()?;
+        let on_step = kill_at.map(|at| {
+            let steps = AtomicU64::new(0);
+            Box::new(move |_: Step| {
+                if steps.fetch_add(1, Ordering::Relaxed) + 1 == at {
+                    let own = rustix::process::getpid();
+                    rustix::process::kill_process(own, rustix::process::Signal::KILL).ok();
+                }
+            }) as _
+        });
+        let pace = Duration::from_millis(if kill_at.is_some() { 0 } else { 40 });
+        let lab = |reports| Lab::new(reports, pace);
+        let central = program::start(config, seed, on_step, lab).await?;
+        Lab::wake(&central.reports()).await;
+        program::until_told(central, told).await
+    })
 }
 
 /// A small space to try a client with: three bots, a channel for each, and one for two of them.

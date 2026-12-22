@@ -64,8 +64,8 @@ export const REREAD_REFILL_MS = 10_000;
 /** Whole requests read at a time. */
 export const REQUEST_READS = 4;
 /**
- * After an answer, and again when the answered request leaves the screen, no other request can be
- * approved for this long: the next one's button may have moved under the pointer. It is longer
+ * After an answer, and again when the answered request leaves the screen, no other request takes an
+ * answer for this long, a refusal included: the next one's button may have moved under the pointer. It is longer
  * than the slowest double click a system can be set to (900 ms on Windows; 500 ms is usual), and
  * shorter than it takes to read what the next request asks.
  */
@@ -134,7 +134,7 @@ export class FoldClient {
   readonly #marked = new Map<ChannelId, MessageId>();
   readonly #toMark = new Map<ChannelId, MessageId>();
   #publishing: Cancel | null = null;
-  /** While an answer is this fresh, only this request can be approved. */
+  /** While an answer is this fresh, only this request can be answered. */
   #justAnswered: { readonly requestId: BotRequestId; readonly cancel: Cancel } | null = null;
 
   constructor(transport: Transport, options: ClientOptions = {}) {
@@ -230,13 +230,15 @@ export class FoldClient {
    * its way or accepted, another does nothing. An approval needs the whole request read by this
    * client on this connection, of a kind this build knows, and carries that read's token. A
    * refusal needs none of it, and is kept while disconnected: it lets the bot do nothing, a
-   * request never changes, and the service rejects it when the request ended meanwhile.
+   * request never changes, and the service rejects it when the request ended meanwhile. Right
+   * after an answer to another request, none is taken: see `ANSWER_GUARD_MS`.
    * Returns whether it was made.
    */
   answer(requestId: BotRequestId, choice: Choice): boolean {
     const { requests, details, fadedDetails, answers } = this.#state;
     const answer = answers.get(requestId);
     if (!requests.some((r) => r.requestId === requestId) || (answer !== undefined && answer.status !== "failed")) return false;
+    if (this.#justAnswered !== null && this.#justAnswered.requestId !== requestId) return false;
     const fresh = details.get(requestId);
     const read = fresh ?? fadedDetails.get(requestId);
     if (read === undefined) return false;
@@ -247,7 +249,6 @@ export class FoldClient {
       case "approveForSession":
       case "reply": {
         if (fresh === undefined || !offered.approvals.includes(choice.answer)) return false;
-        if (this.#justAnswered !== null && this.#justAnswered.requestId !== requestId) return false;
         const { approvalToken } = fresh;
         reply = choice.answer === "reply" ? { answer: "reply", approvalToken, replies: choice.replies.map(wellFormed) } : { answer: choice.answer, approvalToken };
         break;
@@ -479,7 +480,7 @@ export class FoldClient {
 
   /** Gives the connection up when a command is not answered in time. */
   #unanswered(): Cancel {
-    return this.#timer(() => this.#silent(), 2 * this.#patience);
+    return this.#timer(() => this.#silent(), Math.min(2 * this.#patience, PING_AFTER_MS + GIVE_UP_AFTER_MAX_MS));
   }
 
   /**

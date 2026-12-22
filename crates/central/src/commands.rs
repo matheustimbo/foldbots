@@ -1,8 +1,10 @@
 //! What each command does, and the memory of the commands a client sent.
 
+use crate::devices::{self, NoLink, Removal};
 use crate::engine::{Answer, Body, Key};
 use crate::limits::Limits;
-use crate::space::{Tx, digest, json, named, new_id, parse, word};
+use crate::roll::Authorised;
+use crate::space::{Tx, digest, fits, json, named, new_id, parse, word};
 use client_contract::*;
 use rusqlite::{OptionalExtension, params};
 
@@ -10,6 +12,12 @@ type Sql<T> = rusqlite::Result<T>;
 
 /// The oldest contract version the service serves.
 pub const OLDEST_VERSION: u32 = 2;
+/// The contract version the service speaks with a client that brought no credential, which `welcome`
+/// tells. Version 4 adds the devices and their links, which are for a device alone: such a client reads
+/// here that it must not ask for them.
+pub const SERVED_VERSION: u32 = 3;
+/// The version it speaks with an authorised device.
+pub const DEVICE_VERSION: u32 = 4;
 /// The least characters of a command id. The contract leaves this check to the service.
 const COMMAND_ID_MIN: usize = 22;
 
@@ -18,6 +26,8 @@ pub(crate) struct Sender {
     pub key_hash: [u8; 32],
     /// The connection said `hello`, and was welcomed.
     pub greeted: bool,
+    /// The device its connection belongs to, when it brought a credential. It is authorised still.
+    pub device: Option<Authorised>,
     /// How long its commands are remembered, in milliseconds.
     pub remember: i64,
 }
@@ -68,6 +78,9 @@ pub(crate) fn answer(
     let Some(client) = client(tx, sender, limits)? else {
         return done(rejected(CommandRejection::Busy));
     };
+    if let Some(device) = &sender.device {
+        devices::seen(tx, device, limits)?;
+    }
     let content = content(command)?;
     let before: Option<([u8; 32], String)> = tx
         .sql
@@ -94,15 +107,34 @@ pub(crate) fn answer(
         Some((digest, _)) if digest != content => rejected(CommandRejection::IdReused),
         Some((_, outcome)) if outcome == "accepted" => accepted(true),
         Some((_, reason)) => rejected(named(&reason)?),
-        None => apply(tx, &client, limits, command_id, command)?,
+        None => match (command, &sender.device) {
+            (Command::Hello(_), Some(_)) => {
+                match apply(tx, &client, limits, command_id, command)? {
+                    Reply::Welcome(welcome) => Reply::Welcome(Welcome {
+                        contract_version: DEVICE_VERSION,
+                        ..welcome
+                    }),
+                    refused => refused,
+                }
+            }
+            (command, Some(device)) => match of_device(tx, device, limits, command)? {
+                Some(reply) => reply,
+                None => apply(tx, &client, limits, command_id, command)?,
+            },
+            (command, None) => apply(tx, &client, limits, command_id, command)?,
+        },
     };
     if read || known {
         return done(reply);
     }
     let remembered = remember(tx, limits, &client, command_id, &content, &reply)?;
     // Past the memory's bound, what could take effect a second time does not take it once.
-    let twice = matches!(command, Command::PostMessage(_) | Command::RenameBot(_));
-    done(if remembered || !twice || reply != accepted(false) {
+    let twice = matches!(
+        command,
+        Command::PostMessage(_) | Command::RenameBot(_) | Command::MakeDeviceLink
+    );
+    let applied = reply == accepted(false) || matches!(reply, Reply::DeviceLinkMade(_));
+    done(if remembered || !twice || !applied {
         reply
     } else {
         rejected(CommandRejection::Busy)
@@ -191,13 +223,20 @@ fn client(tx: &Tx<'_>, sender: &Sender, limits: &Limits) -> Sql<Option<ClientId>
     }
     let count: i64 = tx
         .sql
-        .query_row("SELECT count(*) FROM clients", [], |r| r.get(0))?;
+        // The devices have a bound of their own, and strangers push none of them out.
+        .query_row(
+            "SELECT count(*) FROM clients
+             WHERE client_id NOT IN (SELECT client_id FROM devices)",
+            [],
+            |r| r.get(0),
+        )?;
     if count >= limits.clients_known as i64 {
         // The one seen longest ago, when that is longer than a command is remembered. It gets a
         // new id if it comes back, and loses nothing else but its approval tokens.
         let forgotten = tx.sql.execute(
             "DELETE FROM clients WHERE client_id =
                (SELECT client_id FROM clients WHERE remembered = 0 AND last_seen < ?1
+                  AND client_id NOT IN (SELECT client_id FROM devices)
                 ORDER BY last_seen LIMIT 1)",
             [tx.age.saturating_sub(sender.remember)],
         )?;
@@ -225,7 +264,7 @@ fn apply(
             rejected(CommandRejection::UnsupportedVersion)
         } else {
             Reply::Welcome(Welcome {
-                contract_version: CONTRACT_VERSION,
+                contract_version: SERVED_VERSION,
                 oldest_contract_version: OLDEST_VERSION,
                 client_id: client.clone(),
             })
@@ -245,8 +284,65 @@ fn apply(
             Decision::Unknown(_) => CommandRejection::UnknownCommand,
             _ => CommandRejection::NotFound,
         })),
-        Command::Unknown(_) => Ok(rejected(CommandRejection::UnknownCommand)),
+        // Version 4, from a client that is no device: answered as a service of version 3 answers a kind it
+        // does not know. `of_device` answers one that is.
+        Command::RemoveDevice(_)
+        | Command::NoticeDevice(_)
+        | Command::MakeDeviceLink
+        | Command::EndDeviceLink(_)
+        | Command::Unknown(_) => Ok(rejected(CommandRejection::UnknownCommand)),
     }
+}
+
+/// Answers what only an authorised device may ask, or what one is told more about. None for the rest.
+fn of_device(
+    tx: &mut Tx<'_>,
+    device: &Authorised,
+    limits: &Limits,
+    command: &Command,
+) -> Sql<Option<Reply>> {
+    let or_not_found = |already: Option<bool>| match already {
+        Some(already) => accepted(already),
+        None => rejected(CommandRejection::NotFound),
+    };
+    Ok(Some(match command {
+        Command::ReadState => {
+            let now = tx.moment();
+            Reply::StateRead(StateRead {
+                devices: Some(devices::list(tx)?),
+                open_link_id: tx.links().open_of(&device.client, now, limits),
+                ..tx.state()?
+            })
+        }
+        Command::MakeDeviceLink => {
+            match devices::make_link(tx, Some(&device.client), limits)? {
+                Ok(link) => Reply::DeviceLinkMade(DeviceLinkMade {
+                    link_id: link.id,
+                    code: link.code,
+                    ends_at: link.ends_at,
+                    // The service has no outside address yet.
+                    address: None,
+                }),
+                Err(NoLink::TooManyDevices) => rejected(CommandRejection::TooManyDevices),
+                Err(NoLink::Busy) => rejected(CommandRejection::Busy),
+            }
+        }
+        Command::EndDeviceLink(end) => {
+            or_not_found(devices::end_link(tx, &device.client, &end.link_id, limits)?)
+        }
+        Command::RemoveDevice(remove) => match devices::remove(tx, &remove.client_id, limits)? {
+            Removal::Done => Reply::DevicesRemoved(DevicesRemoved {
+                client_ids: fits(List::new(vec![remove.client_id.clone()]))?,
+            }),
+            Removal::Already => accepted(true),
+            Removal::NotFound => rejected(CommandRejection::NotFound),
+        },
+        Command::NoticeDevice(notice) if notice.client_id == device.client => {
+            rejected(CommandRejection::Invalid)
+        }
+        Command::NoticeDevice(notice) => or_not_found(devices::notice(tx, &notice.client_id)?),
+        _ => return Ok(None),
+    }))
 }
 
 fn read_messages(tx: &Tx<'_>, limits: &Limits, read: &ReadMessages) -> Sql<Reply> {
@@ -649,6 +745,7 @@ mod tests {
         let sender = Sender {
             key_hash: [7; 32],
             greeted: true,
+            device: None,
             remember: 48 * HOUR,
         };
         let start = tx.age;
