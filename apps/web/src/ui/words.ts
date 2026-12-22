@@ -3,23 +3,22 @@
 import type { AwayNotice, BotActivity, ClientId, CloseReason, Message, RequestAnswer, RequestSummary } from "@foldbots/client-contract";
 import type { EndedRequest, Refusal } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
-import { displayName } from "./text.tsx";
 
 export const activityText = (activity: BotActivity): string => (typeof activity === "string" ? t.activity[activity] : t.unknownActivity);
 
 export const refusalText = (refusal: Refusal): string => (typeof refusal === "string" ? t.refusal[refusal] : t.unknownRefusal);
 
 /** Why the service keeps closing the connection, when the owner can do something about it. */
-export const closedText = (reason: CloseReason | null): string | null => (reason === "originRefused" || reason === "tooManyConnections" ? t.app[reason] : null);
+export const closedText = (reason: CloseReason | null): string | null => (reason === "tooManyConnections" ? t.app[reason] : null);
 
 /** What a message that stopped before its end says under it. */
 export const failedText = ({ failure }: Message): string => (typeof failure === "string" ? `${t.conversation.failed} ${t.conversation.failedWhy[failure]}` : t.conversation.failed);
 
-/** What a request asks for. A service older than version 3 says no kind, and its own heading is all there is. */
-export function headingOf({ kind, title }: RequestSummary): string {
-  if (kind === undefined) return displayName(title);
-  return typeof kind === "string" ? t.request.heading[kind] : t.request.unknownHeading;
-}
+/**
+ * What a request asks for. A service older than version 3 says no kind: its own heading is in
+ * English, so the general words stand for it, as for a kind this build does not know.
+ */
+export const headingOf = ({ kind }: RequestSummary): string => (typeof kind === "string" ? t.request.heading[kind] : t.request.unknownHeading);
 
 const answerText = (answer: RequestAnswer): string => (typeof answer === "string" ? t.ended.here[answer] : t.ended.unknownAnswer);
 

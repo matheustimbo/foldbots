@@ -99,6 +99,8 @@ export class MockService {
   readonly #space: SpaceProfile;
   readonly #open = new Set<Open>();
   readonly #applied = new Set<CommandId>();
+  /** Messages refused for a full space. The service remembers the refusal under the id, room or not. */
+  readonly #tooFull = new Set<CommandId>();
   readonly #tokens = new Map<ApprovalToken, BotRequestId>();
   readonly #version: 2 | 3;
   readonly #places = new Map<BotRequestId, RequestPlace>();
@@ -231,7 +233,7 @@ export class MockService {
     this.emit({ type: "messageFailed", messageId, channelId, length, ...(this.#version >= 3 ? { reason } : {}) });
   }
 
-  /** The space fills up, or has room again. */
+  /** The space fills up, or has room again. While it is full, the owner's messages are refused. */
   fill(full: boolean): void {
     this.emit({ type: "spaceFullChanged", full });
   }
@@ -333,6 +335,7 @@ export class MockService {
     if (commandId.length < COMMAND_ID_MIN) return rejected("invalid");
     if (command.type !== "hello" && !open.greeted) return rejected("helloFirst");
     if (this.#applied.has(commandId)) return { type: "commandAccepted", alreadyApplied: true };
+    if (this.#tooFull.has(commandId)) return rejected("spaceFull");
     const at = this.#refusals.findIndex((r) => (r.type === undefined ? owners : r.type === command.type));
     const [refusal] = at < 0 ? [] : this.#refusals.splice(at, 1);
     if (refusal !== undefined) return rejected(refusal.reason);
@@ -390,6 +393,10 @@ export class MockService {
         const channel = this.#channels.find((c) => c.channelId === command.channelId);
         if (channel === undefined) return rejected("notFound");
         if (isBlank(command.text) && command.attachments.length === 0) return rejected("invalid");
+        if (this.#full && this.#version >= 3) {
+          this.#tooFull.add(commandId);
+          return rejected("spaceFull");
+        }
         this.post(channel.channelId, { kind: "person", personId: OWNER }, command.text, { commandId });
         const botId = channel.botIds[0];
         if (botId !== undefined) this.#respond(channel.channelId, botId, this.#replies[botId]?.message);

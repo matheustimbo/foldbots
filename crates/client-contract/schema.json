@@ -19,7 +19,8 @@
     "clientKeyMin": 22,
     "clientKeyMax": 128,
     "pingAfterMs": 10000,
-    "giveUpAfterMs": 15000
+    "giveUpAfterMs": 15000,
+    "giveUpAfterMaxMs": 60000
   },
   "x-blank": [
     [
@@ -1697,6 +1698,14 @@
           "maxLength": 120,
           "description": "What the bot is for, in its owner's words."
         },
+        "job": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 24,
+          "description": "What the bot does, in a word or two of its owner's: \"Invitations\". A client shows it before\nthe name, and the name smaller after it; without it, the name alone. One line and not\n[blank](crate::is_blank), which the service sees to. Two bots may have the same. It is the\nowner's text: a client shows it as text. Absent when the owner gave none, and\nfrom a service older than version 3."
+        },
         "look": {
           "$ref": "#/$defs/Look"
         },
@@ -2275,7 +2284,7 @@
       "required": [
         "full"
       ],
-      "description": "The space filled up, or has room again. While it is full the service takes no text from a bot\nand no new request, so a bot may go quiet with no message that says why. What the owner\nsends is still taken. Replaces the `spaceFull` of the state."
+      "description": "The space filled up, or has room again. While it is full the service takes no text from a bot\nand no new request, so a bot may go quiet with no message that says why, and it takes no\nmessage from the owner either: `postMessage` gets `commandRejected` with `spaceFull`. A client\nsays so before the owner writes, and keeps the text of a message that was refused. Everything\nelse still works: reading, answering the requests that wait, marking as read. Room comes back\nwhen the service frees some or is given more, and no message is needed for either. Replaces\nthe `spaceFull` of the state."
     },
     "ReplyEnvelope": {
       "type": "object",
@@ -2753,6 +2762,17 @@
           },
           "maxItems": 4,
           "description": "The answers that stop or skip what the bot asks, in the order a client shows them, after\nthe approvals. A client offers every one it knows, whatever the kind of `detail`."
+        },
+        "recommended": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Recommendation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The option the bot recommends, for the client to set apart from the others. At most one in\na request, and only where the owner chooses between options: in `questions`. It is a mark\nand no more: the client chooses nothing for the owner. A client that does not know this\nfield shows every option alike, and one that finds no such option shows no mark.\n\nThe service drops the mark, and keeps the request, on every kind whose answer cannot be\nundone: `runCommand`, `readFiles`, `changeFiles`, `appPermission`, and `appAccess`. A\ncommand that ran has run, and what a bot has read or reached it has seen. The service keeps\nthat list, not the bot and not the client, and a new kind is on it until the contract says\notherwise. It also drops a mark that names no option of the request. Absent\nwhen there is none."
         }
       },
       "required": [
@@ -3186,6 +3206,27 @@
       ],
       "description": "An answer that stops or skips what the bot asked. Safe to offer whatever the request\nasks. A value this build does not know is never offered."
     },
+    "Recommendation": {
+      "type": "object",
+      "properties": {
+        "question": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The question's place among the request's, from 0."
+        },
+        "option": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "The option's label, which is unique within its question."
+        }
+      },
+      "required": [
+        "question",
+        "option"
+      ],
+      "description": "One option of one question."
+    },
     "RequestRead": {
       "type": "object",
       "properties": {
@@ -3265,6 +3306,11 @@
         },
         {
           "type": "string",
+          "const": "spaceFull",
+          "description": "The space is full, and the command is a message, which takes room. The owner's messages\nare refused like a bot's: see [`SpaceFullChanged`](crate::SpaceFullChanged). The same\nid stays refused. Once there is room, the text goes again as a new command."
+        },
+        {
+          "type": "string",
           "const": "busy",
           "description": "The service cannot take it now, and recorded nothing. Send the same envelope again\nlater, with the same `commandId`. The only reason to retry."
         },
@@ -3334,7 +3380,7 @@
         "requests",
         "hasOlder"
       ],
-      "description": "A page of a channel's requests that no longer wait, in answer to `readEndedRequests`. It holds\nthem as they are at `position`, and events apply on top as they do for a page of messages:\n`botRequestResolved` adds one.\n\nThe newest page replaces the ended requests the client holds of the channel. An older page\ngoes in front of the request it was read with, and is dropped when the client no longer holds\nthat one."
+      "description": "A page of a channel's requests that no longer wait, in answer to `readEndedRequests`. It holds\nthem as they are at `position`, and events apply on top as they do for a page of messages:\n`botRequestResolved` adds one, in the order they were opened. While `hasOlder` is true, one that\nwas opened before the first one held is not added: it comes with the older page, in its place.\nIn front, it would be the `before` of the next read, which skips what lies between.\n\nThe newest page replaces the ended requests the client holds of the channel. An older page\ngoes in front of the request it was read with, and is dropped when the client no longer holds\nthat one."
     },
     "CloseReason": {
       "anyOf": [
@@ -3365,11 +3411,6 @@
         },
         {
           "type": "string",
-          "const": "originRefused",
-          "description": "The page comes from an origin the service does not serve. Connecting again changes\nnothing until the service is told of the origin."
-        },
-        {
-          "type": "string",
           "const": "tooManyConnections",
           "description": "This client, or all of them together, hold as many connections as the service takes.\nThere is room again once one closes: a tab, say."
         },
@@ -3384,7 +3425,7 @@
           "description": "A value this build does not know, sent by a newer one. Keeps the value."
         }
       ],
-      "description": "Why the service closed a connection: the reason of the WebSocket close frame. A client\nreads a reason it does not know, and the empty one of a connection that just broke, as a\nlost connection, and connects again.\n\nOnly a connection that was opened can carry one. A browser tells a page nothing about an\nupgrade that failed, so that no page can probe the network: a service that is down, a name\nthe service does not answer to (`Host`), an upgrade it refuses with an HTTP status, and a\nnetwork that is gone are all code 1006 with no reason, and no contract can tell them apart."
+      "description": "Why the service closed a connection: the reason of the WebSocket close frame. A client\nreads a reason it does not know, and the empty one of a connection that just broke, as a\nlost connection, and connects again.\n\nOnly a connection that was opened can carry one. A browser tells a page nothing about an\nupgrade that failed, so that no page can probe the network: a service that is down, a name\nthe service does not answer to (`Host`), a page's origin it does not serve, every other\nupgrade it refuses with an HTTP status, and a network that is gone are all code 1006 with\nno reason, and no contract can tell them apart."
     }
   }
 }

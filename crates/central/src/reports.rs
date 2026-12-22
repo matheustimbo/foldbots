@@ -112,7 +112,7 @@ fn wrote(
         .nth(usize::try_from(known).unwrap_or(usize::MAX))
         .map_or(text.len(), |(at, _)| at);
     let mut rest = &text[start..];
-    if !rest.is_empty() && tx.is_full(limits.stored_bytes)? {
+    if !rest.is_empty() && tx.full {
         if held.is_some() {
             end_writing(tx, bot, key, Some(FailureReason::SpaceFull))?.ok();
         }
@@ -323,10 +323,12 @@ fn ask(tx: &mut Tx<'_>, limits: &Limits, bot: &BotId, asked: &Asked) -> Sql<Resu
         detail,
         approvals,
         refusals,
+        recommended,
     } = match admit(asked) {
         Ok(admitted) => admitted,
         Err(denial) => return Ok(Err(Refused::Denied(denial))),
     };
+    // Without the recommendation, which changes nothing that is asked or answered.
     let content = json(&(
         &asked.channel.0,
         &line,
@@ -364,7 +366,7 @@ fn ask(tx: &mut Tx<'_>, limits: &Limits, bot: &BotId, asked: &Asked) -> Sql<Resu
     {
         return Ok(Err(Refused::Denied(Denial::TooManyOpen)));
     }
-    if tx.is_full(limits.stored_bytes)? {
+    if tx.full {
         return Ok(Err(Refused::Full));
     }
     use crate::space::fits;
@@ -380,6 +382,7 @@ fn ask(tx: &mut Tx<'_>, limits: &Limits, bot: &BotId, asked: &Asked) -> Sql<Resu
         detail,
         approvals: fits(List::new(approvals))?,
         refusals: fits(List::new(refusals))?,
+        recommended,
     };
     let short = summary(&request, tx.newest_place(&request.channel_id)?);
     let shown = json(&short)?;

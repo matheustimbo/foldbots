@@ -131,7 +131,13 @@ fn task_state(state: &TaskState) -> String {
 }
 
 fn bot(bot: &Bot) -> String {
-    format!("bot {} {}", look(&bot.look), activity(&bot.activity))
+    let job = bot.job.as_ref().map(|job| format!(" for {}", job.as_str()));
+    format!(
+        "bot {} {}{}",
+        look(&bot.look),
+        activity(&bot.activity),
+        job.unwrap_or_default()
+    )
 }
 
 fn look(look: &Look) -> String {
@@ -271,6 +277,9 @@ fn request(request: &BotRequest) -> String {
     let mut words = vec!["request".to_string(), detail];
     words.extend(request.approvals.iter().map(approval));
     words.extend(request.refusals.iter().map(refusal));
+    if let Some(r) = &request.recommended {
+        words.push(format!("recommends {} {}", r.question, r.option.as_str()));
+    }
     words.join(" ")
 }
 
@@ -356,6 +365,7 @@ fn rejection(reason: &CommandRejection) -> String {
         CommandRejection::NotShown => "notShown".into(),
         CommandRejection::IdReused => "idReused".into(),
         CommandRejection::Invalid => "invalid".into(),
+        CommandRejection::SpaceFull => "spaceFull".into(),
         CommandRejection::Busy => "busy".into(),
         CommandRejection::Unknown(value) => format!("?{}", value.as_str()),
     }

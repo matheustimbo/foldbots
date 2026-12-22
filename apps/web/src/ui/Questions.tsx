@@ -30,11 +30,14 @@ export const repliesOf = (questions: readonly Question[], drafts: readonly Draft
 
 export function QuestionFields({
   question,
+  recommended,
   draft = emptyDraft,
   missing,
   onChange,
 }: {
   question: Question;
+  /** The label of the option the bot recommends. One the question does not have marks nothing. */
+  recommended: string | null;
   draft: Draft | undefined;
   missing: boolean;
   onChange: (draft: Draft) => void;
@@ -62,6 +65,7 @@ export function QuestionFields({
             <input type={multiple ? "checkbox" : "radio"} name={id} checked={on} onChange={(e) => toggle(label, e.target.checked)} />
             <span className="option-text">
               <Said className="fb-text-body">{inFull(label)}</Said>
+              {label === recommended && <span className="fb-text-small muted">{t.request.recommended}</span>}
               {description !== "" && <Said className="fb-text-support support">{inFull(description)}</Said>}
             </span>
           </label>

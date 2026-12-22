@@ -26,6 +26,7 @@ void main() {
       clientKeyMax,
       pingAfterMs,
       giveUpAfterMs,
+      giveUpAfterMaxMs,
     ],
     'blank': [
       for (final value in input['blank']! as List<Object?>)

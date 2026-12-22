@@ -7,6 +7,7 @@
 import {
   CONTRACT_VERSION,
   CommandId,
+  GIVE_UP_AFTER_MAX_MS,
   GIVE_UP_AFTER_MS,
   PING_AFTER_MS,
   decodeCloseReason,
@@ -46,11 +47,14 @@ export const RECONNECT_FIRST_MS = 500;
 export const RECONNECT_MAX_MS = 30_000;
 /** A connection that lasted this long was good: the next loss starts from the first wait again. */
 export const STABLE_MS = 10_000;
-/** A transport that has not connected, or a command not answered, by then: the connection is lost. */
+/** A transport that has not connected by then: the connection is lost. */
 export const CONNECT_TIMEOUT_MS = 15_000;
-export const REPLY_TIMEOUT_MS = 30_000;
+/** So is it when a command is not answered by then. As long as two waits for a sign of life, and it grows with them. */
+export const REPLY_TIMEOUT_MS = 2 * GIVE_UP_AFTER_MS;
 /** The first contract version whose service keeps the requests that ended, and gives them back. */
 const ENDED_REQUESTS_SINCE = 3;
+/** The first contract version whose service answers a ping. An older one spends memory on each. */
+const PING_SINCE = 3;
 /** How often a busy service is asked again on its own, and the first wait, which doubles. */
 export const BUSY_TRIES = 5;
 export const BUSY_FIRST_MS = 1_000;
@@ -76,8 +80,8 @@ const defaultTimer = (run: () => void, ms: number): Cancel => {
   return () => clearTimeout(handle);
 };
 
-/** The service could not take it now. The same envelope may be sent again. */
-export const retryable = (refusal: unknown): boolean => refusal === "busy";
+/** The service could not take it now, and may later. */
+export const retryable = (refusal: unknown): boolean => refusal === "busy" || refusal === "spaceFull";
 
 export class FoldClient {
   readonly #transport: Transport;
@@ -95,6 +99,18 @@ export class FoldClient {
   #connecting: AbortController | null = null;
   #welcomed = false;
   #attempt = 0;
+  /**
+   * How long a silence after a ping may last. A page hears of a frame only when all of it is
+   * there, so a long one on a slow network looks like silence: each connection given up for it
+   * doubles the wait of the next, until a ping is answered within the first wait again.
+   */
+  #patience = GIVE_UP_AFTER_MS;
+  /** This connection lasted `STABLE_MS`. */
+  #stable = false;
+  /** A ping was answered within the first wait on this connection. */
+  #prompt = false;
+  /** Runs for the first wait after a ping, while nothing arrives. */
+  #pinged: Cancel | null = null;
   /** The timers of this connection: connecting, or how long it lasted. */
   #connectionTimer: Cancel | null = null;
   /** Runs while nothing arrives on this connection: first until a ping, then until it is given up. */
@@ -264,8 +280,18 @@ export class FoldClient {
     this.#make({ type: "dismissAway", since: away.since });
   }
 
-  /** Sends again what a busy service did not take of a text: the same envelopes, with the same ids, in order. */
+  /**
+   * Sends again what the service did not take of a text, in order. A busy one recorded nothing, so
+   * the same envelopes go, with the same ids. A full space was its answer to those ids, and stays
+   * so: the text goes as a new one.
+   */
   retry(textId: CommandId): void {
+    const refusedFull = this.#state.outgoing.filter((o) => o.textId === textId && o.status === "failed" && o.refusal === "spaceFull");
+    if (refusedFull.length > 0) {
+      this.dismiss(textId);
+      this.#make(...refusedFull.map(({ channelId, text }): Command => ({ type: "postMessage", channelId, text, attachments: [] })));
+      return;
+    }
     let state = this.#state;
     for (const o of this.#state.outgoing) {
       const text = this.#texts.get(o.commandId);
@@ -326,7 +352,7 @@ export class FoldClient {
       if (this.#inFlight.has(commandId) || this.#waiting.has(commandId) || !this.#ready(command)) continue;
       const text = this.#texts.get(commandId);
       if (text === undefined) continue;
-      this.#inFlight.set(commandId, this.#timer(() => this.#lost(), REPLY_TIMEOUT_MS));
+      this.#inFlight.set(commandId, this.#unanswered());
       connection.send(text);
     }
   }
@@ -451,16 +477,32 @@ export class FoldClient {
     }, ms);
   }
 
+  /** Gives the connection up when a command is not answered in time. */
+  #unanswered(): Cancel {
+    return this.#timer(() => this.#silent(), 2 * this.#patience);
+  }
+
   /**
    * Something arrived: the quiet starts over. After `PING_AFTER_MS` of it the service is asked
-   * whether it is there, and after `GIVE_UP_AFTER_MS` more the connection is lost. One ping waits
-   * at a time, whatever else arrived since it was sent.
+   * whether it is there, and after `#patience` more the connection is lost. One ping waits at a
+   * time, whatever else arrived since it was sent. A service older than the ping is not asked, and
+   * its silence says nothing: only a command it does not answer does.
    */
   #heard(): void {
     this.#quiet?.();
+    this.#quiet = null;
+    if (this.#pinged !== null) {
+      this.#pinged();
+      this.#pinged = null;
+      this.#prompt = true;
+      this.#patience = GIVE_UP_AFTER_MS;
+    }
+    if (this.#welcomed && (this.#state.serviceVersion ?? 0) < PING_SINCE) return;
     this.#quiet = this.#timer(() => {
-      this.#quiet = this.#timer(() => this.#lost(), GIVE_UP_AFTER_MS);
-      if (this.#welcomed && !this.#reading((c) => c.type === "ping")) this.#make({ type: "ping" });
+      this.#quiet = this.#timer(() => this.#silent(), this.#patience);
+      if (!this.#welcomed) return;
+      this.#pinged = this.#timer(() => (this.#pinged = null), GIVE_UP_AFTER_MS);
+      if (!this.#reading((c) => c.type === "ping")) this.#make({ type: "ping" });
     }, PING_AFTER_MS);
   }
 
@@ -482,8 +524,14 @@ export class FoldClient {
     }
     const { commandId, reply } = frame;
     const command = this.#state.pending.get(commandId);
+    const waiting = [...this.#inFlight.keys()];
     this.#inFlight.get(commandId)?.();
     this.#inFlight.delete(commandId);
+    // The answers come in the order of the commands: those behind this one were held up by it.
+    for (const later of waiting.slice(waiting.indexOf(commandId) + 1)) {
+      this.#inFlight.get(later)?.();
+      this.#inFlight.set(later, this.#unanswered());
+    }
     if (command === undefined) return;
     if (reply.type === "commandRejected" && reply.reason === "busy" && command.type !== "ping") {
       this.#busy(commandId, command);
@@ -501,6 +549,7 @@ export class FoldClient {
         return;
       }
       this.#welcomed = true;
+      this.#heard(); // now it is known whether the service answers a ping
       this.#make({ type: "readState" });
       return;
     }
@@ -509,7 +558,7 @@ export class FoldClient {
         this.#lost();
         return;
       }
-      this.#connectionTimer ??= this.#timer(() => (this.#attempt = 0), STABLE_MS);
+      this.#connectionTimer ??= this.#timer(() => (this.#stable = true), STABLE_MS);
     }
     this.#pump();
   }
@@ -539,8 +588,18 @@ export class FoldClient {
   /** Between half and all of `ms`, so clients that lost the service together do not return together. */
   readonly #jitter = (ms: number): number => ms / 2 + (this.#random() * ms) / 2;
 
-  #lost(said = ""): void {
+  /** Nothing arrived for too long, as far as a page can tell. */
+  #silent(): void {
+    this.#lost("", true);
+  }
+
+  #lost(said = "", unheard = false): void {
     const reason = closeReason(said);
+    const silent = unheard || reason === "silent";
+    // A connection cut for silence was not good because it lasted: the same slow frame would cut
+    // the next one too, as soon and for ever. It was if a ping was answered on it in time.
+    if (this.#stable && (!silent || this.#prompt)) this.#attempt = 0;
+    if (silent) this.#patience = Math.min(2 * this.#patience, GIVE_UP_AFTER_MAX_MS);
     // One of the frames not answered is the one the service could not read. Which one is not known.
     const unread = reason === "undecodableFrame" ? [...this.#inFlight.keys()] : [];
     this.#disconnect(reason);
@@ -569,6 +628,10 @@ export class FoldClient {
     this.#connectionTimer = null;
     this.#quiet?.();
     this.#quiet = null;
+    this.#pinged?.();
+    this.#pinged = null;
+    this.#stable = false;
+    this.#prompt = false;
     for (const timers of [this.#inFlight, this.#waiting]) {
       for (const cancel of timers.values()) cancel();
       timers.clear();

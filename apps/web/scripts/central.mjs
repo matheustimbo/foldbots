@@ -351,17 +351,16 @@ const flows = {
     assert.deepEqual(await second.messages("ch_nino"), []);
   },
 
-  async "a page of another origin is kept out, and says so, apart from a service that is down"({ appPort, newPage, open, wire, service }) {
+  async "a page of another origin is kept out, and sees what it would of a service that is down"({ appPort, newPage, open, wire }) {
     await open(); // from its own origin, the same page gets in
     const before = wire.taken;
+    wire.mayFail = true; // the browser writes the refused upgrade down, for its developer
     const page = await newPage();
     await page.goto(`http://localhost:${appPort}/`);
-    await page.getByText("O serviço não aceita o endereço desta página.").waitFor();
-    assert.ok(wire.taken > before);
-    assert.deepEqual(traffic.get(page).received, [], "nothing of the space was said to it");
-    wire.mayFail = true;
-    await service.end("SIGTERM");
     await page.getByText("Não foi possível falar com o serviço. Tentando de novo…").waitFor();
+    assert.ok(wire.taken > before);
+    const { sent, received } = traffic.get(page);
+    assert.deepEqual([sent, received], [[], []], "it was never let in");
   },
 
   async "a tab past the most the service takes says so, and gets in when another closes"({ appPort, newPage, open, service }) {
@@ -430,7 +429,7 @@ const flows = {
     await until(async () => assert.equal((await shown(page)).banner, null));
   },
 
-  async "a full space is said, with what it stopped, and the owner still writes"({ open, service, wire }) {
+  async "a full space is said, with what it stopped, and keeps what the owner wrote until there is room"({ open, service, wire }) {
     wire.mayFail = true;
     await service.end("SIGTERM");
     service.configure({ storedBytes: 300_000 });
@@ -451,8 +450,22 @@ const flows = {
     assert.equal((await second.state()).spaceFull, true);
     await page.reload();
     await until(() => says(page));
-    await say(page, "ainda escrevo");
-    await until(async () => assert.equal((await second.messages("ch_nino")).at(-1).text, "ainda escrevo"));
+    await say(page, "ainda cabe?");
+    await page.getByText("Não enviada. O espaço está cheio.").waitFor();
+    assert.equal((await second.messages("ch_nino")).some(({ text }) => text === "ainda cabe?"), false);
+    // The way out the page names, which takes no message: a larger bound, and a restart.
+    await service.end("SIGTERM");
+    service.configure({ storedBytes: 3_000_000 });
+    await service.start();
+    wire.to = service.port;
+    await until(async () => {
+      const { full, banner, own } = await shown(page);
+      assert.deepEqual([full, banner, own.length], [false, null, 1]);
+    });
+    await page.getByRole("button", { name: "Tentar de novo" }).click();
+    const after = await Client.connect(service.port);
+    await until(async () => assert.equal(times((await after.messages("ch_nino")).map((m) => m.text), "ainda cabe?"), 1));
+    await until(async () => assert.deepEqual((await shown(page)).own, []));
   },
 
   async "a dropped socket loses nothing and doubles nothing"({ open, client, wire }) {

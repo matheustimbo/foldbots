@@ -412,6 +412,7 @@ mod tests {
             }),
             approvals: List::new(vec![Approval::ApproveOnce]).expect("one"),
             refusals: List::new(vec![Refusal::Deny]).expect("one"),
+            recommended: None,
         };
         let mut sql = Connection::open_in_memory().expect("memory");
         migrate(&mut sql, &MIGRATIONS[..1], &|| ()).expect("the first version");
@@ -534,6 +535,66 @@ mod tests {
         let ended = tx.ended_requests(&channel, None, 32).expect("a page");
         assert!(ended.requests.is_empty());
         assert_eq!(tx.state().expect("the state").requests.len(), 1);
+    }
+
+    /// Version 2 of the service kept no kind of a request that ended, only its heading, in the
+    /// event that opened it. These are the six headings it wrote.
+    #[test]
+    fn an_ended_request_of_the_second_version_gets_its_kind_back_from_its_heading() {
+        use client_contract::{ChannelId, RequestKind, Resolution};
+        let headings = [
+            ("May I run this command?", RequestKind::RunCommand),
+            ("May I read these files?", RequestKind::ReadFiles),
+            ("May I change these files?", RequestKind::ChangeFiles),
+            ("May an app act for you?", RequestKind::AppPermission),
+            ("May I reach a connected app?", RequestKind::AppAccess),
+            ("Questions for you", RequestKind::Questions),
+        ];
+        let lab = Lab::new();
+        version_two(&lab);
+        let sql = Connection::open(lab.path()).expect("the recorded store");
+        for (n, (heading, _)) in (1..).zip(&headings) {
+            let id = format!("req_{n}");
+            let event = serde_json::json!({
+                "type": "botRequestOpened",
+                "request": {
+                    "requestId": id,
+                    "botId": "bot_bento",
+                    "channelId": "ch_bento",
+                    "openedAt": format!("2026-12-21T09:{n:02}:00Z"),
+                    "title": heading,
+                    "summary": "s",
+                },
+            });
+            sql.execute(
+                "INSERT INTO events (seq, at, event) VALUES (?1, '2026-12-21T09:00:00Z', ?2)",
+                rusqlite::params![1000 + n, event.to_string()],
+            )
+            .expect("the event that opened it");
+            sql.execute(
+                r#"INSERT INTO requests (request_id, bot_id, key, channel_id, opened_seq, digest, resolution)
+                   VALUES (?1, 'bot_bento', ?1, 'ch_bento', ?2, x'00', '{"by":"expired"}')"#,
+                rusqlite::params![id, 1000 + n],
+            )
+            .expect("a request that ended");
+        }
+        drop(sql);
+        let mut store = lab.open().expect("the recorded store");
+        let facts = store.facts().expect("a space");
+        let tx = Tx::begin(&mut store, &facts, false).expect("begun");
+        let ended = tx.ended_requests(&ChannelId("ch_bento".into()), None, 32);
+        let ended = ended.expect("a page").requests.to_vec();
+        let found: Vec<_> = ended
+            .iter()
+            .filter(|e| e.resolution == Resolution::Expired)
+            .map(|e| {
+                (
+                    e.request.title.as_str(),
+                    e.request.kind.clone().expect("a kind"),
+                )
+            })
+            .collect();
+        assert_eq!(found, headings);
     }
 
     /// Runs itself again as a process that opens the store and kills itself at one step of the

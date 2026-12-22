@@ -160,7 +160,9 @@ pub struct MessagesRead {
 
 /// A page of a channel's requests that no longer wait, in answer to `readEndedRequests`. It holds
 /// them as they are at `position`, and events apply on top as they do for a page of messages:
-/// `botRequestResolved` adds one.
+/// `botRequestResolved` adds one, in the order they were opened. While `hasOlder` is true, one that
+/// was opened before the first one held is not added: it comes with the older page, in its place.
+/// In front, it would be the `before` of the next read, which skips what lies between.
 ///
 /// The newest page replaces the ended requests the client holds of the channel. An older page
 /// goes in front of the request it was read with, and is dropped when the client no longer holds
@@ -238,6 +240,10 @@ open_enum!(
         /// Anything else the command breaks: a command id that is too short, a text that is
         /// [blank](crate::is_blank), or a reply that misses a required question.
         Invalid = "invalid",
+        /// The space is full, and the command is a message, which takes room. The owner's messages
+        /// are refused like a bot's: see [`SpaceFullChanged`](crate::SpaceFullChanged). The same
+        /// id stays refused. Once there is room, the text goes again as a new command.
+        SpaceFull = "spaceFull",
         /// The service cannot take it now, and recorded nothing. Send the same envelope again
         /// later, with the same `commandId`. The only reason to retry.
         Busy = "busy",

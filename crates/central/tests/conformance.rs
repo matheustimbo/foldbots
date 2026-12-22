@@ -496,6 +496,30 @@ impl Run {
                 assert_eq!(self.phone().await.ask(yes).await, ACCEPTED);
             }
 
+            ("ended_older_than_page", "connect") => {
+                self.asks_and_ends("oldest", Ended::Expired).await;
+                for name in ["req_earliest", "req_early"] {
+                    self.world.pass(Duration::from_secs(60));
+                    self.world.asks(push_request(name)).await;
+                }
+                for name in ["req_between", "req_late", "req_latest"] {
+                    self.world.pass(Duration::from_secs(60));
+                    self.asks_and_ends(name, Ended::Expired).await;
+                }
+            }
+            ("ended_older_than_page", "receive 801" | "receive 802") => {
+                let name = if step == "receive 801" {
+                    "req_early"
+                } else {
+                    "req_earliest"
+                };
+                let withdrawn = Report::RequestEnded {
+                    request: key(name),
+                    how: Ended::Withdrawn,
+                };
+                self.world.report(withdrawn).await.expect("taken");
+            }
+
             ("silent_peer", "connect") if !self.events.is_empty() => {
                 self.world.gone().await;
                 self.activity(bento(), BotActivity::Done).await;
@@ -559,8 +583,8 @@ impl Run {
                     .push(json!({ "step": "send", "envelope": envelope }));
             }
             "silence" => {
-                self.held
-                    .silence(step["ms"].as_u64().expect("milliseconds"));
+                let ms = step["ms"].as_u64().expect("milliseconds");
+                self.held.silence(ms.try_into().expect("a short while"));
                 self.steps.push(step.clone());
             }
             "receive" => self.receive(envelope, &label).await,
@@ -707,7 +731,7 @@ fn known(sequence: &str) -> Known {
                 ),
             ],
         },
-        "silent_peer" => Known {
+        "ended_older_than_page" | "silent_peer" => Known {
             differs: vec![],
             lost: &[],
             ends: vec![],
@@ -748,7 +772,7 @@ fn space(sequence: &str, recorded: &Value) -> (Seed, Limits) {
         );
         limits.page_messages = 1;
     }
-    if sequence == "request_place" {
+    if ["request_place", "ended_older_than_page"].contains(&sequence) {
         limits.page_ended_requests = 2;
     }
     let fills = sequence == "failed_message";
@@ -847,7 +871,7 @@ async fn every_recorded_sequence_leaves_a_client_in_its_recorded_state() {
         play(path).await;
     }
     println!("{} sequences", sequences.len());
-    assert_eq!(sequences.len(), 7);
+    assert_eq!(sequences.len(), 8);
 }
 
 /// The same frames, to the contract's own TypeScript client.

@@ -211,7 +211,7 @@ function taskState(state: TaskState): string {
 }
 
 function bot(value: Bot): string {
-  return `bot ${look(value.look)} ${activity(value.activity)}`;
+  return `bot ${look(value.look)} ${activity(value.activity)}${value.job === undefined ? "" : ` for ${value.job}`}`;
 }
 
 function look(value: Look): string {
@@ -346,7 +346,9 @@ function messageState(value: MessageState): string {
 }
 
 function request(value: BotRequest): string {
-  return ["request", detail(value.detail), ...value.approvals.map(approval), ...value.refusals.map(refusal)].join(" ");
+  const { recommended: r } = value;
+  const mark = r === undefined ? [] : [`recommends ${r.question} ${r.option}`];
+  return ["request", detail(value.detail), ...value.approvals.map(approval), ...value.refusals.map(refusal), ...mark].join(" ");
 }
 
 function approval(value: Approval): string {
@@ -469,6 +471,7 @@ function rejection(value: CommandRejection): string {
     case "notShown":
     case "idReused":
     case "invalid":
+    case "spaceFull":
     case "busy":
       return value;
     default:

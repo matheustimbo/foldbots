@@ -28,7 +28,8 @@
 //!   Each channel's `ended` holds the requests that no longer wait, the one opened first first:
 //!   null until a page of them arrives, and again after a `stateRead`. Its newest page replaces
 //!   them, an older one goes in front of its anchor like a page of messages, and an open request
-//!   that is resolved joins them, before the first one opened later.
+//!   that is resolved joins them, before the first one opened later. One opened before all of
+//!   them does not join while the page says that older ones exist: it comes with their page.
 //! - `requests`: the open requests, oldest first, each with its kind and its place (null when the
 //!   service gave none), and the kind of its detail once a `requestRead` brought it, null before.
 //! - `spaceFull`: whether the space is full, null while no service said.
@@ -56,6 +57,7 @@ pub fn all() -> Vec<Sequence> {
         older_page_after_state(),
         failed_message(),
         request_place(),
+        ended_older_than_page(),
         silent_peer(),
     ]
 }
@@ -100,6 +102,7 @@ fn bot(id: &str, name: &str, activity: BotActivity) -> Bot {
         bot_id: BotId(id.into()),
         name: text(name),
         role: text("Keeps the release green"),
+        job: None,
         look: Look {
             shape: Shape::Cat,
             color: BotColor::Peach,
@@ -986,9 +989,129 @@ fn request_place() -> Sequence {
     )
 }
 
+/// Two requests end that were opened before the page of ended requests the client holds, whose
+/// `hasOlder` says that there are older ones. Neither enters the page: in front of it, it would
+/// be the `before` of the next read, which then skips what lies between. The first one comes with
+/// the older page. The last one waits for the page after that, which this run does not read.
+fn ended_older_than_page() -> Sequence {
+    let asked_at = |id: &str, minute: u32| run_command(id, minute, Some("m_1"));
+    let earliest = asked_at("req_earliest", 41);
+    let early = asked_at("req_early", 42);
+    let between = asked_at("req_between", 43);
+    let late = asked_at("req_late", 44);
+    let latest = asked_at("req_latest", 45);
+    let ended = |request: &RequestSummary, resolution: Resolution| EndedRequest {
+        request: request.clone(),
+        resolution,
+    };
+    let withdrawn = |request: &RequestSummary| {
+        Event::BotRequestResolved(BotRequestResolved {
+            request_id: request.request_id.clone(),
+            channel_id: ch(),
+            resolution: Resolution::Withdrawn,
+        })
+    };
+    let read_ended = |before: Option<&RequestSummary>| {
+        Command::ReadEndedRequests(ReadEndedRequests {
+            channel_id: ch(),
+            before: before.map(|r| r.request_id.clone()),
+        })
+    };
+    let ended_read = |position: u64, requests: Vec<EndedRequest>| {
+        Reply::EndedRequestsRead(EndedRequestsRead {
+            position: Uint64(position),
+            channel_id: ch(),
+            requests: list(requests),
+            has_older: true,
+        })
+    };
+    let state = state_read(State {
+        position: 800,
+        bots: vec![bot("bot_bento", "Bento", BotActivity::Idle)],
+        unread: 0,
+        read_up_to: "m_1",
+        last: asked(),
+        requests: vec![earliest.clone(), early.clone()],
+        away: None,
+    });
+    let steps = vec![
+        step("connect"),
+        send("hello-1", hello()),
+        reply("hello-1", welcome()),
+        send("state-1", Command::ReadState),
+        reply("state-1", state),
+        send("page-1", newest_page()),
+        reply("page-1", page(800, vec![asked()])),
+        send("ended-1", read_ended(None)),
+        reply(
+            "ended-1",
+            ended_read(
+                800,
+                vec![
+                    ended(&late, Resolution::Expired),
+                    ended(&latest, Resolution::Expired),
+                ],
+            ),
+        ),
+        receive(801, withdrawn(&early)),
+        send("ended-2", read_ended(Some(&late))),
+        reply(
+            "ended-2",
+            ended_read(
+                801,
+                vec![
+                    ended(&early, Resolution::Withdrawn),
+                    ended(&between, Resolution::Expired),
+                ],
+            ),
+        ),
+        receive(802, withdrawn(&earliest)),
+    ];
+    let line = |id: &str, resolution: &str| json!({ "requestId": id, "kind": "runCommand", "place": { "after": "m_1" }, "resolution": resolution });
+    let expected = json!({
+        "clientId": "client_web_1",
+        "position": "802",
+        "ignored": 0,
+        "stale": [],
+        "bots": { "bot_bento": "idle" },
+        "channels": {
+            "ch_bento": {
+                "unread": 0,
+                "readUpTo": "m_1",
+                "lastMessageId": "m_1",
+                "page": [{ "messageId": "m_1", "text": "Can you fix the HEIC test?", "state": "complete", "failure": null }],
+                "ended": [
+                    line("req_early", "withdrawn"),
+                    line("req_between", "expired"),
+                    line("req_late", "expired"),
+                    line("req_latest", "expired"),
+                ],
+            },
+        },
+        "requests": [],
+        "spaceFull": false,
+        "liveness": { "pings": 0, "givenUp": 0 },
+        "away": null,
+        "commands": {
+            id("hello-1").0: "answered",
+            id("state-1").0: "answered",
+            id("page-1").0: "answered",
+            id("ended-1").0: "answered",
+            id("ended-2").0: "answered",
+        },
+    });
+    sequence(
+        "ended_older_than_page",
+        "Two requests end that were opened before the oldest ended one held, while the page says that older ones exist. Neither enters the page: the first comes with the older page, in its place, and the last waits for a page this run does not read.",
+        steps,
+        Some(expected),
+    )
+}
+
 /// The service goes silent. The client pings when nothing arrived for `PING_AFTER_MS`, not a
 /// millisecond before; an answer starts the wait again, and so does any other frame. When nothing
-/// answers a ping for `GIVE_UP_AFTER_MS`, it gives the connection up and connects again.
+/// answers a ping for `GIVE_UP_AFTER_MS`, it gives the connection up and connects again. On the
+/// next connection it waits twice as long, until a ping is answered within `GIVE_UP_AFTER_MS`.
 fn silent_peer() -> Sequence {
     let state = |position: u64, a| {
         state_read(State {
@@ -1027,6 +1150,22 @@ fn silent_peer() -> Sequence {
         reply("hello-2", welcome()),
         send("state-2", Command::ReadState),
         reply("state-2", state(710, BotActivity::Done)),
+        silence(PING_AFTER_MS),
+        send("ping-4", Command::Ping),
+        silence(2 * GIVE_UP_AFTER_MS - 1),
+        reply("ping-4", accepted(false)),
+        silence(PING_AFTER_MS),
+        send("ping-5", Command::Ping),
+        silence(2 * GIVE_UP_AFTER_MS - 1),
+        reply("ping-5", accepted(false)),
+        silence(PING_AFTER_MS),
+        send("ping-6", Command::Ping),
+        silence(GIVE_UP_AFTER_MS - 1),
+        reply("ping-6", accepted(false)),
+        silence(PING_AFTER_MS),
+        send("ping-7", Command::Ping),
+        silence(GIVE_UP_AFTER_MS),
+        step("disconnect"),
     ];
     let expected = json!({
         "clientId": "client_web_1",
@@ -1039,7 +1178,7 @@ fn silent_peer() -> Sequence {
         },
         "requests": [],
         "spaceFull": false,
-        "liveness": { "pings": 3, "givenUp": 1 },
+        "liveness": { "pings": 7, "givenUp": 2 },
         "away": null,
         "commands": {
             id("hello-1").0: "answered",
@@ -1048,11 +1187,14 @@ fn silent_peer() -> Sequence {
             id("ping-2").0: "accepted",
             id("hello-2").0: "answered",
             id("state-2").0: "answered",
+            id("ping-4").0: "accepted",
+            id("ping-5").0: "accepted",
+            id("ping-6").0: "accepted",
         },
     });
     sequence(
         "silent_peer",
-        "The service goes silent. The client pings after the contract's wait, takes any frame as a sign of life, and gives the connection up when nothing answers a ping in time.",
+        "The service goes silent. The client pings after the contract's wait, takes any frame as a sign of life, and gives the connection up when nothing answers a ping in time. On the next connection it waits twice as long, through two late answers, until one comes within the first wait.",
         steps,
         Some(expected),
     )
@@ -1083,6 +1225,7 @@ fn request_read(request: &RequestSummary, token: &str) -> Reply {
             }),
             approvals: list(vec![Approval::ApproveOnce]),
             refusals: list(vec![Refusal::Deny]),
+            recommended: None,
         },
         approval_token: ApprovalToken(token.into()),
     })
@@ -1179,6 +1322,13 @@ fn held(m: &Message) -> Value {
     })
 }
 
+/// The requests of a channel that ended, as far as the client read them.
+struct EndedPage {
+    /// The one opened first first.
+    requests: Vec<EndedRequest>,
+    has_older: bool,
+}
+
 /// A request the client holds, open or ended.
 #[derive(Clone)]
 struct Asked {
@@ -1208,18 +1358,35 @@ fn ended_line(ended: &EndedRequest) -> Value {
 }
 
 /// How long the client has waited on the connection it has.
-#[derive(Default)]
 struct Liveness {
     connected: bool,
     /// Milliseconds since the last frame, or since the ping when one waits.
     quiet: u32,
     pinged: bool,
+    /// How long it waits after a ping.
+    patience: u32,
     pings: u32,
     given_up: u32,
 }
 
+impl Default for Liveness {
+    fn default() -> Self {
+        Self {
+            connected: false,
+            quiet: 0,
+            pinged: false,
+            patience: GIVE_UP_AFTER_MS,
+            pings: 0,
+            given_up: 0,
+        }
+    }
+}
+
 impl Liveness {
     fn heard(&mut self) {
+        if self.pinged && self.quiet < GIVE_UP_AFTER_MS {
+            self.patience = GIVE_UP_AFTER_MS;
+        }
         (self.quiet, self.pinged) = (0, false);
     }
 
@@ -1233,8 +1400,9 @@ impl Liveness {
             self.pinged = true;
             self.pings += 1;
         }
-        if self.pinged && self.quiet >= GIVE_UP_AFTER_MS {
+        if self.pinged && self.quiet >= self.patience {
             self.connected = false;
+            self.patience = GIVE_UP_AFTER_MAX_MS.min(2 * self.patience);
             self.given_up += 1;
         }
     }
@@ -1251,7 +1419,7 @@ pub fn replay(steps: &[Value]) -> Value {
     let mut requests: Vec<Asked> = vec![];
     let mut space_full: Option<bool> = None;
     // The ended requests of each channel. A channel without a page of them has no entry.
-    let mut ended = std::collections::BTreeMap::<String, Vec<EndedRequest>>::new();
+    let mut ended = std::collections::BTreeMap::<String, EndedPage>::new();
     let mut liveness = Liveness::default();
     let mut away = Value::Null;
     let mut commands = Map::new();
@@ -1285,7 +1453,7 @@ pub fn replay(steps: &[Value]) -> Value {
             }
             // Neither changes anything held.
             Some("connect") => {
-                liveness.heard();
+                (liveness.quiet, liveness.pinged) = (0, false);
                 liveness.connected = true;
                 continue;
             }
@@ -1367,15 +1535,22 @@ pub fn replay(steps: &[Value]) -> Value {
                         let page = p.requests.iter().cloned();
                         match reads.get(&id).cloned().flatten() {
                             None if channels.contains_key(&p.channel_id.0) => {
-                                ended.insert(p.channel_id.0, page.collect());
+                                let page = EndedPage {
+                                    requests: page.collect(),
+                                    has_older: p.has_older,
+                                };
+                                ended.insert(p.channel_id.0, page);
                             }
                             None => {}
                             Some(anchor) => {
                                 if let Some(held) = ended.get_mut(&p.channel_id.0)
-                                    && let Some(at) =
-                                        held.iter().position(|e| e.request.request_id.0 == anchor)
+                                    && let Some(at) = held
+                                        .requests
+                                        .iter()
+                                        .position(|e| e.request.request_id.0 == anchor)
                                 {
-                                    held.splice(..at, page);
+                                    held.requests.splice(..at, page);
+                                    held.has_older = p.has_older;
                                 }
                             }
                         }
@@ -1426,7 +1601,7 @@ pub fn replay(steps: &[Value]) -> Value {
         channel["ended"] = json!(
             ended
                 .get(id)
-                .map(|held| held.iter().map(ended_line).collect::<Vec<_>>())
+                .map(|held| held.requests.iter().map(ended_line).collect::<Vec<_>>())
         );
     }
     json!({
@@ -1465,7 +1640,7 @@ fn apply(
     bots: &mut Map<String, Value>,
     channels: &mut Map<String, Value>,
     requests: &mut Vec<Asked>,
-    ended: &mut std::collections::BTreeMap<String, Vec<EndedRequest>>,
+    ended: &mut std::collections::BTreeMap<String, EndedPage>,
     away: &mut Value,
 ) {
     // An event that names a bot, channel, or request the client should hold and does not.
@@ -1573,10 +1748,14 @@ fn apply(
             if let Some(held) = ended.get_mut(&resolved.channel_id.0) {
                 // The recordings write every time in one form, so their order is the text's.
                 let at = held
+                    .requests
                     .iter()
                     .position(|e| e.request.opened_at.0 > request.opened_at.0)
-                    .unwrap_or(held.len());
-                held.insert(
+                    .unwrap_or(held.requests.len());
+                if at == 0 && held.has_older && !held.requests.is_empty() {
+                    return; // it comes with the older page
+                }
+                held.requests.insert(
                     at,
                     EndedRequest {
                         request,

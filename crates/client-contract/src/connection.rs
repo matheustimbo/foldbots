@@ -27,7 +27,15 @@
 //!   [`GIVE_UP_AFTER_MS`] after it. Any frame counts, not only the reply. One ping waits at a
 //!   time. So a silent network is noticed within the two together, 25 seconds, whether or not a
 //!   command was waiting. The rule is the contract's own because a page can neither send a
-//!   WebSocket ping nor see one.
+//!   WebSocket ping nor see one. A client sends no ping to a service that negotiated version 2,
+//!   which would remember each one as a command: there, only a command without an answer tells.
+//!
+//!   A page hears of a frame when all of it arrived, not of its parts. So a long frame on a slow
+//!   network looks like silence, and it would again on every new connection. After a connection
+//!   given up for silence, the client therefore waits twice as long after a ping on the next one,
+//!   up to [`GIVE_UP_AFTER_MAX_MS`]. It goes back to [`GIVE_UP_AFTER_MS`] once a ping is answered
+//!   within that. Unless one was on that connection, it also counts as one that failed, however
+//!   long it had lasted, when the client decides how long to wait before it connects again.
 //! - **The service** sends a WebSocket ping when nothing arrived for [`SERVICE_PING_AFTER_MS`],
 //!   and closes with [`CloseReason::Silent`] when nothing arrives for
 //!   [`SERVICE_GIVE_UP_AFTER_MS`] after it. Every WebSocket client answers it without the
@@ -54,6 +62,11 @@ pub const PING_AFTER_MS: u32 = 10_000;
 /// How long a client then still waits for any frame before it gives the connection up, in
 /// milliseconds.
 pub const GIVE_UP_AFTER_MS: u32 = 15_000;
+/// The longest a client waits for a frame after a ping, on connections that follow one it gave up
+/// for silence, in milliseconds. With [`PING_AFTER_MS`] it ends as the service's own wait does
+/// ([`SERVICE_PING_AFTER_MS`] and [`SERVICE_GIVE_UP_AFTER_MS`] after the client's last ping), so a
+/// longer one would gain nothing. The largest frame arrives in it at 35 kB a second.
+pub const GIVE_UP_AFTER_MAX_MS: u32 = 60_000;
 /// How long the service hears nothing before it sends a WebSocket ping, in milliseconds.
 pub const SERVICE_PING_AFTER_MS: u32 = 30_000;
 /// How long the service then still waits before it closes the connection, in milliseconds.
@@ -66,8 +79,9 @@ open_enum!(
     ///
     /// Only a connection that was opened can carry one. A browser tells a page nothing about an
     /// upgrade that failed, so that no page can probe the network: a service that is down, a name
-    /// the service does not answer to (`Host`), an upgrade it refuses with an HTTP status, and a
-    /// network that is gone are all code 1006 with no reason, and no contract can tell them apart.
+    /// the service does not answer to (`Host`), a page's origin it does not serve, every other
+    /// upgrade it refuses with an HTTP status, and a network that is gone are all code 1006 with
+    /// no reason, and no contract can tell them apart.
     CloseReason {
         /// The client sent a frame the service cannot decode. The client must not send the same
         /// bytes again.
@@ -80,9 +94,6 @@ open_enum!(
         SlowReader = "slowReader",
         /// The service is stopping.
         GoingAway = "goingAway",
-        /// The page comes from an origin the service does not serve. Connecting again changes
-        /// nothing until the service is told of the origin.
-        OriginRefused = "originRefused",
         /// This client, or all of them together, hold as many connections as the service takes.
         /// There is room again once one closes: a tab, say.
         TooManyConnections = "tooManyConnections",
@@ -93,13 +104,12 @@ open_enum!(
 
 impl CloseReason {
     /// Every reason this version knows.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 7] = [
         Self::UndecodableFrame,
         Self::UnsupportedVersion,
         Self::HelloTimeout,
         Self::SlowReader,
         Self::GoingAway,
-        Self::OriginRefused,
         Self::TooManyConnections,
         Self::Silent,
     ];
@@ -108,9 +118,7 @@ impl CloseReason {
     pub fn code(&self) -> u16 {
         match self {
             Self::UndecodableFrame => 1007,
-            Self::UnsupportedVersion | Self::HelloTimeout | Self::OriginRefused | Self::Silent => {
-                1008
-            }
+            Self::UnsupportedVersion | Self::HelloTimeout | Self::Silent => 1008,
             Self::SlowReader | Self::TooManyConnections => 1013,
             Self::GoingAway => 1001,
             Self::Unknown(_) => 1000,
@@ -125,7 +133,6 @@ impl CloseReason {
             Self::HelloTimeout => "helloTimeout",
             Self::SlowReader => "slowReader",
             Self::GoingAway => "goingAway",
-            Self::OriginRefused => "originRefused",
             Self::TooManyConnections => "tooManyConnections",
             Self::Silent => "silent",
             Self::Unknown(reason) => reason.as_str(),

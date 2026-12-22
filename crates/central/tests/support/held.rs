@@ -21,8 +21,11 @@ pub struct Held {
     pub away: Option<(String, bool)>,
     pub commands: BTreeMap<String, String>,
     reads: BTreeMap<String, Option<String>>,
-    /// Nothing arrived since the last ping.
-    pinged: bool,
+    /// Nothing arrived since the last ping, for so long.
+    pinged: Option<u32>,
+    /// How much longer than the contract's first wait it waits after a ping: 0, or how many
+    /// times that wait doubled.
+    doubled: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +36,8 @@ pub struct HeldChannel {
     pub page: Option<Vec<HeldMessage>>,
     /// The requests that ended, the one opened first first.
     pub ended: Option<Vec<EndedRequest>>,
+    /// The page of them says that older ones exist.
+    pub older_ended: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -63,7 +68,7 @@ impl Held {
             Command::ReadEndedRequests(read) => read.before.as_ref().map(|r| r.0.clone()),
             Command::Ping => {
                 self.liveness.0 += 1;
-                self.pinged = true;
+                self.pinged = Some(0);
                 return;
             }
             _ => return,
@@ -72,14 +77,22 @@ impl Held {
     }
 
     /// Nothing arrives for `ms`: past the contract's bound after a ping, the client gives up.
-    pub fn silence(&mut self, ms: u64) {
-        if self.pinged && ms >= u64::from(GIVE_UP_AFTER_MS) {
+    pub fn silence(&mut self, ms: u32) {
+        let Some(quiet) = self.pinged.as_mut() else {
+            return;
+        };
+        *quiet += ms;
+        if *quiet >= (GIVE_UP_AFTER_MS << self.doubled).min(GIVE_UP_AFTER_MAX_MS) {
             self.liveness.1 += 1;
+            self.pinged = None;
+            self.doubled = (self.doubled + 1).min(2);
         }
     }
 
     pub fn take(&mut self, frame: &ServiceFrame) {
-        self.pinged = false;
+        if self.pinged.take().is_some_and(|ms| ms < GIVE_UP_AFTER_MS) {
+            self.doubled = 0;
+        }
         match frame {
             ServiceFrame::Reply(r) => self.reply(&r.command_id.0, &r.reply),
             ServiceFrame::Event(e) if self.position.is_some_and(|p| e.seq.0 <= p) => {
@@ -116,6 +129,7 @@ impl Held {
                             last_message: c.last_message.as_ref().map(|m| m.message_id.0.clone()),
                             page: None,
                             ended: None,
+                            older_ended: false,
                         };
                         (c.channel_id.0.clone(), held)
                     })
@@ -180,11 +194,15 @@ impl Held {
         };
         let page = read.requests.to_vec();
         match (self.reads.get(id).cloned().flatten(), &mut channel.ended) {
-            (None, ended) => *ended = Some(page),
+            (None, ended) => {
+                *ended = Some(page);
+                channel.older_ended = read.has_older;
+            }
             (Some(anchor), Some(held)) => {
                 let at = held.iter().position(|r| r.request.request_id.0 == anchor);
                 if let Some(at) = at {
                     held.splice(..at, page);
+                    channel.older_ended = read.has_older;
                 }
             }
             (Some(_), None) => {}
@@ -291,9 +309,13 @@ impl Held {
                 };
                 let (request, _) = self.requests.remove(at);
                 let channel = self.channels.get_mut(&e.channel_id.0);
+                let older = channel.as_ref().is_some_and(|c| c.older_ended);
                 if let Some(ended) = channel.and_then(|c| c.ended.as_mut()) {
                     let later = |r: &EndedRequest| r.request.opened_at.0 > request.opened_at.0;
                     let at = ended.iter().position(later).unwrap_or(ended.len());
+                    if at == 0 && older && !ended.is_empty() {
+                        return; // it comes with the older page
+                    }
                     let resolution = e.resolution.clone();
                     ended.insert(
                         at,

@@ -15,6 +15,7 @@ import {
   type CommandRejection,
   type FailureReason,
   type Message,
+  type Recommendation,
   type Resolution,
 } from "@foldbots/client-contract";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
@@ -187,9 +188,10 @@ describe("a request", () => {
       expect(within(screen.getByRole("log")).getByRole("heading", { level: 3 }).textContent).toBe(heading);
       cleanup();
     }
-    // A service that says no kind has only its own heading.
+    // A service that says no kind says it only in its own language, which the owner may not read.
     await mount("away", { at: channelOf(BENTO), version: 2 });
-    expect(within(card()).getByRole("heading", { level: 3 }).textContent).toBe("May I run this command?");
+    expect(within(card()).getByRole("heading", { level: 3 }).textContent).toBe("Preciso de uma decisão sua");
+    expect(document.body.textContent).not.toContain("May I");
   });
 
   it("shows the heading, and the bot's line as the bot's words", async () => {
@@ -427,7 +429,11 @@ describe("a request", () => {
     await user.click(await within(card()).findByRole("button", { name: "Negar com um recado" }));
     const note = within(card()).getByRole("textbox");
     expect(document.activeElement).toBe(note);
-    expect(within(card()).getByRole<HTMLButtonElement>("button", { name: "Negar e enviar o recado" }).disabled).toBe(true);
+    const sendNote = within(card()).getByRole<HTMLButtonElement>("button", { name: "Negar e enviar o recado" });
+    expect(sendNote.disabled).toBe(true);
+    fireEvent.change(note, { target: { value: " \u0085" } }); // blank for the contract, and not for `trim`
+    expect(sendNote.disabled).toBe(true);
+    fireEvent.change(note, { target: { value: "" } });
     await user.click(within(card()).getByRole("button", { name: "Voltar às respostas" }));
     await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Negar com um recado"));
     await user.click(within(card()).getByRole("button", { name: "Negar com um recado" }));
@@ -467,6 +473,39 @@ describe("a request", () => {
     await user.click(send);
     await screen.findByText("Você respondeu");
     expect(service.received("answerBotRequest")[0]).toMatchObject({ requestId: LABELS, reply: { answer: "reply", replies: [{ chosen: ["bug", "android"], ownWords: "heic" }, { chosen: ["Não"] }] } });
+  });
+
+  it("takes no blank for the owner's words, a next line included", async () => {
+    const { service, user } = await mount("requests", { wide: true, at: channelOf(CORAL) });
+    const send = await screen.findByRole("button", { name: "Enviar resposta" });
+    await offered(document.body);
+    const labels = screen.getByRole("group", { name: /Quais rótulos eu uso nas issues novas\?/ });
+    const words = within(labels).getByRole("textbox");
+    fireEvent.change(words, { target: { value: " \u0085" } });
+    await user.click(send);
+    expect(within(labels).getByRole("alert").textContent).toBe("Falta responder esta pergunta.");
+    expect(service.received("answerBotRequest")).toEqual([]);
+    await user.click(within(labels).getByRole("checkbox", { name: /bug/ }));
+    await user.click(send);
+    await screen.findByText("Você respondeu");
+    expect(service.received("answerBotRequest")[0]).toMatchObject({ reply: { replies: [{ chosen: ["bug"] }, { chosen: [] }] } });
+    expect(JSON.stringify(service.received("answerBotRequest"))).not.toContain("ownWords");
+  });
+
+  it("marks the option the bot recommends, and chooses none for the owner", async () => {
+    const recommending = (recommended: Recommendation) => (s: MockSeed) => ({ ...s, requests: s.requests.map((r) => (r.requestId === LABELS ? { ...r, recommended } : r)) });
+    const marked = () => screen.queryAllByText("Recomendada pelo bot").map((mark) => mark.closest("label")?.querySelector(".fb-text-body")?.textContent);
+    await mount("requests", { wide: true, at: channelOf(CORAL), seed: recommending({ question: 1, option: "Sim" }) });
+    const summary = await screen.findByRole("group", { name: /Deixo um resumo/ });
+    expect(marked()).toEqual(["Sim"]);
+    expect(within(summary).getByRole<HTMLInputElement>("radio", { name: /^Sim/ }).checked).toBe(false);
+    // An option that is not there, or is in another question, is no mark at all.
+    for (const none of [{ question: 0, option: "Sim" }, { question: 1, option: "sim" }, { question: 7, option: "Sim" }]) {
+      cleanup();
+      await mount("requests", { wide: true, at: channelOf(CORAL), seed: recommending(none) });
+      await screen.findByRole("group", { name: /Deixo um resumo/ });
+      expect(marked()).toEqual([]);
+    }
   });
 
   it("writes out what could hide or reorder a command, and never draws a bot's text as markup", async () => {
@@ -811,6 +850,28 @@ describe("conversation", () => {
     expect(new Set(ids).size).toBe(1);
   });
 
+  it("keeps what the owner wrote when the space is full, and sends it once there is room", async () => {
+    const { service, user } = await mount("away", { at: DM, before: (s) => s.fill(true) });
+    // Said before the owner tries, with the way out.
+    expect(screen.getByText(t.app.spaceFull).textContent).toMatch(/^O espaço está cheio\. .*aumente o limite de armazenamento/);
+    const field = screen.getByRole("textbox", { name: "Mensagem para Bento" });
+    const long = `${"a".repeat(TEXT_MAX)}b`;
+    fireEvent.change(field, { target: { value: long } });
+    await user.type(field, "{Enter}");
+    expect((await screen.findByText(/^Não enviada\./)).textContent).toBe("Não enviada. O espaço está cheio. O texto continua aqui para você enviar quando houver lugar.");
+    expect(screen.getByText(long)).toBeTruthy();
+    // Still full: refused again, and still there.
+    await user.click(screen.getByRole("button", { name: "Tentar de novo" }));
+    await vi.waitFor(() => expect(service.received("postMessage")).toHaveLength(2));
+    await screen.findByText(/^Não enviada\./);
+    expect(screen.getByText(long)).toBeTruthy();
+    act(() => service.fill(false));
+    await user.click(screen.getByRole("button", { name: "Tentar de novo" }));
+    await vi.waitFor(() => expect(service.texts(DM).slice(-2).join("")).toBe(long));
+    await vi.waitFor(() => expect(screen.queryByText(/^Não enviada\./)).toBeNull());
+    expect(service.texts(DM).filter((text) => long.includes(text))).toHaveLength(2);
+  });
+
   it("tells the owner when a text went as several messages", async () => {
     const { service, user } = await mount("away", { at: DM });
     const field = screen.getByRole("textbox", { name: "Mensagem para Bento" });
@@ -920,7 +981,8 @@ describe("the connection, as the owner sees it", () => {
     expect(screen.getByRole("button", { name: "Recarregar" })).toBeTruthy();
   });
 
-  it.each(["originRefused", "tooManyConnections"] as const)("says why the service turns the page away: %s", async (reason) => {
+  it("says why the service turns the page away", async () => {
+    const reason = "tooManyConnections";
     setWidth(false);
     const service = new MockService(scenario("away"));
     service.turnAway(reason);
@@ -1133,6 +1195,26 @@ describe("text a bot chooses", () => {
     expect(title.textContent).toBe("Bot sem nome");
     expect(title.getAttribute("dir")).toBe("auto");
     expect(screen.getByText(t.request.asks(isolate("Bot sem nome")))).toBeTruthy();
+  });
+
+  it("shows what a bot does before its name, as the text it is, and the name alone without it", async () => {
+    const doing = (job: string) => (s: MockSeed) => ({ ...s, bots: s.bots.map((b) => (b.botId === BENTO ? { ...b, job } : b)) });
+    const { service } = await mount("away", { at: channelOf(BENTO), wide: true, seed: doing("<b>Convites</b>\u202E") });
+    const log = screen.getByRole("log");
+    await within(log).findByText(/Os 212 testes passaram/);
+    const names = () => [...log.querySelectorAll(".message-head")].map((head) => head.firstElementChild?.textContent);
+    expect(screen.getByRole("heading", { level: 1, name: /Bento/ }).textContent).toBe("<b>Convites</b> Bento");
+    expect(new Set(names())).toEqual(new Set(["<b>Convites</b> Bento"]));
+    expect(within(screen.getByRole("complementary", { name: "Sobre Bento" })).getByRole("heading", { level: 2 }).textContent).toBe("<b>Convites</b> Bento");
+    // The owner takes it away: the messages already drawn say so too.
+    act(() => {
+      const bento = scenario("away").bots.find((b) => b.botId === BENTO);
+      if (bento) service.emit({ type: "botChanged", bot: bento });
+    });
+    await vi.waitFor(() => expect(new Set(names())).toEqual(new Set(["Bento"])));
+    cleanup();
+    await mount("away", { at: channelOf(BENTO), seed: doing("\u200B") });
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Bento");
   });
 
   it("holds the most a request can carry", async () => {

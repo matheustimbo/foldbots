@@ -4,6 +4,7 @@
 // sequences.rs. replay.mjs runs the recorded sequences through `replay`.
 
 import {
+  GIVE_UP_AFTER_MAX_MS,
   GIVE_UP_AFTER_MS,
   PING_AFTER_MS,
   decodeCommandEnvelope,
@@ -44,6 +45,9 @@ interface HeldChannel {
   /** The requests that no longer wait, the one opened first first. Null until a page arrives. */
   ended: EndedLine[] | null;
 }
+
+/** The channels whose page of ended requests says that older ones exist. */
+type OlderEnded = Set<string>;
 
 export interface ReplayState {
   clientId: string | null;
@@ -104,7 +108,10 @@ export function replay(steps: readonly unknown[]): ReplayState {
   let connected = false;
   let pinged = false;
   let quiet = 0;
+  // How long it waits after a ping: longer on connections after one it gave up.
+  let patience = GIVE_UP_AFTER_MS;
   const stale = new Set<string>();
+  const olderEnded: OlderEnded = new Set();
   // The `before` of each page asked, by command id, null for the newest one: the newest page replaces what the client holds; an older one goes in front of its anchor, or is dropped
   // when the client no longer holds the anchor.
   const anchors = new Map<string, string | null>();
@@ -124,12 +131,14 @@ export function replay(steps: readonly unknown[]): ReplayState {
         pinged = true;
         state.liveness.pings++;
       }
-      if (pinged && quiet >= GIVE_UP_AFTER_MS) {
+      if (pinged && quiet >= patience) {
         connected = false;
+        patience = Math.min(GIVE_UP_AFTER_MAX_MS, 2 * patience);
         state.liveness.givenUp++;
       }
       continue;
     }
+    if (step.step === "receive" && pinged && quiet < GIVE_UP_AFTER_MS) patience = GIVE_UP_AFTER_MS;
     pinged = false;
     quiet = 0;
     if (step.step !== "receive") {
@@ -178,7 +187,10 @@ export function replay(steps: readonly unknown[]): ReplayState {
           const page = reply.requests.map(ended);
           for (const { request } of reply.requests) openedAt.set(request.requestId, request.openedAt);
           const anchor = anchors.get(commandId) ?? null;
+          if (anchor !== null && !channel.ended?.some((r) => r.requestId === anchor)) break;
           channel.ended = anchor === null ? page : inFront(channel.ended, page, (r) => r.requestId === anchor);
+          if (reply.hasOlder) olderEnded.add(reply.channelId);
+          else olderEnded.delete(reply.channelId);
           break;
         }
         case "requestRead": {
@@ -204,14 +216,14 @@ export function replay(steps: readonly unknown[]): ReplayState {
       continue;
     }
     position = seq;
-    apply(state, stale, openedAt, event);
+    apply(state, stale, openedAt, olderEnded, event);
   }
   state.position = position === null ? "" : position.toString();
   state.stale = [...stale].sort();
   return state;
 }
 
-function apply(state: ReplayState, stale: Set<string>, openedAt: Map<string, string>, event: Event): void {
+function apply(state: ReplayState, stale: Set<string>, openedAt: Map<string, string>, olderEnded: OlderEnded, event: Event): void {
   // An event that names a bot, channel, or request the client should hold and does not.
   const lost = () => stale.add("state");
   const message = (channelId: string, messageId: string): HeldMessage | undefined =>
@@ -279,6 +291,7 @@ function apply(state: ReplayState, stale: Set<string>, openedAt: Map<string, str
       const { detail: _, ...line } = found;
       const opened = (requestId: string): string => openedAt.get(requestId) ?? "";
       const at = list.findIndex((r) => opened(r.requestId) > opened(line.requestId));
+      if (at === 0 && olderEnded.has(event.channelId)) return; // it comes with the older page
       list.splice(at < 0 ? list.length : at, 0, { ...line, resolution: resolutionOf(event) });
       return;
     }

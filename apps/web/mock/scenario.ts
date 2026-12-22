@@ -191,7 +191,7 @@ function everyRequest(at: Ago): MockSeed {
     pipa("awaitingApproval"),
     bot(IRIS, "Íris", "Serviços e alertas", look("sprout", "iris", "sparkle", "smile", "dashes", "curious"), "awaitingApproval"),
     bot(MUSGO, "Musgo", "Documentação", look("clover", "leaf", "seed", "none", "plain", "calm"), "awaitingApproval"),
-    bot(VEGA, "Vega", "Desempenho", look("bolt", "sun", "moon", "smile", "freckles", "lively"), "awaitingApproval"),
+    { ...bot(VEGA, "Vega", "Desempenho", look("bolt", "sun", "moon", "smile", "freckles", "lively"), "awaitingApproval"), job: "Medições" },
     bot(TOME, "Tomé", "Infraestrutura", look("curl", "pitanga", "sparkle", "dot", "dashes", "shy"), "awaitingApproval"),
   ];
   const older = Array.from({ length: 40 }, (_, i) => said(CORAL, at(3000 - i * 20), `Issue ${i + 1} lida e resumida.`));
@@ -244,7 +244,7 @@ function everyRequest(at: Ago): MockSeed {
             },
           ],
         },
-        { summary: ClaimedSummary("Quais rótulos eu uso?") },
+        { summary: ClaimedSummary("Quais rótulos eu uso?"), recommended: { question: 0, option: "bug" } },
       ),
       request(
         FILES,

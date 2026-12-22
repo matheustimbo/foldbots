@@ -1,6 +1,6 @@
 // The client against the mock service: both speak text frames, so every command and event here
 // crosses the contract's codec.
-import { ApprovalToken, BotRequestId, GIVE_UP_AFTER_MS, PING_AFTER_MS, ClientId, CommandId, CommandLine, MessageId, Timestamp, encodeCommandEnvelope, type Command, type Event } from "@foldbots/client-contract";
+import { ApprovalToken, BotRequestId, GIVE_UP_AFTER_MAX_MS, GIVE_UP_AFTER_MS, PING_AFTER_MS, ClientId, CommandId, CommandLine, MessageId, Timestamp, encodeCommandEnvelope, type Command, type Event } from "@foldbots/client-contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Clock } from "../../mock/clock.ts";
 import { ACCESS, BENTO, CORAL, LABELS, NEW_KIND, PENDING, channelOf, request, scenario, type ScenarioName } from "../../mock/scenario.ts";
@@ -10,6 +10,7 @@ import {
   BUSY_TRIES,
   CONNECT_TIMEOUT_MS,
   FoldClient,
+  RECONNECT_FIRST_MS,
   RECONNECT_MAX_MS,
   REQUEST_READS,
   REPLY_TIMEOUT_MS,
@@ -48,10 +49,44 @@ function listen(transport: Transport) {
   return { transport: spied, sent };
 }
 
-async function setup(name: ScenarioName = "away", { random = () => 1 - Number.EPSILON, version = 3 }: { random?: () => number; version?: MockOptions["version"] } = {}) {
+/**
+ * A network as slow as a frame says: each takes `ms(type)` to arrive, one after the other, and the
+ * page hears of none before all of it is there, as in a browser.
+ */
+function slowly(transport: Transport, clock: Clock, ms: (reply: string | undefined) => number): Transport {
+  return {
+    connect: (handlers, signal) => {
+      const waiting: string[] = [];
+      const next = () => {
+        const [text] = waiting;
+        if (text === undefined) return;
+        const { reply } = JSON.parse(text) as { reply?: { type: string } };
+        clock.setTimer(() => {
+          handlers.frame(text);
+          waiting.shift();
+          next();
+        }, ms(reply?.type));
+      };
+      const frame = (text: string) => {
+        waiting.push(text);
+        if (waiting.length === 1) next();
+      };
+      return transport.connect({ ...handlers, frame }, signal);
+    },
+  };
+}
+
+interface SetupOptions {
+  random?: () => number;
+  version?: MockOptions["version"];
+  /** How long a frame takes to arrive. */
+  takes?: (reply: string | undefined) => number;
+}
+
+async function setup(name: ScenarioName = "away", { random = () => 1 - Number.EPSILON, version = 3, takes }: SetupOptions = {}) {
   const service = new MockService(scenario(name), { schedule: () => {}, version });
   const clock = new Clock();
-  const wire = listen(service.transport);
+  const wire = listen(takes === undefined ? service.transport : slowly(service.transport, clock, takes));
   const client = new FoldClient(wire.transport, { setTimer: clock.setTimer, random });
   running.add(client);
   client.start();
@@ -224,7 +259,7 @@ describe("a service that goes quiet", () => {
     expect(state().status).toBe("live");
   });
 
-  it("is there when it is busy, and when it is older than the ping", async () => {
+  it("is there when it is busy", async () => {
     const busy = await setup();
     busy.service.refuseNext("busy", "ping");
     await busy.clock.advance(2 * PING_AFTER_MS - 1);
@@ -232,16 +267,80 @@ describe("a service that goes quiet", () => {
     await busy.clock.advance(PING_AFTER_MS);
     expect(busy.state().status).toBe("live");
     expect(busy.service.received("hello")).toHaveLength(1);
-    const old = await setup("away", { version: 2 });
-    await old.clock.advance(4 * PING_AFTER_MS);
-    expect(pings(old.service)).toBe(4);
-    expect(old.state()).toMatchObject({ status: "live", pending: new Map() });
-    expect(old.service.received("hello")).toHaveLength(1);
+  });
+
+  it("is not asked when it is older than the ping, and its silence says nothing", async () => {
+    const { service, client, clock, state } = await setup("away", { version: 2 });
+    await clock.advance(100 * PING_AFTER_MS);
+    expect(pings(service)).toBe(0);
+    expect(state()).toMatchObject({ status: "live", pending: new Map() });
+    expect(service.received("hello")).toHaveLength(1);
+    // A command it does not answer still tells.
+    service.goSilent(true);
+    client.postMessage(DM, "oi");
+    await clock.advance(REPLY_TIMEOUT_MS);
+    expect(state().status).toBe("offline");
+  });
+});
+
+describe("a slow network", () => {
+  const page = (ms: number) => (reply: string | undefined) => (reply === "messagesRead" ? ms : 0);
+
+  it("brings in the end a page that takes longer than the first wait", async () => {
+    const { service, client, clock, texts, state } = await setup("away", { takes: page(45_000) });
+    client.show(DM);
+    await clock.advance(5 * 60_000);
+    expect(texts()?.length).toBeGreaterThan(0);
+    expect(state().status).toBe("live");
+    // Cut at the first wait and at the second one, and not at the third.
+    expect(service.received("hello").length).toBeLessThanOrEqual(3);
+  });
+
+  it("asks less and less often for a page it cannot bring", async () => {
+    const { service, client, clock } = await setup("away", { takes: page(10 * 60_000) });
+    client.show(DM);
+    await clock.advance(20 * 60_000);
+    const growing = [500, 1000, 2000, 4000, 8000, 16_000];
+    expect(clock.waits.map(Math.round).filter((ms) => growing.includes(ms))).toEqual(growing);
+    // Each connection waits the longest there is, and then the longest between two.
+    expect(service.received("hello").length).toBeLessThan((20 * 60_000) / (PING_AFTER_MS + GIVE_UP_AFTER_MAX_MS) + 4);
+  });
+
+  it("keeps waiting for the answers behind one that is on its way", async () => {
+    const { service, client, clock, state } = await setup("requests", { takes: (reply) => (reply === "requestRead" ? 20_000 : 0) });
+    await clock.advance(0);
+    const ids = state().requests.slice(0, 4).map((r) => r.requestId);
+    expect(ids).toHaveLength(4);
+    ids.forEach((id) => client.showRequest(id));
+    await clock.advance(90_000);
+    expect(ids.filter((id) => state().details.has(id))).toEqual(ids);
+    expect(service.received("hello")).toHaveLength(1);
+  });
+
+  it("is quick again once a ping is answered in time: a silence is noticed as at first, and the first wait follows", async () => {
+    let slow = 45_000;
+    const { service, client, clock, state, texts } = await setup("away", { takes: (reply) => page(slow)(reply) });
+    client.show(DM);
+    await clock.advance(5 * 60_000);
+    expect(texts()?.length).toBeGreaterThan(0);
+    slow = 0;
+    await clock.advance(3 * PING_AFTER_MS);
+    service.emit({ type: "botActivityChanged", botId: BENTO, activity: "idle" });
+    await clock.settle();
+    service.goSilent(true);
+    await clock.advance(PING_AFTER_MS + GIVE_UP_AFTER_MS - 1);
+    expect(state().status).toBe("live");
+    await clock.advance(1);
+    expect(state().status).toBe("offline");
+    service.goSilent(false);
+    await clock.advance(RECONNECT_FIRST_MS);
+    expect(state().status).toBe("live");
   });
 });
 
 describe("a service that turns the client away", () => {
-  it.each(["originRefused", "tooManyConnections"] as const)("%s: keeps the reason while it tries again, less and less often, until it gets in", async (reason) => {
+  it("keeps the reason while it tries again, less and less often, until it gets in", async () => {
+    const reason = "tooManyConnections";
     const { service, clock, state } = await setup();
     service.turnAway(reason);
     service.dropConnections();
@@ -258,7 +357,7 @@ describe("a service that turns the client away", () => {
 
   it("forgets the reason once a connection breaks with none, and takes one it does not know as a lost connection", async () => {
     const { service, clock, state } = await setup();
-    service.turnAway("originRefused");
+    service.turnAway("tooManyConnections");
     service.dropConnections();
     await clock.advance(500);
     service.refuseConnections(true);

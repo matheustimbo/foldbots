@@ -10,7 +10,7 @@ pub struct Limits {
     pub connections: usize,
     /// Connections open at once by one client. One more is closed with the same reason.
     pub connections_per_client: usize,
-    /// Connections being closed at once only to say why they are refused. One more is refused with
+    /// Connections being closed at once only to say `tooManyConnections`. One more is refused with
     /// an HTTP status, which a browser does not show its page.
     pub refusals: usize,
     /// TCP connections that have not finished their upgrade. One more is closed at once.
@@ -53,7 +53,8 @@ pub struct Limits {
     pub message_parts: usize,
     /// Requests one bot may have open.
     pub requests_open: usize,
-    /// Bytes the store may hold. At it, no more text of a bot and no new request is taken.
+    /// Bytes the store may hold. At it, no more text of a bot, no new request and no message of the
+    /// owner's is taken, until 1/64 of it is free again.
     pub stored_bytes: u64,
 }
 

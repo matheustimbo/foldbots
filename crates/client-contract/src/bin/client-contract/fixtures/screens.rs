@@ -256,6 +256,18 @@ pub fn all() -> Vec<Fixture> {
             &[NestedUnion, Enum],
             questions(),
         ),
+        // It names no option there is: a client shows no mark.
+        request_read(
+            "rpl_request_read_recommendation_bounds",
+            &[IntegerBounds, LengthBounds],
+            BotRequest {
+                recommended: Some(Recommendation {
+                    question: MAX,
+                    option: text(&"😀".repeat(bounds::OPTION_LABEL_MAX)),
+                }),
+                ..questions()
+            },
+        ),
         request_read(
             "rpl_unknown_request_kind",
             &[UnknownUnionMember, UnknownEnumValue],
@@ -433,6 +445,7 @@ pub fn all() -> Vec<Fixture> {
                 // 40 astral characters: 40 code points, 80 UTF-16 units, 160 UTF-8 bytes.
                 bot: Bot {
                     name: text(&"😀".repeat(40)),
+                    job: Some(text(&"😀".repeat(24))),
                     ..bots()[0].clone()
                 },
             }),
@@ -696,6 +709,7 @@ pub fn all() -> Vec<Fixture> {
         ("not_shown", CommandRejection::NotShown),
         ("id_reused", CommandRejection::IdReused),
         ("invalid", CommandRejection::Invalid),
+        ("space_full", CommandRejection::SpaceFull),
         ("busy", CommandRejection::Busy),
     ];
     fixtures.extend(rejections.into_iter().map(|(name, reason)| {
@@ -860,6 +874,12 @@ pub fn bots() -> Vec<Bot> {
             bot_id: BotId(id.into()),
             name: text(name),
             role: text("Keeps the release green"),
+            // Two bots may do the same, and some have no word for it.
+            job: match i {
+                0 | 2 => Some(text("Invitations")),
+                1 => Some(text("Release")),
+                _ => None,
+            },
             look: Look {
                 shape,
                 color,
@@ -973,6 +993,7 @@ pub fn request(id: &str, bot: &str, title: &str, detail: RequestDetail) -> BotRe
         detail,
         approvals: all_approvals(),
         refusals: all_refusals(),
+        recommended: None,
     }
 }
 
@@ -1135,6 +1156,10 @@ fn questions() -> BotRequest {
     BotRequest {
         approvals: list(vec![Approval::Reply]),
         refusals: list(vec![Refusal::Dismiss]),
+        recommended: Some(Recommendation {
+            question: 0,
+            option: text("Needs info"),
+        }),
         ..request(
             "req_question",
             "bot_coral",

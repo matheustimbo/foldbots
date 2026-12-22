@@ -6,6 +6,7 @@
 //   dart run tool/replay.dart <sequences-dir>
 
 import 'dart:convert';
+import 'dart:math';
 import 'dart:io';
 
 import 'package:foldbots_client_contract/foldbots_client_contract.dart';
@@ -115,6 +116,9 @@ final class _Channel {
 
   /// The requests that no longer wait, the one opened first first. Null until a page arrives.
   List<_Asked>? ended;
+
+  /// The page of them says that older ones exist.
+  bool olderEnded = false;
   Map<String, Object?> toJson() => {
     'unread': unread,
     'readUpTo': readUpTo,
@@ -147,6 +151,8 @@ Map<String, Object?> replay(List<Object?> steps) {
   var connected = false;
   var pinged = false;
   var quiet = 0;
+  // How long it waits after a ping: longer on connections after one it gave up.
+  var patience = giveUpAfterMs;
   var pings = 0;
   var givenUp = 0;
   // The `before` of each page asked, by command id, null for the newest one: the newest page replaces what the client holds; an older one goes in front of its anchor, or is dropped
@@ -201,12 +207,16 @@ Map<String, Object?> replay(List<Object?> steps) {
           pinged = true;
           pings++;
         }
-        if (pinged && quiet >= giveUpAfterMs) {
+        if (pinged && quiet >= patience) {
           connected = false;
+          patience = min(giveUpAfterMaxMs, 2 * patience);
           givenUp++;
         }
         continue;
       case final kind:
+        if (kind == 'receive' && pinged && quiet < giveUpAfterMs) {
+          patience = giveUpAfterMs;
+        }
         pinged = false;
         quiet = 0;
         if (kind != 'receive') {
@@ -250,7 +260,11 @@ Map<String, Object?> replay(List<Object?> steps) {
                 (m) => m.messageId == anchor,
               );
             }
-          case EndedRequestsRead(:final channelId, requests: final read):
+          case EndedRequestsRead(
+            :final channelId,
+            requests: final read,
+            :final hasOlder,
+          ):
             final channel = channels[channelId.value];
             if (channel == null) break;
             final page = [
@@ -258,6 +272,11 @@ Map<String, Object?> replay(List<Object?> steps) {
                 _Asked(r.request)..resolution = _by(r.resolution),
             ];
             final anchor = anchors[commandId.value];
+            if (anchor != null &&
+                !(channel.ended?.any((r) => r.id == anchor) ?? false)) {
+              break;
+            }
+            channel.olderEnded = hasOlder;
             channel.ended = anchor == null
                 ? page
                 : _inFront(channel.ended, page, (r) => r.id == anchor);
@@ -362,11 +381,15 @@ Map<String, Object?> replay(List<Object?> steps) {
               break;
             }
             final request = requests.removeAt(i)..resolution = _by(resolution);
-            final ended = channels[channelId.value]?.ended;
-            if (ended == null) break;
+            final channel = channels[channelId.value];
+            final ended = channel?.ended;
+            if (channel == null || ended == null) break;
             final at = ended.indexWhere(
               (r) => r.openedAt.compareTo(request.openedAt) > 0,
             );
+            if (at == 0 && channel.olderEnded) {
+              break; // it comes with the older page
+            }
             ended.insert(at < 0 ? ended.length : at, request);
           case SpaceFullChanged(:final full):
             spaceFull = full;

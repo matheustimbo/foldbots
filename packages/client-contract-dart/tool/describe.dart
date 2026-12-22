@@ -97,7 +97,10 @@ String _withKind(String words, RequestSummary request) =>
       RequestKindUnknown(:final raw) => '$words ?$raw',
     };
 
-String _bot(Bot bot) => 'bot ${_look(bot.look)} ${_activity(bot.activity)}';
+String _bot(Bot bot) => [
+  'bot ${_look(bot.look)} ${_activity(bot.activity)}',
+  if (bot.job case final job?) 'for $job',
+].join(' ');
 
 String _look(Look look) => [
   switch (look.shape) {
@@ -196,6 +199,8 @@ String _request(BotRequest request) => [
   },
   ...request.approvals.map(_approval),
   ...request.refusals.map(_refusal),
+  if (request.recommended case final r?)
+    'recommends ${r.question} ${r.option}',
 ].join(' ');
 
 String _approval(Approval approval) => switch (approval) {
@@ -270,6 +275,7 @@ String _rejection(CommandRejection reason) => switch (reason) {
   CommandRejectionKnown.notShown => 'notShown',
   CommandRejectionKnown.idReused => 'idReused',
   CommandRejectionKnown.invalid => 'invalid',
+  CommandRejectionKnown.spaceFull => 'spaceFull',
   CommandRejectionKnown.busy => 'busy',
   CommandRejectionUnknown(:final raw) => '?$raw',
 };

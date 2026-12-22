@@ -11,7 +11,7 @@ import { channelName, directBot } from "./channels.ts";
 import { Icon } from "./Icon.tsx";
 import { BotReactionsContext } from "./reactions.ts";
 import { EndedLine, RequestCard, RequestSheet, botStyle } from "./Request.tsx";
-import { Said, inFull, isolate } from "./text.tsx";
+import { BotName, Said, inFull, isolate } from "./text.tsx";
 import { clockTime, dayLabel, sameDay } from "./time.ts";
 import { activityText, failedText, refusalText } from "./words.ts";
 
@@ -89,9 +89,13 @@ export function Conversation({ state, channelId, wide, onBack }: { state: Client
         )}
         {bot && <Avatar bot={bot} size={48} />}
         <span className="conversation-title">
-          <Said as="h1" ref={titleRef} tabIndex={-1} className="fb-text-header-name">
-            {name}
-          </Said>
+          {bot ? (
+            <BotName bot={bot} as="h1" ref={titleRef} tabIndex={-1} className="fb-text-header-name" />
+          ) : (
+            <Said as="h1" ref={titleRef} tabIndex={-1} className="fb-text-header-name">
+              {name}
+            </Said>
+          )}
           {bot ? <BotStatus bot={bot} waiting={requests.length > 0} /> : <span className="fb-text-status muted">{t.channel.members(channel.botIds.length)}</span>}
         </span>
       </header>
@@ -293,7 +297,7 @@ function BotStatus({ bot, waiting }: { bot: Bot; waiting: boolean }) {
 
 /** Two writers draw the same: the owner, the same label, or the same bot as it shows. */
 function sameWriter(a: Writer, b: Writer): boolean {
-  if (a.kind === "bot" && b.kind === "bot") return sameFace(a.bot, b.bot);
+  if (a.kind === "bot" && b.kind === "bot") return sameFace(a.bot, b.bot) && a.bot.job === b.bot.job;
   if (a.kind === "other" && b.kind === "other") return a.label === b.label;
   return a.kind === b.kind;
 }
@@ -325,7 +329,7 @@ function MessageView({ writer, message, inChannel }: { writer: Writer; message: 
       <div className="message-content">
         <header className="message-head">
           {writer.kind === "bot" ? (
-            <Said className={`fb-text-message-name ${inChannel ? "bot-name" : ""}`}>{writer.bot.name}</Said>
+            <BotName bot={writer.bot} className={`fb-text-message-name ${inChannel ? "bot-name" : ""}`} />
           ) : (
             <span className="fb-text-message-name muted">{writer.label}</span>
           )}

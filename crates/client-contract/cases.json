@@ -53,7 +53,6 @@
       { "reason": "helloTimeout", "code": 1008 },
       { "reason": "slowReader", "code": 1013 },
       { "reason": "goingAway", "code": 1001 },
-      { "reason": "originRefused", "code": 1008 },
       { "reason": "tooManyConnections", "code": 1013 },
       { "reason": "silent", "code": 1008 }
     ],

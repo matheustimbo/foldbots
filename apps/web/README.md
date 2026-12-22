@@ -60,15 +60,32 @@ browser are one client, and the service takes 8 connections of one client. A bro
 nothing is a new client on each load. The key is an identity and not a login: the service has none
 yet.
 
-The service takes a page only from an origin of its configuration (`origins`). It tells a page from
-another origin, and a ninth tab, why it closes, and each has its sentence. A service that is down, a
-network that is gone and an upgrade refused with an HTTP status look the same to a page, by the
-browser's own rule, and show the same sentence.
+The service takes a page only from an origin of its configuration (`origins`). It tells a ninth tab
+why it closes, and that has its sentence. A page from another origin gets HTTP 403. A service that is
+down, a network that is gone and an upgrade refused with an HTTP status look the same to a page, by
+the browser's own rule, and show the same sentence: the app cannot reach the service.
 
 ## A service on version 2
 
 The app says hello with version 3, and a version 2 service takes it. From then on the app shows
-what that service tells: a message that stopped gives no reason, a request is headed by the
-service's own English line, how a request ended is known only for those that ended while the page was
-open, and nothing says the space is full. The app never asks it for the requests that ended. It does
-send `ping`, which that service answers as a command it does not know: that is answer enough.
+what that service tells: a message that stopped gives no reason, a request is headed by general
+words, how a request ended is known only for those that ended while the page was open, and nothing
+says the space is full. The app never asks it for the requests that ended, and sends it no `ping`:
+that service would remember each one among the client's commands. So the app learns that the network
+went silent only from a command that gets no answer.
+
+## A slow network
+
+A page hears of a frame only when all of it arrived. While a long one is on its way, nothing tells it
+from silence, and no code in a page can. So a connection given up for silence doubles the wait of the
+next, from 15 seconds after a ping to 60, and does not start the waits between connections over. The
+first ping answered in time takes both back. A frame that needs more than about 70 seconds never
+arrives; the app then asks for it less and less often, up to every 30 seconds after each try.
+
+## A full space
+
+While the service says the space is full, it refuses the owner's messages as it does the bots'. The
+conversation says so above the field, with the way out: a larger bound in the service's configuration
+(`storedBytes`), and a restart. That takes no message. A refused message stays in the conversation
+with its whole text, until the owner sends it again or drops it. It lives in the page, as every
+message not sent does, so a reload loses it.

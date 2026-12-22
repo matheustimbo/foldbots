@@ -36,6 +36,11 @@ use tokio_tungstenite::{WebSocketStream, accept_hdr_async_with_config};
 
 /// How long the service takes over closing a connection whose client does not help.
 const CLOSE_WITHIN: Duration = Duration::from_secs(2);
+/// The most bytes the service reads on from a client it refused, or whose connection it closed,
+/// before it hangs up. A refused one has said nothing yet but its first commands. A client in the
+/// middle of a frame past the bound has the rest of that frame on the way.
+const REFUSED_READS: usize = 16 << 10;
+const CLOSED_READS: usize = 2 * FRAME_BYTES_MAX;
 /// What each connection's send buffer is set to, in bytes. Linux grants twice that, for its own
 /// bookkeeping, and by default allows any process a little more than this.
 const SEND_BUFFER: u32 = 128 << 10;
@@ -208,7 +213,7 @@ impl Central {
 /// What every connection comes through.
 struct Door {
     connections: Arc<Semaphore>,
-    /// Connections opened only to say why they are refused.
+    /// Connections opened only to say that there is no place for them.
     refusals: Arc<Semaphore>,
     /// Open connections by the hash of the client's key.
     by_client: Mutex<HashMap<[u8; 32], usize>>,
@@ -229,17 +234,18 @@ pub(crate) struct Seat {
 /// How the door answers an upgrade request.
 enum Verdict {
     Admitted(Seat),
-    /// Upgraded, then closed with the reason: a browser shows its page nothing of a refused
-    /// upgrade. The permit bounds how many are at it.
-    Closed(CloseReason, OwnedSemaphorePermit),
+    /// Upgraded, then closed as one connection too many: a browser shows its page nothing of a
+    /// refused upgrade. The permit bounds how many are at it.
+    TooMany(OwnedSemaphorePermit),
     /// Refused over HTTP.
     Refused(StatusCode, &'static str),
 }
 
 impl Door {
     /// Judges an upgrade request. A client is known by the key it offers, never by its address.
-    /// Whoever calls the service by another's name, or does not speak its subprotocol, is not
-    /// upgraded at all.
+    /// Whoever calls the service by another's name, does not speak its subprotocol, or comes from
+    /// a page the service does not serve is not upgraded at all, and is judged before any place is
+    /// taken or counted: a strange page learns nothing of who is connected, and uses nothing up.
     fn judge(self: &Arc<Self>, request: &Request) -> Verdict {
         // A page can make a name of its own lead here, and the browser then names that host.
         let mut hosts = request.headers().get_all(header::HOST).iter();
@@ -277,24 +283,15 @@ impl Door {
                 .iter()
                 .any(|o| o.as_str().as_bytes() == origin.as_bytes());
             if !known || origins.next().is_some() {
-                return self.turn_away(CloseReason::OriginRefused);
+                return Verdict::Refused(StatusCode::FORBIDDEN, "this origin may not connect");
             }
         }
-        match self.seat(digest(key.as_bytes())) {
-            Some(seat) => Verdict::Admitted(seat),
-            None => self.turn_away(CloseReason::TooManyConnections),
+        if let Some(seat) = self.seat(digest(key.as_bytes())) {
+            return Verdict::Admitted(seat);
         }
-    }
-
-    fn turn_away(&self, why: CloseReason) -> Verdict {
-        if let Ok(permit) = self.refusals.clone().try_acquire_owned() {
-            return Verdict::Closed(why, permit);
-        }
-        match why {
-            CloseReason::OriginRefused => {
-                Verdict::Refused(StatusCode::FORBIDDEN, "this origin may not connect")
-            }
-            _ => Verdict::Refused(StatusCode::SERVICE_UNAVAILABLE, "too many connections"),
+        match self.refusals.clone().try_acquire_owned() {
+            Ok(permit) => Verdict::TooMany(permit),
+            Err(_) => Verdict::Refused(StatusCode::SERVICE_UNAVAILABLE, "too many connections"),
         }
     }
 
@@ -411,10 +408,20 @@ async fn connection(stream: TcpStream, door: Arc<Door>, slot: OwnedSemaphorePerm
     };
     let seat = match verdict {
         Some(Verdict::Admitted(seat)) => seat,
-        Some(Verdict::Closed(why, _permit)) => {
-            let close = socket.send(close_frame(&Ending::Closed(why)));
-            timeout(CLOSE_WITHIN, close).await.ok();
-            return linger(socket.into_inner()).await;
+        Some(Verdict::TooMany(_permit)) => {
+            let tell = async {
+                let why = Ending::Closed(CloseReason::TooManyConnections);
+                timeout(CLOSE_WITHIN, socket.send(close_frame(&why)))
+                    .await
+                    .ok();
+                linger(socket.into_inner(), REFUSED_READS).await;
+            };
+            // A client that was refused holds no stop up.
+            tokio::select! {
+                () = tell => {}
+                _ = stopped.wait_for(|stop| *stop) => {}
+            }
+            return;
         }
         _ => return,
     };
@@ -469,16 +476,25 @@ async fn connection(stream: TcpStream, door: Arc<Door>, slot: OwnedSemaphorePerm
         }
     }
     if let Ok(socket) = sink.reunite(frames) {
-        linger(socket.into_inner()).await;
+        linger(socket.into_inner(), CLOSED_READS).await;
     }
 }
 
 /// Reads and throws away what the client still sends, for a moment. Closing a socket with bytes
-/// unread resets it, and the client could then lose the close frame and its reason.
-async fn linger(mut stream: TcpStream) {
+/// unread resets it, and the client could then lose the close frame and its reason. One that
+/// sends more than `most` bytes loses it.
+async fn linger(mut stream: TcpStream, most: usize) {
     stream.shutdown().await.ok();
     let mut dropped = [0; 16 << 10];
-    let drain = async { while matches!(stream.read(&mut dropped).await, Ok(n) if n > 0) {} };
+    let drain = async {
+        let mut read = 0;
+        while read < most {
+            match stream.read(&mut dropped).await {
+                Ok(n) if n > 0 => read += n,
+                _ => return,
+            }
+        }
+    };
     timeout(CLOSE_WITHIN, drain).await.ok();
 }
 

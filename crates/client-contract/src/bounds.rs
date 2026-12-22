@@ -50,6 +50,8 @@ pub const UNKNOWN_VALUE_MAX: usize = 64;
 pub const SPACE_NAME_MAX: usize = 60;
 /// What a bot is for, in its owner's words.
 pub const BOT_ROLE_MAX: usize = 120;
+/// What a bot does, short enough to stand before its name.
+pub const BOT_JOB_MAX: usize = 24;
 /// A channel's name, a machine's, an app's, and each part of a destination.
 pub const NAME_MAX: usize = 80;
 /// Bots in one space.
@@ -82,7 +84,7 @@ pub const COMMAND_LINE_MAX: usize = 32_768;
 pub const PATH_MAX: usize = 4_096;
 /// Paths in one request. The most that fits with paths at [`PATH_MAX`], every code point at its
 /// 6 bytes, and 5% of [`FRAME_BYTES_MAX`] to spare: a `requestRead` of 80 changed files at their
-/// worst takes 1,983,352 bytes. The service denies a request that names more.
+/// worst takes 1,984,602 bytes. The service denies a request that names more.
 pub const PATHS_MAX: usize = 80;
 /// Parts of a destination: a machine, a repository, a remote.
 pub const DESTINATION_PARTS_MAX: usize = 8;

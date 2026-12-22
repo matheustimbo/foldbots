@@ -167,16 +167,26 @@ pub(crate) fn forget(tx: &Tx<'_>, limit: i64) -> Sql<()> {
 
 /// The id of the client with this key, a new one when the key is new. `None` when the service
 /// knows as many clients as it may and has none to forget.
+///
+/// When a client was last seen only says which one to forget, and none is until it was gone for as
+/// long as a command is remembered. So it is written down once in a 48th of that, each hour by
+/// default, and a command that changes nothing else, a ping or a read, costs the disk nothing.
 fn client(tx: &Tx<'_>, sender: &Sender, limits: &Limits) -> Sql<Option<ClientId>> {
-    let known: Option<String> = tx
+    let known: Option<(String, i64)> = tx
         .sql
         .query_row(
-            "UPDATE clients SET last_seen = ?2 WHERE key_hash = ?1 RETURNING client_id",
-            params![sender.key_hash, tx.age],
-            |r| r.get(0),
+            "SELECT client_id, last_seen FROM clients WHERE key_hash = ?1",
+            [sender.key_hash],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    if let Some(id) = known {
+    if let Some((id, seen)) = known {
+        if tx.age.saturating_sub(seen) >= sender.remember / 48 {
+            tx.sql.execute(
+                "UPDATE clients SET last_seen = ?2 WHERE client_id = ?1",
+                params![id, tx.age],
+            )?;
+        }
         return Ok(Some(ClientId(id)));
     }
     let count: i64 = tx
@@ -284,6 +294,9 @@ fn post_message(
     }
     if is_blank(&post.text) {
         return Ok(rejected(CommandRejection::Invalid));
+    }
+    if tx.full {
+        return Ok(rejected(CommandRejection::SpaceFull));
     }
     let bots: Vec<BotId> = tx
         .sql
@@ -618,6 +631,43 @@ mod tests {
                 digest(digested.as_bytes())
             );
         }
+    }
+
+    /// A ping every few seconds and a read cost no write, and a client that is there all along is
+    /// not taken for one that left.
+    #[test]
+    fn a_client_that_only_asks_costs_one_write_in_a_long_while() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let mut store = Store::open(&dir.path().join("s/c.db"), Clock::system()).expect("a store");
+        let name = |s| Text::new(s).expect("short");
+        store
+            .seed(&Seed::empty(name("s"), Text::new("m").expect("short")))
+            .expect("seeded");
+        let facts = store.facts().expect("a space");
+        let mut tx = Tx::begin(&mut store, &facts, false).expect("begun");
+        const HOUR: i64 = 3_600_000;
+        let sender = Sender {
+            key_hash: [7; 32],
+            greeted: true,
+            remember: 48 * HOUR,
+        };
+        let start = tx.age;
+        let mut asks = |after: i64, command: Command| {
+            tx.age = start + after;
+            let before = tx.sql.total_changes();
+            let envelope = CommandEnvelope {
+                command_id: CommandId("x".repeat(22)),
+                command,
+            };
+            answer(&mut tx, &sender, &Limits::default(), &envelope).expect("answered");
+            tx.sql.total_changes() - before
+        };
+        assert_eq!(asks(0, Command::Ping), 1, "a new client is recorded");
+        assert_eq!(asks(10_000, Command::Ping), 0);
+        assert_eq!(asks(HOUR - 1, Command::ReadState), 0);
+        assert_eq!(asks(HOUR, Command::Ping), 1);
+        assert_eq!(asks(HOUR + 10_000, Command::Ping), 0);
+        assert_eq!(asks(2 * HOUR, Command::Ping), 1);
     }
 
     #[test]

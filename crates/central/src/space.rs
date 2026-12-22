@@ -65,6 +65,24 @@ pub(crate) struct Done {
     pub full: bool,
 }
 
+/// The part of the space's bound that must be free again before a full space has room: 1/64 of
+/// it, 64 MiB of the 4 GiB it has by default. The store frees and fills pages all the time on its
+/// own, as the event log lets its oldest go and deliveries leave, so without a margin the space
+/// would be full and have room by turns, at each message. One report or message writes a few MiB
+/// at the very most: a request of 2 MiB, or a piece of text of 256 KiB and its events. So the
+/// margin is more than a dozen of the largest writes, and still a small part of the space.
+const ROOM: u64 = 64;
+
+/// Whether the store holds as many bytes as it may, or, when it did, too many still. SQLite keeps
+/// these counts in the file's header, so asking costs the same however much is stored. Pages that
+/// are free again do not count: the store fills them first.
+pub(crate) fn is_full(sql: &rusqlite::Connection, most: u64, was: bool) -> Sql<bool> {
+    let count = |name| -> Sql<i64> { sql.pragma_query_value(None, name, |r| r.get(0)) };
+    let pages = count("page_count")? - count("freelist_count")?;
+    let held = pages.unsigned_abs() * count("page_size")?.unsigned_abs();
+    Ok(held >= if was { most - most / ROOM } else { most })
+}
+
 impl<'a> Tx<'a> {
     pub fn begin(store: &'a mut Store, facts: &'a Facts, full: bool) -> Sql<Self> {
         let (now, age) = (store.clock.now(), facts.age(store));
@@ -127,18 +145,11 @@ impl<'a> Tx<'a> {
             .map(drop)
     }
 
-    /// Whether the store holds as many bytes as it may. SQLite keeps these counts in the file's
-    /// header, so asking costs the same however much is stored. Pages that are free again do not
-    /// count: the store fills them first.
-    pub fn is_full(&self, most: u64) -> Sql<bool> {
-        let count = |name| -> Sql<i64> { self.sql.pragma_query_value(None, name, |r| r.get(0)) };
-        let pages = count("page_count")? - count("freelist_count")?;
-        Ok(pages.unsigned_abs() * count("page_size")?.unsigned_abs() >= most)
-    }
-
-    /// Tells the clients that the space filled up, or has room again, when that is news.
+    /// Tells the clients that the space filled up, or has room again, when that is news. From
+    /// then on `full` says so to every report and every message too: what the clients were told
+    /// and what the service takes never differ.
     pub fn tell_full(&mut self, most: u64) -> Sql<()> {
-        let full = self.is_full(most)?;
+        let full = is_full(&self.sql, most, self.full)?;
         if full != self.full {
             self.full = full;
             self.emit(Event::SpaceFullChanged(SpaceFullChanged { full }))?;
@@ -579,6 +590,10 @@ fn read_bot(r: &Row<'_>) -> Sql<Bot> {
         bot_id: BotId(r.get("bot_id")?),
         name: fits(Text::new(r.get::<_, String>("name")?))?,
         role: fits(Text::new(r.get::<_, String>("role")?))?,
+        job: r
+            .get::<_, Option<String>>("job")?
+            .map(|job| fits(Text::new(job)))
+            .transpose()?,
         look: parse(&r.get::<_, String>("look")?)?,
         pinned: r.get("pinned")?,
         activity: parse(&r.get::<_, String>("activity")?)?,
@@ -596,6 +611,12 @@ pub(crate) fn summary(request: &BotRequest, place: RequestPlace) -> RequestSumma
         kind: request.detail.kind(),
         place: Some(place),
     }
+}
+
+/// One line that says something: no character Unicode breaks a line at, and not blank.
+fn is_one_line(text: &str) -> bool {
+    let breaks = |c| matches!(c, '\n'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}');
+    !text.contains(breaks) && !is_blank(text)
 }
 
 // ---------- values in the store ----------
@@ -719,16 +740,22 @@ impl Store {
             ],
         )?;
         for bot in &seed.bots {
+            if bot.job.as_ref().is_some_and(|job| !is_one_line(job)) {
+                return Err(StoreError::BadSeed(
+                    "a bot's job that is not one line of text",
+                ));
+            }
             tx.execute(
-                "INSERT INTO bots (bot_id, name, role, look, pinned, activity)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO bots (bot_id, name, role, look, pinned, activity, job)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     bot.bot_id.0,
                     bot.name.as_str(),
                     bot.role.as_str(),
                     json(&bot.look)?,
                     bot.pinned,
-                    json(&bot.activity)?
+                    json(&bot.activity)?,
+                    bot.job.as_ref().map(|job| job.as_str())
                 ],
             )?;
         }

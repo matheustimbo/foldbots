@@ -116,6 +116,29 @@ pub struct BotRequest {
     /// The answers that stop or skip what the bot asks, in the order a client shows them, after
     /// the approvals. A client offers every one it knows, whatever the kind of `detail`.
     pub refusals: List<Refusal, REFUSALS_MAX>,
+    /// The option the bot recommends, for the client to set apart from the others. At most one in
+    /// a request, and only where the owner chooses between options: in `questions`. It is a mark
+    /// and no more: the client chooses nothing for the owner. A client that does not know this
+    /// field shows every option alike, and one that finds no such option shows no mark.
+    ///
+    /// The service drops the mark, and keeps the request, on every kind whose answer cannot be
+    /// undone: `runCommand`, `readFiles`, `changeFiles`, `appPermission`, and `appAccess`. A
+    /// command that ran has run, and what a bot has read or reached it has seen. The service keeps
+    /// that list, not the bot and not the client, and a new kind is on it until the contract says
+    /// otherwise. It also drops a mark that names no option of the request. Absent
+    /// when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended: Option<Recommendation>,
+}
+
+/// One option of one question.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Recommendation {
+    /// The question's place among the request's, from 0.
+    pub question: u32,
+    /// The option's label, which is unique within its question.
+    pub option: Text<OPTION_LABEL_MAX>,
 }
 
 /// What a request asks, tagged by `kind`. Each detail is plain data that a client shows as text.

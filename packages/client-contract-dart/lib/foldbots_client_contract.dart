@@ -30,6 +30,9 @@ const pingAfterMs = 10000;
 /// How long a client then still waits for a frame before it gives the connection up, in milliseconds.
 const giveUpAfterMs = 15000;
 
+/// The longest a client waits so on connections that follow one it gave up for silence, in milliseconds.
+const giveUpAfterMaxMs = 60000;
+
 const _blank = [
   (0x0009, 0x000d),
   (0x0020, 0x0020),
@@ -1765,8 +1768,12 @@ final class AwayDismissed extends Event {
 }
 
 /// The space filled up, or has room again. While it is full the service takes no text from a bot
-/// and no new request, so a bot may go quiet with no message that says why. What the owner
-/// sends is still taken. Replaces the `spaceFull` of the state.
+/// and no new request, so a bot may go quiet with no message that says why, and it takes no
+/// message from the owner either: `postMessage` gets `commandRejected` with `spaceFull`. A client
+/// says so before the owner writes, and keeps the text of a message that was refused. Everything
+/// else still works: reading, answering the requests that wait, marking as read. Room comes back
+/// when the service frees some or is given more, and no message is needed for either. Replaces
+/// the `spaceFull` of the state.
 final class SpaceFullChanged extends Event {
   const SpaceFullChanged({required this.full});
   final bool full;
@@ -2188,6 +2195,7 @@ final class Bot {
     required this.botId,
     required this.name,
     required this.role,
+    this.job,
     required this.look,
     required this.pinned,
     required this.activity,
@@ -2197,6 +2205,13 @@ final class Bot {
 
   /// What the bot is for, in its owner's words.
   final String role;
+
+  /// What the bot does, in a word or two of its owner's: "Invitations". A client shows it before
+  /// the name, and the name smaller after it; without it, the name alone. One line and not
+  /// [blank](crate::is_blank), which the service sees to. Two bots may have the same. It is the
+  /// owner's text: a client shows it as text. Absent when the owner gave none, and
+  /// from a service older than version 3.
+  final String? job;
   final Look look;
 
   /// The owner pinned it to the top of the home screen.
@@ -2208,6 +2223,10 @@ final class Bot {
       botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
       name: _text(_need(o, 'name', at), '$at.name', 40),
       role: _text(_need(o, 'role', at), '$at.role', 120),
+      job: switch (o['job']) {
+        null => null,
+        final v => _text(v, '$at.job', 24),
+      },
       look: Look.fromJson(_need(o, 'look', at), '$at.look'),
       pinned: _bool(_need(o, 'pinned', at), '$at.pinned'),
       activity: BotActivity.fromJson(_need(o, 'activity', at), '$at.activity'),
@@ -2217,6 +2236,7 @@ final class Bot {
     'botId': botId.value,
     'name': name,
     'role': role,
+    if (job case final v?) 'job': v,
     'look': look.toJson(),
     'pinned': pinned,
     'activity': activity.toJson(),
@@ -3190,7 +3210,9 @@ final class CommandRejected extends Reply {
 
 /// A page of a channel's requests that no longer wait, in answer to `readEndedRequests`. It holds
 /// them as they are at `position`, and events apply on top as they do for a page of messages:
-/// `botRequestResolved` adds one.
+/// `botRequestResolved` adds one, in the order they were opened. While `hasOlder` is true, one that
+/// was opened before the first one held is not added: it comes with the older page, in its place.
+/// In front, it would be the `before` of the next read, which skips what lies between.
 ///
 /// The newest page replaces the ended requests the client holds of the channel. An older page
 /// goes in front of the request it was read with, and is dropped when the client no longer holds
@@ -3449,6 +3471,7 @@ final class BotRequest {
     required this.detail,
     required this.approvals,
     required this.refusals,
+    this.recommended,
   });
   final BotRequestId requestId;
   final BotId botId;
@@ -3479,6 +3502,19 @@ final class BotRequest {
   /// The answers that stop or skip what the bot asks, in the order a client shows them, after
   /// the approvals. A client offers every one it knows, whatever the kind of `detail`.
   final List<Refusal> refusals;
+
+  /// The option the bot recommends, for the client to set apart from the others. At most one in
+  /// a request, and only where the owner chooses between options: in `questions`. It is a mark
+  /// and no more: the client chooses nothing for the owner. A client that does not know this
+  /// field shows every option alike, and one that finds no such option shows no mark.
+  ///
+  /// The service drops the mark, and keeps the request, on every kind whose answer cannot be
+  /// undone: `runCommand`, `readFiles`, `changeFiles`, `appPermission`, and `appAccess`. A
+  /// command that ran has run, and what a bot has read or reached it has seen. The service keeps
+  /// that list, not the bot and not the client, and a new kind is on it until the contract says
+  /// otherwise. It also drops a mark that names no option of the request. Absent
+  /// when there is none.
+  final Recommendation? recommended;
   factory BotRequest.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     return BotRequest(
@@ -3524,6 +3560,10 @@ final class BotRequest {
         ).indexed)
           Refusal.fromJson(x0, '$at.refusals[$i0]'),
       ],
+      recommended: switch (o['recommended']) {
+        null => null,
+        final v => Recommendation.fromJson(v, '$at.recommended'),
+      },
     );
   }
   Map<String, Object?> toJson() => {
@@ -3541,6 +3581,7 @@ final class BotRequest {
     'detail': detail.toJson(),
     'approvals': [for (final x0 in approvals) x0.toJson()],
     'refusals': [for (final x0 in refusals) x0.toJson()],
+    if (recommended case final v?) 'recommended': v.toJson(),
   };
 }
 
@@ -3983,6 +4024,25 @@ final class RefusalUnknown implements Refusal {
   String toJson() => raw;
 }
 
+/// One option of one question.
+final class Recommendation {
+  const Recommendation({required this.question, required this.option});
+
+  /// The question's place among the request's, from 0.
+  final int question;
+
+  /// The option's label, which is unique within its question.
+  final String option;
+  factory Recommendation.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return Recommendation(
+      question: _int(_need(o, 'question', at), '$at.question', 0, 4294967295),
+      option: _text(_need(o, 'option', at), '$at.option', 200),
+    );
+  }
+  Map<String, Object?> toJson() => {'question': question, 'option': option};
+}
+
 /// Why the service did not apply a command. A client treats a reason it does not know as a
 /// refusal it must not retry.
 sealed class CommandRejection {
@@ -4035,6 +4095,11 @@ enum CommandRejectionKnown implements CommandRejection {
   /// [blank](crate::is_blank), or a reply that misses a required question.
   invalid('invalid'),
 
+  /// The space is full, and the command is a message, which takes room. The owner's messages
+  /// are refused like a bot's: see [`SpaceFullChanged`](crate::SpaceFullChanged). The same
+  /// id stays refused. Once there is room, the text goes again as a new command.
+  spaceFull('spaceFull'),
+
   /// The service cannot take it now, and recorded nothing. Send the same envelope again
   /// later, with the same `commandId`. The only reason to retry.
   busy('busy');
@@ -4082,8 +4147,9 @@ final class EndedRequest {
 ///
 /// Only a connection that was opened can carry one. A browser tells a page nothing about an
 /// upgrade that failed, so that no page can probe the network: a service that is down, a name
-/// the service does not answer to (`Host`), an upgrade it refuses with an HTTP status, and a
-/// network that is gone are all code 1006 with no reason, and no contract can tell them apart.
+/// the service does not answer to (`Host`), a page's origin it does not serve, every other
+/// upgrade it refuses with an HTTP status, and a network that is gone are all code 1006 with
+/// no reason, and no contract can tell them apart.
 sealed class CloseReason {
   static CloseReason fromJson(Object? j, [String at = r'$']) {
     final s = _text(j, at, 64);
@@ -4112,10 +4178,6 @@ enum CloseReasonKnown implements CloseReason {
 
   /// The service is stopping.
   goingAway('goingAway'),
-
-  /// The page comes from an origin the service does not serve. Connecting again changes
-  /// nothing until the service is told of the origin.
-  originRefused('originRefused'),
 
   /// This client, or all of them together, hold as many connections as the service takes.
   /// There is room again once one closes: a tab, say.

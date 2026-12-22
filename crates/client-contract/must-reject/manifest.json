@@ -284,6 +284,10 @@
       "envelope": "event",
       "why": "A dismissal names the notice it dismisses by its since."
     },
+    "evt_bot_job_25_characters": {
+      "envelope": "event",
+      "why": "What a bot does holds at most 24 code points. 25 astral characters are 50 UTF-16 units and 100 UTF-8 bytes; the golden set holds 24 of them, which a decoder that counts either would refuse."
+    },
     "evt_bot_name_41_characters": {
       "envelope": "event",
       "why": "A bot name holds at most 40 code points, in a new event too."
@@ -607,6 +611,22 @@
     "rpl_reason_1001_characters": {
       "envelope": "reply",
       "why": "A bot's reason holds at most 1000 code points. The service denies a longer one, and never cuts it."
+    },
+    "rpl_recommended_list": {
+      "envelope": "reply",
+      "why": "A request recommends one option at most: a mark, not a list of them."
+    },
+    "rpl_recommended_option_201_characters": {
+      "envelope": "reply",
+      "why": "A recommendation names an option by its label, which holds at most 200 code points."
+    },
+    "rpl_recommended_without_option": {
+      "envelope": "reply",
+      "why": "A recommendation names its option."
+    },
+    "rpl_recommended_without_question": {
+      "envelope": "reply",
+      "why": "A recommendation names its question: two questions can offer the same label."
     },
     "rpl_refusal_as_tagged_object": {
       "envelope": "reply",

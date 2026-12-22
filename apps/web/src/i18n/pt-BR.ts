@@ -17,9 +17,10 @@ export const ptBR = {
     connecting: "Conectando ao FoldBots…",
     unreachable: "Não foi possível falar com o serviço. Tentando de novo…",
     reconnecting: "Sem conexão. Tentando de novo…",
-    originRefused: "O serviço não aceita o endereço desta página. Abra o FoldBots pelo endereço da sua instalação, ou inclua este na configuração do serviço.",
     tooManyConnections: "O serviço já tem todas as conexões que aceita. Feche outra aba do FoldBots. Tentando de novo…",
-    spaceFull: "O espaço está cheio. Os bots não conseguem escrever nem pedir nada até haver lugar.",
+    /** Before the owner tries: what stopped, what to do, and that it takes no message. */
+    spaceFull:
+      "O espaço está cheio. Nem as suas mensagens nem as dos bots entram até haver lugar. Para abrir lugar, aumente o limite de armazenamento na configuração do serviço e inicie o serviço de novo. Você ainda pode ler e responder aos pedidos.",
     outdated: "Esta versão do FoldBots ficou antiga para o serviço. Recarregue a página para usar a nova.",
     reload: "Recarregar",
     noAddress: "Esta instalação não diz onde está o serviço do FoldBots.",
@@ -114,7 +115,7 @@ export const ptBR = {
       appAccess: "Posso acessar este app?",
       questions: "Preciso de uma resposta sua",
     } satisfies Record<Known<RequestKind>, string>,
-    /** A kind this build does not know. */
+    /** A kind this build does not know, or that an older service does not say. */
     unknownHeading: "Preciso de uma decisão sua",
     seeAnswers: "Ver respostas",
     close: "Fechar",
@@ -145,6 +146,7 @@ export const ptBR = {
     one: "Escolha uma",
     optional: "Pode ficar sem resposta",
     clear: "Limpar a escolha",
+    recommended: "Recomendada pelo bot",
     ownWords: "Outra resposta…",
     ownWordsLabel: (question: string) => `Outra resposta para: ${question}`,
     mustAnswer: "Falta responder esta pergunta.",
@@ -181,6 +183,7 @@ export const ptBR = {
     idReused: "O serviço confundiu essa ação com outra.",
     invalid: "O serviço não aceitou o conteúdo.",
     busy: "O serviço está ocupado agora.",
+    spaceFull: "O espaço está cheio. O texto continua aqui para você enviar quando houver lugar.",
     undecodable: "O serviço não conseguiu ler o que foi enviado.",
     unknownReply: "O serviço respondeu algo que esta versão não conhece.",
   } satisfies Record<Known<CommandRejection> | "undecodable" | "unknownReply", string>,

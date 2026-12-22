@@ -107,6 +107,7 @@ pub fn schema() -> serde_json::Value {
             "clientKeyMax": CLIENT_KEY_MAX,
             "pingAfterMs": PING_AFTER_MS,
             "giveUpAfterMs": GIVE_UP_AFTER_MS,
+            "giveUpAfterMaxMs": GIVE_UP_AFTER_MAX_MS,
         },
         "x-blank": BLANK,
         "$defs": defs,

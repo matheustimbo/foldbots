@@ -51,7 +51,11 @@
       ],
       "refusals": [
         "dismiss"
-      ]
+      ],
+      "recommended": {
+        "question": 0,
+        "option": "Needs info"
+      }
     },
     "approvalToken": "Qm90UmVxdWVzdFRva2VuMDAx"
   }

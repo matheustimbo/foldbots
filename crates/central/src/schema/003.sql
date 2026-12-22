@@ -2,6 +2,9 @@
 -- and in one that failed before this version.
 ALTER TABLE messages ADD COLUMN failure TEXT;
 
+-- What a bot does, in a word or two of its owner's. Null when the owner gave none.
+ALTER TABLE bots ADD COLUMN job TEXT;
+
 -- From here on a request keeps its summary once it ended, with its kind and its place among the
 -- messages. Null in one that ended before this version, unless the event that opened it is still
 -- kept: then it comes back from there, and its kind is read from its title, which had one text a

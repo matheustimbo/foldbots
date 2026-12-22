@@ -19,6 +19,8 @@ export const CLIENT_KEY_MAX = 128;
 export const PING_AFTER_MS = 10000;
 /** How long a client then still waits for a frame before it gives the connection up, in milliseconds. */
 export const GIVE_UP_AFTER_MS = 15000;
+/** The longest a client waits so on connections that follow one it gave up for silence, in milliseconds. */
+export const GIVE_UP_AFTER_MAX_MS = 60000;
 
 const BLANK: readonly (readonly [number, number])[] = [[0x0009, 0x000d], [0x0020, 0x0020], [0x0085, 0x0085], [0x00a0, 0x00a0], [0x1680, 0x1680], [0x2000, 0x200a], [0x2028, 0x2029], [0x202f, 0x202f], [0x205f, 0x205f], [0x3000, 0x3000], [0xfeff, 0xfeff]];
 /** Whether a text holds nothing but the characters the contract calls blank. The empty text is blank. A language's own `trim` takes other characters: do not use it for this. */
@@ -1589,8 +1591,12 @@ export function encodeAwayDismissed(v: AwayDismissed): Record<string, unknown> {
 }
 /**
  * The space filled up, or has room again. While it is full the service takes no text from a bot
- * and no new request, so a bot may go quiet with no message that says why. What the owner
- * sends is still taken. Replaces the `spaceFull` of the state.
+ * and no new request, so a bot may go quiet with no message that says why, and it takes no
+ * message from the owner either: `postMessage` gets `commandRejected` with `spaceFull`. A client
+ * says so before the owner writes, and keeps the text of a message that was refused. Everything
+ * else still works: reading, answering the requests that wait, marking as read. Room comes back
+ * when the service frees some or is given more, and no message is needed for either. Replaces
+ * the `spaceFull` of the state.
  */
 export interface SpaceFullChanged {
   readonly type: "spaceFullChanged";
@@ -1963,6 +1969,14 @@ export interface Bot {
   readonly name: string;
   /** What the bot is for, in its owner's words. */
   readonly role: string;
+  /**
+   * What the bot does, in a word or two of its owner's: "Invitations". A client shows it before
+   * the name, and the name smaller after it; without it, the name alone. One line and not
+   * [blank](crate::is_blank), which the service sees to. Two bots may have the same. It is the
+   * owner's text: a client shows it as text. Absent when the owner gave none, and
+   * from a service older than version 3.
+   */
+  readonly job?: string;
   readonly look: Look;
   /** The owner pinned it to the top of the home screen. */
   readonly pinned: boolean;
@@ -1970,10 +1984,12 @@ export interface Bot {
 }
 export function decodeBot(j: unknown, at = "$"): Bot {
   const o = obj(j, at);
+  const $job = own(o, "job");
   return {
     botId: (text(need(o, "botId", at), `${at}.botId`, 64) as BotId),
     name: text(need(o, "name", at), `${at}.name`, 40),
     role: text(need(o, "role", at), `${at}.role`, 120),
+    ...($job === undefined || $job === null ? {} : { job: text($job, `${at}.job`, 24) }),
     look: decodeLook(need(o, "look", at), `${at}.look`),
     pinned: bool(need(o, "pinned", at), `${at}.pinned`),
     activity: decodeBotActivity(need(o, "activity", at), `${at}.activity`),
@@ -1984,6 +2000,7 @@ export function encodeBot(v: Bot): Record<string, unknown> {
     botId: v.botId,
     name: v.name,
     role: v.role,
+    ...(v.job === undefined ? {} : { job: v.job }),
     look: encodeLook(v.look),
     pinned: v.pinned,
     activity: encodeBotActivity(v.activity),
@@ -2788,7 +2805,9 @@ export function encodeCommandRejected(v: CommandRejected): Record<string, unknow
 /**
  * A page of a channel's requests that no longer wait, in answer to `readEndedRequests`. It holds
  * them as they are at `position`, and events apply on top as they do for a page of messages:
- * `botRequestResolved` adds one.
+ * `botRequestResolved` adds one, in the order they were opened. While `hasOlder` is true, one that
+ * was opened before the first one held is not added: it comes with the older page, in its place.
+ * In front, it would be the `before` of the next read, which skips what lies between.
  *
  * The newest page replaces the ended requests the client holds of the channel. An older page
  * goes in front of the request it was read with, and is dropped when the client no longer holds
@@ -2997,10 +3016,25 @@ export interface BotRequest {
    * the approvals. A client offers every one it knows, whatever the kind of `detail`.
    */
   readonly refusals: readonly Refusal[];
+  /**
+   * The option the bot recommends, for the client to set apart from the others. At most one in
+   * a request, and only where the owner chooses between options: in `questions`. It is a mark
+   * and no more: the client chooses nothing for the owner. A client that does not know this
+   * field shows every option alike, and one that finds no such option shows no mark.
+   *
+   * The service drops the mark, and keeps the request, on every kind whose answer cannot be
+   * undone: `runCommand`, `readFiles`, `changeFiles`, `appPermission`, and `appAccess`. A
+   * command that ran has run, and what a bot has read or reached it has seen. The service keeps
+   * that list, not the bot and not the client, and a new kind is on it until the contract says
+   * otherwise. It also drops a mark that names no option of the request. Absent
+   * when there is none.
+   */
+  readonly recommended?: Recommendation;
 }
 export function decodeBotRequest(j: unknown, at = "$"): BotRequest {
   const o = obj(j, at);
   const $reason = need(o, "reason", at);
+  const $recommended = own(o, "recommended");
   return {
     requestId: (text(need(o, "requestId", at), `${at}.requestId`, 64) as BotRequestId),
     botId: (text(need(o, "botId", at), `${at}.botId`, 64) as BotId),
@@ -3013,6 +3047,7 @@ export function decodeBotRequest(j: unknown, at = "$"): BotRequest {
     detail: decodeRequestDetail(need(o, "detail", at), `${at}.detail`),
     approvals: arr(need(o, "approvals", at), `${at}.approvals`, 3).map((x0, i0) => decodeApproval(x0, `${at}.approvals[${i0}]`)),
     refusals: arr(need(o, "refusals", at), `${at}.refusals`, 4).map((x0, i0) => decodeRefusal(x0, `${at}.refusals[${i0}]`)),
+    ...($recommended === undefined || $recommended === null ? {} : { recommended: decodeRecommendation($recommended, `${at}.recommended`) }),
   };
 }
 export function encodeBotRequest(v: BotRequest): Record<string, unknown> {
@@ -3028,6 +3063,7 @@ export function encodeBotRequest(v: BotRequest): Record<string, unknown> {
     detail: encodeRequestDetail(v.detail),
     approvals: v.approvals.map((x0) => encodeApproval(x0)),
     refusals: v.refusals.map((x0) => encodeRefusal(x0)),
+    ...(v.recommended === undefined ? {} : { recommended: encodeRecommendation(v.recommended) }),
   };
 }
 
@@ -3392,11 +3428,32 @@ export function encodeRefusal(v: Refusal): string {
   return typeof v === "string" ? v : v.raw;
 }
 
+/** One option of one question. */
+export interface Recommendation {
+  /** The question's place among the request's, from 0. */
+  readonly question: number;
+  /** The option's label, which is unique within its question. */
+  readonly option: string;
+}
+export function decodeRecommendation(j: unknown, at = "$"): Recommendation {
+  const o = obj(j, at);
+  return {
+    question: int(need(o, "question", at), `${at}.question`, 0, 4294967295),
+    option: text(need(o, "option", at), `${at}.option`, 200),
+  };
+}
+export function encodeRecommendation(v: Recommendation): Record<string, unknown> {
+  return {
+    question: v.question,
+    option: v.option,
+  };
+}
+
 /**
  * Why the service did not apply a command. A client treats a reason it does not know as a
  * refusal it must not retry.
  */
-export type CommandRejection = "unknownCommand" | "unsupportedVersion" | "helloFirst" | "notFound" | "notOffered" | "requestEnded" | "notShown" | "idReused" | "invalid" | "busy" | CommandRejectionUnknown;
+export type CommandRejection = "unknownCommand" | "unsupportedVersion" | "helloFirst" | "notFound" | "notOffered" | "requestEnded" | "notShown" | "idReused" | "invalid" | "spaceFull" | "busy" | CommandRejectionUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
 export interface CommandRejectionUnknown {
   readonly raw: string;
@@ -3413,6 +3470,7 @@ export function decodeCommandRejection(j: unknown, at = "$"): CommandRejection {
     case "notShown":
     case "idReused":
     case "invalid":
+    case "spaceFull":
     case "busy":
       return s;
     default:
@@ -3450,10 +3508,11 @@ export function encodeEndedRequest(v: EndedRequest): Record<string, unknown> {
  *
  * Only a connection that was opened can carry one. A browser tells a page nothing about an
  * upgrade that failed, so that no page can probe the network: a service that is down, a name
- * the service does not answer to (`Host`), an upgrade it refuses with an HTTP status, and a
- * network that is gone are all code 1006 with no reason, and no contract can tell them apart.
+ * the service does not answer to (`Host`), a page's origin it does not serve, every other
+ * upgrade it refuses with an HTTP status, and a network that is gone are all code 1006 with
+ * no reason, and no contract can tell them apart.
  */
-export type CloseReason = "undecodableFrame" | "unsupportedVersion" | "helloTimeout" | "slowReader" | "goingAway" | "originRefused" | "tooManyConnections" | "silent" | CloseReasonUnknown;
+export type CloseReason = "undecodableFrame" | "unsupportedVersion" | "helloTimeout" | "slowReader" | "goingAway" | "tooManyConnections" | "silent" | CloseReasonUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
 export interface CloseReasonUnknown {
   readonly raw: string;
@@ -3466,7 +3525,6 @@ export function decodeCloseReason(j: unknown, at = "$"): CloseReason {
     case "helloTimeout":
     case "slowReader":
     case "goingAway":
-    case "originRefused":
     case "tooManyConnections":
     case "silent":
       return s;

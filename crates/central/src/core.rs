@@ -14,7 +14,7 @@ use crate::outbox::{Ending, Outbox, Total};
 use crate::queue::Queue;
 use crate::reports;
 use crate::server::Seat;
-use crate::space::{Done, Facts, Tx, parse};
+use crate::space::{Done, Facts, Tx, is_full, parse};
 use crate::store::{Store, StoreError};
 use client_contract::{
     BotActivity, BotId, CloseReason, CommandEnvelope, CommandId, CommandRejected, CommandRejection,
@@ -159,7 +159,7 @@ impl Core {
                     reports::set_activity(tx, bot, &BotActivity::Paused)?;
                 }
             }
-            tx.full = tx.is_full(limits.stored_bytes)?;
+            tx.full = is_full(&tx.sql, limits.stored_bytes, false)?;
             Ok(((), true))
         })?;
         Ok(core)
@@ -209,7 +209,7 @@ impl Core {
                 if taken == Err(Refused::Full) && !self.said_full {
                     self.said_full = true;
                     eprintln!(
-                        "foldbots-central: the space is full: its store holds {} bytes, and no more text of a bot is taken",
+                        "foldbots-central: the space is full: its store holds {} bytes, and no more text is taken",
                         self.shared.limits.stored_bytes
                     );
                 }
@@ -303,13 +303,17 @@ impl Core {
             [silent, old],
             |r| r.get(0),
         );
+        // What was let go since the last report may have made room.
+        let most = self.shared.limits.stored_bytes;
+        let full = is_full(&self.store.sql, most, self.full);
         // Nothing to do costs no write.
-        if !here && matches!(due, Ok(false)) {
+        if !here && matches!(due, Ok(false)) && matches!(full, Ok(full) if full == self.full) {
             return;
         }
-        let done = self.run_tx(|tx, _| {
+        let done = self.run_tx(|tx, limits| {
             reports::fail_silent(tx, Some(silent))?;
             commands::forget(tx, old)?;
+            tx.tell_full(limits.stored_bytes)?;
             if here {
                 tx.here()?;
             }

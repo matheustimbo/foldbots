@@ -13,6 +13,7 @@
         "botId": "bot_iris",
         "name": "Íris",
         "role": "Keeps the release green",
+        "job": "Invitations",
         "look": {
           "shape": "sprout",
           "color": "iris",
@@ -28,6 +29,7 @@
         "botId": "bot_bento",
         "name": "Bento",
         "role": "Keeps the release green",
+        "job": "Release",
         "look": {
           "shape": "cat",
           "color": "peach",
@@ -43,6 +45,7 @@
         "botId": "bot_coral",
         "name": "Coral",
         "role": "Keeps the release green",
+        "job": "Invitations",
         "look": {
           "shape": "wave",
           "color": "mint",

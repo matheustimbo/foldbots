@@ -1,7 +1,7 @@
 //! The space and its bots, as the owner sees them.
 
 use crate::bounded::Text;
-use crate::bounds::{BOT_NAME_MAX, BOT_ROLE_MAX, SPACE_NAME_MAX};
+use crate::bounds::{BOT_JOB_MAX, BOT_NAME_MAX, BOT_ROLE_MAX, SPACE_NAME_MAX};
 use crate::open::open_enum;
 use crate::scalar::BotId;
 use schemars::JsonSchema;
@@ -22,6 +22,13 @@ pub struct Bot {
     pub name: Text<BOT_NAME_MAX>,
     /// What the bot is for, in its owner's words.
     pub role: Text<BOT_ROLE_MAX>,
+    /// What the bot does, in a word or two of its owner's: "Invitations". A client shows it before
+    /// the name, and the name smaller after it; without it, the name alone. One line and not
+    /// [blank](crate::is_blank), which the service sees to. Two bots may have the same. It is the
+    /// owner's text: a client shows it as text. Absent when the owner gave none, and
+    /// from a service older than version 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<Text<BOT_JOB_MAX>>,
     pub look: Look,
     /// The owner pinned it to the top of the home screen.
     pub pinned: bool,

@@ -86,6 +86,7 @@ const CONNECTION = [
   ["clientKeyMax", "The most characters of a client's key."],
   ["pingAfterMs", "How long a client hears nothing before it sends a ping, in milliseconds."],
   ["giveUpAfterMs", "How long a client then still waits for a frame before it gives the connection up, in milliseconds."],
+  ["giveUpAfterMaxMs", "The longest a client waits so on connections that follow one it gave up for silence, in milliseconds."],
 ];
 const upperSnake = (name) => name.replace(/[A-Z]/g, (c) => `_${c}`).toUpperCase();
 

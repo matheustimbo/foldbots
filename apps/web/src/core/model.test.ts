@@ -36,6 +36,7 @@ describe("the recorded sequences", () => {
   it("are all here", () => {
     expect(Object.keys(sequences).map((path) => path.split("/").at(-1)).sort()).toEqual([
       "approve_with_token.json",
+      "ended_older_than_page.json",
       "failed_message.json",
       "lost_piece.json",
       "older_page_after_state.json",
@@ -335,6 +336,35 @@ describe("requests", () => {
       expect(lines(again)).toEqual({ "m-1": ["a", "b"] });
       const read = endedPage(page(again, messages), [old("a", 11, "m-1"), old("b", 12, "m-1")]);
       expect(endedLines(read, DM).get(MessageId("m-1"))?.map((e) => e.resolution)).toEqual([{ by: "expired" }, { by: "expired" }]);
+    });
+
+    it("keep one that ends now out of a page it is older than, which then comes with the older page", () => {
+      const waits = live({ requests: [old("a", 5, "m-1"), old("d", 30, "m-1")] });
+      const end = (id: string): Event => ({ type: "botRequestResolved", requestId: BotRequestId(id), channelId: DM, resolution: { by: "withdrawn" } });
+      const partial = endedPage(page(waits, messages), [old("c", 20, "m-1")], true);
+      const both = event(event(partial, end("a")), end("d"));
+      // The page goes back from where it was: what lies between is not skipped.
+      expect(both.endedPages.get(DM)).toMatchObject({ requests: [{ request: { requestId: "c" } }, { request: { requestId: "d" } }], hasOlder: true });
+      expect(endedBefore(both, DM)).toBe("c");
+      // What this client saw end shows all the while, and once.
+      expect(lines(both)).toEqual({ "m-1": ["a", "c", "d"] });
+      expect(lines(endedPage(both, [old("a", 5, "m-1"), old("b", 12, "m-1")], false, "c"))).toEqual({ "m-1": ["a", "b", "c", "d"] });
+      // A page that has them all takes in one of any age.
+      const whole = event(endedPage(page(waits, messages), [old("c", 20, "m-1")]), end("a"));
+      expect(whole.endedPages.get(DM)?.requests.map((e) => e.request.requestId)).toEqual(["a", "c"]);
+    });
+
+    it("are read back to the first one once no older message is left, whatever their times", () => {
+      // They ended before the first message, and before the first page of them.
+      const before = endedPage(page(live(), messages), [old("b", 5, null)], true);
+      expect(endedBefore(before, DM)).toBe("b");
+      expect(endedBefore(endedPage(before, [old("a", 4, null)], false, "b"), DM)).toBeUndefined();
+      // A channel with no message.
+      const empty = endedPage(page(live(), []), [old("b", 5, null)], true);
+      expect(endedBefore(empty, DM)).toBe("b");
+      // Not before the messages were read, nor while older ones may come.
+      expect(endedBefore(endedPage(live(), [old("b", 5, null)], true), DM)).toBeUndefined();
+      expect(endedBefore(endedPage(page(live(), messages, true), [old("b", 5, null)], true), DM)).toBeUndefined();
     });
 
     it("are read further back only while they may stand among the messages held", () => {

@@ -19,7 +19,7 @@ const sample = {
   "x-contract-version": 7,
   "x-roots": ["Root", "Frame", "Ping", "Pong"],
   "x-frame": { maxBytes: 4096, maxDepth: 6 },
-  "x-connection": { subprotocol: "sample", clientKeyPrefix: "sample.key.", clientKeyMin: 3, clientKeyMax: 9, pingAfterMs: 100, giveUpAfterMs: 200 },
+  "x-connection": { subprotocol: "sample", clientKeyPrefix: "sample.key.", clientKeyMin: 3, clientKeyMax: 9, pingAfterMs: 100, giveUpAfterMs: 200, giveUpAfterMaxMs: 400 },
   "x-blank": [[32, 32], [133, 133], [8192, 8202]],
   $defs: {
     Id: { type: "string", maxLength: 8 },
@@ -250,8 +250,8 @@ describe("generated TypeScript", () => {
   test("the contract version is exported", () => assert.equal(C.CONTRACT_VERSION, 7));
 
   test("the connection's constants are exported", () => {
-    const { SUBPROTOCOL, CLIENT_KEY_PREFIX, CLIENT_KEY_MIN, CLIENT_KEY_MAX, PING_AFTER_MS, GIVE_UP_AFTER_MS } = C;
-    assert.deepEqual([SUBPROTOCOL, CLIENT_KEY_PREFIX, CLIENT_KEY_MIN, CLIENT_KEY_MAX, PING_AFTER_MS, GIVE_UP_AFTER_MS], ["sample", "sample.key.", 3, 9, 100, 200]);
+    const { SUBPROTOCOL, CLIENT_KEY_PREFIX, CLIENT_KEY_MIN, CLIENT_KEY_MAX, PING_AFTER_MS, GIVE_UP_AFTER_MS, GIVE_UP_AFTER_MAX_MS } = C;
+    assert.deepEqual([SUBPROTOCOL, CLIENT_KEY_PREFIX, CLIENT_KEY_MIN, CLIENT_KEY_MAX, PING_AFTER_MS, GIVE_UP_AFTER_MS, GIVE_UP_AFTER_MAX_MS], ["sample", "sample.key.", 3, 9, 100, 200, 400]);
   });
 
   test("blank is what the schema lists, not what trim takes", () => {
@@ -467,7 +467,7 @@ describe("generated Dart", () => {
       const out = JSON.parse(execFileSync("dart", ["run", "bin/main.dart"], { cwd: dir, input, encoding: "utf8" }));
       assert.deepEqual(out.roundTrip, JSON.parse(JSON.stringify(full)));
       assert.equal(out.contractVersion, 7);
-      assert.deepEqual(out.connection, ["sample", "sample.key.", 3, 9, 100, 200]);
+      assert.deepEqual(out.connection, ["sample", "sample.key.", 3, 9, 100, 200, 400]);
       assert.deepEqual(out.blank, blankCases.map(([, blank]) => blank));
       assert.equal(out.size, "18446744073709551615");
       assert.equal(out.name, "n", "a field named name keeps its name in Dart");

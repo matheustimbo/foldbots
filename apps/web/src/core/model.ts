@@ -459,11 +459,16 @@ function withEndedPage(state: ClientState, { channelId, requests, hasOlder }: En
   return { ...state, endedPages: withEntry(state.endedPages, channelId, { requests: [...older, ...held], hasOlder: hasOlder && older.length > 0, stale: false }) };
 }
 
-/** A request that ended takes its place among those held, by when it was opened. */
+/**
+ * A request that ended takes its place among those held, by when it was opened. One older than
+ * all of them stays out while older ones are still to be read: it comes with their page, and the
+ * next read goes back from where the page starts.
+ */
 function withEnded(page: EndedPage, ended: EndedAsRead): EndedPage {
   const opened = milliseconds(ended.request.openedAt);
   const others = page.requests.filter((e) => e.request.requestId !== ended.request.requestId);
   const at = others.findIndex((e) => milliseconds(e.request.openedAt) > opened);
+  if (at === 0 && page.hasOlder) return page;
   const requests = at < 0 ? [...others, ended] : [...others.slice(0, at), ended, ...others.slice(at)];
   const extra = Math.max(0, requests.length - Math.max(MESSAGES_HELD, page.requests.length));
   return { ...page, requests: requests.slice(extra), hasOlder: page.hasOlder || extra > 0 };
@@ -693,11 +698,15 @@ export function endedRequest(state: ClientState, { requestId, channelId }: Reque
   return state.endedPages.get(channelId)?.requests.find((e) => e.request.requestId === requestId) ?? state.ended.find((e) => e.request.requestId === requestId);
 }
 
-/** The oldest ended request held of a channel, when older ones may belong among the messages held. */
+/**
+ * The oldest ended request held of a channel, when older ones may belong among the messages held:
+ * with every message of the channel held, all of them do.
+ */
 export function endedBefore(state: ClientState, channelId: ChannelId): BotRequestId | undefined {
   const page = state.endedPages.get(channelId);
   const first = page?.requests[0]?.request;
-  const message = state.histories.get(channelId)?.messages[0];
-  if (!page?.hasOlder || page.stale || first === undefined || message === undefined) return undefined;
-  return milliseconds(first.openedAt) >= milliseconds(message.sentAt) ? first.requestId : undefined;
+  const history = state.histories.get(channelId);
+  if (!page?.hasOlder || page.stale || first === undefined || history === undefined) return undefined;
+  const message = history.hasOlder ? history.messages[0] : undefined;
+  return message === undefined || milliseconds(first.openedAt) >= milliseconds(message.sentAt) ? first.requestId : undefined;
 }

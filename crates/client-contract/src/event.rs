@@ -340,8 +340,12 @@ pub struct AwayDismissed {
 }
 
 /// The space filled up, or has room again. While it is full the service takes no text from a bot
-/// and no new request, so a bot may go quiet with no message that says why. What the owner
-/// sends is still taken. Replaces the `spaceFull` of the state.
+/// and no new request, so a bot may go quiet with no message that says why, and it takes no
+/// message from the owner either: `postMessage` gets `commandRejected` with `spaceFull`. A client
+/// says so before the owner writes, and keeps the text of a message that was refused. Everything
+/// else still works: reading, answering the requests that wait, marking as read. Room comes back
+/// when the service frees some or is given more, and no message is needed for either. Replaces
+/// the `spaceFull` of the state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SpaceFullChanged {

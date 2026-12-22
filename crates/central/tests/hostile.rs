@@ -100,8 +100,6 @@ async fn the_service_binds_to_loopback_and_nothing_else() {
 #[tokio::test]
 async fn a_page_of_another_origin_and_a_client_without_a_key_are_turned_away() {
     let world = World::new().await;
-    // A browser hides from its page why an upgrade failed, so the page is let in to be told.
-    let refused = Some((1008, "originRefused".to_owned()));
     let good = protocols("web");
     let addr = world.addr();
     for origin in [
@@ -111,13 +109,8 @@ async fn a_page_of_another_origin_and_a_client_without_a_key_are_turned_away() {
         "https://127.0.0.1:5173",
         "http://127.0.0.1:5173.evil.example",
     ] {
-        let socket = open(addr, Some(&good), Some(origin)).await;
-        let mut page = Client::over(socket.expect("upgraded"));
-        // What it sends changes nothing, and nothing but the reason comes back.
-        let early = serde_json::to_string(&envelope(Command::ReadState)).expect("json");
-        page.try_send(early).await.ok();
-        assert_eq!(page.closed().await, refused, "{origin}");
-        assert!(page.frames.is_empty(), "{origin}");
+        let refused = open(addr, Some(&good), Some(origin)).await;
+        assert_eq!(status(refused), StatusCode::FORBIDDEN, "{origin}");
     }
     let short = format!("foldbots, foldbots.key.{}", "a".repeat(21));
     let strange = format!("foldbots, foldbots.key.{}+", "a".repeat(22));
@@ -134,50 +127,85 @@ async fn a_page_of_another_origin_and_a_client_without_a_key_are_turned_away() {
     headers.insert("sec-websocket-protocol", good.parse().expect("ok"));
     headers.append("origin", ORIGIN.parse().expect("ok"));
     headers.append("origin", "http://evil.example".parse().expect("ok"));
-    let (socket, _) = tokio_tungstenite::connect_async(request)
-        .await
-        .expect("upgraded");
-    assert_eq!(Client::over(socket).closed().await, refused);
+    let refused = tokio_tungstenite::connect_async(request).await;
+    assert_eq!(status(refused), StatusCode::FORBIDDEN);
     assert_eq!(world.connected(), 0);
 
     open(addr, Some(&good), Some(ORIGIN)).await.expect("let in");
     open(addr, Some(&good), None).await.expect("let in");
 }
 
-/// Saying why takes a connection, so only so many are told at once. The others are refused over
-/// HTTP, and take no seat of a client's either.
+/// The origin is judged before any place: a page of another one is refused over HTTP whether or
+/// not there is room, learns nothing of that, and takes no place of a client's, nor one of those
+/// that tell a client why it is refused.
 #[tokio::test]
-async fn a_flood_of_refused_pages_costs_no_more_than_its_share() {
+async fn a_page_of_another_origin_takes_no_place_and_learns_nothing_of_them() {
     let world = limited(Limits {
-        refusals: 2,
+        refusals: 1,
         connections: 1,
         ..Limits::default()
     })
     .await;
-    let evil = Some("http://evil.example");
     let good = protocols("web");
-    // Each stays until its client closes, or for as long as the service lingers.
-    let mut told = vec![];
-    for _ in 0..2 {
-        told.push(
-            open(world.addr(), Some(&good), evil)
-                .await
-                .expect("upgraded"),
-        );
+    let evil = async || {
+        let refused = open(world.addr(), Some(&good), Some("http://evil.example")).await;
+        status(refused)
+    };
+    for _ in 0..20 {
+        assert_eq!(evil().await, StatusCode::FORBIDDEN, "with room");
     }
-    let third = open(world.addr(), Some(&good), evil).await;
-    assert_eq!(status(third), StatusCode::FORBIDDEN);
+    // They took none: there is one seat, and one place to say that there is no other.
     let mut web = world.client("web").await;
-    let second = open(world.addr(), Some(&protocols("b")), None).await;
-    assert_eq!(status(second), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(evil().await, StatusCode::FORBIDDEN, "with every seat taken");
+    let mut told = world.stranger("b").await;
+    assert_eq!(evil().await, StatusCode::FORBIDDEN, "with no place left");
+    let third = open(world.addr(), Some(&protocols("c")), None).await;
+    assert_eq!(status(third), StatusCode::SERVICE_UNAVAILABLE);
+    let full = Some((1013, "tooManyConnections".to_owned()));
+    assert_eq!(told.closed().await, full);
     served(&mut web).await;
-    drop(told);
-    soon(async {
-        while open(world.addr(), Some(&good), evil).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+}
+
+/// The service reads on after it refused a connection, so that its reason is not lost. It reads
+/// only so much, and no longer than it runs.
+#[tokio::test]
+async fn a_refused_connection_is_read_for_little_and_not_past_the_end_of_the_service() {
+    let mut world = limited(Limits {
+        connections: 1,
+        ..Limits::default()
     })
     .await;
+    let web = world.client("web").await;
+    let refused = async || {
+        let upgraded = TcpStream::connect(world.addr()).await.expect("connected");
+        let mut request = format!("ws://{}/", world.addr())
+            .into_client_request()
+            .expect("ok");
+        let key = protocols("other").parse().expect("ok");
+        request.headers_mut().insert("sec-websocket-protocol", key);
+        let (socket, _) = soon(tokio_tungstenite::client_async(request, upgraded))
+            .await
+            .expect("upgraded");
+        socket.into_inner()
+    };
+    // One that writes on is closed long before the time it may take to hang up.
+    let mut floods = refused().await;
+    let began = Instant::now();
+    let piece = [0; 16 << 10];
+    let mut wrote = 0;
+    while floods.write_all(&piece).await.is_ok() {
+        wrote += piece.len();
+        assert!(wrote < 64 << 20, "it reads without end");
+    }
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(1), "{took:?}, {wrote} bytes");
+    // One that says nothing holds no stop up.
+    let _quiet = refused().await;
+    drop(web);
+    let began = Instant::now();
+    world.stop().await;
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(1), "the stop took {took:?}");
 }
 
 #[tokio::test]
