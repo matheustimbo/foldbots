@@ -1,6 +1,7 @@
 //! One real provider turn in each of two bots, local only: the provider binary named by
 //! `FOLDBOTS_NODE_PROVIDER`, through the launcher and the exit, against the lab model upstream,
-//! with no credential anywhere. Prints what reached the upstream: each call's method, path,
+//! with no credential anywhere. The turn is asked for as an engine asks, in JSON lines, after its
+//! tool servers. Prints what reached the upstream: each call's method, path,
 //! header names, `anthropic-beta` and `anthropic-version` values, and the exit's refusals.
 
 use std::collections::BTreeSet;
@@ -10,16 +11,20 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::jailprobe::lab::Run;
+use crate::reach::{initialize, prompt, servers, set_servers};
 use crate::world::World;
 
 /// The key the lab's configuration hands the exit, as `World` writes it.
 const LAB_KEY: &str = "lab-key-not-a-credential";
 
+/// What every tool server of the lab engine holds.
+const TOKEN: &str = "lab-tool-token-of-the-real-provider-run";
+
 pub fn real_provider() {
     let provider = std::env::var_os("FOLDBOTS_NODE_PROVIDER")
         .map(PathBuf::from)
         .expect("FOLDBOTS_NODE_PROVIDER names the provider binary to run");
-    let mut world = World::running(["green", "blue"], provider);
+    let mut world = World::running(["green", "blue"], Some(provider));
     let limit = Duration::from_secs(120);
     let mut printed = Vec::new();
     std::thread::scope(|s| {
@@ -28,14 +33,26 @@ pub fn real_provider() {
             .iter_mut()
             .map(|bot| {
                 s.spawn(move || {
-                    let turn = bot.command(&[
-                        "-p",
-                        "Reply with the word ok.",
-                        "--max-turns",
-                        "1",
+                    let input = bot.lab.root.join("engine-input");
+                    let lines = [
+                        initialize(),
+                        set_servers(&servers(TOKEN)),
+                        prompt("Reply with the word ok."),
+                    ];
+                    std::fs::write(&input, lines.map(|line| line + "\n").concat()).unwrap();
+                    let mut turn = bot.started(&[
                         "--output-format",
-                        "json",
+                        "stream-json",
+                        "--verbose",
+                        "--input-format",
+                        "stream-json",
+                        "--permission-prompt-tool",
+                        "stdio",
+                        "--setting-sources=user,project,local",
+                        "--permission-mode",
+                        "default",
                     ]);
+                    turn.stdin(std::fs::File::open(&input).unwrap());
                     (bot.name.clone(), bot.lab.run(Run::Plain(turn), limit))
                 })
             })
@@ -48,14 +65,26 @@ pub fn real_provider() {
     let log = world.log();
 
     for (bot, out) in &printed {
-        let result = out
-            .find('{')
-            .and_then(|i| serde_json::from_str::<Value>(out[i..].lines().next()?).ok());
+        // Its lines, the first after the run's status.
+        let said: Vec<Value> = out
+            .lines()
+            .filter_map(|line| serde_json::from_str(&line[line.find('{')?..]).ok())
+            .collect();
+        let result = said.iter().find(|line| line["type"] == "result");
+        let started = said.iter().find(|line| line["subtype"] == "init");
+        println!(
+            "  {bot}: tool servers {}",
+            started.map_or(Value::Null, |line| line["mcp_servers"].clone())
+        );
+        assert!(
+            !out.contains(TOKEN),
+            "{bot}'s provider printed the engine's token"
+        );
         println!(
             "  {bot}: {}; result {:?}, is_error {:?}",
             out.split(';').next().unwrap_or_default(),
-            result.as_ref().map(|r| r["result"].clone()),
-            result.as_ref().map(|r| r["is_error"].clone())
+            result.map(|r| r["result"].clone()),
+            result.map(|r| r["is_error"].clone())
         );
     }
     let calls = world.upstream.all();

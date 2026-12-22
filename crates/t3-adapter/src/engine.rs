@@ -39,10 +39,17 @@
 //!   **Listing** the registrations reads, of every instance whose id starts with
 //!   [`INSTANCE_PREFIX`], its binary alone. The session needs `settings:write` and
 //!   `providers:manage` besides `orchestration:read` and `orchestration:operate`.
-//! - **The tool server** T3 Code hands a `claudeAgent` provider is [`TOOL_SERVER`], with a bearer
-//!   token in its headers. T3 Code 0.1.17 hands it on the provider's standard input
-//!   ([`TOOL_SERVER_CHANNEL`]), not in `--mcp-config`, as the contract suite observes; so the
-//!   engine says so ([`Provision::tool_server_channel`]) and a node runs no bot confined with it.
+//! - **The tool servers** T3 Code hands a `claudeAgent` provider are its own, with a bearer token
+//!   in its headers, and the owner's. T3 Code 0.1.17 hands them on the provider's standard input,
+//!   in a `mcp_set_servers` control request after `initialize`, not in `--mcp-config`, as the
+//!   contract suite observes (`the_channel_t3_code_hands_its_tool_servers_by_is_the_one_named`);
+//!   so the engine says so ([`Provision::tool_server_channel`]), and the node's launcher keeps
+//!   them from a confined provider there
+//!   (`two_bots_run_at_once_on_the_real_engine_each_in_its_jail`).
+//!
+//! - **The version** ([`Provision::version`]) is what the server says at
+//!   `/.well-known/t3/environment`: tested for those of [`TESTED_VERSIONS`], known not to work with
+//!   another orchestration protocol than [`ORCHESTRATION_PROTOCOL`], and untested otherwise.
 //!
 //! The shapes read here are pinned against the stable T3 Code by the contract suite
 //! (`engine_contract` in `tests/contract.rs`).
@@ -59,8 +66,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use broker::{
-    BotId, Engine, EngineError, Launch, Message, ProviderStart, Provision, Role, Slot, ThreadEntry,
-    ThreadView, ToolServerChannel,
+    BotId, Engine, EngineError, EngineVersion, Launch, Message, ProviderStart, Provision, Role,
+    Slot, ThreadEntry, ThreadView, ToolServerChannel,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -74,7 +81,8 @@ use crate::command::{
 };
 use crate::ids::{CommandId, MessageId, ProjectId, ProviderInstanceId, ThreadId};
 use crate::model::{
-    self, Actor, CreationSource, ProviderInstance, ProviderInstanceConfig, ThreadProjection,
+    self, Actor, CreationSource, EnvironmentDescriptor, ProviderInstance, ProviderInstanceConfig,
+    ThreadProjection,
 };
 use crate::rpc::{
     DispatchCommand, GetSettings, GetThreadProjection, GetThreadSummary, ProviderInstanceMutation,
@@ -83,16 +91,6 @@ use crate::rpc::{
 
 /// The title of a launched thread whose bot gave none.
 pub const DEFAULT_TITLE: &str = "Delegated work";
-
-/// The tool server T3 Code hands each `claudeAgent` provider, by its name.
-pub const TOOL_SERVER: &str = "t3-code";
-
-/// How T3 Code 0.1.17 hands [`TOOL_SERVER`] to a `claudeAgent` provider, as the contract suite
-/// observes it (`the_tool_servers_t3_code_hands_a_bots_provider`): no `--mcp-config` argument,
-/// but a `mcp_set_servers` control request on the provider's standard input, after
-/// `initialize`, with the server's URL and an `Authorization` header.
-pub const TOOL_SERVER_CHANNEL: &str = "on standard input, in a `mcp_set_servers` control \
-    request with the server's URL and an Authorization header (T3 Code 0.1.17, claudeAgent)";
 
 /// The driver of every bot's provider instance: the only provider kind a confined bot runs.
 pub const BOT_DRIVER: &str = "claudeAgent";
@@ -106,6 +104,14 @@ pub const INSTANCE_PREFIX: &str = "claudeAgent_foldbots_";
 pub fn instance_for(bot: &BotId) -> ProviderInstanceId {
     ProviderInstanceId::new(format!("{INSTANCE_PREFIX}{bot}"))
 }
+
+/// The T3 Code versions the contract suite ran confined bots on
+/// (`two_bots_run_at_once_on_the_real_engine_each_in_its_jail`). `COMPAT.md` lists every version
+/// the adapter itself was run against.
+pub const TESTED_VERSIONS: [&str; 1] = ["0.1.17"];
+
+/// The one orchestration protocol this adapter speaks.
+pub const ORCHESTRATION_PROTOCOL: u32 = 2;
 
 /// The most descriptors one call holds in this process: a listing's command, with its two pipes
 /// read here, and while it spawns, both ends of each, standard input's `/dev/null`, the spawn's
@@ -197,12 +203,16 @@ impl Engine for T3Engine {
 }
 
 impl Provision for T3Engine {
-    fn tool_servers(&self) -> Vec<String> {
-        vec![TOOL_SERVER.to_owned()]
+    fn tool_server_channel(&self) -> ToolServerChannel {
+        ToolServerChannel::StandardInput
     }
 
-    fn tool_server_channel(&self) -> ToolServerChannel {
-        ToolServerChannel::Other(TOOL_SERVER_CHANNEL.into())
+    async fn version(&self) -> Result<EngineVersion, EngineError> {
+        self.client
+            .environment()
+            .await
+            .map(|environment| known(&environment))
+            .map_err(|_| EngineError)
     }
 
     fn descriptors_per_call(&self) -> usize {
@@ -257,6 +267,26 @@ impl Provision for T3Engine {
             }
             Some(_) => Err(EngineError),
         }
+    }
+}
+
+/// What is known of the version a server says it is.
+fn known(environment: &EnvironmentDescriptor) -> EngineVersion {
+    let version = environment.server_version.clone();
+    let protocol = environment.orchestration_protocol_version;
+    if protocol != ORCHESTRATION_PROTOCOL {
+        return EngineVersion::Incompatible {
+            version,
+            why: format!(
+                "it speaks orchestration protocol {protocol}, and this adapter speaks \
+                 {ORCHESTRATION_PROTOCOL} alone"
+            ),
+        };
+    }
+    if TESTED_VERSIONS.contains(&version.as_str()) {
+        EngineVersion::Tested(version)
+    } else {
+        EngineVersion::Untested(version)
     }
 }
 
@@ -395,6 +425,40 @@ mod tests {
     use super::*;
     use crate::ids::ProviderInstanceId;
     use serde_json::{Value, json};
+
+    /// A version the contract suite ran confined bots on is tested, any other is not, a nightly of
+    /// the same number and a later one among them. Another orchestration protocol is one the
+    /// adapter does not speak, whatever the version.
+    #[test]
+    fn a_version_is_tested_untested_or_known_not_to_work() {
+        let known = |version: &str, protocol: u32| {
+            super::known(
+                &serde_json::from_value(json!({
+                    "environmentId": "e", "serverVersion": version,
+                    "orchestrationProtocolVersion": protocol,
+                }))
+                .expect("a descriptor"),
+            )
+        };
+        assert_eq!(known("0.1.17", 2), EngineVersion::Tested("0.1.17".into()));
+        for version in [
+            "0.1.18",
+            "0.1.170",
+            "0.1.17-nightly.1",
+            "0.1.16",
+            "",
+            "v0.1.17",
+        ] {
+            assert_eq!(known(version, 2), EngineVersion::Untested(version.into()));
+        }
+        for protocol in [1, 3] {
+            let EngineVersion::Incompatible { version, why } = known("0.1.17", protocol) else {
+                panic!("protocol {protocol} passes");
+            };
+            assert_eq!(version, "0.1.17");
+            assert!(why.contains(&format!("protocol {protocol}")), "{why}");
+        }
+    }
 
     #[test]
     fn a_launch_creates_the_thread_on_the_bots_own_instance_and_starts_it() {

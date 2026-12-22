@@ -88,6 +88,8 @@ impl Outer {
         let mut command = Command::new(bwrap);
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         command
+            // Bubblewrap says its folder in `PWD`: the caller's, the project, stays out of it.
+            .current_dir("/")
             .arg("--args")
             .arg(ARGS_FD.to_string())
             .arg("--")

@@ -1822,3 +1822,6 @@ fn the_shell_stand_in_runs_its_last_argument_for_any_argv_shape() {
 
 #[path = "contract/engine.rs"]
 mod engine_contract;
+
+#[path = "contract/confined.rs"]
+mod confined;

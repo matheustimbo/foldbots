@@ -4,7 +4,8 @@
 //! environment, a plugin's code. [`provider`] takes the engine's arguments and gives back a
 //! [`Start`], or a [`Refusal`]. Pure: it starts and reads nothing.
 //!
-//! The launcher does not call it yet: [`crate::mcp`] still judges the arguments.
+//! The launcher calls it twice with the same arguments: its host half, for the provider's command
+//! line, before anything starts, and its inner half, for the filter, which knows what was dropped.
 //!
 //! - Two forms start: exactly `--version`, or JSON lines in and out. `-p`, which reads its
 //!   standard input as plain text and so passes by [`crate::input`], is refused.
@@ -27,6 +28,7 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::input::dropped::Dropped;
@@ -34,7 +36,7 @@ use crate::input::shape::Writer;
 use crate::input::{self, Filter, Name, json as reader, table};
 
 /// What the launcher gives every bot's provider.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Own {
     /// Our tool servers by name, as `mcpServers` holds them. They go on a command line, which
     /// the bot and any user of the host can read: no credential belongs in one.
@@ -57,6 +59,8 @@ enum Takes {
     Word(&'static [&'static str]),
     /// Some of these, with commas between, or nothing for none.
     Words(&'static [&'static str]),
+    /// `default` for all the provider's own tools, or some of [`READING`], with commas between.
+    Tools,
     /// The UUID of a session or of a message.
     Id,
     /// A model's id: 1 to 256 ASCII letters, digits and `-._:/@[]`, a letter or a digit first,
@@ -73,7 +77,10 @@ enum Takes {
     Replaced,
 }
 
-use Takes::{Folder, Id, Model, Nothing, Ours, Replaced, Settings, Word, Words};
+use Takes::{Folder, Id, Model, Nothing, Ours, Replaced, Settings, Tools, Word, Words};
+
+/// The provider's tools an engine names one by one: those of a session that only reads.
+const READING: &[&str] = &["Read", "Glob", "Grep"];
 
 const JSON_LINES: Takes = Word(&["stream-json"]);
 
@@ -88,7 +95,7 @@ const OPTIONS: &[(&str, Takes, bool)] = &[
     ("--effort", Word(table::EFFORTS), false),
     ("--model", Model, false),
     ("--permission-prompt-tool", Word(&["stdio"]), false),
-    ("--tools", Word(&["default"]), false),
+    ("--tools", Tools, false),
     (
         "--setting-sources",
         Words(&["user", "project", "local"]),
@@ -153,7 +160,7 @@ pub fn provider(args: &[String], own: &Own) -> Result<Start, Refusal> {
     if matches!(args, [only] if only == "--version") {
         return Ok(Start {
             args: args.to_vec(),
-            input: Filter::default(),
+            input: Filter::version(),
         });
     }
     // Before any argument is judged: a credential may come back in one that is before its list.
@@ -282,6 +289,7 @@ impl Takes {
         match self {
             Word(words) => words.contains(&value),
             Words(words) => value.is_empty() || value.split(',').all(|word| words.contains(&word)),
+            Tools => value == "default" || value.split(',').all(|word| READING.contains(&word)),
             Id => {
                 let groups: Vec<&str> = value.split('-').collect();
                 groups.iter().map(|group| group.len()).eq([8, 4, 4, 4, 12])

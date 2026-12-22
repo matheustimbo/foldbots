@@ -45,6 +45,6 @@ fn load(path: &str) -> Settings {
 }
 
 fn fail(message: &str) -> ! {
-    eprintln!("foldbots-launch: {message}");
+    launch::say(message);
     std::process::exit(LAUNCH_FAILED);
 }

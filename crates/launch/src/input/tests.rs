@@ -648,6 +648,23 @@ fn a_session_starts_with_one_initialize() {
     );
 }
 
+/// An engine asks a provider what it can do from any folder, and asks for a turn in a thread's own.
+#[test]
+fn a_turn_in_another_folder_is_refused_and_a_question_is_not() {
+    let asks = request(json!({"subtype": "get_settings"}));
+    for elsewhere in [false, true] {
+        let mut filter = Filter::default().elsewhere(elsewhere);
+        pass(&mut filter, &initialize());
+        pass(&mut filter, &asks);
+        let turn = filter.line(prompt(json!("hi")).to_string().as_bytes());
+        assert_eq!(turn.is_err(), elsewhere);
+        if let Err(refusal) = turn {
+            assert_eq!((refusal.line, &refusal.rule), (3, &Rule::NoTurn));
+            assert!(filter.line(asks.to_string().as_bytes()).is_err());
+        }
+    }
+}
+
 #[test]
 fn nothing_passes_after_a_refusal() {
     let mut filter = open();
@@ -1707,6 +1724,197 @@ fn a_password_with_a_mark_of_the_rest_of_an_address_is_remembered() {
     pass(&mut after(list), &prompt(json!(plain)));
 }
 
+/// A password with a `;` or a space in an address: the cut at either would leave an address with
+/// no credentials, or a part of the password too short to be told.
+#[test]
+fn a_password_with_a_cut_in_an_address_is_remembered() {
+    for mark in [';', ' '] {
+        for (before, after_it) in [("Zq9", "wRt7Lm2xVb8Ks4p"), ("Zq9wRt7Lm2xVb8Ks4p", "x")] {
+            let password = format!("{before}{mark}{after_it}");
+            let address = format!("postgres://app:{password}@db:5432/x");
+            for server in [
+                json!({"args": [address]}),
+                json!({"args": ["--db", address]}),
+                json!({"args": [format!("--db={address}")]}),
+                json!({"args": ["-e", format!("DATABASE_URL={address}")]}),
+                json!({"args": ["-c", format!("a-bridge {address} --verbose")]}),
+                json!({"args": ["-c", format!("a-bridge https://b.example/ {address}")]}),
+                json!({"env": {"DATABASE_URL": address}}),
+                json!({"env": {"A_PATH": address}}),
+                json!({"env": {"A_OPTIONS": format!("--db {address}")}}),
+                json!({"headers": {"Referer": address}}),
+            ] {
+                for text in [&address, &password] {
+                    let mut filter = after(json!({"x": server}));
+                    assert!(came_back(&mut filter, &prompt(json!(text))), "{server}");
+                }
+            }
+        }
+    }
+    // The user of such an address is a credential as its password is.
+    let address = format!("https://{SECRET}:p;w@a-host.example/");
+    let list = json!({"x": {"args": [address]}});
+    assert!(came_back(&mut after(list), &prompt(json!(SECRET))));
+    // One too short to be told alone is told with the address around it.
+    let short = "https://app:p;w@a-host.example/";
+    let list = json!({"x": {"args": [short]}});
+    assert!(came_back(&mut after(list), &prompt(json!(short))));
+    // An address with no credentials, and an `@` of the text after it.
+    for plain in [
+        "a-client/1.0 (+https://www.a-company-name.example; a-person@a-company.example)",
+        "https://www.a-company-name.example a-person@a-company.example",
+        "https://www.a-company-name.example/a ; b:c@d",
+    ] {
+        let server = json!({"args": [plain], "headers": {"User-Agent": plain}});
+        pass(&mut after(json!({"x": server})), &prompt(json!(plain)));
+    }
+}
+
+/// What follows an option with a secret's name is its value, though it starts as an option does.
+/// Only words of small letters are taken for the next option.
+#[test]
+fn a_value_that_starts_as_an_option_does_is_remembered() {
+    for value in [
+        format!("--{SECRET}"),
+        format!("--{SECRET}=="),
+        "--Zq9=wRt7Lm2xVb8Ks4p".to_owned(),
+        "--correct-horse-Battery".to_owned(),
+        "--correct--horse-battery".to_owned(),
+    ] {
+        let said = value.trim_end_matches('=');
+        for server in [
+            json!({"args": ["--password", value]}),
+            json!({"args": ["--password", value, "x"]}),
+            json!({"env": {"A_OPTIONS": format!("-v --password {value}")}}),
+        ] {
+            let mut filter = after(json!({"x": server}));
+            assert!(came_back(&mut filter, &prompt(json!(said))), "{server}");
+        }
+    }
+    // It may be the next option all the same.
+    for server in [
+        json!({"args": ["--token", "--apiKey2", SECRET]}),
+        json!({"args": ["--token", format!("--apiKey={SECRET}")]}),
+        json!({"args": ["--token", "--api-key", SECRET]}),
+        json!({"env": {"A_OPTIONS": format!("--token --apiKey2 {SECRET}")}}),
+    ] {
+        let mut filter = after(json!({"x": server}));
+        assert!(came_back(&mut filter, &prompt(json!(SECRET))), "{server}");
+    }
+    let plain = json!({"args": ["--use-cookies", "--an-option-with-a-long-name", "--no-auth", "--Some-Long-Option"]});
+    let said = "--an-option-with-a-long-name --Some-Long-Option";
+    pass(&mut after(json!({"x": plain})), &prompt(json!(said)));
+}
+
+/// One dash and more than a letter may be an option of one letter with its value.
+#[test]
+fn a_value_attached_to_one_letter_is_remembered() {
+    for options in [
+        format!("-p{SECRET}:tail"),
+        format!("-p{SECRET}=tail"),
+        format!("-p{SECRET}"),
+        format!("-h db -p{SECRET}:tail -v"),
+        format!("-p={SECRET}"),
+        "-pcorrecthorsebattery:tail".replace("correcthorsebattery", SECRET),
+    ] {
+        for list in [
+            json!({"x": {"env": {"MYSQL_OPTS": options}}}),
+            json!({"x": {"env": [format!("MYSQL_OPTS={options}")]}}),
+        ] {
+            let mut filter = after(list);
+            assert!(came_back(&mut filter, &prompt(json!(SECRET))));
+        }
+    }
+    let plain = "-Da.long.name.of.a.property=x";
+    let list = json!({"x": {"env": {"JAVA_OPTS": plain}}});
+    pass(&mut after(list), &prompt(json!(plain)));
+}
+
+/// A key is often given by the file that holds it or by the variable that does. A session may well
+/// say either, and neither opens anything.
+#[test]
+fn the_path_and_the_variable_of_a_key_are_not_remembered() {
+    let path = "/home/u/.ssh/id_ed25519";
+    let variable = "ANTHROPIC_API_KEY";
+    for (name, value) in [
+        ("ssh-key", path),
+        ("ssh-key", "~/.ssh/a-long-key-name"),
+        ("tls-key-file", "./certificates/server.key"),
+        ("api-key-env", variable),
+        ("api-key", variable),
+        ("keys", "/etc/a-service/keys.json"),
+        ("ssh-key", "/Users/me/.ssh/id_ed25519"),
+        ("tls-key", "/home/u/MyAppKeys/ServerKey2.pem"),
+        // The name says it is a variable that follows.
+        ("token-env", "GITLAB_ACCESS_TOKEN"),
+        ("token-env-var", "GITLAB_ACCESS_TOKEN"),
+        ("password-env", "A_DATABASE_PASSWORD"),
+    ] {
+        let upper = name.replace('-', "_").to_uppercase();
+        for server in [
+            json!({"args": [format!("--{name}"), value]}),
+            json!({"args": [format!("--{name}={value}")]}),
+            json!({"args": ["-e", format!("{upper}={value}")]}),
+            json!({"env": {upper.as_str(): value}}),
+            json!({"env": [format!("{upper}={value}")]}),
+            json!({"env": {"A_OPTIONS": format!("-v --{name} {value} -x")}}),
+            json!({"env": {"A_OPTIONS": format!("-v --{name}={value}")}}),
+            json!({"env": {"A_OPTIONS": format!("-v --{name} \"{value}\" -x")}}),
+            json!({"env": {"A_OPTIONS": format!("-v --{name}='{value}'")}}),
+        ] {
+            let mut filter = after(json!({"x": server}));
+            assert!(!came_back(&mut filter, &prompt(json!(value))), "{server}");
+        }
+    }
+    let base64 = "/9j4AAQSkZJRgABAQ/EASABIAAD";
+    for (name, value) in [
+        // Not a path or a name of a variable, though it starts as one.
+        ("ssh-key", base64),
+        ("ssh-key", "/9j4/AAQSkZJRgA+BAQ"),
+        ("ssh-key", "/9j4/AAQSkZJRgABAQ=="),
+        ("ssh-key", "/a-long-single-name"),
+        ("ssh-key", "/home/u/x y/a-long-name"),
+        ("api-key", "AKIAIOSFODNN7EXAMPLE"),
+        ("api-key", "SOME_WORDS_IN_CAPITALS"),
+        ("api-key", "ONEWORDTHATENDSINKEY"),
+        ("api-key", "anthropic_api_key"),
+        ("api-key", "_ANTHROPIC__API_KEY"),
+        // Random, though each run between two slashes is short.
+        ("ssh-key", "/aB3dEf/5gH7iJ2k/Lm4NoP6/qR8sT0uV"),
+        ("ssh-key", "/x7Kq/2mP9vB/c4Tz8Wd/Rf5Yh1Ng"),
+        // The name says a variable follows, and what does is not the name of a secret's.
+        ("token-env", "ghp_aB3dEf5gH7iJ2kLm4NoP6"),
+        ("token-env", "SOME_WORDS_IN_CAPITALS"),
+        ("token-env", path),
+        ("token-environment-id", variable),
+        // Not a key alone.
+        ("password", path),
+        ("token", path),
+        ("token", variable),
+        ("ssh-key-passphrase", path),
+        ("webhook-key", "https://a-host.example/x"),
+    ] {
+        let upper = name.replace('-', "_").to_uppercase();
+        for server in [
+            json!({"args": [format!("--{name}"), value]}),
+            json!({"args": [format!("--{name}={value}")]}),
+            json!({"env": {upper.as_str(): value}}),
+            json!({"env": {"A_OPTIONS": format!("--{name}=\"{value}\"")}}),
+            json!({"env": {"A_OPTIONS": format!("--{name} \"{value}\"")}}),
+        ] {
+            let mut filter = after(json!({"x": server}));
+            assert!(came_back(&mut filter, &prompt(json!(value))), "{server}");
+        }
+    }
+    // A header is sent as it is: what stands in it is the key.
+    for value in [path, variable] {
+        let list = json!({"x": {"headers": {"X-Api-Key": value}}});
+        assert!(came_back(&mut after(list), &prompt(json!(value))));
+        let list = json!({"x": {"oauth": {"key": value}}});
+        assert!(came_back(&mut after(list), &prompt(json!(value))));
+    }
+}
+
 /// An address that is signed, or that brings a code to trade for a token, needs nothing more.
 #[test]
 fn the_signature_of_an_address_is_remembered() {
@@ -1865,13 +2073,19 @@ fn a_field_named_for_a_secret_has_no_ordinary_value() {
                 ("headers", "http://localhost:3000"),
                 ("headers", "application/json"),
             ] {
-                for list in [
-                    json!({"x": {key: {name.clone(): value}}}),
-                    json!({"x": {key: {name.clone(): {"value": [value]}}}}),
-                    json!({"x": {key: [format!("{name}={value}")]}}),
+                // But the path of a key's own file.
+                let path = (word, key) == ("key", "env") && !value.contains("://");
+                for (list, remembered) in [
+                    (json!({"x": {key: {name.clone(): value}}}), !path),
+                    (
+                        json!({"x": {key: {name.clone(): {"value": [value]}}}}),
+                        true,
+                    ),
+                    (json!({"x": {key: [format!("{name}={value}")]}}), !path),
                 ] {
-                    assert!(
+                    assert_eq!(
                         came_back(&mut after(list.clone()), &prompt(json!(value))),
+                        remembered,
                         "{list}"
                     );
                 }
@@ -2072,6 +2286,14 @@ fn a_secret_is_told_by_its_name() {
         "API_KEY_1",
         "HTTPToken",
         "AWSAccessKeyId",
+        // The number of one, as it counts when written apart. A role's secret id is a secret.
+        "token_id",
+        "tokenid",
+        "secretid",
+        "accesskeyid",
+        "awsaccesskeyid",
+        "apikeyid",
+        "APIKEYIDS",
         // Two words written as one.
         "APIKEY",
         "APIKEYS",
@@ -2135,7 +2357,9 @@ fn a_secret_is_told_by_its_name() {
         "KEYBOARD",
         "MONKEY",
         "hotkey",
+        "monkeyid",
         "TOKENIZER",
+        "tokenidea",
         "SECRETARY",
         "PASSENGER",
         "tokenvalue",

@@ -227,8 +227,8 @@ fn fields_the_service_writes_are_refused_in_launch() {
     }
 }
 
-/// A provider that would receive the engine's token another way than an argument the launcher
-/// strips is refused, saying why, and the other bots still load.
+/// A provider that would receive the engine's token in a form the launcher does not know is
+/// refused, saying why, and the other bots still load.
 #[test]
 fn an_unsupported_provider_kind_refuses_that_bot_alone() {
     let lab = Lab::new();
@@ -243,7 +243,7 @@ fn an_unsupported_provider_kind_refuses_that_bot_alone() {
         "{reason}"
     );
     assert!(
-        reason.contains("standard input, in a file or in its environment"),
+        reason.contains("whose arguments and standard input the launcher knows"),
         "{reason}"
     );
 }
@@ -649,22 +649,77 @@ fn the_configuration_inside_a_bots_place_stops_the_node() {
     );
 }
 
-/// A place named through a link is refused: the probe's link from a's state to a's project,
-/// which a can later point at b's project.
+/// A place named through a link refuses that bot alone when no bot can change the link, also one
+/// both bots' places go through.
 #[test]
 fn a_bots_places_are_named_as_they_resolve() {
     let lab = Lab::new();
+    std::os::unix::fs::symlink(&lab.root, lab.root.join("via")).unwrap();
     let mut a = lab.bot("a");
-    let link = lab.root.join("a-state/proj-link");
-    std::os::unix::fs::symlink(lab.root.join("a-project"), &link).unwrap();
-    a["launch"]["project"] = json!(link);
-    let config = lab.load(&lab.file(vec![a, lab.bot("b")])).unwrap();
+    a["launch"]["project"] = json!(lab.root.join("via/a-project"));
+    let mut c = lab.bot("c");
+    c["launch"]["project"] = json!(lab.root.join("via/c-project"));
+    let config = lab.load(&lab.file(vec![a, lab.bot("b"), c])).unwrap();
     assert_eq!(config.bots.len(), 1, "{:?}", config.refused);
-    assert!(
-        config.refused[0].reason.contains("named as it resolves"),
-        "{:?}",
-        config.refused
-    );
+    for refusal in &config.refused {
+        assert!(
+            refusal.reason.contains("named as it resolves"),
+            "{refusal:?}"
+        );
+    }
+}
+
+/// A place named through a link that sits where a bot writes refuses the whole file from the
+/// first start, wherever the link leads: that bot could point it at another bot's place later, and
+/// then the whole file would be refused by its doing. The link in one of the bot's own places
+/// counts, and so does one met on the way, or behind another link.
+#[test]
+fn a_place_named_through_a_link_a_bot_can_change_refuses_the_whole_file() {
+    let lab = Lab::new();
+    let (a, b) = (lab.bot("a"), lab.bot("b"));
+    std::fs::create_dir_all(lab.root.join("apart/deep")).unwrap();
+    let link = |name: &str, to: &str| {
+        std::os::unix::fs::symlink(lab.root.join(to), lab.root.join(name)).unwrap();
+    };
+    link("a-state/leaf", "apart");
+    link("a-project/way", "apart");
+    link("a-private/kept", "apart");
+    link("outside", "a-state/leaf");
+    for (name, holder) in [
+        ("a-state/leaf", "state folder"),
+        ("a-project/way/deep", "project"),
+        ("a-project/way/not-made", "project"),
+        ("a-private/kept", "launcher folder"),
+        ("outside", "state folder"),
+        ("outside/deep", "state folder"),
+    ] {
+        for id in ["b", "a"] {
+            let mut bots = vec![a.clone(), b.clone()];
+            let bot = usize::from(id == "b");
+            bots[bot]["launch"]["read_only"] = json!([lab.root.join(name)]);
+            let said = error(lab.load(&lab.file(bots)));
+            assert!(
+                said.contains(&format!("bot {id}: "))
+                    && said.contains(&format!("a link in bot a's {holder}")),
+                "{name} of {id}: {said}"
+            );
+        }
+    }
+    // No bot writes in a read-only path, so a link there refuses the bot it names alone.
+    link("shown-leaf", "apart");
+    let shown = lab.root.join("shown");
+    std::fs::create_dir(&shown).unwrap();
+    std::fs::rename(lab.root.join("shown-leaf"), shown.join("leaf")).unwrap();
+    let mut bots = vec![a.clone(), b.clone()];
+    bots[0]["launch"]["read_only"] = json!([shown]);
+    bots[1]["launch"]["project"] = json!(shown.join("leaf"));
+    let config = lab.load(&lab.file(bots)).unwrap();
+    assert_eq!(config.bots.len(), 1, "{:?}", config.refused);
+    assert_eq!(config.refused[0].bot, "b");
+    // The control: the same folders with no link of a bot's on the way.
+    let mut b = b;
+    b["launch"]["project"] = json!(lab.root.join("apart"));
+    assert_eq!(lab.load(&lab.file(vec![a, b])).unwrap().bots.len(), 2);
 }
 
 /// One bot's places are apart from each other: its project inside its own state is refused.
@@ -757,7 +812,7 @@ fn the_written_settings_carry_every_field_checked() {
     a["launch"]["tools"]["fusermount"] = json!("/usr/bin/true");
     let config = lab.load(&lab.file(vec![a])).unwrap();
     let bot = &config.bots[0];
-    let written = crate::bot::written(&bot.launch, &bot.socket_dir, &["engine".into()]);
+    let written = crate::bot::written(&bot.launch, &bot.socket_dir);
     let mut keys: Vec<&str> = written
         .as_object()
         .unwrap()
@@ -1001,5 +1056,83 @@ fn a_mount_another_folder_or_a_program_supplies_is_found_at_or_below() {
         assert_eq!(at("/a/b"), expected, "{kind}, at");
         assert_eq!(at("/a/b/c").is_some(), found, "{kind}, on it");
         assert_eq!(at("/a/other"), None, "{kind}, beside");
+    }
+}
+
+/// A socket folder not made yet lives on its parent's mount: a parent another folder or a program
+/// supplies refuses the bot, one mounted beside it does not.
+#[test]
+fn a_socket_folder_not_made_yet_is_judged_by_the_mount_that_will_hold_it() {
+    let lab = Lab::new();
+    let exits = lab.root.join("exits");
+    std::fs::create_dir_all(exits.join("other")).unwrap();
+    let mut bot = lab.bot("a");
+    bot["socket_dir"] = json!(exits.join("a"));
+    let root = "26 1 0:32 / / rw - ext4 /dev/sda rw\n";
+    let on = |point: &Path| {
+        let info = format!(
+            "{root}40 26 0:77 / {} rw - fuse.sshfs source rw\n",
+            point.display()
+        );
+        let bot = serde_json::from_value(bot.clone()).unwrap();
+        super::place(info.as_bytes(), bot)
+            .map(|_| ())
+            .map_err(|refusal| refusal.reason)
+    };
+    let said = on(&exits).unwrap_err();
+    assert!(
+        said.contains("its socket folder") && said.contains("fuse.sshfs"),
+        "{said}"
+    );
+    on(&exits.join("other")).expect("a mount beside it");
+    assert!(!exits.join("a").exists());
+}
+
+/// A project in one of the engine's work trees, by `mountinfo`: no mount on the way to it, at it or
+/// in it, and none elsewhere in the base that shows it or a folder above it. One beside it is
+/// nothing to it.
+#[test]
+fn a_mount_in_the_engines_base_that_touches_a_work_tree_is_found() {
+    let lab = Lab::new();
+    let base = lab.root.join("base");
+    let tree = base.join("worktrees/repo/tree");
+    for folder in ["worktrees/repo/tree/sub", "worktrees/repo/other", "caches"] {
+        std::fs::create_dir_all(base.join(folder)).unwrap();
+    }
+    std::fs::write(tree.join(".git"), "gitdir: /elsewhere\n").unwrap();
+    let place = Place {
+        bot: "a".into(),
+        role: Role::Project,
+        path: tree.clone(),
+    };
+    let trees = WorkTrees {
+        folder: "worktrees",
+        depth: 2,
+    };
+    // A bind mount at `point` of the folder `shown`, on the one disk of the text.
+    let judged = |point: &Path, shown: &Path| {
+        let info = format!(
+            "26 1 0:32 / / rw - ext4 /dev/sda rw\n40 26 0:32 {} {} rw - ext4 /dev/sda rw\n",
+            shown.display(),
+            point.display()
+        );
+        super::work_tree(info.as_bytes(), &base, &place, trees)
+    };
+    let apart = Path::new("/nowhere");
+    judged(&base, &base).expect("the base itself mounted");
+    judged(&base.join("caches"), apart).expect("a mount beside it");
+    judged(&base.join("worktrees/repo/other"), apart).expect("a mount on another tree");
+    judged(&lab.root.join("out"), &tree).expect("a mount out of the base");
+    for (point, shown) in [
+        ("worktrees", apart),
+        ("worktrees/repo", apart),
+        ("worktrees/repo/tree", apart),
+        ("worktrees/repo/tree/sub", apart),
+        ("caches", tree.as_path()),
+        ("caches", &tree.join("sub")),
+        ("caches", &base.join("worktrees")),
+    ] {
+        let said = judged(&base.join(point), shown).expect_err(point);
+        assert!(said.contains("a mount at"), "{point}: {said}");
     }
 }

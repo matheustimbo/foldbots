@@ -727,6 +727,14 @@ fn before_a_view_exists_only_its_own_folders_may_be_missing() {
         refused(view(&mount, &private.join("gone/git"))),
         JailError::Missing { .. }
     ));
+    // A name longer than any folder takes: looking at it fails, and it is not missing.
+    let unseen = private.join("x".repeat(300));
+    for (mount, git) in [(&unseen, &git), (&mount, &unseen)] {
+        assert!(matches!(
+            refused(view(mount, git)),
+            JailError::Missing { source, .. } if source.kind() != std::io::ErrorKind::NotFound
+        ));
+    }
     std::os::unix::fs::symlink("/nonexistent", &mount).expect("symlink");
     assert!(matches!(
         refused(view(&mount, &git)),

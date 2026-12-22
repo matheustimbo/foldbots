@@ -197,11 +197,12 @@ impl Jail {
         Jail::judge(spec, home, |_| false)
     }
 
-    /// [`Jail::new`] for a caller that asks before the launch whether it would pass: a [`View`]'s
-    /// mount point and git directory may be missing, each then judged by its name and the folder
-    /// that will hold it. Every other rule is the same one. It makes nothing on disk, and
-    /// bubblewrap does not start on a jail whose folders are still missing.
-    pub fn before_view(spec: Spec, home: &Path) -> Result<Jail, JailError> {
+    /// Whether [`Jail::new`] would take `spec` at the launch, for a caller that asks before it: a
+    /// [`View`]'s mount point and git directory may be missing, each then judged by its name and
+    /// the folder that will hold it. Only a name that is not there is missing: one that cannot be
+    /// looked at is refused. Every other rule is the same one. It makes nothing on disk and gives
+    /// no [`Jail`]: only [`Jail::new`] does, and it needs both folders.
+    pub fn before_view(spec: Spec, home: &Path) -> Result<(), JailError> {
         let made_later: Vec<PathBuf> = match &spec.project.source {
             ProjectSource::Folder(_) => Vec::new(),
             ProjectSource::View(view) => [&view.mount, &view.git]
@@ -213,7 +214,7 @@ impl Jail {
                 .cloned()
                 .collect(),
         };
-        Jail::judge(spec, home, |path| made_later.iter().any(|p| p == path))
+        Jail::judge(spec, home, |path| made_later.iter().any(|p| p == path)).map(drop)
     }
 
     fn judge(

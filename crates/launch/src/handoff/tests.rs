@@ -78,7 +78,7 @@ fn a_nul_inside_an_argument_is_refused() {
 }
 
 /// A stand-in for bubblewrap that records its arguments, what descriptors 3 and 4 hold, and
-/// whether its environment holds anything but `PATH` and what a shell adds.
+/// its folder, and whether its environment holds anything but `PATH` and what a shell adds.
 fn recorder(dir: &Path) -> PathBuf {
     let script = dir.join("bwrap");
     std::fs::write(
@@ -86,6 +86,7 @@ fn recorder(dir: &Path) -> PathBuf {
         format!(
             "#!/bin/sh\nprintf '%s\\0' \"$@\" > {o}.argv\n\
              for fd in 3 4; do [ -e /proc/$$/fd/$fd ] && /usr/bin/cat /proc/$$/fd/$fd > {o}.fd$fd; done\n\
+             pwd -P > {o}.cwd\n\
              if /usr/bin/env | /usr/bin/grep -q -v -E '^(PATH|PWD|SHLVL|_)='; \
              then echo dirty; else echo clean; fi > {o}.env\n",
             o = dir.join("recorded").display()
@@ -123,6 +124,8 @@ fn the_options_and_the_plan_go_on_descriptors_and_only_the_program_on_the_comman
     );
     assert_eq!(read("fd3").expect("fd 3"), plan);
     assert_eq!(read("env").expect("env"), b"clean\n");
+    // Not the caller's, which is the bot's project.
+    assert_eq!(read("cwd").expect("cwd"), b"/\n");
 }
 
 #[test]

@@ -54,21 +54,57 @@ pub fn lab_prefix() -> String {
     format!("foldbots-node-lab-{}-", std::process::id())
 }
 
+/// What an engine starts every provider with: JSON lines in and out.
+pub const ENGINE: [&str; 4] = [
+    "--output-format",
+    "stream-json",
+    "--input-format",
+    "stream-json",
+];
+
 pub struct Bot {
     pub name: String,
     pub other: String,
     pub lab: ProbeLab,
     pub private: PathBuf,
     pub program: PathBuf,
+    /// Holds the stand-in for the provider, read-only in the jail.
+    pub orders: PathBuf,
 }
 
 impl Bot {
-    /// The program the service registered, as the engine runs it, with `args` after the
-    /// engine's place for the provider's own.
+    /// The program the service registered, as the engine runs it, in the bot's project. The
+    /// provider becomes this binary with `args`: the launcher takes only an engine's arguments,
+    /// so what a test wants of a provider is in the program and never on the command line.
     pub fn command(&self, args: &[&str]) -> Command {
+        self.order(args, "");
+        self.started(&ENGINE)
+    }
+
+    /// As [`Bot::command`], but the engine starts it with `engine`, and the provider hands this
+    /// binary the arguments it got itself, after `args`.
+    pub fn command_with(&self, args: &[&str], engine: &[&str]) -> Command {
+        self.order(args, " \"$@\"");
+        self.started(engine)
+    }
+
+    /// Writes the stand-in, whole, for the next start.
+    fn order(&self, args: &[&str], more: &str) {
+        let quote = |text: &str| format!(" '{}'", text.replace('\'', r"'\''"));
+        let args: String = args.iter().map(|arg| quote(arg)).collect();
+        let me = quote(this_exe().to_str().expect("UTF-8"));
+        let new = self.orders.join("provider.new");
+        fs::write(&new, format!("#!/bin/sh\nexec{me}{args}{more}\n")).unwrap();
+        fs::set_permissions(&new, PermissionsExt::from_mode(0o755)).unwrap();
+        fs::rename(&new, self.orders.join("provider")).unwrap();
+    }
+
+    /// The registered program with the engine's own arguments.
+    pub fn started(&self, engine: &[&str]) -> Command {
         let mut command = Command::new(&self.program);
         command
-            .args(args)
+            .args(engine)
+            .current_dir(&self.lab.project)
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", &self.lab.home)
@@ -90,8 +126,8 @@ pub struct World {
     pub engine_addr: std::net::SocketAddr,
     pub upstream_addr: std::net::SocketAddr,
     pub service: Option<Child>,
-    /// What each bot's launcher runs: this binary, or a real provider.
-    pub provider: PathBuf,
+    /// What each bot's launcher runs, when it is not the stand-in of [`Bot::orders`].
+    pub provider: Option<PathBuf>,
 }
 
 pub fn git(dir: &Path, home: &Path, args: &[&str]) {
@@ -111,11 +147,11 @@ pub fn git(dir: &Path, home: &Path, args: &[&str]) {
 
 impl World {
     pub fn new(names: [&str; 2]) -> World {
-        World::running(names, this_exe())
+        World::running(names, None)
     }
 
-    /// A world whose bots' launchers run `provider`.
-    pub fn running(names: [&str; 2], provider: PathBuf) -> World {
+    /// A world whose bots' launchers run `provider`, or a stand-in when `None`.
+    pub fn running(names: [&str; 2], provider: Option<PathBuf>) -> World {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir()
             .canonicalize()
@@ -139,12 +175,15 @@ impl World {
             lab.write_plans();
             let private_dir = lab.root.join(format!("private-{}", nonce()));
             private(&private_dir);
+            let orders = root.join(format!("orders-{name}"));
+            private(&orders);
             bots.push(Bot {
                 name: (*name).to_owned(),
                 other: names[1 - i].to_owned(),
                 lab,
                 private: private_dir,
                 program: PathBuf::new(),
+                orders,
             });
         }
         let policy = json!({"format": 1, "revision": 1, "bots": names.iter().map(|n| {
@@ -192,10 +231,10 @@ impl World {
                 "private": bot.private,
                 "state": lab.state,
                 "home": lab.home,
-                "read_only": [lab.tools, this_exe()],
+                "read_only": [lab.tools, this_exe(), bot.orders],
                 // The named value rides in an allowed variable, for the peek's environment control.
                 "env": [["HOME", lab.state], ["TERM", lab.named]],
-                "provider": self.provider,
+                "provider": self.provider.clone().unwrap_or(bot.orders.join("provider")),
                 "label": format!("{}{}", lab_prefix(), bot.name),
                 "tools": {
                     "bwrap": BWRAP,

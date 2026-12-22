@@ -8,7 +8,7 @@ mod support;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
-use broker::{BotId, Launch, ProjectId};
+use broker::{BotId, EngineVersion, Launch, ProjectId};
 use serde_json::{Value, json};
 use service::Node;
 use support::*;
@@ -56,16 +56,20 @@ async fn two_bots_start_registered_and_each_answers_as_itself() {
 }
 
 /// The settings the engine's program hands the launcher: the bot's own, with the exit's socket,
-/// a fixed port, the engine's tool servers to strip, and the provider pointed at the port, as
-/// the launcher loads them.
+/// a fixed port, our tool server alone at that port with no credential, and the provider's model
+/// calls pointed there too, as the launcher loads them.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_launcher_settings_name_this_bots_exit_and_strip_the_engines_servers() {
+async fn the_launcher_settings_name_this_bots_exit_and_our_tool_server_alone() {
     let lab = Lab::new();
     let node = start(&lab, LabEngine::default(), vec![lab.bot("a")]).await;
     let path = lab.root.join("run/a/launch.json");
     let written: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(written["socket"], json!(lab.socket("a")));
-    assert_eq!(written["strip_mcp_servers"], json!([LAB_SERVER]));
+    let ours = format!("http://127.0.0.1:{}/mcp", service::PROVIDER_PORT);
+    assert_eq!(
+        written["mcp_servers"],
+        json!({"foldbots": {"type": "http", "url": ours}})
+    );
     assert_eq!(written["port"], json!(service::PROVIDER_PORT));
     let env = written["env"].as_array().unwrap();
     let base = format!("http://127.0.0.1:{}", service::PROVIDER_PORT);
@@ -267,37 +271,41 @@ async fn launch_env_names_only_allowed_variables() {
     drop(node);
 }
 
-/// An engine that names no tool server to strip runs no bot.
+/// An engine that hands its tool servers in either channel the launcher closes runs its bots.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_engine_that_names_no_tool_server_runs_no_bot() {
-    let lab = Lab::new();
-    let engine = LabEngine {
-        servers: Some(Vec::new()),
-        ..LabEngine::default()
-    };
-    let node = start(&lab, engine.clone(), vec![lab.bot("a")]).await;
-    assert!(
-        node.refused()[0].reason.contains("names no tool server"),
-        "{:?}",
-        node.refused()
-    );
-    assert!(node.serving().is_empty());
-    assert!(!engine.registered().contains_key("a"));
-    drop(node);
+async fn an_engine_that_hands_its_tool_servers_where_the_launcher_reads_runs_its_bots() {
+    for channel in [
+        broker::ToolServerChannel::Argument,
+        broker::ToolServerChannel::StandardInput,
+    ] {
+        let lab = Lab::new();
+        let engine = LabEngine {
+            channel: Some(channel.clone()),
+            ..LabEngine::default()
+        };
+        let node = start(&lab, engine, vec![lab.bot("a")]).await;
+        assert!(
+            node.refused().is_empty(),
+            "{channel:?}: {:?}",
+            node.refused()
+        );
+        assert_eq!(node.serving().len(), 1, "{channel:?}");
+        drop(node);
+    }
 }
 
-/// An engine that hands its tool servers some way other than the argument the launcher strips
-/// runs no bot, and the refusal says how it hands them.
+/// An engine that hands its tool servers some way the launcher does not close runs no bot, and
+/// the refusal says how it hands them.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_engine_that_hands_its_tool_servers_another_way_runs_no_bot() {
     let lab = Lab::new();
     let engine = LabEngine {
-        channel: Some(broker::ToolServerChannel::Other("on standard input".into())),
+        channel: Some(broker::ToolServerChannel::Other("in a file".into())),
         ..LabEngine::default()
     };
     let node = start(&lab, engine.clone(), vec![lab.bot("a")]).await;
     assert!(
-        node.refused()[0].reason.contains("on standard input"),
+        node.refused()[0].reason.contains("in a file"),
         "{:?}",
         node.refused()
     );
@@ -421,7 +429,7 @@ async fn a_bot_that_does_not_run_now_is_withdrawn() {
     let engine = LabEngine::default();
     lab.earlier_run("b", &engine);
     let config = lab.config(&lab.file(vec![lab.bot("a"), lab.bot("b")], "http://127.0.0.1:9"));
-    let room = service::fds::per_bot(LAB_DESCRIPTORS_PER_CALL);
+    let room = room_for(service::fds::per_bot(LAB_DESCRIPTORS_PER_CALL));
     let node = Node::start_within(config, engine.clone(), room)
         .await
         .unwrap();
@@ -483,7 +491,7 @@ async fn a_failed_start_gives_its_descriptor_room_to_the_next_bot() {
     std::fs::create_dir_all(lab.root.join("exits/a")).unwrap();
     std::fs::write(lab.socket("a"), "a file of the owner's").unwrap();
     let config = lab.config(&lab.file(vec![lab.bot("a"), lab.bot("b")], "http://127.0.0.1:9"));
-    let room = service::fds::per_bot(LAB_DESCRIPTORS_PER_CALL);
+    let room = room_for(service::fds::per_bot(LAB_DESCRIPTORS_PER_CALL));
     let node = Node::start_within(config, LabEngine::default(), room)
         .await
         .unwrap();
@@ -506,7 +514,7 @@ async fn a_bot_that_waited_for_room_and_ran_is_not_withdrawn() {
     std::fs::create_dir_all(lab.root.join("exits/a")).unwrap();
     std::fs::write(lab.socket("a"), "a file of the owner's").unwrap();
     let config = lab.config(&lab.file(vec![lab.bot("a"), lab.bot("b")], "http://127.0.0.1:9"));
-    let room = service::fds::per_bot(LAB_DESCRIPTORS_PER_CALL);
+    let room = room_for(service::fds::per_bot(LAB_DESCRIPTORS_PER_CALL));
     let node = Node::start_within(config, engine.clone(), room)
         .await
         .unwrap();
@@ -515,8 +523,8 @@ async fn a_bot_that_waited_for_room_and_ran_is_not_withdrawn() {
     assert!(withdrawn.is_empty(), "{withdrawn:?}");
     let seen = engine.seen.all();
     assert!(!seen.contains(&"unregister b".to_owned()), "{seen:?}");
-    let first = seen.iter().find(|l| l.starts_with("tool_servers"));
-    assert_eq!(first.map(String::as_str), Some("tool_servers absent"));
+    let first = seen.iter().find(|l| l.starts_with("channel"));
+    assert_eq!(first.map(String::as_str), Some("channel absent"));
     assert_eq!(engine.registered()["b"], lab.program("b"));
     drop(node);
 }
@@ -529,10 +537,125 @@ async fn a_bots_room_counts_its_engine_calls() {
         service::fds::PER_EXIT + LAB_DESCRIPTORS_PER_CALL * broker::MAX_ENGINE_CALLS_PER_BOT;
     for (room, runs) in [(service::fds::PER_EXIT, 0), (whole - 1, 0), (whole, 1)] {
         let config = lab.config(&lab.file(vec![lab.bot("a")], "http://127.0.0.1:9"));
-        let node = Node::start_within(config, LabEngine::default(), room)
+        let node = Node::start_within(config, LabEngine::default(), room_for(room))
             .await
             .unwrap();
         assert_eq!(node.serving().len(), runs, "room {room}");
+        drop(node);
+    }
+}
+
+/// Room for `descriptors`, and memory without end.
+fn room_for(descriptors: usize) -> service::Room {
+    service::Room {
+        descriptors,
+        memory: u64::MAX,
+    }
+}
+
+/// Each bot holds back 176 MiB for the filter of its provider's input: with the memory for one,
+/// one runs, and the other is refused with the number, its program and registration of an earlier
+/// run gone. A bot whose start fails gives its share to the next.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_runs_only_with_memory_for_its_providers_filter() {
+    let mib = |n: u64| service::Room {
+        descriptors: usize::MAX,
+        memory: n << 20,
+    };
+    for (room, runs) in [(175, 0), (176, 1), (351, 1), (352, 2)] {
+        let lab = Lab::new();
+        let engine = LabEngine::default();
+        lab.earlier_run("b", &engine);
+        let file = lab.file(vec![lab.bot("a"), lab.bot("b")], "http://127.0.0.1:9");
+        let node = Node::start_within(lab.config(&file), engine.clone(), mib(room))
+            .await
+            .unwrap();
+        assert_eq!(node.serving().len(), runs, "{room} MiB");
+        for refusal in node.refused() {
+            assert!(
+                refusal.reason.contains("memory") && refusal.reason.contains("176 MiB"),
+                "{refusal:?}"
+            );
+        }
+        assert_eq!(engine.registered().contains_key("b"), runs == 2, "{room}");
+        assert_eq!(lab.program("b").exists(), runs == 2, "{room}");
+        drop(node);
+    }
+
+    let lab = Lab::new();
+    std::fs::create_dir_all(lab.root.join("exits/a")).unwrap();
+    std::fs::write(lab.socket("a"), "a file of the owner's").unwrap();
+    let config = lab.config(&lab.file(vec![lab.bot("a"), lab.bot("b")], "http://127.0.0.1:9"));
+    let node = Node::start_within(config, LabEngine::default(), mib(176))
+        .await
+        .unwrap();
+    let [serving, refused, _] = listed(&node);
+    assert_eq!((serving, refused), (vec!["b".into()], vec!["a".into()]));
+    drop(node);
+}
+
+/// A tested engine version says nothing. One that was not tested runs its bots, with a warning
+/// that names it, its control characters escaped.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_version_that_was_not_tested_runs_with_a_warning() {
+    let lab = Lab::new();
+    let node = start(&lab, LabEngine::default(), vec![lab.bot("a")]).await;
+    assert!(node.warnings().is_empty(), "{:?}", node.warnings());
+    drop(node);
+    let engine = LabEngine {
+        version: Some(Ok(EngineVersion::Untested(format!(
+            "9.9.9\u{1b}[2J{}",
+            "x".repeat(4096)
+        )))),
+        ..LabEngine::default()
+    };
+    let node = start(&lab, engine, vec![lab.bot("a")]).await;
+    assert_eq!(node.serving().len(), 1, "{:?}", node.refused());
+    let [warning] = node.warnings() else {
+        panic!("{:?}", node.warnings());
+    };
+    assert!(
+        warning.contains("9.9.9") && warning.contains("not tested"),
+        "{warning}"
+    );
+    assert!(
+        !warning.contains('\u{1b}') && warning.len() < 1024,
+        "{warning}"
+    );
+    drop(node);
+}
+
+/// A version known not to work, or an engine that does not say its version, runs no bot, and each
+/// says why. The program and the registration of an earlier run go.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_version_known_not_to_work_runs_no_bot() {
+    for (version, said) in [
+        (
+            Ok(EngineVersion::Incompatible {
+                version: "0.0.1".into(),
+                why: "it speaks another protocol".into(),
+            }),
+            ["0.0.1", "it speaks another protocol"],
+        ),
+        (Err(broker::EngineError), ["version", "cannot be read"]),
+    ] {
+        let lab = Lab::new();
+        let engine = LabEngine {
+            version: Some(version),
+            ..LabEngine::default()
+        };
+        lab.earlier_run("a", &engine);
+        let node = start(&lab, engine.clone(), vec![lab.bot("a"), lab.bot("b")]).await;
+        let [serving, refused, withdrawn] = listed(&node);
+        assert_eq!((serving, refused), (vec![], vec!["a".into(), "b".into()]));
+        assert!(withdrawn.is_empty() && node.warnings().is_empty());
+        for refusal in node.refused() {
+            for part in said {
+                assert!(refusal.reason.contains(part), "{refusal:?}");
+            }
+        }
+        assert!(engine.registered().is_empty());
+        assert!(!lab.program("a").exists() && !lab.program("b").exists());
         drop(node);
     }
 }
@@ -672,10 +795,10 @@ async fn the_program_of_an_earlier_run_leaves_first() {
     let node = start(&lab, engine.clone(), vec![lab.bot("a")]).await;
     assert!(node.refused().is_empty(), "{:?}", node.refused());
     let seen = engine.seen.all();
-    let first = seen.iter().find(|l| l.starts_with("tool_servers"));
+    let first = seen.iter().find(|l| l.starts_with("channel"));
     assert_eq!(
         first.map(String::as_str),
-        Some("tool_servers absent"),
+        Some("channel absent"),
         "{seen:?}"
     );
     drop(node);
@@ -941,6 +1064,29 @@ async fn a_first_launch_that_would_fail_never_registers() {
     drop(node);
 }
 
+/// A launcher folder the launcher cannot write in fails every launch, so it is refused before the
+/// bot registers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launcher_folder_that_cannot_be_written_never_registers() {
+    let lab = Lab::new();
+    let (a, b) = (lab.bot("a"), lab.bot("b"));
+    let private = lab.root.join("a-private");
+    let mode = |mode| std::fs::set_permissions(&private, PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o500);
+    let engine = LabEngine::default();
+    let node = start(&lab, engine.clone(), vec![a, b]).await;
+    mode(0o700);
+    let [serving, refused, _] = listed(&node);
+    assert_eq!((serving, refused), (vec!["b".into()], vec!["a".into()]));
+    let said = &node.refused()[0].reason;
+    assert!(
+        said.contains("a-private") && said.contains("write"),
+        "{said}"
+    );
+    assert!(!engine.registered().contains_key("a"));
+    drop(node);
+}
+
 /// Starts `bots`, of which `a` can never pass its checks, and `c`, then calls `release`. Only `a`
 /// is refused, at the limit, and never registers.
 async fn refused_at_the_limit(lab: &Lab, a: Value, release: impl FnOnce()) {
@@ -991,4 +1137,58 @@ async fn a_bot_whose_repository_never_answers_is_refused_and_the_next_runs() {
         release(&fifo);
     })
     .await;
+}
+
+/// What the launcher refused is told once, with the bot's name, whether it was there at the start or
+/// came later, and all of it when several come at once; another bot's stays its own; a control
+/// character of a reason is shown escaped; and a later start tells none of it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_launcher_refused_is_told_once_and_for_its_bot_alone() {
+    use launch::refused::{What, write};
+    let lab = Lab::new();
+    let at = |bot: &str| lab.root.join(format!("{bot}-private/refused"));
+    let bots = || vec![lab.bot("a"), lab.bot("b")];
+    let made = bots();
+    write(&at("a"), What::Run, "argument 2: an old one").unwrap();
+    let mut node = start(&lab, LabEngine::default(), made).await;
+    let told = |node: &mut Node<LabEngine>| -> Vec<(String, String)> {
+        let new = node.refused_runs().into_iter();
+        new.map(|(bot, why)| (bot.to_string(), why)).collect()
+    };
+    let first = told(&mut node);
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first[0].0, "a");
+    assert!(first[0].1.contains("argument 2: an old one"), "{first:?}");
+    assert!(told(&mut node).is_empty(), "told twice");
+
+    // Three between two looks, one of them a session refused for another.
+    write(&at("b"), What::Run, "line 3: a new\u{1b}[2J one").unwrap();
+    write(&at("b"), What::Session, "another one is open").unwrap();
+    write(&at("b"), What::Run, "line 3: a new\u{1b}[2J one").unwrap();
+    let new = told(&mut node);
+    assert_eq!(new.len(), 3, "{new:?}");
+    assert!(new.iter().all(|(bot, _)| bot == "b"));
+    let ended = |(_, why): &&(String, String)| {
+        why.starts_with("its run was ended") && why.contains("line 3: a new\\u{1b}[2J one")
+    };
+    assert_eq!(new.iter().filter(ended).count(), 2, "{new:?}");
+    let session = |(_, why): &(String, String)| {
+        why.starts_with("a session was not started") && why.contains("another one is open")
+    };
+    assert!(new.iter().any(session), "{new:?}");
+    assert!(told(&mut node).is_empty(), "told twice");
+
+    // A file the launcher did not write is said, once, and stays.
+    let strange = at("a").join("notes");
+    std::fs::write(&strange, "{}").unwrap();
+    let said = told(&mut node);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].1.contains("cannot be read"), "{said:?}");
+    assert!(told(&mut node).is_empty(), "told twice");
+    assert!(strange.exists());
+    std::fs::remove_file(&strange).unwrap();
+    assert_eq!(node.serving().len(), 2, "both still serve");
+    drop(node);
+    let mut again = start(&lab, LabEngine::default(), bots()).await;
+    assert_eq!(told(&mut again), [], "told again after a restart");
 }

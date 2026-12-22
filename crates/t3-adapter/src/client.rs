@@ -245,6 +245,11 @@ impl T3Client {
         })
     }
 
+    /// The environment descriptor of this client's server, read now.
+    pub async fn environment(&self) -> Result<EnvironmentDescriptor> {
+        environment(&self.endpoint).await
+    }
+
     /// How long a call may wait for its answer. Twenty seconds by default.
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
