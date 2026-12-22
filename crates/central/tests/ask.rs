@@ -218,6 +218,42 @@ async fn a_service_refused_its_control_socket_did_not_touch_the_store() {
     }
 }
 
+/// The build before this one opens version 3, and no later one.
+#[tokio::test]
+async fn a_service_refused_its_control_socket_leaves_an_older_store_at_its_version() {
+    let install = Install::new();
+    let store = install.store();
+    let folder = store.parent().expect("a folder");
+    std::fs::create_dir(folder).expect("made");
+    std::fs::set_permissions(folder, PermissionsExt::from_mode(0o700)).expect("chmod");
+    let sql = rusqlite::Connection::open(&store).expect("made");
+    for step in [
+        "PRAGMA application_id = 0x46426374; PRAGMA user_version = 3",
+        include_str!("../src/schema/001.sql"),
+        include_str!("../src/schema/002.sql"),
+        include_str!("../src/schema/003.sql"),
+    ] {
+        sql.execute_batch(step).expect("a store of version 3");
+    }
+    drop(sql);
+    std::fs::set_permissions(&store, PermissionsExt::from_mode(0o600)).expect("chmod");
+    let version = || {
+        let sql = rusqlite::Connection::open(&store).expect("the store");
+        let version = sql.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0));
+        version.expect("a version")
+    };
+    std::fs::write(socket(&install), "theirs").expect("written");
+    let (ok, complaint) = install.refused(&[]).await;
+    assert!(!ok && complaint.contains("control socket"), "{complaint}");
+    assert_eq!(version(), 3);
+    std::fs::remove_file(socket(&install)).expect("removed");
+    let mut service = install.start(&[]).await;
+    assert!(service.addr.is_some());
+    service.signal(Signal::TERM);
+    soon(service.child.wait()).await.expect("ended");
+    assert_eq!(version(), 4);
+}
+
 /// Every refusal that comes once the socket is there takes it away, but for one of another service.
 #[tokio::test]
 async fn a_start_that_is_refused_later_leaves_no_socket() {
@@ -266,7 +302,8 @@ async fn a_store_below_a_folder_open_to_others_is_refused_with_what_to_do() {
     let install = Install::new();
     let config = install.config();
     let open = std::fs::canonicalize(config.parent().expect("a folder"));
-    let open = open.expect("there").join("open");
+    // As the owner would paste it, a space and a quote must not cut the name.
+    let open = open.expect("there").join("ana's own files");
     std::fs::create_dir(&open).expect("made");
     let mode = |mode| std::fs::set_permissions(&open, PermissionsExt::from_mode(mode));
     // As a umask of 002 makes it.
@@ -274,9 +311,12 @@ async fn a_store_below_a_folder_open_to_others_is_refused_with_what_to_do() {
     let store = open.join("store/central.db");
     install.write_config(&config_of(&store), 0o600);
     let (ok, complaint) = install.refused(&[]).await;
-    let advice = format!("chmod g-w,o-w {}\n", open.display());
-    assert!(!ok && complaint.ends_with(&advice), "{complaint}");
-    mode(0o755).expect("chmod");
+    let (_, advice) = complaint.split_once("Close it to them: ").expect("advice");
+    assert!(!ok && advice.starts_with("chmod g-w,o-w "), "{complaint}");
+    let elsewhere = tempfile::tempdir().expect("a folder");
+    let mut shell = std::process::Command::new("/bin/sh");
+    let shell = shell.args(["-c", advice]).current_dir(elsewhere.path());
+    assert!(shell.status().expect("a shell").success(), "{complaint}");
     assert!(install.start(&[]).await.addr.is_some());
 }
 

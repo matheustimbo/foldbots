@@ -89,8 +89,9 @@
 //! 5. The bots of the list are applied, whole or not at all.
 //! 6. The port is bound. **A port that is taken is refused with the list already applied.**
 //!
-//! A refusal at any step takes the socket away. A process that is killed leaves it, and the next one takes
-//! its place.
+//! A refusal at any step takes the socket away, and so does a stop by SIGTERM or SIGINT. SIGHUP and SIGQUIT
+//! are not handled: they end the process at once, as a kill does, and leave the socket behind. The next start
+//! takes its place.
 //!
 //! # It has no authentication yet
 //!
@@ -295,6 +296,16 @@
 //! - Who connects with the key of a device and no credential is the same `clientId` as the device. It hears
 //!   of no device and has none of the four commands, but it shares the 8 connections of that client and its
 //!   memory of commands.
+//! - An authorised device can fill the 16 places of `entries`, and then no one is let in. The owner still
+//!   removes it, by the WebSocket or by the terminal: neither passes through those places.
+//! - `way` is always "on this computer", since only a loopback name leads to `/pair`. A door with another
+//!   address has to say which it was.
+//! - **The bound of ten wrong codes does not bound the attempts**: the right code passes after any number of
+//!   them. What keeps a guess out is that a code has 128 random bits.
+//! - The 256 places of a connection without a seat are shared by halves of requests and by upgrades, and the
+//!   oldest makes way. Beside hundreds of halves opened again without end, a `/session` sent 200 ms after its
+//!   connection opened was cut in 3 to 20 of 50 tries, one sent after 50 ms in 2 at most, and one sent at once
+//!   in none. Over a network such a delay is common, so a door with another address needs an answer to it.
 //! - Once this build opened a store, the build before refuses it: "schema version 4, newer than this
 //!   build's 3". There is no way back but a copy made before.
 //!

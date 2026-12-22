@@ -269,7 +269,7 @@ async fn another_program_has_the_owners_commands_and_they_name_it() {
     let (status, _, complaint) = asked(&install, "devices").await;
     assert_eq!(status, Some(1), "{complaint}");
     let first = format!(
-        "Start it first: other --config {}",
+        "Start it first: other --config '{}'",
         install.config().display()
     );
     assert!(complaint.contains(&first), "{complaint}");

@@ -98,12 +98,16 @@ impl Socket {
     }
 }
 
+/// A path as one word of a command the owner is to paste into a shell.
+pub(crate) fn quoted(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
+}
+
 /// What the owner does about a socket that cannot be had, where there is something to do.
 pub(crate) fn advice(error: &SocketError) -> String {
     match error {
         SocketError::UnsafeDir { path, reason } if *reason == private_socket::OPEN_TO_OTHERS => {
-            let path = path.display();
-            format!(". Close it to them: chmod g-w,o-w {path}")
+            format!(". Close it to them: chmod g-w,o-w {}", quoted(path))
         }
         SocketError::PathTooLong { .. } => {
             ". Move the store's folder to a shorter path, and change `store` in the configuration"

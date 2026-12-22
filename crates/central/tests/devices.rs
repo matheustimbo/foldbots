@@ -616,12 +616,15 @@ async fn a_body_that_does_not_come_whole_is_given_up() {
     let mut stream = TcpStream::connect(world.addr()).await.expect("connected");
     let half = request(world.addr(), "POST", "/pair", "Content-Length: 900\r\n");
     stream.write_all(half.as_bytes()).await.expect("sent");
+    let mut sent = 0;
     soon(async {
-        while stream.write_all(b" ").await.is_ok() {
+        while sent < 900 && stream.write_all(b" ").await.is_ok() {
+            sent += 1;
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await;
+    assert!(sent < 900, "it waited for the whole body");
 }
 
 #[tokio::test]

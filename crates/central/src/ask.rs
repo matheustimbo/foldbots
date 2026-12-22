@@ -2,7 +2,7 @@
 //! Every program that calls [`run`](crate::run) has them, and they name it as it named itself.
 
 use crate::config::{Config, ConfigError};
-use crate::control::{Order, SOCKET_NAME, Told};
+use crate::control::{Order, SOCKET_NAME, Told, quoted};
 use crate::private::{self, NotPrivate};
 use client_contract::{ClientId, Device, DeviceWay};
 use qrcodegen::{QrCode, QrCodeEcc};
@@ -29,7 +29,7 @@ pub enum AskError {
     Config(#[from] ConfigError),
     #[error(transparent)]
     NotPrivate(#[from] NotPrivate),
-    #[error("no service answers at {socket}. Start it first: {program} --config {config}")]
+    #[error("no service answers at {socket}. Start it first: {program} --config {config}", config = quoted(config))]
     NotRunning {
         socket: PathBuf,
         program: String,
@@ -166,7 +166,7 @@ impl Asked {
                 "Authorised: {}. If this was not you: {program} remove {} --config {}\n",
                 shown(name.as_str()),
                 shown(&client_id.0),
-                self.config.display(),
+                quoted(&self.config),
             ),
             Told::Devices { devices } if devices.is_empty() => {
                 format!("No device is authorised yet. Let one in with: {program} pair\n")
