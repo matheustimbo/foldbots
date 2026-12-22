@@ -149,6 +149,59 @@ async fn an_engine_that_gave_up_on_its_reports_hears_what_they_did() {
     assert_eq!(soon(asks).await, Ok(Written::Writing { have: 3 }));
 }
 
+#[tokio::test]
+async fn asking_waits_for_a_report_that_the_rate_holds_back() {
+    let limits = Limits {
+        reports_per_second: 2,
+        ..Limits::default()
+    };
+    let world = World::with(seed(), limits, Timing::default()).await;
+    world.wrote("a", 0, "x").await;
+    world.wrote("a", 1, "y").await;
+    // The next one waits for half a second.
+    let (bento, a) = (bento(), key("a"));
+    let reports = world.reports();
+    let (taken, held) = tokio::join!(
+        biased;
+        world.report(piece_of("a", 2, "z")),
+        reports.message(&bento, &a),
+    );
+    assert_eq!(taken, Ok(()));
+    assert_eq!(held, Ok(Written::Writing { have: 3 }));
+}
+
+#[tokio::test]
+async fn asking_counts_among_the_reports_in_flight() {
+    let limits = Limits {
+        reports_in_flight: 3,
+        ..Limits::default()
+    };
+    let world = World::with(seed(), limits, Timing::default()).await;
+    let reports = world.reports();
+    let (bento, a) = (bento(), key("a"));
+    let short = Duration::from_millis(20);
+    world.gate.freeze();
+    let write = world.report(piece_of("a", 0, "x"));
+    assert!(tokio::time::timeout(short, write).await.is_err());
+    soon(async {
+        while !world.gate.holds() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+    for _ in 0..5 {
+        let ask = tokio::time::timeout(short, reports.message(&bento, &a));
+        assert!(ask.await.is_err(), "the core is held");
+    }
+    // The core is at one of the three.
+    assert_eq!(world.queued(), (1, 2));
+    world.gate.thaw();
+    assert_eq!(
+        soon(reports.message(&bento, &a)).await,
+        Ok(Written::Writing { have: 1 })
+    );
+}
+
 // ---------- an engine that goes by the answer ----------
 
 /// What the port asks of an engine that finds, after a break, a text it wrote under `name`: it asks

@@ -293,8 +293,8 @@ fn channel_key(channel: &ChannelId) -> String {
 }
 
 /// Runs the service over the configuration file at `config` with the lab as its engine, until SIGTERM
-/// or SIGINT. Without `bots` in the file, a new store starts as [`seed`], and the bots a store has
-/// stay as they are. `kill_at` ends the process with SIGKILL at that step of its work, counted
+/// or SIGINT. Without `bots` in the file, a new store starts as [`seed`], and the lab plays every bot
+/// a store has, one that left an earlier list included. `kill_at` ends the process with SIGKILL at that step of its work, counted
 /// from 1, and takes the pauses out of the scripts.
 pub fn run(config: &Path, kill_at: Option<u64>) -> ExitCode {
     program::in_runtime(async {

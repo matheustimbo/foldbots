@@ -41,7 +41,7 @@ pub enum StoreError {
     #[error("the seed is not a valid space: {0}")]
     BadSeed(&'static str),
     #[error(
-        "the space would hold {found} {what}, with those of bots that left the configuration, and it holds at most {most}"
+        "the space would hold {found} {what}, with those of bots that left the configuration, and it holds at most {most}: take the new ones out of the file, since a bot cannot be removed for good yet"
     )]
     TooMany {
         what: &'static str,

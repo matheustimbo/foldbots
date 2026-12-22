@@ -238,6 +238,10 @@ mod tests {
             (format!("[{}]", many.join(",")), "`bots` holds more than 50"),
             (id("\"lia\""), same_id),
             (id("\"LIA\""), same_id),
+            (
+                format!("[{LIA},{},{LIA}]", LIA.replace("\"lia\"", "\"max\"")),
+                "bots 1 and 3 of `bots` have the same id",
+            ),
             (id("\"\""), bad_id),
             (id("\"-SECRET\""), bad_id),
             (id("\"SECRET/x\""), bad_id),
@@ -261,7 +265,7 @@ mod tests {
                 second("\"eyes\"", "\"SECRET\":1,\"eyes\""),
                 "unknown field, expected one of `shape`",
             ),
-            (name("73"), "invalid type, expected a string"),
+            (name("7351946028"), "invalid type, expected a string"),
             (name("[\"SECRET\"]"), "invalid type, expected a string"),
             (
                 name("\" \\u0085 \""),
@@ -297,7 +301,10 @@ mod tests {
             let said = refused.expect_err(&list).to_string();
             assert!(said.contains(why), "{list}: {said}");
             assert!(said.contains(" at line "), "{said}");
-            assert!(!said.contains("SECRET") && !said.contains("73"), "{said}");
+            assert!(
+                !said.contains("SECRET") && !said.contains("7351946028"),
+                "{said}"
+            );
         }
         // The same holds for a secret in the wrong place of the rest of the file.
         for wrong in [

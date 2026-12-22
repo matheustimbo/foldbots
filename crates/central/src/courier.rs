@@ -20,6 +20,8 @@ pub struct Reports {
 /// What one bot may have in flight. A bot past it waits, and no other does.
 struct Gate {
     room: Arc<Semaphore>,
+    /// Whoever holds it is the next to be queued, so a bot's reports and questions are queued in the
+    /// order they came, also while the rate holds one back.
     rate: Mutex<Bucket>,
 }
 
@@ -57,7 +59,8 @@ impl Reports {
             .acquire_owned()
             .await
             .map_err(|_| Refused::Unavailable)?;
-        let wait = gate.rate.lock().await.take(1.0);
+        let mut turn = gate.rate.lock().await;
+        let wait = turn.take(1.0);
         tokio::time::sleep(wait).await;
         let report = self.within_size(report)?;
         let (answer, answered) = oneshot::channel();
@@ -66,11 +69,16 @@ impl Reports {
             .queue
             .push(Lane::Bot(bot.clone()), job)
             .map_err(|_| Refused::Unavailable)?;
+        drop(turn);
         answered.await.unwrap_or(Err(Refused::Unavailable))
     }
 
-    /// The bots the engine hears of, each with its channels. They are the same for as long as the
-    /// service runs. A bot that is not here gets no delivery, and nothing it reports is taken.
+    /// The bots the engine hears of, each with every channel it is in. They are the same for as long as
+    /// the service runs. A bot that is not here gets no delivery, and nothing it reports is taken.
+    ///
+    /// Nothing tells the engine of a bot that left the configuration, here or in
+    /// [`Setup`](crate::Setup). What the engine still runs for one is for it to find and to stop, and a
+    /// request that one left open stays open.
     pub fn bots(&self) -> impl Iterator<Item = (&BotId, &[ChannelId])> {
         let served = self.shared.served.iter();
         served.map(|(bot, served)| (bot, &served.channels[..]))
@@ -78,7 +86,8 @@ impl Reports {
 
     /// Where the message a bot writes under `key` stands. It changes nothing and does not count in
     /// the bot's rate, so an engine that starts can ask it of every message it finds, and send only
-    /// what is missing. It waits behind the reports the bot has in flight, and counts among them.
+    /// what is missing. It waits behind the reports the bot has in flight, one that the rate holds back
+    /// included, and counts among them.
     ///
     /// [`Refused::Unknown`] when the engine hears nothing of the bot, [`Refused::Unavailable`] when
     /// the service cannot say now.
@@ -88,8 +97,10 @@ impl Reports {
         let place = room.map_err(|_| Refused::Unavailable)?;
         let (answer, answered) = oneshot::channel();
         let job = Job::Written(bot.clone(), key.clone(), place, answer);
+        let turn = gate.rate.lock().await;
         let queued = self.shared.queue.push(Lane::Bot(bot.clone()), job);
         queued.map_err(|_| Refused::Unavailable)?;
+        drop(turn);
         answered.await.map_err(|_| Refused::Unavailable)
     }
 

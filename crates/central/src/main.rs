@@ -5,7 +5,8 @@
 //! ```
 //!
 //! With `--lab`, the bots follow the scripts of [`central::lab`]: those the configuration declares,
-//! or, when it has no `bots`, those of a small space a new store starts with. Without it no engine is
+//! or, when it has no `bots`, every bot the store has, one that left an earlier list included. A new
+//! store then starts with a small space. Without it no engine is
 //! attached: the space can be read, and what the owner posts waits in the store. `--lab-kill-at`
 //! ends the process with SIGKILL at that step of its work, counted from 1, for the tests of crashes.
 

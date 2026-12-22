@@ -27,9 +27,9 @@ use std::future::Future;
 ///   bot gets nothing more until the service starts again, and the others go on.
 /// - **It does not leave work that blocks a thread**, as in `spawn_blocking`, going for long. After the
 ///   signal to stop, the program ends only once that work did.
-/// - **An answer may be to an old request.** The owner can approve one of a bot that left the
-///   configuration, and it is delivered when the bot comes back, however long that took. The engine
-///   judges whether it still stands.
+/// - **A delivery may be old.** What the owner wrote or answered while the bot was out of the
+///   configuration is delivered when it comes back, all of it, however long that took. An approval too:
+///   the engine judges whether the request still stands.
 pub trait Engine: Send + Sync + 'static {
     /// Hands one delivery to a bot's conversation. `Ok` means the engine has it for good: the
     /// service forgets it and hands over the bot's next one.
@@ -285,9 +285,11 @@ pub enum Written {
     /// its offsets start from 0 again. All of the text would be there twice.
     ///
     /// What it sends again can be cut too, and `whole` then counts from where that key began. So the
-    /// engine gives the keys an order it can find again, such as `k`, `k.2`, `k.3`, and asks each in
-    /// turn, leaving out `whole` more each time, until one is [`Finished`](Self::Finished) or
-    /// [`NotHeld`](Self::NotHeld): under that one goes the rest.
+    /// keys are a chain that the engine makes the same way at each start, such as `k`, `k.2`, `k.3`. It
+    /// asks each in turn, leaving out `whole` more each time, until one is
+    /// [`Finished`](Self::Finished), and nothing is missing, or [`NotHeld`](Self::NotHeld), and the rest
+    /// goes under it. With `k.2` every time, the second cut loses the rest: that key has ended
+    /// ([`Refused::Ended`]). With a key made at random, the text is there again at each start.
     Failed {
         /// None when it failed under a version of the service that kept none.
         reason: Option<FailureReason>,

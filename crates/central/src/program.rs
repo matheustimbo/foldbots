@@ -40,6 +40,9 @@ pub struct Setup {
 /// is then called with the handle the bots report through, and makes the engine. That call must not
 /// wait: work that goes on beside the deliveries belongs in a task it spawns.
 ///
+/// **`prepare` runs before the store is locked**, so it runs in a second process over the same file too,
+/// which only then stops. It must do nothing to what the engine runs: read, connect, and no more.
+///
 /// ```no_run
 /// # use central::engine::{Delivery, Engine, EngineError};
 /// # struct Mine(central::Reports);
@@ -136,7 +139,7 @@ impl Told {
     }
 }
 
-const NO_LIST: &str = "the configuration has no `bots`, and the space has bots. To let every one of them go, write `\"bots\": []`: they are paused, and keep their history";
+const NO_LIST: &str = "the configuration has no `bots`, and the space has bots. To let every one of them go, write `\"bots\": []`: they are paused, and keep their history. A space the lab made goes on with `--lab`";
 
 /// Starts the service the configuration asks for. A new store starts as `seed`, or empty. With a
 /// `seed`, a configuration without `bots` leaves those of the space as they are. Without one it is

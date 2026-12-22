@@ -210,6 +210,26 @@ async fn an_id_that_differs_from_a_held_one_only_in_its_capitals_changes_nothing
 }
 
 #[tokio::test]
+async fn the_engine_finds_every_channel_of_a_bot() {
+    let mut seed = seed();
+    seed.channels.push(central::SeedChannel {
+        channel_id: ch("ch_both"),
+        name: Some(text("Release")),
+        bots: vec![lola(), bento()],
+        history: vec![],
+        read_up_to: None,
+    });
+    let world = World::with(seed, Default::default(), Default::default()).await;
+    let reports = world.reports();
+    let served: Vec<_> = reports.bots().collect();
+    let expected = [
+        (&bento(), &[ch("ch_bento"), ch("ch_both")][..]),
+        (&lola(), &[ch("ch_lola"), ch("ch_both")][..]),
+    ];
+    assert_eq!(served, expected);
+}
+
+#[tokio::test]
 async fn a_bot_that_leaves_the_file_while_it_writes_leaves_a_message_that_ended() {
     let mut world = declaring(json!([line("lia", "Lia"), line("max", "Max")])).await;
     let mut client = world.client("web").await;
@@ -271,6 +291,8 @@ async fn bots_that_do_not_fit_beside_those_that_left_change_nothing() {
         panic!("51 bots were taken");
     };
     assert!(why.to_string().contains("51 bots"), "{why}");
+    let way_out = "take the new ones out of the file";
+    assert!(why.to_string().contains(way_out), "{why}");
     assert_eq!(
         world.count("SELECT count(*) FROM bots WHERE name = 'a'"),
         50
@@ -335,7 +357,9 @@ async fn the_program_shows_the_bots_of_its_file_and_keeps_what_is_said_to_them()
     without.as_object_mut().expect("json").remove("bots");
     install.write_config(&without.to_string(), 0o600);
     let (ok, said) = install.refused(&[]).await;
-    assert!(!ok && said.contains("write `\"bots\": []`"), "{said}");
+    for way_out in ["write `\"bots\": []`", "`--lab`"] {
+        assert!(!ok && said.contains(way_out), "{said}");
+    }
     let paused = r#"SELECT count(*) FROM bots WHERE activity = '"paused"'"#;
     assert_eq!(count(&install.store(), paused), 0);
 
@@ -368,6 +392,38 @@ async fn said_in_a_run(install: &Install) -> String {
     soon(stderr.read_to_string(&mut said)).await.expect("read");
     assert!(soon(service.child.wait()).await.expect("ended").success());
     said
+}
+
+#[tokio::test]
+async fn a_store_of_the_lab_is_not_paused_by_a_start_without_the_lab() {
+    let install = Install::new();
+    let lab = ["--lab", "--lab-kill-at", NEVER];
+    let mut service = install.start(&lab).await;
+    service.signal(Signal::TERM);
+    assert!(soon(service.child.wait()).await.expect("ended").success());
+    let (ok, said) = install.refused(&[]).await;
+    assert!(!ok && said.contains("`--lab`"), "{said}");
+    let idle = r#"SELECT count(*) FROM bots WHERE activity = '"idle"'"#;
+    assert_eq!(count(&install.store(), idle), 3);
+
+    // A list lets the lab's bots go. With the lab and no list, every bot the store has is served.
+    write(&install, &json!([line("lia", "Lia")]));
+    let mut service = install.start(&lab).await;
+    service.signal(Signal::TERM);
+    assert!(soon(service.child.wait()).await.expect("ended").success());
+    assert_eq!(count(&install.store(), idle), 1);
+    let none = Install::new();
+    let without = std::fs::read_to_string(none.config()).expect("the file");
+    let mut without: Value = serde_json::from_str(&without).expect("json");
+    without["store"] = json!(install.store());
+    install.write_config(&without.to_string(), 0o600);
+    let service = install.start(&lab).await;
+    let mut client = Client::connect(service.addr(), "web").await;
+    client.hello().await;
+    let state = client.state().await;
+    assert_eq!(state.bots.len(), 4);
+    let idle = |b: &Bot| b.activity == BotActivity::Idle;
+    assert!(state.bots.iter().all(idle), "{:?}", state.bots);
 }
 
 /// Starts a program over the old list, says something, and starts it again over a new one that adds

@@ -59,8 +59,21 @@
 //! that this build does not know; a field it does not know. The reason says which bot, by its place in
 //! the list, or which line, and quotes nothing of the list.
 //!
-//! A known limit: nothing removes a bot from the store, and the contract holds 50 bots and 100
-//! channels. Those that left the file count, and past either the service does not start.
+//! With `--lab` a file with no `bots` is taken, over a space with bots too: the lab plays every bot the
+//! space has, one that left an earlier list included. A list over a space the lab made takes over a bot
+//! that has the same `id`, `bot_bento` say, with its history and its channels, and one of those has two
+//! bots: "a channel of its own" holds for the bots a list added.
+//!
+//! Known limits:
+//!
+//! - Nothing removes a bot from the store, and the contract holds 50 bots and 100 channels. Those that
+//!   left the file count, and past either the service does not start.
+//! - **A request that a bot left open when it left the file can still be approved.** Its card stays,
+//!   the approval is accepted, and it is delivered when the `id` comes back, with no bound in time. An
+//!   engine that still holds the request would then run the command, weeks later perhaps.
+//! - Once 256 deliveries wait for a bot (`deliveries_waiting`), a message to it is refused as `busy`, and
+//!   so is one to a channel it shares with a bot that is served. An answer is still taken. When the bot
+//!   comes back all of them are delivered, however old.
 //!
 //! `engine` is for the engine alone. The service hands it over unread ([`EngineSection`]).
 //!
