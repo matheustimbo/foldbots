@@ -44,6 +44,14 @@ impl Clock {
         Now(millis(since).min(LAST))
     }
 
+    /// Both clocks at once.
+    pub(crate) fn moment(&self) -> Moment {
+        Moment {
+            wall: self.now(),
+            steady: self.steady(),
+        }
+    }
+
     /// Milliseconds on the steady clock.
     pub(crate) fn steady(&self) -> i64 {
         millis((self.steady)())
@@ -66,6 +74,14 @@ const LAST: i64 = 253_402_300_799_999;
 /// One reading of the clock, in milliseconds since 1970.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Now(pub i64);
+
+/// One moment, by both clocks.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Moment {
+    pub wall: Now,
+    /// Milliseconds on the steady clock.
+    pub steady: i64,
+}
 
 impl Now {
     pub fn timestamp(self) -> Timestamp {

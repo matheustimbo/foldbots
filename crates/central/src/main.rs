@@ -2,7 +2,13 @@
 //!
 //! ```text
 //! foldbots-central --config <absolute path> [--lab [--lab-kill-at <step>]]
+//! foldbots-central pair --config <absolute path>
+//! foldbots-central devices --config <absolute path>
+//! foldbots-central remove <id> | --all --config <absolute path>
 //! ```
+//!
+//! The last three ask the running service. They are of [`central::run`], so every program that calls it
+//! has them.
 //!
 //! With `--lab`, the bots follow the scripts of [`central::lab`]: those the configuration declares,
 //! or, when it has no `bots`, every bot the store has, one that left an earlier list included. A new
@@ -15,17 +21,13 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str =
-    "usage: foldbots-central --config <absolute path> [--lab [--lab-kill-at <step>]]";
+/// The configuration, and the step to end at.
+struct Lab(PathBuf, Option<u64>);
 
-struct Args {
-    config: PathBuf,
-    lab: bool,
-    kill_at: Option<u64>,
-}
-
-fn args(mut given: impl Iterator<Item = OsString>) -> Option<Args> {
+/// The command line of the lab. None for every other, a wrong one included.
+fn lab(given: &[OsString]) -> Option<Lab> {
     let (mut config, mut lab, mut kill_at) = (None, false, None);
+    let mut given = given.iter();
     while let Some(arg) = given.next() {
         match arg.to_str()? {
             "--config" => config = Some(PathBuf::from(given.next()?)),
@@ -34,11 +36,7 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Option<Args> {
             _ => return None,
         }
     }
-    (lab || kill_at.is_none()).then_some(Args {
-        config: config?,
-        lab,
-        kill_at,
-    })
+    lab.then_some(Lab(config?, kill_at))
 }
 
 /// No engine: every delivery waits in the store for one.
@@ -51,17 +49,10 @@ impl Engine for Nobody {
 }
 
 fn main() -> ExitCode {
-    let Some(args) = args(std::env::args_os().skip(1)) else {
-        eprintln!("{USAGE}");
-        return ExitCode::from(2);
-    };
-    if args.lab {
-        return central::lab::run(&args.config, args.kill_at);
+    let given: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if let Some(Lab(config, kill_at)) = lab(&given) {
+        return central::lab::run(&config, kill_at);
     }
-    let args = [
-        "foldbots-central".into(),
-        "--config".into(),
-        args.config.into(),
-    ];
+    let args = std::iter::once("foldbots-central".into()).chain(given);
     central::run(args, async |_| Ok::<_, String>(|_| Nobody))
 }

@@ -19,6 +19,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
 
 const CONFIG: &str = "FOLDBOTS_TEST_CONFIG";
+/// The owner's command the program is to run, when it is not to serve.
+const COMMAND: &str = "FOLDBOTS_TEST_COMMAND";
 
 /// Writes what it is told back, and says at the start who it serves and what its section holds.
 struct Echo(Reports);
@@ -50,7 +52,10 @@ impl Engine for Echo {
 
 /// The other program: what its section says decides how its engine starts.
 fn other_program(config: std::ffi::OsString) -> ExitCode {
-    let args = ["other".into(), "--config".into(), config];
+    let command = std::env::var(COMMAND).unwrap_or_default();
+    let mut args = vec!["/opt/bin/other".into()];
+    args.extend(command.split_whitespace().map(Into::into));
+    args.extend(["--config".into(), config]);
     central::run(args, async |setup: Setup| {
         let section = setup.section.into_value();
         let names: Vec<_> = setup.bots.iter().map(|b| b.name.to_string()).collect();
@@ -93,6 +98,10 @@ fn install(section: serde_json::Value) -> Install {
 }
 
 fn spawn(install: &Install) -> Child {
+    spawn_with(install, "")
+}
+
+fn spawn_with(install: &Install, command: &str) -> Child {
     let own = std::env::current_exe().expect("this test");
     Command::new(own)
         .args([
@@ -102,12 +111,28 @@ fn spawn(install: &Install) -> Child {
         .args(["--nocapture", "--quiet"])
         .env_clear()
         .env(CONFIG, install.config())
+        .env(COMMAND, command)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .expect("it starts")
+}
+
+/// The program once it listens. The test's own harness writes before it.
+async fn serving(install: &Install) -> Process {
+    let mut child = spawn(install);
+    let mut lines = BufReader::new(child.stdout.take().expect("piped")).lines();
+    let addr = loop {
+        let line = soon(lines.next_line()).await.expect("read");
+        let line = line.expect("it ended before it listened");
+        if let Some((_, addr)) = line.split_once("listening on ws://") {
+            break addr.parse().expect("an address");
+        }
+    };
+    let addr = Some(addr);
+    Process { child, addr }
 }
 
 /// Everything it said on the standard error, and its status, once it ended.
@@ -129,15 +154,8 @@ fn another_program_runs_the_service_with_its_own_engine() {
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
     runtime.block_on(async {
         let install = install(json!({ "start": "now", "more": [1, null] }));
-        let mut child = spawn(&install);
-        let mut lines = BufReader::new(child.stdout.take().expect("piped")).lines();
-        let addr = loop {
-            let line = soon(lines.next_line()).await.expect("read");
-            let line = line.expect("it ended before it listened");
-            if let Some((_, addr)) = line.split_once("listening on ws://") {
-                break addr.parse().expect("an address");
-            }
-        };
+        let service = serving(&install).await;
+        let addr = service.addr();
         let mut client = Client::connect(addr, "web").await;
         client.hello().await;
         while client.state().await.bots[0].activity != BotActivity::Working {
@@ -150,10 +168,6 @@ fn another_program_runs_the_service_with_its_own_engine() {
         let page = client.page(&channel.0, None).await;
         let said = page.messages.last().expect("an answer");
         assert_eq!(said.text.as_str(), "echo: hello");
-        let service = Process {
-            child,
-            addr: Some(addr),
-        };
         service.signal(Signal::TERM);
         let (status, said) = ended(service.child).await;
         assert_eq!(status, Some(0), "{said}");
@@ -171,12 +185,15 @@ fn another_program_runs_the_service_with_its_own_engine() {
 
 #[test]
 fn arguments_the_program_does_not_know_end_it_with_the_status_2() {
-    let cases: [&[&str]; 5] = [
+    let cases: [&[&str]; 8] = [
         &[],
         &["other"],
         &["other", "--config"],
         &["other", "--port", "/a"],
         &["other", "--config", "/a", "--lab"],
+        &["other", "pair"],
+        &["other", "remove", "--config", "/a"],
+        &["other", "devices", "--lab", "--config", "/a"],
     ];
     for args in cases {
         let given = args.iter().map(std::ffi::OsString::from);
@@ -232,4 +249,66 @@ async fn a_program_whose_engine_is_never_prepared_stops_when_told() {
     assert_eq!(soon(child.wait()).await.expect("ended").code(), Some(0));
     let folder = install.store().parent().expect("a folder").to_owned();
     assert!(!folder.exists(), "it opened the store");
+}
+
+/// What the program printed when it ran `command` to its end, and its complaint.
+async fn asked(install: &Install, command: &str) -> (Option<i32>, String, String) {
+    let mut child = spawn_with(install, command);
+    let mut stdout = child.stdout.take().expect("piped");
+    let mut printed = String::new();
+    soon(stdout.read_to_string(&mut printed))
+        .await
+        .expect("read");
+    let (status, complaint) = ended(child).await;
+    (status, printed, complaint)
+}
+
+#[tokio::test]
+async fn another_program_has_the_owners_commands_and_they_name_it() {
+    let install = install(json!({ "start": "now" }));
+    let (status, _, complaint) = asked(&install, "devices").await;
+    assert_eq!(status, Some(1), "{complaint}");
+    let first = format!(
+        "Start it first: other --config '{}'",
+        install.config().display()
+    );
+    assert!(complaint.contains(&first), "{complaint}");
+    assert!(
+        complaint.starts_with("other: no service answers"),
+        "{complaint}"
+    );
+
+    let mut service = serving(&install).await;
+    let (status, printed, complaint) = asked(&install, "devices").await;
+    assert_eq!(status, Some(0), "{complaint}");
+    assert!(
+        printed.contains("Let one in with: other pair\n"),
+        "{printed}"
+    );
+    assert!(!complaint.contains("prepared for"), "{complaint}");
+    let (status, _, complaint) = asked(&install, "remove nobody").await;
+    assert_eq!(status, Some(1), "{complaint}");
+    assert!(
+        complaint.contains("See them with: other devices"),
+        "{complaint}"
+    );
+
+    // Its link opens the door, and is never shown here.
+    let mut pair = spawn_with(&install, "pair");
+    let mut lines = BufReader::new(pair.stdout.take().expect("piped")).lines();
+    let link = loop {
+        let line = soon(lines.next_line())
+            .await
+            .expect("read")
+            .expect("a link");
+        if let Some((_, link)) = line.split_once("On this computer:   ") {
+            break link.to_owned();
+        }
+    };
+    let at = format!("http://{}/pair#", service.addr());
+    assert!(link.starts_with(&at), "the link is of another place");
+    pair.kill().await.expect("killed");
+
+    service.signal(Signal::TERM);
+    assert!(soon(service.child.wait()).await.expect("ended").success());
 }

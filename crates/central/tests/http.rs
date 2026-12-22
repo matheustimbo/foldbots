@@ -8,7 +8,7 @@ use std::io::ErrorKind;
 use support::client::{Client, open, protocols};
 use support::http::*;
 use support::*;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Error;
 
@@ -64,7 +64,7 @@ async fn no_request_reaches_what_the_build_did_not_hold_at_the_start() {
         "/assets",
         "/assets/",
         "/late.txt",
-        "/session",
+        "/session/",
         "/service/",
     ] {
         assert_eq!(get(addr, target).await.status, 404, "{target}");
@@ -75,20 +75,32 @@ async fn no_request_reaches_what_the_build_did_not_hold_at_the_start() {
 }
 
 #[tokio::test]
-async fn only_get_is_served() {
+async fn only_get_is_served_but_where_a_device_gets_in() {
     let world = web().await;
     let addr = world.addr();
     for method in ["POST", "HEAD", "PUT", "DELETE", "OPTIONS", "BREW"] {
-        for target in ["/", "/pair", "/service", "/index.html"] {
+        for (target, allowed) in [
+            ("/", "GET"),
+            ("/pair", "GET, POST"),
+            ("/service", "GET"),
+            ("/index.html", "GET"),
+            ("/session", "POST"),
+        ] {
             let body = "Content-Length: 4\r\n";
             let asked = request(addr, method, target, body) + "abcd";
-            let refused = say(addr, asked.as_bytes()).await;
-            assert_eq!(refused.status, 405, "{method} {target}");
-            assert_eq!(refused.header("allow"), Some("GET"));
+            let answer = say(addr, asked.as_bytes()).await;
+            if method == "POST" && allowed.contains(method) {
+                // It was read, and is no body of the contract.
+                assert_eq!(answer.status, 400, "{target}");
+                continue;
+            }
+            assert_eq!(answer.status, 405, "{method} {target}");
+            assert_eq!(answer.header("allow"), Some(allowed));
         }
-        let asked = request(addr, method, "/session", "");
+        let asked = request(addr, method, "/other", "");
         assert_eq!(say(addr, asked.as_bytes()).await.status, 404, "{method}");
     }
+    assert_eq!(get(addr, "/session").await.status, 405);
 }
 
 #[tokio::test]
@@ -292,4 +304,46 @@ async fn a_stop_does_not_wait_for_a_file_on_its_way() {
         .await
         .expect_err("it still listens");
     assert_eq!(gone.kind(), ErrorKind::ConnectionRefused);
+}
+
+/// A client that has nothing more to say may end its side at once, as `curl` over a pipe and many
+/// simple programs do. It is still reading.
+#[tokio::test]
+async fn a_client_that_ended_its_side_after_asking_still_gets_the_file() {
+    let world = web().await;
+    let addr = world.addr();
+    for (target, status, length) in [
+        ("/big.bin", 200, big().len()),
+        ("/index.html", 200, 0),
+        ("/none", 404, 0),
+    ] {
+        let mut stream = TcpStream::connect(addr).await.expect("connected");
+        let asked = request(addr, "GET", target, "");
+        stream.write_all(asked.as_bytes()).await.expect("sent");
+        stream.shutdown().await.expect("its side ended");
+        let mut bytes = vec![];
+        let read = soon(stream.read_to_end(&mut bytes)).await;
+        assert!(read.is_ok(), "{target}: {read:?}");
+        let answer = Answered::read(&bytes);
+        assert_eq!(answer.status, status, "{target}");
+        assert!(answer.body.len() >= length, "{target} was cut");
+    }
+}
+
+/// One that ended its side in the middle of its request asked for nothing, and is not waited for.
+#[tokio::test]
+async fn half_a_request_and_then_an_end_is_given_up_at_once() {
+    let world = web().await;
+    for half in [&b""[..], b"GET / HTTP/1.1\r\nHost: "] {
+        let mut stream = TcpStream::connect(world.addr()).await.expect("connected");
+        stream.write_all(half).await.expect("sent");
+        stream.shutdown().await.expect("its side ended");
+        let began = std::time::Instant::now();
+        let mut bytes = vec![];
+        soon(stream.read_to_end(&mut bytes)).await.ok();
+        assert!(!bytes.starts_with(b"HTTP/1.1 200"));
+        let took = began.elapsed();
+        let bound = Timing::default().request_within;
+        assert!(took < bound, "given up after {took:?}");
+    }
 }

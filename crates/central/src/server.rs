@@ -2,35 +2,39 @@
 
 use crate::Clock;
 use crate::bots::Bots;
+use crate::control;
 use crate::core::{Conn, Core, Job, Lane, OnStep, Shared, Step, busy, reply_frame};
 use crate::courier::{Reports, carry};
+use crate::devices::Asks;
 use crate::engine::Engine;
+use crate::entry::{self, Refused};
 use crate::http::{self, Answer, Heard, Route, Stage};
 use crate::limits::{Bucket, Limits, Timing};
 use crate::origin::Origin;
 use crate::outbox::{Ending, Next, Outbox, PONGS_MAX};
 use crate::pace::{Pace, Paced};
 use crate::places::{Place, Places};
+use crate::roll::Authorised;
 use crate::space::digest;
 use crate::store::{Store, StoreError};
 use crate::web::Web;
 use client_contract::bounds::FRAME_BYTES_MAX;
 use client_contract::{
     CLIENT_KEY_MAX, CLIENT_KEY_MIN, CLIENT_KEY_PREFIX, CloseReason, Command, CommandEnvelope,
-    SUBPROTOCOL,
+    DeviceWay, EntryRefusal, PairAnswer, PairRequest, SUBPROTOCOL, SessionRequest, is_blank,
 };
 use futures_util::future::FusedFuture;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use hyper::body::Incoming;
-use hyper::header::{self, HeaderValue};
+use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
+use private_socket::SocketError;
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::future::ready;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::pin;
@@ -91,6 +95,8 @@ pub enum ServeError {
     Listen(SocketAddr, io::Error),
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error("cannot open the control socket: {0}{advice}", advice = control::advice(.0))]
+    Control(#[from] SocketError),
     #[error("cannot start the core's thread: {0}")]
     Thread(io::Error),
 }
@@ -110,6 +116,17 @@ pub struct Central {
 /// Starts the service over an open store that holds a space, with the engine `engine` makes from
 /// the handle its bots report through.
 pub async fn serve<E: Engine>(
+    store: Store,
+    options: Options,
+    engine: impl FnOnce(Reports) -> E,
+) -> Result<Central, ServeError> {
+    let socket = control::Socket::bind(&store.folder)?;
+    serve_on(socket, store, options, engine).await
+}
+
+/// As [`serve`], with the control socket already had: a program takes it before it opens the store.
+pub(crate) async fn serve_on<E: Engine>(
+    socket: control::Socket,
     store: Store,
     options: Options,
     engine: impl FnOnce(Reports) -> E,
@@ -138,6 +155,7 @@ pub async fn serve<E: Engine>(
     let failed = |e| ServeError::Listen(listen, e);
     let listener = bind(listen, &shared.limits).map_err(failed)?;
     let addr = listener.local_addr().map_err(failed)?;
+    let page = web.is_some();
 
     let (alive, core_ended) = oneshot::channel();
     let core = std::thread::Builder::new()
@@ -154,6 +172,11 @@ pub async fn serve<E: Engine>(
     for bot in shared.served.keys() {
         around.spawn(carry(shared.clone(), engine.clone(), bot.clone()));
     }
+    around.spawn(control::serve(
+        socket,
+        control::Site { addr, page },
+        shared.clone(),
+    ));
     let ticking = shared.clone();
     around.spawn(async move {
         loop {
@@ -167,6 +190,7 @@ pub async fn serve<E: Engine>(
     let door = Arc::new(Door {
         connections: Arc::new(Semaphore::new(shared.limits.connections)),
         refusals: Arc::new(Semaphore::new(shared.limits.refusals)),
+        entries: Semaphore::new(shared.limits.entries),
         by_client: Mutex::new(HashMap::new()),
         next_id: AtomicU64::new(0),
         shared: shared.clone(),
@@ -237,6 +261,8 @@ struct Door {
     connections: Arc<Semaphore>,
     /// Connections opened only to say that there is no place for them.
     refusals: Arc<Semaphore>,
+    /// Requests of devices to be let in, or to have their credential renewed, that wait for the core.
+    entries: Semaphore,
     /// Open connections by the hash of the client's key.
     by_client: Mutex<HashMap<[u8; 32], usize>>,
     next_id: AtomicU64,
@@ -251,6 +277,9 @@ struct Door {
 pub(crate) struct Seat {
     door: Arc<Door>,
     pub key_hash: [u8; 32],
+    /// The device that proved itself at the upgrade. No client has to yet, and one that did not is
+    /// served as a client without a credential.
+    pub device: Option<Authorised>,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -262,25 +291,26 @@ enum Pass {
     TooMany(OwnedSemaphorePermit),
 }
 
-/// What the door refuses over HTTP, and why.
-type Refused = (StatusCode, &'static str);
-
 impl Door {
     /// Answers the one request of a connection. One that opens the WebSocket leaves its pass in `pass`.
-    fn answer(
+    async fn answer(
         self: &Arc<Self>,
-        request: &Request<Incoming>,
-        pass: &mut Option<Pass>,
+        request: Request<Incoming>,
+        pass: &Mutex<Option<Pass>>,
     ) -> Response<Answer> {
-        let host = http::loopback_host(request.headers());
+        let (head, body) = request.into_parts();
+        let host = http::loopback_host(&head.headers);
         let answer = match host {
             None => Err((StatusCode::FORBIDDEN, "this host is not the service's")),
-            Some(host) => match http::route(request, self.web.as_ref()) {
+            Some(host) => match http::route(&head, self.web.as_ref()) {
                 Route::File(file) => Ok(http::file(file)),
-                Route::Socket => self.upgrade(request, host, pass),
-                Route::NotAllowed => {
-                    Err((StatusCode::METHOD_NOT_ALLOWED, "only GET is served here"))
+                Route::Socket => {
+                    let mut pass = pass.lock().unwrap_or_else(PoisonError::into_inner);
+                    self.upgrade(&Request::from_parts(head.clone(), ()), host, &mut pass)
                 }
+                Route::Pair => self.pair(&head.headers, host, body).await,
+                Route::Session => self.session(&head.headers, host, body).await,
+                Route::NotAllowed(allowed) => Ok(http::not_allowed(allowed)),
                 Route::Unknown => Err((StatusCode::NOT_FOUND, "there is nothing here")),
             },
         };
@@ -289,16 +319,120 @@ impl Door {
         answer
     }
 
+    /// Lets a device in that has the code of a link. Only a right code reaches the core.
+    async fn pair(
+        &self,
+        headers: &HeaderMap,
+        host: &str,
+        body: Incoming,
+    ) -> Result<Response<Answer>, Refused> {
+        let is_page = self.page(headers, host)?;
+        let limits = &self.shared.limits;
+        let text = entry::read(body, limits.entry_body).await?;
+        let asked = PairRequest::from_text(&text).ok();
+        let Some(asked) = asked.filter(|asked| !is_blank(&asked.name)) else {
+            return Ok(entry::refuse(EntryRefusal::Invalid));
+        };
+        let asks = Asks {
+            code: digest(asked.code.0.as_bytes()),
+            key: digest(asked.key.0.as_bytes()),
+            name: asked.name,
+            // Only a loopback name leads here.
+            way: DeviceWay::ThisComputer,
+        };
+        let now = self.clock.moment();
+        if let Err(why) = self.shared.roll.admits(&asks.code, &asks.key, now, limits) {
+            return Ok(entry::refuse(why));
+        }
+        let paired = match self.ask(|answer| Job::Pair(Box::new(asks), answer)).await {
+            None => return Ok(entry::busy()),
+            Some(Err(why)) => return Ok(entry::refuse(why)),
+            Some(Ok(paired)) => paired,
+        };
+        // A page never sees its token: it gets a cookie no script can read.
+        let (client_id, token) = (paired.client, paired.token);
+        let answer = |token| PairAnswer { client_id, token };
+        if !is_page {
+            return Ok(http::json(StatusCode::OK, &answer(Some(token))));
+        }
+        let mut answer = http::json(StatusCode::OK, &answer(None));
+        entry::set_cookie(&mut answer, host, &token.0, limits.cookie_life);
+        Ok(answer)
+    }
+
+    /// Says whether a device is authorised, and renews its credential.
+    async fn session(
+        &self,
+        headers: &HeaderMap,
+        host: &str,
+        body: Incoming,
+    ) -> Result<Response<Answer>, Refused> {
+        let is_page = self.page(headers, host)?;
+        let limits = &self.shared.limits;
+        let text = entry::read(body, limits.entry_body).await?;
+        let Ok(SessionRequest { key }) = SessionRequest::from_text(&text) else {
+            return Ok(entry::refuse(EntryRefusal::Invalid));
+        };
+        let key = digest(key.0.as_bytes());
+        let carried = entry::carried(headers, host);
+        let known = || self.shared.roll.best(&carried, &key);
+        let (device, found) = match known() {
+            Ok(found) => found,
+            Err(why) => return Ok(entry::refuse(why)),
+        };
+        match self.ask(|answer| Job::Seen(device, answer)).await {
+            None => return Ok(entry::busy()),
+            // It left meanwhile, and the roll knows by now why.
+            Some(false) => return Ok(known().map_or_else(entry::refuse, |_| entry::busy())),
+            Some(true) => {}
+        }
+        let mut answer = http::done();
+        if is_page {
+            found.renew(&mut answer, host, limits.cookie_life);
+        }
+        Ok(answer)
+    }
+
+    /// Asks the core for a device. None when too many wait for it, and when it could not answer or is
+    /// stopping. The place is taken here and no sooner: whoever has neither a right code nor a credential
+    /// takes none, and one that sends its request slowly has its place among the handshakes alone.
+    async fn ask<T>(&self, job: impl FnOnce(oneshot::Sender<T>) -> Job) -> Option<T> {
+        let _place = self.entries.try_acquire().ok()?;
+        let (answer, answered) = oneshot::channel();
+        self.shared.queue.push(Lane::Entry, job(answer)).ok()?;
+        answered.await.ok()
+    }
+
+    /// Whether a page sent the request, which only one that may connect does.
+    fn page(&self, headers: &HeaderMap, host: &str) -> Result<bool, Refused> {
+        let mut origins = headers.get_all(header::ORIGIN).iter();
+        let Some(origin) = origins.next() else {
+            return Ok(false);
+        };
+        let known = self
+            .origins
+            .iter()
+            .any(|o| o.as_str().as_bytes() == origin.as_bytes());
+        // A page has the origin of whoever served it: the name and the port the browser called.
+        // One that calls the service by those same two came from the service.
+        let own = self.web.is_some()
+            && origin.as_bytes().strip_prefix(b"http://") == Some(host.as_bytes());
+        if !(known || own) || origins.next().is_some() {
+            return Err((StatusCode::FORBIDDEN, "this origin may not connect"));
+        }
+        Ok(true)
+    }
+
     fn upgrade(
         self: &Arc<Self>,
-        request: &Request<Incoming>,
+        request: &Request<()>,
         host: &str,
         pass: &mut Option<Pass>,
     ) -> Result<Response<Answer>, Refused> {
         let not_one = (StatusCode::UPGRADE_REQUIRED, "a WebSocket is opened here");
         let mut upgraded =
             create_response_with_body(request, Answer::empty).map_err(|_| not_one)?;
-        *pass = Some(self.judge(request, host)?);
+        *pass = Some(self.judge(request.headers(), host)?);
         let spoken = HeaderValue::from_static(SUBPROTOCOL);
         let headers = upgraded.headers_mut();
         headers.insert(header::SEC_WEBSOCKET_PROTOCOL, spoken);
@@ -309,9 +443,11 @@ impl Door {
     /// the key it offers, never by its address. Whoever does not speak its subprotocol, or comes from
     /// a page that may not connect, is not upgraded at all, and is judged before any place is taken or
     /// counted: a strange page learns nothing of who is connected, and uses nothing up.
-    fn judge(self: &Arc<Self>, request: &Request<Incoming>, host: &str) -> Result<Pass, Refused> {
-        let offered = request
-            .headers()
+    ///
+    /// The door closes here, the day it asks for a credential: see "What the door still lets through" in
+    /// the crate's docs. The order is then another: the 401 comes before the 400 for the subprotocols.
+    fn judge(self: &Arc<Self>, headers: &HeaderMap, host: &str) -> Result<Pass, Refused> {
+        let offered = headers
             .get_all(header::SEC_WEBSOCKET_PROTOCOL)
             .iter()
             .filter_map(|value| value.to_str().ok())
@@ -333,21 +469,13 @@ impl Door {
                 "offer the subprotocols foldbots and foldbots.key.<22 to 128 characters of base64url>",
             ));
         };
-        let mut origins = request.headers().get_all(header::ORIGIN).iter();
-        if let Some(origin) = origins.next() {
-            let known = self
-                .origins
-                .iter()
-                .any(|o| o.as_str().as_bytes() == origin.as_bytes());
-            // A page has the origin of whoever served it: the name and the port the browser called.
-            // One that calls the service by those same two came from the service.
-            let own = self.web.is_some()
-                && origin.as_bytes().strip_prefix(b"http://") == Some(host.as_bytes());
-            if !(known || own) || origins.next().is_some() {
-                return Err((StatusCode::FORBIDDEN, "this origin may not connect"));
-            }
-        }
-        if let Some(seat) = self.seat(digest(key.as_bytes())) {
+        self.page(headers, host)?;
+        let key = digest(key.as_bytes());
+        // A client that brings no credential, or one that is no good, is served all the same. The `ok`
+        // below throws away why, which is the reason the 401 is to carry.
+        let carried = entry::carried(headers, host);
+        let device = self.shared.roll.best(&carried, &key).ok();
+        if let Some(seat) = self.seat(key, device.map(|(device, _)| device)) {
             return Ok(Pass::Admitted(seat));
         }
         match self.refusals.clone().try_acquire_owned() {
@@ -357,7 +485,7 @@ impl Door {
     }
 
     /// A place for one more connection of the client with this key, when there is one.
-    fn seat(self: &Arc<Self>, key_hash: [u8; 32]) -> Option<Seat> {
+    fn seat(self: &Arc<Self>, key_hash: [u8; 32], device: Option<Authorised>) -> Option<Seat> {
         let permit = self.connections.clone().try_acquire_owned().ok()?;
         let mut by_client = self
             .by_client
@@ -372,6 +500,7 @@ impl Door {
         Some(Seat {
             door: self.clone(),
             key_hash,
+            device,
             _permit: permit,
         })
     }
@@ -467,16 +596,15 @@ async fn asked(
         let_kernel_take_all,
     );
     let pass = Mutex::new(None);
-    let answer = service_fn(|request: Request<Incoming>| {
-        let mut pass = pass.lock().unwrap_or_else(PoisonError::into_inner);
-        let answer = door.answer(&request, &mut pass);
+    let answer = service_fn(async |request: Request<Incoming>| {
+        let answer = door.answer(request, &pass).await;
         let is_refusal = answer.status().is_client_error() || answer.status().is_server_error();
         stage.send_replace(if is_refusal {
             Stage::Refused
         } else {
             Stage::Given
         });
-        ready(Ok::<_, Infallible>(answer))
+        Ok::<_, Infallible>(answer)
     });
     let stream = Heard {
         stream,
@@ -484,6 +612,8 @@ async fn asked(
     };
     let mut serving = http1::Builder::new()
         .keep_alive(false)
+        // A client may end its side once it asked, and still read.
+        .half_close(true)
         .header_read_timeout(None)
         .max_buf_size(shared.limits.request_head)
         .serve_connection(TokioIo::new(stream), answer);
@@ -557,7 +687,6 @@ async fn too_slow(mut heard: watch::Receiver<Stage>, pace: &Pace, timing: &Timin
 }
 
 async fn connection(stream: TcpStream, door: Arc<Door>, place: Place) {
-    let deadline = Instant::now() + door.shared.limits.hello_within;
     let mut stopped = door.stopped.clone();
     // A refused write is an error the write itself reports.
     stream.set_nodelay(true).ok();
@@ -565,6 +694,7 @@ async fn connection(stream: TcpStream, door: Arc<Door>, place: Place) {
     let Some((mut socket, pass)) = asked(stream, &door, &pace, place).await else {
         return;
     };
+    let deadline = Instant::now() + door.shared.limits.hello_within;
     let seat = match pass {
         Pass::Admitted(seat) => seat,
         Pass::TooMany(_permit) => {

@@ -35,7 +35,10 @@ impl Ending {
         match self {
             Self::Closed(why) => !matches!(
                 why,
-                CloseReason::Silent | CloseReason::SlowReader | CloseReason::GoingAway
+                CloseReason::Silent
+                    | CloseReason::SlowReader
+                    | CloseReason::GoingAway
+                    | CloseReason::DeviceRemoved
             ),
             Self::Gone => false,
         }

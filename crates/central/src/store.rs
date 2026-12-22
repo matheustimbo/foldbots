@@ -22,6 +22,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema/001.sql"),
     include_str!("schema/002.sql"),
     include_str!("schema/003.sql"),
+    include_str!("schema/004.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -65,6 +66,8 @@ pub enum StoreError {
 pub struct Store {
     pub(crate) sql: Connection,
     pub(crate) clock: Clock,
+    /// Where the file is: a folder of its owner's alone.
+    pub(crate) folder: PathBuf,
     /// The lock on the store's folder. It goes last, after SQLite closed the file.
     _folder: FolderLock,
 }
@@ -89,6 +92,43 @@ impl Drop for FolderLock {
     }
 }
 
+/// The place of a store, held before its file is looked at or made.
+pub(crate) struct Place {
+    path: PathBuf,
+    /// A folder of its owner's alone, with no link on the way to it.
+    pub folder: PathBuf,
+    lock: FolderLock,
+}
+
+impl Place {
+    /// Creates the folder of the store at `path` when it is missing, judges it, and locks it.
+    pub fn take(path: &Path) -> Result<Self, StoreError> {
+        let (true, Some(folder), Some(name)) =
+            (path.is_absolute(), path.parent(), path.file_name())
+        else {
+            return Err(StoreError::NotAbsolute(path.to_owned()));
+        };
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(folder)?;
+        let path = private::within(folder, name)?;
+        // SQLite's own locks belong to the process, and closing any descriptor of the file in it
+        // drops them all. So a second open must stop here, before it touches the file.
+        let folder = path.parent().unwrap_or(&path).to_owned();
+        let lock = FolderLock::take(&folder).map_err(|e| match e {
+            TryLockError::WouldBlock => StoreError::InUse(path.clone()),
+            TryLockError::Error(e) => StoreError::Io(e),
+        })?;
+        Ok(Self { path, folder, lock })
+    }
+
+    /// As [`Store::open`], from here on.
+    pub fn open(self, clock: Clock) -> Result<Store, StoreError> {
+        Store::open_watched(self, clock, &|| ())
+    }
+}
+
 impl Store {
     /// Opens the store at `path`, creating it when it is missing, and brings its schema up to
     /// this build's.
@@ -102,27 +142,13 @@ impl Store {
     /// A file that is not a store, or a store of a newer version, is refused and left as it was:
     /// what it is is read before anything is written.
     pub fn open(path: &Path, clock: Clock) -> Result<Self, StoreError> {
-        Self::open_watched(path, clock, &|| ())
+        Place::take(path)?.open(clock)
     }
 
     /// As [`Store::open`]. Calls `at` before and after everything a migration does.
-    fn open_watched(path: &Path, clock: Clock, at: &dyn Fn()) -> Result<Self, StoreError> {
-        let (true, Some(folder), Some(name)) =
-            (path.is_absolute(), path.parent(), path.file_name())
-        else {
-            return Err(StoreError::NotAbsolute(path.to_owned()));
-        };
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(folder)?;
-        let path = &private::within(folder, name)?;
-        // SQLite's own locks belong to the process, and closing any descriptor of the file in it
-        // drops them all. So a second open must stop here, before it touches the file.
-        let folder = FolderLock::take(path.parent().unwrap_or(path)).map_err(|e| match e {
-            TryLockError::WouldBlock => StoreError::InUse(path.to_owned()),
-            TryLockError::Error(e) => StoreError::Io(e),
-        })?;
+    fn open_watched(place: Place, clock: Clock, at: &dyn Fn()) -> Result<Self, StoreError> {
+        let Place { path, folder, lock } = place;
+        let path = &path;
         identify(path)?;
 
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -171,7 +197,8 @@ impl Store {
         Ok(Self {
             sql,
             clock,
-            _folder: folder,
+            folder,
+            _folder: lock,
         })
     }
 
@@ -666,7 +693,8 @@ mod tests {
                     rustix::process::kill_process(own, rustix::process::Signal::KILL).ok();
                 }
             };
-            let store = Store::open_watched(Path::new(&path), Clock::system(), &step);
+            let store = Place::take(Path::new(&path))
+                .and_then(|place| Store::open_watched(place, Clock::system(), &step));
             drop(store.expect("the recorded store"));
             return;
         }
@@ -693,20 +721,23 @@ mod tests {
             let version: i64 = sql
                 .pragma_query_value(None, "user_version", |r| r.get(0))
                 .expect("a version");
-            let new = sql.prepare("SELECT failure FROM messages").is_ok();
-            assert_eq!(new, version == 3, "step {at}: half a step stayed");
+            for (step, made) in [
+                (3, "SELECT failure FROM messages"),
+                (4, "SELECT name FROM devices"),
+            ] {
+                let made = sql.prepare(made).is_ok();
+                assert_eq!(made, version >= step, "step {at}: half a step stayed");
+            }
             drop(sql);
             versions.push(version);
             holds_what_version_two_wrote(&mut lab.open().expect("whole again"));
         }
         println!("killed at {} steps", versions.len());
         // Only the last kill came after the commit.
-        let (last, before) = versions.split_last().expect("kills");
-        assert_eq!(*last, 3);
-        assert!(
-            before.len() >= 7 && before.iter().all(|v| *v == 2),
-            "{versions:?}"
-        );
+        let at = |version| versions.iter().filter(|v| **v == version).count();
+        assert!(versions.is_sorted(), "{versions:?}");
+        assert!(at(2) >= 7 && at(3) >= 3, "{versions:?}");
+        assert_eq!(at(4), 1, "{versions:?}");
     }
 
     #[test]

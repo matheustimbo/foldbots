@@ -14,9 +14,11 @@ use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpSocket, TcpStream};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::protocol::Role;
 use tokio_tungstenite::tungstenite::protocol::frame::Frame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::{Data, OpCode};
 use tokio_tungstenite::tungstenite::{Error, Message as Ws, http::StatusCode};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 /// A little more than the largest page, as it goes to a client.
 const PAGE_BYTES: usize = 1_576_300;
@@ -453,6 +455,28 @@ async fn a_connection_that_never_says_hello_is_closed_in_time() {
     );
     served(&mut greeted).await;
     world.client("late").await;
+}
+
+/// A connection may be silent before it asks. The time to say `hello` starts with the upgrade, or a
+/// client that asked late would be let in only to be closed.
+#[tokio::test]
+async fn the_time_to_say_hello_counts_from_the_upgrade() {
+    let hello_within = Duration::from_secs(3);
+    let world = limited(Limits {
+        hello_within,
+        ..Limits::default()
+    })
+    .await;
+    let mut stream = TcpStream::connect(world.addr()).await.expect("connected");
+    tokio::time::sleep(hello_within + Duration::from_millis(500)).await;
+    let asked = http::request(world.addr(), "GET", "/service", &http::upgrade("late"));
+    stream.write_all(asked.as_bytes()).await.expect("sent");
+    assert_eq!(http::head(&mut stream).await.status, 101);
+    let stream = MaybeTlsStream::Plain(stream);
+    let socket = WebSocketStream::from_raw_socket(stream, Role::Client, None).await;
+    let mut late = Client::over(socket);
+    late.hello().await;
+    served(&mut late).await;
 }
 
 // ---------- frames ----------

@@ -30,7 +30,6 @@ use crate::limits::{
 };
 use crate::log::{Decision, DecisionLog, Entry};
 use crate::route::{Route, route};
-use crate::socket;
 use crate::upstream::{Upstream, answer_headers};
 
 /// The socket's file name inside the exit's directory.
@@ -126,7 +125,7 @@ pub struct ExitConfig {
 pub struct Exit {
     bot: BotId,
     socket: PathBuf,
-    entry: socket::Entry,
+    entry: private_socket::Entry,
     log: Arc<DecisionLog>,
     serving: JoinHandle<()>,
 }
@@ -174,7 +173,7 @@ impl Exit {
         let limits = config.limits;
         limits.check()?;
         let client = config.upstream.client(limits.upstream_silence)?;
-        let bound = socket::bind(&config.dir, SOCKET_NAME)?;
+        let bound = private_socket::bind(&config.dir, SOCKET_NAME)?;
         let log = Arc::new(DecisionLog::default());
         let shared = Arc::new(Shared {
             bot: config.bot.clone(),
