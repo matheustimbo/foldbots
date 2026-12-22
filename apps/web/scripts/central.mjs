@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { connect, createServer as createTcpServer } from "node:net";
 import { extname, join } from "node:path";
@@ -17,6 +17,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as wait } from "node:timers/promises";
 import { CLIENT_KEY_PREFIX, CONTRACT_VERSION, ChannelId, CommandId, GIVE_UP_AFTER_MS, PING_AFTER_MS, SUBPROTOCOL, decodeServiceFrame, encodeCommandEnvelope } from "@foldbots/client-contract";
 import { chromium } from "playwright-core";
+import { geometry } from "../../../packages/foldies/src/geometry.ts";
 import { BUSY_FIRST_MS, BUSY_TRIES } from "../src/core/client.ts";
 import { read, stands, watch } from "./approval-lock.mjs";
 import { confirm, middle, press, steady, unfold } from "./moving.mjs";
@@ -104,8 +105,10 @@ async function layWire() {
   return wire;
 }
 
-/** `foldbots-central --lab` over a store of its own: a seeded space, and bots that follow scripts. */
+/** `foldbots-central` over a store of its own. With `--lab`, a seeded space, and bots that follow scripts. */
 class Service {
+  args = ["--lab"];
+
   constructor(name, origins) {
     this.folder = join(lab, name);
     this.config = join(this.folder, "config.json");
@@ -122,7 +125,7 @@ class Service {
   }
 
   async start() {
-    this.child = spawn(binary, ["--config", this.config, "--lab"], { env: {}, stdio: ["ignore", "pipe", "inherit"] });
+    this.child = spawn(binary, ["--config", this.config, ...this.args], { env: {}, stdio: ["ignore", "pipe", "inherit"] });
     this.ended = once(this.child, "exit");
     stops.push(() => this.end("SIGKILL"));
     const lines = createInterface({ input: this.child.stdout });
@@ -734,6 +737,106 @@ const flows = {
     assert.equal(await unread(page), null);
   },
 
+  async "the service serves the app itself, under a policy the app keeps"({ newPage, service }) {
+    // As it is installed: a copy no one else can write, and no origin in the configuration.
+    const web = join(service.folder, "web");
+    cpSync(dist, web, { recursive: true });
+    for (const name of ["", ...readdirSync(web, { recursive: true })]) chmodSync(join(web, name), 0o755);
+    await service.end("SIGTERM");
+    service.configure({ origins: [], web });
+    await service.start();
+    const watchPolicy = () => {
+      globalThis.refused = [];
+      document.addEventListener("securitypolicyviolation", (e) => globalThis.refused.push(`${e.effectiveDirective} ${e.blockedURI}`));
+    };
+    const page = await newPage();
+    await page.addInitScript(watchPolicy);
+    const answers = [];
+    page.on("response", (response) => answers.push(response));
+    for (const [at, colorScheme, name] of [["127.0.0.1", "dark", "/"], ["localhost", "light", "/pair"]]) {
+      await page.emulateMedia({ colorScheme });
+      await page.goto(`http://${at}:${service.port}${name}#/c/ch_nino`);
+      await page.locator(".desktop").waitFor();
+      await say(page, `por ${at}`);
+      await page.getByRole("log").getByText(answerTo(`por ${at}`)).waitFor();
+      // A request shows every part the app has: its card, its buttons, a command in the other font.
+      await say(page, "ask");
+      await page.getByRole("log").getByRole("button", { name: "Negar", exact: true }).click();
+      await page.getByRole("log").getByText("You said no.").last().waitFor();
+      const fonts = await page.evaluate(async () => [...(await document.fonts.ready)].map((font) => font.status));
+      assert.ok(fonts.includes("loaded") && !fonts.includes("error"), String(fonts));
+      assert.deepEqual(await page.evaluate(() => globalThis.refused), []);
+    }
+    assert.ok(answers.length >= 8, `${answers.length} answers`);
+    for (const answer of answers) {
+      const { "content-security-policy": policy, "cache-control": cache } = answer.headers();
+      assert.equal(answer.status(), 200, answer.url());
+      assert.match(policy, /^default-src 'none'; script-src 'self'; style-src 'self';/);
+      assert.match(cache, answer.url().includes("/assets/") ? /immutable/ : /^no-store$/, answer.url());
+    }
+    // The browser does hold the page to it: what a stranger would put in the page does not run.
+    const other = await page.context().newPage();
+    await other.addInitScript(watchPolicy);
+    await other.goto(`http://127.0.0.1:${service.port}/`);
+    await other.locator(".desktop").waitFor();
+    await other.evaluate(() => {
+      const script = document.createElement("script");
+      script.textContent = "globalThis.ran = true";
+      document.body.append(script, Object.assign(new Image(), { src: "http://127.0.0.1:1/x" }));
+    });
+    await until(async () => assert.deepEqual((await other.evaluate(() => globalThis.refused)).sort(), ["img-src http://127.0.0.1:1/x", "script-src-elem inline"]));
+    assert.equal(await other.evaluate(() => globalThis.ran), undefined);
+  },
+
+  async "a bot declared in the configuration shows with its name and its face, and a new name keeps its history"({ open, service, wire }) {
+    const declare = (name, color) => {
+      const look = { shape: "cat", color, eyes: "moon", mouth: "smile", cheek: "spot", temperament: "calm" };
+      service.configure({ bots: [{ id: "lia", name, job: "Revisora", role: "Lê cada mudança antes de ela entrar", look }] });
+      return look;
+    };
+    /** What the face beside the conversation's name is drawn with. */
+    const face = (page) =>
+      page.locator(".conversation-header .avatar").evaluate((svg) => ({
+        skin: svg.querySelector('[data-part="skin"]').getAttribute("fill").toUpperCase(),
+        eyes: svg.querySelector('[data-part="pupil0"] path').getAttribute("d"),
+        spot: svg.querySelector('[data-part="body"] > circle') !== null,
+      }));
+    const drawn = (color) => ({ skin: geometry.paints[color], eyes: geometry.eyes.moon.d, spot: true });
+
+    // As it is installed: no lab, and a store that holds nothing yet.
+    await service.end("SIGTERM");
+    service.args = [];
+    service.configure({ store: join(service.folder, "declared", "central.db") });
+    const look = declare("Lia", "grape");
+    await service.start();
+    wire.to = service.port;
+    let client = await Client.connect(service.port);
+    const { bots, channels: [{ channelId }, ...others] } = await client.state();
+    assert.deepEqual([bots.map((b) => [b.botId, b.look]), others], [[["lia", look]], []]);
+    const page = await open(channelId);
+    const names = async () => {
+      const { recent, bot } = await shown(page);
+      return [...recent.map(([name]) => name), bot[0]];
+    };
+    await until(async () => assert.deepEqual(await names(), ["Lia", "Revisora Lia"]));
+    await page.locator(".bot-panel").getByText("Lê cada mudança antes de ela entrar").waitFor();
+    assert.deepEqual(await face(page), drawn("grape"));
+    await say(page, "Oi, Lia");
+    await showsWhatIsHeld(page, client, channelId);
+
+    wire.mayFail = true;
+    client.leave();
+    await service.end("SIGTERM");
+    declare("Lis", "mint");
+    await service.start();
+    wire.to = service.port;
+    client = await Client.connect(service.port);
+    await until(async () => assert.deepEqual(await names(), ["Lis", "Revisora Lis"]));
+    await until(async () => assert.deepEqual(await face(page), drawn("mint")));
+    const held = await showsWhatIsHeld(page, client, channelId);
+    assert.deepEqual(held.map((m) => m.text), ["Oi, Lia"]);
+  },
+
   async "the build names no service of its own"({ newPage }) {
     const built = readdirSync(dist, { recursive: true }).filter((name) => /\.(js|html)$/.test(name));
     const said = (name) => readFileSync(join(dist, name), "utf8").replace(/<!--[^]*?-->/g, "");
@@ -789,7 +892,9 @@ async function run(browser, name, flow, folder) {
     page.on("console", (message) => {
       // The browser itself logs a connection that fails. Only a flow that breaks one may see that.
       const failed = wire.mayFail && /^WebSocket connection to '[^']+' failed/.test(message.text());
-      if (message.type() === "error" && !failed) errors.push(`the console says: ${message.text()} (${message.location().url})`);
+      // The app names no icon, and a browser asks its server for one all the same.
+      const icon = message.location().url.endsWith("/favicon.ico");
+      if (message.type() === "error" && !failed && !icon) errors.push(`the console says: ${message.text()} (${message.location().url})`);
     });
     return page;
   };

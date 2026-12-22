@@ -158,6 +158,9 @@ impl Held {
                 }
                 "answered".into()
             }
+            Reply::DevicesRemoved(_) | Reply::DeviceLinkMade(_) => {
+                panic!("not a reply of the version the service speaks: {reply:?}")
+            }
             Reply::CommandAccepted(a) if a.already_applied => "alreadyApplied".into(),
             Reply::CommandAccepted(_) => "accepted".into(),
             Reply::CommandRejected(r) => {
@@ -383,6 +386,9 @@ impl Held {
             "liveness": { "pings": self.liveness.0, "givenUp": self.liveness.1 },
             "away": self.away.as_ref()
                 .map(|(since, dismissed)| json!({ "since": since, "dismissed": dismissed })),
+            // Version 4: this service tells of no device, and makes no link.
+            "devices": null,
+            "links": {},
             "commands": self.commands,
         })
     }

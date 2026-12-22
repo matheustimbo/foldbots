@@ -1,5 +1,7 @@
-// The rules no frame carries, against cases.json: which texts are blank, and which close reasons
-// this build knows.
+// The rules no frame carries, against cases.json: which texts are blank, which close reasons this
+// build knows, which devices are left when one is removed, which have an author the list does not
+// hold, what a client says of a link that ended while it was away, and what it does with the answer
+// to `makeDeviceLink`. The last four read their devices and replies with the generated decoder.
 //
 //   dart run tool/cases.dart <cases.json>
 
@@ -7,6 +9,80 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:foldbots_client_contract/foldbots_client_contract.dart';
+
+/// The list after [named] is removed: without it, and what it authorised under its own author.
+List<Device> left(List<Device> devices, String named) {
+  final author = devices.firstWhere((d) => d.clientId.value == named).addedBy;
+  return [
+    for (final d in devices)
+      if (d.clientId.value != named)
+        Device(
+          clientId: d.clientId,
+          name: d.name,
+          addedAt: d.addedAt,
+          lastSeenAt: d.lastSeenAt,
+          way: d.way,
+          noticed: d.noticed,
+          addedBy: d.addedBy?.value == named ? author : d.addedBy,
+        ),
+  ];
+}
+
+/// The devices whose author the list does not have.
+List<String> ofUnknownAuthor(List<Device> devices) {
+  final ids = {for (final d in devices) d.clientId.value};
+  return [
+    for (final d in devices)
+      if (d.addedBy case final by? when !ids.contains(by.value))
+        d.clientId.value,
+  ];
+}
+
+/// Every device under its author, as a view draws the list: an author before those it authorised,
+/// and each device once.
+List<String> view(List<Device> devices) {
+  final unknown = ofUnknownAuthor(devices);
+  final shown = <String>{};
+  void walk(String id) {
+    if (!shown.add(id)) return;
+    for (final d in devices) {
+      if (d.addedBy?.value == id) walk(d.clientId.value);
+    }
+  }
+
+  for (final d in devices) {
+    if (d.addedBy == null || unknown.contains(d.clientId.value)) {
+      walk(d.clientId.value);
+    }
+  }
+  // What no top leads to: a loop.
+  for (final d in devices) {
+    walk(d.clientId.value);
+  }
+  return [...shown];
+}
+
+/// What the client [me] says of a link that ended while it was away: it held the list [before]
+/// when it made the link, and reads the list [after].
+String ofEndedLink(String me, List<Device> before, List<Device> after) {
+  Set<String> mine(List<Device> devices) => {
+    for (final d in devices)
+      if (d.addedBy?.value == me) d.clientId.value,
+  };
+  final listed = {for (final d in before) d.clientId.value};
+  final added = mine(after).difference(listed).isNotEmpty;
+  final kept = mine(after).containsAll(mine(before));
+  return added && kept ? 'used' : 'over';
+}
+
+/// What a client does with the answer to `makeDeviceLink`, by whether the owner still waits.
+String next(Reply reply, bool waiting) => switch (reply) {
+  DeviceLinkMade() => waiting ? 'show' : 'endLink',
+  _ when !waiting => 'nothing',
+  CommandAccepted() => 'makeAnother',
+  CommandRejected(reason: CommandRejectionKnown.busy) => 'sendAgain',
+  _ => 'sayWhy',
+};
 
 void main(List<String> args) {
   if (args.length != 1) {
@@ -19,8 +95,27 @@ void main(List<String> args) {
   final reasons = cases['closeReasons']! as Map<String, Object?>;
   final known = (reasons['known']! as List<Object?>)
       .cast<Map<String, Object?>>();
+  final removals = (cases['removals']! as List<Object?>)
+      .cast<Map<String, Object?>>();
+  final authors = (cases['authors']! as List<Object?>)
+      .cast<Map<String, Object?>>();
+  final links = (cases['openLinks']! as List<Object?>)
+      .cast<Map<String, Object?>>();
+  final answers = (cases['linkAnswers']! as List<Object?>)
+      .cast<Map<String, Object?>>();
+  List<Device> devicesOf(Object? list) => [
+    for (final d in list! as List<Object?>) Device.fromJson(d),
+  ];
   final wrong = <String>[
-    if (blank.isEmpty || known.isEmpty) 'no case',
+    if ([
+      blank,
+      known,
+      removals,
+      authors,
+      links,
+      answers,
+    ].any((list) => list.isEmpty))
+      'no case',
     for (final one in blank)
       if (isBlank(one['text']! as String) != one['blank'])
         'blank ${jsonEncode(one['text'])}',
@@ -30,12 +125,43 @@ void main(List<String> args) {
     for (final reason in reasons['unknown']! as List<Object?>)
       if (CloseReason.fromJson(reason) is! CloseReasonUnknown)
         'unknown $reason',
+    for (final one in removals)
+      if (jsonEncode(
+            left(devicesOf(one['devices']), one['remove']! as String),
+          ) !=
+          jsonEncode(devicesOf(one['left'])))
+        'removal: ${one['about']}',
+    for (final one in authors)
+      if (jsonEncode(ofUnknownAuthor(devicesOf(one['devices']))) !=
+          jsonEncode(one['unknownAuthor']))
+        'author: ${one['about']}',
+    for (final one in authors)
+      if (jsonEncode(view(devicesOf(one['devices']))..sort()) !=
+          jsonEncode(
+            [for (final d in devicesOf(one['devices'])) d.clientId.value]
+              ..sort(),
+          ))
+        'view: ${one['about']}',
+    for (final one in links)
+      if (ofEndedLink(
+            one['me']! as String,
+            devicesOf(one['before']),
+            devicesOf(one['after']),
+          ) !=
+          one['then'])
+        'link: ${one['about']}',
+    for (final one in answers)
+      if (next(Reply.fromJson(one['reply']), one['waiting']! as bool) !=
+          one['then'])
+        'answer: ${one['about']}',
   ];
   if (wrong.isNotEmpty) {
     stderr.writeln('FAIL dart cases: ${wrong.join(', ')}');
     exit(1);
   }
   print(
-    '   ok: dart agrees on ${blank.length} texts and ${known.length} close reasons',
+    '   ok: dart agrees on ${blank.length} texts, ${known.length} close reasons, '
+    '${removals.length} removals, ${authors.length} lists of authors, '
+    '${links.length} links that ended, and ${answers.length} answers to makeDeviceLink',
   );
 }

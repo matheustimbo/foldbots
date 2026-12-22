@@ -480,7 +480,7 @@ export class FoldClient {
 
   /** Gives the connection up when a command is not answered in time. */
   #unanswered(): Cancel {
-    return this.#timer(() => this.#silent(), 2 * this.#patience);
+    return this.#timer(() => this.#silent(), Math.min(2 * this.#patience, PING_AFTER_MS + GIVE_UP_AFTER_MAX_MS));
   }
 
   /**

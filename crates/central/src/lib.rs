@@ -1,10 +1,81 @@
 //! The central service: it owns the durable state of one space, and serves the client contract
-//! (`crates/client-contract`, version 3, and 2 as before) to the owner's clients over a WebSocket. The system that
-//! runs the bots stays behind a port ([`engine`]), so this crate names none.
+//! (`crates/client-contract`, version 3, and 2 as before; not yet 4) to the owner's clients over a WebSocket. It can
+//! serve the files of the web app too, over HTTP on the same port. The system that runs the bots stays
+//! behind a port ([`engine`]), so this crate names none.
 //!
 //! `foldbots-central` runs it over one configuration file ([`Config`]), which must be its owner's
 //! alone (mode 0600) and in a folder that is too (0700): in one of mode 0755 it is refused.
-//! [`lab`] is an engine with no model, for tests and for trying a client.
+//! It has no engine, so what the owner writes waits. A program that has one calls [`run`] with it, and
+//! is the same service over the same file. [`lab`] is an engine with no model, for tests and for trying
+//! a client.
+//!
+//! # The bots
+//!
+//! The owner declares them in the configuration, and [`Config`] says what else it holds:
+//!
+//! ```json
+//! {
+//!   "store": "/home/ana/.foldbots/central.db",
+//!   "listen": "127.0.0.1:4780",
+//!   "space": "Casa",
+//!   "machine": "torre",
+//!   "bots": [
+//!     {
+//!       "id": "lia",
+//!       "name": "Lia",
+//!       "job": "Revisora",
+//!       "role": "Lê cada mudança antes de ela entrar",
+//!       "look": {
+//!         "shape": "cat", "color": "grape", "eyes": "moon",
+//!         "mouth": "smile", "cheek": "spot", "temperament": "calm"
+//!       }
+//!     }
+//!   ],
+//!   "engine": {}
+//! }
+//! ```
+//!
+//! `job` may be left out. The service reads the file when it starts, and the file is the truth: in
+//! one transaction, before any client connects, the bots of the space become those of the list.
+//!
+//! - A new `id` is a new bot, `idle`, with a channel of its own.
+//! - An `id` the space has gets the name, role, job and look of the file, over a name it got in the
+//!   app, and keeps its channels and history.
+//! - A bot the file no longer names keeps all of it too, and is `paused`. The engine does not hear of it,
+//!   and what it reports is refused as [`Refused::Unknown`](engine::Refused::Unknown). What the owner
+//!   writes to it waits, and reaches the engine if the `id` comes back. So does an answer to a request
+//!   it left open. Each start says on the standard error how many such bots there are.
+//! - A bot whose `id` comes back stays `paused` until an engine reports what it does. `foldbots-central`
+//!   alone has none: there the owner sees it paused for good, can write to it, and what they write
+//!   waits. A new bot is `idle` there, and does not answer either.
+//!
+//! The service refuses to start, and changes nothing, in two cases that are more likely a mistake: when
+//! an `id` differs from one the space has only in its capitals, and when the file has no `bots` and the
+//! space has some. An empty list, `"bots": []`, lets every one go.
+//!
+//! A list that is wrong anywhere refuses the whole file: more than 50 bots; an `id` that is not 1 to 32
+//! ASCII letters, digits, `-` and `_`, or that two bots share with capitals set aside; a name, a role or
+//! a job that is blank, or holds a control character or one that hides or reorders text; a name or a job
+//! of two lines; a part of a look that this build does not know; a field it does not know. The reason says which bot, by its place in
+//! the list, or which line, and quotes nothing of the list.
+//!
+//! With `--lab` a file with no `bots` is taken, over a space with bots too: the lab plays every bot the
+//! space has, one that left an earlier list included. A list over a space the lab made takes over a bot
+//! that has the same `id`, `bot_bento` say, with its history and its channels, and one of those has two
+//! bots: "a channel of its own" holds for the bots a list added.
+//!
+//! Known limits:
+//!
+//! - Nothing removes a bot from the store, and the contract holds 50 bots and 100 channels. Those that
+//!   left the file count, and past either the service does not start.
+//! - **A request that a bot left open when it left the file can still be approved.** Its card stays,
+//!   the approval is accepted, and it is delivered when the `id` comes back, with no bound in time. An
+//!   engine that still holds the request would then run the command, weeks later perhaps.
+//! - Once 256 deliveries wait for a bot (`deliveries_waiting`), a message to it is refused as `busy`, and
+//!   so is one to a channel it shares with a bot that is served. An answer is still taken. When the bot
+//!   comes back all of them are delivered, however old.
+//!
+//! `engine` is for the engine alone. The service hands it over unread ([`EngineSection`]).
 //!
 //! # It has no authentication yet
 //!
@@ -12,8 +83,11 @@
 //! another interface, or put behind a proxy or a tunnel, until clients authenticate.** Until then
 //! every process of this machine that can reach the port can read the space and act as its owner.
 //! A browser's page connects only from an origin of the configuration, and only when it calls the
-//! service by a name of the loopback (`Host`), so a name someone made to lead here does not. That
-//! stops a web page, not a program, which can send any `Origin` or none. An Android emulator's
+//! service by a name of the loopback (`Host`), so a name someone made to lead here does not. When the
+//! service serves the web app, a page of its own may connect too: one whose origin is `http://` and
+//! that same `Host`, the port included. That
+//! stops a web page, not a program, which can send any `Origin` or none. The files of the web app hold
+//! nothing of the space, and go to whoever reaches the port. An Android emulator's
 //! own name for this machine, `10.0.2.2`, is not one of them and is refused: run
 //! `adb reverse tcp:<port> tcp:<port>`, and connect to `127.0.0.1:<port>` inside it.
 //!
@@ -38,6 +112,10 @@
 //!   They wait in the store until it takes them. **It may get the same one twice, with the same
 //!   id**: after a crash, or when it took one and the service did not hear so in time. The engine
 //!   must recognize the id and act once; the service cannot do that for it.
+//! - **An engine can ask what the service holds of a message** ([`Reports::message`]), and the answer
+//!   is what is on the disk. So after a crash of either side it sends what is missing, and the text is
+//!   there whole, once. Only what stood in the one message that was cut is sent again: that message stays,
+//!   marked as failed. [`Written`](engine::Written) says how.
 //! - **No client gets a frame its decoder refuses.** What an engine reports is checked against the
 //!   contract's bounds first. A request that does not fit is denied whole, never cut.
 //!
@@ -71,10 +149,10 @@
 //!
 //! | Question | Here |
 //! |---|---|
-//! | How a client connects | WebSocket, one contract frame in each text message, with the subprotocols the contract gives |
+//! | How a client connects | WebSocket at `/service`, one contract frame in each text message, with the subprotocols the contract gives. An upgrade at `/`, where every client of this repository connected before, opens the same. Before, an upgrade at any path opened; another path now gets HTTP 404 |
 //! | Who a client is | Whoever holds its key, as the contract says. The service stores the key's SHA-256, and gives the key a `clientId`. A bad key gets HTTP 400 |
-//! | Which origins connect | Those of the configuration, compared whole. Another, or two at once, gets HTTP 403. A client that sends none is not a browser, and may connect |
-//! | Versions served | From 2 up. A newer client is welcomed, and told the service speaks 3. A second `hello` is welcomed again. A client of version 2 is sent the same frames: what it does not know, it ignores |
+//! | Which origins connect | Those of the configuration, compared whole, and with `web` that of the service's own page. Another, or two at once, gets HTTP 403. A client that sends none is not a browser, and may connect |
+//! | Versions served | From 2 up. A newer client, one of version 4 too, is welcomed, and told the service speaks 3. What version 4 adds, the devices and their links, gets `unknownCommand`, and no state holds it. A second `hello` is welcomed again. A client of version 2 is sent the same frames: what it does not know, it ignores |
 //! | A command before `hello` | `helloFirst`. A resend under that id hears it again, after `hello` too, for as long as the id is remembered. A read is not remembered, so the same one sent after `hello` is answered |
 //! | What is wrong with a command, when several things are | `helloFirst`, then `invalid` for a short id, then `idReused`, then what the command itself finds. For an answer to a request: `notFound`, `requestEnded`, `unknownCommand` for an answer it does not know, `notOffered`, `notShown`, then `invalid` when the replies do not fit the questions |
 //! | How long a command id is remembered | 48 hours of the service running, up to 100,000 for one client. A read or a `hello` is not remembered: it changes nothing |
@@ -90,12 +168,49 @@
 //! | A request's place | After the channel's newest message when the bot asked, one being written included. It is kept with the request, and never changes |
 //! | The requests that ended | Kept, and read in pages of 32. Of those that ended under version 2, the ones whose opening event the store still held when it moved up came back; the others are not listed |
 //! | A read marker | A move back, or to where it is, is accepted, and no event says so |
-//! | A new name | A blank one is `invalid`. The same one is accepted, without an event |
+//! | A new name | A blank one is `invalid`. The same one is accepted, without an event. It lasts until the service starts again, when the name in the file takes its place |
 //! | An approval token | 48 bytes: a random nonce, and an HMAC of it with the request's and the client's ids under the store's own key. The service keeps none, and each works until its request ends |
 //! | The notice after time away | Made when the first client is welcomed after none was connected for 30 minutes and something happened. It counts the bots' messages, requests, and failures since, and replaces the one before. Dismissing another notice, or one dismissed already, is accepted as `alreadyApplied` |
 //! | Version 1's `answerAuthorization` | `notFound`: no bot opens one |
 //! | An event no client was there for | Never sent later. A client that connects reads the state. The store keeps the newest 10,000 for its own record |
 //! | A reply the store could not record | `busy` |
+//!
+//! # What it serves over HTTP
+//!
+//! | Request | Answer |
+//! |---|---|
+//! | `GET /service` | The WebSocket. 426 when it is no upgrade |
+//! | `GET /`, `GET /pair` | The page, `index.html`, never cached. An upgrade at `/` opens the WebSocket |
+//! | `GET /<a file of the build>` | The file. One in `assets` whose name carries a hash may be cached for good. Any other is asked for again each time |
+//! | Another method on one of these | 405. So `POST /pair` gets it: no route takes a body yet |
+//! | Anything else, `/session` included | 404 |
+//! | A `Host` that is not the loopback's, or two | 403, whatever it asks for |
+//! | A first line and headers past 16 KiB, or more than 100 headers | 431 |
+//! | Bytes that are no HTTP request | 400 |
+//!
+//! The files are those of the folder that `web` names in the configuration. Without it only the
+//! WebSocket is there. The service reads the whole folder into memory when it starts, and finds a
+//! request among the names it saw then. So no request leads to another file, and one that changes later
+//! is served as it was. It does not start when the folder holds more than 512 files (`web_files`) or
+//! 16 MiB (`web_bytes`), or no `index.html`. Nor does it when the folder, anything in it, or a folder on
+//! the way to it belongs to someone other than its user and root, can be written by others, or is a
+//! link. Only a folder on the way may be open to others, and only with the sticky bit, as `/tmp` is.
+//!
+//! The page says where the service is in a `meta` element, which whoever serves the page fills in. The
+//! service writes `/service` there, when the build left it empty.
+//!
+//! Every answer, an upgrade and a refusal included, carries `Content-Security-Policy`,
+//! `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`. The policy lets the page load
+//! scripts, styles, fonts and images from its own origin alone, open a WebSocket to its own host, and
+//! be in no frame. Nothing inline runs.
+//!
+//! A connection carries one request, and ends with its answer. A client that takes a file has the time
+//! it needs, as long as it goes on taking bytes, with no pause of 30 seconds (`takes_within`), and 60
+//! seconds (`close_within`) once the kernel has the last of it. One that takes longer is reset. A
+//! refusal is given 2 seconds (`close_hurried`). The service reads at most 16 KiB of what a client sends
+//! behind its request, so one that sends a large body may lose the answer. A stop waits for no file.
+//!
+//! # How it closes a connection
 //!
 //! It closes a connection with one of these reasons:
 //!
@@ -105,9 +220,9 @@
 //! | 1008 | `unsupportedVersion` | The client's version is older than the oldest served |
 //! | 1008 | `helloTimeout` | No `hello` within 10 seconds of the connection. The replies due go first |
 //! | 1013 | `tooManyConnections` | All 64 connections are taken, or this client's 8. Nothing it sent is read |
-//! | 1008 | `silent` | Nothing came from the client for 30 seconds, nor for 30 more after a WebSocket ping. A frame that is not whole yet does not count |
+//! | 1008 | `silent` | No byte moved to or from the client for 30 seconds, nor for 30 more after a WebSocket ping. A part of a frame counts |
 //! | 1013 | `slowReader` | The client reads slower than the service writes, past a bound. What waited is dropped, and the frame may not reach it |
-//! | 1001 | `goingAway` | The service is stopping. The replies already made go first; a command without one was not applied, or its client finds `alreadyApplied` when it sends it again |
+//! | 1001 | `goingAway` | The service is stopping. The replies already made go first, for 2 seconds; a command without one was not applied, or its client finds `alreadyApplied` when it sends it again |
 //!
 //! For `tooManyConnections` the service finishes the upgrade first, because a browser tells its
 //! page nothing of one that was refused. Only 16 connections are at it at once; past that the
@@ -121,14 +236,46 @@
 //! service that is down. All three are judged before any place is taken, so a strange page learns
 //! nothing of how many are connected, and takes no place from them.
 //!
-//! A client has 2 seconds to read what is due, from the moment the last of it is ready, however
-//! long the service took to make it. One that does not loses the rest.
+//! What is due goes first, and the close frame after it. A client that is told `undecodableFrame`,
+//! `unsupportedVersion` or `helloTimeout` has the time to take all of it: as long as it goes on
+//! taking bytes, with no pause of 30 seconds (`takes_within`), and 60 seconds in all
+//! (`close_within`), from the moment the last reply is ready, however long the service took to make
+//! it. So the largest page needs 26 kB a second here. The service sees no more of the last bytes
+//! once the kernel has them, so for those only the 60 seconds count. A client that takes longer, or
+//! pauses for longer, loses the rest and the reason, and sends again what got no reply.
 //!
-//! A known limit: the close frame comes after what is due, so it is lost too when that does not
-//! leave in time. The kernel takes about 200 KB for the service, beside what the client's own socket
-//! takes in; past that, a client that stops reading for those 2 seconds gets neither the replies
-//! nor the reason. One that asked for a page of 1.6 MB, sent a frame no one can decode, and read
-//! nothing for 3 seconds got no reply and no `undecodableFrame`. It sends again what got no reply.
+//! The other endings have 2 seconds (`close_hurried`): the client left, is `silent`, or is a
+//! `slowReader`, and would only keep its seat. So has every connection when the service stops, one
+//! that was closing already included: a client on a slow line can then lose a reply that was made.
+//!
+//! The service keeps the socket, and the seat, until the client took everything and ended its side, in
+//! whichever order, or its time is up, and then has the kernel drop what the client did not take (a
+//! reset). So the kernel holds no bytes on a socket the service has let go of. A client that read the
+//! close frame and closed notices nothing. A client that never ends its side keeps its seat for those
+//! 60 seconds. One that sends more than 4 MiB after the close (`read_after_close`) is reset at once,
+//! and may lose the reason.
+//!
+//! A program can use that: it holds all 64 seats, breaks the contract on each, and reads nothing. A
+//! seat then comes back after 30 seconds, or 60 when the kernel has all that was due. With 64 that
+//! came back as soon as they could, for 100 seconds, an owner who tried ten times a second was let in
+//! one to three times, and was out for 30 to 72 seconds at a stretch. Before these bounds it was 19
+//! to 35 times and 14 to 21 seconds, and cost the program about 2,200 connections where it now costs
+//! 256: the seat that is kept longer serves the program too. The service does not hurry these
+//! closes when the seats run out. The same program keeps every seat for good if it stays connected
+//! and answers the pings, so hurrying would stop no such program, and would cost a client on a slow
+//! line its reply.
+//!
+//! A stop is the exception: the service resets no one. What the kernel has by then still goes to the
+//! clients after the process left. For that, the service has it take as much as the buffer holds,
+//! about 256 KiB for each connection, `goingAway` included. So a reply that was made before the stop
+//! arrives when it and what was due before it fit in there, or when the client takes the rest within
+//! the 2 seconds. That holds for a client that says nothing more. One that sends anything once the
+//! process left, be it the answer to a ping, has its connection reset by the kernel, and loses what it
+//! did not have yet: of a reply of about 106 KB, 6 KB arrived.
+//!
+//! What a client does not take then stays in the kernel, on a socket that no process owns, for as
+//! long as the other side lives: no time ends it. 44 clients that did not read left 11 MB there, the
+//! same 150 seconds later. All 64 can leave about 16 MB.
 //!
 //! # Limits
 //!
@@ -136,35 +283,116 @@
 //! second, and the service reads a faster client no faster; 16 commands in flight, any `hello`
 //! after the first included, and one more is `busy`; 4 MiB waiting to be written before its
 //! commands are `busy`, 8 MiB before it is closed, and 64 KiB of pongs. For all together: 64
-//! connections, 8 of them for one client, 64 more in their handshake, and 64 MiB waiting to be
+//! connections, 8 of them for one client, 256 more before a seat, and 64 MiB waiting to be
 //! written. For one bot: 200 reports a second and 16 queued, 4 messages being written, 8 requests
 //! open.
 //!
+//! Before it has a seat, a connection has one of 256 places (`handshakes`): while it asks for nothing,
+//! while its request arrives, and while a file or a refusal goes to it. One that asks for nothing is
+//! closed after 15 seconds (`asks_within`). A request has 5 seconds to arrive, from its first byte on
+//! (`request_within`), however steadily its bytes come. An upgrade leaves its place at once.
+//!
+//! When all 256 are taken, the connection that has been there longest is reset, and the next takes its
+//! place, whatever the one was doing. A client that asks at once spends less than a millisecond there. So
+//! a program that opens connections, says nothing, and opens each again when it is closed no longer keeps
+//! the owner out. An owner who tried to connect about every 50 milliseconds beside it was let in each time
+//! (a machine of 32 threads, its load between 16 and 26):
+//!
+//! | Silent connections | Let in | The wait, middle and longest | Before |
+//! |---|---|---|---|
+//! | 64 | 159 of 159 | 0.3 ms, 0.5 ms | 0 of 159 |
+//! | 256 | 159 of 159 | 0.3 ms, 0.7 ms | 0 of 154 |
+//! | 1,000 | 109 of 109 | 22 ms, 47 ms | 0 of 132 |
+//!
+//! With 1,000 the wait is in the kernel's queue, before the service sees the connection. The longest seen
+//! in other runs was 239 ms.
+//!
+//! A known limit: a slow client that takes a file is pushed out too, and has to ask again. What counts is every
+//! connection that has no seat yet, silent or not: with 255 silent ones and 8 downloads none came whole
+//! either, and fewer than 256 clients that open and close without stop fill the places too on a loaded
+//! machine (64 of them cut 2 of 10 downloads of 4 seconds). With 256
+//! silent connections or more, none of 312 downloads of the app's script (351 kB) at 200 kB a second
+//! came whole. As fast as the loopback goes, 1,161 of 1,162 did. A client that has its seat loses nothing.
+//!
+//! In memory a place holds at most 16 KiB of a request, and 32 KiB of the answer on its way: 12 MiB for
+//! all 256. With 256 requests that were each a byte short of the 16 KiB, the process grew by 11 MB. The files of the web app are there once, 16 MiB at most, whoever takes them.
+//!
 //! What the kernel took is on its way, and no longer waits here. The service sets how much that may
-//! be, 256 KiB for each connection as Linux counts it, because the kernel's own default lets it
-//! grow to megabytes. What a client's socket took in beyond that is the client's.
+//! be, because the kernel's own defaults let it grow to megabytes. The send buffer of a connection is
+//! 256 KiB as Linux counts it (`kernel_bytes`, which it doubles): up to about 310 KB were seen in it
+//! on a slow line. On Linux, no more than about 16 KiB of it are bytes not sent yet
+//! (`unsent_bytes`), so little is there for a client that does not read. Neither rests on `tcp_wmem`
+//! or `tcp_notsent_lowat`. A `net.core.wmem_max` under 128 KiB makes the buffer smaller, and
+//! `tcp_rmem` says how much the kernel of a client on Linux takes in before the client reads any:
+//! that is the client's.
 //!
-//! These bounds do not add up to a ceiling on memory. Two things are outside them:
+//! So what clients that do not read keep in the kernel has a bound: one buffer for each of the 64
+//! connections, about 20 MB, one for each of the 256 before a seat that takes a file, about 80 MB, and a
+//! few hundred bytes for each of the 16 being refused. None of it outlives its connection, except at a stop.
 //!
-//! - The socket of a client that does not read outlives its connection. The service closes it and
-//!   gives the seat back, and the kernel keeps the bytes it took (FIN-WAIT-1) for as long as it
-//!   goes on trying to send them: 20 such sockets held about 260 KB each, and all were still there
-//!   after 85 seconds. So a client that connects again and again, and never reads, adds more of
-//!   them for as long as the kernel keeps them, and the service neither counts nor limits them. The
-//!   likely fix is `TCP_USER_TIMEOUT`, or a linger setting, on each socket. It is not done.
-//! - The frame being written to a connection that was cut does not count against the 64 MiB. It is
-//!   in memory until the service gives up on it, within 2 seconds.
+//! These bounds do not add up to a ceiling on memory: the frame being written to a connection that
+//! was cut does not count against the 64 MiB. It is in memory until the service gives up on it,
+//! within 2 seconds, or within the 60 of its close when the connection was closing already. The
+//! process was seen to take up to 240 MB while 50 clients kept asking for more of the largest pages
+//! than they read. A frame that is still coming in is held too, up to 2 MiB for each connection, and
+//! has no deadline of its own: a client that sends a byte of it at least once a minute keeps it there.
 //!
-//! Past the 64 MiB, the service closes the connection whose bytes waited the most: how many they
-//! are, the frame being written included, times how long since the client last took one. So a
-//! client that reads what it is sent is not the one, even when it just asked for a page as large
-//! as what a deaf one holds. What a closed connection still held in the service is freed within 2
-//! seconds.
+//! **What tells a slow client from one that does not read is bytes that moved**, not frames that are
+//! whole. A client took bytes when a write that had to wait for it went on. What the kernel takes at
+//! once says nothing, since it does so for a client that is long gone.
 //!
-//! A known limit, which follows from the code and was not reproduced: an honest client on a slow
-//! link may be the one. A frame counts whole until the last of it leaves, and only then did the
-//! client take one. So a client in the middle of a large page looks as if it had stopped, and the
-//! small send buffer makes that last longer, since less of the page is in the kernel's hands.
+//! Past the 64 MiB, the service closes connections until what waits fits. It judges each alone, and
+//! the first to go has the most of
+//!
+//! ```text
+//! min(bytes that wait for it, the usual size)² × (time since it took a whole frame + 0.5 s)
+//! ```
+//!
+//! The time runs from when the oldest byte came, if that was later. The usual size is the one that
+//! half of all the waiting bytes are held within: with twenty connections of 3 MB and one of 5 MB, it
+//! is 3 MB. Of two that weigh the same, the one with more bytes goes. One exception: a connection that
+//! took no byte for 30 seconds (`takes_within`) goes before one that did, when it counts for as many
+//! bytes. What a closed connection still held in the service is freed as said above.
+//!
+//! - A client that asks for one page and is busy before it reads is not closed for those that ask for
+//!   two: it goes only once it waited about four times as long as each of them, the half seconds
+//!   included. Beside connections that were all just made, that is 1.5 seconds. This holds while the
+//!   usual size is two pages or more. Where most of what waits is in connections of one page, the
+//!   usual size is one page, those of two count as one, and the one that waited longer goes: the one
+//!   page after 1 second before the two after 0.9.
+//! - One that asks for more than the others is judged by its time alone, and not for how much more it
+//!   is.
+//! - The tabs of one browser share a key, and which key a connection has plays no part. So eight tabs
+//!   are eight connections with a page each, and none goes for what the others hold. A program that
+//!   draws a key for each connection gains nothing by it, and loses nothing.
+//!
+//! A known limit: one of them has to go, and the service cannot tell a client on a slow line from a
+//! program that reads slowly on purpose. With as much waiting as the others, the one that has been at
+//! its frame for the longest goes, though it takes bytes and they take none, until they took none for
+//! 30 seconds. So one that reads the largest page at 60 kB a second, which takes it 26 seconds, is
+//! closed as soon as others that hold as much go past the 64 MiB. One that asks for several pages at
+//! once goes too, when it is busy for longer than the others last. A client that is 8 MiB behind is
+//! closed however steadily it reads.
+//!
+//! Two cases were measured worse for an honest client than before these bounds, on a loaded machine:
+//!
+//! - A program can shape what waits so that the cap at the usual size shelters its own large and
+//!   recent connections, and the owner's are what is left. With 36 connections of one page that came
+//!   back every 1.2 seconds and 8 of three pages that read one every 0.3, an owner who paused a
+//!   second before reading lost 65 in 100 of the tabs, where it was 52. Without the cap those tabs
+//!   are spared, and a single tab with three pages waiting goes 79 times in 100.
+//! - A client that is cut is now reset, learns of it sooner, and comes back about 1.8 times as often.
+//!   That is more asked of the service, and so more cuts: of four tabs that each asked for four pages
+//!   beside 50 slow readers, 28 in 100 were cut where it was 7, and of one such tab 11 where it was 5.
+//!   With clients that come back no more than once in 30 seconds there is no difference.
+//!
+//! **The lowest rate this tolerates** follows from the client's own kernel. Once its buffer is full,
+//! it takes no byte more until the client emptied most of it, and nothing on the service's side can
+//! tell such a client from one that stopped: no byte is acknowledged meanwhile. With the 128 KiB Linux
+//! gives by default, that is one step of about 128 KB: every 16 seconds at 8 kB a second, 32 at 4, and
+//! 63 at 2. So the 30 seconds need about 4.5 kB a second, and the 60 without a byte after which a
+//! client is `silent` about 2.2. A client with a smaller buffer is seen in smaller steps, and may be
+//! slower. One with a larger needs more.
 //!
 //! The store holds 4 GiB ([`Limits::stored_bytes`], `storedBytes` in the configuration), counted
 //! by SQLite's own count of pages in use, so counting costs nothing. At that bound a report that
@@ -194,46 +422,77 @@
 //! authentication ends that. When a client was last seen is only for that, and is written down once
 //! an hour: a `ping` and a read write nothing else, so they cost the disk nothing.
 //!
-//! A client that vanished without a word gives its seat back within a minute, by the ping. A known
-//! limit: the ping waits behind what is due to the client, and only a frame that arrived counts. So
-//! a client that sends nothing of its own, and takes more than 30 seconds over what was due, is
-//! closed as `silent` while it still reads. One of version 3 pings every 10 seconds, and is not.
+//! A client that vanished without a word gives its seat back 62 seconds after the last byte moved:
+//! 30 until the ping, 30 more, and 2 for the close. What is written to it meanwhile changes nothing.
+//! The ping waits behind what is due, and need not arrive for a client to count as there: bytes that
+//! move are enough, either way. So a client that sends nothing of its own may take minutes over a
+//! large reply.
+//!
+//! A known limit: once the kernel holds the last of a reply, the service sees nothing move until the
+//! client answers the ping behind it. So a client must take what the kernels hold within those 60
+//! seconds: at most 310 KB here and what its own buffer has, or about 7 kB a second. One of version 3
+//! is no better off, since it sends one ping and waits.
+//!
+//! A page hears of a frame only when it is whole, so the web client cannot see bytes move. It waits
+//! up to 250 seconds for one (`GIVE_UP_AFTER_MAX_MS` of the contract), after shorter waits on the
+//! connections before: the largest frame needs 9 kB a second there. Until it gives up it looks
+//! connected. A slower line never brings it.
+//! Only a reply cut in parts would end that, and it takes a change of the contract.
+//!
+//! It runs on Linux. The code asks for a Unix system, so it does not build on Windows, and never did.
+//! On another Unix `unsent_bytes` is not set: the buffer still bounds what the kernel holds. There,
+//! too, a client that ended its side before it read all may lose the end of it: the service waits for its
+//! kernel to send the last byte, and knows of that because the socket then has no peer
+//! (`peer_addr` fails), which was seen on Linux alone. Where it fails earlier the reset comes too
+//! soon, and where it never does the seat is kept for the 60 seconds. This was neither built nor tried
+//! there, and the tests that read the kernel's own lists are for Linux alone.
 //!
 //! # What it does not do yet
 //!
 //! - It has no adapter to a real engine and no link to the node service: [`engine`] is the port
-//!   they will use.
+//!   they will use, and [`run`] is where the program that has one starts.
+//! - It does not add, change or remove a bot while it runs: that takes the file and a restart.
 //! - It does not split a channel into segments or switch between them, and it has no library and no
 //!   notes.
 //! - It has no tasks, no routines, no push notifications, and no list of the owner's devices.
-//! - It does not authenticate clients, and it binds to loopback only.
+//! - It does not authenticate clients, and it binds to loopback only. That it serves the page and the
+//!   WebSocket on one port changes nothing of that: no proxy, tunnel or other device may reach it yet.
 
 mod admit;
+mod bots;
 mod clock;
 mod commands;
 mod config;
 mod core;
 mod courier;
 pub mod engine;
+mod http;
 pub mod lab;
 mod limits;
 mod origin;
 mod outbox;
+mod pace;
+mod places;
 mod private;
+mod program;
 mod queue;
 mod reports;
 mod server;
 mod space;
 mod store;
+mod web;
 
 pub use crate::core::Step;
+pub use bots::{BadBots, Bots, DeclaredBot};
 pub use clock::Clock;
-pub use commands::OLDEST_VERSION;
-pub use config::{Config, ConfigError};
+pub use commands::{OLDEST_VERSION, SERVED_VERSION};
+pub use config::{Config, ConfigError, EngineSection};
 pub use courier::Reports;
 pub use limits::{Limits, Timing};
 pub use origin::{NotAnOrigin, Origin};
 pub use private::NotPrivate;
+pub use program::{Setup, run};
 pub use server::{Central, Options, ServeError, serve};
 pub use space::{Seed, SeedChannel};
 pub use store::{Store, StoreError};
+pub use web::{Web, WebError};

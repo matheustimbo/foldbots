@@ -28,7 +28,7 @@ fn config(install: &Install, change: impl FnOnce(&mut Value)) -> String {
 async fn a_configuration_that_is_not_safe_and_whole_stops_the_program() {
     let install = Install::new();
     let changed = |change: &dyn Fn(&mut Value)| config(&install, |c| change(c));
-    let cases: [(&str, String, u32, &str); 9] = [
+    let cases: [(&str, String, u32, &str); 10] = [
         (
             "open to others",
             changed(&|_| {}),
@@ -77,6 +77,12 @@ async fn a_configuration_that_is_not_safe_and_whole_stops_the_program() {
             0o600,
             "",
         ),
+        (
+            "a web app that is not there",
+            changed(&|c| c["web"] = json!("/no-such-folder/dist")),
+            0o600,
+            "/no-such-folder: No such file",
+        ),
         ("not JSON", "store = 1".into(), 0o600, ""),
     ];
     for (name, text, mode, why) in cases {
@@ -122,6 +128,28 @@ async fn without_the_lab_the_space_is_empty_and_one_process_holds_it() {
     let mut client = Client::connect(again.addr(), "web").await;
     client.hello().await;
     assert_eq!(client.state().await.owner, state.owner);
+}
+
+#[tokio::test]
+async fn the_folder_of_the_configuration_is_served() {
+    let install = Install::new();
+    let above = install.config().parent().expect("a folder").to_owned();
+    let web = std::fs::canonicalize(above).expect("there").join("web");
+    std::fs::create_dir(&web).expect("made");
+    std::fs::write(web.join("index.html"), "<p>").expect("written");
+    let shut = |path: &std::path::Path, mode| {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        std::fs::set_permissions(path, mode).expect("chmod");
+    };
+    shut(&web.join("index.html"), 0o644);
+    install.write_config(&config(&install, |c| c["web"] = json!(web)), 0o600);
+    shut(&web, 0o775);
+    let (ok, said) = install.refused(&[]).await;
+    assert!(!ok && said.contains("written by other users"), "{said}");
+    shut(&web, 0o755);
+    let service = install.start(&[]).await;
+    let page = support::http::get(service.addr(), "/").await;
+    assert_eq!((page.status, &page.body[..]), (200, &b"<p>"[..]));
 }
 
 /// The locks this process holds on a file through SQLite, as the kernel lists them.

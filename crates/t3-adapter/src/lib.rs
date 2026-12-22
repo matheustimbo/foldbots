@@ -27,6 +27,7 @@ pub mod requests;
 pub mod rpc;
 pub mod secret;
 mod transport;
+pub mod turn;
 mod wire;
 
 pub use client::{Endpoint, Subscription, T3Client, environment};

@@ -4,15 +4,14 @@ use crate::bounded::{List, Text};
 use crate::bounds::{
     ATTACHMENTS_MAX, BOT_NAME_MAX, MEDIA_TYPE_MAX, MESSAGE_TEXT_MAX, SHA256_HEX_MAX,
 };
-use crate::open::{Member, open_enum};
+use crate::open::{Member, UnknownMember, open_enum};
 use crate::request::RequestReply;
 use crate::scalar::{
-    AttachmentId, AuthorizationId, BotId, BotRequestId, ChannelId, CommandId, MessageId, Timestamp,
-    Uint64,
+    AttachmentId, AuthorizationId, BotId, BotRequestId, ChannelId, ClientId, CommandId,
+    DeviceLinkId, MessageId, Timestamp, Uint64,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Map, Value};
 
 /// One command from a client.
 ///
@@ -56,9 +55,29 @@ pub enum Command {
     /// `unknownCommand`, which says as much: it is there.
     Ping,
     ReadEndedRequests(ReadEndedRequests),
+    RemoveDevice(RemoveDevice),
+    NoticeDevice(NoticeDevice),
+    /// Make a link that authorises one more device. The service answers with
+    /// [`DeviceLinkMade`](crate::DeviceLinkMade), which alone holds the link's code.
+    ///
+    /// Any authorised device may. One link is open at a time: a new one ends the one before,
+    /// whoever made it, and `deviceLinkEnded` tells its maker. The service refuses with
+    /// `tooManyDevices` when the space has [`DEVICES_MAX`](crate::bounds::DEVICES_MAX) of them,
+    /// and with `busy` a device that made 10 links in the last minute.
+    ///
+    /// The service keeps no code, so it cannot tell one twice: a resend is answered
+    /// `commandAccepted` with `alreadyApplied`. A client that lost the reply makes another link,
+    /// under a new id. It sends this only to a service whose `welcome` says version 4 or later.
+    ///
+    /// A link that arrives after the owner closed the place where it would stand is ended with
+    /// `endDeviceLink`. Once that place is closed, a client also stops sending this again after a
+    /// `busy`. If the reply was lost and nobody waits for the link, the client does nothing: that
+    /// link stays open until its time, which is harmless, because its code reached no one.
+    MakeDeviceLink,
+    EndDeviceLink(EndDeviceLink),
     /// A kind this build does not know, sent by a newer client. Keeps every field that arrived.
     #[serde(untagged)]
-    Unknown(Map<String, Value>),
+    Unknown(UnknownMember),
 }
 
 /// Post a message to a channel, as the person using the client.
@@ -200,6 +219,60 @@ pub struct DismissAway {
     pub since: Timestamp,
 }
 
+/// Remove the device it names, and no other. It takes effect at once: no later command of that
+/// device applies, and the service closes its connections with
+/// [`DeviceRemoved`](crate::CloseReason::DeviceRemoved). The devices it authorised stay, and pass
+/// to its own author (see `addedBy` in [`Device`](crate::Device)). Before it sends this, a client
+/// can show the devices whose `addedBy` is that one: they stay, and after the removal the list no
+/// longer tells them apart.
+///
+/// The service answers with [`DevicesRemoved`](crate::DevicesRemoved), which names that device
+/// alone, and sends `devicesChanged`. A device already removed gets `commandAccepted` with
+/// `alreadyApplied`, one the service does not know `notFound`. Any device may remove another, its
+/// own author included, and may remove itself: it may then hear only the close reason. The last
+/// device can remove itself too: the list is then empty, and only the computer's command lets a
+/// device in. A client sends this only to a service whose `welcome` says version 4 or later.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveDevice {
+    pub client_id: ClientId,
+}
+
+/// The owner saw the notice that a device was added. The service marks the device `noticed` and
+/// sends `devicesChanged`, so the notice leaves every client.
+///
+/// One already noticed gets `commandAccepted` with `alreadyApplied`, one that is not in the list
+/// `notFound`. A device that names itself gets `invalid`: a new device cannot dismiss its own
+/// notice. The service may answer `invalid` also to another device that it does not let dismiss
+/// this notice. The client then keeps the notice, and says to dismiss it on another device.
+///
+/// Today every other device may, the one that authorised it included. Almost every device
+/// descends from the computer, so barring those a device descends from would leave notices that
+/// nobody can dismiss. It follows that a stolen device can authorise another and dismiss its
+/// notice. The list shows who authorised whom while both are in it. That is a limit: removing the
+/// first leaves the second, which then stands under the first's own author, and the owner has to
+/// remove it by itself.
+///
+/// A client sends this only to a service whose `welcome` says version 4 or later.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NoticeDevice {
+    pub client_id: ClientId,
+}
+
+/// End a link this client made: the owner ended it, or it arrived after the owner closed the place
+/// where it would stand. The service answers `commandAccepted`, and sends `deviceLinkEnded`.
+///
+/// A link that is over already, however it ended, gets `commandAccepted` with `alreadyApplied`.
+/// One this client did not make, or that the service no longer remembers, gets `notFound`. In
+/// each case the link is not open. A client sends this only to a service whose `welcome` says
+/// version 4 or later.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EndDeviceLink {
+    pub link_id: DeviceLinkId,
+}
+
 impl CommandEnvelope {
     /// Reads a command from its text, as the service reads one: the scan in `frame.rs`, then the types.
     pub fn from_text(text: &str) -> Result<Self, crate::FrameError> {
@@ -242,6 +315,10 @@ impl<'de> Deserialize<'de> for Command {
             "dismissAway" => Self::DismissAway(member.known()?),
             "ping" => Self::Ping,
             "readEndedRequests" => Self::ReadEndedRequests(member.known()?),
+            "removeDevice" => Self::RemoveDevice(member.known()?),
+            "noticeDevice" => Self::NoticeDevice(member.known()?),
+            "makeDeviceLink" => Self::MakeDeviceLink,
+            "endDeviceLink" => Self::EndDeviceLink(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_COMMAND)?),
         })
     }

@@ -4,11 +4,13 @@
 
 pub mod client;
 pub mod held;
+pub mod http;
 pub mod process;
 
 use central::engine::{Ask, Asked, Body, Delivery, Engine, EngineError, Key, RawText, Report};
 use central::{
-    Central, Clock, Limits, Options, Reports, Seed, SeedChannel, Step, Store, Timing, serve,
+    Bots, Central, Clock, Limits, Options, Reports, Seed, SeedChannel, Step, Store, Timing, Web,
+    serve,
 };
 use client_contract::*;
 use std::path::PathBuf;
@@ -203,7 +205,16 @@ pub struct World {
     /// How far someone set the wall clock from it.
     pub set_by: Arc<AtomicI64>,
     pub gate: Arc<Gate>,
+    /// The folder of the web app, read at each start.
+    pub web: Option<PathBuf>,
+    /// The bots of the configuration, read at each start.
+    pub bots: Option<Bots>,
     central: Option<Central>,
+}
+
+/// A file far past what the kernels at both ends hold, in which no piece is like another.
+pub fn big() -> Vec<u8> {
+    (0..1_u32 << 20).flat_map(u32::to_le_bytes).collect()
 }
 
 pub const START: i64 = 1_797_839_100_000;
@@ -219,8 +230,14 @@ impl World {
     }
 
     pub async fn with(seed: Seed, limits: Limits, timing: Timing) -> Self {
+        let mut world = Self::over(seed, limits, timing);
+        world.start().await;
+        world
+    }
+
+    fn over(seed: Seed, limits: Limits, timing: Timing) -> Self {
         let dir = tempfile::tempdir().expect("a scratch folder");
-        let mut world = Self {
+        let world = Self {
             dir,
             hand: Hand::default(),
             limits,
@@ -228,11 +245,45 @@ impl World {
             now: Arc::new(AtomicI64::new(START)),
             set_by: Arc::default(),
             gate: Arc::default(),
+            web: None,
+            bots: None,
             central: None,
         };
-        let mut store = world.store();
-        store.seed(&seed).expect("seeded");
-        drop(store);
+        world.store().seed(&seed).expect("seeded");
+        world
+    }
+
+    /// A stopped service over a space with no bots.
+    pub fn empty() -> Self {
+        let none = Seed::empty(text("Casa"), text("torre"));
+        Self::over(none, Limits::default(), Timing::default())
+    }
+
+    /// A service that serves a small build of the web app too: a page, a script, and a file of
+    /// `BIG` bytes. A file beside the folder is none of its own.
+    pub async fn with_web(limits: Limits, timing: Timing) -> Self {
+        let mut world = Self::with(seed(), limits, timing).await;
+        world.stop().await;
+        let above = std::fs::canonicalize(world.dir.path()).expect("there");
+        let web = above.join("web");
+        std::fs::create_dir_all(web.join("assets")).expect("made");
+        let page = r#"<html><meta name="foldbots-service" content="" /></html>"#;
+        for (name, bytes) in [
+            ("secret.txt", b"secret".to_vec()),
+            ("web/index.html", page.into()),
+            ("web/assets/index-8lZb2NOX.js", b"let a = 1;".to_vec()),
+            ("web/big.bin", big()),
+        ] {
+            std::fs::write(above.join(name), bytes).expect("written");
+        }
+        for name in ["web", "web/assets", "web/index.html", "web/big.bin"] {
+            let shut = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(above.join(name), shut).expect("chmod");
+        }
+        let script = web.join("assets/index-8lZb2NOX.js");
+        let shut = std::os::unix::fs::PermissionsExt::from_mode(0o644);
+        std::fs::set_permissions(script, shut).expect("chmod");
+        world.web = Some(web);
         world.start().await;
         world
     }
@@ -241,7 +292,7 @@ impl World {
         self.dir.path().join("store/central.db")
     }
 
-    fn store(&self) -> Store {
+    pub fn store(&self) -> Store {
         Store::open(&self.path(), self.clock()).expect("the store opens")
     }
 
@@ -293,6 +344,9 @@ impl World {
     pub async fn start(&mut self) {
         let mut options = Options::new(([127, 0, 0, 1], 0).into());
         options.origins = vec![ORIGIN.parse().expect("an origin")];
+        let web = self.web.as_deref();
+        options.web = web.map(|web| Web::read(web, &self.limits).expect("a build"));
+        options.bots = self.bots.clone();
         options.limits = self.limits.clone();
         options.timing = self.timing.clone();
         let gate = self.gate.clone();

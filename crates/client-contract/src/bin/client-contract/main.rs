@@ -26,7 +26,8 @@ mod sequences;
 mod sizes;
 
 use client_contract::{
-    CONTRACT_VERSION, CommandEnvelope, EventEnvelope, ReplyEnvelope, ServiceFrame,
+    CONTRACT_VERSION, CommandEnvelope, EntryRefused, EventEnvelope, PairAnswer, PairRequest,
+    ReplyEnvelope, ServiceFrame, SessionRequest,
 };
 use fixtures::Case;
 #[cfg(test)]
@@ -221,7 +222,22 @@ enum Decoded {
     Command(CommandEnvelope),
     Event(Box<EventEnvelope>),
     Reply(Box<ReplyEnvelope>),
+    PairRequest(PairRequest),
+    SessionRequest(SessionRequest),
+    PairAnswer(PairAnswer),
+    EntryRefused(EntryRefused),
 }
+
+/// What a recorded or refused input can be: see [`Envelope`](fixtures::Envelope).
+const ENVELOPES: [&str; 7] = [
+    "command",
+    "event",
+    "reply",
+    "pairRequest",
+    "sessionRequest",
+    "pairAnswer",
+    "entryRefused",
+];
 
 impl Decoded {
     fn read(envelope: &str, value: &Value) -> Result<Self, String> {
@@ -239,6 +255,18 @@ impl Decoded {
                 ("reply", ServiceFrame::Reply(r)) => Ok(Decoded::Reply(Box::new(r))),
                 _ => Err(format!("recorded as {envelope}, read as the other frame")),
             },
+            "pairRequest" => PairRequest::from_text(text)
+                .map(Decoded::PairRequest)
+                .map_err(error),
+            "sessionRequest" => SessionRequest::from_text(text)
+                .map(Decoded::SessionRequest)
+                .map_err(error),
+            "pairAnswer" => PairAnswer::from_text(text)
+                .map(Decoded::PairAnswer)
+                .map_err(error),
+            "entryRefused" => EntryRefused::from_text(text)
+                .map(Decoded::EntryRefused)
+                .map_err(error),
             other => Err(format!("unknown envelope {other}")),
         }
     }
@@ -247,6 +275,10 @@ impl Decoded {
             Decoded::Command(c) => label::command(c),
             Decoded::Event(e) => label::event(e),
             Decoded::Reply(r) => label::reply(r),
+            Decoded::PairRequest(_) => "pairRequest".into(),
+            Decoded::SessionRequest(_) => "sessionRequest".into(),
+            Decoded::PairAnswer(_) => "pairAnswer".into(),
+            Decoded::EntryRefused(r) => label::entry_refused(r),
         }
     }
     fn encode(&self) -> Result<Value, String> {
@@ -254,6 +286,10 @@ impl Decoded {
             Decoded::Command(c) => serde_json::to_value(c),
             Decoded::Event(e) => serde_json::to_value(e),
             Decoded::Reply(r) => serde_json::to_value(r),
+            Decoded::PairRequest(b) => serde_json::to_value(b),
+            Decoded::SessionRequest(b) => serde_json::to_value(b),
+            Decoded::PairAnswer(b) => serde_json::to_value(b),
+            Decoded::EntryRefused(b) => serde_json::to_value(b),
         }
         .map_err(|e| format!("the current contract cannot encode it: {e}"))
     }
@@ -462,7 +498,7 @@ pub fn verify_must_reject(
     for (name, case) in cases {
         let at = format!("must-reject/{name}");
         let envelope = case["envelope"].as_str().unwrap_or_default();
-        if !matches!(envelope, "command" | "event" | "reply") {
+        if !ENVELOPES.contains(&envelope) {
             return Err(format!("{at}: unknown envelope {envelope:?}"));
         }
         let path = dir.join(format!("{name}.json"));
@@ -901,6 +937,10 @@ mod tests {
                 Envelope::Command => "CommandEnvelope",
                 Envelope::Event => "EventEnvelope",
                 Envelope::Reply => "ReplyEnvelope",
+                Envelope::PairRequest => "PairRequest",
+                Envelope::SessionRequest => "SessionRequest",
+                Envelope::PairAnswer => "PairAnswer",
+                Envelope::EntryRefused => "EntryRefused",
             };
             schema.walk(root, &fixture.json, &mut seen);
         }

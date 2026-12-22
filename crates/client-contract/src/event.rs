@@ -3,18 +3,20 @@
 use crate::bot::{Bot, BotActivity};
 use crate::bounded::{List, Text, TextMap};
 use crate::bounds::{
-    ATTACHMENTS_MAX, AWAY_COUNTS_MAX, EMOJI_MAX, MESSAGE_TEXT_MAX, REACTIONS_MAX, SUMMARY_MAX,
+    ATTACHMENTS_MAX, AWAY_COUNTS_MAX, DEVICES_MAX, EMOJI_MAX, MESSAGE_TEXT_MAX, REACTIONS_MAX,
+    SUMMARY_MAX,
 };
 use crate::command::AttachmentRef;
+use crate::device::{Device, DeviceLinkEnding};
 use crate::message::{FailureReason, Message, MessagePreview};
-use crate::open::{Member, open_enum};
+use crate::open::{Member, UnknownMember, open_enum};
 use crate::request::{RequestSummary, Resolution};
 use crate::scalar::{
-    AuthorizationId, BotId, BotRequestId, ChannelId, MessageId, PersonId, TaskId, Timestamp, Uint64,
+    AuthorizationId, BotId, BotRequestId, ChannelId, DeviceLinkId, MessageId, PersonId, TaskId,
+    Timestamp, Uint64,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Map, Value};
 
 /// One event of the space's history, as the service sends it to every connection.
 ///
@@ -66,10 +68,12 @@ pub enum Event {
     BotRequestResolved(BotRequestResolved),
     AwayDismissed(AwayDismissed),
     SpaceFullChanged(SpaceFullChanged),
+    DevicesChanged(DevicesChanged),
+    DeviceLinkEnded(DeviceLinkEnded),
     /// A kind this build does not know, sent by a newer service. Keeps every field that arrived.
     /// The client ignores it.
     #[serde(untagged)]
-    Unknown(Map<String, Value>),
+    Unknown(UnknownMember),
 }
 
 /// A message was added to a channel.
@@ -104,7 +108,7 @@ pub enum Author {
     Bot(BotAuthor),
     /// A kind of author this build does not know. Keeps every field that arrived.
     #[serde(untagged)]
-    Unknown(Map<String, Value>),
+    Unknown(UnknownMember),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -155,7 +159,7 @@ pub enum TaskState {
     Finished,
     /// A state this build does not know. Keeps every field that arrived.
     #[serde(untagged)]
-    Unknown(Map<String, Value>),
+    Unknown(UnknownMember),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -352,6 +356,30 @@ pub struct SpaceFullChanged {
     pub full: bool,
 }
 
+/// The owner's devices changed: one was added, removed, noticed, or forgotten because it was not
+/// used for 90 days, or the service wrote when one was last seen, which it does at most once an
+/// hour for each. The list is whole and replaces what the client held.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DevicesChanged {
+    /// The one added first comes first.
+    pub devices: List<Device, DEVICES_MAX>,
+}
+
+/// A link that authorises a device is over. Every client gets this event, and it never holds the
+/// link's code. A client that made the link closes what it shows of it and says how it ended. Any
+/// other client does not know the id, and ignores the event.
+///
+/// Only a link that a device made has this event. The service keeps links in memory alone, so one
+/// that was open when the service stopped ends without it: see
+/// [`StateRead::open_link_id`](crate::StateRead).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceLinkEnded {
+    pub link_id: DeviceLinkId,
+    pub ending: DeviceLinkEnding,
+}
+
 impl EventEnvelope {
     /// Reads an event from its text, as a client reads one: the scan in `frame.rs`, then the types.
     pub fn from_text(text: &str) -> Result<Self, crate::FrameError> {
@@ -393,6 +421,8 @@ impl<'de> Deserialize<'de> for Event {
             "botRequestResolved" => Self::BotRequestResolved(member.known()?),
             "awayDismissed" => Self::AwayDismissed(member.known()?),
             "spaceFullChanged" => Self::SpaceFullChanged(member.known()?),
+            "devicesChanged" => Self::DevicesChanged(member.known()?),
+            "deviceLinkEnded" => Self::DeviceLinkEnded(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_EVENT)?),
         })
     }

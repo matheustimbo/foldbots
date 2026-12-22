@@ -1,14 +1,14 @@
 //! Hands the owner's messages and answers to the engine, and the engine's reports to the core.
 
 use crate::core::{Job, Lane, Shared};
-use crate::engine::{Denial, Engine, Refused, Report};
+use crate::engine::{Denial, Engine, Key, Refused, Report, Written};
 use crate::limits::Bucket;
-use client_contract::BotId;
 use client_contract::bounds::ID_MAX;
+use client_contract::{BotId, ChannelId};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-use tokio::sync::{Mutex, Semaphore, oneshot};
+use tokio::sync::{Semaphore, oneshot};
 
 /// Where an engine reports what its bots do. Clones share one service.
 #[derive(Clone)]
@@ -17,16 +17,19 @@ pub struct Reports {
     bots: Arc<HashMap<BotId, Gate>>,
 }
 
-/// What one bot may have in flight. A bot past it waits, and no other does.
+/// What one bot may have in flight. A bot past it waits, and no other does. It keeps no order: of
+/// several reports in flight, the rate may hold back one that came first.
 struct Gate {
     room: Arc<Semaphore>,
+    /// Not tokio's lock: that one is handed to whoever waited longest, and a caller that left its
+    /// future unpolled would keep it from every other for good.
     rate: Mutex<Bucket>,
 }
 
 impl Reports {
     pub(crate) fn new(shared: Arc<Shared>) -> Self {
         let bots = shared
-            .deliveries
+            .served
             .keys()
             .map(|bot| {
                 let gate = Gate {
@@ -44,11 +47,14 @@ impl Reports {
 
     /// Reports what a bot did. `Ok` means the service recorded it, for good.
     ///
-    /// Waits while the bot is past its rate or its reports in flight. An engine sends a bot's
-    /// reports in order, each after the one before it was answered. A report sent again, because
-    /// its answer was lost, changes nothing the second time. An engine that stops waiting for the
-    /// answer takes nothing back: a report that was queued is recorded, and holds its place among
-    /// those in flight until then.
+    /// Waits while the bot is past its rate or its reports in flight. **An engine sends a bot's reports
+    /// one at a time, each after the one before it was answered**: of several at once, any may come
+    /// first. A report sent again, because its answer was lost, changes nothing the second time.
+    ///
+    /// **Carry each report to its end, or drop it.** One that is dropped was recorded, will be, or never
+    /// is: send it again, or ask with [`message`](Self::message). One that is set aside, neither polled
+    /// nor dropped, may hold its place among the 16 in flight (`reports_in_flight`), and once 16 do, the
+    /// bot's next call waits for one of them.
     pub async fn report(&self, bot: &BotId, report: Report) -> Result<(), Refused> {
         let gate = self.bots.get(bot).ok_or(Refused::Unknown)?;
         let place = gate
@@ -57,7 +63,9 @@ impl Reports {
             .acquire_owned()
             .await
             .map_err(|_| Refused::Unavailable)?;
-        let wait = gate.rate.lock().await.take(1.0);
+        // Only now, with a place: a report dropped while it waited for one costs nothing of the rate.
+        let rate = gate.rate.lock();
+        let wait = rate.unwrap_or_else(PoisonError::into_inner).take(1.0);
         tokio::time::sleep(wait).await;
         let report = self.within_size(report)?;
         let (answer, answered) = oneshot::channel();
@@ -67,6 +75,37 @@ impl Reports {
             .push(Lane::Bot(bot.clone()), job)
             .map_err(|_| Refused::Unavailable)?;
         answered.await.unwrap_or(Err(Refused::Unavailable))
+    }
+
+    /// The bots the engine hears of, each with every channel it is in. They are the same for as long as
+    /// the service runs. A bot that is not here gets no delivery, and nothing it reports is taken.
+    ///
+    /// Nothing tells the engine of a bot that left the configuration, here or in
+    /// [`Setup`](crate::Setup). What the engine still runs for one is for it to find and to stop, and a
+    /// request that one left open stays open.
+    pub fn bots(&self) -> impl Iterator<Item = (&BotId, &[ChannelId])> {
+        let served = self.shared.served.iter();
+        served.map(|(bot, served)| (bot, &served.channels[..]))
+    }
+
+    /// Where the message a bot writes under `key` stands. It changes nothing and does not count in
+    /// the bot's rate, so an engine that starts can ask it of every message it finds, and send only
+    /// what is missing. It counts among the bot's reports in flight, and waits behind those already
+    /// queued, also ones the engine stopped waiting for. A report that the rate still holds back may
+    /// come after it. So an engine that asks while a report of the same bot has no answer races with
+    /// itself: it first carries that report to its end, or drops it.
+    ///
+    /// [`Refused::Unknown`] when the engine hears nothing of the bot, [`Refused::Unavailable`] when
+    /// the service cannot say now.
+    pub async fn message(&self, bot: &BotId, key: &Key) -> Result<Written, Refused> {
+        let gate = self.bots.get(bot).ok_or(Refused::Unknown)?;
+        let room = gate.room.clone().acquire_owned().await;
+        let place = room.map_err(|_| Refused::Unavailable)?;
+        let (answer, answered) = oneshot::channel();
+        let job = Job::Written(bot.clone(), key.clone(), place, answer);
+        let queued = self.shared.queue.push(Lane::Bot(bot.clone()), job);
+        queued.map_err(|_| Refused::Unavailable)?;
+        answered.await.map_err(|_| Refused::Unavailable)
     }
 
     /// Refuses a report past its bounds, or drops its text, before it is queued: so what waits for
@@ -97,7 +136,7 @@ impl Reports {
 
 /// Hands one bot's deliveries over, one at a time and in order, for as long as the service runs.
 pub(crate) async fn carry<E: Engine>(shared: Arc<Shared>, engine: Arc<E>, bot: BotId) {
-    let Some(waiting) = shared.deliveries.get(&bot) else {
+    let Some(served) = shared.served.get(&bot) else {
         return;
     };
     let mut wait = shared.timing.retry;
@@ -124,7 +163,7 @@ pub(crate) async fn carry<E: Engine>(shared: Arc<Shared>, engine: Arc<E>, bot: B
                 }
             }
             Ok(None) => {
-                waiting.notified().await;
+                served.waiting.notified().await;
                 continue;
             }
             // The store could not be read. There may be a delivery, and no one will say so.
@@ -146,11 +185,13 @@ async fn forget(shared: &Shared, bot: &BotId, id: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::Served;
     use crate::engine::{Body, Delivery, EngineError, Key};
     use crate::limits::{Limits, Timing};
     use crate::outbox::Total;
     use crate::queue::Queue;
-    use client_contract::{ChannelId, MessageId};
+    use client_contract::MessageId;
+    use std::collections::BTreeMap;
     use std::sync::atomic::AtomicUsize;
     use tokio::sync::{Notify, mpsc};
 
@@ -168,9 +209,15 @@ mod tests {
             queue: Queue::new(),
             limits: Limits::default(),
             timing,
-            waiting: Total::new(1),
+            waiting: Total::new(1, &Timing::default()),
             welcomed: AtomicUsize::new(0),
-            deliveries: HashMap::from([(bot(), Notify::new())]),
+            served: BTreeMap::from([(
+                bot(),
+                Served {
+                    channels: vec![],
+                    waiting: Notify::new(),
+                },
+            )]),
         })
     }
 

@@ -285,6 +285,7 @@ export const ptBR = {
     invalid: "O serviço não aceitou o conteúdo.",
     busy: "O serviço está ocupado agora.",
     spaceFull: "O espaço está cheio. O texto continua aqui para você enviar quando houver lugar.",
+    tooManyDevices: "Já há 32 aparelhos autorizados. Remova um para autorizar outro.",
     undecodable: "O serviço não conseguiu ler o que foi enviado.",
     unknownReply: "O serviço respondeu algo que esta versão não conhece.",
   } satisfies Record<Known<CommandRejection> | "undecodable" | "unknownReply", string>,

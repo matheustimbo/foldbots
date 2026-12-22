@@ -12,7 +12,7 @@ mise run web-capture /abs/out/dir # the visual check in headless Chromium (defau
 
 | Path | What it holds |
 |---|---|
-| `src/core/` | The client core, free of React, on version 3 of the client contract. It also works with a service on version 2, which says less (below). `model.ts` is the pure state: it takes each command sent and each frame received, and replays `crates/client-contract/sequences/` to their recorded ends. `client.ts` connects, sends, and reads again: hello, the state, then the events, with a bounded number of reads after a loss. It gives up a service that says nothing within the contract's bound. `transport.ts` is the seam: the text of one frame at a time. `socket.ts` is the transport to a real service, `address.ts` where that service is, `key.ts` who this client is to it |
+| `src/core/` | The client core, free of React, on version 4 of the client contract, of which it shows neither the devices nor their links yet. It works with a service on version 3, which is what there is, and also with a service on version 2, which says less (below). `model.ts` is the pure state: it takes each command sent and each frame received, and replays `crates/client-contract/sequences/` to their recorded ends. `client.ts` connects, sends, and reads again: hello, the state, then the events, with a bounded number of reads after a loss. It gives up a service that says nothing within the contract's bound. `transport.ts` is the seam: the text of one frame at a time. `socket.ts` is the transport to a real service, `address.ts` where that service is, `key.ts` who this client is to it |
 | `src/ui/` | The screens. `App.tsx` is the shell and the layout of each width, `Home.tsx` the list in its groups (`groups.ts`), `Conversation.tsx` the log and the field, `Letter.tsx` what a bot needs of the owner, `Panel.tsx` the third column, `EmptySide.tsx` what stands beside the list with nothing open. `memory.ts` is what the page remembers while it is open. `draft.ts` is the text in the field and where it goes. `seen.ts` knows whether the whole of a request was on screen, `fonts.ts` holds its text back until its fonts are here, `confirming.ts` is the rule for what cannot be taken back, and `Confirm.tsx` the button that follows it. `lock.ts` is the second in which no letter answers, and `scroll.ts` tells the owner's scroll from the app's. A bot's face is a Foldie from `packages/foldies`: `face.ts` turns the contract's look and activity into it, `reactions.ts` holds what its faces react to. `RequestDetail.tsx` and `Questions.tsx` show the whole of a request, by kind. `words.ts` has a sentence for each activity, refusal, way a request ends and reason a message stopped, and the question of each kind of request. `text.tsx` holds what makes chosen text safe to show: cleaned names, bidi isolation, wrapping, and characters written out |
 | `src/i18n/` | Every string, in one catalogue per language |
 | `src/theme/` | `tokens.css` is generated from `design/tokens.json` by `design/tokens2css.mjs`, with the bots' colours from `packages/foldies/data/geometry.json`: do not edit it. `app.css` is the layout. `theme.ts` follows the device and keeps which dark the owner chose |
@@ -140,6 +140,8 @@ request this build does not know can only be refused.
 Nothing is built in. The app takes the first that says something:
 
 1. `<meta name="foldbots-service" content="…">` in the page, which whoever serves the page fills in.
+   The central service serves the build itself when its configuration names the folder (`web`), and
+   writes its own path there.
 2. `VITE_FOLDBOTS_SERVICE_URL` at build time.
 
 It is a `ws:` or `wss:` address, an `http:` or `https:` one, or a path on the page's own host
@@ -154,14 +156,17 @@ browser are one client, and the service takes 8 connections of one client. A bro
 nothing is a new client on each load. The key is an identity and not a login: the service has none
 yet.
 
-The service takes a page only from an origin of its configuration (`origins`). It tells a ninth tab
+The service takes a page it served itself, or one from an origin of its configuration (`origins`). It
+answers with a content policy that lets nothing inline run and nothing load from another origin: a
+`<style>` or `<script>` element with text in it, a `style` attribute in markup, and a `data:` address do
+not work there. `mise run web-central` holds the app to it. React's `style` property does work. It tells a ninth tab
 why it closes, and that has its sentence. A page from another origin gets HTTP 403. A service that is
 down, a network that is gone and an upgrade refused with an HTTP status look the same to a page, by
 the browser's own rule, and show the same sentence: the app cannot reach the service.
 
 ## A service on version 2
 
-The app says hello with version 3, and a version 2 service takes it. From then on the app shows
+The app says hello with version 4, and a version 2 service takes it. From then on the app shows
 what that service tells: a message that stopped gives no reason, a request is headed by general
 words, how a request ended is known only for those that ended while the page was open, and nothing
 says the space is full. The app never asks it for the requests that ended, and sends it no `ping`:
@@ -172,9 +177,14 @@ went silent only from a command that gets no answer.
 
 A page hears of a frame only when all of it arrived. While a long one is on its way, nothing tells it
 from silence, and no code in a page can. So a connection given up for silence doubles the wait of the
-next, from 15 seconds after a ping to 60, and does not start the waits between connections over. The
-first ping answered in time takes both back. A frame that needs more than about 70 seconds never
-arrives; the app then asks for it less and less often, up to every 30 seconds after each try.
+next, from 15 seconds after a ping to 240, and does not start the waits between connections over. The
+first ping answered in time takes both back. A frame that needs more than about 250 seconds never
+arrives, which for the largest is a line under 9 kB a second; the app then asks for it less and less
+often, up to every 30 seconds after each try. The price is on a network that died: after four
+connections in a row given up for silence, the app takes up to 250 seconds to notice the fifth. A
+command without an answer is borne for as long at most, whatever else arrives. Until then the page
+looks connected: no banner says that nothing comes. What the owner sends meanwhile says that it is
+being sent, and goes again on the next connection.
 
 ## A full space
 

@@ -16,9 +16,9 @@ pub struct Origin(String);
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "{0:?} is not an origin: write http://host or https://host, with :port when it is not the scheme's own, and nothing after"
+    "not an origin: write http://host or https://host, with :port when it is not the scheme's own, and nothing after"
 )]
-pub struct NotAnOrigin(String);
+pub struct NotAnOrigin;
 
 impl Origin {
     pub fn as_str(&self) -> &str {
@@ -47,7 +47,7 @@ impl FromStr for Origin {
         text.split_once("://")
             .and_then(host_and_port)
             .map(|()| Self(text.to_owned()))
-            .ok_or_else(|| NotAnOrigin(text.to_owned()))
+            .ok_or(NotAnOrigin)
     }
 }
 

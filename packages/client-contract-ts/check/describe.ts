@@ -20,6 +20,9 @@ import {
   type CommandEnvelope,
   type CommandRejection,
   type Decision,
+  type Device,
+  type DeviceLinkEnding,
+  type EntryRefused,
   type EventEnvelope,
   type Eyes,
   type FailureReason,
@@ -68,6 +71,10 @@ export function describeCommand(envelope: CommandEnvelope): string {
     case "dismissAway":
     case "ping":
     case "readEndedRequests":
+    case "removeDevice":
+    case "noticeDevice":
+    case "makeDeviceLink":
+    case "endDeviceLink":
       return command.type;
     case "$unknown":
       return unknown(command.raw, "type");
@@ -95,6 +102,10 @@ export function describeEvent(envelope: EventEnvelope): string {
     case "awayDismissed":
     case "spaceFullChanged":
       return event.type;
+    case "devicesChanged":
+      return ["devicesChanged", ...event.devices.map(device)].join(" ");
+    case "deviceLinkEnded":
+      return `deviceLinkEnded ${ending(event.ending)}`;
     case "messageFailed":
       return withFailure("messageFailed", event.reason);
     case "botRequestOpened":
@@ -119,6 +130,8 @@ export function describeReply(envelope: ReplyEnvelope): string {
   switch (reply.type) {
     case "welcome":
     case "commandAccepted":
+    case "devicesRemoved":
+    case "deviceLinkMade": // never the code
       return reply.type;
     case "stateRead":
       return [
@@ -127,6 +140,7 @@ export function describeReply(envelope: ReplyEnvelope): string {
         ...reply.channels.map(channel),
         ...reply.requests.map((r) => withKind("request", r)),
         away(reply.away),
+        ...(reply.devices ?? []).map(device),
       ].join(" ");
     case "messagesRead":
       return ["messagesRead", ...reply.messages.map(message)].join(" ");
@@ -492,8 +506,52 @@ function rejection(value: CommandRejection): string {
     case "idReused":
     case "invalid":
     case "spaceFull":
+    case "tooManyDevices":
     case "busy":
       return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+export function describeEntryRefused({ reason }: EntryRefused): string {
+  if (typeof reason !== "string") return `entryRefused ?${reason.raw}`;
+  switch (reason) {
+    case "linkUnknown":
+    case "linkUsed":
+    case "linkExpired":
+    case "tooManyDevices":
+    case "tooManyAttempts":
+    case "invalid":
+    case "notPaired":
+    case "deviceRemoved":
+    case "deviceExpired":
+      return `entryRefused ${reason}`;
+    default:
+      return exhaustive(reason);
+  }
+}
+
+function device({ way }: Device): string {
+  if (typeof way !== "string") return `device ?${way.raw}`;
+  switch (way) {
+    case "thisComputer":
+    case "network":
+      return `device ${way}`;
+    default:
+      return exhaustive(way);
+  }
+}
+
+function ending(value: DeviceLinkEnding): string {
+  switch (value.how) {
+    case "used":
+    case "expired":
+    case "cancelled":
+    case "replaced":
+      return value.how;
+    case "$unknown":
+      return unknown(value.raw, "how");
     default:
       return exhaustive(value);
   }

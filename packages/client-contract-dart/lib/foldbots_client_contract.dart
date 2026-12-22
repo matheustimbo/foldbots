@@ -4,7 +4,7 @@
 import 'dart:convert';
 
 /// The version of the contract this code was generated from.
-const contractVersion = 3;
+const contractVersion = 4;
 
 /// The most bytes one frame takes, as UTF-8 JSON text. Refuse a longer frame before parsing it.
 const frameMaxBytes = 2097152;
@@ -31,7 +31,7 @@ const pingAfterMs = 10000;
 const giveUpAfterMs = 15000;
 
 /// The longest a client waits so on connections that follow one it gave up for silence, in milliseconds.
-const giveUpAfterMaxMs = 60000;
+const giveUpAfterMaxMs = 240000;
 
 const _blank = [
   (0x0009, 0x000d),
@@ -448,6 +448,10 @@ sealed class Command {
       'dismissAway' => DismissAway.fromJson(o, at),
       'ping' => CommandPing.fromJson(o, at),
       'readEndedRequests' => ReadEndedRequests.fromJson(o, at),
+      'removeDevice' => RemoveDevice.fromJson(o, at),
+      'noticeDevice' => NoticeDevice.fromJson(o, at),
+      'makeDeviceLink' => CommandMakeDeviceLink.fromJson(o, at),
+      'endDeviceLink' => EndDeviceLink.fromJson(o, at),
       _ => CommandUnknown(_unknown(o, at, 16, 40000)),
     };
   }
@@ -805,6 +809,128 @@ final class ReadEndedRequests extends Command {
   };
 }
 
+/// Remove the device it names, and no other. It takes effect at once: no later command of that
+/// device applies, and the service closes its connections with
+/// [`DeviceRemoved`](crate::CloseReason::DeviceRemoved). The devices it authorised stay, and pass
+/// to its own author (see `addedBy` in [`Device`](crate::Device)). Before it sends this, a client
+/// can show the devices whose `addedBy` is that one: they stay, and after the removal the list no
+/// longer tells them apart.
+///
+/// The service answers with [`DevicesRemoved`](crate::DevicesRemoved), which names that device
+/// alone, and sends `devicesChanged`. A device already removed gets `commandAccepted` with
+/// `alreadyApplied`, one the service does not know `notFound`. Any device may remove another, its
+/// own author included, and may remove itself: it may then hear only the close reason. The last
+/// device can remove itself too: the list is then empty, and only the computer's command lets a
+/// device in. A client sends this only to a service whose `welcome` says version 4 or later.
+final class RemoveDevice extends Command {
+  const RemoveDevice({required this.clientId});
+  final ClientId clientId;
+  factory RemoveDevice.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'removeDevice') {
+      _fail('$at.type', 'expected removeDevice');
+    }
+    return RemoveDevice(
+      clientId: ClientId(_text(_need(o, 'clientId', at), '$at.clientId', 64)),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'removeDevice',
+    'clientId': clientId.value,
+  };
+}
+
+/// The owner saw the notice that a device was added. The service marks the device `noticed` and
+/// sends `devicesChanged`, so the notice leaves every client.
+///
+/// One already noticed gets `commandAccepted` with `alreadyApplied`, one that is not in the list
+/// `notFound`. A device that names itself gets `invalid`: a new device cannot dismiss its own
+/// notice. The service may answer `invalid` also to another device that it does not let dismiss
+/// this notice. The client then keeps the notice, and says to dismiss it on another device.
+///
+/// Today every other device may, the one that authorised it included. Almost every device
+/// descends from the computer, so barring those a device descends from would leave notices that
+/// nobody can dismiss. It follows that a stolen device can authorise another and dismiss its
+/// notice. The list shows who authorised whom while both are in it. That is a limit: removing the
+/// first leaves the second, which then stands under the first's own author, and the owner has to
+/// remove it by itself.
+///
+/// A client sends this only to a service whose `welcome` says version 4 or later.
+final class NoticeDevice extends Command {
+  const NoticeDevice({required this.clientId});
+  final ClientId clientId;
+  factory NoticeDevice.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'noticeDevice') {
+      _fail('$at.type', 'expected noticeDevice');
+    }
+    return NoticeDevice(
+      clientId: ClientId(_text(_need(o, 'clientId', at), '$at.clientId', 64)),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'noticeDevice',
+    'clientId': clientId.value,
+  };
+}
+
+/// Make a link that authorises one more device. The service answers with
+/// [`DeviceLinkMade`](crate::DeviceLinkMade), which alone holds the link's code.
+///
+/// Any authorised device may. One link is open at a time: a new one ends the one before,
+/// whoever made it, and `deviceLinkEnded` tells its maker. The service refuses with
+/// `tooManyDevices` when the space has [`DEVICES_MAX`](crate::bounds::DEVICES_MAX) of them,
+/// and with `busy` a device that made 10 links in the last minute.
+///
+/// The service keeps no code, so it cannot tell one twice: a resend is answered
+/// `commandAccepted` with `alreadyApplied`. A client that lost the reply makes another link,
+/// under a new id. It sends this only to a service whose `welcome` says version 4 or later.
+///
+/// A link that arrives after the owner closed the place where it would stand is ended with
+/// `endDeviceLink`. Once that place is closed, a client also stops sending this again after a
+/// `busy`. If the reply was lost and nobody waits for the link, the client does nothing: that
+/// link stays open until its time, which is harmless, because its code reached no one.
+final class CommandMakeDeviceLink extends Command {
+  const CommandMakeDeviceLink();
+  factory CommandMakeDeviceLink.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'makeDeviceLink') {
+      _fail('$at.type', 'expected makeDeviceLink');
+    }
+    return CommandMakeDeviceLink();
+  }
+  @override
+  Map<String, Object?> toJson() => {'type': 'makeDeviceLink'};
+}
+
+/// End a link this client made: the owner ended it, or it arrived after the owner closed the place
+/// where it would stand. The service answers `commandAccepted`, and sends `deviceLinkEnded`.
+///
+/// A link that is over already, however it ended, gets `commandAccepted` with `alreadyApplied`.
+/// One this client did not make, or that the service no longer remembers, gets `notFound`. In
+/// each case the link is not open. A client sends this only to a service whose `welcome` says
+/// version 4 or later.
+final class EndDeviceLink extends Command {
+  const EndDeviceLink({required this.linkId});
+  final DeviceLinkId linkId;
+  factory EndDeviceLink.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'endDeviceLink') {
+      _fail('$at.type', 'expected endDeviceLink');
+    }
+    return EndDeviceLink(
+      linkId: DeviceLinkId(_text(_need(o, 'linkId', at), '$at.linkId', 64)),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'endDeviceLink',
+    'linkId': linkId.value,
+  };
+}
+
 /// A [Channel](crate#glossary).
 extension type const ChannelId(String value) {}
 
@@ -1120,6 +1246,18 @@ extension type const Timestamp(String value) {
   );
 }
 
+/// One client of the service: a browser or an app, signed in as the owner. The service gives
+/// each client its own, keeps it across that client's connections, and tells it in `welcome`.
+/// A resolution names the client that answered by this id.
+///
+/// Two tabs of one browser that share its storage can share one id: the service cannot tell
+/// them apart, and a resolution that names it names both.
+extension type const ClientId(String value) {}
+
+/// A link that authorises a device, by a name that is no secret: the service draws it apart
+/// from the link's code, and it tells nothing of it.
+extension type const DeviceLinkId(String value) {}
+
 /// One frame from the service: an event of the space's history, which has a `seq`, or the reply
 /// to a command, which has a `commandId`. A frame with both or neither is refused.
 sealed class ServiceFrame {
@@ -1222,6 +1360,8 @@ sealed class Event {
       'botRequestResolved' => BotRequestResolved.fromJson(o, at),
       'awayDismissed' => AwayDismissed.fromJson(o, at),
       'spaceFullChanged' => SpaceFullChanged.fromJson(o, at),
+      'devicesChanged' => DevicesChanged.fromJson(o, at),
+      'deviceLinkEnded' => DeviceLinkEnded.fromJson(o, at),
       _ => EventUnknown(_unknown(o, at, 16, 40000)),
     };
   }
@@ -1786,6 +1926,66 @@ final class SpaceFullChanged extends Event {
   }
   @override
   Map<String, Object?> toJson() => {'type': 'spaceFullChanged', 'full': full};
+}
+
+/// The owner's devices changed: one was added, removed, noticed, or forgotten because it was not
+/// used for 90 days, or the service wrote when one was last seen, which it does at most once an
+/// hour for each. The list is whole and replaces what the client held.
+final class DevicesChanged extends Event {
+  const DevicesChanged({required this.devices});
+
+  /// The one added first comes first.
+  final List<Device> devices;
+  factory DevicesChanged.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'devicesChanged') {
+      _fail('$at.type', 'expected devicesChanged');
+    }
+    return DevicesChanged(
+      devices: [
+        for (final (i0, x0) in _list(
+          _need(o, 'devices', at),
+          '$at.devices',
+          32,
+        ).indexed)
+          Device.fromJson(x0, '$at.devices[$i0]'),
+      ],
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'devicesChanged',
+    'devices': [for (final x0 in devices) x0.toJson()],
+  };
+}
+
+/// A link that authorises a device is over. Every client gets this event, and it never holds the
+/// link's code. A client that made the link closes what it shows of it and says how it ended. Any
+/// other client does not know the id, and ignores the event.
+///
+/// Only a link that a device made has this event. The service keeps links in memory alone, so one
+/// that was open when the service stopped ends without it: see
+/// [`StateRead::open_link_id`](crate::StateRead).
+final class DeviceLinkEnded extends Event {
+  const DeviceLinkEnded({required this.linkId, required this.ending});
+  final DeviceLinkId linkId;
+  final DeviceLinkEnding ending;
+  factory DeviceLinkEnded.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'deviceLinkEnded') {
+      _fail('$at.type', 'expected deviceLinkEnded');
+    }
+    return DeviceLinkEnded(
+      linkId: DeviceLinkId(_text(_need(o, 'linkId', at), '$at.linkId', 64)),
+      ending: DeviceLinkEnding.fromJson(_need(o, 'ending', at), '$at.ending'),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'deviceLinkEnded',
+    'linkId': linkId.value,
+    'ending': ending.toJson(),
+  };
 }
 
 /// Who wrote a message.
@@ -2837,14 +3037,6 @@ final class ResolutionTaskCancelled extends Resolution {
   Map<String, Object?> toJson() => {'by': 'taskCancelled'};
 }
 
-/// One client of the service: a browser or an app, signed in as the owner. The service gives
-/// each client its own, keeps it across that client's connections, and tells it in `welcome`.
-/// A resolution names the client that answered by this id.
-///
-/// Two tabs of one browser that share its storage can share one id: the service cannot tell
-/// them apart, and a resolution that names it names both.
-extension type const ClientId(String value) {}
-
 /// An answer a request took, by name: one of [`Approval`] or [`Refusal`].
 sealed class RequestAnswer {
   static RequestAnswer fromJson(Object? j, [String at = r'$']) {
@@ -2879,6 +3071,220 @@ final class RequestAnswerUnknown implements RequestAnswer {
   final String raw;
   @override
   String toJson() => raw;
+}
+
+/// A [Device](crate#glossary) the owner authorised, as the list of them shows it.
+///
+/// Every authorised device may authorise another, and may remove another, its own author included.
+/// [`RemoveDevice`](crate::RemoveDevice) removes the device it names and no other. `addedBy` is a
+/// fact to show the owner, where each device stands: nothing is computed from it for a removal.
+final class Device {
+  const Device({
+    required this.clientId,
+    required this.name,
+    required this.addedAt,
+    required this.lastSeenAt,
+    required this.way,
+    required this.noticed,
+    this.addedBy,
+  });
+
+  /// The id `welcome` told the device, and by which `botRequestResolved` names who answered.
+  final ClientId clientId;
+
+  /// What the device calls itself, as in "Safari on iPhone". The service does not check that it
+  /// is true: a client shows it as a claim, cleaned like a bot's name.
+  final String name;
+  final Timestamp addedAt;
+
+  /// When the service last heard from it. Written at most once an hour.
+  final Timestamp lastSeenAt;
+  final DeviceWay way;
+
+  /// The owner dismissed the notice that this device was added, or it never had one: a device
+  /// added while the list is empty has no other to show it. Every other device shows the notice
+  /// while this is false.
+  final bool noticed;
+
+  /// Where the device stands: its author, whose link authorised it, and once that one left the
+  /// list, the author's own author. Absent when the computer's own command authorised it, or when
+  /// every device above it left. The list does not tell a device that moved up from one its author
+  /// let in, so a client words this as where the device stands, not as proof of who let it in.
+  ///
+  /// A device leaves the list when it is removed, and when the service forgets it because it was
+  /// not used for 90 days. Either way the devices it authorised stay, and pass to its own author:
+  /// this field moves up to it, or goes absent if it had none. The service sends
+  /// `devicesChanged` then, and never leaves a device here whose author is not in the list.
+  /// A removal changes nothing in another device but its `addedBy`: a notice not yet dismissed
+  /// stays.
+  ///
+  /// A device the list still has, let in again by a link, keeps its `addedBy`, so no list can
+  /// loop.
+  ///
+  /// A client that reads an author the list does not have all the same shows the device as
+  /// authorised by one it does not know. A client that follows `addedBy` from device to device
+  /// visits each once, so that even a list that loops, which no service sends, comes to an end. It
+  /// still shows every device of such a list.
+  final ClientId? addedBy;
+  factory Device.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return Device(
+      clientId: ClientId(_text(_need(o, 'clientId', at), '$at.clientId', 64)),
+      name: _text(_need(o, 'name', at), '$at.name', 40),
+      addedAt: Timestamp(
+        _shaped(_need(o, 'addedAt', at), '$at.addedAt', 0, 40, Timestamp.shape),
+      ),
+      lastSeenAt: Timestamp(
+        _shaped(
+          _need(o, 'lastSeenAt', at),
+          '$at.lastSeenAt',
+          0,
+          40,
+          Timestamp.shape,
+        ),
+      ),
+      way: DeviceWay.fromJson(_need(o, 'way', at), '$at.way'),
+      noticed: _bool(_need(o, 'noticed', at), '$at.noticed'),
+      addedBy: switch (o['addedBy']) {
+        null => null,
+        final v => ClientId(_text(v, '$at.addedBy', 64)),
+      },
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'clientId': clientId.value,
+    'name': name,
+    'addedAt': addedAt.value,
+    'lastSeenAt': lastSeenAt.value,
+    'way': way.toJson(),
+    'noticed': noticed,
+    if (addedBy case final v?) 'addedBy': v.value,
+  };
+}
+
+/// How a device reached the service when it was authorised, as the service itself saw it.
+sealed class DeviceWay {
+  static DeviceWay fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in DeviceWayKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return DeviceWayUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum DeviceWayKnown implements DeviceWay {
+  /// By a name of the computer the service runs on, from that computer.
+  thisComputer('thisComputer'),
+
+  /// By the service's outside address.
+  network('network');
+
+  const DeviceWayKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class DeviceWayUnknown implements DeviceWay {
+  const DeviceWayUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// How a link that authorises a device ended. A client that shows a link whose ending it does not
+/// know closes it, and says only that it is no longer good.
+sealed class DeviceLinkEnding {
+  const DeviceLinkEnding();
+  factory DeviceLinkEnding.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return switch (_tag(o, 'how', at)) {
+      'used' => UsedLink.fromJson(o, at),
+      'expired' => DeviceLinkEndingExpired.fromJson(o, at),
+      'cancelled' => DeviceLinkEndingCancelled.fromJson(o, at),
+      'replaced' => DeviceLinkEndingReplaced.fromJson(o, at),
+      _ => DeviceLinkEndingUnknown(_unknown(o, at, 4, 256)),
+    };
+  }
+  Map<String, Object?> toJson();
+}
+
+/// An ending this build does not know. Keeps every field that arrived.
+final class DeviceLinkEndingUnknown extends DeviceLinkEnding {
+  const DeviceLinkEndingUnknown(this.raw);
+  final Map<String, Object?> raw;
+  @override
+  Map<String, Object?> toJson() => raw;
+}
+
+/// A device was authorised by the link.
+final class UsedLink extends DeviceLinkEnding {
+  const UsedLink({required this.clientId});
+
+  /// The device that got in. The `devicesChanged` that lists it, with its name, came before.
+  ///
+  /// It can be one the list already had, if it lost its credential and the service knew it again
+  /// and kept its id. A client then says that this device was authorised again, not that one was
+  /// added.
+  final ClientId clientId;
+  factory UsedLink.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'how', at) != 'used') {
+      _fail('$at.how', 'expected used');
+    }
+    return UsedLink(
+      clientId: ClientId(_text(_need(o, 'clientId', at), '$at.clientId', 64)),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {'how': 'used', 'clientId': clientId.value};
+}
+
+/// Its time was over.
+final class DeviceLinkEndingExpired extends DeviceLinkEnding {
+  const DeviceLinkEndingExpired();
+  factory DeviceLinkEndingExpired.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'how', at) != 'expired') {
+      _fail('$at.how', 'expected expired');
+    }
+    return DeviceLinkEndingExpired();
+  }
+  @override
+  Map<String, Object?> toJson() => {'how': 'expired'};
+}
+
+/// The device that made it ended it, or was removed.
+final class DeviceLinkEndingCancelled extends DeviceLinkEnding {
+  const DeviceLinkEndingCancelled();
+  factory DeviceLinkEndingCancelled.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'how', at) != 'cancelled') {
+      _fail('$at.how', 'expected cancelled');
+    }
+    return DeviceLinkEndingCancelled();
+  }
+  @override
+  Map<String, Object?> toJson() => {'how': 'cancelled'};
+}
+
+/// A newer link took its place, made by a device or by the computer's command: one link is
+/// open at a time.
+final class DeviceLinkEndingReplaced extends DeviceLinkEnding {
+  const DeviceLinkEndingReplaced();
+  factory DeviceLinkEndingReplaced.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'how', at) != 'replaced') {
+      _fail('$at.how', 'expected replaced');
+    }
+    return DeviceLinkEndingReplaced();
+  }
+  @override
+  Map<String, Object?> toJson() => {'how': 'replaced'};
 }
 
 /// The one reply to a command, sent only to the connection that sent it. It has no `seq`: it is
@@ -2933,6 +3339,8 @@ sealed class Reply {
       'commandAccepted' => CommandAccepted.fromJson(o, at),
       'commandRejected' => CommandRejected.fromJson(o, at),
       'endedRequestsRead' => EndedRequestsRead.fromJson(o, at),
+      'devicesRemoved' => DevicesRemoved.fromJson(o, at),
+      'deviceLinkMade' => DeviceLinkMade.fromJson(o, at),
       _ => ReplyUnknown(_unknown(o, at, 16, 40000)),
     };
   }
@@ -3011,6 +3419,8 @@ final class StateRead extends Reply {
     required this.requests,
     required this.away,
     this.spaceFull,
+    this.devices,
+    this.openLinkId,
   });
 
   /// The `seq` of the newest event this state holds.
@@ -3033,6 +3443,32 @@ final class StateRead extends Reply {
   /// The space is full, as [`SpaceFullChanged`](crate::SpaceFullChanged) says. Absent from a
   /// service older than version 3, which does not tell.
   final bool? spaceFull;
+
+  /// The owner's devices, the one added first first, this client's own among them. Absent from
+  /// a service older than version 4, which does not tell.
+  final List<Device>? devices;
+
+  /// The link this client made, while it is open. Absent when it has none, and from a service
+  /// older than version 4. So a client that shows a link and reads a state without it knows that
+  /// the link ended while it was away.
+  ///
+  /// It was used if the list has a device with this client as its `addedBy` that was not in the
+  /// list when the link was made, and every device that had this client as its `addedBy` then
+  /// still has it. The list to compare with is the one the client holds when `deviceLinkMade`
+  /// arrives, after it has read the state on that connection. It is not the list the client read
+  /// last: it may have heard of the device, and lost the connection before `deviceLinkEnded`.
+  ///
+  /// The second condition is there because `addedBy` moves up. A device this client authorised
+  /// earlier can make a link, which ends this one, let another in, and be removed or forgotten.
+  /// The new device then has this client as its `addedBy` and did not use its link. Nothing in the
+  /// list tells it from one that did, so the client does not say that the link was used.
+  ///
+  /// Tabs that share a `ClientId` are one client here, and a device let in by another tab's link
+  /// meets both conditions: a client that cannot rule that out says only that the link is over.
+  ///
+  /// Unless both hold, the client says only that the link is over, and not that nobody used it: a
+  /// device the list had all along may have used it to be authorised again.
+  final DeviceLinkId? openLinkId;
   factory StateRead.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     if (_tag(o, 'type', at) != 'stateRead') {
@@ -3074,6 +3510,17 @@ final class StateRead extends Reply {
         null => null,
         final v => _bool(v, '$at.spaceFull'),
       },
+      devices: switch (o['devices']) {
+        null => null,
+        final v => [
+          for (final (i0, x0) in _list(v, '$at.devices', 32).indexed)
+            Device.fromJson(x0, '$at.devices[$i0]'),
+        ],
+      },
+      openLinkId: switch (o['openLinkId']) {
+        null => null,
+        final v => DeviceLinkId(_text(v, '$at.openLinkId', 64)),
+      },
     );
   }
   @override
@@ -3090,6 +3537,8 @@ final class StateRead extends Reply {
       final v => v.toJson(),
     },
     if (spaceFull case final v?) 'spaceFull': v,
+    if (devices case final v?) 'devices': [for (final x0 in v) x0.toJson()],
+    if (openLinkId case final v?) 'openLinkId': v.value,
   };
 }
 
@@ -3288,6 +3737,94 @@ final class EndedRequestsRead extends Reply {
     'channelId': channelId.value,
     'requests': [for (final x0 in requests) x0.toJson()],
     'hasOlder': hasOlder,
+  };
+}
+
+/// The device that `removeDevice` removed.
+///
+/// Two frames of `golden/v4` hold more than one id: `rpl_devices_removed.json` and
+/// `rpl_devices_removed_bounds.json`. They date from the rule version 4 was first published with, by
+/// which a removal also took what the device had authorised. That rule was withdrawn, and they
+/// stand for the shape only.
+final class DevicesRemoved extends Reply {
+  const DevicesRemoved({required this.clientIds});
+
+  /// Exactly the one the command names. A reader still takes a list of up to 32, and concludes
+  /// nothing from a longer one but that these devices are gone.
+  final List<ClientId> clientIds;
+  factory DevicesRemoved.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'devicesRemoved') {
+      _fail('$at.type', 'expected devicesRemoved');
+    }
+    return DevicesRemoved(
+      clientIds: [
+        for (final (i0, x0) in _list(
+          _need(o, 'clientIds', at),
+          '$at.clientIds',
+          32,
+        ).indexed)
+          ClientId(_text(x0, '$at.clientIds[$i0]', 64)),
+      ],
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'devicesRemoved',
+    'clientIds': [for (final x0 in clientIds) x0.value],
+  };
+}
+
+/// The link that `makeDeviceLink` made. It opens at `<address>/pair#<code>`.
+///
+/// This reply is the only frame that ever holds a code, and only the connection that asked gets
+/// it: no event holds one, no other client's reply, no resend. A client keeps it only while it
+/// shows it. `deviceLinkEnded` says when the link is over, and never comes before this reply.
+final class DeviceLinkMade extends Reply {
+  const DeviceLinkMade({
+    required this.linkId,
+    required this.code,
+    required this.endsAt,
+    this.address,
+  });
+  final DeviceLinkId linkId;
+  final DeviceLinkCode code;
+
+  /// When the link's time is over, by the service's clock. A client counts what is left from
+  /// the `at` of this reply, not from its own clock.
+  final Timestamp endsAt;
+
+  /// The outside address of the service, where a new device opens the link: an `https` origin,
+  /// with neither path nor final slash. Absent when none is configured. The client then uses the
+  /// origin it reaches the service by itself, and says so when that is a name of the computer
+  /// alone, which no other device can open.
+  final String? address;
+  factory DeviceLinkMade.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'deviceLinkMade') {
+      _fail('$at.type', 'expected deviceLinkMade');
+    }
+    return DeviceLinkMade(
+      linkId: DeviceLinkId(_text(_need(o, 'linkId', at), '$at.linkId', 64)),
+      code: DeviceLinkCode(
+        _shaped(_need(o, 'code', at), '$at.code', 22, 22, DeviceLinkCode.shape),
+      ),
+      endsAt: Timestamp(
+        _shaped(_need(o, 'endsAt', at), '$at.endsAt', 0, 40, Timestamp.shape),
+      ),
+      address: switch (o['address']) {
+        null => null,
+        final v => _text(v, '$at.address', 267),
+      },
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'deviceLinkMade',
+    'linkId': linkId.value,
+    'code': code.value,
+    'endsAt': endsAt.value,
+    if (address case final v?) 'address': v,
   };
 }
 
@@ -4126,6 +4663,10 @@ enum CommandRejectionKnown implements CommandRejection {
   /// id stays refused. Once there is room, the text goes again as a new command.
   spaceFull('spaceFull'),
 
+  /// The space has as many devices as it takes, and the command would let one more in. The
+  /// owner removes one first.
+  tooManyDevices('tooManyDevices'),
+
   /// The service cannot take it now, and recorded nothing. Send the same envelope again
   /// later, with the same `commandId`. The only reason to retry.
   busy('busy');
@@ -4167,6 +4708,15 @@ final class EndedRequest {
   };
 }
 
+/// The secret of a link that authorises a device: 16 random bytes in base64url, without
+/// padding. It works once and for minutes. It stands in the link after a `#`, which a browser
+/// never sends to a server. A client shows it to the owner, as a link or a QR code, and writes
+/// it nowhere else.
+extension type const DeviceLinkCode(String value) {
+  /// The shape every value has, as the schema writes it.
+  static final shape = RegExp(r'^[A-Za-z0-9_-]*$');
+}
+
 /// Why the service closed a connection: the reason of the WebSocket close frame. A client
 /// reads a reason it does not know, and the empty one of a connection that just broke, as a
 /// lost connection, and connects again.
@@ -4175,7 +4725,9 @@ final class EndedRequest {
 /// upgrade that failed, so that no page can probe the network: a service that is down, a name
 /// the service does not answer to (`Host`), a page's origin it does not serve, every other
 /// upgrade it refuses with an HTTP status, and a network that is gone are all code 1006 with
-/// no reason, and no contract can tell them apart.
+/// no reason. From version 4 on, `POST /session` tells a device that is not authorised from
+/// the rest: a client asks it after a connection that failed before it opened (see
+/// [`SessionRequest`](crate::SessionRequest)).
 sealed class CloseReason {
   static CloseReason fromJson(Object? j, [String at = r'$']) {
     final s = _text(j, at, 64);
@@ -4210,7 +4762,11 @@ enum CloseReasonKnown implements CloseReason {
   tooManyConnections('tooManyConnections'),
 
   /// Nothing arrived from the client for too long, not even the answer to a ping.
-  silent('silent');
+  silent('silent'),
+
+  /// This device was removed. The client drops everything it holds of the space, and does not
+  /// connect again until a link authorises it anew.
+  deviceRemoved('deviceRemoved');
 
   const CloseReasonKnown(this.wire);
   final String wire;
@@ -4221,6 +4777,213 @@ enum CloseReasonKnown implements CloseReason {
 /// A value this build does not know, sent by a newer one. Keeps the value.
 final class CloseReasonUnknown implements CloseReason {
   const CloseReasonUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// The body of `POST /pair`: a device asks to be authorised by a link.
+///
+/// A device that got no answer sends the same body again. While the link has time left, the
+/// service knows the `code` and the `key` as a pair, and answers for the same device with a new
+/// credential in place of the first. It does so only while that device is still authorised. If it
+/// was removed since, the answer is `linkUsed` and no credential is made, or a removed device would
+/// let itself in again. Another key hears `linkUsed` too.
+final class PairRequest {
+  const PairRequest({
+    required this.code,
+    required this.name,
+    required this.key,
+  });
+
+  /// From the link: what follows its `#`.
+  final DeviceLinkCode code;
+
+  /// What the device calls itself, for the owner to know it by. A [blank](crate::is_blank) one
+  /// is `invalid`: the service's check, not a decoder's.
+  final String name;
+
+  /// The key it offers on every connection.
+  final ClientKey key;
+
+  /// Reads a PairRequest from a frame's text: the scan, then the types.
+  factory PairRequest.fromText(String text) {
+    _scan(text);
+    return PairRequest._fromJson(jsonDecode(text), r'$');
+  }
+  factory PairRequest._fromJson(Object? j, String at) {
+    final o = _obj(j, at);
+    return PairRequest(
+      code: DeviceLinkCode(
+        _shaped(_need(o, 'code', at), '$at.code', 22, 22, DeviceLinkCode.shape),
+      ),
+      name: _text(_need(o, 'name', at), '$at.name', 40),
+      key: ClientKey(
+        _shaped(_need(o, 'key', at), '$at.key', 22, 128, ClientKey.shape),
+      ),
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'code': code.value,
+    'name': name,
+    'key': key.value,
+  };
+}
+
+/// The key a client drew once and offers on every connection. Alone it lets nobody in, but it
+/// is one half of what a browser on the service's own computer proves itself with.
+extension type const ClientKey(String value) {
+  /// The shape every value has, as the schema writes it.
+  static final shape = RegExp(r'^[A-Za-z0-9_-]*$');
+}
+
+/// The body of `POST /session`: a device asks whether its credential is good, and renews it. The
+/// credential itself travels as it does at the upgrade, never in the body.
+///
+/// A client sends it when it loads, and after a connection that failed before it opened. A page
+/// learns nothing from such a failure, and this answer says what it was: 204 when the device is
+/// authorised, and the fault lies elsewhere; 401 with an [`EntryRefused`] when it is not. Only a
+/// 401 says that the device is not authorised. Any other answer, and none, says nothing of the
+/// device. So a client does not ask for a new link on a 403, a 413 or a 503, nor on what a service
+/// older than version 4 answers, which has no `/session`.
+final class SessionRequest {
+  const SessionRequest({required this.key});
+
+  /// The key it offers on every connection, so that the verdict is the one an upgrade gets.
+  final ClientKey key;
+
+  /// Reads a SessionRequest from a frame's text: the scan, then the types.
+  factory SessionRequest.fromText(String text) {
+    _scan(text);
+    return SessionRequest._fromJson(jsonDecode(text), r'$');
+  }
+  factory SessionRequest._fromJson(Object? j, String at) {
+    final o = _obj(j, at);
+    return SessionRequest(
+      key: ClientKey(
+        _shaped(_need(o, 'key', at), '$at.key', 22, 128, ClientKey.shape),
+      ),
+    );
+  }
+  Map<String, Object?> toJson() => {'key': key.value};
+}
+
+/// The device is authorised.
+final class PairAnswer {
+  const PairAnswer({required this.clientId, this.token});
+
+  /// The id `welcome` will tell this device.
+  final ClientId clientId;
+
+  /// Only for a request without an `Origin`, which no browser makes: an app. A browser gets its
+  /// credential in a cookie no script can read, and never here.
+  final DeviceToken? token;
+
+  /// Reads a PairAnswer from a frame's text: the scan, then the types.
+  factory PairAnswer.fromText(String text) {
+    _scan(text);
+    return PairAnswer._fromJson(jsonDecode(text), r'$');
+  }
+  factory PairAnswer._fromJson(Object? j, String at) {
+    final o = _obj(j, at);
+    return PairAnswer(
+      clientId: ClientId(_text(_need(o, 'clientId', at), '$at.clientId', 64)),
+      token: switch (o['token']) {
+        null => null,
+        final v => DeviceToken(
+          _shaped(v, '$at.token', 43, 43, DeviceToken.shape),
+        ),
+      },
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'clientId': clientId.value,
+    if (token case final v?) 'token': v.value,
+  };
+}
+
+/// The credential of an authorised device that is no browser: 32 random bytes in base64url,
+/// without padding. An app keeps it in the system's keystore, and sends it as
+/// `Authorization: Bearer` at the upgrade and on `POST /session`, and nowhere else.
+extension type const DeviceToken(String value) {
+  /// The shape every value has, as the schema writes it.
+  static final shape = RegExp(r'^[A-Za-z0-9_-]*$');
+}
+
+/// The service did not let the device in.
+final class EntryRefused {
+  const EntryRefused({required this.reason});
+  final EntryRefusal reason;
+
+  /// Reads a EntryRefused from a frame's text: the scan, then the types.
+  factory EntryRefused.fromText(String text) {
+    _scan(text);
+    return EntryRefused._fromJson(jsonDecode(text), r'$');
+  }
+  factory EntryRefused._fromJson(Object? j, String at) {
+    final o = _obj(j, at);
+    return EntryRefused(
+      reason: EntryRefusal.fromJson(_need(o, 'reason', at), '$at.reason'),
+    );
+  }
+  Map<String, Object?> toJson() => {'reason': reason.toJson()};
+}
+
+/// Why a device was not let in. A client that does not know a reason says that this device is
+/// not authorised, and how to authorise it. From `/session` it does so only with a 401.
+sealed class EntryRefusal {
+  static EntryRefusal fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in EntryRefusalKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return EntryRefusalUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum EntryRefusalKnown implements EntryRefusal {
+  /// `/pair`, 404: no link has this code, or the service no longer remembers it.
+  linkUnknown('linkUnknown'),
+
+  /// `/pair`, 410: the link authorised a device already: another one, or this one, which
+  /// was removed since.
+  linkUsed('linkUsed'),
+
+  /// `/pair`, 410: the link is over and no device used it: its time ended, its maker ended
+  /// it, or a newer one took its place. An authorised device can make another, and so can
+  /// the computer's own command.
+  linkExpired('linkExpired'),
+
+  /// `/pair`, 409: the space has as many devices as it takes. The link stays open.
+  tooManyDevices('tooManyDevices'),
+
+  /// `/pair`, 429: too many wrong codes in the last minute. A right code is never refused
+  /// for it.
+  tooManyAttempts('tooManyAttempts'),
+
+  /// 400: the body does not decode, or its name is blank.
+  invalid('invalid'),
+
+  /// `/session`, 401: no credential, or one the service does not know.
+  notPaired('notPaired'),
+
+  /// `/session`, 401: the device was removed.
+  deviceRemoved('deviceRemoved'),
+
+  /// `/session`, 401: the device was not used for 90 days, and the service forgot it.
+  deviceExpired('deviceExpired');
+
+  const EntryRefusalKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class EntryRefusalUnknown implements EntryRefusal {
+  const EntryRefusalUnknown(this.raw);
   final String raw;
   @override
   String toJson() => raw;
