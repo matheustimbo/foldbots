@@ -1,5 +1,6 @@
 //! What can go wrong setting up an exit. No variant carries a credential or anything the bot sent.
 
+use private_socket::SocketError;
 use std::io;
 use std::path::PathBuf;
 
@@ -73,5 +74,18 @@ pub enum ExitError {
 impl ExitError {
     pub(crate) fn io(context: &'static str) -> impl FnOnce(io::Error) -> Self {
         move |source| Self::Io { context, source }
+    }
+}
+
+impl From<SocketError> for ExitError {
+    fn from(error: SocketError) -> Self {
+        match error {
+            SocketError::PathTaken { path, kind } => Self::SocketPathTaken { path, kind },
+            SocketError::InvalidDir { path, reason } => Self::InvalidSocketDir { path, reason },
+            SocketError::UnsafeDir { path, reason } => Self::UnsafeSocketDir { path, reason },
+            SocketError::InUse { path } => Self::SocketInUse { path },
+            SocketError::PathTooLong { path, limit } => Self::SocketPathTooLong { path, limit },
+            SocketError::Io { context, source } => Self::Io { context, source },
+        }
     }
 }

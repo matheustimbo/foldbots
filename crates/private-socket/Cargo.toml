@@ -1,0 +1,17 @@
+[package]
+name = "private-socket"
+version = "0.0.0"
+description = "One Unix socket that only its owner can reach, in a directory no one else can redirect"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+rustix = { version = "1.1.6", features = ["fs", "net", "process"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["net"] }
