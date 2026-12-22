@@ -177,41 +177,86 @@ fn dense(kind: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-/// How much the process's peak memory grows while `bodies` are sent at once, each on its own
-/// connection, written whole and then, with `hang_up`, abandoned one after another.
-async fn peak_during(socket: &std::path::Path, bodies: Vec<Vec<u8>>, hang_up: bool) -> usize {
+/// Whether this process gives every large block back to the system as soon as it is freed, so its
+/// peak counts what is held and not what glibc keeps for later, which differs with the thread a
+/// judgment lands on. When it does not, runs the test `name` again in one that does.
+fn gives_back_what_it_frees(name: &str) -> bool {
+    const THRESHOLD: &str = "MALLOC_MMAP_THRESHOLD_";
+    if std::env::var_os(THRESHOLD).is_some() {
+        return true;
+    }
+    let ended = std::process::Command::new(std::env::current_exe().expect("this test"))
+        .args(["--exact", name, "--nocapture"])
+        .env(THRESHOLD, "65536")
+        .output()
+        .expect("it runs");
+    let said = String::from_utf8_lossy(&ended.stdout);
+    eprint!("{said}{}", String::from_utf8_lossy(&ended.stderr));
+    assert!(ended.status.success(), "{name} failed: {}", ended.status);
+    assert!(said.contains("1 passed"), "{name} did not run");
+    false
+}
+
+fn declared(len: usize) -> String {
+    format!("POST /v1/messages HTTP/1.1\r\nhost: x\r\ncontent-length: {len}\r\n\r\n")
+}
+
+/// How much the process's peak memory grows while `body` is sent, judged and answered.
+async fn peak_during(socket: &std::path::Path, body: Vec<u8>) -> usize {
     reset_peak();
     let before = peak();
-    let mut calls = Vec::new();
-    for (i, body) in bodies.into_iter().enumerate() {
-        let socket = socket.to_owned();
-        calls.push(tokio::spawn(async move {
-            let mut bot = UnixStream::connect(&socket).await.expect("connect");
-            let head = format!(
-                "POST /v1/messages HTTP/1.1\r\nhost: x\r\ncontent-length: {}\r\n\r\n",
-                body.len()
-            );
-            bot.write_all(head.as_bytes()).await.expect("head");
-            bot.write_all(&body).await.expect("body");
-            drop(body);
-            if hang_up {
-                tokio::time::sleep(std::time::Duration::from_millis(i as u64 + 1)).await;
-            } else {
-                let mut answer = [0u8; 256];
-                let _ = bot.read(&mut answer).await;
-            }
-        }));
+    let mut bot = UnixStream::connect(socket).await.expect("connect");
+    let head = declared(body.len());
+    bot.write_all(head.as_bytes()).await.expect("head");
+    bot.write_all(&body).await.expect("body");
+    drop(body);
+    let mut answer = [0u8; 256];
+    let _ = bot.read(&mut answer).await;
+    peak().saturating_sub(before)
+}
+
+/// How much the process's peak memory grows while an exit that holds `calls` copies of `body`,
+/// each whole but for its last byte, gets that byte of one after another, and all but the last
+/// call hang up as soon as they sent it. The bodies are held before the peak is reset and only
+/// go from then on, so what grows is trees. The last call's answer ends it: a judgment holds the
+/// exit's turn until it ends, so by then no abandoned one is left.
+async fn peak_of_abandoned(socket: &std::path::Path, body: &[u8], calls: usize) -> usize {
+    let (last, rest) = body.split_last().expect("a body");
+    let mut bots = Vec::new();
+    for _ in 0..calls {
+        let mut bot = UnixStream::connect(socket).await.expect("connect");
+        // The exit has read all that was written but for what this buffer, twice its size to the
+        // kernel, still holds.
+        rustix::net::sockopt::set_socket_send_buffer_size(&bot, 4096).expect("a small buffer");
+        let head = declared(body.len());
+        bot.write_all(head.as_bytes()).await.expect("head");
+        bot.write_all(rest).await.expect("body");
+        bots.push(bot);
     }
-    for call in calls {
-        call.await.expect("call");
+    reset_peak();
+    let before = peak();
+    let mut answered = bots.pop().expect("a call");
+    for mut bot in bots {
+        bot.write_all(&[*last]).await.expect("the last byte");
+        // Time for its judgment to start, not to end. A hang-up before that proves less, and
+        // never fails an exit that keeps the rule.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        drop(bot);
     }
-    // Whatever is still judged after the last hang-up.
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    answered.write_all(&[*last]).await.expect("the last byte");
+    let mut answer = [0u8; 256];
+    let n = answered.read(&mut answer).await.expect("an answer");
+    assert_eq!(status_of(&String::from_utf8_lossy(&answer[..n])), 200);
     peak().saturating_sub(before)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_judgment_holds_at_most_its_cost_and_one_exit_judges_one_body_at_a_time() {
+    if !gives_back_what_it_frees(
+        "a_judgment_holds_at_most_its_cost_and_one_exit_judges_one_body_at_a_time",
+    ) {
+        return;
+    }
     let _peak = PEAK.lock().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let origin = format!("http://{}", listener.local_addr().expect("addr"));
@@ -222,11 +267,11 @@ async fn a_judgment_holds_at_most_its_cost_and_one_exit_judges_one_body_at_a_tim
     let mib = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
 
     // One judgment of each dense body: its growth is the body, its tree, and buffers.
-    let mut tree = 0;
+    let mut trees = Vec::new();
     for kind in ["list", "object"] {
         let body = dense(kind);
         let len = body.len();
-        let grew = peak_during(exit.socket(), vec![body], false).await;
+        let grew = peak_during(exit.socket(), body).await;
         let per_value = grew.saturating_sub(len) / node::MAX_JSON_VALUES;
         eprintln!(
             "{kind}: {:.1} MiB body, peak grew {:.1} MiB, {per_value} bytes per value beyond the body",
@@ -234,26 +279,24 @@ async fn a_judgment_holds_at_most_its_cost_and_one_exit_judges_one_body_at_a_tim
             mib(grew)
         );
         assert!(per_value <= 160, "{kind}: {per_value} bytes per value");
-        tree = tree.max(grew.saturating_sub(len));
+        trees.push(grew.saturating_sub(len));
     }
 
-    // Then sixteen at once on one exit, abandoned one after another while judged. The calls
-    // before left room for one body and one tree; judged one at a time, the sixteen need less
-    // than one more tree. Judged side by side, as many as the budget allows, they need more.
-    let bodies: Vec<Vec<u8>> = (0..16).map(|_| dense("list")).collect();
-    let held: usize = bodies.iter().map(Vec::len).sum();
-    let grew = peak_during(exit.socket(), bodies, true).await;
+    // Then sixteen lists at once on one exit, abandoned one after another while judged. The exit
+    // holds every body before the peak is reset, and frees each as its judgment ends, so what
+    // grows is less than one tree when they are judged one at a time, and more when two or more
+    // are judged side by side.
+    let tree = trees[0];
+    let grew = peak_of_abandoned(exit.socket(), &dense("list"), 16).await;
     eprintln!(
-        "sixteen abandoned: {:.1} MiB of bodies, peak grew {:.1} MiB, one tree {:.1} MiB",
-        mib(held),
+        "sixteen abandoned: peak grew {:.1} MiB, one tree {:.1} MiB",
         mib(grew),
         mib(tree)
     );
     assert!(
         grew < tree,
-        "the peak grew {:.1} MiB for {:.1} MiB of bodies and trees of {:.1} MiB",
+        "the peak grew {:.1} MiB for trees of {:.1} MiB",
         mib(grew),
-        mib(held),
         mib(tree)
     );
 
@@ -265,7 +308,7 @@ async fn a_judgment_holds_at_most_its_cost_and_one_exit_judges_one_body_at_a_tim
     body.extend_from_slice(vec![block.as_str(); count].join(",").as_bytes());
     body.extend_from_slice(b"]}]}");
     let len = body.len();
-    let grew = peak_during(exit.socket(), vec![body], false).await;
+    let grew = peak_during(exit.socket(), body).await;
     eprintln!(
         "text blocks written anew: {:.1} MiB body, peak grew {:.1} MiB",
         mib(len),
