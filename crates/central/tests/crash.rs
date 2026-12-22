@@ -13,10 +13,12 @@ mod support;
 
 use client_contract::*;
 use rustix::process::Signal;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::Duration;
 use support::client::*;
+use support::device::{Call, Machine, assert_refused, pair_body, paired, posted};
+use support::http::try_say;
 use support::process::{Install, Process};
 use support::*;
 
@@ -434,4 +436,308 @@ async fn a_kill_from_outside_after_any_frame_loses_nothing_and_repeats_nothing()
     .await;
     println!("{crashed} kills from outside");
     assert!(crashed >= 40, "only {crashed} kills");
+}
+
+// ---------- devices ----------
+
+/// Something the owner wants of the devices, by their names.
+#[derive(Clone, Copy, Debug)]
+enum Goal {
+    /// Let in by a link of that device, or of the computer's own command.
+    In(&'static str, Option<&'static str>),
+    /// Asks a second time by the same link, as if the answer was lost.
+    Again(&'static str),
+    /// Removed by that device, or by the command.
+    Out(&'static str, Option<&'static str>),
+}
+
+/// Each device of the list with who let it in, in the list's order.
+type Line = Vec<(String, Option<String>)>;
+
+impl Goal {
+    fn name(self) -> &'static str {
+        match self {
+            Self::In(name, _) | Self::Again(name) | Self::Out(name, _) => name,
+        }
+    }
+
+    /// The list once this is so.
+    fn applied(self, line: &Line) -> Line {
+        let mut line = line.clone();
+        match self {
+            Self::In(name, by) => line.push((name.into(), by.map(Into::into))),
+            Self::Again(_) => {}
+            Self::Out(name, _) => {
+                let at = line.iter().position(|(n, _)| n == name).expect("listed");
+                let (_, author) = line.remove(at);
+                for (_, by) in &mut line {
+                    if by.as_deref() == Some(name) {
+                        by.clone_from(&author);
+                    }
+                }
+            }
+        }
+        line
+    }
+}
+
+/// The owner with several devices. What they know of each survives every crash of the service.
+struct Home {
+    install: Install,
+    service: Process,
+    known: BTreeMap<&'static str, Machine>,
+    removed: Vec<Machine>,
+    line: Line,
+    /// The code handed out last.
+    code: Option<String>,
+    crashes: usize,
+}
+
+impl Home {
+    async fn new(kill_at: &str) -> Self {
+        let install = Install::new();
+        let service = install.start(&["--lab", "--lab-kill-at", kill_at]).await;
+        let mut home = Self {
+            install,
+            service,
+            known: BTreeMap::new(),
+            removed: vec![],
+            line: vec![],
+            code: None,
+            crashes: 0,
+        };
+        if home.service.addr.is_none() {
+            home.restart().await;
+        }
+        home
+    }
+
+    async fn restart(&mut self) {
+        let status = soon(self.service.child.wait()).await.expect("ended");
+        assert!(!status.success(), "it stopped on its own");
+        self.crashes += 1;
+        self.service = self.install.start(&["--lab", "--lab-kill-at", NEVER]).await;
+        assert!(self.service.addr.is_some(), "it does not come back");
+    }
+
+    async fn call(&self, order: Value) -> Result<(Call, Value), Lost> {
+        let socket = self.install.store().with_file_name("control.sock");
+        let mut call = Call::connect(&socket).await.ok_or(Lost)?;
+        call.say(format!("{order}\n").as_bytes()).await;
+        let told = call.told().await.ok_or(Lost)?;
+        assert_ne!(told["told"], "failed");
+        Ok((call, told))
+    }
+
+    /// Sends a command on a new connection of this device.
+    async fn command(&self, by: &str, command: Command) -> Result<Reply, Lost> {
+        let device = &self.known[by];
+        let headers = [
+            ("sec-websocket-protocol", &protocols(by)[..]),
+            ("authorization", &device.bearer()),
+        ];
+        let socket = open_with(self.service.addr(), &headers).await;
+        let mut client = Client::over(socket.map_err(|_| Lost)?);
+        let hello = Command::Hello(Hello {
+            contract_version: CONTRACT_VERSION,
+        });
+        let mut last = None;
+        for sent in [envelope(hello), envelope(command)] {
+            let text = serde_json::to_string(&sent).expect("json");
+            client.try_send(text).await.map_err(|_| Lost)?;
+            last = loop {
+                match client.next().await.map_err(|_| Lost)? {
+                    ServiceFrame::Reply(r) if r.command_id == sent.command_id => {
+                        break Some(r.reply);
+                    }
+                    _ => {}
+                }
+            };
+        }
+        last.ok_or(Lost)
+    }
+
+    async fn pair(&self, name: &str) -> Result<support::http::Answered, Lost> {
+        let addr = self.service.addr();
+        let code = self.code.as_deref().expect("a code");
+        let asked = posted(addr, "/pair", "", &pair_body(code, name));
+        try_say(addr, asked.as_bytes()).await.ok_or(Lost)
+    }
+
+    async fn attempt(&mut self, goal: Goal) -> Result<(), Lost> {
+        match goal {
+            Goal::In(name, by) => {
+                let mut held = None;
+                self.code = Some(match by {
+                    None => {
+                        let (call, told) = self.call(json!({ "order": "pair" })).await?;
+                        held = Some(call);
+                        told["code"].as_str().expect("a code").to_owned()
+                    }
+                    Some(by) => match self.command(by, Command::MakeDeviceLink).await? {
+                        Reply::DeviceLinkMade(made) => made.code.0,
+                        other => panic!("no link: {other:?}"),
+                    },
+                });
+                let device = paired(&self.pair(name).await?, name);
+                self.known.insert(name, device);
+                drop(held);
+            }
+            Goal::Again(name) => {
+                let device = paired(&self.pair(name).await?, name);
+                assert_eq!(device.id, self.known[name].id);
+                self.known.insert(name, device);
+            }
+            Goal::Out(name, by) => {
+                let client_id = self.known[name].id.clone();
+                match by {
+                    None => {
+                        let remove = json!({ "order": "remove", "clientId": client_id });
+                        assert_eq!(self.call(remove).await?.1["told"], "removed");
+                    }
+                    Some(by) => {
+                        let remove = Command::RemoveDevice(RemoveDevice { client_id });
+                        let reply = self.command(by, remove).await?;
+                        assert!(matches!(reply, Reply::DevicesRemoved(_)), "{reply:?}");
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn listed(&self) -> Line {
+        let Ok((_, told)) = self.call(json!({ "order": "devices" })).await else {
+            panic!("no list after a crash");
+        };
+        let devices: Vec<Device> = serde_json::from_value(told["devices"].clone()).expect("a list");
+        let name = |id: &ClientId| {
+            let author = devices.iter().find(|d| d.client_id == *id);
+            author.expect("an author of the list").name.to_string()
+        };
+        let line = |d: &Device| (d.name.to_string(), d.added_by.as_ref().map(name));
+        devices.iter().map(line).collect()
+    }
+
+    /// Reaches a goal over whatever crash comes on the way.
+    async fn reach(&mut self, goal: Goal, at: &str) {
+        let (before, after) = (self.line.clone(), goal.applied(&self.line));
+        let name = goal.name();
+        let ended = self.attempt(goal).await;
+        if ended.is_err() {
+            self.restart().await;
+            let addr = self.service.addr();
+            // All of it, or nothing.
+            let found = self.listed().await;
+            let applied = found == after;
+            assert!(
+                applied || found == before,
+                "{at}: half of {goal:?}: {found:?}"
+            );
+            // The link went with the service, used or not.
+            if self.code.is_some() {
+                let stranger = self.pair("stranger").await.ok().expect("an answer");
+                assert_refused(&stranger, 404, EntryRefusal::LinkUnknown);
+            }
+            for (other, device) in &self.known {
+                let refused = device.refused(addr).await;
+                let removed = Some(EntryRefusal::DeviceRemoved);
+                match goal {
+                    Goal::Out(..) if *other == name && applied => assert_eq!(refused, removed),
+                    // The new credential may have taken its place, and nobody has that one.
+                    Goal::Again(_) if *other == name => {
+                        assert!(matches!(refused, None | Some(EntryRefusal::NotPaired)));
+                    }
+                    _ => assert_eq!(refused, None, "{at}: {other}"),
+                }
+            }
+            // Who lost the answer gets in by a new link, as the device it is.
+            let again = match goal {
+                Goal::Out(..) if applied => None,
+                Goal::Out(..) => Some(goal),
+                Goal::In(name, by) => Some(Goal::In(name, by)),
+                Goal::Again(name) => Some(Goal::In(name, None)),
+            };
+            if let Some(again) = again {
+                assert!(self.attempt(again).await.is_ok(), "{at}: a second crash");
+            }
+        }
+        if let Goal::Out(..) = goal {
+            self.removed.extend(self.known.remove(name));
+        }
+        self.line = after;
+    }
+
+    /// A kill that comes while it stops, or came after the last thing it did, is a crash too.
+    async fn stop(&mut self) {
+        if self.service.child.try_wait().expect("asked").is_none() {
+            self.service.signal(Signal::TERM);
+        }
+        let ended = soon(self.service.child.wait()).await.expect("ended");
+        self.crashes += usize::from(!ended.success());
+    }
+
+    async fn judge(mut self, at: &str) -> bool {
+        self.stop().await;
+        self.service = self.install.start(&["--lab", "--lab-kill-at", NEVER]).await;
+        assert_eq!(self.listed().await, self.line, "{at}");
+        let addr = self.service.addr();
+        for device in self.known.values() {
+            assert_eq!(device.refused(addr).await, None, "{at}: {}", device.name);
+        }
+        for device in &self.removed {
+            let let_in_again = self.known.contains_key(&device.name[..]);
+            let why = match let_in_again {
+                true => EntryRefusal::NotPaired,
+                false => EntryRefusal::DeviceRemoved,
+            };
+            assert_eq!(device.refused(addr).await, Some(why), "{at}");
+        }
+        self.stop().await;
+        assert!(self.crashes <= 1, "{at}: it crashed on its own");
+        let store = self.install.store();
+        for (what, sql) in [
+            (
+                "an author that is not in the list",
+                "SELECT count(*) FROM devices WHERE added_by NOT IN
+                   (SELECT client_id FROM devices WHERE gone IS NULL)",
+            ),
+            (
+                "a hole in the events",
+                "SELECT (SELECT seq FROM space) - count(*) + (SELECT min(seq) - 1 FROM events) FROM events",
+            ),
+            (
+                "a broken file",
+                "SELECT count(*) FROM pragma_integrity_check WHERE integrity_check <> 'ok'",
+            ),
+        ] {
+            assert_eq!(count(&store, sql), 0, "{at}: {what}");
+        }
+        self.crashes == 1
+    }
+}
+
+/// No half device, no half removal, and no link that still opens.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "hundreds of processes: run it with `mise run central`"]
+async fn a_kill_at_any_step_of_letting_in_and_removing_leaves_whole_devices() {
+    let crashed = until_none(|step| async move {
+        let at = format!("step {step}");
+        let mut home = Home::new(&step.to_string()).await;
+        for goal in [
+            Goal::In("laptop", None),
+            Goal::In("phone", Some("laptop")),
+            Goal::Again("phone"),
+            Goal::In("tablet", Some("phone")),
+            Goal::Out("phone", Some("laptop")),
+            Goal::Out("laptop", None),
+            Goal::In("phone", Some("tablet")),
+        ] {
+            home.reach(goal, &at).await;
+        }
+        home.judge(&at).await
+    })
+    .await;
+    println!("{crashed} kill points with devices");
+    assert!(crashed >= 60, "only {crashed} kill points");
 }

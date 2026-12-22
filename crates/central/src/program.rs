@@ -1,18 +1,19 @@
 //! The service as a program: one configuration file, one engine, and a stop by signal.
 
+use crate::ask;
 use crate::bots::Bots;
 use crate::config::{Config, EngineSection};
 use crate::core::OnStep;
 use crate::courier::Reports;
 use crate::engine::Engine;
-use crate::server::{Central, Options, serve};
+use crate::server::{Central, Options, ServeError, serve_on};
 use crate::space::Seed;
-use crate::store::Store;
-use crate::{Clock, Limits, Web};
+use crate::store::Place;
+use crate::{Clock, Limits, Web, control};
 use std::error::Error;
 use std::ffi::OsString;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
@@ -31,6 +32,11 @@ pub struct Setup {
 /// Runs the service until SIGTERM or SIGINT, over the configuration file that `args` name:
 /// `<program> --config <absolute path>`, the program's own name first, as
 /// [`std::env::args_os`] gives them. It has a runtime of its own, so call it from outside any.
+///
+/// `args` may name one of the owner's commands instead: `<program> pair`, `<program> devices`, and
+/// `<program> remove <id>` or `--all`, each with the same `--config`. It asks the service that runs over
+/// that file, says what it answered, and is done, without `prepare`. What they print names the program as
+/// `args` do.
 ///
 /// The engine comes in two steps. `prepare` reads its section and judges it. It runs once the file is
 /// judged and before the store is opened, so what it refuses changes nothing. Its error is printed as
@@ -77,15 +83,19 @@ where
 {
     let mut args = args.into_iter();
     let name = args.next().unwrap_or_default();
-    let (Some(flag), Some(path), None) = (args.next(), args.next(), args.next()) else {
-        return usage(&name);
+    let given: Vec<OsString> = args.collect();
+    let program = Path::new(&name).file_name().unwrap_or_default();
+    let program = program.to_string_lossy();
+    // The one program that has the flag, and it gives this name.
+    let has_lab = name == LAB_PROGRAM;
+    let path = match (ask::asked(&program, &given), &given[..]) {
+        (Some(Some(asked)), _) => return command(&asked, &program),
+        (None, [flag, path]) if flag == "--config" => PathBuf::from(path),
+        _ => return usage(&program, has_lab),
     };
-    if flag != "--config" {
-        return usage(&name);
-    }
     in_runtime(async {
         let mut told = Told::listen()?;
-        let config = Config::read(&PathBuf::from(path))?;
+        let config = Config::read(&path)?;
         let bots = config.bots.clone().unwrap_or_default();
         let section = config.engine.clone();
         let make = tokio::select! {
@@ -93,8 +103,7 @@ where
             () = told.wait() => return Ok(()),
         };
         let central = start(config, None, None, make).await.map_err(|e| {
-            // The one program that has the flag, and it gives this name.
-            if e.is::<NoList>() && name == "foldbots-central" {
+            if e.is::<NoList>() && has_lab {
                 format!("{e}. A space the lab made goes on with `--lab`").into()
             } else {
                 e
@@ -104,11 +113,29 @@ where
     })
 }
 
-fn usage(name: &OsString) -> ExitCode {
-    let name = PathBuf::from(name);
-    let name = name.file_name().unwrap_or_default().to_string_lossy();
-    eprintln!("usage: {name} --config <absolute path>");
+const LAB_PROGRAM: &str = "foldbots-central";
+
+fn usage(program: &str, has_lab: bool) -> ExitCode {
+    let lab = if has_lab {
+        " [--lab [--lab-kill-at <step>]]"
+    } else {
+        ""
+    };
+    eprintln!("usage: {program} --config <absolute path>{lab}");
+    for command in ask::USAGE {
+        eprintln!("       {program} {command} --config <absolute path>");
+    }
     ExitCode::from(2)
+}
+
+fn command(asked: &ask::Asked, program: &str) -> ExitCode {
+    match asked.run(&mut io::stdout()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{program}: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 pub(crate) fn in_runtime(work: impl Future<Output = Result<(), Failure>>) -> ExitCode {
@@ -158,6 +185,9 @@ struct NoList;
 /// Starts the service the configuration asks for. A new store starts as `seed`, or empty. With a
 /// `seed`, a configuration without `bots` leaves those of the space as they are. Without one it is
 /// refused when the space has any: a list that was forgotten must not pause them all.
+///
+/// The control socket comes between the lock on the store's folder and the store's file. So a second
+/// process hears of the store, and a socket that cannot be had leaves the file as it was.
 pub(crate) async fn start<E: Engine>(
     mut config: Config,
     seed: Option<Seed>,
@@ -167,7 +197,9 @@ pub(crate) async fn start<E: Engine>(
     let web = config.web.as_deref();
     let web = web.map(|folder| Web::read(folder, &Limits::default()));
     let web = web.transpose()?;
-    let mut store = Store::open(&config.store, Clock::system())?;
+    let place = Place::take(&config.store)?;
+    let socket = control::Socket::bind(&place.folder).map_err(ServeError::from)?;
+    let mut store = place.open(Clock::system())?;
     if config.bots.is_none() && seed.is_none() {
         if store.has_bots()? {
             return Err(NoList.into());
@@ -186,7 +218,7 @@ pub(crate) async fn start<E: Engine>(
     if let Some(most) = config.stored_bytes {
         options.limits.stored_bytes = most;
     }
-    Ok(serve(store, options, engine).await?)
+    Ok(serve_on(socket, store, options, engine).await?)
 }
 
 /// Says where the service listens, and serves until a signal says to stop.

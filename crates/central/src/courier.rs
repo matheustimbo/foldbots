@@ -183,7 +183,7 @@ async fn forget(shared: &Shared, bot: &BotId, id: u64) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::core::Served;
     use crate::engine::{Body, Delivery, EngineError, Key};
@@ -200,7 +200,7 @@ mod tests {
     }
 
     /// A service whose core is the test: it takes the jobs itself.
-    fn shared() -> Arc<Shared> {
+    pub(crate) fn shared() -> Arc<Shared> {
         let timing = Timing {
             retry: Duration::from_millis(1),
             ..Timing::default()
@@ -211,6 +211,7 @@ mod tests {
             timing,
             waiting: Total::new(1, &Timing::default()),
             welcomed: AtomicUsize::new(0),
+            roll: Arc::default(),
             served: BTreeMap::from([(
                 bot(),
                 Served {
