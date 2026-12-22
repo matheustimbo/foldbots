@@ -1292,7 +1292,7 @@ fn a_dropped_credential_is_found_whatever_was_written_around_it() {
 }
 
 /// What an owner's server commonly has in its headers and variables, and a session then says.
-const ORDINARY: [(&str, &str, &str); 49] = [
+const ORDINARY: [(&str, &str, &str); 48] = [
     ("env", "GITHUB_REPOSITORY", "owner/some-project-name"),
     ("env", "GOOGLE_CLOUD_PROJECT", "my-company-production"),
     ("env", "AWS_REGION", "a-region-of-some-cloud"),
@@ -1321,7 +1321,6 @@ const ORDINARY: [(&str, &str, &str); 49] = [
         "https://app.a-host.example,https://www.a-host.example",
     ),
     ("env", "NODE_OPTIONS", "--max-old-space-size=4096"),
-    ("env", "NODE_OPTIONS", "--require a-long-module-name"),
     ("env", "JAVA_TOOL_OPTIONS", "-XX:+UseContainerSupport"),
     ("env", "MAVEN_OPTS", "-Dsome.long.name.of.it=a-long-value"),
     ("env", "AWS_PROFILE", "a-company-production"),
@@ -2019,17 +2018,29 @@ fn a_list_is_made_ready_once() {
     assert_eq!(one_more.expect_err("refused").rule, Rule::TooManyDropped);
 }
 
-/// A name is one of a secret by its words, however they are joined.
+/// The specification of a secret's name: every name that is one, and every name that sounds like
+/// one and is not. A name goes here before the rule changes.
 #[test]
-fn a_secret_is_told_by_the_words_of_a_name() {
-    // An address that would be ordinary, so that the name alone decides.
-    let value = "http://localhost:3000/a";
-    let remembers = |name: &str| {
-        let list = json!({"x": {"env": {name: value}}});
-        came_back(&mut after(list), &prompt(json!(value)))
+fn a_secret_is_told_by_its_name() {
+    // What the name alone decides about, in each place a name is read in.
+    let address = "http://localhost:3000/a";
+    let places = |name: &str| {
+        [
+            (json!({"args": [format!("--{name}"), SECRET]}), SECRET),
+            (json!({"args": [format!("--{name}={SECRET}")]}), SECRET),
+            (json!({"args": [format!("{name}={SECRET}")]}), SECRET),
+            (
+                json!({"url": format!("https://h/?{name}={SECRET}")}),
+                SECRET,
+            ),
+            (json!({"env": {name: address}}), address),
+        ]
+    };
+    let remembers = |server: &Value, text: &str| {
+        came_back(&mut after(json!({"x": server})), &prompt(json!(text)))
     };
     for name in [
-        // Of the recorded sessions and of what was found before.
+        // Of the recorded sessions and of what the first rounds found.
         "LAB_KEY",
         "Authorization",
         "Proxy-Authorization",
@@ -2043,23 +2054,11 @@ fn a_secret_is_told_by_the_words_of_a_name() {
         "SLACK_WEBHOOK_URL",
         "SENTRY_DSN",
         "Set-Cookie",
-        // Each other form of a word.
-        "APIKEY",
-        "APIKEYS",
-        "APITOKEN",
         "SSH_KEYS",
-        "accesskey",
-        "secretkey",
-        "privatekey",
         "TOKENS",
-        "authtoken",
-        "accesstoken",
         "SECRETS",
-        "clientsecret",
         "DB_PASS",
         "DBPassword",
-        "PGPASSWORD",
-        "SSHPASS",
         "PASSWORDS",
         "MYSQL_PASSWD",
         "GPG_PASSPHRASE",
@@ -2069,28 +2068,191 @@ fn a_secret_is_told_by_the_words_of_a_name() {
         "AWS_CREDENTIALS",
         "CREDS",
         "WEBHOOKS",
-        // A number at the end of a word, and capitals that run into the next one.
         "TOKEN2",
         "API_KEY_1",
         "HTTPToken",
         "AWSAccessKeyId",
+        // Two words written as one.
+        "APIKEY",
+        "APIKEYS",
+        "APITOKEN",
+        "accesskey",
+        "secretkey",
+        "privatekey",
+        "authtoken",
+        "accesstoken",
+        "clientsecret",
+        "PGPASSWORD",
+        "SSHPASS",
+        "TS_AUTHKEY",
+        "SQLCMDPASSWORD",
+        "hapikey",
+        "githubtoken",
+        "sessiontoken",
+        "refreshtoken",
+        "slacktoken",
+        "vaulttoken",
+        "sastoken",
+        "usertoken",
+        "idtoken",
+        "dbpassword",
+        "smtppassword",
+        "rootpassword",
+        "adminpassword",
+        "dbpass",
+        "apisecret",
+        "appsecret",
+        "masterkey",
+        "licensekey",
+        "openaiapikey",
+        "SLACKWEBHOOK",
+        "DISCORDWEBHOOK",
+        "WEBHOOKURL",
+        "SLACK_WEBHOOKURL",
+        // Capitals with another word after them.
+        "APIKEYId",
+        "APITOKENUser",
+        // Capitals with a small `s`, and what only starts as `--no-auth` does.
+        "apiKEYs",
+        "TOKENs",
+        "no-proxy-password",
+        "no-auth-token",
     ] {
-        assert!(remembers(name), "{name}");
+        for (server, text) in places(name) {
+            assert!(remembers(&server, text), "{server}");
+        }
     }
+    // What was remembered when a name was a secret's for holding one of the words anywhere, and is
+    // no longer: ordinary words, and a secret's word with another glued after it.
     for name in [
         "BYPASS_CACHE",
         "bypassCache",
+        "bypass-cache",
         "COMPASS_URL",
-        "AUTHOR",
+        "author",
         "AUTHORITY_URL",
         "KEYCLOAK_URL",
         "KEYBOARD",
         "MONKEY",
+        "hotkey",
         "TOKENIZER",
         "SECRETARY",
         "PASSENGER",
+        "tokenvalue",
+        "secretvalue",
+        "passwordfile",
+        "keyfile",
+        "authheader",
+        "cookiejar",
     ] {
-        assert!(!remembers(name), "{name}");
+        for (server, text) in places(name) {
+            assert!(!remembers(&server, text), "{server}");
+        }
+    }
+    // The same of what is told by more than a name.
+    let path = "/run/user/1000/a-folder/agent";
+    for (server, text) in [
+        (json!({"args": ["--no-auth", SECRET]}), SECRET),
+        (json!({"args": ["--noauth", SECRET]}), SECRET),
+        (
+            json!({"env": {"NODE_OPTIONS": "--max-old-space-size=4096"}}),
+            "--max-old-space-size",
+        ),
+        (
+            json!({"env": {"JAVA_TOOL_OPTIONS": "-XX:+UseContainerSupport"}}),
+            "-XX:+UseContainerSupport",
+        ),
+        (
+            json!({"env": {"AWS_PROFILE": "a-company-production"}}),
+            "a-company-production",
+        ),
+        (
+            json!({"env": {"GCP_PROJECT_ID": "a-company-production"}}),
+            "a-company-production",
+        ),
+        (json!({"env": {"SSH_AUTH_SOCK": path}}), path),
+        (
+            json!({"env": {"GOOGLE_APPLICATION_CREDENTIALS": path}}),
+            path,
+        ),
+        (
+            json!({"args": ["-e", format!("SSH_AUTH_SOCK={path}")]}),
+            path,
+        ),
+        (
+            json!({"args": ["-e", format!("GOOGLE_APPLICATION_CREDENTIALS={path}")]}),
+            path,
+        ),
+    ] {
+        assert!(!remembers(&server, text), "{server}");
+    }
+    // With a value attached it takes one, so it turns nothing off.
+    assert!(remembers(
+        &json!({"args": [format!("--no-auth={SECRET}")]}),
+        SECRET
+    ));
+}
+
+/// Each byte of a long value is read a few times, however it is cut: a value of the engine's can
+/// be as long as a line. In a debug build a call for each name in one overflows the stack here.
+#[test]
+fn a_long_value_is_read_a_few_times() {
+    let read = |server: Value| {
+        super::dropped::READ.with(|read| read.set(0));
+        // Past what can be remembered it ends the session, which is as good here.
+        let _ = open().line(servers(json!({"x": server})).to_string().as_bytes());
+        super::dropped::READ.with(std::cell::Cell::get)
+    };
+    for piece in [
+        "a=",
+        "a:",
+        "a: ",
+        "a=\"",
+        "\"",
+        "a=;",
+        ";",
+        ",",
+        "=",
+        ":",
+        " ",
+        "a=,",
+        "a,",
+        "@",
+        "&a=",
+        "a?a=",
+        "--a=",
+        "--a ",
+        "-a:",
+        "--token ",
+        "https://a,",
+        "https://a ",
+        "https://",
+        "a=https://a;",
+        "a://a:a@",
+        "/a",
+        "jdbc:",
+        "-XX:",
+    ] {
+        let long = piece.repeat((16 << 10) / piece.len());
+        for server in [
+            json!({"args": [long]}),
+            json!({"args": ["--header", long]}),
+            json!({"args": ["--token", long]}),
+            json!({"url": long}),
+            json!({"env": {"PATH": long}}),
+            json!({"env": {"A": long}}),
+            json!({"env": [long]}),
+            json!({"env": {"NODE_OPTIONS": long}}),
+            json!({"headers": {"A": long}}),
+        ] {
+            let times = read(server.clone()) / long.len();
+            let place = server.to_string();
+            assert!(
+                times < 40,
+                "{piece:?} in {} is read {times} times",
+                &place[..40]
+            );
+        }
     }
 }
 
@@ -2101,26 +2263,40 @@ fn an_option_that_only_sounds_like_a_secret_takes_none() {
         json!(["--no-auth", "@scope/a-long-package"]),
         json!(["--bypass-cache", "/a/path/of-some-length"]),
         json!(["--author", "A-Long-Name Surname"]),
+        json!(["-H", "User-Agent: a-client/1.0 (some system)"]),
     ] {
         let said = args[1].clone();
         pass(&mut after(json!({"x": {"args": args}})), &prompt(said));
     }
-    // One of these is no name of a path that holds a credential unless its value is one.
+    // These name a path that holds a credential, and any other value of theirs is one.
     for name in ["GOOGLE_APPLICATION_CREDENTIALS", "SSH_AUTH_SOCK"] {
         for value in [
             SECRET.to_owned(),
             format!(r#"{{"private_key": "{SECRET}"}}"#),
         ] {
-            let list = json!({"x": {"env": {name: value}}});
-            assert!(came_back(&mut after(list), &prompt(json!(SECRET))));
+            for server in [
+                json!({"env": {name: value}}),
+                json!({"env": [format!("{name}={value}")]}),
+                json!({"args": ["-e", format!("{name}={value}")]}),
+            ] {
+                let mut filter = after(json!({"x": server}));
+                assert!(came_back(&mut filter, &prompt(json!(SECRET))), "{server}");
+            }
         }
     }
-    // What such options hold is judged as arguments are.
+    // Of a variable of options only their names are not remembered.
     for value in [
         format!("--a-token={SECRET}"),
         format!("--token {SECRET}"),
         format!("-Dstore.keyStorePassword={SECRET} -Dx=y"),
         format!("--max-old-space-size=4096 --token {SECRET}"),
+        format!("-H 'Authorization: Bearer {SECRET}'"),
+        format!("--header=\"Authorization: Bearer {SECRET}\""),
+        format!("-u admin:{SECRET}"),
+        format!("--user=admin:{SECRET} -v"),
+        format!("{{\"apiKey\":\"{SECRET}\"}}"),
+        format!("-Ddb.pwd={SECRET}"),
+        SECRET.to_owned(),
     ] {
         for list in [
             json!({"x": {"env": {"JAVA_TOOL_OPTIONS": value}}}),
@@ -2129,6 +2305,31 @@ fn an_option_that_only_sounds_like_a_secret_takes_none() {
             assert!(came_back(&mut after(list), &prompt(json!(SECRET))));
         }
     }
+    // A secret's name in them has no ordinary value, and short words side by side are one.
+    for (value, back) in [
+        ("--a-token=/home/u/projects -v", "/home/u/projects"),
+        (
+            "-v --a-token http://localhost:3000",
+            "http://localhost:3000",
+        ),
+        (
+            "-v --with correct horse battery --x",
+            "correct horse battery",
+        ),
+        // One dash may start an option with its value, or the value.
+        ("-v -pa-long-password", "-pa-long-password"),
+        ("-v -pa-long-password==", "-pa-long-password"),
+        ("--token -a-long-password:x", "-a-long-password"),
+        // `--no-` with a value turns nothing off.
+        ("--no-auth=/home/u/projects -v", "/home/u/projects"),
+    ] {
+        let list = json!({"x": {"env": {"A_OPTIONS": value}}});
+        assert!(came_back(&mut after(list), &prompt(json!(back))), "{value}");
+    }
+    let plain = "--config=/home/u/projects/x --no-auth /home/u/projects/y \
+                 --token --an-option-with-a-long-name --token x -Da.long.name.of.it=y";
+    let list = json!({"x": {"env": {"A_OPTIONS": plain}}});
+    pass(&mut after(list), &prompt(json!(plain)));
     // Not each item of an array, nor under a secret's name, nor in a header.
     for list in [
         json!({"x": {"env": {"NODE_OPTIONS": [SECRET]}}}),
@@ -2136,6 +2337,17 @@ fn an_option_that_only_sounds_like_a_secret_takes_none() {
         json!({"x": {"headers": {"A_OPTIONS": SECRET}}}),
     ] {
         assert!(came_back(&mut after(list), &prompt(json!(SECRET))));
+    }
+    let name = "--an-option-with-a-long-name";
+    for (list, back) in [
+        (json!({"x": {"headers": {"A_OPTIONS": name}}}), name),
+        (json!({"x": {"env": {"AUTH_OPTIONS": name}}}), name),
+        (
+            json!({"x": {"env": {"AUTH_OPTIONS": "--x http://localhost:3000"}}}),
+            "http://localhost:3000",
+        ),
+    ] {
+        assert!(came_back(&mut after(list), &prompt(json!(back))));
     }
 }
 
@@ -2170,7 +2382,36 @@ fn a_refusal_says_where_the_credential_was_dropped_from() {
         ),
         (
             json!({"x": {"args": ["--header", format!("A-B: {SECRET}")]}}),
-            ": list `args`, server `x`, field `A-B`",
+            ": list `args`, server `x`, field `--header`",
+        ),
+        // What stands before a `:` or a `=` in a value may be half of it.
+        (
+            json!({"x": {"args": ["-u", format!("key-9f8a7b6c5d4e:{SECRET}")]}}),
+            ": list `args`, server `x`, field `-u`",
+        ),
+        (
+            json!({"x": {"args": [format!("key-9f8a7b6c5d4e={SECRET}")]}}),
+            ": list `args`, server `x`",
+        ),
+        (
+            json!({"x": {"args": [format!("key-9f8a7b6c5d4e: {SECRET}")]}}),
+            ": list `args`, server `x`",
+        ),
+        (
+            json!({"x": {"args": [format!("Server=h;key-9f8a7b6c5d4e={SECRET}")]}}),
+            ": list `args`, server `x`",
+        ),
+        (
+            json!({"x": {"args": ["-pkey-9f8a7b6c5d4e", format!("A_KEY={SECRET}")]}}),
+            ": list `args`, server `x`",
+        ),
+        (
+            json!({"x": {"env": [format!("abc={SECRET}")]}}),
+            ": list `env`, server `x`",
+        ),
+        (
+            json!({"x": {"env": {"A_OPTIONS": format!("-u key-9f8a7b6c5d4e:{SECRET}")}}}),
+            ": list `env`, server `x`, field `A_OPTIONS`",
         ),
         (
             json!({"x": {"url": format!("https://{SECRET}@h/")}}),
@@ -2221,7 +2462,11 @@ fn a_refusal_says_where_the_credential_was_dropped_from() {
             )
             .expect_err("refused");
         assert_eq!(refusal.rule.to_string(), format!("{CAME_BACK}{told}"));
-        assert!(!format!("{refusal:?}").contains(&SECRET[..8]), "{list}");
+        let shown = format!("{refusal} {refusal:?}");
+        assert!(
+            !shown.contains(&SECRET[..8]) && !shown.contains("9f8a"),
+            "{list}"
+        );
     }
 }
 

@@ -12,7 +12,7 @@
 //!   `{"name": ..., "value": ...}` are read as a field of that name.
 //! - In `args`: the value of an option with a secret's name, attached or next; the value of a
 //!   `NAME=value` with one, also as one of several with `;` between them; the value of a
-//!   `Name: value` header. In `env`, a variable with one of [`OPTION_ENDINGS`] is read so too.
+//!   `Name: value` header.
 //! - In `url`, and in any address in `args` or below the three keys, whatever the field's name:
 //!   the user, the password and the whole address when it has one, and each parameter with a
 //!   secret's name or one of [`PARAMETER_WORDS`] in it. All before the first `/` may hold a user,
@@ -24,10 +24,10 @@
 //! value that long always leaves something. A text holds a kept part whatever the case of its
 //! ASCII letters.
 //!
-//! A name is a secret's when one of its words is in [`SECRET_WORDS`]. Words end at a byte that is
-//! no letter or digit and where capitals start, and a number at the end of one is no part of it.
-//! An option whose first word is `no` has no secret's name, and neither has a variable in
-//! [`FILE_VARIABLES`].
+//! A name is a secret's when one of its words ends as [`SECRET_WORDS`] say and is not one of
+//! [`OTHER_WORDS`]. Words end at a byte that is no letter or digit and where capitals start, and
+//! a number at the end of one is no part of it. The test `a_secret_is_told_by_its_name` lists
+//! names that are and names that are not: it is the specification.
 //!
 //! # What is not, because a session says it without any credential in it
 //!
@@ -37,21 +37,32 @@
 //! - An address, `scheme://` and what follows.
 //! - In `env`, a value that starts with `/`, `~/` or `./`, whatever follows, and a path of two
 //!   names or more inside another value.
+//! - The names of the options in a variable with one of [`OPTION_ENDINGS`]. Their values are
+//!   judged as any other.
+//! - What follows `--no-` and one word, as in `--no-auth`: it turns something off.
 //!
 //! The credentials of an address in one of these, named above, are remembered all the same. And
-//! none of these holds below `oauth`, or below a key with a secret's name.
+//! none of these holds below `oauth`, or for the value of a secret's name, but for a value of
+//! [`FILE_VARIABLES`] that starts as a path.
 //!
 //! # What it does not catch
 //!
 //! - A value under 16 bytes.
 //! - A value that comes back encoded, or cut in two.
-//! - A password with a `/` in an address, which readers of one do not take either.
+//! - A password with a `/` in an address, which readers of one do not take either, and one with a
+//!   `;` or a space in it that comes back without the rest of the address.
 //! - A secret inside one of the forms above under a name with no secret word: the path of a
-//!   webhook's address, a fragment, a path. Two words written as one, in one case, are a name
-//!   with none unless [`SECRET_WORDS`] has them so.
+//!   webhook's address, a fragment, a path. A secret's word with another written after it as one,
+//!   such as `tokenvalue`, is no secret word.
 //! - A secret under an ordinary name, such as `Host`, `Origin`, `PATH`, `HOME`, `TMPDIR`,
-//!   `NODE_ENV`, `OPENAI_MODEL` or `AWS_PROFILE`, and one alone in a variable of options.
+//!   `NODE_ENV`, `OPENAI_MODEL` or `AWS_PROFILE`.
 //! - `command`, and an argument in no form named above, such as `-u name:password`.
+//!
+//! # What it takes for a credential and is none
+//!
+//! - Any other value of 16 bytes or more, once a session says it.
+//! - The host of an address with no `/` after it and an `@` further on, such as
+//!   `https://api.a-company.example:443?by=a@b.example`: what is before the `@` may be a user.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -141,7 +152,7 @@ const ORDINARY_VARIABLES: &[&str] = &[
 ];
 
 /// Variables with a secret's name that hold the path of a file or a socket. A session may well say
-/// the path, which opens nothing by itself. Any other value of theirs is remembered.
+/// the path, which opens nothing by itself. A value that does not start as one is remembered.
 const FILE_VARIABLES: &[&str] = &["GOOGLE_APPLICATION_CREDENTIALS", "SSH_AUTH_SOCK"];
 
 /// How the name of a variable ends whose value is a program's options.
@@ -162,44 +173,29 @@ const ORDINARY_ENDINGS: &[&str] = &[
     "_ROOT",
 ];
 
-/// The words of a secret's name, in lower case. Each is a whole word, so each form of one is here,
-/// and so are two that are often written as one.
+/// How a word of a secret's name ends, in lower case, but for an `s` after it: `apikey` and
+/// `githubtokens` are such words too.
 const SECRET_WORDS: &[&str] = &[
-    "accesskey",
-    "accesstoken",
-    "apikey",
-    "apikeys",
-    "apitoken",
     "auth",
     "authentication",
     "authorization",
-    "authtoken",
-    "clientsecret",
     "cookie",
-    "cookies",
     "credential",
-    "credentials",
-    "creds",
+    "cred",
     "dsn",
     "key",
-    "keys",
-    "oauth",
     "pass",
     "passphrase",
     "passwd",
     "password",
-    "passwords",
-    "pgpassword",
-    "privatekey",
     "secret",
-    "secretkey",
-    "secrets",
-    "sshpass",
     "token",
-    "tokens",
     "webhook",
-    "webhooks",
+    "webhookurl",
 ];
+
+/// Words that end so and name no secret. One that is not here costs a session that says its value.
+const OTHER_WORDS: &[&str] = &["bypass", "compass", "hotkey", "monkey", "noauth"];
 
 /// The words, besides those, of the name of a secret among the parameters of an address or the
 /// fields of a connection string: `sig` signs an Azure address, `Signature` one of AWS or of
@@ -223,8 +219,8 @@ const MEDIA: &[&str] = &[
 /// The credentials of every server list dropped in a session.
 #[derive(Default)]
 pub struct Dropped {
-    /// Every string read, in lower case, of any length and whether ordinary or not: no new name may show one or
-    /// a part of one. So an ordinary value takes its share of the bounds too.
+    /// Every string read, in lower case, of any length and whether ordinary or not: no new name
+    /// may show one or a part of one. So an ordinary value takes its share of the bounds too.
     strings: Kept,
     /// The parts of them that no text may hold.
     parts: Kept,
@@ -304,7 +300,7 @@ struct Place<'a> {
     /// The key of the server the string is below, as a refusal says it.
     source: &'static str,
     server: &'a str,
-    /// The outermost name below `source`. Empty when there is none.
+    /// The outermost key below `source`, or the option. Empty when there is none.
     field: &'a str,
     /// A key from the list's own down has a secret's name.
     secret: bool,
@@ -328,10 +324,24 @@ impl<'a> Place<'a> {
         }
     }
 
-    /// Below `key`, when that is the key of a list or `outer` is in one.
-    fn below(outer: Option<Place<'a>>, server: &'a str, key: &'a str) -> Option<Place<'a>> {
+    /// Where `value` is, below `key`, when that is the key of a list or `outer` is in one.
+    fn below(
+        outer: Option<Place<'a>>,
+        server: &'a str,
+        key: &'a str,
+        value: &Value,
+    ) -> Option<Place<'a>> {
         if let Some(outer) = outer {
-            return Some(outer.field(key));
+            let field = if outer.field.is_empty() {
+                key
+            } else {
+                outer.field
+            };
+            let value = value.as_str().unwrap_or_default();
+            return Some(Place {
+                field,
+                ..outer.under(key, value)
+            });
         }
         let (source, list) = List::named(key)?;
         Some(Place {
@@ -341,17 +351,23 @@ impl<'a> Place<'a> {
         })
     }
 
-    fn field(self, name: &'a str) -> Place<'a> {
-        let variable = self.list == List::Env;
+    /// Where `value` is, under `name`. Which name that is, a refusal does not say: it may be the
+    /// start of a value.
+    fn under(self, name: &str, value: &str) -> Place<'a> {
         Place {
-            field: if self.field.is_empty() {
-                name
-            } else {
-                self.field
-            },
-            secret: self.secret || names_a_secret(name),
+            secret: self.secret || (names_a_secret(name) && !is_file(name, value)),
             ordinary: self.list.has_ordinary(name),
-            options: variable && ends(name, OPTION_ENDINGS),
+            options: self.list == List::Env && ends(name, OPTION_ENDINGS),
+            ..self
+        }
+    }
+
+    /// Where the value of `option` is. One dash and more than one letter may be an option with its
+    /// value, so a refusal does not say it.
+    fn option(self, option: &'a str) -> Place<'a> {
+        let plain = option.starts_with("--") || option.len() == 2;
+        Place {
+            field: if plain { option } else { self.field },
             ..self
         }
     }
@@ -416,7 +432,7 @@ impl Dropped {
         server: &str,
         outer: Option<Place>,
     ) -> Result<(), Rule> {
-        match (Place::below(outer, server, key), value) {
+        match (Place::below(outer, server, key, value), value) {
             (None, Value::Array(args)) if key.eq_ignore_ascii_case("args") => {
                 self.walk_args(args, Place::of(server, "args"))
             }
@@ -432,13 +448,12 @@ impl Dropped {
     fn walk_item(&mut self, item: &Value, place: Place) -> Result<(), Rule> {
         let place = Place {
             ordinary: false,
-            options: false,
             ..place
         };
         match item {
             Value::String(text) => match named(text) {
                 Some((name, _, value)) => {
-                    let field = place.field(name);
+                    let field = place.under(name, value);
                     let ordinary = field.ordinary || field.has_path(value.trim_start());
                     self.keep(text, Place { ordinary, ..field })
                 }
@@ -471,13 +486,13 @@ impl Dropped {
     /// none or had its value attached. Returns what the next one follows.
     fn next_arg<'a>(&mut self, before: &str, arg: &'a str, place: Place) -> Result<&'a str, Rule> {
         // A credential may start with one dash.
-        if arg.starts_with("--") || (arg.starts_with('-') && !takes_a_secret(before)) {
+        if arg.starts_with("--") || (arg.starts_with('-') && !names_a_secret(before)) {
             match arg.split_once('=') {
                 Some((name, value)) if is_name(name) => {
                     self.keep_arg(name, value, place)?;
                     return Ok("");
                 }
-                None if is_name(arg) => return Ok(arg),
+                None if is_name(arg) => return Ok(if turns_off(arg) { "" } else { arg }),
                 _ => {}
             }
         }
@@ -488,13 +503,15 @@ impl Dropped {
     /// Keeps what is a credential of `text`, the value of `option` or, when that is empty, an
     /// argument alone.
     fn keep_arg(&mut self, option: &str, text: &str, place: Place) -> Result<(), Rule> {
-        if takes_a_secret(option) {
-            return self.keep(text, place.field(option).secret());
+        let place = place.option(option);
+        if names_a_secret(option) {
+            return self.keep(text, place.secret());
         }
         if let Some((name, cut, value)) = named(text) {
             let of_headers = option == "-H" || option.to_ascii_lowercase().contains("header");
-            if (cut == ':' && (of_headers || value.starts_with(' '))) || names_a_secret(name) {
-                return self.keep(value, place.field(name));
+            let place = place.under(name, value);
+            if place.secret || (cut == ':' && (of_headers || value.starts_with(' '))) {
+                return self.keep(value, place);
             }
         }
         self.keep_addresses(text, &AROUND_ADDRESSES, place)?;
@@ -502,8 +519,9 @@ impl Dropped {
         let several = text.contains(';');
         for mut part in text.split(';') {
             while let Some((name, '=', value)) = named(part) {
-                if names_a_secret(name) || (several && has_word(name, PARAMETER_WORDS)) {
-                    self.keep(value, place.field(name).secret())?;
+                let place = place.under(name, value);
+                if place.secret || (several && names_a_parameter(name)) {
+                    self.keep(value, place.secret())?;
                     break;
                 }
                 part = value;
@@ -522,25 +540,12 @@ impl Dropped {
         let text = text.trim();
         self.strings.add(&text.to_ascii_lowercase())?;
         if place.options && !place.secret {
-            // In an array the variable's own name comes first.
-            let start = match named(text) {
-                Some((name, '=', value)) if ends(name, OPTION_ENDINGS) => value,
-                _ => text,
-            };
-            let place = Place {
-                options: false,
-                ..place
-            };
-            let mut option = "";
-            for arg in start.split_whitespace() {
-                option = self.next_arg(option, arg, place)?;
-            }
-            return Ok(());
+            return self.keep_options(text, place);
         }
         let secret = place.secret
-            || text
-                .split_once('=')
-                .is_some_and(|(name, _)| !name.contains("://") && names_a_secret(name));
+            || text.split_once('=').is_some_and(|(name, value)| {
+                !name.contains("://") && names_a_secret(name) && !is_file(name, value)
+            });
         if place.has_path(text) || (place.ordinary && !secret) {
             return self.keep_addresses(text, &AROUND_ADDRESSES, place);
         }
@@ -548,15 +553,44 @@ impl Dropped {
         Ok(())
     }
 
+    /// Keeps what is a credential of `text`, a program's options: all of it as of any other value,
+    /// but for the names of the options, and what follows one with a secret's name as a secret.
+    fn keep_options(&mut self, text: &str, place: Place) -> Result<(), Rule> {
+        // In an array the variable's own name comes first.
+        let text = match named(text) {
+            Some((name, '=', value)) if ends(name, OPTION_ENDINGS) => value,
+            _ => text,
+        };
+        let (mut here, mut from, mut at) = (place, 0, 0);
+        // Whether the next word is a secret, which may start with one dash.
+        let mut awaits = false;
+        for word in text.split(|c: char| c.is_ascii_whitespace()) {
+            let option = option(word).filter(|_| !awaits || word.starts_with("--"));
+            if let Some((name, attached)) = option {
+                self.keep_parts(&text[from..at], &CUTS, here)?;
+                from = at + name.len();
+                let secret = names_a_secret(name) && (attached || !turns_off(name));
+                here = Place { secret, ..place };
+                awaits = secret && !attached;
+            } else if !word.is_empty() {
+                awaits = false;
+            }
+            at += word.len() + 1;
+        }
+        self.keep_parts(&text[from..], &CUTS, here)?;
+        Ok(())
+    }
+
     /// Keeps the credentials of each address in `text`, and nothing else of it.
     fn keep_addresses(&mut self, text: &str, cuts: &[&[char]], place: Place) -> Result<(), Rule> {
-        let text = out_of_quotes(text);
+        let mut text = out_of_quotes(text);
+        // Before the search for an address, which reads all that is left.
+        while let Some((.., value)) = named(text) {
+            text = out_of_quotes(value);
+        }
         if let Some(rest) = address(text) {
             self.strings.add(&text.to_ascii_lowercase())?;
             return self.keep_credentials(text, rest, place);
-        }
-        if let Some((.., value)) = named(text) {
-            return self.keep_addresses(value, cuts, place);
         }
         let Some((cut, finer)) = cuts.split_first() else {
             return Ok(());
@@ -642,7 +676,7 @@ impl Dropped {
         }
         for parameter in rest.split(['?', '&', '#']).skip(1) {
             if let Some((name, value)) = parameter.split_once('=')
-                && (names_a_secret(name) || has_word(name, PARAMETER_WORDS))
+                && names_a_parameter(name)
             {
                 self.keep_parts(value, &CUTS, place)?;
             }
@@ -715,15 +749,27 @@ impl Dropped {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The bytes given to [`after_scheme`], [`out_of_quotes`] and [`named`], which are where a
+    /// text may be read again and again.
+    pub static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `text` without what stands around it, unless only with that it is long enough.
 fn out_of_quotes(text: &str) -> &str {
     let inner = text.trim_matches(AROUND);
+    #[cfg(test)]
+    READ.with(|read| read.set(read.get() + text.len() - inner.len()));
     if inner.len() < SHORTEST { text } else { inner }
 }
 
 /// The name, the cut and the value of `NAME=value` or `Name: value`, which an address is not.
 fn named(text: &str) -> Option<(&str, char, &str)> {
-    let at = text.find(['=', ':'])?;
+    let at = text.find(['=', ':']);
+    #[cfg(test)]
+    READ.with(|read| read.set(read.get() + at.unwrap_or(text.len())));
+    let at = at?;
     let cut = if text[at..].starts_with('=') {
         '='
     } else {
@@ -732,6 +778,22 @@ fn named(text: &str) -> Option<(&str, char, &str)> {
     let (name, value) = (text[..at].trim(), &text[at + 1..]);
     let address = cut == ':' && value.starts_with("//");
     (is_name(name) && !address).then_some((name, cut, value))
+}
+
+/// The name of the option that `word` starts with, and whether a value is attached to it. One dash
+/// and a word may be an option with its value, so that is one only with a value of its own.
+fn option(word: &str) -> Option<(&str, bool)> {
+    // A flag of Java's is named after this.
+    let flag = word
+        .strip_prefix("-XX:")
+        .map(|flag| flag.trim_start_matches(['+', '-']));
+    let start = word.len() - flag.unwrap_or(word).len();
+    let end = word[start..].find(['=', ':']).map(|at| start + at);
+    let name = &word[..end.unwrap_or(word.len())];
+    let value = end.is_some_and(|end| word[end..].contains(|c| c != '='));
+    let long = word.starts_with("--") || flag.is_some();
+    (word.starts_with('-') && is_name(&name[start..]) && (long || value))
+        .then_some((name, end.is_some()))
 }
 
 fn is_name(text: &str) -> bool {
@@ -746,19 +808,33 @@ fn ends(name: &str, endings: &[&str]) -> bool {
 }
 
 fn names_a_secret(name: &str) -> bool {
-    has_word(name, SECRET_WORDS) && !FILE_VARIABLES.contains(&name)
+    has_word(name, |word| {
+        let is = |word: &str| ends(word, SECRET_WORDS) && !OTHER_WORDS.contains(&word);
+        is(word) || word.strip_suffix('s').is_some_and(is)
+    })
 }
 
-/// Whether the value of `option` is a secret. `--no-auth` and its like have none.
-fn takes_a_secret(option: &str) -> bool {
-    names_a_secret(option) && !apart(option).trim_start_matches(' ').starts_with("no ")
+fn names_a_parameter(name: &str) -> bool {
+    names_a_secret(name) || has_word(name, |word| PARAMETER_WORDS.contains(&word))
 }
 
-fn has_word(name: &str, known: &[&str]) -> bool {
+/// Whether `value` is the path that a variable `name` of [`FILE_VARIABLES`] holds.
+fn is_file(name: &str, value: &str) -> bool {
+    FILE_VARIABLES.contains(&name) && after_root(value.trim_start()).is_some()
+}
+
+/// Whether `option`, with no value attached, turns something off, and so takes none: `--no-auth`,
+/// but not `--no-auth-token`, which is no word alone.
+fn turns_off(option: &str) -> bool {
+    let words = apart(option);
+    let mut words = words.split_ascii_whitespace();
+    words.next() == Some("no") && words.nth(1).is_none()
+}
+
+fn has_word(name: &str, is: impl Fn(&str) -> bool) -> bool {
     apart(name)
         .split(' ')
-        .map(|word| word.trim_end_matches(|c: char| c.is_ascii_digit()))
-        .any(|word| known.contains(&word))
+        .any(|word| is(word.trim_end_matches(|c: char| c.is_ascii_digit())))
 }
 
 /// `name` in lower case with its words set apart by spaces: `API_KEY`, `apiKey` and `APIKey` have
@@ -766,10 +842,17 @@ fn has_word(name: &str, known: &[&str]) -> bool {
 fn apart(name: &str) -> String {
     let mut words = String::with_capacity(name.len() + 8);
     let mut before = ' ';
-    let mut rest = name.chars().peekable();
+    let mut rest = name.chars();
     while let Some(this) = rest.next() {
-        // The last of some capitals starts a word when a small letter follows it.
-        let last = before.is_ascii_uppercase() && rest.peek().is_some_and(char::is_ascii_lowercase);
+        // The last of some capitals starts a word when small letters follow it, but not when that
+        // is the `s` of `KEYs`.
+        let small = |c: char| c.is_ascii_lowercase();
+        let mut next = rest.clone();
+        let last = before.is_ascii_uppercase()
+            && match next.next() {
+                Some('s') => next.next().is_some_and(small),
+                c => c.is_some_and(small),
+            };
         if this.is_ascii_uppercase() && (!before.is_ascii_uppercase() || last) {
             words.push(' ');
         }
@@ -795,6 +878,8 @@ fn address(text: &str) -> Option<&str> {
 }
 
 fn after_scheme(text: &str) -> Option<&str> {
+    #[cfg(test)]
+    READ.with(|read| read.set(read.get() + text.len()));
     let inner = text
         .split_at_checked(5)
         .filter(|(start, _)| start.eq_ignore_ascii_case("jdbc:"));
