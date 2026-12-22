@@ -21,6 +21,7 @@ mod hostview;
 mod input;
 mod inside;
 mod jailprobe;
+mod killed;
 mod lab;
 mod leftovers;
 mod lifecycle;
@@ -150,6 +151,24 @@ const TESTS: &[(&str, fn())] = &[
         lifecycle::waiting_for_a_killed_start,
     ),
     ("lifecycle_orphaned_start", lifecycle::orphaned_start),
+    ("killed_stuck_before_it_runs", killed::stuck_before_it_runs),
+    (
+        "killed_session_keeps_its_lock",
+        killed::session_keeps_its_lock,
+    ),
+    (
+        "killed_asks_keeps_its_folder",
+        killed::asks_keeps_its_folder,
+    ),
+    ("killed_two_at_once", killed::two_killed),
+    (
+        "killed_launcher_as_it_starts",
+        killed::launcher_killed_as_it_starts,
+    ),
+    (
+        "lifecycle_mount_that_goes_late",
+        lifecycle::mount_that_goes_late,
+    ),
     ("lifecycle_leftover_mount", lifecycle::leftover_mount),
     ("leftovers_are_seen", leftovers::leftovers_are_seen),
     ("lifecycle_racing_starts", lifecycle::racing_starts),

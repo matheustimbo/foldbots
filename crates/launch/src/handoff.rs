@@ -2,25 +2,44 @@
 //! user reads it: the namespace bubblewrap's options, the plan its inner half runs, and the
 //! filter's arguments. Each goes on a sealed memory file, written whole and read back before the
 //! program starts, so a failed or short write stops the start instead of running with less.
+//!
+//! And the lock, which the launcher gives to its inner half once that one runs and asks for it
+//! ([`Session`], [`Launcher`]). A process bubblewrap has not made into the inner half yet may wait
+//! for ever, and so never holds it: the first process of a namespace waits for bubblewrap's monitor
+//! to let it go on, which a monitor that ends first never does.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::fd::OwnedFd;
-use std::path::Path;
+use std::io::{self, IoSlice, IoSliceMut, Read, Seek, SeekFrom, Write};
+use std::mem::MaybeUninit;
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
 use command_fds::{CommandFdExt, FdMapping};
+use rustix::event::{PollFd, PollFlags, poll};
 use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
+use rustix::io::retry_on_intr;
+use rustix::net::{
+    RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
+    SendAncillaryMessage, SendFlags, recvmsg, sendmsg,
+};
+use rustix::process::{
+    Pid, PidfdFlags, PidfdGetfdFlags, Signal, WaitId, WaitIdOptions, getpid, kill_process_group,
+    pidfd_getfd, pidfd_open, pidfd_send_signal, waitid,
+};
 
 /// The descriptor the inner half reads its plan from.
 pub const PLAN_FD: i32 = 3;
 /// The descriptor bubblewrap reads its options from, with `--args`.
 pub const ARGS_FD: i32 = 4;
-/// A pipe the inner half reads and only the launcher could write: it ends when the launcher does.
+/// The inner half's end of a socket whose other end only the launcher holds: the lock comes over
+/// it, and it ends when the launcher does.
 pub const LAUNCHER_FD: i32 = 5;
-/// The locked file that the namespace's first process keeps open, with `--sync-fd`.
-const LOCK_FD: i32 = 6;
+
+/// What the plan's memory file is called.
+const PLAN: &str = "foldbots-plan";
 
 /// A sealed, close-on-exec memory file named `name` that holds `bytes`, read from its start.
 pub fn sealed(name: &str, bytes: &[u8]) -> io::Result<OwnedFd> {
@@ -69,14 +88,13 @@ pub fn nul_list<S: AsRef<OsStr>>(args: &[S]) -> io::Result<Vec<u8>> {
 /// the one thing on its command line. Its environment is `env` alone, and it starts in a
 /// process group of its own.
 ///
-/// `lock` stays locked while the namespace's first process lives, whatever becomes of the
-/// launcher, and the kernel ends everything in the namespace with that process. Bubblewrap closes
-/// it before `program` starts, which gets [`PLAN_FD`] and `launcher` on [`LAUNCHER_FD`] alone.
+/// `program` gets the socket to this process on [`LAUNCHER_FD`], besides the plan.
 ///
 /// [`Outer::spawn`] takes it by value: bubblewrap reads its options once, and started again it
 /// would find them gone and run `program` with none.
 pub struct Outer {
     command: Command,
+    launcher: UnixStream,
 }
 
 impl Outer {
@@ -86,8 +104,6 @@ impl Outer {
         program: &[OsString],
         plan: &[u8],
         env: &[(&str, &OsStr)],
-        lock: OwnedFd,
-        launcher: OwnedFd,
     ) -> io::Result<Outer> {
         if options.is_empty() || program.is_empty() {
             return Err(io::Error::new(
@@ -95,8 +111,7 @@ impl Outer {
                 "bubblewrap needs options and a program",
             ));
         }
-        let lock_fd = LOCK_FD.to_string();
-        let options = [options, &["--sync-fd", lock_fd.as_str()]].concat();
+        let (launcher, inner) = UnixStream::pair()?;
         let mut command = Command::new(bwrap);
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         command
@@ -110,28 +125,142 @@ impl Outer {
             .envs(env.iter().copied())
             .fd_mappings(vec![
                 FdMapping {
-                    parent_fd: sealed("foldbots-plan", plan)?,
+                    parent_fd: sealed(PLAN, plan)?,
                     child_fd: PLAN_FD,
                 },
                 FdMapping {
-                    parent_fd: sealed("foldbots-namespace-args", &nul_list(&options)?)?,
+                    parent_fd: sealed("foldbots-namespace-args", &nul_list(options)?)?,
                     child_fd: ARGS_FD,
                 },
                 FdMapping {
-                    parent_fd: launcher,
+                    parent_fd: inner.into(),
                     child_fd: LAUNCHER_FD,
-                },
-                FdMapping {
-                    parent_fd: lock,
-                    child_fd: LOCK_FD,
                 },
             ])
             .map_err(io::Error::other)?;
-        Ok(Outer { command })
+        Ok(Outer { command, launcher })
     }
 
-    pub fn spawn(mut self) -> io::Result<Child> {
-        self.command.spawn()
+    pub fn spawn(mut self) -> io::Result<Session> {
+        let monitor = self.command.spawn()?;
+        Ok(Session {
+            monitor,
+            launcher: self.launcher,
+        })
+    }
+}
+
+/// The namespace while it runs, as the launcher holds it.
+pub struct Session {
+    /// The bubblewrap that watches the namespace, the first of its process group.
+    pub monitor: Child,
+    /// Open until this process ends, or the namespace has.
+    launcher: UnixStream,
+}
+
+impl Session {
+    /// Waits for the namespace to end, and gives the inner half `lock` when it asks. The bubblewrap
+    /// that watches it may be killed before it let the namespace's first process go on, which then
+    /// waits for ever, so all of the group is killed with it.
+    pub fn wait(mut self, lock: &File) -> io::Result<std::process::ExitStatus> {
+        let group = Pid::from_child(&self.monitor);
+        let ends = pidfd_open(group, PidfdFlags::empty())?;
+        let mut fds = [
+            PollFd::new(&ends, PollFlags::IN),
+            PollFd::new(&self.launcher, PollFlags::IN),
+        ];
+        retry_on_intr(|| poll(&mut fds, None))?;
+        if fds[0].revents().is_empty() {
+            // One that ended before it asked needs none, and neither does one that ends now.
+            let _ = give_when_asked(&self.launcher, lock);
+        }
+        // Not reaped yet, so no other group has its number.
+        let ended = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+        retry_on_intr(|| waitid(WaitId::Pid(group), ended))?;
+        let _ = kill_process_group(group, Signal::KILL);
+        self.monitor.wait()
+    }
+}
+
+/// Waits for the inner half at the other end of `inner` to ask, or to end, and sends it `lock`, the
+/// open file itself: it stays locked until both sides have closed it.
+pub fn give_when_asked(mut inner: &UnixStream, lock: &File) -> io::Result<()> {
+    if inner.read(&mut [0])? == 0 {
+        return Ok(());
+    }
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut message = SendAncillaryBuffer::new(&mut space);
+    let lock = [lock.as_fd()];
+    message.push(SendAncillaryMessage::ScmRights(&lock));
+    let byte = [IoSlice::new(&[0])];
+    retry_on_intr(|| sendmsg(inner, &byte, &mut message, SendFlags::NOSIGNAL))?;
+    Ok(())
+}
+
+/// The launcher, as the inner half sees it.
+pub struct Launcher(UnixStream);
+
+impl Launcher {
+    /// The one on [`LAUNCHER_FD`].
+    pub fn new() -> io::Result<Launcher> {
+        // A socket cannot be opened by its name in `/proc`, as the plan is.
+        let own = pidfd_open(getpid(), PidfdFlags::empty())?;
+        let launcher = pidfd_getfd(own, LAUNCHER_FD, PidfdGetfdFlags::empty())?;
+        Ok(Launcher(launcher.into()))
+    }
+
+    /// Asks for the lock, and gives it once it is there. An error when the launcher is gone. It is
+    /// given only when asked: one sent before would be held by whoever could read it, the
+    /// processes of bubblewrap's that wait among them.
+    pub fn lock(&self) -> io::Result<OwnedFd> {
+        (&self.0).write_all(&[0])?;
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut message = RecvAncillaryBuffer::new(&mut space);
+        let mut byte = [0];
+        let mut into = [IoSliceMut::new(&mut byte)];
+        retry_on_intr(|| recvmsg(&self.0, &mut into, &mut message, RecvFlags::CMSG_CLOEXEC))?;
+        let given = message.drain().find_map(|part| match part {
+            RecvAncillaryMessage::ScmRights(mut files) => files.next(),
+            _ => None,
+        });
+        given.ok_or_else(|| io::Error::other("the launcher is gone"))
+    }
+
+    /// Returns when the launcher has ended.
+    pub fn ended(mut self) {
+        // Nothing more is ever sent.
+        let _ = self.0.read(&mut [0]);
+    }
+}
+
+/// Kills what a killed launcher left of a start over the mount point `mount` that never came to
+/// ask for its lock: every process that still has its plan. The caller holds that lock, so none of
+/// them is a session's.
+pub fn reap(mount: &Path) {
+    #[derive(serde::Deserialize)]
+    struct Of {
+        mount: PathBuf,
+    }
+    let name = format!("/memfd:{PLAN} ");
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let number = entry.file_name().to_str().and_then(|n| n.parse().ok());
+        let Some(pid) = number.and_then(Pid::from_raw) else {
+            continue;
+        };
+        // Before the look: the number may be another process's after it.
+        let Ok(process) = pidfd_open(pid, PidfdFlags::empty()) else {
+            continue;
+        };
+        let plan = entry.path().join("fd").join(PLAN_FD.to_string());
+        let named = std::fs::read_link(&plan);
+        if !named.is_ok_and(|to| to.to_string_lossy().starts_with(&name)) {
+            continue;
+        }
+        let of = std::fs::read(&plan).ok();
+        let of = of.and_then(|plan| serde_json::from_slice::<Of>(&plan).ok());
+        if of.is_some_and(|of| of.mount == mount) {
+            let _ = pidfd_send_signal(&process, Signal::KILL);
+        }
     }
 }
 

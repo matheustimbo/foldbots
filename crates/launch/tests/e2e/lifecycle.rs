@@ -19,7 +19,7 @@ use crate::lab::{
 };
 use crate::procs::{Role, chain};
 
-const WAIT: &str = r#"touch "$P/.lab-up"; while [ ! -e "$P/.lab-stop" ]; do sleep 0.1; done"#;
+pub const WAIT: &str = r#"touch "$P/.lab-up"; while [ ! -e "$P/.lab-stop" ]; do sleep 0.1; done"#;
 
 pub fn provider_exits() {
     let lab = Lab::new();
@@ -111,7 +111,7 @@ pub fn second_start() {
 }
 
 /// A lab whose starts wait `seconds` for the lock, where the limit is not the point.
-fn waits(seconds: u16) -> Lab {
+pub fn waits(seconds: u16) -> Lab {
     let mut lab = Lab::new();
     lab.settings["wait_seconds"] = serde_json::json!(seconds);
     lab
@@ -123,14 +123,14 @@ fn noted(name: &str) -> String {
 }
 
 /// Whether `launcher` has `path` open.
-fn opened(launcher: &std::process::Child, path: &Path) -> bool {
+pub fn opened(launcher: &std::process::Child, path: &Path) -> bool {
     let open = fs::read_dir(format!("/proc/{}/fd", launcher.id()));
     let mut open = open.into_iter().flatten().flatten();
     open.any(|fd| fs::read_link(fd.path()).is_ok_and(|to| to == path))
 }
 
 /// Waits until `launcher` stands in the queue at `place`, 1 being the next to run.
-fn wait_for_place(lab: &Lab, launcher: &std::process::Child, place: usize) {
+pub fn wait_for_place(lab: &Lab, launcher: &std::process::Child, place: usize) {
     let place = lab.private.join(format!("waiting-{place}"));
     let there = eventually(Duration::from_secs(20), || opened(launcher, &place));
     assert!(there, "no start waits at {}", place.display());
@@ -287,21 +287,7 @@ pub fn leftover_mount() {
     let told: Vec<&str> = told.map(|one| one.reason.as_str()).collect();
     assert!(told.len() == 1 && told[0].contains("still"), "{told:?}");
 
-    let ready = lab.root.join("tmp/holder-ready");
-    let mut holder = Command::new("/usr/bin/unshare")
-        .args(["--user", "--map-root-user", "--mount", "/bin/sh", "-c"])
-        .arg("mount -t tmpfs lab \"$1\" && touch \"$2\" && exec sleep 600")
-        .arg("holder")
-        .arg(lab.mount())
-        .arg(&ready)
-        .stdin(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .expect("a namespace that holds a mount");
-    assert!(
-        eventually(Duration::from_secs(20), || ready.exists()),
-        "the holder did not mount"
-    );
+    let mut holder = mount_holder(&lab);
     let refused_ns = lab.run_script("touch \"$P/.lab-ran\"", &[]);
     kill_group(holder.id());
     let _ = holder.wait();
@@ -316,6 +302,47 @@ pub fn leftover_mount() {
     let out = lab.run_script("touch \"$P/.lab-ran\"", &[]);
     assert!(out.status.success(), "{}", text(&out));
     assert!(lab.project.join(".lab-ran").exists());
+    assert_nothing_left(&lab);
+}
+
+/// A process with a mount at the mount point in a mount namespace of its own.
+fn mount_holder(lab: &Lab) -> std::process::Child {
+    let ready = lab.root.join("tmp/holder-ready");
+    let holder = Command::new("/usr/bin/unshare")
+        .args(["--user", "--map-root-user", "--mount", "/bin/sh", "-c"])
+        .arg("mount -t tmpfs lab \"$1\" && touch \"$2\" && exec sleep 600")
+        .arg("holder")
+        .arg(lab.mount())
+        .arg(&ready)
+        .stdin(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("a namespace that holds a mount");
+    assert!(
+        eventually(Duration::from_secs(20), || ready.exists()),
+        "the holder did not mount"
+    );
+    holder
+}
+
+/// A start that takes the lock at the end of its wait still gives the mount of a last session the
+/// moment the kernel takes to end it.
+pub fn mount_that_goes_late() {
+    let lab = waits(0);
+    let out = lab.run_script("exit 0", &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    let mut holder = mount_holder(&lab);
+    let start = lab.launch(&["-c", "exit 0"]).spawn();
+    let mut start = start.expect("the launcher");
+    let lock = lab.private.join("lock");
+    let there = eventually(Duration::from_secs(20), || opened(&start, &lock));
+    std::thread::sleep(Duration::from_millis(500));
+    let waits = start.try_wait().expect("wait").is_none();
+    kill_group(holder.id());
+    let _ = holder.wait();
+    let out = finish(start, Duration::from_secs(60));
+    assert!(there && waits, "it gave the mount no time: {}", text(&out));
+    assert!(out.status.success(), "{}", text(&out));
     assert_nothing_left(&lab);
 }
 

@@ -22,8 +22,9 @@ jail = { path = "../jail" }
 # the launcher and the daemon agree on each. The daemon itself runs as its own binary.
 gitfilter = { path = "../gitfilter" }
 # Signals to a process and its group, the mount namespace's capabilities dropped before the
-# jail starts, and file modes.
-rustix = { version = "1.1.6", features = ["fs", "process", "thread"] }
+# jail starts, file modes, the lock handed to the inner half over a socket, and the waits on
+# more than one descriptor.
+rustix = { version = "1.1.6", features = ["event", "fs", "net", "process", "thread"] }
 # SIGTERM, SIGINT and SIGHUP caught, so the filter is stopped and its unmount confirmed.
 signal-hook = "0.4.6"
 # Marks every descriptor above 2 that the launcher's caller left open close-on-exec, so none

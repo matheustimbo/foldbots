@@ -130,10 +130,10 @@
 //! - The inner half takes less than [`input::RESERVED`] with the longest line a filter takes
 //!   (`the_longest_line_takes_no_more_memory_than_is_reserved`).
 //! - No descriptor the launcher's caller left open reaches anything the launcher starts, and the
-//!   provider holds none above 2: the lock stays with the launcher and the namespace's first
-//!   process, the filter's FUSE descriptor and the launcher's folders with the launcher and the
-//!   filter, the plan and the pipe that ends with the launcher with the inner half, close-on-exec,
-//!   and the filter's standard input is `/dev/null` once it has read its arguments
+//!   provider holds none above 2: the lock stays with the launcher and the inner half, the
+//!   filter's FUSE descriptor and the launcher's folders with the launcher and the filter, the plan
+//!   and the socket to the launcher with the inner half, close-on-exec, and the filter's standard
+//!   input is `/dev/null` once it has read its arguments
 //!   (`descriptors_stop_at_the_launcher`).
 //! - The mount is visible only in the launcher's namespace. While it runs, the host's
 //!   `mountinfo` has no mount there, the folder is empty and git finds no repository in it
@@ -169,13 +169,20 @@
 //!   inner half holds a capability while the jail runs, and the jail starts only while the
 //!   filter runs and its mount is the mount point's last (`inner_half_threads_hold_no_capability`,
 //!   unit tests in `inner`).
-//! - One session of a bot runs at a time, also when a launcher is killed, at any moment. Its
-//!   namespace then ends: the kernel ends it if bubblewrap had asked for that already, and if not
-//!   the inner half sees its launcher gone and stops as on a stop signal. The bot's lock is held
-//!   until then, by the namespace's first process and not by the launcher alone. The kernel frees
-//!   it as that process ends, an instant before it kills the rest of the namespace, so the next
-//!   start also waits for the mount to go (`lifecycle_orphaned_start`, `lifecycle_launcher_killed`,
-//!   `descriptors_stop_at_the_launcher`).
+//! - One session of a bot runs at a time, also when any of the launcher's processes is killed, at
+//!   any moment. The inner half starts nothing before it holds the bot's lock itself, which it asks
+//!   its launcher for, and holds it until it ends: a launcher that is gone by then gives none, and
+//!   nothing starts. When the launcher goes later the kernel ends the session, or else the inner half
+//!   sees it and stops as on a stop signal (`lifecycle_orphaned_start`, `lifecycle_launcher_killed`,
+//!   `killed_session_keeps_its_lock`, `killed_two_at_once`). The lock may come free an instant before
+//!   the kernel has ended the rest of the session, so the next start also waits for the mount to go
+//!   (`lifecycle_mount_that_goes_late`).
+//! - No bot stays locked by a start that was killed. Only the launcher and an inner half that runs
+//!   ever hold the lock. The first process of a namespace waits for ever when its bubblewrap ends
+//!   before letting it go on, and holds none: the launcher kills it, or the bot's next start does when
+//!   the launcher was killed (`killed_stuck_before_it_runs`, `killed_launcher_as_it_starts`). Until
+//!   then it keeps the launcher's standard streams open. The same holds for the folder of a start that
+//!   runs no turn (`killed_asks_keeps_its_folder`).
 //! - A second launcher for the same bot, two starts racing before either mounts, or a mount left
 //!   at the mount point on the host or in any namespace, stops the start when it outlasts
 //!   [`queue::WAIT`] (`lifecycle_*`;

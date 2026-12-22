@@ -17,7 +17,7 @@ use signal_hook::iterator::Signals;
 use crate::args::{self, Own};
 use crate::asks::Asks;
 use crate::botgit::{self, OBJECTS_INSIDE};
-use crate::handoff::Outer;
+use crate::handoff::{self, Outer};
 use crate::inner::{self, INPUT_REFUSED, Input, Plan, eventually, exit_code};
 use crate::mounts::holders;
 use crate::owner::{self, Caller, Error, Git, error};
@@ -139,8 +139,8 @@ fn plan(settings: &Settings, jail: Vec<String>, input: Input) -> Result<Plan, Er
 /// Runs the bot's provider with what [`args::provider`] makes of the engine's `args` and returns
 /// the status to exit with. A start that may run a turn is a session of the bot's: one at a time,
 /// by a lock in its folder, which it waits for ([`crate::queue`]) before it makes or starts
-/// anything. One that may not ([`crate::input::Filter::takes_turns`]) needs no lock
-/// and nothing of the project ([`crate::asks`]).
+/// anything. One that may not ([`crate::input::Filter::takes_turns`]) needs no lock and nothing of the project
+/// ([`crate::asks`]).
 pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
     let private = settings.private();
     let input = input(settings, args, !runs_in(&settings.project)?);
@@ -165,6 +165,7 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
             private.root().display()
         ));
     };
+    handoff::reap(&private.mount());
     not_mounted(settings, until.max(Instant::now() + MOUNT_GOES))?;
     // They were judged at load, and a session of the bot may have run since.
     settings.check()?;
@@ -199,7 +200,7 @@ fn not_mounted(settings: &Settings, until: Instant) -> Result<(), Error> {
     ))
 }
 
-/// Runs the provider with `args` in the jail over the filter's view, to its end. The namespace
+/// Runs the provider with `args` in the jail over the filter's view, to its end. The inner half
 /// holds `lock` too, so it stays locked if this process ends first.
 fn confined(
     settings: &Settings,
@@ -329,14 +330,10 @@ const NAMESPACE: &[&str] = &[
 /// A stop signal goes to the inner half, which stops the jail and the filter; past
 /// [`STOP_GRACE`] the namespace is killed whole. One that comes before there is a namespace waits
 /// for it. The thread that forwards signals ends here, with any kill still pending.
+/// The inner half gets `lock` once it runs ([`handoff::Session::wait`]).
 fn run_namespace(settings: &Settings, plan: &[u8], lock: &File) -> Result<i32, Error> {
     let signals =
         Signals::new([SIGTERM, SIGINT, SIGHUP]).map_err(|e| error!("cannot watch signals: {e}"))?;
-    let lock = lock
-        .try_clone()
-        .map_err(|e| error!("cannot hand on the lock: {e}"))?;
-    // Open until this process ends, or the namespace has.
-    let (launcher, _alive) = std::io::pipe().map_err(|e| error!("cannot make a pipe: {e}"))?;
     let me = std::env::current_exe().map_err(|e| error!("this program's own path: {e}"))?;
     let path = settings.search_path();
     let mut env = vec![("PATH", path.as_os_str())];
@@ -349,17 +346,15 @@ fn run_namespace(settings: &Settings, plan: &[u8], lock: &File) -> Result<i32, E
         &[me.clone().into_os_string(), "inner".into()],
         plan,
         &env,
-        lock.into(),
-        launcher.into(),
     )
     .map_err(|e| error!("the namespace's command: {e}"))?;
-    let mut outer = outer
+    let session = outer
         .spawn()
         .map_err(|e| error!("cannot start {}: {e}", settings.tools.bwrap.display()))?;
-    let group = Pid::from_raw(outer.id() as i32).ok_or_else(|| error!("no process ID"))?;
+    let group = Pid::from_child(&session.monitor);
     let signalled = Arc::new(AtomicI32::new(0));
     let forwarder = Forwarder::start(signals, Arc::clone(&signalled), group, me)?;
-    let status = outer.wait();
+    let status = session.wait(lock);
     forwarder.stop();
     let status = status.map_err(|e| error!("wait for the namespace: {e}"))?;
     match signalled.load(Ordering::SeqCst) {

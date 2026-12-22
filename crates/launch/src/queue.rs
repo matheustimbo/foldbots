@@ -9,8 +9,8 @@
 //! The queue is a row of [`PLACES`] locks in the launcher's folder, with the bot's lock at its
 //! head. A start enters at the far end and takes the next lock before it lets go of its own, so
 //! none passes another. The kernel gives a lock back when its last holder ends, however it ends, so
-//! a start that is killed leaves nothing to clear. The bot's lock has two: the launcher, and the
-//! first process of the namespace the session runs in ([`crate::handoff::Outer`]).
+//! a start that is killed leaves nothing to clear. The bot's lock has two: the launcher, and
+//! its inner half from before it starts anything of the session ([`crate::handoff::Launcher`]).
 
 use std::fs::{File, TryLockError};
 use std::path::Path;

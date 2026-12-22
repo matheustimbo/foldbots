@@ -6,8 +6,9 @@
 //! empty project of its own, with a git directory and a mount point of its own, in the same jail
 //! over the same filter as a session. It shares the bot's state and exit with the session.
 //!
-//! The folder is `<private>/asks-<pid>-<n>`, locked while its launcher lives and removed when the
-//! run ends. One that a killed launcher left is unlocked, and the next such start removes it. The
+//! The folder is `<private>/asks-<pid>-<n>`, locked while its launcher or its inner half lives and
+//! removed when the run ends. One that a killed launcher left is unlocked once what it ran has
+//! ended, and the next such start removes it. The
 //! provider writes in the empty project and in the git directory, so it may leave folders there that
 //! no one may enter, links, and folders as deep as it likes: what removes them opens every folder to
 //! this user first, follows no link, crosses no mount, and holds a few descriptors at any depth.
@@ -16,14 +17,14 @@ use std::ffi::{CStr, CString};
 use std::fs::{DirBuilder, File};
 use std::io::ErrorKind;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{AtFlags, Dir, Mode, OFlags, RenameFlags, ResolveFlags};
 use rustix::io::Errno;
 
 use crate::owner::{Error, error};
-use crate::settings::Settings;
+use crate::settings::{Private, Settings};
 
 /// What the names of these folders start with.
 pub const PREFIX: &str = "asks-";
@@ -90,7 +91,7 @@ fn make(at: &Path) -> std::io::Result<Option<File>> {
     Ok(Some(lock))
 }
 
-/// Removes every folder of an earlier start that no launcher holds. What cannot be removed stays,
+/// Removes every folder of an earlier start that no one holds. What cannot be removed stays,
 /// and is said.
 fn clear(private: &Path) {
     for entry in std::fs::read_dir(private).into_iter().flatten().flatten() {
@@ -99,7 +100,14 @@ fn clear(private: &Path) {
         }
         let at = entry.path();
         let left = File::open(&at).ok().filter(|dir| dir.try_lock().is_ok());
-        if left.is_some() {
+        let Some(left) = left else {
+            continue;
+        };
+        crate::handoff::reap(&Private(&at).mount());
+        // Its own start may have removed it meanwhile, and another made one of the same name.
+        let is = |meta: std::fs::Metadata| (meta.dev(), meta.ino());
+        let there = std::fs::symlink_metadata(&at).map(is).ok();
+        if there.is_some() && there == left.metadata().map(is).ok() {
             remove(&at);
         }
     }

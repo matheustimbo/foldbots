@@ -188,7 +188,8 @@ for f in /proc/self/fd/*; do
   case "$t" in *"$CANARY"*) canary=1 ;; esac
 done
 printf 'above\t%s\nfuse\t%s\nlock\t%s\nprivate\t%s\ncanary\t%s\n' "$above" "$fuse" "$lock" "$private" "$canary" >"$OUT"
-touch "$P/.lab-up"; while [ ! -e "$P/.lab-stop" ]; do sleep 0.1; done
+# From here on this shell starts nothing, so whoever looks finds one process that stays.
+: >"$P/.lab-up"; read -r _ || :
 "#;
 
 /// What a descriptor leads to, by kind. Memory files go by the name their maker gave them.
@@ -279,12 +280,13 @@ pub fn descriptors_stop_at_the_launcher() {
     let mut command = lab.launch(&["-c", OWN_FDS, "provider", &paths[0], &paths[1], &paths[2]]);
     let open = fs::File::open(&canary).expect("the canary");
     rustix::io::fcntl_setfd(&open, rustix::io::FdFlags::empty()).expect("inheritable");
-    let spawned = command.spawn();
+    let spawned = command.stdin(Stdio::piped()).spawn();
     drop(open);
     let mut child = spawned.expect("the launcher");
+    let engine = child.stdin.take().expect("a pipe");
     wait_for_file(&lab.project.join(".lab-up"), &mut child);
     let chain = chain_fds(&lab, child.id(), &canary);
-    fs::write(lab.project.join(".lab-stop"), "").expect("stop");
+    drop(engine);
     let out = finish(child, Duration::from_secs(60));
     assert!(out.status.success(), "{}", text(&out));
     assert_nothing_left(&lab);
@@ -309,16 +311,17 @@ pub fn descriptors_stop_at_the_launcher() {
             .is_some_and(|(_, _, kinds)| kinds.contains(&"canary")),
         "control: the launcher does not hold the canary: {chain:?}"
     );
-    let keeps = |(role, _, kinds): &&(Role, _, Vec<_>)| {
-        *role == Role::NamespaceBwrap && kinds.contains(&"lock")
-    };
+    let keeps =
+        |(role, _, kinds): &&(Role, _, Vec<_>)| *role == Role::InnerHalf && kinds.contains(&"lock");
     let keepers = chain.iter().filter(keeps).count();
-    assert_eq!(keepers, 1, "the namespace's first process alone keeps it");
+    assert_eq!(keepers, 1, "the inner half keeps it too");
+    let providers = chain.iter().filter(|(role, ..)| *role == Role::Provider);
+    assert_eq!(providers.count(), 1, "control: the provider was looked at");
     for (role, stdin, kinds) in &chain[1..] {
         let allowed: &[&str] = match role {
-            Role::NamespaceBwrap => &["anon", "lock"],
+            Role::NamespaceBwrap => &["anon"],
             Role::JailBwrap => &["anon"],
-            Role::InnerHalf => &["pipe", "socket", "plan"],
+            Role::InnerHalf => &["lock", "pipe", "socket", "plan"],
             Role::Filter => &["fuse", "lab", "private", "socket"],
             Role::FuseHelper => &["socket"],
             Role::Entry => &["unreadable"],
@@ -345,7 +348,8 @@ pub fn descriptors_stop_at_the_launcher() {
 /// The inner half started on the host, in the namespaces the plan names as the launcher's,
 /// stops before it starts anything: `Plan::read` is all that stands between a plan on
 /// descriptor 3 and the filter. The control names other namespaces, and the same inner half
-/// starts the stand-in filter, which ends without a ready line.
+/// starts the stand-in filter, which ends without a ready line. That one starts nothing either once
+/// its launcher is gone and gives it no lock.
 pub fn an_inner_half_in_the_launchers_namespaces_starts_nothing() {
     let lab = tempfile::tempdir().expect("a lab");
     let started = lab.path().join("started");
@@ -353,7 +357,7 @@ pub fn an_inner_half_in_the_launchers_namespaces_starts_nothing() {
     fs::write(&stand_in, format!("#!/bin/sh\n: >>{}\n", started.display())).expect("the stand-in");
     fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).expect("its mode");
     let here = launch::inner::namespaces().expect("this process's namespaces");
-    let run = |launcher_namespaces: Vec<String>| {
+    let run = |launcher_namespaces: Vec<String>, launcher_lives: bool| {
         let plan = launch::inner::Plan {
             mount: lab.path().join("mnt"),
             daemon: vec![stand_in.display().to_string()],
@@ -373,7 +377,7 @@ pub fn an_inner_half_in_the_launchers_namespaces_starts_nothing() {
         let file = lab.path().join("plan");
         fs::write(&file, serde_json::to_vec(&plan).expect("JSON")).expect("the plan");
         // This test is its launcher.
-        let (alive, _this) = std::io::pipe().expect("a pipe");
+        let (socket, inner) = std::os::unix::net::UnixStream::pair().expect("a socket");
         let mut command = Command::new(launcher());
         command
             .arg("inner")
@@ -386,26 +390,39 @@ pub fn an_inner_half_in_the_launchers_namespaces_starts_nothing() {
                     child_fd: launch::handoff::PLAN_FD,
                 },
                 FdMapping {
-                    parent_fd: alive.into(),
+                    parent_fd: inner.into(),
                     child_fd: launch::handoff::LAUNCHER_FD,
                 },
             ])
             .expect("its descriptors");
-        command.output().expect("the inner half")
+        let lock = fs::File::create(lab.path().join("lock")).expect("a lock");
+        // Open to the end, unless this launcher is gone.
+        let socket = launcher_lives.then_some(socket);
+        std::thread::scope(|scope| {
+            let command = scope.spawn(move || command.output().expect("the inner half"));
+            if let Some(socket) = &socket {
+                launch::handoff::give_when_asked(socket, &lock).expect("the inner half's end");
+            }
+            command.join().expect("its thread")
+        })
     };
 
-    let out = run(here.iter().map(|n| format!("{n}-elsewhere")).collect());
+    let elsewhere: Vec<String> = here.iter().map(|n| format!("{n}-elsewhere")).collect();
+    let out = run(elsewhere.clone(), true);
     assert_eq!(out.status.code(), Some(125), "{}", text(&out));
     assert!(
         started.exists(),
         "control: the stand-in filter did not start"
     );
     fs::remove_file(&started).expect("reset");
+    let out = run(elsewhere, false);
+    assert_eq!(out.status.code(), Some(125), "{}", text(&out));
+    assert!(!started.exists(), "it started the filter without the lock");
 
     for kind in 0..here.len() {
         let mut launcher: Vec<String> = here.iter().map(|n| format!("{n}-elsewhere")).collect();
         launcher[kind].clone_from(&here[kind]);
-        let out = run(launcher);
+        let out = run(launcher, true);
         println!("  shared namespace {kind}: {}", out.status);
         assert_eq!(out.status.code(), Some(125), "{}", text(&out));
         assert!(

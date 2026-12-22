@@ -2,8 +2,7 @@
 //! over the mount without any capability, and unmounts when the jail ends.
 
 use std::ffi::OsString;
-use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Arc;
@@ -18,7 +17,7 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 use crate::args::{self, Own};
-use crate::handoff::{self, LAUNCHER_FD, PLAN_FD};
+use crate::handoff::{self, Launcher, PLAN_FD};
 use crate::input::Filter;
 use crate::mounts::{filter_mounted_here, mounted_here};
 use crate::owner::{Error, error};
@@ -137,6 +136,10 @@ impl Plan {
 /// Runs the plan and returns the status to exit with: the jail's, or 128 plus the stop signal,
 /// or [`INPUT_REFUSED`], or [`FILTER_DIED`], or [`LAUNCH_FAILED`].
 ///
+/// It starts nothing before it holds the launcher's lock itself, which it keeps to the end: with
+/// the launcher gone by then it holds none and starts nothing, and with the launcher gone later no
+/// other session starts beside it.
+///
 /// Capabilities are a thread's own, so the order matters: the filter starts from this process's
 /// one thread, which then drops every capability before any other thread exists. The signal
 /// handler is registered first, and the thread that reads it starts after the drop, as do the one
@@ -159,13 +162,18 @@ pub fn run(plan: &Plan) -> i32 {
         Ok(signals) => signals,
         Err(e) => return failed(error!("cannot watch signals: {e}")),
     };
+    let held = Launcher::new().and_then(|launcher| launcher.lock().map(|lock| (launcher, lock)));
+    let (launcher, _lock) = match held {
+        Ok(held) => held,
+        Err(e) => return failed(error!("no lock from the launcher: {e}")),
+    };
     let mut daemon = match spawn_filter(plan) {
         Ok(daemon) => daemon,
         Err(e) => return failed(e),
     };
     let started = drop_capabilities()
         .and_then(|()| watch_signals(signals, Arc::clone(&stop), Arc::clone(&jail_pid)))
-        .and_then(|()| watch_launcher())
+        .and_then(|()| watch_launcher(launcher))
         .and_then(|()| wait_ready(plan, &mut daemon, &stop));
     if let Err(e) = started {
         let _ = daemon.kill();
@@ -257,18 +265,13 @@ fn watch_signals(
         .map_err(|e| error!("cannot start the signal thread: {e}"))
 }
 
-/// Stops this half when the launcher ends, as a stop signal does. The namespace's bubblewrap ends
-/// with its parent, but only from the moment it asks the kernel to: a launcher that is killed
-/// before that leaves all of it running.
-fn watch_launcher() -> Result<(), Error> {
-    let path = format!("/proc/self/fd/{LAUNCHER_FD}");
-    let mut launcher =
-        File::open(&path).map_err(|e| error!("cannot watch the launcher at {path}: {e}"))?;
+/// Stops this half when the launcher ends, as a stop signal does. The kernel ends the namespace
+/// with its bubblewrap, and that one with the launcher, but each only from the moment it asked to.
+fn watch_launcher(launcher: Launcher) -> Result<(), Error> {
     std::thread::Builder::new()
         .name("launcher".into())
         .spawn(move || {
-            // Nothing is ever written there.
-            let _ = launcher.read(&mut [0]);
+            launcher.ended();
             let _ = kill_process(getpid(), Signal::TERM);
         })
         .map(|_| ())

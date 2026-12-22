@@ -2,11 +2,12 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{Read, Seek, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
 
-use super::{Outer, fill, nul_list, sealed};
+use super::{Launcher, Outer, fill, give_when_asked, nul_list, sealed};
 
 fn read_all(fd: std::os::fd::OwnedFd) -> Vec<u8> {
     let mut back = Vec::new();
@@ -109,11 +110,10 @@ fn the_options_and_the_plan_go_on_descriptors_and_only_the_program_on_the_comman
         &program,
         plan,
         &[("PATH", "/usr/bin:/bin".as_ref())],
-        memfd().into(),
-        memfd().into(),
     )
     .expect("a command");
-    let status = outer.spawn().expect("start").wait().expect("wait");
+    let lock = tempfile::tempfile().expect("a file");
+    let status = outer.spawn().expect("start").wait(&lock).expect("wait");
     assert!(status.success());
     let read = |what: &str| std::fs::read(dir.path().join(format!("recorded.{what}")));
     assert_eq!(
@@ -122,7 +122,7 @@ fn the_options_and_the_plan_go_on_descriptors_and_only_the_program_on_the_comman
     );
     assert_eq!(
         read("fd4").expect("fd 4"),
-        nul_list(&[&options[..], &["--sync-fd", "6"]].concat()).expect("list")
+        nul_list(&options).expect("list")
     );
     assert_eq!(read("fd3").expect("fd 3"), plan);
     assert_eq!(read("env").expect("env"), b"clean\n");
@@ -135,10 +135,51 @@ fn no_options_or_no_program_is_refused() {
     let program: Vec<OsString> = vec!["/usr/bin/launcher".into()];
     let bwrap = Path::new("/usr/bin/bwrap");
     let env = [("PATH", "/usr/bin".as_ref())];
-    let outer = |options: &[&str], program: &[OsString]| {
-        let (lock, launcher) = (memfd().into(), memfd().into());
-        Outer::new(bwrap, options, program, b"{}", &env, lock, launcher)
-    };
+    let outer =
+        |options: &[&str], program: &[OsString]| Outer::new(bwrap, options, program, b"{}", &env);
     assert!(outer(&[], &program).is_err());
     assert!(outer(&["--unshare-user"], &[]).is_err());
+}
+
+/// What is sent before it is asked for would be held by every process that has the socket, those of
+/// bubblewrap's that may wait for ever among them.
+#[test]
+fn the_lock_goes_only_to_one_that_asks_and_stays_with_it() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let at = dir.path().join("lock");
+    let open = || File::create(&at).expect("the lock's file");
+    // A process that another test starts holds what this one had until it runs.
+    let comes_free = || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        crate::inner::eventually(deadline, || open().try_lock().is_ok())
+    };
+    let lock = open();
+    lock.lock().expect("the lock");
+    let (launcher, inner) = UnixStream::pair().expect("a socket");
+    let gives = std::thread::spawn(move || {
+        give_when_asked(&launcher, &lock).expect("given");
+        // The launcher's end: its own copy goes, and the socket.
+    });
+    inner.set_nonblocking(true).expect("no wait");
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let early = (&inner)
+        .read(&mut [0])
+        .expect_err("sent before it was asked for");
+    assert_eq!(early.kind(), std::io::ErrorKind::WouldBlock);
+    inner.set_nonblocking(false).expect("a wait");
+
+    let inner = Launcher(inner);
+    let held = inner.lock().expect("the lock");
+    gives.join().expect("the launcher's side");
+    assert!(open().try_lock().is_err(), "free once the launcher ended");
+    inner.ended();
+    drop(held);
+    assert!(comes_free());
+}
+
+#[test]
+fn no_lock_comes_from_a_launcher_that_is_gone() {
+    let (launcher, inner) = UnixStream::pair().expect("a socket");
+    drop(launcher);
+    assert!(Launcher(inner).lock().is_err());
 }
