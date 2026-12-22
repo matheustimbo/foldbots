@@ -235,6 +235,7 @@ pub fn all() -> Vec<Fixture> {
                 devices: list(most_devices()),
             }),
         ),
+        // More ids than a removal names: the bound of the shape, see `DevicesRemoved`.
         reply(
             "rpl_devices_removed_bounds",
             &[LengthBounds],
@@ -311,6 +312,8 @@ pub fn all() -> Vec<Fixture> {
                 client_id: client("cl_phone"),
             }),
         ),
+        // Recorded under the rule withdrawn since, and frozen: it stands for the shape only, see
+        // `DevicesRemoved`.
         reply(
             "rpl_devices_removed",
             &[],

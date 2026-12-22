@@ -1227,7 +1227,7 @@ fn silent_peer() -> Sequence {
 /// The owner's laptop makes a link and a phone comes in by it. The phone makes one of its own,
 /// which the laptop hears end and does not know, and a tablet comes in by that. The laptop
 /// dismisses both notices, and leaves a second link open across a lost connection. Then it removes
-/// the phone, and the tablet goes with it.
+/// the phone, and the tablet stays and passes to the laptop.
 fn device_chain() -> Sequence {
     let time = |clock: &str| Timestamp(format!("2026-12-21T{clock}Z"));
     let autumn = |rest: &str| Timestamp(format!("2026-09-{rest}Z"));
@@ -1242,7 +1242,7 @@ fn device_chain() -> Sequence {
         noticed: true,
         added_by: None,
     };
-    // A second branch, which stays when the phone's goes. Its desktop is not used, and is forgotten:
+    // A second branch, as it was when the phone goes. Its desktop is not used, and is forgotten:
     // the frames of this run are of 07:45 on 21 December, 90 days and more than an hour after it was
     // last seen, and that is written at most once an hour.
     let desktop = Device {
@@ -1272,14 +1272,14 @@ fn device_chain() -> Sequence {
         noticed,
         added_by: Some(client("client_web_1")),
     };
-    let tablet = |noticed| Device {
+    let tablet = |noticed, author: &str| Device {
         client_id: client("client_tablet"),
         name: text("Chrome on Android"),
         added_at: time("07:45:00"),
         last_seen_at: time("07:45:00"),
         way: DeviceWay::Network,
         noticed,
-        added_by: Some(client("client_phone")),
+        added_by: Some(client(author)),
     };
     let state = |position, devices, open: Option<&str>| {
         let read = state_read(State {
@@ -1300,8 +1300,10 @@ fn device_chain() -> Sequence {
             ..read
         })
     };
+    let by_phone = |noticed| tablet(noticed, "client_phone");
+    let by_laptop = tablet(true, "client_web_1");
     let old = [laptop.clone(), desktop, reader("client_desktop")];
-    // The list with the devices the phone's branch has by then.
+    // The list with the devices added since.
     let with = |added: &[Device]| [&old[..], added].concat();
     let devices = |devices| {
         Event::DevicesChanged(DevicesChanged {
@@ -1354,11 +1356,11 @@ fn device_chain() -> Sequence {
         reply("make-2", made("link_2", "D")),
         // The phone makes a link of its own, which ends this one.
         receive(804, over("link_2", DeviceLinkEnding::Replaced)),
-        receive(805, devices(with(&[phone(true), tablet(false)]))),
+        receive(805, devices(with(&[phone(true), by_phone(false)]))),
         receive(806, over("link_3", used("client_tablet"))),
         send("notice-2", notice("client_tablet")),
         reply("notice-2", accepted(false)),
-        receive(807, devices(with(&[phone(true), tablet(true)]))),
+        receive(807, devices(with(&[phone(true), by_phone(true)]))),
         send("make-3", Command::MakeDeviceLink),
         reply("make-3", made("link_4", "E")),
         step("disconnect"),
@@ -1368,7 +1370,7 @@ fn device_chain() -> Sequence {
         send("state-2", Command::ReadState),
         reply(
             "state-2",
-            state(808, with(&[phone(true), tablet(true)]), Some("link_4")),
+            state(808, with(&[phone(true), by_phone(true)]), Some("link_4")),
         ),
         send(
             "end-1",
@@ -1388,20 +1390,24 @@ fn device_chain() -> Sequence {
         send("state-3", Command::ReadState),
         reply(
             "state-3",
-            state(809, with(&[phone(true), tablet(true)]), None),
+            state(809, with(&[phone(true), by_phone(true)]), None),
         ),
         send("remove-1", remove()),
         reply(
             "remove-1",
             Reply::DevicesRemoved(DevicesRemoved {
-                client_ids: list(vec![client("client_phone"), client("client_tablet")]),
+                client_ids: list(vec![client("client_phone")]),
             }),
         ),
-        receive(810, devices(with(&[]))),
+        // What the phone authorised passes to its own author.
+        receive(810, devices(with(std::slice::from_ref(&by_laptop)))),
         send("remove-2", remove()),
         reply("remove-2", accepted(true)),
-        // The desktop was not used for 90 days. What it authorised passes to its own author.
-        receive(811, devices(vec![laptop, reader("client_web_1")])),
+        // The desktop was not used for 90 days. What it authorised passes to its own author too.
+        receive(
+            811,
+            devices(vec![laptop, reader("client_web_1"), by_laptop]),
+        ),
     ];
     let left = json!([
         {
@@ -1417,6 +1423,15 @@ fn device_chain() -> Sequence {
             "name": "Firefox on Android",
             "addedAt": "2026-09-02T09:00:00Z",
             "lastSeenAt": "2026-12-21T06:30:00Z",
+            "way": "network",
+            "noticed": true,
+            "addedBy": "client_web_1",
+        },
+        {
+            "clientId": "client_tablet",
+            "name": "Chrome on Android",
+            "addedAt": "2026-12-21T07:45:00Z",
+            "lastSeenAt": "2026-12-21T07:45:00Z",
             "way": "network",
             "noticed": true,
             "addedBy": "client_web_1",
@@ -1463,7 +1478,7 @@ fn device_chain() -> Sequence {
     });
     sequence(
         "device_chain",
-        "A device makes a link and a second one comes in by it. The second makes a link of its own, and a third comes in by that. The first dismisses their notices, loses its connection with a link open, ends that link, and loses another to a service that starts again. It removes the second, and the third goes with it. Another branch stays. Its first device is not used for 90 days and is forgotten, and the one it authorised passes to the first of all.",
+        "A device makes a link and a second one comes in by it. The second makes a link of its own, and a third comes in by that. The first dismisses their notices, loses its connection with a link open, ends that link, and loses another to a service that starts again. It removes the second, and the third stays and passes to the first. In another branch, a device is not used for 90 days and is forgotten, and the one it authorised passes to the first too.",
         steps,
         Some(expected),
     )

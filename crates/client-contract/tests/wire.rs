@@ -478,24 +478,25 @@ fn an_approval_carries_the_token_of_a_read() {
     );
     let shortest = &token[..22];
     let longest = "A-_z".repeat(32);
-    for good in [shortest, longest.as_str()] {
+    for (i, good) in [shortest, longest.as_str()].into_iter().enumerate() {
         let taken = answer(&format!(
             r#"{{"answer":"approveOnce","approvalToken":"{good}"}}"#
         ));
-        assert!(taken.is_ok(), "{good}: {taken:?}");
+        assert!(taken.is_ok(), "good token {i}: {taken:?}");
     }
     let too_long = "A".repeat(129);
-    for bad in [
+    let bad = [
         &token[..21],
         too_long.as_str(),
         "Qm90UmVxdWVzdFRva2VuMDAx=",
         "Qm90UmVxdWVzdFRva2VuMDA+",
         "Qm90UmVxdWVzdFRva2VuMDAé",
-    ] {
+    ];
+    for (i, bad) in bad.into_iter().enumerate() {
         let refused = answer(&format!(
             r#"{{"answer":"approveOnce","approvalToken":"{bad}"}}"#
         ));
-        assert!(refused.is_err(), "{bad} was taken");
+        assert!(refused.is_err(), "bad token {i} was taken");
     }
 }
 
