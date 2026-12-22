@@ -307,5 +307,5 @@ async fn a_client_in_another_language_runs_end_to_end() {
     let said = String::from_utf8_lossy(&out.stdout);
     print!("{said}");
     let summary: Value = serde_json::from_str(said.lines().last().expect("a line")).expect("json");
-    assert_eq!(summary["passed"], 8, "{said}");
+    assert_eq!(summary["passed"], 11, "{said}");
 }

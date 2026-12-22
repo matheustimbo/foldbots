@@ -7,6 +7,7 @@ use central::engine::Report;
 use central::{Clock, Limits, Options, ServeError, Store, Timing, serve};
 use client_contract::bounds::FRAME_BYTES_MAX;
 use client_contract::*;
+use futures_util::{SinkExt, StreamExt};
 use std::time::{Duration, Instant};
 use support::client::*;
 use support::*;
@@ -128,9 +129,83 @@ async fn a_page_of_another_origin_and_a_client_without_a_key_are_turned_away() {
     headers.append("origin", "http://evil.example".parse().expect("ok"));
     let refused = tokio_tungstenite::connect_async(request).await;
     assert_eq!(status(refused), StatusCode::FORBIDDEN);
+    assert_eq!(world.connected(), 0);
 
     open(addr, Some(&good), Some(ORIGIN)).await.expect("let in");
     open(addr, Some(&good), None).await.expect("let in");
+}
+
+/// The origin is judged before any place: a page of another one is refused over HTTP whether or
+/// not there is room, learns nothing of that, and takes no place of a client's, nor one of those
+/// that tell a client why it is refused.
+#[tokio::test]
+async fn a_page_of_another_origin_takes_no_place_and_learns_nothing_of_them() {
+    let world = limited(Limits {
+        refusals: 1,
+        connections: 1,
+        ..Limits::default()
+    })
+    .await;
+    let good = protocols("web");
+    let evil = async || {
+        let refused = open(world.addr(), Some(&good), Some("http://evil.example")).await;
+        status(refused)
+    };
+    for _ in 0..20 {
+        assert_eq!(evil().await, StatusCode::FORBIDDEN, "with room");
+    }
+    // They took none: there is one seat, and one place to say that there is no other.
+    let mut web = world.client("web").await;
+    assert_eq!(evil().await, StatusCode::FORBIDDEN, "with every seat taken");
+    let mut told = world.stranger("b").await;
+    assert_eq!(evil().await, StatusCode::FORBIDDEN, "with no place left");
+    let third = open(world.addr(), Some(&protocols("c")), None).await;
+    assert_eq!(status(third), StatusCode::SERVICE_UNAVAILABLE);
+    let full = Some((1013, "tooManyConnections".to_owned()));
+    assert_eq!(told.closed().await, full);
+    served(&mut web).await;
+}
+
+/// The service reads on after it refused a connection, so that its reason is not lost. It reads
+/// only so much, and no longer than it runs.
+#[tokio::test]
+async fn a_refused_connection_is_read_for_little_and_not_past_the_end_of_the_service() {
+    let mut world = limited(Limits {
+        connections: 1,
+        ..Limits::default()
+    })
+    .await;
+    let web = world.client("web").await;
+    let refused = async || {
+        let upgraded = TcpStream::connect(world.addr()).await.expect("connected");
+        let mut request = format!("ws://{}/", world.addr())
+            .into_client_request()
+            .expect("ok");
+        let key = protocols("other").parse().expect("ok");
+        request.headers_mut().insert("sec-websocket-protocol", key);
+        let (socket, _) = soon(tokio_tungstenite::client_async(request, upgraded))
+            .await
+            .expect("upgraded");
+        socket.into_inner()
+    };
+    // One that writes on is closed long before the time it may take to hang up.
+    let mut floods = refused().await;
+    let began = Instant::now();
+    let piece = [0; 16 << 10];
+    let mut wrote = 0;
+    while floods.write_all(&piece).await.is_ok() {
+        wrote += piece.len();
+        assert!(wrote < 64 << 20, "it reads without end");
+    }
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(1), "{took:?}, {wrote} bytes");
+    // One that says nothing holds no stop up.
+    let _quiet = refused().await;
+    drop(web);
+    let began = Instant::now();
+    world.stop().await;
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(1), "the stop took {took:?}");
 }
 
 #[tokio::test]
@@ -227,26 +302,83 @@ async fn one_client_and_all_together_hold_only_so_many_connections() {
         ..Limits::default()
     })
     .await;
-    let addr = world.addr();
     let one = world.client("web").await;
     let _two = world.client("web").await;
-    let third = open(addr, Some(&protocols("web")), None).await;
-    assert_eq!(status(third), StatusCode::SERVICE_UNAVAILABLE);
+    let full = Some((1013, "tooManyConnections".to_owned()));
+    let mut third = world.stranger("web").await;
+    assert_eq!(third.closed().await, full);
     let _others = [
         world.client("a").await,
         world.client("b").await,
         world.client("c").await,
     ];
-    let sixth = open(addr, Some(&protocols("d")), None).await;
-    assert_eq!(status(sixth), StatusCode::SERVICE_UNAVAILABLE);
+    let mut sixth = world.stranger("d").await;
+    assert_eq!(sixth.closed().await, full);
     // A seat is free again once its connection is gone.
     drop(one);
     soon(async {
-        while open(addr, Some(&protocols("web")), None).await.is_err() {
+        loop {
+            // One that is refused may break before its reason arrives: it then has no reply.
+            let mut again = world.stranger("web").await;
+            let hello = serde_json::to_string(&envelope(Command::Hello(Hello {
+                contract_version: CONTRACT_VERSION,
+            })));
+            again.try_send(hello.expect("json")).await.ok();
+            if again.next().await.is_ok() {
+                return;
+            }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await;
+}
+
+// ---------- silence ----------
+
+#[tokio::test]
+async fn a_client_that_went_silent_is_given_up_and_told_so() {
+    let timing = Timing {
+        ping_after: Duration::from_millis(50),
+        give_up_after: Duration::from_millis(50),
+        ..Timing::default()
+    };
+    let world = World::with(seed(), Limits::default(), timing).await;
+    // It does not read, so its library answers no ping.
+    let mut gone = world.client("web").await;
+    until("it is given up", || world.connected() == 0).await;
+    assert_eq!(gone.closed().await, Some((1008, "silent".into())));
+}
+
+/// A page in the background, or a client of version 2, sends nothing of its own for hours. Its
+/// WebSocket library answers for it.
+#[tokio::test]
+async fn a_client_that_only_answers_pings_is_never_given_up() {
+    let timing = Timing {
+        ping_after: Duration::from_millis(50),
+        // Long enough for its answer, however busy the machine.
+        give_up_after: Duration::from_secs(10),
+        ..Timing::default()
+    };
+    let world = World::with(seed(), Limits::default(), timing).await;
+    let socket = open(world.addr(), Some(&protocols("web")), None).await;
+    let mut socket = socket.expect("let in");
+    let hello = envelope(Command::Hello(Hello {
+        contract_version: 2,
+    }));
+    let hello = serde_json::to_string(&hello).expect("json");
+    socket.send(Ws::text(hello)).await.expect("sent");
+    let mut pings = 0;
+    // Each ping waits for the answer to the one before it.
+    while pings < 5 {
+        match soon(socket.next()).await {
+            Some(Ok(Ws::Ping(_))) => pings += 1,
+            Some(Ok(Ws::Text(_))) => {}
+            other => panic!("not a ping: {other:?}"),
+        }
+    }
+    assert_eq!(world.connected(), 1);
+    let mut client = Client::over(socket);
+    served(&mut client).await;
 }
 
 #[tokio::test]

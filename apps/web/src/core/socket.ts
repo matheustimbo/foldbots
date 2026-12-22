@@ -1,5 +1,6 @@
 // The transport to a real service: a WebSocket, one frame of the contract per text message. The
-// contract does not say how a client says who it is. The service takes a key as a subprotocol.
+// client says who it is with its key, as a subprotocol.
+import { CLIENT_KEY_PREFIX, SUBPROTOCOL } from "@foldbots/client-contract";
 import type { Transport } from "./transport.ts";
 
 /** A normal end (RFC 6455, 7.4.1): the only code a page may give besides its own. */
@@ -8,7 +9,7 @@ const NORMAL = 1000;
 export const webSocketTransport = (address: string, key: string): Transport => ({
   connect: (handlers, signal) =>
     new Promise((resolve, reject) => {
-      const socket = new WebSocket(address, ["foldbots", `foldbots.key.${key}`]);
+      const socket = new WebSocket(address, [SUBPROTOCOL, `${CLIENT_KEY_PREFIX}${key}`]);
       /** This side ended it, or it already told of its end. */
       let over = false;
       const end = (reason: string) => {

@@ -5,7 +5,7 @@ import { botById, type ClientState } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
 import { Avatar } from "./Avatar.tsx";
 import { channelName, directBot } from "./channels.ts";
-import { Said } from "./text.tsx";
+import { BotName, Said } from "./text.tsx";
 import { clockTime } from "./time.ts";
 import { activityText } from "./words.ts";
 
@@ -26,7 +26,7 @@ export function ChannelPanel({ state, channel }: { state: ClientState; channel: 
               <li key={botId}>
                 <Avatar bot={member} size={48} />
                 <span className="recent-row-text">
-                  <Said className="fb-text-row-name ellipsis">{member.name}</Said>
+                  <BotName bot={member} className="fb-text-row-name ellipsis" />
                   <span className="fb-text-preview muted">{activityText(member.activity)}</span>
                 </span>
               </li>
@@ -43,9 +43,7 @@ function BotPanel({ state, channel, bot }: { state: ClientState; channel: Channe
   return (
     <aside className="bot-panel" aria-label={t.bot.details(bot.name)}>
       <Avatar bot={bot} size={150} />
-      <Said as="h2" className="fb-text-bot-title">
-        {bot.name}
-      </Said>
+      <BotName bot={bot} as="h2" className="fb-text-bot-title" />
       <Said as="p" className="fb-text-preview support">
         {bot.role}
       </Said>

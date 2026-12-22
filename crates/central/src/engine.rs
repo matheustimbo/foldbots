@@ -179,6 +179,18 @@ pub struct Asked {
     /// The answers the engine takes that stop or skip it. At least one, so every client has an
     /// answer it can give.
     pub refusals: Vec<Refusal>,
+    /// The option the bot recommends, where it asks questions. On anything else, or when it names
+    /// no option of the request, the service drops it and takes the request without it.
+    pub recommended: Option<Recommended>,
+}
+
+/// One option of one question.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recommended {
+    /// The question's place in the list, from 0.
+    pub question: usize,
+    /// The option's label.
+    pub option: RawText,
 }
 
 /// What a bot asks. What the service calls a fact in the contract (a command line, a path) must
@@ -266,8 +278,8 @@ pub enum Refused {
     #[error("a value the service does not know")]
     Invalid,
     /// The space holds as many bytes as it may, so the service takes no more text and no new
-    /// request. A message being written ends as failed. Room comes back only when someone raises
-    /// the bound: the service deletes nothing on its own.
+    /// request. A message being written ends as failed. The owner's messages are refused too. Room
+    /// comes back when someone raises the bound: the service deletes no message on its own.
     #[error("the space is full")]
     Full,
     /// The service could not record it, or is stopping. The same report can be sent again.

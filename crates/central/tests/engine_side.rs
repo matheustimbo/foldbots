@@ -23,6 +23,26 @@ fn finished(message: &str) -> Report {
     }
 }
 
+/// The state and reason the newest message ended with, as a page says and as the event said.
+async fn how_it_ended(client: &mut Client) -> (MessageState, Option<FailureReason>) {
+    let message = last_message(client).await;
+    let told = client.frames.iter().rev().find_map(|f| match f {
+        ServiceFrame::Event(e) => match &e.event {
+            Event::MessageFailed(f) if f.message_id == message.message_id => Some(f.reason.clone()),
+            _ => None,
+        },
+        ServiceFrame::Reply(_) => None,
+    });
+    if let Some(told) = told {
+        assert_eq!(told, message.failure);
+    }
+    (message.state, message.failure)
+}
+
+fn failed_as(reason: FailureReason) -> (MessageState, Option<FailureReason>) {
+    (MessageState::Failed, Some(reason))
+}
+
 async fn last_message(client: &mut Client) -> Message {
     let page = client.page("ch_bento", None).await;
     page.messages.last().expect("a message").clone()
@@ -121,7 +141,8 @@ async fn a_text_longer_than_a_message_goes_on_in_the_next_one() {
     let too_long = "x".repeat(3 * MESSAGE_TEXT_MAX + 1);
     let refused = world.report(piece_of("b", 0, too_long.as_str())).await;
     assert_eq!(refused, Err(Refused::Unshowable));
-    assert_eq!(last_message(&mut client).await.state, MessageState::Failed);
+    let ended = how_it_ended(&mut client).await;
+    assert_eq!(ended, failed_as(FailureReason::TooLong));
     let late = world.report(finished("b")).await;
     assert_eq!(late, Err(Refused::Ended));
 }
@@ -141,6 +162,9 @@ async fn a_restart_ends_what_was_being_written_and_pauses_the_bot() {
     let states: Vec<_> = page.messages.iter().map(|m| m.state.clone()).collect();
     use MessageState::{Complete, Failed};
     assert_eq!(states, [Complete, Failed, Complete]);
+    let reasons: Vec<_> = page.messages.iter().map(|m| m.failure.clone()).collect();
+    let restarted = Some(FailureReason::ServiceRestarted);
+    assert_eq!(reasons, [None, restarted, None]);
     assert_eq!(page.messages[1].text.as_str(), "Half a");
     let state = client.state().await;
     assert_eq!(state.bots[0].activity, BotActivity::Paused);
@@ -169,6 +193,18 @@ async fn a_bot_that_goes_silent_in_a_message_fails_it() {
         _ => None,
     });
     assert_eq!(length.await, 12);
+    let ended = how_it_ended(&mut client).await;
+    assert_eq!(ended, failed_as(FailureReason::Silent));
+}
+
+#[tokio::test]
+async fn a_bot_that_stops_in_a_message_fails_it() {
+    let world = World::new().await;
+    let mut client = world.client("web").await;
+    world.wrote("a", 0, "Let me").await;
+    world.report(failed("a")).await.expect("taken");
+    let ended = how_it_ended(&mut client).await;
+    assert_eq!(ended, failed_as(FailureReason::Stopped));
 }
 
 #[tokio::test]
@@ -237,6 +273,7 @@ async fn a_bot_that_writes_without_end_fills_the_space_and_no_more() {
     };
     let mut world = World::with(seed(), limits, Timing::default()).await;
     let mut client = world.client("web").await;
+    assert_eq!(client.state().await.space_full, Some(false));
     world.asks(push_request("before")).await;
     let piece = "x".repeat(MESSAGE_TEXT_MAX);
     world.wrote("open", 0, "Let me").await;
@@ -253,14 +290,22 @@ async fn a_bot_that_writes_without_end_fills_the_space_and_no_more() {
     assert_eq!(why, Refused::Full);
     println!("full after {count} messages of {MESSAGE_TEXT_MAX} characters");
 
+    // Every client hears of it once, before anything was refused for it.
+    let told = client.event(|e| match e {
+        Event::SpaceFullChanged(c) => Some(c.full),
+        _ => None,
+    });
+    assert!(told.await);
+    assert_eq!(client.state().await.space_full, Some(true));
+
     // The message that was being written ends as failed, and what it had stays.
     let more = world.report(piece_of("open", 6, " think")).await;
     assert_eq!(more, Err(Refused::Full));
     let failed = client.event(|e| match e {
-        Event::MessageFailed(f) => Some(f.length),
+        Event::MessageFailed(f) => Some((f.length, f.reason.clone())),
         _ => None,
     });
-    assert_eq!(failed.await, 6);
+    assert_eq!(failed.await, (6, Some(FailureReason::SpaceFull)));
     assert_eq!(world.report(finished("open")).await, Err(Refused::Ended));
     let ask = Report::Asked(Box::new(push_request("after")));
     assert_eq!(world.report(ask).await, Err(Refused::Full));
@@ -270,12 +315,10 @@ async fn a_bot_that_writes_without_end_fills_the_space_and_no_more() {
     let done = Report::Activity(BotActivity::Done);
     world.report(done).await.expect("taken");
 
-    // The owner still reads, answers and writes.
+    // The owner still reads and answers.
     let state = client.state().await;
     let no = answer(&state.requests[0].request_id, RequestReply::Deny);
     assert_eq!(client.ask(no).await, ACCEPTED);
-    assert_eq!(client.ask(post("ch_bento", "Stop")).await, ACCEPTED);
-    assert_eq!(last_message(&mut client).await.text.as_str(), "Stop");
 
     // One report may go past the bound, and no more than that.
     world.stop().await;
@@ -283,6 +326,145 @@ async fn a_bot_that_writes_without_end_fills_the_space_and_no_more() {
     world.limits.stored_bytes = 2 * most;
     world.start().await;
     world.wrote("later", 0, "Room again").await;
+    let mut client = world.client("web").await;
+    assert_eq!(client.state().await.space_full, Some(false));
+}
+
+/// What a client heard about the space, in order.
+fn told_full(client: &Client) -> Vec<bool> {
+    let told = client.frames.iter().filter_map(|frame| match frame {
+        ServiceFrame::Event(e) => match &e.event {
+            Event::SpaceFullChanged(c) => Some(c.full),
+            _ => None,
+        },
+        ServiceFrame::Reply(_) => None,
+    });
+    told.collect()
+}
+
+const FULL: Reply = Reply::CommandRejected(CommandRejected {
+    reason: CommandRejection::SpaceFull,
+});
+
+#[tokio::test]
+async fn a_full_space_refuses_the_owner_as_it_does_a_bot_and_does_the_rest() {
+    let limits = Limits {
+        stored_bytes: 1 << 20,
+        ..Limits::default()
+    };
+    let world = World::with(seed(), limits, Timing::default()).await;
+    let mut client = world.client("web").await;
+    world.asks(push_request("before")).await;
+    world.wrote("m", 0, "Done").await;
+    world.finished("m").await;
+    let long = "x".repeat(MESSAGE_TEXT_MAX);
+    let mut posts = 0;
+    while told_full(&client).is_empty() {
+        assert_eq!(client.ask(post("ch_bento", &long)).await, ACCEPTED);
+        posts += 1;
+        assert!(posts < 100, "it never filled");
+    }
+    // Every message is refused from then on, a short one too, and nothing of it is kept.
+    assert_eq!(client.ask(post("ch_bento", &long)).await, FULL);
+    assert_eq!(client.ask(post("ch_bento", "Stop")).await, FULL);
+    assert_eq!(last_message(&mut client).await.text.as_str(), long);
+    assert_eq!(world.hand.wait(posts).await.len(), posts);
+    let refused = world.report(piece_of("a", 0, "Let me")).await;
+    assert_eq!(refused, Err(Refused::Full));
+    assert_eq!(told_full(&client), [true]);
+
+    // What adds no text goes on: the owner answers a bot and reads what it wrote.
+    let state = client.state().await;
+    let no = answer(&state.requests[0].request_id, RequestReply::Deny);
+    assert_eq!(client.ask(no).await, ACCEPTED);
+    let newest = last_message(&mut client).await.message_id;
+    let read = Command::MarkRead(MarkRead {
+        channel_id: ch("ch_bento"),
+        up_to: newest,
+    });
+    assert_eq!(client.ask(read).await, ACCEPTED);
+    assert_eq!(client.state().await.channels[0].unread, 0);
+}
+
+/// A request leaves most of what it took when it ends. At the bound that would fill the space and
+/// make room by turns, at each request, without the margin.
+#[tokio::test]
+async fn a_space_at_its_bound_does_not_fill_and_make_room_by_turns() {
+    let limits = Limits {
+        stored_bytes: 4 << 20,
+        reports_per_second: 100_000,
+        frames_per_second: 100_000,
+        ..Limits::default()
+    };
+    let world = World::with(seed(), limits, Timing::default()).await;
+    let mut client = world.client("web").await;
+    let piece = "x".repeat(4_000);
+    let (mut after, mut refused) = (0, 0);
+    for n in 0..1_000 {
+        let name = format!("r{n}");
+        let asked = Asked {
+            ask: Ask::ReadFiles {
+                paths: vec!["/a".repeat(2_000).into(); 8],
+            },
+            ..push_request(&name)
+        };
+        match world.report(Report::Asked(Box::new(asked))).await {
+            Ok(()) => {
+                let withdrawn = Report::RequestEnded {
+                    request: key(&name),
+                    how: Ended::Withdrawn,
+                };
+                world.report(withdrawn).await.expect("taken");
+            }
+            Err(why) => {
+                assert_eq!(why, Refused::Full);
+                refused += 1;
+            }
+        }
+        client.state().await;
+        if told_full(&client).is_empty() {
+            world.wrote(&name, 0, &piece).await;
+            world.finished(&name).await;
+            continue;
+        }
+        after += 1;
+        if after == 60 {
+            break;
+        }
+    }
+    assert_eq!(told_full(&client), [true]);
+    assert_eq!((after, refused), (60, 59));
+}
+
+/// What waits for an engine that is down is in the store too. Once it is back, the space has room
+/// by itself, with no message and no report to find that out.
+#[tokio::test]
+async fn a_space_that_has_room_again_says_so_by_itself() {
+    let limits = Limits {
+        stored_bytes: 1 << 20,
+        ..Limits::default()
+    };
+    let timing = Timing {
+        tick: Duration::from_millis(20),
+        retry: Duration::from_millis(5),
+        ..Timing::default()
+    };
+    let world = World::with(seed(), limits, timing).await;
+    let mut client = world.client("web").await;
+    world.hand.down(true);
+    let long = "x".repeat(MESSAGE_TEXT_MAX);
+    while told_full(&client).is_empty() {
+        assert_eq!(client.ask(post("ch_bento", &long)).await, ACCEPTED);
+    }
+    assert_eq!(client.ask(post("ch_bento", "Stop")).await, FULL);
+    world.hand.down(false);
+    let room = client.event(|e| match e {
+        Event::SpaceFullChanged(c) if !c.full => Some(()),
+        _ => None,
+    });
+    room.await;
+    assert_eq!(client.state().await.space_full, Some(false));
+    assert_eq!(client.ask(post("ch_bento", "Stop")).await, ACCEPTED);
 }
 
 #[tokio::test]
@@ -342,8 +524,9 @@ async fn text_no_client_could_read_fails_its_message_and_none_sees_it() {
         let page = client.page("ch_bento", None).await;
         assert_eq!(page.messages.len(), before + 1);
         let message = page.messages.last().expect("a message");
-        assert_eq!(message.state, MessageState::Failed);
         assert_eq!(message.text.as_str(), "good");
+        let ended = how_it_ended(&mut client).await;
+        assert_eq!(ended, failed_as(FailureReason::Unreadable));
     }
 }
 
@@ -768,6 +951,136 @@ async fn a_request_at_every_bound_is_shown_whole() {
             }
             other => panic!("not asked: {other:?}"),
         }
+    }
+}
+
+/// The mark is a bot's word on which answer to give. It reaches the owner only where the answer can
+/// be taken back, and only on an option that is there.
+#[tokio::test]
+async fn a_bot_recommends_an_option_of_a_question_and_nothing_that_cannot_be_undone() {
+    let world = World::new().await;
+    let mut client = world.client("web").await;
+    let question = |labels: &[&str]| AskedQuestion {
+        header: "h".into(),
+        prompt: "p".into(),
+        options: labels.iter().map(|l| ((*l).into(), "".into())).collect(),
+        multiple: false,
+        own_words: true,
+        required: false,
+    };
+    let questions = || Ask::Questions(vec![question(&["a"]), question(&["b", "c"])]);
+    let app = |action: &str| (Some("Mail".into()), action.into());
+    let mark = |question, option: &str| Recommended {
+        question,
+        option: option.into(),
+    };
+    let kept = Recommendation {
+        question: 1,
+        option: text("c"),
+    };
+    let cases = [
+        ("kept", questions(), mark(1, "c"), Some(kept)),
+        ("other question", questions(), mark(0, "c"), None),
+        ("no question", questions(), mark(2, "c"), None),
+        ("no option", questions(), mark(1, "C"), None),
+        ("run", push_request("r").ask, mark(0, "a"), None),
+        (
+            "read",
+            Ask::ReadFiles {
+                paths: vec!["/a".into()],
+            },
+            mark(0, "/a"),
+            None,
+        ),
+        (
+            "change",
+            Ask::ChangeFiles {
+                files: vec![AskedChange {
+                    path: "/a".into(),
+                    added: 1,
+                    removed: 1,
+                }],
+            },
+            mark(0, "/a"),
+            None,
+        ),
+        (
+            "permission",
+            Ask::AppPermission {
+                app: app("").0,
+                action: app("send").1,
+            },
+            mark(0, "send"),
+            None,
+        ),
+        (
+            "access",
+            Ask::AppAccess {
+                app: app("").0,
+                action: app("read").1,
+            },
+            mark(0, "read"),
+            None,
+        ),
+    ];
+    for (n, (name, ask, recommended, expected)) in cases.into_iter().enumerate() {
+        let approval = match ask {
+            Ask::Questions(_) => Approval::Reply,
+            _ => Approval::ApproveOnce,
+        };
+        let request = format!("r{n}");
+        let asked = Asked {
+            ask,
+            approvals: vec![approval],
+            recommended: Some(recommended),
+            ..push_request(&request)
+        };
+        world.asks(asked).await;
+        let state = client.state().await;
+        let id = state.requests[0].request_id.clone();
+        let read = client.read_request(&id).await;
+        assert_eq!(read.request.recommended, expected, "{name}");
+        // One at a time: a bot has only so many open.
+        world
+            .report(Report::RequestEnded {
+                request: key(&request),
+                how: Ended::Withdrawn,
+            })
+            .await
+            .expect("taken");
+    }
+}
+
+/// The owner's word for what a bot does reaches the clients as written, and two bots may share it.
+#[tokio::test]
+async fn a_bots_job_is_in_the_state_and_is_one_short_line() {
+    let with = |jobs: [Option<&str>; 2]| {
+        let mut seed = seed();
+        for (bot, job) in seed.bots.iter_mut().zip(jobs) {
+            bot.job = job.map(text);
+        }
+        seed
+    };
+    let start = |seed| World::with(seed, Limits::default(), Timing::default());
+    for jobs in [[Some("<b>Convites</b>"); 2], [None, Some("Convites")]] {
+        let mut world = start(with(jobs)).await;
+        for _ in 0..2 {
+            let state = world.client("web").await.state().await;
+            let found: Vec<_> = state.bots.iter().map(|b| b.job.as_deref()).collect();
+            assert_eq!(found, jobs);
+            world.stop().await;
+            world.start().await;
+        }
+    }
+    for bad in ["", " ", "\u{85}", "a\nb", "a\r", "a\u{2028}b", "a\u{b}b"] {
+        let dir = tempfile::tempdir().expect("a scratch folder");
+        let store = dir.path().join("store/central.db");
+        let mut store = central::Store::open(&store, central::Clock::system()).expect("a store");
+        let refused = store.seed(&with([None, Some(bad)]));
+        assert!(
+            matches!(refused, Err(central::StoreError::BadSeed(_))),
+            "{bad:?}"
+        );
     }
 }
 

@@ -2,12 +2,13 @@
 //! `write` records each under `sequences/<name>.json`, and TypeScript and Dart replay them
 //! (`packages/client-contract-ts/check/replay.ts`, `packages/client-contract-dart/tool/replay.dart`).
 //!
-//! A run is a list of steps: `connect`, `disconnect`, `send` (a command envelope) and `receive`
-//! (a frame from the service: an event or a reply). Every run keeps the ordering rule of
+//! A run is a list of steps: `connect`, `disconnect`, `send` (a command envelope), `receive`
+//! (a frame from the service: an event or a reply), and `silence` (`ms` milliseconds in which
+//! nothing arrives). Every other step takes no time. Every run keeps the ordering rule of
 //! [`EventEnvelope`], which a test checks.
 //!
-//! The expected state of `reconnect_mid_stream` is written out by hand, from the rules, and
-//! [`replay`] here must reach it too. The other runs take their expected state from [`replay`].
+//! The expected state of every run but `lost_piece` is written out by hand, from the rules, and
+//! [`replay`] here must reach it too. `lost_piece` takes its expected state from [`replay`].
 //! So each of the three replays is checked against a state no replay wrote, and against Rust.
 //!
 //! The replayed state holds what the rules decide:
@@ -21,11 +22,19 @@
 //! - `bots`: each bot's activity, as its wire value.
 //! - `channels`: each channel's unread count, read marker, the id of its `lastMessage`, and the
 //!   history it holds (null until a page arrives, and again after a `stateRead`), each message
-//!   with its text and state. An older page goes in front of its anchor, the `before` it was
+//!   with its text, its state, and its `failure` (null when it carries none). An older page goes in front of its anchor, the `before` it was
 //!   asked with, in place of whatever the client held before it; when the client no longer holds
 //!   the anchor, the page is dropped.
-//! - `requests`: the open requests, oldest first, each with the kind of its detail once a
-//!   `requestRead` brought it, null before.
+//!   Each channel's `ended` holds the requests that no longer wait, the one opened first first:
+//!   null until a page of them arrives, and again after a `stateRead`. Its newest page replaces
+//!   them, an older one goes in front of its anchor like a page of messages, and an open request
+//!   that is resolved joins them, before the first one opened later. One opened before all of
+//!   them does not join while the page says that older ones exist: it comes with their page.
+//! - `requests`: the open requests, oldest first, each with its kind and its place (null when the
+//!   service gave none), and the kind of its detail once a `requestRead` brought it, null before.
+//! - `spaceFull`: whether the space is full, null while no service said.
+//! - `liveness`: how many pings fell due, and how many connections the client gave up, by the
+//!   rule on [`PING_AFTER_MS`].
 //! - `away`: the notice's `since` and whether it is dismissed, or null.
 //! - `commands`: the outcome of each command by its id: `answered` for a read, `accepted`,
 //!   `alreadyApplied`, or `rejected <reason>`. A later reply to a resend replaces it.
@@ -46,6 +55,10 @@ pub fn all() -> Vec<Sequence> {
         lost_piece(),
         approve_with_token(),
         older_page_after_state(),
+        failed_message(),
+        request_place(),
+        ended_older_than_page(),
+        silent_peer(),
     ]
 }
 
@@ -89,6 +102,7 @@ fn bot(id: &str, name: &str, activity: BotActivity) -> Bot {
         bot_id: BotId(id.into()),
         name: text(name),
         role: text("Keeps the release green"),
+        job: None,
         look: Look {
             shape: Shape::Cat,
             color: BotColor::Peach,
@@ -122,6 +136,10 @@ struct State {
 }
 
 fn state_read(s: State) -> Reply {
+    state_read_with(s, false)
+}
+
+fn state_read_with(s: State, space_full: bool) -> Reply {
     Reply::StateRead(StateRead {
         position: Uint64(s.position),
         space: SpaceProfile { name: text("Lume") },
@@ -137,6 +155,7 @@ fn state_read(s: State) -> Reply {
         }]),
         requests: list(s.requests),
         away: s.away,
+        space_full: Some(space_full),
     })
 }
 
@@ -191,7 +210,7 @@ fn rejected(reason: CommandRejection) -> Reply {
 fn welcome() -> Reply {
     Reply::Welcome(Welcome {
         contract_version: CONTRACT_VERSION,
-        oldest_contract_version: CONTRACT_VERSION,
+        oldest_contract_version: 2,
         client_id: ClientId("client_web_1".into()),
     })
 }
@@ -202,20 +221,29 @@ fn hello() -> Command {
     })
 }
 
+/// A request to run a command, asked after a message.
+fn run_command(id: &str, minute: u32, after: Option<&str>) -> RequestSummary {
+    RequestSummary {
+        request_id: BotRequestId(id.into()),
+        bot_id: bento(),
+        channel_id: ch(),
+        opened_at: Timestamp(format!("2026-12-21T07:{minute:02}:00Z")),
+        title: text("May I run this command?"),
+        summary: ClaimedSummary("May I push the HEIC fix?".into()),
+        kind: Some(RequestKind::RunCommand),
+        place: Some(RequestPlace {
+            after: after.map(|m| MessageId(m.into())),
+        }),
+    }
+}
+
 /// Connect, read the state and the newest page, follow; lose the connection while a bot writes a
 /// message; connect again, read again, follow. A piece of the message arrives before the page
 /// that holds it, and one after, on top of it. An answer comes too late, a command meets a busy
 /// service and is sent again, and an event about a bot the client does not hold makes it read
 /// the state a second time on the same connection.
 fn reconnect_mid_stream() -> Sequence {
-    let request = RequestSummary {
-        request_id: BotRequestId("req_run".into()),
-        bot_id: bento(),
-        channel_id: ch(),
-        opened_at: Timestamp("2026-12-21T07:44:00Z".into()),
-        title: text("May I run this command?"),
-        summary: ClaimedSummary("May I push the HEIC fix?".into()),
-    };
+    let request = run_command("req_run", 44, Some("m_2"));
     let away = AwayNotice {
         since: Timestamp("2026-12-20T23:10:00Z".into()),
         counts: list(vec![AwayCount {
@@ -394,9 +422,11 @@ fn reconnect_mid_stream() -> Sequence {
         "stale": [],
         "bots": { "bot_bento": "idle", "bot_lola": "done" },
         "channels": {
-            "ch_bento": { "unread": 0, "readUpTo": "m_2", "lastMessageId": "m_2", "page": null },
+            "ch_bento": { "unread": 0, "readUpTo": "m_2", "lastMessageId": "m_2", "page": null, "ended": null },
         },
         "requests": [],
+        "spaceFull": false,
+        "liveness": { "pings": 0, "givenUp": 0 },
         "away": { "since": "2026-12-20T23:10:00Z", "dismissed": true },
         "commands": {
             id("hello-1").0: "answered",
@@ -466,6 +496,7 @@ fn lost_piece() -> Sequence {
                 message_id: MessageId("m_2".into()),
                 channel_id: ch(),
                 length: 31,
+                reason: Some(FailureReason::Stopped),
             }),
         ),
         send(
@@ -489,14 +520,7 @@ fn lost_piece() -> Sequence {
 /// that, an approval with a token another client read: `notShown`. After it, an answer the
 /// request never offered, to the request now ended: `requestEnded`, which the service says first.
 fn approve_with_token() -> Sequence {
-    let request = RequestSummary {
-        request_id: BotRequestId("req_push".into()),
-        bot_id: bento(),
-        channel_id: ch(),
-        opened_at: Timestamp("2026-12-21T07:44:00Z".into()),
-        title: text("May I run this command?"),
-        summary: ClaimedSummary("May I push the HEIC fix?".into()),
-    };
+    let request = run_command("req_push", 44, Some("m_1"));
     let answer = |reply| {
         Command::AnswerBotRequest(AnswerBotRequest {
             request_id: request.request_id.clone(),
@@ -563,9 +587,11 @@ fn approve_with_token() -> Sequence {
         "stale": [],
         "bots": { "bot_bento": "awaitingApproval" },
         "channels": {
-            "ch_bento": { "unread": 0, "readUpTo": "m_1", "lastMessageId": "m_1", "page": null },
+            "ch_bento": { "unread": 0, "readUpTo": "m_1", "lastMessageId": "m_1", "page": null, "ended": null },
         },
         "requests": [],
+        "spaceFull": false,
+        "liveness": { "pings": 0, "givenUp": 0 },
         "away": null,
         "commands": {
             id("hello-1").0: "answered",
@@ -649,7 +675,7 @@ fn older_page_after_state() -> Sequence {
         send("older-2", read_before("m_1")),
         reply("older-2", older(401, vec![earlier("m_0", "Good morning")])),
     ];
-    let held = |id: &str, text: &str| json!({ "messageId": id, "text": text, "state": "complete" });
+    let held = |id: &str, text: &str| json!({ "messageId": id, "text": text, "state": "complete", "failure": null });
     let expected = json!({
         "clientId": "client_web_1",
         "position": "401",
@@ -662,9 +688,12 @@ fn older_page_after_state() -> Sequence {
                 "readUpTo": "m_1",
                 "lastMessageId": "m_1",
                 "page": [held("m_0", "Good morning"), held("m_1", "Can you fix the HEIC test?")],
+                "ended": null,
             },
         },
         "requests": [],
+        "spaceFull": false,
+        "liveness": { "pings": 0, "givenUp": 0 },
         "away": null,
         "commands": {
             id("hello-1").0: "answered",
@@ -679,6 +708,493 @@ fn older_page_after_state() -> Sequence {
     sequence(
         "older_page_after_state",
         "The newest page held, an older page asked, an event lost, the state read again, then the newest page; the older page's reply arrives last and is dropped, its anchor no longer held. An older page of what the client holds now goes in front of it.",
+        steps,
+        Some(expected),
+    )
+}
+
+/// The space fills up while a bot writes: the client is told, and the message fails with its
+/// reason. After a reload the state says the space is full and the page carries the reason. Then
+/// there is room again.
+fn failed_message() -> Sequence {
+    let stopped = Message {
+        failure: Some(FailureReason::SpaceFull),
+        ..message("m_2", bot_author(), "Running", MessageState::Failed)
+    };
+    let bento_bot = |a| bot("bot_bento", "Bento", a);
+    let state = |position: u64, a, unread, last, space_full| {
+        let state = State {
+            position,
+            bots: vec![bento_bot(a)],
+            unread,
+            read_up_to: "m_1",
+            last,
+            requests: vec![],
+            away: None,
+        };
+        state_read_with(state, space_full)
+    };
+    let full = |full| Event::SpaceFullChanged(SpaceFullChanged { full });
+    let steps = vec![
+        step("connect"),
+        send("hello-1", hello()),
+        reply("hello-1", welcome()),
+        send("state-1", Command::ReadState),
+        reply(
+            "state-1",
+            state(500, BotActivity::Working, 0, asked(), false),
+        ),
+        send("page-1", newest_page()),
+        reply("page-1", page(500, vec![asked()])),
+        receive(
+            501,
+            Event::MessageCreated(MessageCreated {
+                message: writing("Running"),
+            }),
+        ),
+        receive(502, full(true)),
+        receive(
+            503,
+            Event::MessageFailed(MessageFailed {
+                message_id: MessageId("m_2".into()),
+                channel_id: ch(),
+                length: 7,
+                reason: Some(FailureReason::SpaceFull),
+            }),
+        ),
+        receive(
+            504,
+            Event::ChannelPreviewChanged(ChannelPreviewChanged {
+                channel_id: ch(),
+                preview: preview(&stopped),
+            }),
+        ),
+        receive(
+            505,
+            Event::UnreadChanged(UnreadChanged {
+                channel_id: ch(),
+                unread: 1,
+                read_up_to: Some(MessageId("m_1".into())),
+            }),
+        ),
+        receive(506, activity("bot_bento", BotActivity::Error)),
+        step("disconnect"),
+        step("connect"),
+        send("hello-2", hello()),
+        reply("hello-2", welcome()),
+        send("state-2", Command::ReadState),
+        reply(
+            "state-2",
+            state(506, BotActivity::Error, 1, stopped.clone(), true),
+        ),
+        send("page-2", newest_page()),
+        reply("page-2", page(506, vec![asked(), stopped])),
+        receive(507, full(false)),
+    ];
+    let expected = json!({
+        "clientId": "client_web_1",
+        "position": "507",
+        "ignored": 0,
+        "stale": [],
+        "bots": { "bot_bento": "error" },
+        "channels": {
+            "ch_bento": {
+                "unread": 1,
+                "readUpTo": "m_1",
+                "lastMessageId": "m_2",
+                "page": [
+                    { "messageId": "m_1", "text": "Can you fix the HEIC test?", "state": "complete", "failure": null },
+                    { "messageId": "m_2", "text": "Running", "state": "failed", "failure": "spaceFull" },
+                ],
+                "ended": null,
+            },
+        },
+        "requests": [],
+        "spaceFull": false,
+        "liveness": { "pings": 0, "givenUp": 0 },
+        "away": null,
+        "commands": {
+            id("hello-1").0: "answered",
+            id("state-1").0: "answered",
+            id("page-1").0: "answered",
+            id("hello-2").0: "answered",
+            id("state-2").0: "answered",
+            id("page-2").0: "answered",
+        },
+    });
+    sequence(
+        "failed_message",
+        "The space fills up while a bot writes: the client is told, and the message fails with its reason. After a reload the state and the page still say both. Then the space has room again.",
+        steps,
+        Some(expected),
+    )
+}
+
+/// Two requests asked after the same message, the one asked last ended first; then a reload. The
+/// page of ended requests puts both back where they were, and an older page brings one opened
+/// under version 2, whose kind and place the service does not know.
+fn request_place() -> Sequence {
+    let first = run_command("req_run", 44, Some("m_1"));
+    let second = run_command("req_push", 45, Some("m_1"));
+    let old = RequestSummary {
+        kind: None,
+        place: None,
+        ..run_command("req_old", 10, None)
+    };
+    let by_phone = Resolution::Client(ClientAnswer {
+        client_id: ClientId("client_phone_1".into()),
+        answer: RequestAnswer::ApproveOnce,
+    });
+    let opened = |request: &RequestSummary| {
+        Event::BotRequestOpened(BotRequestOpened {
+            request: request.clone(),
+        })
+    };
+    let resolved = |request: &RequestSummary, resolution: Resolution| {
+        Event::BotRequestResolved(BotRequestResolved {
+            request_id: request.request_id.clone(),
+            channel_id: ch(),
+            resolution,
+        })
+    };
+    let ended = |request: &RequestSummary, resolution: Resolution| EndedRequest {
+        request: request.clone(),
+        resolution,
+    };
+    let read_ended = |before: Option<&RequestSummary>| {
+        Command::ReadEndedRequests(ReadEndedRequests {
+            channel_id: ch(),
+            before: before.map(|r| r.request_id.clone()),
+        })
+    };
+    let ended_read = |position: u64, requests: Vec<EndedRequest>, has_older: bool| {
+        Reply::EndedRequestsRead(EndedRequestsRead {
+            position: Uint64(position),
+            channel_id: ch(),
+            requests: list(requests),
+            has_older,
+        })
+    };
+    let done = || Message {
+        command_id: Some(id("post-2")),
+        ..message("m_2", asked().author, "Go ahead", MessageState::Complete)
+    };
+    let state = |position: u64, last: Message| {
+        state_read(State {
+            position,
+            bots: vec![bot("bot_bento", "Bento", BotActivity::Idle)],
+            unread: 0,
+            read_up_to: "m_1",
+            last,
+            requests: vec![],
+            away: None,
+        })
+    };
+    let steps = vec![
+        step("connect"),
+        send("hello-1", hello()),
+        reply("hello-1", welcome()),
+        send("state-1", Command::ReadState),
+        reply("state-1", state(600, asked())),
+        send("page-1", newest_page()),
+        send("ended-1", read_ended(None)),
+        reply("page-1", page(600, vec![asked()])),
+        reply(
+            "ended-1",
+            ended_read(600, vec![ended(&old, Resolution::Expired)], false),
+        ),
+        receive(601, opened(&first)),
+        receive(602, opened(&second)),
+        receive(603, resolved(&second, Resolution::Withdrawn)),
+        receive(
+            604,
+            Event::MessageCreated(MessageCreated { message: done() }),
+        ),
+        receive(
+            605,
+            Event::ChannelPreviewChanged(ChannelPreviewChanged {
+                channel_id: ch(),
+                preview: preview(&done()),
+            }),
+        ),
+        receive(606, resolved(&first, by_phone.clone())),
+        step("disconnect"),
+        step("connect"),
+        send("hello-2", hello()),
+        reply("hello-2", welcome()),
+        send("state-2", Command::ReadState),
+        reply("state-2", state(606, done())),
+        send("page-2", newest_page()),
+        send("ended-2", read_ended(None)),
+        reply("page-2", page(606, vec![asked(), done()])),
+        reply(
+            "ended-2",
+            ended_read(
+                606,
+                vec![
+                    ended(&first, by_phone),
+                    ended(&second, Resolution::Withdrawn),
+                ],
+                true,
+            ),
+        ),
+        send("ended-3", read_ended(Some(&first))),
+        reply(
+            "ended-3",
+            ended_read(606, vec![ended(&old, Resolution::Expired)], false),
+        ),
+    ];
+    let held = |id: &str, text: &str| json!({ "messageId": id, "text": text, "state": "complete", "failure": null });
+    let line = |id: &str, resolution: &str| json!({ "requestId": id, "kind": "runCommand", "place": { "after": "m_1" }, "resolution": resolution });
+    let expected = json!({
+        "clientId": "client_web_1",
+        "position": "606",
+        "ignored": 0,
+        "stale": [],
+        "bots": { "bot_bento": "idle" },
+        "channels": {
+            "ch_bento": {
+                "unread": 0,
+                "readUpTo": "m_1",
+                "lastMessageId": "m_2",
+                "page": [held("m_1", "Can you fix the HEIC test?"), held("m_2", "Go ahead")],
+                "ended": [
+                    { "requestId": "req_old", "kind": null, "place": null, "resolution": "expired" },
+                    line("req_run", "client"),
+                    line("req_push", "withdrawn"),
+                ],
+            },
+        },
+        "requests": [],
+        "spaceFull": false,
+        "liveness": { "pings": 0, "givenUp": 0 },
+        "away": null,
+        "commands": {
+            id("hello-1").0: "answered",
+            id("state-1").0: "answered",
+            id("page-1").0: "answered",
+            id("ended-1").0: "answered",
+            id("hello-2").0: "answered",
+            id("state-2").0: "answered",
+            id("page-2").0: "answered",
+            id("ended-2").0: "answered",
+            id("ended-3").0: "answered",
+        },
+    });
+    sequence(
+        "request_place",
+        "Two requests asked after one message end, the later one first, and the owner writes in between. After a reload the page of ended requests puts both back where they were, in the order they were asked, and an older page goes in front of them.",
+        steps,
+        Some(expected),
+    )
+}
+
+/// Two requests end that were opened before the page of ended requests the client holds, whose
+/// `hasOlder` says that there are older ones. Neither enters the page: in front of it, it would
+/// be the `before` of the next read, which then skips what lies between. The first one comes with
+/// the older page. The last one waits for the page after that, which this run does not read.
+fn ended_older_than_page() -> Sequence {
+    let asked_at = |id: &str, minute: u32| run_command(id, minute, Some("m_1"));
+    let earliest = asked_at("req_earliest", 41);
+    let early = asked_at("req_early", 42);
+    let between = asked_at("req_between", 43);
+    let late = asked_at("req_late", 44);
+    let latest = asked_at("req_latest", 45);
+    let ended = |request: &RequestSummary, resolution: Resolution| EndedRequest {
+        request: request.clone(),
+        resolution,
+    };
+    let withdrawn = |request: &RequestSummary| {
+        Event::BotRequestResolved(BotRequestResolved {
+            request_id: request.request_id.clone(),
+            channel_id: ch(),
+            resolution: Resolution::Withdrawn,
+        })
+    };
+    let read_ended = |before: Option<&RequestSummary>| {
+        Command::ReadEndedRequests(ReadEndedRequests {
+            channel_id: ch(),
+            before: before.map(|r| r.request_id.clone()),
+        })
+    };
+    let ended_read = |position: u64, requests: Vec<EndedRequest>| {
+        Reply::EndedRequestsRead(EndedRequestsRead {
+            position: Uint64(position),
+            channel_id: ch(),
+            requests: list(requests),
+            has_older: true,
+        })
+    };
+    let state = state_read(State {
+        position: 800,
+        bots: vec![bot("bot_bento", "Bento", BotActivity::Idle)],
+        unread: 0,
+        read_up_to: "m_1",
+        last: asked(),
+        requests: vec![earliest.clone(), early.clone()],
+        away: None,
+    });
+    let steps = vec![
+        step("connect"),
+        send("hello-1", hello()),
+        reply("hello-1", welcome()),
+        send("state-1", Command::ReadState),
+        reply("state-1", state),
+        send("page-1", newest_page()),
+        reply("page-1", page(800, vec![asked()])),
+        send("ended-1", read_ended(None)),
+        reply(
+            "ended-1",
+            ended_read(
+                800,
+                vec![
+                    ended(&late, Resolution::Expired),
+                    ended(&latest, Resolution::Expired),
+                ],
+            ),
+        ),
+        receive(801, withdrawn(&early)),
+        send("ended-2", read_ended(Some(&late))),
+        reply(
+            "ended-2",
+            ended_read(
+                801,
+                vec![
+                    ended(&early, Resolution::Withdrawn),
+                    ended(&between, Resolution::Expired),
+                ],
+            ),
+        ),
+        receive(802, withdrawn(&earliest)),
+    ];
+    let line = |id: &str, resolution: &str| json!({ "requestId": id, "kind": "runCommand", "place": { "after": "m_1" }, "resolution": resolution });
+    let expected = json!({
+        "clientId": "client_web_1",
+        "position": "802",
+        "ignored": 0,
+        "stale": [],
+        "bots": { "bot_bento": "idle" },
+        "channels": {
+            "ch_bento": {
+                "unread": 0,
+                "readUpTo": "m_1",
+                "lastMessageId": "m_1",
+                "page": [{ "messageId": "m_1", "text": "Can you fix the HEIC test?", "state": "complete", "failure": null }],
+                "ended": [
+                    line("req_early", "withdrawn"),
+                    line("req_between", "expired"),
+                    line("req_late", "expired"),
+                    line("req_latest", "expired"),
+                ],
+            },
+        },
+        "requests": [],
+        "spaceFull": false,
+        "liveness": { "pings": 0, "givenUp": 0 },
+        "away": null,
+        "commands": {
+            id("hello-1").0: "answered",
+            id("state-1").0: "answered",
+            id("page-1").0: "answered",
+            id("ended-1").0: "answered",
+            id("ended-2").0: "answered",
+        },
+    });
+    sequence(
+        "ended_older_than_page",
+        "Two requests end that were opened before the oldest ended one held, while the page says that older ones exist. Neither enters the page: the first comes with the older page, in its place, and the last waits for a page this run does not read.",
+        steps,
+        Some(expected),
+    )
+}
+
+/// The service goes silent. The client pings when nothing arrived for `PING_AFTER_MS`, not a
+/// millisecond before; an answer starts the wait again, and so does any other frame. When nothing
+/// answers a ping for `GIVE_UP_AFTER_MS`, it gives the connection up and connects again. On the
+/// next connection it waits twice as long, until a ping is answered within `GIVE_UP_AFTER_MS`.
+fn silent_peer() -> Sequence {
+    let state = |position: u64, a| {
+        state_read(State {
+            position,
+            bots: vec![bot("bot_bento", "Bento", a)],
+            unread: 0,
+            read_up_to: "m_1",
+            last: asked(),
+            requests: vec![],
+            away: None,
+        })
+    };
+    let steps = vec![
+        step("connect"),
+        send("hello-1", hello()),
+        reply("hello-1", welcome()),
+        send("state-1", Command::ReadState),
+        reply("state-1", state(700, BotActivity::Idle)),
+        silence(PING_AFTER_MS - 1),
+        receive(701, activity("bot_bento", BotActivity::Working)),
+        silence(PING_AFTER_MS),
+        send("ping-1", Command::Ping),
+        silence(GIVE_UP_AFTER_MS - 1),
+        reply("ping-1", accepted(false)),
+        silence(PING_AFTER_MS),
+        send("ping-2", Command::Ping),
+        // Not the answer, and as good as one.
+        receive(702, activity("bot_bento", BotActivity::Writing)),
+        reply("ping-2", accepted(false)),
+        silence(PING_AFTER_MS),
+        send("ping-3", Command::Ping),
+        silence(GIVE_UP_AFTER_MS),
+        step("disconnect"),
+        step("connect"),
+        send("hello-2", hello()),
+        reply("hello-2", welcome()),
+        send("state-2", Command::ReadState),
+        reply("state-2", state(710, BotActivity::Done)),
+        silence(PING_AFTER_MS),
+        send("ping-4", Command::Ping),
+        silence(2 * GIVE_UP_AFTER_MS - 1),
+        reply("ping-4", accepted(false)),
+        silence(PING_AFTER_MS),
+        send("ping-5", Command::Ping),
+        silence(2 * GIVE_UP_AFTER_MS - 1),
+        reply("ping-5", accepted(false)),
+        silence(PING_AFTER_MS),
+        send("ping-6", Command::Ping),
+        silence(GIVE_UP_AFTER_MS - 1),
+        reply("ping-6", accepted(false)),
+        silence(PING_AFTER_MS),
+        send("ping-7", Command::Ping),
+        silence(GIVE_UP_AFTER_MS),
+        step("disconnect"),
+    ];
+    let expected = json!({
+        "clientId": "client_web_1",
+        "position": "710",
+        "ignored": 0,
+        "stale": [],
+        "bots": { "bot_bento": "done" },
+        "channels": {
+            "ch_bento": { "unread": 0, "readUpTo": "m_1", "lastMessageId": "m_1", "page": null, "ended": null },
+        },
+        "requests": [],
+        "spaceFull": false,
+        "liveness": { "pings": 7, "givenUp": 2 },
+        "away": null,
+        "commands": {
+            id("hello-1").0: "answered",
+            id("state-1").0: "answered",
+            id("ping-1").0: "accepted",
+            id("ping-2").0: "accepted",
+            id("hello-2").0: "answered",
+            id("state-2").0: "answered",
+            id("ping-4").0: "accepted",
+            id("ping-5").0: "accepted",
+            id("ping-6").0: "accepted",
+        },
+    });
+    sequence(
+        "silent_peer",
+        "The service goes silent. The client pings after the contract's wait, takes any frame as a sign of life, and gives the connection up when nothing answers a ping in time. On the next connection it waits twice as long, through two late answers, until one comes within the first wait.",
         steps,
         Some(expected),
     )
@@ -709,6 +1225,7 @@ fn request_read(request: &RequestSummary, token: &str) -> Reply {
             }),
             approvals: list(vec![Approval::ApproveOnce]),
             refusals: list(vec![Refusal::Deny]),
+            recommended: None,
         },
         approval_token: ApprovalToken(token.into()),
     })
@@ -751,12 +1268,17 @@ fn message(id: &str, author: Author, body: &str, state: MessageState) -> Message
         attachments: list(vec![]),
         reply_to: None,
         command_id: None,
+        failure: None,
         state,
     }
 }
 
 fn step(kind: &str) -> Value {
     json!({ "step": kind })
+}
+
+fn silence(ms: u32) -> Value {
+    json!({ "step": "silence", "ms": ms })
 }
 
 fn send(name: &str, command: Command) -> Value {
@@ -792,7 +1314,98 @@ fn wire<T: serde::Serialize>(value: &T) -> Value {
 }
 
 fn held(m: &Message) -> Value {
-    json!({ "messageId": m.message_id.0, "text": m.text.as_str(), "state": wire(&m.state) })
+    json!({
+        "messageId": m.message_id.0,
+        "text": m.text.as_str(),
+        "state": wire(&m.state),
+        "failure": m.failure.as_ref().map(wire),
+    })
+}
+
+/// The requests of a channel that ended, as far as the client read them.
+struct EndedPage {
+    /// The one opened first first.
+    requests: Vec<EndedRequest>,
+    has_older: bool,
+}
+
+/// A request the client holds, open or ended.
+#[derive(Clone)]
+struct Asked {
+    summary: RequestSummary,
+    /// The kind of its detail, once read.
+    detail: Value,
+}
+
+impl Asked {
+    fn open(&self) -> Value {
+        json!({
+            "requestId": self.summary.request_id.0,
+            "kind": self.summary.kind.as_ref().map(wire),
+            "place": self.summary.place.as_ref().map(wire),
+            "detail": self.detail,
+        })
+    }
+}
+
+fn ended_line(ended: &EndedRequest) -> Value {
+    json!({
+        "requestId": ended.request.request_id.0,
+        "kind": ended.request.kind.as_ref().map(wire),
+        "place": ended.request.place.as_ref().map(wire),
+        "resolution": wire(&ended.resolution)["by"],
+    })
+}
+
+/// How long the client has waited on the connection it has.
+struct Liveness {
+    connected: bool,
+    /// Milliseconds since the last frame, or since the ping when one waits.
+    quiet: u32,
+    pinged: bool,
+    /// How long it waits after a ping.
+    patience: u32,
+    pings: u32,
+    given_up: u32,
+}
+
+impl Default for Liveness {
+    fn default() -> Self {
+        Self {
+            connected: false,
+            quiet: 0,
+            pinged: false,
+            patience: GIVE_UP_AFTER_MS,
+            pings: 0,
+            given_up: 0,
+        }
+    }
+}
+
+impl Liveness {
+    fn heard(&mut self) {
+        if self.pinged && self.quiet < GIVE_UP_AFTER_MS {
+            self.patience = GIVE_UP_AFTER_MS;
+        }
+        (self.quiet, self.pinged) = (0, false);
+    }
+
+    fn silence(&mut self, ms: u32) {
+        if !self.connected {
+            return;
+        }
+        self.quiet += ms;
+        if !self.pinged && self.quiet >= PING_AFTER_MS {
+            self.quiet -= PING_AFTER_MS;
+            self.pinged = true;
+            self.pings += 1;
+        }
+        if self.pinged && self.quiet >= self.patience {
+            self.connected = false;
+            self.patience = GIVE_UP_AFTER_MAX_MS.min(2 * self.patience);
+            self.given_up += 1;
+        }
+    }
 }
 
 /// The state a client following the rules ends in after `steps`.
@@ -803,11 +1416,15 @@ pub fn replay(steps: &[Value]) -> Value {
     let mut stale = BTreeSet::<String>::new();
     let mut bots = Map::new();
     let mut channels = Map::new();
-    let mut requests: Vec<(String, Value)> = vec![];
+    let mut requests: Vec<Asked> = vec![];
+    let mut space_full: Option<bool> = None;
+    // The ended requests of each channel. A channel without a page of them has no entry.
+    let mut ended = std::collections::BTreeMap::<String, EndedPage>::new();
+    let mut liveness = Liveness::default();
     let mut away = Value::Null;
     let mut commands = Map::new();
-    // The `before` of each readMessages sent, by command id: the newest page replaces the history
-    // the client holds; an older one goes in front of its anchor, or is dropped when the client
+    // The `before` of each page asked, by command id: the newest page replaces what the client
+    // holds; an older one goes in front of its anchor, or is dropped when the client
     // no longer holds the anchor.
     let mut reads = std::collections::BTreeMap::<String, Option<String>>::new();
 
@@ -817,13 +1434,33 @@ pub fn replay(steps: &[Value]) -> Value {
             Some("send") => {
                 let sent: CommandEnvelope =
                     serde_json::from_value(envelope.clone()).unwrap_or_else(|e| panic!("{e}"));
-                if let Command::ReadMessages(read) = &sent.command {
-                    reads.insert(sent.command_id.0, read.before.as_ref().map(|m| m.0.clone()));
+                match &sent.command {
+                    Command::ReadMessages(read) => {
+                        reads.insert(sent.command_id.0, read.before.as_ref().map(|m| m.0.clone()));
+                    }
+                    Command::ReadEndedRequests(read) => {
+                        reads.insert(sent.command_id.0, read.before.as_ref().map(|r| r.0.clone()));
+                    }
+                    _ => {}
                 }
                 continue;
             }
-            Some("receive") => {}
-            _ => continue, // connect and disconnect change nothing held
+            Some("receive") => liveness.heard(),
+            Some("silence") => {
+                let ms = step["ms"].as_u64().and_then(|ms| u32::try_from(ms).ok());
+                liveness.silence(ms.unwrap_or_else(|| panic!("a silence without its ms")));
+                continue;
+            }
+            // Neither changes anything held.
+            Some("connect") => {
+                (liveness.quiet, liveness.pinged) = (0, false);
+                liveness.connected = true;
+                continue;
+            }
+            _ => {
+                liveness.connected = false;
+                continue;
+            }
         }
         let frame: ServiceFrame =
             serde_json::from_value(envelope.clone()).unwrap_or_else(|e| panic!("{e}"));
@@ -861,8 +1498,13 @@ pub fn replay(steps: &[Value]) -> Value {
                         requests = s
                             .requests
                             .iter()
-                            .map(|q| (q.request_id.0.clone(), Value::Null))
+                            .map(|q| Asked {
+                                summary: q.clone(),
+                                detail: Value::Null,
+                            })
                             .collect();
+                        ended.clear();
+                        space_full = s.space_full;
                         away = s.away.map_or(
                             Value::Null,
                             |a| json!({ "since": a.since.0, "dismissed": a.dismissed }),
@@ -889,13 +1531,38 @@ pub fn replay(steps: &[Value]) -> Value {
                         }
                         "answered".into()
                     }
+                    Reply::EndedRequestsRead(p) => {
+                        let page = p.requests.iter().cloned();
+                        match reads.get(&id).cloned().flatten() {
+                            None if channels.contains_key(&p.channel_id.0) => {
+                                let page = EndedPage {
+                                    requests: page.collect(),
+                                    has_older: p.has_older,
+                                };
+                                ended.insert(p.channel_id.0, page);
+                            }
+                            None => {}
+                            Some(anchor) => {
+                                if let Some(held) = ended.get_mut(&p.channel_id.0)
+                                    && let Some(at) = held
+                                        .requests
+                                        .iter()
+                                        .position(|e| e.request.request_id.0 == anchor)
+                                {
+                                    held.requests.splice(..at, page);
+                                    held.has_older = p.has_older;
+                                }
+                            }
+                        }
+                        "answered".into()
+                    }
                     Reply::RequestRead(read) => {
                         let kind = wire(&read.request.detail)["kind"].clone();
-                        if let Some((_, detail)) = requests
+                        if let Some(asked) = requests
                             .iter_mut()
-                            .find(|(q, _)| *q == read.request.request_id.0)
+                            .find(|q| q.summary.request_id == read.request.request_id)
                         {
-                            *detail = kind;
+                            asked.detail = kind;
                         }
                         "answered".into()
                     }
@@ -915,16 +1582,27 @@ pub fn replay(steps: &[Value]) -> Value {
                     continue;
                 }
                 position = Some(seq);
+                if let Event::SpaceFullChanged(changed) = &e.event {
+                    space_full = Some(changed.full);
+                }
                 apply(
                     e.event,
                     &mut stale,
                     &mut bots,
                     &mut channels,
                     &mut requests,
+                    &mut ended,
                     &mut away,
                 );
             }
         }
+    }
+    for (id, channel) in channels.iter_mut() {
+        channel["ended"] = json!(
+            ended
+                .get(id)
+                .map(|held| held.requests.iter().map(ended_line).collect::<Vec<_>>())
+        );
     }
     json!({
         "clientId": client_id,
@@ -933,7 +1611,9 @@ pub fn replay(steps: &[Value]) -> Value {
         "stale": stale,
         "bots": bots,
         "channels": channels,
-        "requests": requests.into_iter().map(|(id, detail)| json!({ "requestId": id, "detail": detail })).collect::<Vec<_>>(),
+        "requests": requests.iter().map(Asked::open).collect::<Vec<_>>(),
+        "spaceFull": space_full,
+        "liveness": { "pings": liveness.pings, "givenUp": liveness.given_up },
         "away": away,
         "commands": commands,
     })
@@ -959,7 +1639,8 @@ fn apply(
     stale: &mut BTreeSet<String>,
     bots: &mut Map<String, Value>,
     channels: &mut Map<String, Value>,
-    requests: &mut Vec<(String, Value)>,
+    requests: &mut Vec<Asked>,
+    ended: &mut std::collections::BTreeMap<String, EndedPage>,
     away: &mut Value,
 ) {
     // An event that names a bot, channel, or request the client should hold and does not.
@@ -1011,12 +1692,22 @@ fn apply(
             &message_id,
             length,
             "complete",
+            None,
         ),
         Event::MessageFailed(MessageFailed {
             message_id,
             channel_id,
             length,
-        }) => end(stale, channels, &channel_id, &message_id, length, "failed"),
+            reason,
+        }) => end(
+            stale,
+            channels,
+            &channel_id,
+            &message_id,
+            length,
+            "failed",
+            reason,
+        ),
         Event::ChannelPreviewChanged(changed) => match channels.get_mut(&changed.channel_id.0) {
             None => lost(stale),
             Some(channel) => channel["lastMessageId"] = json!(changed.preview.message_id.0),
@@ -1035,17 +1726,42 @@ fn apply(
             None => lost(stale),
             Some(activity) => *activity = wire(&changed.activity),
         },
-        Event::BotRequestOpened(opened) => {
-            let id = opened.request.request_id.0;
-            if !requests.iter().any(|(q, _)| *q == id) {
-                requests.push((id, Value::Null));
+        Event::BotRequestOpened(BotRequestOpened { request: summary }) => {
+            if !requests
+                .iter()
+                .any(|q| q.summary.request_id == summary.request_id)
+            {
+                requests.push(Asked {
+                    summary,
+                    detail: Value::Null,
+                });
             }
         }
         Event::BotRequestResolved(resolved) => {
-            let before = requests.len();
-            requests.retain(|(q, _)| *q != resolved.request_id.0);
-            if requests.len() == before {
-                lost(stale);
+            let Some(at) = requests
+                .iter()
+                .position(|q| q.summary.request_id == resolved.request_id)
+            else {
+                return lost(stale);
+            };
+            let request = requests.remove(at).summary;
+            if let Some(held) = ended.get_mut(&resolved.channel_id.0) {
+                // The recordings write every time in one form, so their order is the text's.
+                let at = held
+                    .requests
+                    .iter()
+                    .position(|e| e.request.opened_at.0 > request.opened_at.0)
+                    .unwrap_or(held.requests.len());
+                if at == 0 && held.has_older && !held.requests.is_empty() {
+                    return; // it comes with the older page
+                }
+                held.requests.insert(
+                    at,
+                    EndedRequest {
+                        request,
+                        resolution: resolved.resolution,
+                    },
+                );
             }
         }
         Event::AwayDismissed(dismissed) => {
@@ -1053,8 +1769,10 @@ fn apply(
                 away["dismissed"] = json!(true);
             }
         }
-        // Version 1 kinds, and kinds this build does not know: nothing the state holds.
-        Event::MessageAdded(_)
+        // `spaceFullChanged` is applied by the caller. The rest are version 1 kinds, and kinds
+        // this build does not know: nothing the state holds.
+        Event::SpaceFullChanged(_)
+        | Event::MessageAdded(_)
         | Event::MessageDelta(_)
         | Event::TaskStateChanged(_)
         | Event::AuthorizationPending(_)
@@ -1070,6 +1788,7 @@ fn end(
     message: &MessageId,
     length: u32,
     state: &str,
+    failure: Option<FailureReason>,
 ) {
     let Some(m) = held_message(channels, channel, message) else {
         return;
@@ -1079,6 +1798,7 @@ fn end(
     }
     if m["text"].as_str().unwrap_or_default().chars().count() == length as usize {
         m["state"] = json!(state);
+        m["failure"] = json!(failure.as_ref().map(wire));
     } else {
         stale.insert(format!("page {}", channel.0));
     }
@@ -1136,6 +1856,44 @@ mod tests {
         assert!(checked > 0, "no run reads the state twice");
     }
 
+    /// What the client put together from events is what it reads after the reload.
+    #[test]
+    fn an_ended_request_keeps_its_place_across_a_reload() {
+        let sequence = request_place();
+        let steps = sequence.json["steps"].as_array().expect("steps");
+        let reload = steps
+            .iter()
+            .position(|s| s["step"] == "disconnect")
+            .expect("a reload");
+        let before = replay(&steps[..reload])["channels"]["ch_bento"]["ended"].clone();
+        let after = replay(steps)["channels"]["ch_bento"]["ended"].clone();
+        assert_eq!(before.as_array().map(Vec::len), Some(3));
+        assert_eq!(before, after);
+    }
+
+    /// A run sends a ping exactly when one fell due.
+    #[test]
+    fn every_ping_sent_was_due() {
+        for sequence in all() {
+            let steps = sequence.json["steps"].as_array().expect("steps");
+            for (i, step) in steps.iter().enumerate() {
+                if step["envelope"]["command"]["type"] == "ping" {
+                    let due = |steps: &[Value]| replay(steps)["liveness"]["pings"].clone();
+                    assert_ne!(due(&steps[..i]), due(&steps[..i - 1]), "{}", sequence.name);
+                }
+            }
+            let sent = steps
+                .iter()
+                .filter(|s| s["envelope"]["command"]["type"] == "ping")
+                .count();
+            assert_eq!(
+                sequence.json["expected"]["liveness"]["pings"], sent,
+                "{}",
+                sequence.name
+            );
+        }
+    }
+
     /// Every run keeps the ordering rule: on one connection, `seq` grows strictly, and every
     /// event before a reply that carries a `position` is at or below it, every event after it
     /// above. Every command sent gets exactly one reply, and a reply answers a command sent.
@@ -1157,6 +1915,7 @@ mod tests {
                         );
                     }
                     Some("disconnect") => waiting.clear(),
+                    Some("silence") => {}
                     Some("send") => {
                         *waiting
                             .entry(envelope["commandId"].as_str().unwrap_or_default().into())
@@ -1185,6 +1944,7 @@ mod tests {
                                 let position = match &r.reply {
                                     Reply::StateRead(s) => Some(s.position.0),
                                     Reply::MessagesRead(p) => Some(p.position.0),
+                                    Reply::EndedRequestsRead(p) => Some(p.position.0),
                                     _ => None,
                                 };
                                 if let Some(p) = position {

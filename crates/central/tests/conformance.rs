@@ -13,7 +13,7 @@
 
 mod support;
 
-use central::engine::{Refused, Report};
+use central::engine::{Ended, Refused, Report};
 use central::{Limits, Seed, SeedChannel, Timing};
 use client_contract::*;
 use serde_json::{Value, json};
@@ -55,7 +55,8 @@ fn stem(path: &Path) -> String {
 /// The members that name something the service chose, by what they name.
 fn names(key: &str) -> Option<&'static str> {
     Some(match key {
-        "messageId" | "lastMessageId" | "readUpTo" | "upTo" | "before" => "message",
+        "messageId" | "lastMessageId" | "readUpTo" | "upTo" | "after" => "message",
+        "before" => "cursor",
         "requestId" => "request",
         "clientId" => "client",
         "approvalToken" => "token",
@@ -91,6 +92,14 @@ impl Names {
     }
 
     fn actual(&self, kind: &'static str, recorded: &str) -> String {
+        // The `before` of a page names a message or a request.
+        if kind == "cursor" {
+            let request = ("request", recorded.to_owned());
+            return match self.0.get(&request) {
+                Some(actual) => actual.clone(),
+                None => self.actual("message", recorded),
+            };
+        }
         self.0
             .get(&(kind, recorded.to_owned()))
             .cloned()
@@ -287,6 +296,15 @@ impl Run {
         (request, token)
     }
 
+    async fn asks_and_ends(&self, name: &str, how: Ended) {
+        self.world.asks(push_request(name)).await;
+        let ended = Report::RequestEnded {
+            request: key(name),
+            how,
+        };
+        self.world.report(ended).await.expect("taken");
+    }
+
     async fn activity(&self, bot: BotId, activity: BotActivity) {
         let report = Report::Activity(activity);
         let reports = self.world.reports();
@@ -394,6 +412,125 @@ impl Run {
                 return Arrives::Instead(self.lose("unreadChanged").await);
             }
 
+            // A bot of a channel this client does not look at fills the space, in one report.
+            ("failed_message", "connect") if self.events.is_empty() => {
+                self.world.stop().await;
+                let holds = std::fs::metadata(self.world.path()).expect("the store");
+                self.world.limits.stored_bytes = holds.len() + (24 << 10);
+                self.world.start().await;
+                self.activity(bento(), BotActivity::Working).await;
+            }
+            ("failed_message", "receive 501") => self.world.wrote("m_2", 0, "Running").await,
+            ("failed_message", "receive 502") => {
+                let long = Report::Wrote {
+                    channel: ch("ch_lola"),
+                    message: key("long"),
+                    offset: 0,
+                    text: "x".repeat(bounds::MESSAGE_TEXT_MAX).as_str().into(),
+                };
+                let reports = self.world.reports();
+                soon(reports.report(&lola(), long)).await.expect("taken");
+            }
+            ("failed_message", "receive 503") => {
+                let more = piece_of("m_2", 7, " the tests");
+                assert_eq!(self.world.report(more).await, Err(Refused::Full));
+            }
+            ("failed_message", "receive 506") => {
+                let whole = Report::Finished {
+                    message: key("long"),
+                };
+                let reports = self.world.reports();
+                soon(reports.report(&lola(), whole)).await.expect("taken");
+                let page = self.phone().await.page("ch_lola", None).await;
+                let long = &page.messages[0].message_id.0;
+                assert!(self.names.is("message", "m_long", long));
+                self.phone = None;
+                self.activity(bento(), BotActivity::Error).await;
+            }
+            // The log lets its oldest event go at each new one, once it holds 10,000. Here the
+            // large one is the oldest, and the log is that long.
+            ("failed_message", "connect") => {
+                self.world.stop().await;
+                let moved = rusqlite::Connection::open(self.world.path()).and_then(|sql| {
+                    sql.execute(
+                        "UPDATE events SET seq = (SELECT seq FROM space) + 1 - 10000
+                         WHERE length(event) > 16384",
+                        [],
+                    )
+                });
+                assert_eq!(moved.expect("moved"), 1);
+                self.world.start().await;
+            }
+            ("failed_message", "receive 507") => {
+                self.activity(bento(), BotActivity::Idle).await;
+            }
+
+            ("request_place", "connect") if self.events.is_empty() => {
+                self.asks_and_ends("req_old", Ended::Expired).await;
+                self.world.pass(Duration::from_secs(60));
+            }
+            ("request_place", "receive 601") => {
+                self.world.asks(push_request("req_run")).await;
+                self.world.pass(Duration::from_secs(60));
+            }
+            ("request_place", "receive 602") => {
+                self.world.asks(push_request("req_push")).await;
+            }
+            ("request_place", "receive 603") => {
+                let withdrawn = Report::RequestEnded {
+                    request: key("req_push"),
+                    how: Ended::Withdrawn,
+                };
+                self.world.report(withdrawn).await.expect("taken");
+            }
+            ("request_place", "receive 604") => {
+                let post = CommandEnvelope {
+                    command_id: CommandId("post-2-7c1e44b09a2d4f63".into()),
+                    command: post("ch_bento", "Go ahead"),
+                };
+                assert_eq!(self.phone().await.ask_with(&post).await, ACCEPTED);
+            }
+            ("request_place", "receive 606") => {
+                let (request, token) = self.phones_token().await;
+                let yes = answer(&request, approve(&token));
+                assert_eq!(self.phone().await.ask(yes).await, ACCEPTED);
+            }
+
+            ("ended_older_than_page", "connect") => {
+                self.asks_and_ends("oldest", Ended::Expired).await;
+                for name in ["req_earliest", "req_early"] {
+                    self.world.pass(Duration::from_secs(60));
+                    self.world.asks(push_request(name)).await;
+                }
+                for name in ["req_between", "req_late", "req_latest"] {
+                    self.world.pass(Duration::from_secs(60));
+                    self.asks_and_ends(name, Ended::Expired).await;
+                }
+            }
+            ("ended_older_than_page", "receive 801" | "receive 802") => {
+                let name = if step == "receive 801" {
+                    "req_early"
+                } else {
+                    "req_earliest"
+                };
+                let withdrawn = Report::RequestEnded {
+                    request: key(name),
+                    how: Ended::Withdrawn,
+                };
+                self.world.report(withdrawn).await.expect("taken");
+            }
+
+            ("silent_peer", "connect") if !self.events.is_empty() => {
+                self.world.gone().await;
+                self.activity(bento(), BotActivity::Done).await;
+            }
+            ("silent_peer", "receive 701") => {
+                self.activity(bento(), BotActivity::Working).await;
+            }
+            ("silent_peer", "receive 702") => {
+                self.activity(bento(), BotActivity::Writing).await;
+            }
+
             ("approve_with_token", "connect") => {
                 self.world.asks(push_request("req_push")).await;
                 self.activity(bento(), BotActivity::AwaitingApproval).await;
@@ -445,6 +582,11 @@ impl Run {
                 self.steps
                     .push(json!({ "step": "send", "envelope": envelope }));
             }
+            "silence" => {
+                let ms = step["ms"].as_u64().expect("milliseconds");
+                self.held.silence(ms.try_into().expect("a short while"));
+                self.steps.push(step.clone());
+            }
             "receive" => self.receive(envelope, &label).await,
             other => panic!("no such step: {other}"),
         }
@@ -490,7 +632,7 @@ struct Known {
     /// recorded one is.
     lost: &'static [&'static str],
     /// Members of the final state that differ, as JSON pointers with the value they have here.
-    ends: &'static [(&'static str, &'static str)],
+    ends: Vec<(&'static str, Value)>,
 }
 
 fn known(sequence: &str) -> Known {
@@ -509,7 +651,7 @@ fn known(sequence: &str) -> Known {
             ],
             // The message counts as unread when it ends.
             lost: &["unreadChanged"],
-            ends: &[],
+            ends: vec![],
         },
         "lost_piece" => Known {
             differs: vec![],
@@ -519,12 +661,12 @@ fn known(sequence: &str) -> Known {
                 "channelPreviewChanged",
                 "unreadChanged",
             ],
-            ends: &[],
+            ends: vec![],
         },
         "approve_with_token" => Known {
             differs: vec![],
             lost: &[],
-            ends: &[],
+            ends: vec![],
         },
         // The recorded pages hold two messages, then one. This service's pages here hold one.
         "older_page_after_state" => Known {
@@ -538,10 +680,76 @@ fn known(sequence: &str) -> Known {
                 ("older-1/reply/position", json!("400")),
             ],
             lost: &[],
-            ends: &[],
+            ends: vec![],
+        },
+        "failed_message" => {
+            let long = a_message("m_long", Some("bot_lola"), &"x".repeat(bounds::PREVIEW_MAX));
+            let long = json!({
+                "messageId": long.message_id,
+                "author": long.author,
+                "sentAt": "2026-12-21T07:45:00Z",
+                "text": long.text,
+            });
+            Known {
+                differs: vec![
+                    ("state-1/reply/bots/1", lola.clone()),
+                    ("state-1/reply/channels/1", lolas_channel(0, Value::Null)),
+                    ("state-2/reply/bots/1", lola),
+                    ("state-2/reply/channels/1", lolas_channel(1, long)),
+                ],
+                // How Lola fills the space, and the news that made room again.
+                lost: &[
+                    "messageCreated",
+                    "messageFinished",
+                    "channelPreviewChanged",
+                    "unreadChanged",
+                    "botActivityChanged",
+                ],
+                ends: vec![],
+            }
+        }
+        // The recorded old request ended under version 2, which kept neither.
+        "request_place" => Known {
+            differs: vec![
+                ("ended-1/reply/requests/0/request/kind", json!("runCommand")),
+                (
+                    "ended-1/reply/requests/0/request/place",
+                    json!({ "after": "m_1" }),
+                ),
+                ("ended-3/reply/requests/0/request/kind", json!("runCommand")),
+                (
+                    "ended-3/reply/requests/0/request/place",
+                    json!({ "after": "m_1" }),
+                ),
+            ],
+            lost: &[],
+            ends: vec![
+                ("/channels/ch_bento/ended/0/kind", json!("runCommand")),
+                (
+                    "/channels/ch_bento/ended/0/place",
+                    json!({ "after": "m_1" }),
+                ),
+            ],
+        },
+        "ended_older_than_page" | "silent_peer" => Known {
+            differs: vec![],
+            lost: &[],
+            ends: vec![],
         },
         other => panic!("{other}: a new sequence, which this test must learn to play"),
     }
+}
+
+/// The channel in which Lola fills the space.
+fn lolas_channel(unread: u32, last_message: Value) -> Value {
+    json!({
+        "channelId": "ch_lola",
+        "name": null,
+        "botIds": ["bot_lola"],
+        "unread": unread,
+        "readUpTo": null,
+        "lastMessage": last_message,
+    })
 }
 
 /// The space each recording starts in.
@@ -564,20 +772,34 @@ fn space(sequence: &str, recorded: &Value) -> (Seed, Limits) {
         );
         limits.page_messages = 1;
     }
+    if ["request_place", "ended_older_than_page"].contains(&sequence) {
+        limits.page_ended_requests = 2;
+    }
+    let fills = sequence == "failed_message";
     let bots = [("bot_bento", "Bento"), ("bot_lola", "Lola")]
         .into_iter()
-        .filter(|(id, _)| recorded["expected"]["bots"].get(id).is_some())
+        .filter(|(id, _)| fills || recorded["expected"]["bots"].get(id).is_some())
         .map(|(id, name)| a_bot(id, name, BotActivity::Idle))
         .collect();
+    let mut channels = vec![SeedChannel {
+        channel_id: ch("ch_bento"),
+        name: None,
+        bots: vec![bento()],
+        history,
+        read_up_to: Some(MessageId("m_1".into())),
+    }];
+    if fills {
+        channels.push(SeedChannel {
+            channel_id: ch("ch_lola"),
+            name: None,
+            bots: vec![lola()],
+            history: vec![],
+            read_up_to: None,
+        });
+    }
     let seed = Seed {
         bots,
-        channels: vec![SeedChannel {
-            channel_id: ch("ch_bento"),
-            name: None,
-            bots: vec![bento()],
-            history,
-            read_up_to: Some(MessageId("m_1".into())),
-        }],
+        channels,
         ..seed()
     };
     (seed, limits)
@@ -624,10 +846,18 @@ async fn play(path: &Path) -> (Value, Value) {
         .collect();
     assert_eq!(run.differ, differs, "{name}: other differences");
     assert_eq!(run.lost, known.lost, "{name}: other events");
-    let mut expected = run.names.translate(&recorded["expected"]);
+    let mut expected = recorded["expected"].clone();
     for (member, value) in known.ends {
-        *expected.pointer_mut(member).expect("the member") =
-            run.names.actual("message", value).into();
+        *expected.pointer_mut(member).expect("the member") = value;
+    }
+    let mut expected = run.names.translate(&expected);
+    if name == "failed_message" {
+        // The channel the recording does not have.
+        let theirs = run.held.recorded();
+        for member in ["bots/bot_lola", "channels/ch_lola"] {
+            let (of, id) = member.split_once('/').expect("two names");
+            expected[of][id] = theirs[of][id].clone();
+        }
     }
     let ended = run.held.recorded();
     assert_eq!(ended, expected, "{name}: the client ends elsewhere");
@@ -641,7 +871,7 @@ async fn every_recorded_sequence_leaves_a_client_in_its_recorded_state() {
         play(path).await;
     }
     println!("{} sequences", sequences.len());
-    assert_eq!(sequences.len(), 4);
+    assert_eq!(sequences.len(), 8);
 }
 
 /// The same frames, to the contract's own TypeScript client.
@@ -711,7 +941,7 @@ async fn every_recorded_command_of_every_version_gets_exactly_one_reply() {
     let world = World::new().await;
     let mut client = world.client("web").await;
     let mut sent = 0;
-    for version in ["golden/v1", "golden/v2"] {
+    for version in ["golden/v1", "golden/v2", "golden/v3"] {
         for path in files(version) {
             if !stem(&path).starts_with("cmd_") {
                 continue;

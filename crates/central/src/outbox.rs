@@ -1,5 +1,6 @@
 //! What waits to be written to one connection, bounded in bytes.
 
+use client_contract::CloseReason;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -7,32 +8,20 @@ use std::time::Instant;
 use tokio::sync::Notify;
 use tokio_tungstenite::tungstenite::Utf8Bytes;
 
-/// Why the service closes a connection. A client sees the name as the close frame's reason.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CloseReason {
-    /// The client sent a frame the service cannot decode.
-    UndecodableFrame,
-    /// The client's contract version is older than the oldest served.
-    UnsupportedVersion,
-    /// The client did not say `hello` in time.
-    HelloTimeout,
-    /// The client reads slower than the service writes, past the bound.
-    SlowReader,
-    /// The service is stopping.
-    GoingAway,
-    /// The client closed the connection, or it broke.
+/// How a connection ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Ending {
+    /// The service closes it, and says why.
+    Closed(CloseReason),
+    /// The client closed it, or it broke.
     Gone,
 }
 
-impl CloseReason {
+impl Ending {
     /// The close frame's status code and reason.
-    pub fn code(self) -> (u16, &'static str) {
+    pub fn frame(&self) -> (u16, &str) {
         match self {
-            Self::UndecodableFrame => (1007, "undecodableFrame"),
-            Self::UnsupportedVersion => (1008, "unsupportedVersion"),
-            Self::HelloTimeout => (1008, "helloTimeout"),
-            Self::SlowReader => (1013, "slowReader"),
-            Self::GoingAway => (1001, "goingAway"),
+            Self::Closed(why) => (why.code(), why.as_str()),
             Self::Gone => (1000, ""),
         }
     }
@@ -41,8 +30,9 @@ impl CloseReason {
 /// Bytes of pongs waiting for one connection past which it is closed. A client that reads takes
 /// each at once.
 pub(crate) const PONGS_MAX: usize = 64 << 10;
-/// What a waiting pong costs beside its payload: its frame's header, and its place in the queue.
-const PONG_COST: usize = 64;
+/// What a waiting ping or pong costs beside its payload: its frame's header, and its place in the
+/// queue.
+const PING_COST: usize = 64;
 
 /// What waits for all connections together, and the bound on it.
 pub(crate) struct Total {
@@ -119,7 +109,7 @@ impl Total {
             if left <= self.max {
                 return;
             }
-            out.cut(CloseReason::SlowReader);
+            out.cut(Ending::Closed(CloseReason::SlowReader));
             left -= bytes;
         }
     }
@@ -143,7 +133,7 @@ struct Inner {
     /// that is still taking a large frame does not move it.
     moved: Instant,
     /// Why the connection ends, once the items before it are written.
-    ending: Option<CloseReason>,
+    ending: Option<Ending>,
     /// The connection ends now, whatever waits.
     cut: bool,
 }
@@ -151,6 +141,7 @@ struct Inner {
 enum Item {
     Frame(Utf8Bytes),
     Pong(usize),
+    Ping,
 }
 
 impl Item {
@@ -158,6 +149,7 @@ impl Item {
         match self {
             Self::Frame(frame) => frame.len(),
             Self::Pong(cost) => *cost,
+            Self::Ping => PING_COST,
         }
     }
 }
@@ -166,7 +158,9 @@ pub(crate) enum Next {
     Frame(Utf8Bytes),
     /// The WebSocket library holds a pong of this cost: flush it out.
     Pong(usize),
-    Close(CloseReason),
+    /// The service's own ping.
+    Ping(usize),
+    Close(Ending),
 }
 
 impl Outbox {
@@ -182,7 +176,12 @@ impl Outbox {
 
     /// Counts the pong the WebSocket library owes for a ping of `len` bytes.
     pub fn pong(&self, len: usize) {
-        self.add(Item::Pong(len + PONG_COST));
+        self.add(Item::Pong(len + PING_COST));
+    }
+
+    /// Asks the client's WebSocket library whether it is still there.
+    pub fn ping(&self) {
+        self.add(Item::Ping);
     }
 
     fn add(&self, item: Item) {
@@ -193,11 +192,11 @@ impl Outbox {
         let cost = item.cost();
         let pongs = match item {
             Item::Pong(_) => cost,
-            Item::Frame(_) => 0,
+            Item::Frame(_) | Item::Ping => 0,
         };
         if inner.bytes + cost > self.max || inner.pongs + pongs > PONGS_MAX {
             drop(inner);
-            return self.cut(CloseReason::SlowReader);
+            return self.cut(Ending::Closed(CloseReason::SlowReader));
         }
         if inner.bytes == 0 {
             inner.moved = Instant::now();
@@ -212,14 +211,14 @@ impl Outbox {
     }
 
     /// Ends the connection once what waits is written. The first reason holds.
-    pub fn end(&self, why: CloseReason) {
+    pub fn end(&self, why: Ending) {
         self.lock().ending.get_or_insert(why);
         self.changed.notify_one();
         self.ended.notify_one();
     }
 
     /// Ends the connection now, and frees what waits.
-    pub fn cut(&self, why: CloseReason) {
+    pub fn cut(&self, why: Ending) {
         let mut inner = self.lock();
         inner.ending.get_or_insert(why);
         inner.cut = true;
@@ -259,9 +258,10 @@ impl Outbox {
                         inner.pongs -= cost;
                         return Next::Pong(cost);
                     }
+                    Some(Item::Ping) => return Next::Ping(PING_COST),
                     None => {}
                 }
-                if let Some(why) = inner.ending {
+                if let Some(why) = inner.ending.clone() {
                     return Next::Close(why);
                 }
             }
@@ -317,7 +317,7 @@ mod tests {
         assert_eq!((out.waiting(), total.bytes()), (0, 0));
         assert!(matches!(
             out.next().await,
-            Next::Close(CloseReason::SlowReader)
+            Next::Close(Ending::Closed(CloseReason::SlowReader))
         ));
         out.push("late".into());
         assert_eq!(total.bytes(), 0);
@@ -328,12 +328,12 @@ mod tests {
         let total = Total::new(1_000);
         let out = total.outbox(100);
         out.push("reply".into());
-        out.end(CloseReason::UndecodableFrame);
-        out.end(CloseReason::GoingAway);
+        out.end(Ending::Closed(CloseReason::UndecodableFrame));
+        out.end(Ending::Closed(CloseReason::GoingAway));
         assert!(matches!(out.next().await, Next::Frame(_)));
         assert!(matches!(
             out.next().await,
-            Next::Close(CloseReason::UndecodableFrame)
+            Next::Close(Ending::Closed(CloseReason::UndecodableFrame))
         ));
         drop(out);
         assert_eq!(total.bytes(), 0);
@@ -348,7 +348,7 @@ mod tests {
         // Both are being written, and one of the two is closing.
         assert!(matches!(deaf.next().await, Next::Frame(_)));
         assert!(matches!(draining.next().await, Next::Frame(_)));
-        draining.end(CloseReason::UndecodableFrame);
+        draining.end(Ending::Closed(CloseReason::UndecodableFrame));
         std::thread::sleep(std::time::Duration::from_millis(20));
         // As much as the largest, and only now.
         quiet.push("x".repeat(45).into());
@@ -387,7 +387,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         gone.push("x".repeat(20).into());
         assert!(matches!(gone.next().await, Next::Frame(_)));
-        gone.cut(CloseReason::Gone);
+        gone.cut(Ending::Gone);
         // More than the bound with the frame on its way out, and less without it.
         other.push("x".repeat(30).into());
         assert_eq!(total.bytes(), 110);

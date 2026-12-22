@@ -1,7 +1,10 @@
 // Who this client is to the service. The service gives a key one `clientId`, on every connection.
+// It is an identity, not a login.
+import { CLIENT_KEY_MAX, CLIENT_KEY_MIN } from "@foldbots/client-contract";
+
 const KEPT_AS = "foldbots.key";
-/** What the service takes: 128 random bits or more in base64url. */
-const SHAPE = /^[A-Za-z0-9_-]{22,128}$/;
+/** What the contract takes: 128 random bits or more in base64url. */
+const SHAPE = new RegExp(`^[A-Za-z0-9_-]{${CLIENT_KEY_MIN},${CLIENT_KEY_MAX}}$`);
 
 /** The key this browser drew the first time, or one for this page alone when the browser keeps nothing. */
 export function clientKey(storage: () => Storage): string {

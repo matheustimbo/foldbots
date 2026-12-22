@@ -2,7 +2,7 @@
 
 use crate::engine::{Answer, Body, Key};
 use crate::limits::Limits;
-use crate::space::{Tx, digest, json, new_id, parse};
+use crate::space::{Tx, digest, json, named, new_id, parse, word};
 use client_contract::*;
 use rusqlite::{OptionalExtension, params};
 
@@ -82,13 +82,18 @@ pub(crate) fn answer(
     let known = before.is_some();
     let read = matches!(
         command,
-        Command::Hello(_) | Command::ReadState | Command::ReadMessages(_) | Command::ReadRequest(_)
+        Command::Hello(_)
+            | Command::Ping
+            | Command::ReadState
+            | Command::ReadMessages(_)
+            | Command::ReadRequest(_)
+            | Command::ReadEndedRequests(_)
     );
     let reply = match before {
         _ if early => rejected(CommandRejection::HelloFirst),
         Some((digest, _)) if digest != content => rejected(CommandRejection::IdReused),
         Some((_, outcome)) if outcome == "accepted" => accepted(true),
-        Some((_, reason)) => rejected(parse(&json(&reason)?)?),
+        Some((_, reason)) => rejected(named(&reason)?),
         None => apply(tx, &client, limits, command_id, command)?,
     };
     if read || known {
@@ -123,7 +128,7 @@ fn remember(
     reply: &Reply,
 ) -> Sql<bool> {
     let outcome = match reply {
-        Reply::CommandRejected(r) => parse(&json(&r.reason)?)?,
+        Reply::CommandRejected(r) => word(&r.reason)?,
         _ => "accepted".to_owned(),
     };
     let room = tx.sql.execute(
@@ -162,16 +167,26 @@ pub(crate) fn forget(tx: &Tx<'_>, limit: i64) -> Sql<()> {
 
 /// The id of the client with this key, a new one when the key is new. `None` when the service
 /// knows as many clients as it may and has none to forget.
+///
+/// When a client was last seen only says which one to forget, and none is until it was gone for as
+/// long as a command is remembered. So it is written down once in a 48th of that, each hour by
+/// default, and a command that changes nothing else, a ping or a read, costs the disk nothing.
 fn client(tx: &Tx<'_>, sender: &Sender, limits: &Limits) -> Sql<Option<ClientId>> {
-    let known: Option<String> = tx
+    let known: Option<(String, i64)> = tx
         .sql
         .query_row(
-            "UPDATE clients SET last_seen = ?2 WHERE key_hash = ?1 RETURNING client_id",
-            params![sender.key_hash, tx.age],
-            |r| r.get(0),
+            "SELECT client_id, last_seen FROM clients WHERE key_hash = ?1",
+            [sender.key_hash],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    if let Some(id) = known {
+    if let Some((id, seen)) = known {
+        if tx.age.saturating_sub(seen) >= sender.remember / 48 {
+            tx.sql.execute(
+                "UPDATE clients SET last_seen = ?2 WHERE client_id = ?1",
+                params![id, tx.age],
+            )?;
+        }
         return Ok(Some(ClientId(id)));
     }
     let count: i64 = tx
@@ -215,9 +230,11 @@ fn apply(
                 client_id: client.clone(),
             })
         }),
+        Command::Ping => Ok(accepted(false)),
         Command::ReadState => tx.state().map(Reply::StateRead),
         Command::ReadMessages(read) => read_messages(tx, limits, read),
         Command::ReadRequest(read) => read_request(tx, client, read),
+        Command::ReadEndedRequests(read) => read_ended_requests(tx, limits, read),
         Command::PostMessage(post) => post_message(tx, limits, id, post),
         Command::MarkRead(mark) => mark_read(tx, mark),
         Command::RenameBot(rename) => rename_bot(tx, rename),
@@ -247,6 +264,21 @@ fn read_messages(tx: &Tx<'_>, limits: &Limits, read: &ReadMessages) -> Sql<Reply
         .map(Reply::MessagesRead)
 }
 
+fn read_ended_requests(tx: &Tx<'_>, limits: &Limits, read: &ReadEndedRequests) -> Sql<Reply> {
+    if !tx.has_channel(&read.channel_id)? {
+        return Ok(rejected(CommandRejection::NotFound));
+    }
+    let before = match &read.before {
+        None => None,
+        Some(request) => match tx.request_place(&read.channel_id, request)? {
+            None => return Ok(rejected(CommandRejection::NotFound)),
+            found => found,
+        },
+    };
+    tx.ended_requests(&read.channel_id, before, limits.page_ended_requests)
+        .map(Reply::EndedRequestsRead)
+}
+
 fn post_message(
     tx: &mut Tx<'_>,
     limits: &Limits,
@@ -260,8 +292,11 @@ fn post_message(
     if !post.attachments.is_empty() {
         return Ok(rejected(CommandRejection::NotFound));
     }
-    if post.text.trim().is_empty() {
+    if is_blank(&post.text) {
         return Ok(rejected(CommandRejection::Invalid));
+    }
+    if tx.full {
+        return Ok(rejected(CommandRejection::SpaceFull));
     }
     let bots: Vec<BotId> = tx
         .sql
@@ -290,6 +325,7 @@ fn post_message(
         reply_to: None,
         command_id: Some(id.clone()),
         state: MessageState::Complete,
+        failure: None,
     };
     tx.sql.execute(
         "INSERT INTO messages (message_id, channel_id, sent_at, text, length, state, command_id)
@@ -316,6 +352,7 @@ fn post_message(
     }
     tx.emit(Event::MessageCreated(MessageCreated { message }))?;
     tx.preview_changed(&post.channel_id, ord)?;
+    tx.tell_full(limits.stored_bytes)?;
     Ok(accepted(false))
 }
 
@@ -344,7 +381,7 @@ fn rename_bot(tx: &mut Tx<'_>, rename: &RenameBot) -> Sql<Reply> {
     let Some(bot) = tx.bot(&rename.bot_id)? else {
         return Ok(rejected(CommandRejection::NotFound));
     };
-    if rename.name.trim().is_empty() {
+    if is_blank(&rename.name) {
         return Ok(rejected(CommandRejection::Invalid));
     }
     if bot.name != rename.name {
@@ -480,7 +517,7 @@ fn answer_request(tx: &mut Tx<'_>, client: &ClientId, sent: &AnswerBotRequest) -
         [&request.request_id.0],
         |r| r.get(0),
     )?;
-    let key: Key = parse(&json(&key)?)?;
+    let key: Key = named(&key)?;
     end_request(
         tx,
         &request.request_id,
@@ -500,7 +537,8 @@ fn answer_request(tx: &mut Tx<'_>, client: &ClientId, sent: &AnswerBotRequest) -
     Ok(accepted(false))
 }
 
-/// Ends a request that waits, and tells every client.
+/// Ends a request that waits, and tells every client. Its summary stays, for the pages of ended
+/// requests.
 pub(crate) fn end_request(
     tx: &mut Tx<'_>,
     request_id: &BotRequestId,
@@ -508,7 +546,7 @@ pub(crate) fn end_request(
     resolution: Resolution,
 ) -> Sql<()> {
     tx.sql.execute(
-        "UPDATE requests SET request = NULL, summary = NULL, resolution = ?2 WHERE request_id = ?1",
+        "UPDATE requests SET request = NULL, resolution = ?2 WHERE request_id = ?1",
         [&request_id.0, &json(&resolution)?],
     )?;
     tx.emit(Event::BotRequestResolved(BotRequestResolved {
@@ -528,10 +566,7 @@ fn replies_fit(detail: &RequestDetail, replies: &[QuestionReply]) -> bool {
     };
     let fits = |(question, reply): (&Question, &QuestionReply)| {
         let chosen = &reply.chosen;
-        let words = reply
-            .own_words
-            .as_ref()
-            .is_some_and(|w| !w.trim().is_empty());
+        let words = reply.own_words.as_ref().is_some_and(|w| !is_blank(w));
         chosen
             .iter()
             .all(|label| question.options.iter().any(|o| o.label == *label))
@@ -598,6 +633,43 @@ mod tests {
         }
     }
 
+    /// A ping every few seconds and a read cost no write, and a client that is there all along is
+    /// not taken for one that left.
+    #[test]
+    fn a_client_that_only_asks_costs_one_write_in_a_long_while() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let mut store = Store::open(&dir.path().join("s/c.db"), Clock::system()).expect("a store");
+        let name = |s| Text::new(s).expect("short");
+        store
+            .seed(&Seed::empty(name("s"), Text::new("m").expect("short")))
+            .expect("seeded");
+        let facts = store.facts().expect("a space");
+        let mut tx = Tx::begin(&mut store, &facts, false).expect("begun");
+        const HOUR: i64 = 3_600_000;
+        let sender = Sender {
+            key_hash: [7; 32],
+            greeted: true,
+            remember: 48 * HOUR,
+        };
+        let start = tx.age;
+        let mut asks = |after: i64, command: Command| {
+            tx.age = start + after;
+            let before = tx.sql.total_changes();
+            let envelope = CommandEnvelope {
+                command_id: CommandId("x".repeat(22)),
+                command,
+            };
+            answer(&mut tx, &sender, &Limits::default(), &envelope).expect("answered");
+            tx.sql.total_changes() - before
+        };
+        assert_eq!(asks(0, Command::Ping), 1, "a new client is recorded");
+        assert_eq!(asks(10_000, Command::Ping), 0);
+        assert_eq!(asks(HOUR - 1, Command::ReadState), 0);
+        assert_eq!(asks(HOUR, Command::Ping), 1);
+        assert_eq!(asks(HOUR + 10_000, Command::Ping), 0);
+        assert_eq!(asks(2 * HOUR, Command::Ping), 1);
+    }
+
     #[test]
     fn forgetting_counts_only_the_clients_it_forgot_a_command_of() {
         let dir = tempfile::tempdir().expect("a folder");
@@ -607,7 +679,7 @@ mod tests {
             .seed(&Seed::empty(name("s"), Text::new("m").expect("short")))
             .expect("seeded");
         let facts = store.facts().expect("a space");
-        let tx = Tx::begin(&mut store, &facts).expect("begun");
+        let tx = Tx::begin(&mut store, &facts, false).expect("begun");
         for client in 0..50 {
             tx.sql
                 .execute(

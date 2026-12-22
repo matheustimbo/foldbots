@@ -1,15 +1,16 @@
 // The client against the mock service: both speak text frames, so every command and event here
 // crosses the contract's codec.
-import { ApprovalToken, BotRequestId, ClientId, CommandId, CommandLine, MessageId, Timestamp, encodeCommandEnvelope, type Command, type Event } from "@foldbots/client-contract";
+import { ApprovalToken, BotRequestId, GIVE_UP_AFTER_MAX_MS, GIVE_UP_AFTER_MS, PING_AFTER_MS, ClientId, CommandId, CommandLine, MessageId, Timestamp, encodeCommandEnvelope, type Command, type Event } from "@foldbots/client-contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Clock } from "../../mock/clock.ts";
 import { ACCESS, BENTO, CORAL, LABELS, NEW_KIND, PENDING, channelOf, request, scenario, type ScenarioName } from "../../mock/scenario.ts";
-import { MockService, PAGE, THIS_CLIENT } from "../../mock/service.ts";
+import { ENDED_PAGE, MockService, PAGE, THIS_CLIENT, type MockOptions } from "../../mock/service.ts";
 import {
   ANSWER_GUARD_MS,
   BUSY_TRIES,
   CONNECT_TIMEOUT_MS,
   FoldClient,
+  RECONNECT_FIRST_MS,
   RECONNECT_MAX_MS,
   REQUEST_READS,
   REPLY_TIMEOUT_MS,
@@ -18,8 +19,8 @@ import {
   STABLE_MS,
   splitText,
 } from "./client.ts";
-import { TEXT_MAX, codePoints, outgoingTexts, shownHistory } from "./model.ts";
-import { UNDECODABLE_FRAME, type Transport } from "./transport.ts";
+import { TEXT_MAX, codePoints, endedLines, outgoingTexts, shownHistory } from "./model.ts";
+import type { Transport } from "./transport.ts";
 
 const DM = channelOf(BENTO);
 const running = new Set<FoldClient>();
@@ -48,10 +49,44 @@ function listen(transport: Transport) {
   return { transport: spied, sent };
 }
 
-async function setup(name: ScenarioName = "away", { random = () => 1 - Number.EPSILON } = {}) {
-  const service = new MockService(scenario(name), { schedule: () => {} });
+/**
+ * A network as slow as a frame says: each takes `ms(type)` to arrive, one after the other, and the
+ * page hears of none before all of it is there, as in a browser.
+ */
+function slowly(transport: Transport, clock: Clock, ms: (reply: string | undefined) => number): Transport {
+  return {
+    connect: (handlers, signal) => {
+      const waiting: string[] = [];
+      const next = () => {
+        const [text] = waiting;
+        if (text === undefined) return;
+        const { reply } = JSON.parse(text) as { reply?: { type: string } };
+        clock.setTimer(() => {
+          handlers.frame(text);
+          waiting.shift();
+          next();
+        }, ms(reply?.type));
+      };
+      const frame = (text: string) => {
+        waiting.push(text);
+        if (waiting.length === 1) next();
+      };
+      return transport.connect({ ...handlers, frame }, signal);
+    },
+  };
+}
+
+interface SetupOptions {
+  random?: () => number;
+  version?: MockOptions["version"];
+  /** How long a frame takes to arrive. */
+  takes?: (reply: string | undefined) => number;
+}
+
+async function setup(name: ScenarioName = "away", { random = () => 1 - Number.EPSILON, version = 3, takes }: SetupOptions = {}) {
+  const service = new MockService(scenario(name), { schedule: () => {}, version });
   const clock = new Clock();
-  const wire = listen(service.transport);
+  const wire = listen(takes === undefined ? service.transport : slowly(service.transport, clock, takes));
   const client = new FoldClient(wire.transport, { setTimer: clock.setTimer, random });
   running.add(client);
   client.start();
@@ -67,11 +102,11 @@ describe("a connection", () => {
   it("says hello with the version, reads the state, and only then sends the rest", async () => {
     const { client, sent, state, clock } = await setup();
     expect(sent.map(kinds)).toEqual([["hello", "readState"]]);
-    expect(JSON.parse(sent[0]?.[0] ?? "")).toMatchObject({ command: { type: "hello", contractVersion: 2 } });
+    expect(JSON.parse(sent[0]?.[0] ?? "")).toMatchObject({ command: { type: "hello", contractVersion: 3 } });
     expect(state()).toMatchObject({ status: "live", clientId: THIS_CLIENT, position: 1000n, space: { name: "Lume" } });
     client.show(DM);
     await clock.settle();
-    expect(kinds(sent[0])).toEqual(["hello", "readState", "readMessages"]);
+    expect(kinds(sent[0])).toEqual(["hello", "readState", "readMessages", "readEndedRequests"]);
   });
 
   it("makes ids the service takes, a new one for each command", async () => {
@@ -108,7 +143,7 @@ describe("a connection", () => {
     expect(texts()).toEqual(before);
     await clock.advance(500);
     expect(state().status).toBe("live");
-    expect(kinds(sent[1])).toEqual(["hello", "readState", "readMessages"]);
+    expect(kinds(sent[1])).toEqual(["hello", "readState", "readMessages", "readEndedRequests"]);
     expect(texts()).toEqual([...(before ?? []), "Durante a queda"]);
   });
 
@@ -150,7 +185,7 @@ describe("a connection", () => {
     expect(client.getState().status).toBe("offline");
     await clock.advance(250);
     expect(connects).toBe(2);
-    await clock.advance(REPLY_TIMEOUT_MS - 1);
+    await clock.advance(PING_AFTER_MS + GIVE_UP_AFTER_MS - 1);
     expect(client.getState().status).toBe("connecting");
     await clock.advance(1);
     expect(client.getState().status).toBe("offline");
@@ -173,6 +208,211 @@ describe("a connection", () => {
     await clock.settle();
     expect(service.received("postMessage")).toEqual([]);
     expect(clock.pending).toBe(0);
+  });
+});
+
+describe("a service that goes quiet", () => {
+  const pings = (service: MockService) => service.received("ping").length;
+
+  it("is asked whether it is there after a quiet while, and kept as long as anything arrives", async () => {
+    const { service, clock, state } = await setup();
+    await clock.advance(PING_AFTER_MS - 1);
+    expect(pings(service)).toBe(0);
+    service.emit({ type: "botActivityChanged", botId: BENTO, activity: "idle" });
+    await clock.advance(PING_AFTER_MS - 1);
+    expect(pings(service)).toBe(0);
+    await clock.advance(1);
+    expect(pings(service)).toBe(1);
+    await clock.advance(10 * PING_AFTER_MS);
+    expect(pings(service)).toBe(11);
+    expect(state()).toMatchObject({ status: "live", pending: new Map() });
+    expect(service.received("hello")).toHaveLength(1);
+  });
+
+  it("is given up within the two waits together, with no command waiting", async () => {
+    const { service, clock, state } = await setup();
+    service.goSilent(true);
+    await clock.advance(PING_AFTER_MS + GIVE_UP_AFTER_MS - 1);
+    expect(state().status).toBe("live");
+    await clock.advance(1);
+    expect(state().status).toBe("offline");
+    service.goSilent(false);
+    await clock.advance(500);
+    expect(state().status).toBe("live");
+  });
+
+  it("gets one ping at a time, and any frame counts as its answer", async () => {
+    const { service, clock, state, sent } = await setup();
+    const asked = () => kinds(sent[0]).filter((kind) => kind === "ping").length;
+    // The ping is lost, and what the service says later is not. Each time it says something, the
+    // client has been quiet for long enough to ask again.
+    const heard = service.commands.length;
+    service.goSilent(true);
+    await clock.advance(PING_AFTER_MS);
+    service.goSilent(false);
+    for (let i = 0; i < 2; i++) {
+      service.emit({ type: "botActivityChanged", botId: BENTO, activity: "idle" });
+      await clock.advance(PING_AFTER_MS + 1000);
+    }
+    expect(service.commands).toHaveLength(heard);
+    expect(asked()).toBe(1);
+    expect(state().status).toBe("live");
+  });
+
+  it("is there when it is busy", async () => {
+    const busy = await setup();
+    busy.service.refuseNext("busy", "ping");
+    await busy.clock.advance(2 * PING_AFTER_MS - 1);
+    expect(pings(busy.service)).toBe(1); // it was answered: it does not go again
+    await busy.clock.advance(PING_AFTER_MS);
+    expect(busy.state().status).toBe("live");
+    expect(busy.service.received("hello")).toHaveLength(1);
+  });
+
+  it("is not asked when it is older than the ping, and its silence says nothing", async () => {
+    const { service, client, clock, state } = await setup("away", { version: 2 });
+    await clock.advance(100 * PING_AFTER_MS);
+    expect(pings(service)).toBe(0);
+    expect(state()).toMatchObject({ status: "live", pending: new Map() });
+    expect(service.received("hello")).toHaveLength(1);
+    // A command it does not answer still tells.
+    service.goSilent(true);
+    client.postMessage(DM, "oi");
+    await clock.advance(REPLY_TIMEOUT_MS);
+    expect(state().status).toBe("offline");
+  });
+});
+
+describe("a slow network", () => {
+  const page = (ms: number) => (reply: string | undefined) => (reply === "messagesRead" ? ms : 0);
+
+  it("brings in the end a page that takes longer than the first wait", async () => {
+    const { service, client, clock, texts, state } = await setup("away", { takes: page(45_000) });
+    client.show(DM);
+    await clock.advance(5 * 60_000);
+    expect(texts()?.length).toBeGreaterThan(0);
+    expect(state().status).toBe("live");
+    // Cut at the first wait and at the second one, and not at the third.
+    expect(service.received("hello").length).toBeLessThanOrEqual(3);
+  });
+
+  it("asks less and less often for a page it cannot bring", async () => {
+    const { service, client, clock } = await setup("away", { takes: page(10 * 60_000) });
+    client.show(DM);
+    await clock.advance(20 * 60_000);
+    const growing = [500, 1000, 2000, 4000, 8000, 16_000];
+    expect(clock.waits.map(Math.round).filter((ms) => growing.includes(ms))).toEqual(growing);
+    // Each connection waits the longest there is, and then the longest between two.
+    expect(service.received("hello").length).toBeLessThan((20 * 60_000) / (PING_AFTER_MS + GIVE_UP_AFTER_MAX_MS) + 4);
+  });
+
+  it("keeps waiting for the answers behind one that is on its way", async () => {
+    const { service, client, clock, state } = await setup("requests", { takes: (reply) => (reply === "requestRead" ? 20_000 : 0) });
+    await clock.advance(0);
+    const ids = state().requests.slice(0, 4).map((r) => r.requestId);
+    expect(ids).toHaveLength(4);
+    ids.forEach((id) => client.showRequest(id));
+    await clock.advance(90_000);
+    expect(ids.filter((id) => state().details.has(id))).toEqual(ids);
+    expect(service.received("hello")).toHaveLength(1);
+  });
+
+  it("is quick again once a ping is answered in time: a silence is noticed as at first, and the first wait follows", async () => {
+    let slow = 45_000;
+    const { service, client, clock, state, texts } = await setup("away", { takes: (reply) => page(slow)(reply) });
+    client.show(DM);
+    await clock.advance(5 * 60_000);
+    expect(texts()?.length).toBeGreaterThan(0);
+    slow = 0;
+    await clock.advance(3 * PING_AFTER_MS);
+    service.emit({ type: "botActivityChanged", botId: BENTO, activity: "idle" });
+    await clock.settle();
+    service.goSilent(true);
+    await clock.advance(PING_AFTER_MS + GIVE_UP_AFTER_MS - 1);
+    expect(state().status).toBe("live");
+    await clock.advance(1);
+    expect(state().status).toBe("offline");
+    service.goSilent(false);
+    await clock.advance(RECONNECT_FIRST_MS);
+    expect(state().status).toBe("live");
+  });
+});
+
+describe("a service that turns the client away", () => {
+  it("keeps the reason while it tries again, less and less often, until it gets in", async () => {
+    const reason = "tooManyConnections";
+    const { service, clock, state } = await setup();
+    service.turnAway(reason);
+    service.dropConnections();
+    expect(state().closed).toBeNull();
+    await clock.advance(500);
+    expect(state()).toMatchObject({ status: "offline", closed: reason });
+    await clock.advance(1000);
+    expect(state().closed).toBe(reason);
+    expect(clock.waits.at(-1)).toBeGreaterThan(1999);
+    service.turnAway(null);
+    await clock.advance(RECONNECT_MAX_MS);
+    expect(state()).toMatchObject({ status: "live", closed: null });
+  });
+
+  it("forgets the reason once a connection breaks with none, and takes one it does not know as a lost connection", async () => {
+    const { service, clock, state } = await setup();
+    service.turnAway("tooManyConnections");
+    service.dropConnections();
+    await clock.advance(500);
+    service.refuseConnections(true);
+    await clock.advance(1000);
+    expect(state()).toMatchObject({ status: "offline", closed: null });
+    service.refuseConnections(false);
+    for (const reason of [{ raw: "maintenance" }, null]) {
+      service.turnAway(reason);
+      await clock.advance(RECONNECT_MAX_MS);
+    }
+    expect(state().status).toBe("live");
+    service.dropConnections("x".repeat(65)); // no reason of the contract is this long
+    expect(state()).toMatchObject({ status: "offline", closed: null });
+  });
+});
+
+describe("the requests that ended", () => {
+  const ask = (id: string, minutesAgo: number) => request(id, CORAL, Timestamp(new Date(Date.now() - minutesAgo * 60_000).toISOString()), { kind: "runCommand", command: CommandLine("ls"), directory: null, destination: [] });
+  const lines = (state: () => ReturnType<FoldClient["getState"]>) => [...endedLines(state(), channelOf(CORAL)).values()].flat().map((e) => e.request.requestId);
+
+  it("are read with the messages on screen, as far back as those go, and again after a reconnect", async () => {
+    const { service, client, clock, state } = await setup("requests");
+    const coral = channelOf(CORAL);
+    const ids = Array.from({ length: ENDED_PAGE + 3 }, (_, i) => `request-old-${i}`);
+    // The newest page of messages goes back 41 hours: all but the first belong to it.
+    ids.forEach((id, i) => {
+      service.ask(ask(id, i === 0 ? 2990 : 100 - i));
+      service.resolve(BotRequestId(id), { by: "expired" });
+    });
+    await clock.settle();
+    client.show(coral);
+    await clock.settle();
+    expect(service.received("readEndedRequests")).toEqual([
+      { type: "readEndedRequests", channelId: coral },
+      { type: "readEndedRequests", channelId: coral, before: ids[3] },
+    ]);
+    expect(lines(state).slice(-ids.length + 1)).toEqual(ids.slice(1));
+    service.dropConnections();
+    await clock.advance(500);
+    expect(service.received("readEndedRequests")).toHaveLength(4);
+    expect(lines(state).slice(-ids.length + 1)).toEqual(ids.slice(1));
+  });
+
+  it("are asked for once when the service refuses, and never of an older service", async () => {
+    const { service, client, clock, state } = await setup();
+    service.refuseNext("notFound", "readEndedRequests");
+    client.show(DM);
+    await clock.advance(60_000);
+    expect(service.received("readEndedRequests")).toHaveLength(1);
+    expect(state().status).toBe("live");
+    const old = await setup("away", { version: 2 });
+    old.client.show(DM);
+    await old.clock.advance(60_000);
+    expect(old.service.received("readEndedRequests")).toEqual([]);
+    expect(old.texts()?.length).toBeGreaterThan(0);
   });
 });
 
@@ -291,7 +531,7 @@ describe("commands", () => {
     const { service, client, clock, state, sent } = await setup();
     service.loseNextReply(); // no answer arrives: the close is what the client hears
     const [commandId = CommandId("")] = client.postMessage(DM, "o serviço não leu");
-    service.dropConnections(UNDECODABLE_FRAME);
+    service.dropConnections("undecodableFrame");
     await clock.advance(500);
     expect(state().status).toBe("live");
     expect(state().outgoing).toMatchObject([{ commandId, status: "failed", refusal: "undecodable" }]);
@@ -711,6 +951,6 @@ describe("the mock service", () => {
     expect(await send({ type: "answerBotRequest", requestId: PENDING, reply: { answer: "deny" } })).toEqual({ type: "commandRejected", reason: "requestEnded" });
     connection.send("{");
     await new Promise((resolve) => setTimeout(resolve));
-    expect(closed).toBe(UNDECODABLE_FRAME);
+    expect(closed).toBe("undecodableFrame");
   });
 });

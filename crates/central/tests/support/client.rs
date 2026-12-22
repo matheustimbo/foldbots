@@ -3,7 +3,6 @@
 
 use super::held::Held;
 use super::soon;
-use central::{KEY_PREFIX, PROTOCOL};
 use client_contract::*;
 use futures_util::{SinkExt, StreamExt};
 use std::net::SocketAddr;
@@ -41,7 +40,7 @@ pub fn envelope(command: Command) -> CommandEnvelope {
 
 /// The subprotocols of the client called `name`: the key is the same for the same name.
 pub fn protocols(name: &str) -> String {
-    format!("{PROTOCOL}, {KEY_PREFIX}{name:-<32}")
+    format!("{SUBPROTOCOL}, {CLIENT_KEY_PREFIX}{name:-<32}")
 }
 
 pub async fn open(
@@ -150,6 +149,7 @@ impl Client {
                 let position = match &r.reply {
                     Reply::StateRead(s) => s.position.0,
                     Reply::MessagesRead(p) => p.position.0,
+                    Reply::EndedRequestsRead(p) => p.position.0,
                     _ => return,
                 };
                 assert!(
@@ -230,6 +230,21 @@ impl Client {
         match self.ask(read).await {
             Reply::MessagesRead(p) => p,
             other => panic!("not a page: {other:?}"),
+        }
+    }
+
+    pub async fn ended(
+        &mut self,
+        channel: &str,
+        before: Option<&BotRequestId>,
+    ) -> EndedRequestsRead {
+        let read = Command::ReadEndedRequests(ReadEndedRequests {
+            channel_id: super::ch(channel),
+            before: before.cloned(),
+        });
+        match self.ask(read).await {
+            Reply::EndedRequestsRead(p) => p,
+            other => panic!("not a page of requests: {other:?}"),
         }
     }
 

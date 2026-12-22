@@ -4,20 +4,37 @@
 // sequences.rs. replay.mjs runs the recorded sequences through `replay`.
 
 import {
+  GIVE_UP_AFTER_MAX_MS,
+  GIVE_UP_AFTER_MS,
+  PING_AFTER_MS,
   decodeCommandEnvelope,
   decodeServiceFrame,
   encodeBotActivity,
   encodeCommandRejection,
+  encodeFailureReason,
   encodeMessageState,
+  encodeRequestKind,
+  type EndedRequest,
   type Event,
+  type FailureReason,
   type Message,
+  type RequestPlace,
+  type RequestSummary,
 } from "../src/index.ts";
 
 interface HeldMessage {
   messageId: string;
   text: string;
   state: string;
+  failure: string | null;
 }
+
+interface AskedLine {
+  requestId: string;
+  kind: string | null;
+  place: RequestPlace | null;
+}
+type EndedLine = AskedLine & { resolution: string };
 
 interface HeldChannel {
   unread: number;
@@ -25,7 +42,12 @@ interface HeldChannel {
   lastMessageId: string | null;
   /** The history the client holds, oldest first. Null until a page arrives. */
   page: HeldMessage[] | null;
+  /** The requests that no longer wait, the one opened first first. Null until a page arrives. */
+  ended: EndedLine[] | null;
 }
+
+/** The channels whose page of ended requests says that older ones exist. */
+type OlderEnded = Set<string>;
 
 export interface ReplayState {
   clientId: string | null;
@@ -37,13 +59,30 @@ export interface ReplayState {
   stale: string[];
   bots: Record<string, string>;
   channels: Record<string, HeldChannel>;
-  requests: { requestId: string; detail: string | null }[];
+  requests: (AskedLine & { detail: string | null })[];
+  /** Null while no service said. */
+  spaceFull: boolean | null;
+  liveness: { pings: number; givenUp: number };
   away: { since: string; dismissed: boolean } | null;
   /** The outcome of each command, by its id. */
   commands: Record<string, string>;
 }
 
-const held = (m: Message): HeldMessage => ({ messageId: m.messageId, text: m.text, state: encodeMessageState(m.state) });
+const failureOf = (reason: FailureReason | undefined): string | null => (reason === undefined ? null : encodeFailureReason(reason));
+const held = (m: Message): HeldMessage => ({ messageId: m.messageId, text: m.text, state: encodeMessageState(m.state), failure: failureOf(m.failure) });
+const asked = (r: RequestSummary): AskedLine => ({
+  requestId: r.requestId,
+  kind: r.kind === undefined ? null : encodeRequestKind(r.kind),
+  place: r.place ?? null,
+});
+const resolutionOf = ({ resolution }: Pick<EndedRequest, "resolution">): string =>
+  resolution.by === "$unknown" ? String(resolution.raw.by) : resolution.by;
+const ended = (e: EndedRequest): EndedLine => ({ ...asked(e.request), resolution: resolutionOf(e) });
+/** `items` with an older page in front of its anchor, or as they are when the anchor is gone. */
+const inFront = <T>(items: T[] | null, page: T[], isAnchor: (item: T) => boolean): T[] | null => {
+  const at = items?.findIndex(isAnchor) ?? -1;
+  return items && at >= 0 ? [...page, ...items.slice(at)] : items;
+};
 const codePoints = (s: string): number => [...s].length;
 
 export function replay(steps: readonly unknown[]): ReplayState {
@@ -56,23 +95,56 @@ export function replay(steps: readonly unknown[]): ReplayState {
     bots: {},
     channels: {},
     requests: [],
+    spaceFull: null,
+    liveness: { pings: 0, givenUp: 0 },
     away: null,
     commands: {},
   };
+  // When each request was opened, for the order of those that ended. The recordings write every
+  // time in one form, so their order is the text's.
+  const openedAt = new Map<string, string>();
+  // How long the client heard nothing on the connection it has: since the last frame, or since
+  // the ping when one waits.
+  let connected = false;
+  let pinged = false;
+  let quiet = 0;
+  // How long it waits after a ping: longer on connections after one it gave up.
+  let patience = GIVE_UP_AFTER_MS;
   const stale = new Set<string>();
-  // The `before` of each readMessages sent, by command id, null for the newest page: the newest
-  // page replaces what the client holds; an older one goes in front of its anchor, or is dropped
+  const olderEnded: OlderEnded = new Set();
+  // The `before` of each page asked, by command id, null for the newest one: the newest page replaces what the client holds; an older one goes in front of its anchor, or is dropped
   // when the client no longer holds the anchor.
   const anchors = new Map<string, string | null>();
 
   for (const raw of steps) {
-    const step = raw as { step: string; envelope?: unknown };
+    const step = raw as { step: string; envelope?: unknown; ms?: number };
     if (step.step === "send") {
       const { commandId, command } = decodeCommandEnvelope(JSON.stringify(step.envelope));
-      if (command.type === "readMessages") anchors.set(commandId, command.before ?? null);
+      if (command.type === "readMessages" || command.type === "readEndedRequests") anchors.set(commandId, command.before ?? null);
       continue;
     }
-    if (step.step !== "receive") continue; // connect and disconnect change nothing held
+    if (step.step === "silence") {
+      if (!connected) continue;
+      quiet += step.ms ?? NaN;
+      if (!pinged && quiet >= PING_AFTER_MS) {
+        quiet -= PING_AFTER_MS;
+        pinged = true;
+        state.liveness.pings++;
+      }
+      if (pinged && quiet >= patience) {
+        connected = false;
+        patience = Math.min(GIVE_UP_AFTER_MAX_MS, 2 * patience);
+        state.liveness.givenUp++;
+      }
+      continue;
+    }
+    if (step.step === "receive" && pinged && quiet < GIVE_UP_AFTER_MS) patience = GIVE_UP_AFTER_MS;
+    pinged = false;
+    quiet = 0;
+    if (step.step !== "receive") {
+      connected = step.step === "connect"; // nothing held changes
+      continue;
+    }
     const frame = decodeServiceFrame(JSON.stringify(step.envelope));
     if ("commandId" in frame) {
       const { commandId, reply } = frame;
@@ -88,10 +160,12 @@ export function replay(steps: readonly unknown[]): ReplayState {
           state.channels = Object.fromEntries(
             reply.channels.map((c) => [
               c.channelId,
-              { unread: c.unread, readUpTo: c.readUpTo, lastMessageId: c.lastMessage?.messageId ?? null, page: null },
+              { unread: c.unread, readUpTo: c.readUpTo, lastMessageId: c.lastMessage?.messageId ?? null, page: null, ended: null },
             ]),
           );
-          state.requests = reply.requests.map((r) => ({ requestId: r.requestId, detail: null }));
+          state.requests = reply.requests.map((r) => ({ ...asked(r), detail: null }));
+          for (const r of reply.requests) openedAt.set(r.requestId, r.openedAt);
+          state.spaceFull = reply.spaceFull ?? null;
           state.away = reply.away && { since: reply.away.since, dismissed: reply.away.dismissed };
           break;
         case "messagesRead": {
@@ -103,9 +177,20 @@ export function replay(steps: readonly unknown[]): ReplayState {
             channel.page = page;
             stale.delete(`page ${reply.channelId}`);
           } else {
-            const at = channel.page?.findIndex((m) => m.messageId === anchor) ?? -1;
-            if (channel.page && at >= 0) channel.page = [...page, ...channel.page.slice(at)];
+            channel.page = inFront(channel.page, page, (m) => m.messageId === anchor);
           }
+          break;
+        }
+        case "endedRequestsRead": {
+          const channel = state.channels[reply.channelId];
+          if (!channel) break;
+          const page = reply.requests.map(ended);
+          for (const { request } of reply.requests) openedAt.set(request.requestId, request.openedAt);
+          const anchor = anchors.get(commandId) ?? null;
+          if (anchor !== null && !channel.ended?.some((r) => r.requestId === anchor)) break;
+          channel.ended = anchor === null ? page : inFront(channel.ended, page, (r) => r.requestId === anchor);
+          if (reply.hasOlder) olderEnded.add(reply.channelId);
+          else olderEnded.delete(reply.channelId);
           break;
         }
         case "requestRead": {
@@ -131,22 +216,22 @@ export function replay(steps: readonly unknown[]): ReplayState {
       continue;
     }
     position = seq;
-    apply(state, stale, event);
+    apply(state, stale, openedAt, olderEnded, event);
   }
   state.position = position === null ? "" : position.toString();
   state.stale = [...stale].sort();
   return state;
 }
 
-function apply(state: ReplayState, stale: Set<string>, event: Event): void {
+function apply(state: ReplayState, stale: Set<string>, openedAt: Map<string, string>, olderEnded: OlderEnded, event: Event): void {
   // An event that names a bot, channel, or request the client should hold and does not.
   const lost = () => stale.add("state");
   const message = (channelId: string, messageId: string): HeldMessage | undefined =>
     state.channels[channelId]?.page?.find((m) => m.messageId === messageId);
-  const end = (channelId: string, messageId: string, length: number, to: string) => {
+  const end = (channelId: string, messageId: string, length: number, to: string, failure: string | null) => {
     const found = message(channelId, messageId);
     if (!found || found.state !== "writing") return; // a second end, or an end after a failure
-    if (codePoints(found.text) === length) found.state = to;
+    if (codePoints(found.text) === length) Object.assign(found, { state: to, failure });
     else stale.add(`page ${channelId}`);
   };
   switch (event.type) {
@@ -169,9 +254,9 @@ function apply(state: ReplayState, stale: Set<string>, event: Event): void {
       return;
     }
     case "messageFinished":
-      return end(event.channelId, event.messageId, event.length, "complete");
+      return end(event.channelId, event.messageId, event.length, "complete", null);
     case "messageFailed":
-      return end(event.channelId, event.messageId, event.length, "failed");
+      return end(event.channelId, event.messageId, event.length, "failed", failureOf(event.reason));
     case "channelPreviewChanged": {
       const channel = state.channels[event.channelId];
       if (!channel) return void lost();
@@ -193,15 +278,26 @@ function apply(state: ReplayState, stale: Set<string>, event: Event): void {
       return;
     case "botRequestOpened":
       if (!state.requests.some((r) => r.requestId === event.request.requestId)) {
-        state.requests.push({ requestId: event.request.requestId, detail: null });
+        state.requests.push({ ...asked(event.request), detail: null });
+        openedAt.set(event.request.requestId, event.request.openedAt);
       }
       return;
     case "botRequestResolved": {
-      const before = state.requests.length;
-      state.requests = state.requests.filter((r) => r.requestId !== event.requestId);
-      if (state.requests.length === before) lost();
+      const found = state.requests.find((r) => r.requestId === event.requestId);
+      if (!found) return void lost();
+      state.requests = state.requests.filter((r) => r !== found);
+      const list = state.channels[event.channelId]?.ended;
+      if (!list) return;
+      const { detail: _, ...line } = found;
+      const opened = (requestId: string): string => openedAt.get(requestId) ?? "";
+      const at = list.findIndex((r) => opened(r.requestId) > opened(line.requestId));
+      if (at === 0 && olderEnded.has(event.channelId)) return; // it comes with the older page
+      list.splice(at < 0 ? list.length : at, 0, { ...line, resolution: resolutionOf(event) });
       return;
     }
+    case "spaceFullChanged":
+      state.spaceFull = event.full;
+      return;
     case "awayDismissed":
       if (state.away?.since === event.since) state.away.dismissed = true;
       return;

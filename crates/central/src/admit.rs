@@ -9,7 +9,7 @@ use client_contract::bounds::{
 use client_contract::{
     AppAccess, AppPermission, Approval, ChangeFiles, ClaimedAction, ClaimedName, ClaimedPath,
     ClaimedReason, ClaimedSummary, CommandLine, FileChange, FilePath, List, Question,
-    QuestionOption, Questions, ReadFiles, Refusal, RequestDetail, RunCommand, Text,
+    QuestionOption, Questions, ReadFiles, Recommendation, Refusal, RequestDetail, RunCommand, Text,
 };
 use std::collections::HashSet;
 
@@ -25,6 +25,7 @@ pub(crate) struct Admitted {
     pub detail: RequestDetail,
     pub approvals: Vec<Approval>,
     pub refusals: Vec<Refusal>,
+    pub recommended: Option<Recommendation>,
 }
 
 /// Whether a request is small enough to queue: every list within its bound, and the text within
@@ -53,6 +54,7 @@ pub(crate) fn admit(asked: &Asked) -> Result<Admitted, Denial> {
     let (title, detail) = detail(&asked.ask)?;
     answers(asked, matches!(asked.ask, Ask::Questions(_)))?;
     Ok(Admitted {
+        recommended: recommended(asked, &detail),
         title,
         summary: ClaimedSummary(bounded(&asked.summary, SUMMARY_MAX)?),
         reason: asked
@@ -63,6 +65,33 @@ pub(crate) fn admit(asked: &Asked) -> Result<Admitted, Denial> {
         detail,
         approvals: asked.approvals.clone(),
         refusals: asked.refusals.clone(),
+    })
+}
+
+/// The option the bot recommends, when the request may carry the mark and has that option. A mark
+/// that may not stand is dropped, and the request stays: it asks the same without it.
+fn recommended(asked: &Asked, detail: &RequestDetail) -> Option<Recommendation> {
+    let Questions { questions } = match detail {
+        RequestDetail::Questions(questions) => questions,
+        // What the owner allows here cannot be undone: a command that ran has run, and what a bot
+        // read or reached it has seen. No bot leans on that choice. The contract lists these.
+        RequestDetail::RunCommand(_)
+        | RequestDetail::ReadFiles(_)
+        | RequestDetail::ChangeFiles(_)
+        | RequestDetail::AppPermission(_)
+        | RequestDetail::AppAccess(_)
+        | RequestDetail::Unknown(_) => return None,
+    };
+    let mark = asked.recommended.as_ref()?;
+    let option = mark.option.text()?;
+    let named = questions
+        .get(mark.question)?
+        .options
+        .iter()
+        .find(|o| o.label.as_str() == option)?;
+    Some(Recommendation {
+        question: u32::try_from(mark.question).ok()?,
+        option: named.label.clone(),
     })
 }
 
@@ -204,7 +233,8 @@ fn weight(asked: &Asked) -> usize {
             })
             .sum(),
     };
-    len(&asked.summary) + maybe(&asked.reason) + ask
+    let mark = asked.recommended.as_ref().map_or(0, |r| len(&r.option));
+    len(&asked.summary) + maybe(&asked.reason) + ask + mark
 }
 
 fn bounded(raw: &RawText, max: usize) -> Result<String, Denial> {

@@ -22,6 +22,7 @@ import {
   type Decision,
   type EventEnvelope,
   type Eyes,
+  type FailureReason,
   type Look,
   type Message,
   type MessageState,
@@ -30,7 +31,9 @@ import {
   type ReplyEnvelope,
   type RequestAnswer,
   type RequestDetail,
+  type RequestKind,
   type RequestReply,
+  type RequestSummary,
   type Resolution,
   type Shape,
   type SuspendReason,
@@ -63,6 +66,8 @@ export function describeCommand(envelope: CommandEnvelope): string {
     case "readState":
     case "readRequest":
     case "dismissAway":
+    case "ping":
+    case "readEndedRequests":
       return command.type;
     case "$unknown":
       return unknown(command.raw, "type");
@@ -86,11 +91,14 @@ export function describeEvent(envelope: EventEnvelope): string {
       return `messageCreated ${message(event.message)}`;
     case "messageAppended":
     case "messageFinished":
-    case "messageFailed":
     case "unreadChanged":
-    case "botRequestOpened":
     case "awayDismissed":
+    case "spaceFullChanged":
       return event.type;
+    case "messageFailed":
+      return withFailure("messageFailed", event.reason);
+    case "botRequestOpened":
+      return withKind("botRequestOpened", event.request);
     case "channelPreviewChanged":
       return `channelPreviewChanged ${author(event.preview.author)}`;
     case "botChanged":
@@ -117,11 +125,13 @@ export function describeReply(envelope: ReplyEnvelope): string {
         "stateRead",
         ...reply.bots.map(bot),
         ...reply.channels.map(channel),
-        ...reply.requests.map(() => "request"),
+        ...reply.requests.map((r) => withKind("request", r)),
         away(reply.away),
       ].join(" ");
     case "messagesRead":
       return ["messagesRead", ...reply.messages.map(message)].join(" ");
+    case "endedRequestsRead":
+      return ["endedRequestsRead", ...reply.requests.map((r) => `${withKind("request", r.request)} ${resolution(r.resolution)}`)].join(" ");
     case "requestRead":
       return `requestRead ${reply.approvalToken} ${request(reply.request)}`;
     case "commandRejected":
@@ -130,6 +140,46 @@ export function describeReply(envelope: ReplyEnvelope): string {
       return unknown(reply.raw, "type");
     default:
       return exhaustive(reply);
+  }
+}
+
+// The words, and the reason after them when there is one: version 2 had none.
+function withFailure(words: string, reason: FailureReason | undefined): string {
+  return reason === undefined ? words : `${words} ${failure(reason)}`;
+}
+
+function failure(value: FailureReason): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "stopped":
+    case "spaceFull":
+    case "tooLong":
+    case "unreadable":
+    case "silent":
+    case "serviceRestarted":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+// The words, and the request's kind after them when there is one: version 2 had none.
+function withKind(words: string, request: RequestSummary): string {
+  return request.kind === undefined ? words : `${words} ${requestKind(request.kind)}`;
+}
+
+function requestKind(value: RequestKind): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "runCommand":
+    case "readFiles":
+    case "changeFiles":
+    case "appPermission":
+    case "appAccess":
+    case "questions":
+      return value;
+    default:
+      return exhaustive(value);
   }
 }
 
@@ -161,7 +211,7 @@ function taskState(state: TaskState): string {
 }
 
 function bot(value: Bot): string {
-  return `bot ${look(value.look)} ${activity(value.activity)}`;
+  return `bot ${look(value.look)} ${activity(value.activity)}${value.job === undefined ? "" : ` for ${value.job}`}`;
 }
 
 function look(value: Look): string {
@@ -178,6 +228,14 @@ function shape(value: Shape): string {
     case "clover":
     case "bolt":
     case "curl":
+    case "sheet":
+    case "pebble":
+    case "arch":
+    case "tent":
+    case "kite":
+    case "ears":
+    case "drop":
+    case "loaf":
       return value;
     default:
       return exhaustive(value);
@@ -210,6 +268,11 @@ function eyes(value: Eyes): string {
     case "moon":
     case "star":
     case "seed":
+    case "round":
+    case "oval":
+    case "line":
+    case "block":
+    case "wide":
       return value;
     default:
       return exhaustive(value);
@@ -223,6 +286,9 @@ function mouth(value: Mouth): string {
     case "double":
     case "dot":
     case "none":
+    case "straight":
+    case "smirk":
+    case "frown":
       return value;
     default:
       return exhaustive(value);
@@ -237,6 +303,10 @@ function cheek(value: Cheek): string {
     case "spot":
     case "heart":
     case "plain":
+    case "glasses":
+    case "brows":
+    case "crease":
+    case "band":
       return value;
     default:
       return exhaustive(value);
@@ -280,7 +350,7 @@ function channel(value: Channel): string {
 }
 
 function message(value: Message): string {
-  return `message ${author(value.author)} ${messageState(value.state)}`;
+  return withFailure(`message ${author(value.author)} ${messageState(value.state)}`, value.failure);
 }
 
 function messageState(value: MessageState): string {
@@ -296,7 +366,9 @@ function messageState(value: MessageState): string {
 }
 
 function request(value: BotRequest): string {
-  return ["request", detail(value.detail), ...value.approvals.map(approval), ...value.refusals.map(refusal)].join(" ");
+  const { recommended: r } = value;
+  const mark = r === undefined ? [] : [`recommends ${r.question} ${r.option}`];
+  return ["request", detail(value.detail), ...value.approvals.map(approval), ...value.refusals.map(refusal), ...mark].join(" ");
 }
 
 function approval(value: Approval): string {
@@ -419,6 +491,7 @@ function rejection(value: CommandRejection): string {
     case "notShown":
     case "idReused":
     case "invalid":
+    case "spaceFull":
     case "busy":
       return value;
     default:

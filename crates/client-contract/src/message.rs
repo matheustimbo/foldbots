@@ -67,6 +67,10 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_id: Option<CommandId>,
     pub state: MessageState,
+    /// Why the bot stopped, in a `failed` message. Absent in every other state, from a service
+    /// older than version 3, and in a message that failed under one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<FailureReason>,
 }
 
 open_enum!(
@@ -77,5 +81,24 @@ open_enum!(
         Complete = "complete",
         /// The bot stopped before it finished. The text is what it wrote until then.
         Failed = "failed",
+    }
+);
+
+open_enum!(
+    /// Why a message a bot was writing ended before it was whole. A client shows a reason it does
+    /// not know, and an absent one, as a message that stopped.
+    FailureReason {
+        /// The bot stopped: it failed, or its work was cut short.
+        Stopped = "stopped",
+        /// The space is full: the service takes no more text from a bot.
+        SpaceFull = "spaceFull",
+        /// The bot wrote more in one message than the service takes.
+        TooLong = "tooLong",
+        /// The bot wrote something that is not text, or a piece larger than the service takes.
+        Unreadable = "unreadable",
+        /// The bot wrote nothing more for too long.
+        Silent = "silent",
+        /// The service stopped while the bot was writing, and started again.
+        ServiceRestarted = "serviceRestarted",
     }
 );

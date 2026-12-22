@@ -181,6 +181,31 @@ await check("approves a request it read whole", async () => {
   assert.deepEqual(late, { type: "commandRejected", reason: "requestEnded" });
 });
 
+await check("reads back the request that ended, at its place", async () => {
+  const ended = await connection.ask({ type: "readEndedRequests", channelId });
+  assert.equal(ended.type, "endedRequestsRead");
+  assert.equal(ended.hasOlder, false);
+  const [{ request, resolution }] = ended.requests;
+  assert.equal(request.kind, "runCommand");
+  assert.equal(resolution.by, "client");
+  const page = await connection.ask(newestPage);
+  const after = page.messages.find((m) => m.messageId === request.place.after);
+  assert.equal(after.text, "ask me first");
+});
+
+await check("hears why a message failed", async () => {
+  const from = connection.frames.length;
+  await connection.ask(post("fail"));
+  const failed = await connection.event("messageFailed", from);
+  assert.equal(failed.reason, "stopped");
+  const page = await connection.ask(newestPage);
+  assert.equal(page.messages.at(-1).failure, "stopped");
+});
+
+await check("asks whether the service is there", async () => {
+  assert.deepEqual(await connection.ask({ type: "ping" }), { type: "commandAccepted", alreadyApplied: false });
+});
+
 await check("marks what it read", async () => {
   const page = await connection.ask(newestPage);
   const upTo = page.messages.at(-1).messageId;

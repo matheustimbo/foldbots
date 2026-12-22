@@ -1,0 +1,7 @@
+{
+  "commandId": "cmd_hello-0f3a9c2e7b5d",
+  "command": {
+    "type": "hello",
+    "contractVersion": 3
+  }
+}
