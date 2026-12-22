@@ -71,6 +71,9 @@ pub async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
 /// The port of the owner's own T3 Code server. The lab never uses it.
 const FORBIDDEN_PORT: u16 = 3773;
 
+/// Git's own copies of itself, by distribution. A name that does not exist is dropped.
+const GIT_CORE: &[&str] = &["/usr/lib/git-core/git", "/usr/libexec/git-core/git"];
+
 /// System tools a `t3` process may find in `PATH`. No provider CLI is on the list.
 const TOOLS: &[&str] = &[
     "sh",
@@ -974,6 +977,9 @@ impl Allowed {
             .iter()
             .map(PathBuf::from)
             .chain(TOOLS.iter().map(|tool| Path::new("/usr/bin").join(tool)))
+            // Git runs itself again from its own folder. Where that is a copy and not a link to
+            // `/usr/bin/git`, as on Ubuntu, a `git reset` caught mid-run has this path.
+            .chain(GIT_CORE.iter().map(PathBuf::from))
             .filter_map(|path| fs::canonicalize(path).ok())
             .chain([server])
             .collect();
