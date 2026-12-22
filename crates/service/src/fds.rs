@@ -1,4 +1,4 @@
-//! File descriptors: the one resource the parts leave to the process to sum across bots.
+//! File descriptors: the resource of its own process the service sums across bots.
 //!
 //! Each exit bounds its own (`node`'s docs count them): at most [`node::MAX_CONNECTIONS`] for the
 //! bot, as many upstream connections for the calls in flight plus

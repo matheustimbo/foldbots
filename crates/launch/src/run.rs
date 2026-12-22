@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use jail::{Jail, JailError, Project, ProjectSource, ReadOnlyAt, Spec, View};
+use jail::{Jail, Project, ProjectSource, ReadOnlyAt, Spec, View};
+use rustix::fs::{Access, AtFlags, CWD, accessat};
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
@@ -65,17 +66,25 @@ pub fn check(settings: &Settings, caller: Caller) -> Result<(), Error> {
         caller: Some(caller),
         ..settings.git()
     };
+    let private = settings.private();
+    // The first launch makes its files there. The settings hold the folder to this user already.
+    let needed = Access::WRITE_OK | Access::EXEC_OK;
+    accessat(CWD, private.root(), needed, AtFlags::EACCESS).map_err(|e| {
+        error!(
+            "the launcher cannot write in its folder {}: {e}",
+            private.root().display()
+        )
+    })?;
     let prepared = read(settings, &git)?;
-    botgit::missing(&settings.private().git(), prepared.owner.as_ref())?;
+    botgit::missing(&private.git(), prepared.owner.as_ref())?;
     // What an engine asks first, for the names of our own tool servers to be judged too.
     let args = ["--input-format=stream-json", "--output-format=stream-json"].map(str::to_owned);
     let input = input(settings, &args, false);
     let start = args::provider(&args, &input.own).map_err(|e| error!("mcp_servers: {e}"))?;
-    plan(settings, &prepared, &start.args, input, Jail::before_view).map(drop)
+    let spec = spec(settings, &prepared, &start.args)?;
+    Jail::before_view(spec, &settings.home).map_err(|e| error!("{e}"))?;
+    plan(settings, Vec::new(), input).map(drop)
 }
-
-/// The jail's own check of a [`Spec`], with the owner's home.
-type JailCheck = fn(Spec, &Path) -> Result<Jail, JailError>;
 
 /// What the inner half judges the provider's standard input with.
 fn input(settings: &Settings, args: &[String], elsewhere: bool) -> Input {
@@ -100,16 +109,9 @@ fn runs_in(project: &Path) -> Result<bool, Error> {
     Ok(folder(Path::new("."))? == folder(project)?)
 }
 
-/// All the inner half will run, the jail's arguments among it.
-fn plan(
-    settings: &Settings,
-    prepared: &Prepared,
-    args: &[String],
-    input: Input,
-    checked: JailCheck,
-) -> Result<Plan, Error> {
+/// All the inner half will run, `jail`'s arguments for bubblewrap among it.
+fn plan(settings: &Settings, jail: Vec<String>, input: Input) -> Result<Plan, Error> {
     let private = settings.private();
-    let jail = jail(settings, prepared, args, checked)?;
     Ok(Plan {
         mount: private.mount(),
         daemon: daemon_args(settings)?,
@@ -120,7 +122,7 @@ fn plan(
         fusermount: settings.tools.fusermount(&settings.path)?,
         label: settings.label.clone(),
         bwrap: settings.tools.bwrap.clone(),
-        jail: text(jail.args())?,
+        jail,
         input,
         launcher_namespaces: inner::namespaces()?,
     })
@@ -160,7 +162,9 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
         ));
     }
     let prepared = prepare(settings)?;
-    let plan = plan(settings, &prepared, &start.args, input, Jail::new)?;
+    let spec = spec(settings, &prepared, &start.args)?;
+    let jail = Jail::new(spec, &settings.home).map_err(|e| error!("{e}"))?;
+    let plan = plan(settings, text(jail.args())?, input)?;
     let plan_json = serde_json::to_vec(&plan).map_err(|e| error!("the plan: {e}"))?;
     let status = run_namespace(settings, &plan_json)?;
     confirm_unmounted(settings)?;
@@ -202,12 +206,8 @@ fn daemon_args(settings: &Settings) -> Result<Vec<String>, Error> {
 }
 
 /// The jail over the filter's view, with the owner's objects read-only at [`OBJECTS_INSIDE`].
-fn jail(
-    settings: &Settings,
-    prepared: &Prepared,
-    args: &[String],
-    checked: JailCheck,
-) -> Result<Jail, Error> {
+/// Every path in it is UTF-8: the settings' are, and the objects folder is checked here.
+fn spec(settings: &Settings, prepared: &Prepared, args: &[String]) -> Result<Spec, Error> {
     let entry = &settings.tools.entry;
     let mut read_only: Vec<ReadOnlyAt> = settings
         .read_only
@@ -221,8 +221,12 @@ fn jail(
         read_only.push(entry.clone().into());
     }
     if let Some(owner) = &prepared.owner {
+        let objects = owner.objects();
+        if objects.to_str().is_none() {
+            return Err(error!("the path {} is not UTF-8", objects.display()));
+        }
         read_only.push(ReadOnlyAt {
-            source: owner.objects(),
+            source: objects,
             inside: OBJECTS_INSIDE.into(),
         });
     }
@@ -237,7 +241,7 @@ fn jail(
     ];
     entry_args.extend(args.iter().map(Into::into));
     let private = settings.private();
-    let spec = Spec {
+    Ok(Spec {
         project: Project {
             inside: settings.inside().to_path_buf(),
             source: ProjectSource::View(View {
@@ -256,8 +260,7 @@ fn jail(
             .collect(),
         program: entry.clone(),
         args: entry_args,
-    };
-    checked(spec, &settings.home).map_err(|e| error!("{e}"))
+    })
 }
 
 /// What the namespace's bubblewrap makes: a user, mount and PID namespace whose inner half
@@ -436,7 +439,7 @@ mod tests {
 
     use rustix::process::Pid;
 
-    use super::{Forwarder, Jail, Prepared, SIGNAL_THREAD, jail};
+    use super::{Forwarder, Jail, Prepared, SIGNAL_THREAD, spec};
     use crate::settings::Settings;
 
     /// This process's threads named `name`, by thread ID.
@@ -523,13 +526,14 @@ mod tests {
         let root = lab.path().canonicalize().unwrap();
         let prepared = Prepared { owner: None };
         let system = settings(&root, Path::new("/usr/bin/true"));
-        jail(&system, &prepared, &[], Jail::new).expect("a jail with the system's entry");
+        let jail = |settings: &Settings| {
+            Jail::new(spec(settings, &prepared, &[]).unwrap(), &settings.home)
+        };
+        jail(&system).expect("a jail with the system's entry");
         let tool = root.join("tools/entry");
         std::fs::write(&tool, "").unwrap();
         let own = settings(&root, &tool);
-        let args = jail(&own, &prepared, &[], Jail::new)
-            .expect("a jail")
-            .args();
+        let args = jail(&own).expect("a jail").args();
         assert!(args.iter().any(|a| Path::new(a) == tool), "bound read-only");
     }
 

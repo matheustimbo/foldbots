@@ -2,7 +2,8 @@
 //! engine runs each bot's provider with.
 //!
 //! [`run`] reads one configuration file ([`config`]), opens the broker on the policy, decides
-//! which bots can start (their folder in `run`, room for their descriptors), withdraws every
+//! which bots can start (the engine's version, their folder in `run`, room for their descriptors
+//! and their provider's input), withdraws every
 //! other bot's files and registration, and then for each bot, in [`bot::start`]'s order: writes
 //! its launcher settings, opens its exit, checks the settings as the launcher will, writes the
 //! program the engine runs in place of the provider (the launcher with those settings), and
@@ -16,7 +17,7 @@
 //!   bots run (`tests/node.rs`).
 //! - **No bot half registered.** Before any bot starts, every bot known not to run now (refused
 //!   at load, refused in its `run` folder, or gone from the configuration) loses the service's
-//!   files in `run` and its registration with the engine. A bot that waits for descriptor room
+//!   files in `run` and its registration with the engine. A bot that waits for room
 //!   loses its files then, and its registration once every start is over and it found no room; so
 //!   does a bot whose start fails. The service withdraws only a registration it can prove its
 //!   own: the engine lists each registration with the program it starts
@@ -50,6 +51,12 @@
 //! - **A run the launcher refuses is told, and ends alone.** The launcher ends a bot's run at the
 //!   first argument or line it does not know, and leaves why where no bot can write. The service
 //!   says it with the bot's name ([`Node::ended_runs`]); the other bots run on.
+//! - **An engine version that was not tested is told, one known not to work runs no bot.** The
+//!   engine port says which it is ([`broker::Provision::version`]). The first is a warning at
+//!   start ([`Node::warnings`]); with the second, or an engine that does not say, every bot is
+//!   refused with the reason, and loses its files and registration of an earlier run.
+//! - **A bot runs only with memory for its provider's input.** 176 MiB for each provider process,
+//!   the launcher's worst case, are held back at start ([`memory`]).
 //! - **The owner's settings cannot redirect the provider.** The socket, the port, the tool
 //!   server and the variables of [`SERVICE_VARIABLES`] are the service's; `launch.env` may name
 //!   only the variables of [`OWNER_VARIABLES`].
@@ -70,9 +77,11 @@
 //! - **One project, one bot.** Two bots never share a project folder, so two bots on one
 //!   repository need a checkout each. Sharing would let one bot plant scripts, hooks and
 //!   settings the other then runs inside its own jail, with its own identity.
-//! - **No project inside the engine's own folders.** The engine's base folder is an owner's
-//!   path, apart from every place, so a project in a worktree the engine keeps under it is
-//!   refused.
+//! - **Of the engine's own folder, only its work trees.** A bot's project may be a linked work tree
+//!   the engine keeps in its base folder, exactly where the engine puts them; any other place of
+//!   a bot there stops the node ([`config::Owner::check_base`]).
+//! - **One provider of a bot at a time.** The launcher holds a lock in the bot's folder, so a
+//!   second one the engine starts for the same bot while the first runs is refused.
 //!
 //! # What it does not guarantee
 //!
@@ -92,7 +101,11 @@
 //! - **Git calls.** The broker has no git port here: every `git_import` and `git_publish` is
 //!   refused.
 //! - **A cap on the process's memory.** Each exit bounds its own; the process holds the sum.
-//!   See [`fds`] for descriptors, the one resource the service sums itself.
+//!   The service sums descriptors ([`fds`]) and what the launcher reads for each provider
+//!   ([`memory`]), and nothing else: not what a provider takes in its jail.
+//! - **An engine changed while the node runs.** Its version is read once, at start.
+//! - **The provider's own version.** The node knows no version of the provider in the jail: the
+//!   launcher refuses what it does not know in the engine's lines to it, whatever its version.
 //! - **How the engine hands its tool-server token.** An argument and standard input are closed.
 //!   An engine that says it hands its tool servers another way runs no bot; one that says so
 //!   wrongly is caught only by its own contract suite.
@@ -114,6 +127,7 @@
 pub mod bot;
 pub mod config;
 pub mod fds;
+pub mod memory;
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -121,8 +135,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use broker::{
-    BotId, Broker, Engine, EngineError, Launch, PolicyError, ProjectId, ProviderStart, Provision,
-    Slot, ThreadEntry, ThreadId, ThreadView, Timing,
+    BotId, Broker, Engine, EngineError, EngineVersion, Launch, PolicyError, ProjectId,
+    ProviderStart, Provision, Slot, ThreadEntry, ThreadId, ThreadView, Timing,
 };
 
 /// A kind of request an exit refused: its method, its path as the exit logs it, and how many
@@ -192,6 +206,57 @@ impl std::fmt::Display for StartError {
 
 impl std::error::Error for StartError {}
 
+/// What bots may still take of the two resources the service sums across them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Room {
+    /// Descriptors of this process ([`fds`]).
+    pub descriptors: usize,
+    /// Bytes of the host's memory ([`memory`]).
+    pub memory: u64,
+}
+
+impl Room {
+    /// `descriptors`, and the memory available now.
+    fn now(descriptors: usize) -> Room {
+        Room {
+            descriptors,
+            memory: memory::room(),
+        }
+    }
+
+    /// Takes one bot's share, or leaves the room as it is when it does not hold it.
+    fn take(&mut self, bot: Room) -> bool {
+        let fits = self.descriptors >= bot.descriptors && self.memory >= bot.memory;
+        if fits {
+            self.descriptors -= bot.descriptors;
+            self.memory -= bot.memory;
+        }
+        fits
+    }
+
+    fn give(&mut self, bot: Room) {
+        self.descriptors = self.descriptors.saturating_add(bot.descriptors);
+        self.memory = self.memory.saturating_add(bot.memory);
+    }
+
+    /// Why one more bot does not fit.
+    fn lacks(&self, bot: Room) -> String {
+        if self.descriptors < bot.descriptors {
+            return format!(
+                "the process's descriptor limit leaves no room for another bot ({} each): raise \
+                 the hard limit (ulimit -Hn)",
+                bot.descriptors
+            );
+        }
+        format!(
+            "the host's memory leaves no room for another bot: {} MiB of what is available are \
+             left, and what the launcher reads for one provider may take {} MiB",
+            self.memory >> 20,
+            bot.memory >> 20
+        )
+    }
+}
+
 /// A running node. Dropping it closes every exit and removes every socket.
 pub struct Node<E: Engine> {
     broker: Broker<Shared<E>>,
@@ -199,6 +264,7 @@ pub struct Node<E: Engine> {
     refused: Vec<Refusal>,
     withdrawn: Vec<BotId>,
     unproven: Vec<(BotId, PathBuf)>,
+    warnings: Vec<String>,
 }
 
 /// What a start has made so far. Dropped before the start ends, as when a stop signal cuts it
@@ -241,17 +307,18 @@ impl Refusals {
 
 impl<E: Engine + Provision> Node<E> {
     /// Opens the broker on the policy, then starts each bot that passed the configuration's
-    /// checks, with the descriptors [`fds::room`] leaves. A bot that fails is refused alone.
+    /// checks, with the descriptors [`fds::room`] and the memory
+    /// [`memory::room`] leave. A bot that fails is refused alone.
     /// Call it in a Tokio runtime.
     pub async fn start(config: Config, engine: E) -> Result<Node<E>, StartError> {
-        Node::start_within(config, engine, fds::room().left).await
+        Node::start_within(config, engine, Room::now(fds::room().left)).await
     }
 
-    /// [`Node::start`] with `room` descriptors for bots.
+    /// [`Node::start`] with `room` for bots.
     pub async fn start_within(
         config: Config,
         engine: E,
-        mut room: usize,
+        mut room: Room,
     ) -> Result<Node<E>, StartError> {
         let engine = Arc::new(engine);
         let policy = config.policy.clone();
@@ -269,8 +336,12 @@ impl<E: Engine + Provision> Node<E> {
         })?;
         let credential = bot::credential(&config).map_err(StartError)?;
         let run = config.run.path();
-        let per_bot = fds::per_bot(engine.descriptors_per_call());
+        let per_bot = Room {
+            descriptors: fds::per_bot(engine.descriptors_per_call()),
+            memory: memory::PER_BOT,
+        };
         let mut refused = Refusals(config.refused.clone());
+        let (warnings, no_engine) = judged(engine.version().await);
 
         // What the engine holds, read once before any bot starts.
         let listed = match engine.registered().await {
@@ -297,6 +368,10 @@ impl<E: Engine + Provision> Node<E> {
         let mut chosen = VecDeque::new();
         let mut waiting = VecDeque::new();
         for bot in &config.bots {
+            if let Some(reason) = &no_engine {
+                refused.say(bot.id.as_str(), reason.clone());
+                continue;
+            }
             if let Some((_, program)) = unproven.iter().find(|(b, _)| *b == bot.id) {
                 refused.say(
                     bot.id.as_str(),
@@ -310,8 +385,7 @@ impl<E: Engine + Provision> Node<E> {
             }
             match bot::folder(run, bot.id.as_str()) {
                 Err(reason) => refused.say(bot.id.as_str(), reason),
-                Ok(folder) if room >= per_bot => {
-                    room -= per_bot;
+                Ok(folder) if room.take(per_bot) => {
                     chosen.push_back((bot, folder));
                 }
                 Ok(folder) => {
@@ -353,22 +427,16 @@ impl<E: Engine + Provision> Node<E> {
                     partial.folders.pop();
                     refused.say(bot.id.as_str(), reason);
                     // Its share goes to the first bot that waits for room.
-                    room = room.saturating_add(per_bot);
-                    if room >= per_bot
-                        && let Some(next) = waiting.pop_front()
-                    {
-                        room -= per_bot;
-                        chosen.push_back(next);
+                    room.give(per_bot);
+                    if !waiting.is_empty() && room.take(per_bot) {
+                        chosen.extend(waiting.pop_front());
                     }
                 }
             }
         }
         // Only now is a bot that waited and found no room known not to run.
         for (bot, folder) in waiting {
-            let reason = format!(
-                "the process's descriptor limit leaves no room for another bot ({per_bot} \
-                 each): raise the hard limit (ulimit -Hn)"
-            );
+            let reason = room.lacks(per_bot);
             let reason = undo(run, bot, &folder, engine.as_ref(), reason).await;
             refused.say(bot.id.as_str(), reason);
         }
@@ -379,8 +447,54 @@ impl<E: Engine + Provision> Node<E> {
             refused: refused.0,
             withdrawn,
             unproven,
+            warnings,
         })
     }
+}
+
+/// What the engine's version means for this node: the warnings to show, and why no bot runs, if
+/// none does.
+fn judged(version: Result<EngineVersion, EngineError>) -> (Vec<String>, Option<String>) {
+    match version {
+        Ok(EngineVersion::Tested(_)) => (Vec::new(), None),
+        Ok(EngineVersion::Untested(version)) => {
+            let warning = format!(
+                "the engine's version {} was not tested with this node. The bots run; a bot's run \
+                 ends if the engine sends its provider something the launcher does not know",
+                shown(&version)
+            );
+            (vec![warning], None)
+        }
+        Ok(EngineVersion::Incompatible { version, why }) => {
+            let reason = format!(
+                "the engine's version {} is known not to work with this node: {}",
+                shown(&version),
+                shown(&why)
+            );
+            (Vec::new(), Some(reason))
+        }
+        Err(_) => (
+            Vec::new(),
+            Some("the engine's version cannot be read, so whether it works is not known".into()),
+        ),
+    }
+}
+
+/// The most characters shown of what an engine says of itself.
+const MOST_SHOWN: usize = 200;
+
+/// At most [`MOST_SHOWN`] characters of `text`, on one line.
+fn shown(text: &str) -> String {
+    one_line(text.chars().take(MOST_SHOWN))
+}
+
+/// `text` with its control characters escaped, so it stays one line of the owner's terminal.
+fn one_line(text: impl Iterator<Item = char>) -> String {
+    text.map(|c| match c.is_control() {
+        true => c.escape_default().to_string(),
+        false => c.to_string(),
+    })
+    .collect()
 }
 
 /// Clears what `bot` left in its folder, its registration included when it is provably this
@@ -467,6 +581,11 @@ impl<E: Engine> Node<E> {
     /// The bots refused, with why.
     pub fn refused(&self) -> &[Refusal] {
         &self.refused
+    }
+
+    /// What the owner should know of a node that runs: an engine version that was not tested.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     /// The bots gone from the configuration whose registration from an earlier run this start
@@ -589,7 +708,7 @@ where
             let engine = engine(config.engine.clone(), ids, owner)
                 .await
                 .map_err(|e| format!("the engine: {e}"))?;
-            Node::start_within(config, engine, room.left)
+            Node::start_within(config, engine, Room::now(room.left))
                 .await
                 .map_err(|e| e.to_string())
         };
@@ -612,6 +731,9 @@ where
                 return ExitCode::from(2);
             }
         };
+        for warning in node.warnings() {
+            say(&format!("warning: {warning}"));
+        }
         for (bot, program) in node.unproven() {
             say(&format!(
                 "bot {bot}: the engine lists a registration under this name that this node cannot \

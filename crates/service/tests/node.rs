@@ -8,7 +8,7 @@ mod support;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
-use broker::{BotId, Launch, ProjectId};
+use broker::{BotId, EngineVersion, Launch, ProjectId};
 use serde_json::{Value, json};
 use service::Node;
 use support::*;
@@ -429,7 +429,7 @@ async fn a_bot_that_does_not_run_now_is_withdrawn() {
     let engine = LabEngine::default();
     lab.earlier_run("b", &engine);
     let config = lab.config(&lab.file(vec![lab.bot("a"), lab.bot("b")], "http://127.0.0.1:9"));
-    let room = service::fds::per_bot(LAB_DESCRIPTORS_PER_CALL);
+    let room = room_for(service::fds::per_bot(LAB_DESCRIPTORS_PER_CALL));
     let node = Node::start_within(config, engine.clone(), room)
         .await
         .unwrap();
@@ -491,7 +491,7 @@ async fn a_failed_start_gives_its_descriptor_room_to_the_next_bot() {
     std::fs::create_dir_all(lab.root.join("exits/a")).unwrap();
     std::fs::write(lab.socket("a"), "a file of the owner's").unwrap();
     let config = lab.config(&lab.file(vec![lab.bot("a"), lab.bot("b")], "http://127.0.0.1:9"));
-    let room = service::fds::per_bot(LAB_DESCRIPTORS_PER_CALL);
+    let room = room_for(service::fds::per_bot(LAB_DESCRIPTORS_PER_CALL));
     let node = Node::start_within(config, LabEngine::default(), room)
         .await
         .unwrap();
@@ -514,7 +514,7 @@ async fn a_bot_that_waited_for_room_and_ran_is_not_withdrawn() {
     std::fs::create_dir_all(lab.root.join("exits/a")).unwrap();
     std::fs::write(lab.socket("a"), "a file of the owner's").unwrap();
     let config = lab.config(&lab.file(vec![lab.bot("a"), lab.bot("b")], "http://127.0.0.1:9"));
-    let room = service::fds::per_bot(LAB_DESCRIPTORS_PER_CALL);
+    let room = room_for(service::fds::per_bot(LAB_DESCRIPTORS_PER_CALL));
     let node = Node::start_within(config, engine.clone(), room)
         .await
         .unwrap();
@@ -537,10 +537,125 @@ async fn a_bots_room_counts_its_engine_calls() {
         service::fds::PER_EXIT + LAB_DESCRIPTORS_PER_CALL * broker::MAX_ENGINE_CALLS_PER_BOT;
     for (room, runs) in [(service::fds::PER_EXIT, 0), (whole - 1, 0), (whole, 1)] {
         let config = lab.config(&lab.file(vec![lab.bot("a")], "http://127.0.0.1:9"));
-        let node = Node::start_within(config, LabEngine::default(), room)
+        let node = Node::start_within(config, LabEngine::default(), room_for(room))
             .await
             .unwrap();
         assert_eq!(node.serving().len(), runs, "room {room}");
+        drop(node);
+    }
+}
+
+/// Room for `descriptors`, and memory without end.
+fn room_for(descriptors: usize) -> service::Room {
+    service::Room {
+        descriptors,
+        memory: u64::MAX,
+    }
+}
+
+/// Each bot holds back 176 MiB for the filter of its provider's input: with the memory for one,
+/// one runs, and the other is refused with the number, its program and registration of an earlier
+/// run gone. A bot whose start fails gives its share to the next.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_runs_only_with_memory_for_its_providers_filter() {
+    let mib = |n: u64| service::Room {
+        descriptors: usize::MAX,
+        memory: n << 20,
+    };
+    for (room, runs) in [(175, 0), (176, 1), (351, 1), (352, 2)] {
+        let lab = Lab::new();
+        let engine = LabEngine::default();
+        lab.earlier_run("b", &engine);
+        let file = lab.file(vec![lab.bot("a"), lab.bot("b")], "http://127.0.0.1:9");
+        let node = Node::start_within(lab.config(&file), engine.clone(), mib(room))
+            .await
+            .unwrap();
+        assert_eq!(node.serving().len(), runs, "{room} MiB");
+        for refusal in node.refused() {
+            assert!(
+                refusal.reason.contains("memory") && refusal.reason.contains("176 MiB"),
+                "{refusal:?}"
+            );
+        }
+        assert_eq!(engine.registered().contains_key("b"), runs == 2, "{room}");
+        assert_eq!(lab.program("b").exists(), runs == 2, "{room}");
+        drop(node);
+    }
+
+    let lab = Lab::new();
+    std::fs::create_dir_all(lab.root.join("exits/a")).unwrap();
+    std::fs::write(lab.socket("a"), "a file of the owner's").unwrap();
+    let config = lab.config(&lab.file(vec![lab.bot("a"), lab.bot("b")], "http://127.0.0.1:9"));
+    let node = Node::start_within(config, LabEngine::default(), mib(176))
+        .await
+        .unwrap();
+    let [serving, refused, _] = listed(&node);
+    assert_eq!((serving, refused), (vec!["b".into()], vec!["a".into()]));
+    drop(node);
+}
+
+/// A tested engine version says nothing. One that was not tested runs its bots, with a warning
+/// that names it, its control characters escaped.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_version_that_was_not_tested_runs_with_a_warning() {
+    let lab = Lab::new();
+    let node = start(&lab, LabEngine::default(), vec![lab.bot("a")]).await;
+    assert!(node.warnings().is_empty(), "{:?}", node.warnings());
+    drop(node);
+    let engine = LabEngine {
+        version: Some(Ok(EngineVersion::Untested(format!(
+            "9.9.9\u{1b}[2J{}",
+            "x".repeat(4096)
+        )))),
+        ..LabEngine::default()
+    };
+    let node = start(&lab, engine, vec![lab.bot("a")]).await;
+    assert_eq!(node.serving().len(), 1, "{:?}", node.refused());
+    let [warning] = node.warnings() else {
+        panic!("{:?}", node.warnings());
+    };
+    assert!(
+        warning.contains("9.9.9") && warning.contains("not tested"),
+        "{warning}"
+    );
+    assert!(
+        !warning.contains('\u{1b}') && warning.len() < 1024,
+        "{warning}"
+    );
+    drop(node);
+}
+
+/// A version known not to work, or an engine that does not say its version, runs no bot, and each
+/// says why. The program and the registration of an earlier run go.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_version_known_not_to_work_runs_no_bot() {
+    for (version, said) in [
+        (
+            Ok(EngineVersion::Incompatible {
+                version: "0.0.1".into(),
+                why: "it speaks another protocol".into(),
+            }),
+            ["0.0.1", "it speaks another protocol"],
+        ),
+        (Err(broker::EngineError), ["version", "cannot be read"]),
+    ] {
+        let lab = Lab::new();
+        let engine = LabEngine {
+            version: Some(version),
+            ..LabEngine::default()
+        };
+        lab.earlier_run("a", &engine);
+        let node = start(&lab, engine.clone(), vec![lab.bot("a"), lab.bot("b")]).await;
+        let [serving, refused, withdrawn] = listed(&node);
+        assert_eq!((serving, refused), (vec![], vec!["a".into(), "b".into()]));
+        assert!(withdrawn.is_empty() && node.warnings().is_empty());
+        for refusal in node.refused() {
+            for part in said {
+                assert!(refusal.reason.contains(part), "{refusal:?}");
+            }
+        }
+        assert!(engine.registered().is_empty());
+        assert!(!lab.program("a").exists() && !lab.program("b").exists());
         drop(node);
     }
 }
@@ -946,6 +1061,29 @@ async fn a_first_launch_that_would_fail_never_registers() {
     let [serving, refused, _] = listed(&node);
     assert_eq!(serving, ["a"], "{:?}", node.refused());
     assert_eq!(refused, ["b", "c", "d"]);
+    drop(node);
+}
+
+/// A launcher folder the launcher cannot write in fails every launch, so it is refused before the
+/// bot registers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launcher_folder_that_cannot_be_written_never_registers() {
+    let lab = Lab::new();
+    let (a, b) = (lab.bot("a"), lab.bot("b"));
+    let private = lab.root.join("a-private");
+    let mode = |mode| std::fs::set_permissions(&private, PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o500);
+    let engine = LabEngine::default();
+    let node = start(&lab, engine.clone(), vec![a, b]).await;
+    mode(0o700);
+    let [serving, refused, _] = listed(&node);
+    assert_eq!((serving, refused), (vec!["b".into()], vec!["a".into()]));
+    let said = &node.refused()[0].reason;
+    assert!(
+        said.contains("a-private") && said.contains("write"),
+        "{said}"
+    );
+    assert!(!engine.registered().contains_key("a"));
     drop(node);
 }
 

@@ -13,8 +13,11 @@
 //!
 //! `cli`, `session` and `base_dir` are the owner's paths, each checked as the service checks its
 //! own ([`service::config::Owner::check`]): named as it resolves, in folders only this user or
-//! root can change, and apart from every place of every bot, both ways. So a bot's project
-//! inside `base_dir` is refused too. `session` is a file of this user's, at most mode `0600`,
+//! root can change, and apart from every place of every bot, both ways, but for one: a bot's
+//! project may be a work tree T3 Code made, at `<base_dir>/worktrees/<project>/<tree>`
+//! ([`WORK_TREES`], [`service::config::Owner::check_base`]). Everything else in `base_dir` is T3
+//! Code's own, its database, its secrets and programs it runs among it, and no bot's. An owner who
+//! moved T3 Code's work trees out of `base_dir` has them judged as any other project. `session` is a file of this user's, at most mode `0600`,
 //! that holds one session token on one line. The session needs `orchestration:read`,
 //! `orchestration:operate`, `settings:write` and `providers:manage`. Every bot's threads run on
 //! its own instance ([`crate::engine::instance_for`]) with `model`.
@@ -26,13 +29,19 @@ use std::path::{Path, PathBuf};
 
 use broker::BotId;
 use serde::Deserialize;
-use service::config::{Owner, OwnerKind, OwnerPath};
+use service::config::{Owner, OwnerKind, OwnerPath, WorkTrees};
 
 use crate::cli::T3Cli;
 use crate::command::ModelSelection;
 use crate::engine::instance_for;
 use crate::secret::SessionToken;
 use crate::{Endpoint, T3Client, T3Engine};
+
+/// Where T3 Code makes a project's work trees: `<base_dir>/worktrees/<project>/<tree>`.
+pub const WORK_TREES: WorkTrees = WorkTrees {
+    folder: "worktrees",
+    depth: 2,
+};
 
 /// The most bytes a session file may hold.
 pub const MAX_SESSION_FILE: u64 = 64 * 1024;
@@ -65,7 +74,7 @@ impl Section {
             endpoint: Endpoint::parse(&file.endpoint).map_err(|e| e.to_string())?,
             session: owner.check("engine.session", &file.session, OwnerKind::Secret)?,
             cli: owner.check("engine.cli", &file.cli, OwnerKind::Program)?,
-            base_dir: owner.check("engine.base_dir", &file.base_dir, OwnerKind::Folder)?,
+            base_dir: owner.check_base("engine.base_dir", &file.base_dir, WORK_TREES)?,
             model: file.model,
         })
     }

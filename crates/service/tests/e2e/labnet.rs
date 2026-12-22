@@ -323,6 +323,10 @@ impl Provision for RemoteEngine {
         broker::ToolServerChannel::StandardInput
     }
 
+    async fn version(&self) -> Result<broker::EngineVersion, EngineError> {
+        Ok(broker::EngineVersion::Tested("lab".into()))
+    }
+
     fn descriptors_per_call(&self) -> usize {
         // One loopback connection per call.
         1

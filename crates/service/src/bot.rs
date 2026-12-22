@@ -116,11 +116,7 @@ impl EndedRuns {
             ),
             Err(e) => format!("why its last run was ended cannot be read: {e}"),
         };
-        let shown = |c: char| match c.is_control() {
-            true => c.escape_default().to_string(),
-            false => c.to_string(),
-        };
-        Some(line.chars().map(shown).collect())
+        Some(crate::one_line(line.chars()))
     }
 }
 

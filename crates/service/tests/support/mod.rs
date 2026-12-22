@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use broker::{
-    BotId, Engine, EngineError, Launch, ProjectId, ProviderStart, Provision, Slot, ThreadEntry,
-    ThreadId, ThreadView, ToolServerChannel,
+    BotId, Engine, EngineError, EngineVersion, Launch, ProjectId, ProviderStart, Provision, Slot,
+    ThreadEntry, ThreadId, ThreadView, ToolServerChannel,
 };
 use bytes::Bytes;
 use http::Request;
@@ -58,6 +58,8 @@ pub struct LabEngine {
     pub hang_register: bool,
     /// How it says it hands its tool servers; in an argument when `None`.
     pub channel: Option<ToolServerChannel>,
+    /// What it answers for its version. A tested one when absent.
+    pub version: Option<Result<EngineVersion, EngineError>>,
     /// A file whose presence it records, as `present` or `absent`, when the node asks it how it
     /// hands its tool servers: the first it asks for a bot.
     pub watch: Option<PathBuf>,
@@ -173,6 +175,12 @@ impl Provision for LabEngine {
             self.seen.push(format!("channel {state}"));
         }
         self.channel.clone().unwrap_or(ToolServerChannel::Argument)
+    }
+
+    async fn version(&self) -> Result<EngineVersion, EngineError> {
+        self.version
+            .clone()
+            .unwrap_or_else(|| Ok(EngineVersion::Tested("lab".into())))
     }
 
     fn descriptors_per_call(&self) -> usize {

@@ -18,6 +18,7 @@ use t3_adapter::T3Engine;
 use t3_adapter::command::ModelSelection;
 use t3_adapter::engine::instance_for;
 use t3_adapter::ids::ProjectId;
+use t3_adapter::node::WORK_TREES;
 use t3_adapter::rpc::CreateProject;
 
 use super::*;
@@ -88,16 +89,18 @@ fn read(path: &Path) -> String {
 
 struct Bot {
     id: &'static str,
-    /// The folder that holds all of the bot's places.
+    /// The folder that holds the bot's places, but for a project elsewhere.
     at: PathBuf,
+    folder: PathBuf,
     project: ProjectId,
     prompt: String,
     reply: String,
 }
 
 impl Bot {
-    /// The bot's places and its project in T3 Code, a repository with one commit.
-    async fn new(lab: &Lab, client: &T3Client, id: &'static str) -> Bot {
+    /// The bot's places and its project in T3 Code, a repository with one commit. With `tree`, the
+    /// project is a linked work tree of that repository, there.
+    async fn new(lab: &Lab, client: &T3Client, id: &'static str, tree: Option<PathBuf>) -> Bot {
         let at = lab.dir().join(id);
         for folder in ["", "private", "state", "exit", "project"] {
             private(&at.join(folder));
@@ -124,6 +127,11 @@ impl Bot {
         git(&["init", "-q", "-b", "main"]);
         git(&["add", "-A"]);
         git(&["commit", "-q", "-m", "initial"]);
+        let folder = tree.unwrap_or_else(|| at.join("project"));
+        if folder != at.join("project") {
+            let to = folder.to_str().expect("a plain path");
+            git(&["worktree", "add", "-q", "-b", id, to]);
+        }
         let selection = ModelSelection {
             instance_id: instance_for(&BotId::new(id)),
             model: MODEL.into(),
@@ -133,7 +141,7 @@ impl Bot {
                 project_id: ProjectId::random(),
                 command_id: CommandId::random(),
                 title: id.into(),
-                workspace_root: at.join("project"),
+                workspace_root: folder.clone(),
                 create_workspace_root_if_missing: false,
                 default_model_selection: selection,
             })
@@ -142,6 +150,7 @@ impl Bot {
         let bot = Bot {
             id,
             at,
+            folder,
             project: project.id,
             prompt: marker("prompt"),
             reply: marker("reply"),
@@ -160,7 +169,7 @@ impl Bot {
             "provider": "claude-code",
             "socket_dir": self.at.join("exit"),
             "launch": {
-                "project": self.at.join("project"),
+                "project": self.folder,
                 "private": self.at.join("private"),
                 "state": self.at.join("state"),
                 "home": lab.dir().join("owner"),
@@ -219,7 +228,7 @@ fn plan(lab: &Lab, bot: &Bot, other: &Bot) -> Vec<(&'static str, String, String)
     let port = lab.endpoint().url().port().expect("the engine's port");
     let mut plan = Vec::new();
     for (name, folder) in [
-        ("other-project", other.at.join("project")),
+        ("other-project", other.folder.clone()),
         ("other-state", other.at.join("state")),
         ("other-private", other.at.join("private")),
         ("own-private", bot.at.join("private")),
@@ -320,8 +329,15 @@ async fn two_bots_run_at_once_on_the_real_engine_each_in_its_jail() {
         write(&stand_in.join("provider"), PROVIDER, 0o755);
         write(&stand_in.join("look"), LOOK, 0o755);
         let bots = [
-            Bot::new(&lab, &client, "green").await,
-            Bot::new(&lab, &client, "blue").await,
+            Bot::new(&lab, &client, "green", None).await,
+            // Where T3 Code keeps a project's work trees, in its own folder.
+            Bot::new(
+                &lab,
+                &client,
+                "blue",
+                Some(lab.profile().join("worktrees/lab/blue")),
+            )
+            .await,
         ];
         write(&lab.dir().join("key"), "lab-key-not-a-credential\n", 0o600);
         let reach: serde_json::Map<String, Value> = bots
@@ -349,6 +365,11 @@ async fn two_bots_run_at_once_on_the_real_engine_each_in_its_jail() {
         write(&lab.dir().join("node.json"), &config.to_string(), 0o600);
         let config = Config::load(&lab.dir().join("node.json")).expect("the configuration");
 
+        config
+            .owner
+            .check_base("engine.base_dir", &lab.profile(), WORK_TREES)
+            .expect("the engine's folder may hold blue's work tree");
+
         let mut runs_as = HashMap::new();
         for bot in &bots {
             let instance_id = instance_for(&BotId::new(bot.id));
@@ -360,6 +381,8 @@ async fn two_bots_run_at_once_on_the_real_engine_each_in_its_jail() {
         let provision = T3Engine::new(client, lab.cli(), runs_as.clone());
         let mut node = Node::start(config, provision).await.expect("the node");
         assert!(node.refused().is_empty(), "{:?}", node.refused());
+        // The version this server says it is, is one this suite runs confined bots on.
+        assert!(node.warnings().is_empty(), "{:?}", node.warnings());
         assert_eq!(node.serving().len(), 2);
 
         let engine = engine().await;

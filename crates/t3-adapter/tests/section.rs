@@ -42,6 +42,11 @@ impl Lab {
     }
 
     fn config(&self) -> Config {
+        self.config_with("a-project", "a-state")
+    }
+
+    /// The configuration with `a`'s project and state at these paths below the root.
+    fn config_with(&self, project: &str, state: &str) -> Config {
         let at = |what: &str| self.root.join(what);
         let config = json!({
             "format": 1,
@@ -54,7 +59,7 @@ impl Lab {
                 "provider": "claude-code",
                 "socket_dir": at("a-exit"),
                 "launch": {
-                    "project": at("a-project"), "private": at("a-private"), "state": at("a-state"),
+                    "project": at(project), "private": at("a-private"), "state": at(state),
                     "home": at("a-home"), "provider": "/usr/bin/true",
                     "tools": {"bwrap": "/usr/bin/true", "gitfilter": "/usr/bin/true",
                               "entry": "/usr/bin/true", "git": "/usr/bin/git"},
@@ -121,6 +126,69 @@ fn the_engines_paths_in_a_bots_place_are_refused() {
     let mut section = good.clone();
     section["base_dir"] = json!(lab.root);
     assert!(refused(section, &config).contains("engine.base_dir"));
+}
+
+/// A bot's project may be one of the engine's work trees, `<base>/worktrees/<project>/<tree>`, and
+/// nothing else of a bot's may sit in the base folder: no other depth, no other folder of it, one
+/// not made yet among them, no repository of its own, no folder with no repository, and no place
+/// but a project.
+#[test]
+fn a_project_may_be_one_of_the_engines_work_trees_and_nothing_else_of_its_base() {
+    let lab = Lab::new();
+    let section = lab.section();
+    let make = |at: &str, git: Option<bool>| {
+        let folder = lab.root.join("owner/base").join(at);
+        std::fs::create_dir_all(&folder).unwrap();
+        match git {
+            Some(true) => std::fs::write(folder.join(".git"), "gitdir: /elsewhere\n").unwrap(),
+            Some(false) => std::fs::create_dir_all(folder.join(".git")).unwrap(),
+            None => {}
+        }
+        format!("owner/base/{at}")
+    };
+    let tree = make("worktrees/repo/tree", Some(true));
+    assert_eq!(
+        refused(section.clone(), &lab.config_with(&tree, "a-state")),
+        "accepted"
+    );
+    let linked = make("worktrees/repo/linked", Some(true));
+    std::fs::remove_file(lab.root.join(&linked).join(".git")).unwrap();
+    std::os::unix::fs::symlink(
+        lab.root.join(&tree).join(".git"),
+        lab.root.join(&linked).join(".git"),
+    )
+    .unwrap();
+    for project in [
+        make("worktrees", Some(true)),
+        make("worktrees/shallow", Some(true)),
+        make("worktrees/repo/tree/deep", Some(true)),
+        make("userdata", Some(true)),
+        make("userdata/a/b", Some(true)),
+        make("caches/repo/tree", Some(true)),
+        make("worktrees-of/repo/tree", Some(true)),
+        make("worktrees/repo/whole", Some(false)),
+        make("worktrees/repo/bare", None),
+        linked,
+        "owner/base".into(),
+        "owner/base/worktrees/repo/not-made".into(),
+        "owner/base/new/repo/tree".into(),
+    ] {
+        let said = refused(section.clone(), &lab.config_with(&project, "a-state"));
+        assert!(
+            said.contains("engine.base_dir") && said.contains("bot a's project"),
+            "{project}: {said}"
+        );
+    }
+    let state = make("worktrees/repo/state", Some(true));
+    let said = refused(section.clone(), &lab.config_with("a-project", &state));
+    assert!(said.contains("bot a's state folder"), "{said}");
+
+    // The engine's own files are not the bot's either way.
+    let mut section = section;
+    let session = lab.root.join(&tree).join("session");
+    file(&session, "lab-session\n", 0o600);
+    section["session"] = json!(session);
+    assert!(refused(section, &lab.config_with(&tree, "a-state")).contains("engine.session"),);
 }
 
 /// A session file open to others is refused as an owner's secret.

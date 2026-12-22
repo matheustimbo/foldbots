@@ -209,6 +209,17 @@ pub struct ProviderStart {
     pub program: PathBuf,
 }
 
+/// What this project knows of the engine's version, each with the version as the engine says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EngineVersion {
+    /// The engine's contract suite ran confined bots on it.
+    Tested(String),
+    /// Not one of those, and nothing is known against it.
+    Untested(String),
+    /// Known not to run a confined bot. `why` is for the owner.
+    Incompatible { version: String, why: String },
+}
+
 /// How an engine hands its tool servers, and the token each carries, to a provider it starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolServerChannel {
@@ -229,6 +240,11 @@ pub trait Provision: Send + Sync + 'static {
     /// keeps every one from a confined provider, whatever its name. It can in an argument and on
     /// standard input, so it runs no bot with an engine that hands them any other way.
     fn tool_server_channel(&self) -> ToolServerChannel;
+
+    /// The version of the engine that runs now, and what this project knows of it. The node shows
+    /// the owner a warning for one that was not tested, and runs no bot with one known not to
+    /// work, or with an engine that does not say.
+    fn version(&self) -> impl Future<Output = Result<EngineVersion, EngineError>> + Send;
 
     /// The most file descriptors one call of this engine holds open in the node's process while
     /// it runs, such as the pipes of a command it starts. The node counts them for each of a
