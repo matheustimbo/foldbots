@@ -34,7 +34,7 @@ const TRIES: u32 = 100;
 /// The folder of one start, removed when dropped.
 pub struct Asks {
     at: PathBuf,
-    _lock: File,
+    lock: File,
 }
 
 impl Asks {
@@ -45,13 +45,18 @@ impl Asks {
         for n in 0..TRIES {
             let at = private.join(format!("{PREFIX}{}-{n}", std::process::id()));
             match make(&at) {
-                Ok(Some(lock)) => return Ok(Asks { at, _lock: lock }),
+                Ok(Some(lock)) => return Ok(Asks { at, lock }),
                 Ok(None) => {}
                 Err(e) if matches!(e.kind(), ErrorKind::AlreadyExists | ErrorKind::NotFound) => {}
                 Err(e) => return Err(fail(e)),
             }
         }
         Err(error!("no folder can be made in {}", private.display()))
+    }
+
+    /// What tells other starts that this folder is in use.
+    pub fn lock(&self) -> &File {
+        &self.lock
     }
 
     /// The bot's settings over this folder: an empty project, shown where the bot's own is, and

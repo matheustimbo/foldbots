@@ -269,7 +269,7 @@ impl Private<'_> {
         self.0.join("mnt")
     }
 
-    /// Held locked while a session of this bot runs.
+    /// Held locked while a session of this bot runs, by its launcher and by its namespace.
     pub fn lock(&self) -> PathBuf {
         self.0.join("lock")
     }

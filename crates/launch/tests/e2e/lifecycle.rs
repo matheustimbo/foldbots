@@ -193,6 +193,82 @@ pub fn waiting_for_a_killed_start() {
     }
 }
 
+/// Says who it is, `times` over, in the order the host reads.
+fn here(times: u32) -> String {
+    format!(
+        r#"read -r me </proc/sys/kernel/random/uuid; n=0
+while [ "$n" -lt {times} ]; do n=$((n + 1)); echo "$me" >>"$P/.lab-here"; sleep 0.1; done"#
+    )
+}
+
+/// A launcher that ends as soon as its namespace's bubblewrap is there, before that one asked to
+/// end with it, while another start waits for the lock. What is left of the first ends too, and
+/// keeps the lock until then, so the other runs, and never beside it.
+pub fn orphaned_start() {
+    std::thread::scope(|scope| {
+        let each = [Signal::KILL, Signal::TERM]
+            .map(|sig| scope.spawn(move || (0..5).for_each(|n| orphaned_round(sig, n))));
+        for rounds in each {
+            rounds.join().expect("a round failed");
+        }
+    });
+}
+
+fn orphaned_round(sig: Signal, round: u32) {
+    let mut lab = waits(20);
+    // The first has no mount yet when the other looks for one.
+    let slow = lab.root.join("slow-filter");
+    let filter = lab.settings["tools"]["gitfilter"].as_str().expect("a path");
+    let script = format!("#!/bin/sh\nsleep 0.5 </dev/null\nexec '{filter}' \"$@\"\n");
+    fs::write(&slow, script).expect("a slow filter");
+    fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).expect("0755");
+    lab.settings["tools"]["gitfilter"] = serde_json::json!(slow);
+
+    // Left alone, it runs longer than the other waits.
+    let first = lab.launch(&["-c", &here(400)]).spawn();
+    let first = first.expect("the first launcher");
+    let holds = eventually(Duration::from_secs(20), || {
+        opened(&first, &lab.private.join("lock"))
+    });
+    assert!(holds, "the first start never took the lock");
+    let second = lab.launch(&["-c", &here(8)]).spawn();
+    let second = second.expect("the second launcher");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    // No pause: a millisecond later bubblewrap has asked to end with the launcher.
+    while !starts_bwrap(first.id()) {
+        assert!(std::time::Instant::now() < deadline, "no bubblewrap");
+    }
+    signal(first.id(), sig);
+    let first = finish(first, Duration::from_secs(60));
+    let second = finish(second, Duration::from_secs(60));
+    if sig == Signal::TERM {
+        // It was there to hear it, and saw its namespace end.
+        assert_eq!(first.status.code(), Some(143), "{}", text(&first));
+    }
+
+    let ran = fs::read_to_string(lab.project.join(".lab-here")).unwrap_or_default();
+    let mut turns: Vec<&str> = ran.lines().collect();
+    turns.dedup();
+    let ids: std::collections::BTreeSet<&&str> = turns.iter().collect();
+    println!(
+        "  {sig:?} {round}: {} ran, in {} turns; the second: {}",
+        ids.len(),
+        turns.len(),
+        second.status
+    );
+    // One that comes back after another was there ran beside it.
+    assert_eq!(ids.len(), turns.len(), "two at once: {ran}");
+    assert!(second.status.success(), "{}", text(&second));
+    assert_nothing_left(&lab);
+}
+
+fn starts_bwrap(launcher: u32) -> bool {
+    let children = fs::read_to_string(format!("/proc/{launcher}/task/{launcher}/children"));
+    children.unwrap_or_default().split_whitespace().any(|pid| {
+        fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|name| name.trim() == "bwrap")
+    })
+}
+
 /// A mount left at the mount point, on the host or in another namespace, stops the launcher
 /// before it starts anything. Once it is gone, the launcher starts.
 pub fn leftover_mount() {

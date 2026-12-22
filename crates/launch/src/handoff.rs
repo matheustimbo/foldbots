@@ -17,6 +17,10 @@ use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
 pub const PLAN_FD: i32 = 3;
 /// The descriptor bubblewrap reads its options from, with `--args`.
 pub const ARGS_FD: i32 = 4;
+/// A pipe the inner half reads and only the launcher could write: it ends when the launcher does.
+pub const LAUNCHER_FD: i32 = 5;
+/// The locked file that the namespace's first process keeps open, with `--sync-fd`.
+const LOCK_FD: i32 = 6;
 
 /// A sealed, close-on-exec memory file named `name` that holds `bytes`, read from its start.
 pub fn sealed(name: &str, bytes: &[u8]) -> io::Result<OwnedFd> {
@@ -65,6 +69,10 @@ pub fn nul_list<S: AsRef<OsStr>>(args: &[S]) -> io::Result<Vec<u8>> {
 /// the one thing on its command line. Its environment is `env` alone, and it starts in a
 /// process group of its own.
 ///
+/// `lock` stays locked while the namespace's first process lives, whatever becomes of the
+/// launcher, and the kernel ends everything in the namespace with that process. Bubblewrap closes
+/// it before `program` starts, which gets [`PLAN_FD`] and `launcher` on [`LAUNCHER_FD`] alone.
+///
 /// [`Outer::spawn`] takes it by value: bubblewrap reads its options once, and started again it
 /// would find them gone and run `program` with none.
 pub struct Outer {
@@ -78,6 +86,8 @@ impl Outer {
         program: &[OsString],
         plan: &[u8],
         env: &[(&str, &OsStr)],
+        lock: OwnedFd,
+        launcher: OwnedFd,
     ) -> io::Result<Outer> {
         if options.is_empty() || program.is_empty() {
             return Err(io::Error::new(
@@ -85,6 +95,8 @@ impl Outer {
                 "bubblewrap needs options and a program",
             ));
         }
+        let lock_fd = LOCK_FD.to_string();
+        let options = [options, &["--sync-fd", lock_fd.as_str()]].concat();
         let mut command = Command::new(bwrap);
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         command
@@ -102,8 +114,16 @@ impl Outer {
                     child_fd: PLAN_FD,
                 },
                 FdMapping {
-                    parent_fd: sealed("foldbots-namespace-args", &nul_list(options)?)?,
+                    parent_fd: sealed("foldbots-namespace-args", &nul_list(&options)?)?,
                     child_fd: ARGS_FD,
+                },
+                FdMapping {
+                    parent_fd: launcher,
+                    child_fd: LAUNCHER_FD,
+                },
+                FdMapping {
+                    parent_fd: lock,
+                    child_fd: LOCK_FD,
                 },
             ])
             .map_err(io::Error::other)?;

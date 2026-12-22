@@ -130,8 +130,9 @@
 //! - The inner half takes less than [`input::RESERVED`] with the longest line a filter takes
 //!   (`the_longest_line_takes_no_more_memory_than_is_reserved`).
 //! - No descriptor the launcher's caller left open reaches anything the launcher starts, and the
-//!   provider holds none above 2: the lock, the filter's FUSE descriptor and the launcher's
-//!   folders stay with the launcher and the filter, the plan with the inner half, close-on-exec,
+//!   provider holds none above 2: the lock stays with the launcher and the namespace's first
+//!   process, the filter's FUSE descriptor and the launcher's folders with the launcher and the
+//!   filter, the plan and the pipe that ends with the launcher with the inner half, close-on-exec,
 //!   and the filter's standard input is `/dev/null` once it has read its arguments
 //!   (`descriptors_stop_at_the_launcher`).
 //! - The mount is visible only in the launcher's namespace. While it runs, the host's
@@ -167,9 +168,15 @@
 //!   runs ends the provider, with status 124 (`lifecycle_filter_killed`). No thread of the
 //!   inner half holds a capability while the jail runs, and the jail starts only while the
 //!   filter runs and its mount is the mount point's last (`inner_half_threads_hold_no_capability`,
-//!   unit tests in `inner`). When the launcher is killed, the kernel
-//!   ends its namespace, and the mount with it, and the next start finds nothing in its way. A
-//!   second launcher for the same bot, two starts racing before either mounts, or a mount left
+//!   unit tests in `inner`).
+//! - One session of a bot runs at a time, also when a launcher is killed, at any moment. Its
+//!   namespace then ends: the kernel ends it if bubblewrap had asked for that already, and if not
+//!   the inner half sees its launcher gone and stops as on a stop signal. The bot's lock is held
+//!   until then, by the namespace's first process and not by the launcher alone. The kernel frees
+//!   it as that process ends, an instant before it kills the rest of the namespace, so the next
+//!   start also waits for the mount to go (`lifecycle_orphaned_start`, `lifecycle_launcher_killed`,
+//!   `descriptors_stop_at_the_launcher`).
+//! - A second launcher for the same bot, two starts racing before either mounts, or a mount left
 //!   at the mount point on the host or in any namespace, stops the start when it outlasts
 //!   [`queue::WAIT`] (`lifecycle_*`;
 //!   `lifecycle_held_start` holds the first start after its lock and before its mount). An

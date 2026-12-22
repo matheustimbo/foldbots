@@ -1,7 +1,7 @@
 //! The launcher's half on the host: everything it reads and makes before the bot starts, then
 //! the mount namespace, its stop, and the check that nothing is left mounted.
 
-use std::fs::DirBuilder;
+use std::fs::{DirBuilder, File};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -12,6 +12,7 @@ use jail::{Jail, Project, ProjectSource, ReadOnlyAt, Spec, View};
 use rustix::fs::{Access, AtFlags, CWD, accessat};
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+use signal_hook::iterator::Signals;
 
 use crate::args::{self, Own};
 use crate::asks::Asks;
@@ -154,7 +155,7 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
         let asks = Asks::new(private.root())?;
         let settings = asks.settings(settings);
         let prepared = make(&settings, Prepared { owner: None })?;
-        return confined(&settings, &prepared, &start.args, input);
+        return confined(&settings, &prepared, &start.args, input, asks.lock());
     }
     let until = Instant::now() + Duration::from_secs(settings.wait_seconds.into());
     let Some(lock) = queue::enter(private, until)? else {
@@ -168,9 +169,7 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
     // They were judged at load, and a session of the bot may have run since.
     settings.check()?;
     let prepared = prepare(settings)?;
-    let status = confined(settings, &prepared, &start.args, input)?;
-    drop(lock);
-    Ok(status)
+    confined(settings, &prepared, &start.args, input, &lock)
 }
 
 /// Why a second session of a bot does not start.
@@ -182,7 +181,7 @@ const STILL_MOUNTED: &str = "a last session of this bot still has its project mo
 const MOUNT_GOES: Duration = Duration::from_secs(2);
 
 /// Fails when something is still mounted at the mount point at `until`. The kernel gives back the
-/// lock of a launcher that was killed before it ends the mount.
+/// lock of a session that was killed before it ends the mount.
 fn not_mounted(settings: &Settings, until: Instant) -> Result<(), Error> {
     let mount = settings.private().mount();
     let mut left = holders(&mount)?;
@@ -200,18 +199,20 @@ fn not_mounted(settings: &Settings, until: Instant) -> Result<(), Error> {
     ))
 }
 
-/// Runs the provider with `args` in the jail over the filter's view, to its end.
+/// Runs the provider with `args` in the jail over the filter's view, to its end. The namespace
+/// holds `lock` too, so it stays locked if this process ends first.
 fn confined(
     settings: &Settings,
     prepared: &Prepared,
     args: &[String],
     input: Input,
+    lock: &File,
 ) -> Result<i32, Error> {
     let spec = spec(settings, prepared, args)?;
     let jail = Jail::new(spec, &settings.home).map_err(|e| error!("{e}"))?;
     let plan = plan(settings, text(jail.args())?, input)?;
     let plan_json = serde_json::to_vec(&plan).map_err(|e| error!("the plan: {e}"))?;
-    let status = run_namespace(settings, &plan_json)?;
+    let status = run_namespace(settings, &plan_json, lock)?;
     confirm_unmounted(settings)?;
     Ok(status)
 }
@@ -326,9 +327,16 @@ const NAMESPACE: &[&str] = &[
 /// `CAP_SYS_ADMIN` only inside it, and waits for it. Bubblewrap's options and the plan go on
 /// descriptors of their own, so its command line and the inner half's name only this program.
 /// A stop signal goes to the inner half, which stops the jail and the filter; past
-/// [`STOP_GRACE`] the namespace is killed whole. The thread that forwards signals ends here,
-/// with any kill still pending.
-fn run_namespace(settings: &Settings, plan: &[u8]) -> Result<i32, Error> {
+/// [`STOP_GRACE`] the namespace is killed whole. One that comes before there is a namespace waits
+/// for it. The thread that forwards signals ends here, with any kill still pending.
+fn run_namespace(settings: &Settings, plan: &[u8], lock: &File) -> Result<i32, Error> {
+    let signals =
+        Signals::new([SIGTERM, SIGINT, SIGHUP]).map_err(|e| error!("cannot watch signals: {e}"))?;
+    let lock = lock
+        .try_clone()
+        .map_err(|e| error!("cannot hand on the lock: {e}"))?;
+    // Open until this process ends, or the namespace has.
+    let (launcher, _alive) = std::io::pipe().map_err(|e| error!("cannot make a pipe: {e}"))?;
     let me = std::env::current_exe().map_err(|e| error!("this program's own path: {e}"))?;
     let path = settings.search_path();
     let mut env = vec![("PATH", path.as_os_str())];
@@ -341,6 +349,8 @@ fn run_namespace(settings: &Settings, plan: &[u8]) -> Result<i32, Error> {
         &[me.clone().into_os_string(), "inner".into()],
         plan,
         &env,
+        lock.into(),
+        launcher.into(),
     )
     .map_err(|e| error!("the namespace's command: {e}"))?;
     let mut outer = outer
@@ -348,7 +358,7 @@ fn run_namespace(settings: &Settings, plan: &[u8]) -> Result<i32, Error> {
         .map_err(|e| error!("cannot start {}: {e}", settings.tools.bwrap.display()))?;
     let group = Pid::from_raw(outer.id() as i32).ok_or_else(|| error!("no process ID"))?;
     let signalled = Arc::new(AtomicI32::new(0));
-    let forwarder = Forwarder::start(Arc::clone(&signalled), group, me)?;
+    let forwarder = Forwarder::start(signals, Arc::clone(&signalled), group, me)?;
     let status = outer.wait();
     forwarder.stop();
     let status = status.map_err(|e| error!("wait for the namespace: {e}"))?;
@@ -368,9 +378,12 @@ struct Forwarder {
 }
 
 impl Forwarder {
-    fn start(signalled: Arc<AtomicI32>, group: Pid, me: PathBuf) -> Result<Forwarder, Error> {
-        let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP])
-            .map_err(|e| error!("cannot watch signals: {e}"))?;
+    fn start(
+        mut signals: Signals,
+        signalled: Arc<AtomicI32>,
+        group: Pid,
+        me: PathBuf,
+    ) -> Result<Forwarder, Error> {
         let handle = signals.handle();
         let (running, ended) = mpsc::channel::<()>();
         let mut ended = Some(ended);
@@ -511,6 +524,7 @@ mod tests {
         let pid = Pid::from_raw(group.id() as i32).unwrap();
         let before = threads_named(SIGNAL_THREAD);
         let forwarder = Forwarder::start(
+            super::Signals::new([super::SIGTERM]).unwrap(),
             Arc::new(AtomicI32::new(0)),
             pid,
             PathBuf::from("/nonexistent"),

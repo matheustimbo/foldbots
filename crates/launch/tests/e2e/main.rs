@@ -149,6 +149,7 @@ const TESTS: &[(&str, fn())] = &[
         "lifecycle_waiting_for_a_killed_start",
         lifecycle::waiting_for_a_killed_start,
     ),
+    ("lifecycle_orphaned_start", lifecycle::orphaned_start),
     ("lifecycle_leftover_mount", lifecycle::leftover_mount),
     ("leftovers_are_seen", leftovers::leftovers_are_seen),
     ("lifecycle_racing_starts", lifecycle::racing_starts),

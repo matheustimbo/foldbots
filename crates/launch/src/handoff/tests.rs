@@ -109,6 +109,8 @@ fn the_options_and_the_plan_go_on_descriptors_and_only_the_program_on_the_comman
         &program,
         plan,
         &[("PATH", "/usr/bin:/bin".as_ref())],
+        memfd().into(),
+        memfd().into(),
     )
     .expect("a command");
     let status = outer.spawn().expect("start").wait().expect("wait");
@@ -120,7 +122,7 @@ fn the_options_and_the_plan_go_on_descriptors_and_only_the_program_on_the_comman
     );
     assert_eq!(
         read("fd4").expect("fd 4"),
-        nul_list(&options).expect("list")
+        nul_list(&[&options[..], &["--sync-fd", "6"]].concat()).expect("list")
     );
     assert_eq!(read("fd3").expect("fd 3"), plan);
     assert_eq!(read("env").expect("env"), b"clean\n");
@@ -133,6 +135,10 @@ fn no_options_or_no_program_is_refused() {
     let program: Vec<OsString> = vec!["/usr/bin/launcher".into()];
     let bwrap = Path::new("/usr/bin/bwrap");
     let env = [("PATH", "/usr/bin".as_ref())];
-    assert!(Outer::new(bwrap, &[], &program, b"{}", &env).is_err());
-    assert!(Outer::new(bwrap, &["--unshare-user"], &[], b"{}", &env).is_err());
+    let outer = |options: &[&str], program: &[OsString]| {
+        let (lock, launcher) = (memfd().into(), memfd().into());
+        Outer::new(bwrap, options, program, b"{}", &env, lock, launcher)
+    };
+    assert!(outer(&[], &program).is_err());
+    assert!(outer(&["--unshare-user"], &[]).is_err());
 }

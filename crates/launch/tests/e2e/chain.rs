@@ -309,9 +309,15 @@ pub fn descriptors_stop_at_the_launcher() {
             .is_some_and(|(_, _, kinds)| kinds.contains(&"canary")),
         "control: the launcher does not hold the canary: {chain:?}"
     );
+    let keeps = |(role, _, kinds): &&(Role, _, Vec<_>)| {
+        *role == Role::NamespaceBwrap && kinds.contains(&"lock")
+    };
+    let keepers = chain.iter().filter(keeps).count();
+    assert_eq!(keepers, 1, "the namespace's first process alone keeps it");
     for (role, stdin, kinds) in &chain[1..] {
         let allowed: &[&str] = match role {
-            Role::NamespaceBwrap | Role::JailBwrap => &["anon"],
+            Role::NamespaceBwrap => &["anon", "lock"],
+            Role::JailBwrap => &["anon"],
             Role::InnerHalf => &["pipe", "socket", "plan"],
             Role::Filter => &["fuse", "lab", "private", "socket"],
             Role::FuseHelper => &["socket"],
@@ -366,17 +372,25 @@ pub fn an_inner_half_in_the_launchers_namespaces_starts_nothing() {
         };
         let file = lab.path().join("plan");
         fs::write(&file, serde_json::to_vec(&plan).expect("JSON")).expect("the plan");
+        // This test is its launcher.
+        let (alive, _this) = std::io::pipe().expect("a pipe");
         let mut command = Command::new(launcher());
         command
             .arg("inner")
             .env_clear()
             .current_dir(lab.path())
             .stdin(Stdio::null())
-            .fd_mappings(vec![FdMapping {
-                parent_fd: fs::File::open(&file).expect("the plan").into(),
-                child_fd: 3,
-            }])
-            .expect("descriptor 3");
+            .fd_mappings(vec![
+                FdMapping {
+                    parent_fd: fs::File::open(&file).expect("the plan").into(),
+                    child_fd: launch::handoff::PLAN_FD,
+                },
+                FdMapping {
+                    parent_fd: alive.into(),
+                    child_fd: launch::handoff::LAUNCHER_FD,
+                },
+            ])
+            .expect("its descriptors");
         command.output().expect("the inner half")
     };
 
