@@ -100,6 +100,11 @@ final class _Asked {
   };
 }
 
+String _endingOf(DeviceLinkEnding ending) => switch (ending) {
+  UsedLink(:final clientId) => 'used ${clientId.value}',
+  _ => ending.toJson()['how']! as String,
+};
+
 String? _by(Resolution resolution) => resolution.toJson()['by'] as String?;
 
 final class _Channel {
@@ -145,6 +150,9 @@ Map<String, Object?> replay(List<Object?> steps) {
   var requests = <_Asked>[];
   bool? spaceFull;
   Map<String, Object?>? away;
+  List<Object?>? devices;
+  // How each link this client made stands, by its id: open, how it ended, or over.
+  final links = <String, String>{};
   final commands = <String, String>{};
   // How long the client heard nothing on the connection it has: since the last frame, or since
   // the ping when one waits.
@@ -241,6 +249,10 @@ Map<String, Object?> replay(List<Object?> steps) {
             };
             requests = reply.requests.map(_Asked.new).toList();
             spaceFull = reply.spaceFull;
+            devices = reply.devices?.map((d) => d.toJson()).toList();
+            // One held as open that the state does not name ended while the client was away.
+            links.updateAll((_, how) => how == 'open' ? 'over' : how);
+            if (reply.openLinkId case final open?) links[open.value] = 'open';
             away = switch (reply.away) {
               null => null,
               final a => {'since': a.since.value, 'dismissed': a.dismissed},
@@ -287,6 +299,10 @@ Map<String, Object?> replay(List<Object?> steps) {
             if (i >= 0) {
               requests[i].detail = request.detail.toJson()['kind'] as String?;
             }
+          case DevicesRemoved():
+            break; // `devicesChanged` says the same to every client
+          case DeviceLinkMade(:final linkId):
+            links[linkId.value] = 'open';
           case CommandAccepted(:final alreadyApplied):
             outcome = alreadyApplied ? 'alreadyApplied' : 'accepted';
           case CommandRejected(:final reason):
@@ -393,6 +409,12 @@ Map<String, Object?> replay(List<Object?> steps) {
             ended.insert(at < 0 ? ended.length : at, request);
           case SpaceFullChanged(:final full):
             spaceFull = full;
+          case DevicesChanged(devices: final changed):
+            devices = changed.map((d) => d.toJson()).toList();
+          case DeviceLinkEnded(:final linkId, :final ending):
+            if (links.containsKey(linkId.value)) {
+              links[linkId.value] = _endingOf(ending);
+            } // or another device's
           case AwayDismissed(:final since):
             if (away?['since'] == since.value) away!['dismissed'] = true;
           default:
@@ -414,6 +436,8 @@ Map<String, Object?> replay(List<Object?> steps) {
     'spaceFull': spaceFull,
     'liveness': {'pings': pings, 'givenUp': givenUp},
     'away': away,
+    'devices': devices,
+    'links': links,
     'commands': commands,
   };
 }

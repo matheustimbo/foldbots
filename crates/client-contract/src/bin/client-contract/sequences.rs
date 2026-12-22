@@ -36,6 +36,13 @@
 //! - `liveness`: how many pings fell due, and how many connections the client gave up, by the
 //!   rule on [`PING_AFTER_MS`].
 //! - `away`: the notice's `since` and whether it is dismissed, or null.
+//! - `devices`: the owner's devices, whole, as the last `stateRead` or `devicesChanged` gave them.
+//!   Null while no service said.
+//! - `links`: how each link this client made stands, by its id: `open` from `deviceLinkMade` or
+//!   from a `stateRead` that names it, then how `deviceLinkEnded` says it ended, `used <clientId>`
+//!   with the new device. One held as open that a `stateRead` does not name is `over`: it ended
+//!   while the client was away. A link of another device is not held, and its end is ignored. The
+//!   link's code is no part of the state.
 //! - `commands`: the outcome of each command by its id: `answered` for a read, `accepted`,
 //!   `alreadyApplied`, or `rejected <reason>`. A later reply to a resend replaces it.
 
@@ -59,6 +66,7 @@ pub fn all() -> Vec<Sequence> {
         request_place(),
         ended_older_than_page(),
         silent_peer(),
+        device_chain(),
     ]
 }
 
@@ -156,6 +164,8 @@ fn state_read_with(s: State, space_full: bool) -> Reply {
         requests: list(s.requests),
         away: s.away,
         space_full: Some(space_full),
+        devices: None,
+        open_link_id: None,
     })
 }
 
@@ -428,6 +438,8 @@ fn reconnect_mid_stream() -> Sequence {
         "spaceFull": false,
         "liveness": { "pings": 0, "givenUp": 0 },
         "away": { "since": "2026-12-20T23:10:00Z", "dismissed": true },
+        "devices": null,
+        "links": {},
         "commands": {
             id("hello-1").0: "answered",
             id("state-1").0: "answered",
@@ -593,6 +605,8 @@ fn approve_with_token() -> Sequence {
         "spaceFull": false,
         "liveness": { "pings": 0, "givenUp": 0 },
         "away": null,
+        "devices": null,
+        "links": {},
         "commands": {
             id("hello-1").0: "answered",
             id("state-1").0: "answered",
@@ -695,6 +709,8 @@ fn older_page_after_state() -> Sequence {
         "spaceFull": false,
         "liveness": { "pings": 0, "givenUp": 0 },
         "away": null,
+        "devices": null,
+        "links": {},
         "commands": {
             id("hello-1").0: "answered",
             id("state-1").0: "answered",
@@ -813,6 +829,8 @@ fn failed_message() -> Sequence {
         "spaceFull": false,
         "liveness": { "pings": 0, "givenUp": 0 },
         "away": null,
+        "devices": null,
+        "links": {},
         "commands": {
             id("hello-1").0: "answered",
             id("state-1").0: "answered",
@@ -969,6 +987,8 @@ fn request_place() -> Sequence {
         "spaceFull": false,
         "liveness": { "pings": 0, "givenUp": 0 },
         "away": null,
+        "devices": null,
+        "links": {},
         "commands": {
             id("hello-1").0: "answered",
             id("state-1").0: "answered",
@@ -1092,6 +1112,8 @@ fn ended_older_than_page() -> Sequence {
         "spaceFull": false,
         "liveness": { "pings": 0, "givenUp": 0 },
         "away": null,
+        "devices": null,
+        "links": {},
         "commands": {
             id("hello-1").0: "answered",
             id("state-1").0: "answered",
@@ -1180,6 +1202,8 @@ fn silent_peer() -> Sequence {
         "spaceFull": false,
         "liveness": { "pings": 7, "givenUp": 2 },
         "away": null,
+        "devices": null,
+        "links": {},
         "commands": {
             id("hello-1").0: "answered",
             id("state-1").0: "answered",
@@ -1195,6 +1219,223 @@ fn silent_peer() -> Sequence {
     sequence(
         "silent_peer",
         "The service goes silent. The client pings after the contract's wait, takes any frame as a sign of life, and gives the connection up when nothing answers a ping in time. On the next connection it waits twice as long, through two late answers, until one comes within the first wait.",
+        steps,
+        Some(expected),
+    )
+}
+
+/// The owner's laptop makes a link and a phone comes in by it. The phone makes one of its own,
+/// which the laptop hears end and does not know, and a tablet comes in by that. The laptop
+/// dismisses both notices, and leaves a second link open across a lost connection. Then it removes
+/// the phone, and the tablet goes with it.
+fn device_chain() -> Sequence {
+    let time = |clock: &str| Timestamp(format!("2026-12-21T{clock}Z"));
+    let client = |id: &str| ClientId(id.into());
+    let link = |id: &str| DeviceLinkId(id.into());
+    let laptop = Device {
+        client_id: client("client_web_1"),
+        name: text("Firefox on Linux"),
+        added_at: time("07:00:00"),
+        last_seen_at: time("07:40:00"),
+        way: DeviceWay::ThisComputer,
+        noticed: true,
+        added_by: None,
+    };
+    let phone = |noticed| Device {
+        client_id: client("client_phone"),
+        name: text("Safari on iPhone"),
+        added_at: time("07:46:00"),
+        last_seen_at: time("07:46:00"),
+        way: DeviceWay::Network,
+        noticed,
+        added_by: Some(client("client_web_1")),
+    };
+    let tablet = |noticed| Device {
+        client_id: client("client_tablet"),
+        name: text("Chrome on Android"),
+        added_at: time("07:48:00"),
+        last_seen_at: time("07:48:00"),
+        way: DeviceWay::Network,
+        noticed,
+        added_by: Some(client("client_phone")),
+    };
+    let state = |position, devices, open: Option<&str>| {
+        let read = state_read(State {
+            position,
+            bots: vec![bot("bot_bento", "Bento", BotActivity::Idle)],
+            unread: 0,
+            read_up_to: "m_1",
+            last: asked(),
+            requests: vec![],
+            away: None,
+        });
+        let Reply::StateRead(read) = read else {
+            panic!("a state read is one");
+        };
+        Reply::StateRead(StateRead {
+            devices: Some(list(devices)),
+            open_link_id: open.map(link),
+            ..read
+        })
+    };
+    let devices = |devices| {
+        Event::DevicesChanged(DevicesChanged {
+            devices: list(devices),
+        })
+    };
+    let made = |id: &str, letter: &str| {
+        Reply::DeviceLinkMade(DeviceLinkMade {
+            link_id: link(id),
+            code: DeviceLinkCode(letter.repeat(bounds::DEVICE_LINK_CODE_LENGTH)),
+            ends_at: time("07:50:00"),
+            address: Some(text("https://lab.example.ts.net")),
+        })
+    };
+    let over = |id: &str, ending| {
+        Event::DeviceLinkEnded(DeviceLinkEnded {
+            link_id: link(id),
+            ending,
+        })
+    };
+    let used = |id: &str| {
+        DeviceLinkEnding::Used(UsedLink {
+            client_id: client(id),
+        })
+    };
+    let notice = |id: &str| {
+        Command::NoticeDevice(NoticeDevice {
+            client_id: client(id),
+        })
+    };
+    let remove = || {
+        Command::RemoveDevice(RemoveDevice {
+            client_id: client("client_phone"),
+        })
+    };
+    let steps = vec![
+        step("connect"),
+        send("hello-1", hello()),
+        reply("hello-1", welcome()),
+        send("state-1", Command::ReadState),
+        reply("state-1", state(800, vec![laptop.clone()], None)),
+        send("make-1", Command::MakeDeviceLink),
+        reply("make-1", made("link_1", "C")),
+        receive(801, devices(vec![laptop.clone(), phone(false)])),
+        receive(802, over("link_1", used("client_phone"))),
+        send("notice-1", notice("client_phone")),
+        reply("notice-1", accepted(false)),
+        receive(803, devices(vec![laptop.clone(), phone(true)])),
+        send("make-2", Command::MakeDeviceLink),
+        reply("make-2", made("link_2", "D")),
+        // The phone makes a link of its own, which ends this one.
+        receive(804, over("link_2", DeviceLinkEnding::Replaced)),
+        receive(
+            805,
+            devices(vec![laptop.clone(), phone(true), tablet(false)]),
+        ),
+        receive(806, over("link_3", used("client_tablet"))),
+        send("notice-2", notice("client_tablet")),
+        reply("notice-2", accepted(false)),
+        receive(
+            807,
+            devices(vec![laptop.clone(), phone(true), tablet(true)]),
+        ),
+        send("make-3", Command::MakeDeviceLink),
+        reply("make-3", made("link_4", "E")),
+        step("disconnect"),
+        step("connect"),
+        send("hello-2", hello()),
+        reply("hello-2", welcome()),
+        send("state-2", Command::ReadState),
+        reply(
+            "state-2",
+            state(
+                808,
+                vec![laptop.clone(), phone(true), tablet(true)],
+                Some("link_4"),
+            ),
+        ),
+        send(
+            "end-1",
+            Command::EndDeviceLink(EndDeviceLink {
+                link_id: link("link_4"),
+            }),
+        ),
+        reply("end-1", accepted(false)),
+        receive(809, over("link_4", DeviceLinkEnding::Cancelled)),
+        send("make-4", Command::MakeDeviceLink),
+        reply("make-4", made("link_5", "F")),
+        // The service starts again, and the link it held in memory is gone.
+        step("disconnect"),
+        step("connect"),
+        send("hello-3", hello()),
+        reply("hello-3", welcome()),
+        send("state-3", Command::ReadState),
+        reply(
+            "state-3",
+            state(809, vec![laptop.clone(), phone(true), tablet(true)], None),
+        ),
+        send("remove-1", remove()),
+        reply(
+            "remove-1",
+            Reply::DevicesRemoved(DevicesRemoved {
+                client_ids: list(vec![client("client_phone"), client("client_tablet")]),
+            }),
+        ),
+        receive(810, devices(vec![laptop])),
+        send("remove-2", remove()),
+        reply("remove-2", accepted(true)),
+    ];
+    let left = json!({
+        "clientId": "client_web_1",
+        "name": "Firefox on Linux",
+        "addedAt": "2026-12-21T07:00:00Z",
+        "lastSeenAt": "2026-12-21T07:40:00Z",
+        "way": "thisComputer",
+        "noticed": true,
+    });
+    let commands = json!({
+        id("hello-1").0: "answered",
+        id("state-1").0: "answered",
+        id("make-1").0: "answered",
+        id("notice-1").0: "accepted",
+        id("make-2").0: "answered",
+        id("notice-2").0: "accepted",
+        id("make-3").0: "answered",
+        id("hello-2").0: "answered",
+        id("state-2").0: "answered",
+        id("end-1").0: "accepted",
+        id("make-4").0: "answered",
+        id("hello-3").0: "answered",
+        id("state-3").0: "answered",
+        id("remove-1").0: "answered",
+        id("remove-2").0: "alreadyApplied",
+    });
+    let expected = json!({
+        "clientId": "client_web_1",
+        "position": "810",
+        "ignored": 0,
+        "stale": [],
+        "bots": { "bot_bento": "idle" },
+        "channels": {
+            "ch_bento": { "unread": 0, "readUpTo": "m_1", "lastMessageId": "m_1", "page": null, "ended": null },
+        },
+        "requests": [],
+        "spaceFull": false,
+        "liveness": { "pings": 0, "givenUp": 0 },
+        "away": null,
+        "devices": [left],
+        "links": {
+            "link_1": "used client_phone",
+            "link_2": "replaced",
+            "link_4": "cancelled",
+            "link_5": "over",
+        },
+        "commands": commands,
+    });
+    sequence(
+        "device_chain",
+        "A device makes a link and a second one comes in by it. The second makes a link of its own, and a third comes in by that. The first dismisses their notices, loses its connection with a link open, ends that link, and loses another to a service that starts again. It removes the second, and the third goes with it.",
         steps,
         Some(expected),
     )
@@ -1422,6 +1663,8 @@ pub fn replay(steps: &[Value]) -> Value {
     let mut ended = std::collections::BTreeMap::<String, EndedPage>::new();
     let mut liveness = Liveness::default();
     let mut away = Value::Null;
+    let mut devices = Value::Null;
+    let mut links = Map::new();
     let mut commands = Map::new();
     // The `before` of each page asked, by command id: the newest page replaces what the client
     // holds; an older one goes in front of its anchor, or is dropped when the client
@@ -1475,6 +1718,13 @@ pub fn replay(steps: &[Value]) -> Value {
                     Reply::StateRead(s) => {
                         position = Some(s.position.0);
                         stale.clear();
+                        devices = s.devices.as_ref().map_or(Value::Null, wire);
+                        for how in links.values_mut().filter(|how| **how == "open") {
+                            *how = json!("over");
+                        }
+                        if let Some(link) = &s.open_link_id {
+                            links.insert(link.0.clone(), json!("open"));
+                        }
                         bots = s
                             .bots
                             .iter()
@@ -1566,6 +1816,12 @@ pub fn replay(steps: &[Value]) -> Value {
                         }
                         "answered".into()
                     }
+                    // `devicesChanged` says the same to every client, and this reply sets nothing.
+                    Reply::DevicesRemoved(_) => "answered".into(),
+                    Reply::DeviceLinkMade(made) => {
+                        links.insert(made.link_id.0, json!("open"));
+                        "answered".into()
+                    }
                     Reply::CommandAccepted(a) if a.already_applied => "alreadyApplied".into(),
                     Reply::CommandAccepted(_) => "accepted".into(),
                     Reply::CommandRejected(r) => {
@@ -1582,8 +1838,15 @@ pub fn replay(steps: &[Value]) -> Value {
                     continue;
                 }
                 position = Some(seq);
-                if let Event::SpaceFullChanged(changed) = &e.event {
-                    space_full = Some(changed.full);
+                match &e.event {
+                    Event::SpaceFullChanged(changed) => space_full = Some(changed.full),
+                    Event::DevicesChanged(changed) => devices = wire(&changed.devices),
+                    Event::DeviceLinkEnded(over) => {
+                        if let Some(how) = links.get_mut(&over.link_id.0) {
+                            *how = json!(ending(&over.ending));
+                        }
+                    }
+                    _ => {}
                 }
                 apply(
                     e.event,
@@ -1615,8 +1878,19 @@ pub fn replay(steps: &[Value]) -> Value {
         "spaceFull": space_full,
         "liveness": { "pings": liveness.pings, "givenUp": liveness.given_up },
         "away": away,
+        "devices": devices,
+        "links": links,
         "commands": commands,
     })
+}
+
+/// How a link ended, as `links` writes it.
+fn ending(ending: &DeviceLinkEnding) -> String {
+    let how = wire(ending)["how"].as_str().unwrap_or_default().to_owned();
+    match ending {
+        DeviceLinkEnding::Used(used) => format!("{how} {}", used.client_id.0),
+        _ => how,
+    }
 }
 
 /// The message a channel's page holds, by id. None when the client holds no page of it.
@@ -1769,9 +2043,11 @@ fn apply(
                 away["dismissed"] = json!(true);
             }
         }
-        // `spaceFullChanged` is applied by the caller. The rest are version 1 kinds, and kinds
+        // The space, the devices, and the links are applied by the caller. The rest are version 1 kinds, and kinds
         // this build does not know: nothing the state holds.
         Event::SpaceFullChanged(_)
+        | Event::DevicesChanged(_)
+        | Event::DeviceLinkEnded(_)
         | Event::MessageAdded(_)
         | Event::MessageDelta(_)
         | Event::TaskStateChanged(_)

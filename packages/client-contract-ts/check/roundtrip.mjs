@@ -7,7 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as contract from "../src/index.ts";
-import { describeCommand, describeEvent, describeReply } from "./describe.ts";
+import { describeCommand, describeEntryRefused, describeEvent, describeReply } from "./describe.ts";
 
 const [golden, mustReject, out] = process.argv.slice(2);
 if (!golden || !mustReject || !out) {
@@ -30,6 +30,11 @@ const envelopes = {
   command: { decode: contract.decodeCommandEnvelope, encode: contract.encodeCommandEnvelope, describe: describeCommand },
   event: frameOf("seq", describeEvent),
   reply: frameOf("commandId", describeReply),
+  // The bodies a device sends and reads over HTTP. A label never holds what they carry.
+  pairRequest: { decode: contract.decodePairRequest, encode: contract.encodePairRequest, describe: () => "pairRequest" },
+  sessionRequest: { decode: contract.decodeSessionRequest, encode: contract.encodeSessionRequest, describe: () => "sessionRequest" },
+  pairAnswer: { decode: contract.decodePairAnswer, encode: contract.encodePairAnswer, describe: () => "pairAnswer" },
+  entryRefused: { decode: contract.decodeEntryRefused, encode: contract.encodeEntryRefused, describe: describeEntryRefused },
 };
 
 for (const version of fs.readdirSync(golden).filter((d) => /^v\d+$/.test(d))) {

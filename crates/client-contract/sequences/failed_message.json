@@ -1,5 +1,5 @@
 {
-  "contractVersion": 3,
+  "contractVersion": 4,
   "about": "The space fills up while a bot writes: the client is told, and the message fails with its reason. After a reload the state and the page still say both. Then the space has room again.",
   "steps": [
     {
@@ -11,7 +11,7 @@
         "commandId": "hello-1-7c1e44b09a2d4f63",
         "command": {
           "type": "hello",
-          "contractVersion": 3
+          "contractVersion": 4
         }
       }
     },
@@ -22,7 +22,7 @@
         "at": "2026-12-21T07:45:00Z",
         "reply": {
           "type": "welcome",
-          "contractVersion": 3,
+          "contractVersion": 4,
           "oldestContractVersion": 2,
           "clientId": "client_web_1"
         }
@@ -234,7 +234,7 @@
         "commandId": "hello-2-7c1e44b09a2d4f63",
         "command": {
           "type": "hello",
-          "contractVersion": 3
+          "contractVersion": 4
         }
       }
     },
@@ -245,7 +245,7 @@
         "at": "2026-12-21T07:45:00Z",
         "reply": {
           "type": "welcome",
-          "contractVersion": 3,
+          "contractVersion": 4,
           "oldestContractVersion": 2,
           "clientId": "client_web_1"
         }
@@ -415,6 +415,8 @@
       "givenUp": 0
     },
     "away": null,
+    "devices": null,
+    "links": {},
     "commands": {
       "hello-1-7c1e44b09a2d4f63": "answered",
       "state-1-7c1e44b09a2d4f63": "answered",

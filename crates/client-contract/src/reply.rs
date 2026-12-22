@@ -1,13 +1,20 @@
 //! What the service answers to one command, on the connection that sent it.
 
 use crate::bot::{Bot, SpaceProfile};
-use crate::bounded::List;
-use crate::bounds::{BOTS_MAX, CHANNELS_MAX, ENDED_REQUESTS_MAX, OPEN_REQUESTS_MAX, PAGE_MAX};
+use crate::bounded::{List, Text};
+use crate::bounds::{
+    BOTS_MAX, CHANNELS_MAX, DEVICES_MAX, ENDED_REQUESTS_MAX, OPEN_REQUESTS_MAX, PAGE_MAX,
+    SERVICE_ADDRESS_MAX,
+};
+use crate::device::Device;
 use crate::event::{AwayNotice, EventEnvelope};
 use crate::message::{Channel, Message};
 use crate::open::{Member, open_enum};
 use crate::request::{BotRequest, EndedRequest, RequestSummary};
-use crate::scalar::{ApprovalToken, ChannelId, ClientId, CommandId, PersonId, Timestamp, Uint64};
+use crate::scalar::{
+    ApprovalToken, ChannelId, ClientId, CommandId, DeviceLinkCode, DeviceLinkId, PersonId,
+    Timestamp, Uint64,
+};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -87,6 +94,8 @@ pub enum Reply {
     CommandAccepted(CommandAccepted),
     CommandRejected(CommandRejected),
     EndedRequestsRead(EndedRequestsRead),
+    DevicesRemoved(DevicesRemoved),
+    DeviceLinkMade(DeviceLinkMade),
     /// A kind this build does not know, sent by a newer service. Keeps every field that arrived.
     /// The command it answers is answered, and was not rejected.
     #[serde(untagged)]
@@ -134,6 +143,16 @@ pub struct StateRead {
     /// service older than version 3, which does not tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space_full: Option<bool>,
+    /// The owner's devices, the one added first first, this client's own among them. Absent from
+    /// a service older than version 4, which does not tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub devices: Option<List<Device, DEVICES_MAX>>,
+    /// The link this client made, while it is open. Absent when it has none, and from a service
+    /// older than version 4. So a client that shows a link and reads a state without it knows that
+    /// the link ended while it was away: used, if the list has a device with this client as its
+    /// `addedBy` that the client did not hold before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_link_id: Option<DeviceLinkId>,
 }
 
 /// A page of a channel's history, in answer to `readMessages`. It holds the messages as they are
@@ -191,6 +210,36 @@ pub struct RequestRead {
     pub approval_token: ApprovalToken,
 }
 
+/// The devices that `removeDevice` removed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DevicesRemoved {
+    /// The one the command names first, then its chain, in the order of the list. The chain can
+    /// hold a device the client did not know of when it asked: one authorised in between.
+    pub client_ids: List<ClientId, DEVICES_MAX>,
+}
+
+/// The link that `makeDeviceLink` made. It opens at `<address>/pair#<code>`.
+///
+/// This reply is the only frame that ever holds a code, and only the connection that asked gets
+/// it: no event holds one, no other client's reply, no resend. A client keeps it only while it
+/// shows it. `deviceLinkEnded` says when the link is over, and never comes before this reply.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceLinkMade {
+    pub link_id: DeviceLinkId,
+    pub code: DeviceLinkCode,
+    /// When the link's time is over, by the service's clock. A client counts what is left from
+    /// the `at` of this reply, not from its own clock.
+    pub ends_at: Timestamp,
+    /// The outside address of the service, where a new device opens the link: an `https` origin,
+    /// with neither path nor final slash. Absent when none is configured. The client then uses the
+    /// origin it reaches the service by itself, and says so when that is a name of the computer
+    /// alone, which no other device can open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<Text<SERVICE_ADDRESS_MAX>>,
+}
+
 /// The service applied the command, or had applied it already.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -244,6 +293,9 @@ open_enum!(
         /// are refused like a bot's: see [`SpaceFullChanged`](crate::SpaceFullChanged). The same
         /// id stays refused. Once there is room, the text goes again as a new command.
         SpaceFull = "spaceFull",
+        /// The space has as many devices as it takes, and the command would let one more in. The
+        /// owner removes one first.
+        TooManyDevices = "tooManyDevices",
         /// The service cannot take it now, and recorded nothing. Send the same envelope again
         /// later, with the same `commandId`. The only reason to retry.
         Busy = "busy",
@@ -290,6 +342,8 @@ impl<'de> Deserialize<'de> for Reply {
             "commandAccepted" => Self::CommandAccepted(member.known()?),
             "commandRejected" => Self::CommandRejected(member.known()?),
             "endedRequestsRead" => Self::EndedRequestsRead(member.known()?),
+            "devicesRemoved" => Self::DevicesRemoved(member.known()?),
+            "deviceLinkMade" => Self::DeviceLinkMade(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_REPLY)?),
         })
     }

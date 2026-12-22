@@ -1,6 +1,7 @@
 //! The fixture set: one envelope per case the wire must carry, as the current contract writes it.
 //! `write` records it under `golden/v<CONTRACT_VERSION>/`.
 
+mod devices;
 mod screens;
 
 use client_contract::bounds::{EMOJI_MAX, REACTIONS_MAX};
@@ -71,11 +72,16 @@ impl Case {
     }
 }
 
+/// What a fixture is: a frame's envelope, or a body that travels over HTTP, which has none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Envelope {
     Command,
     Event,
     Reply,
+    PairRequest,
+    SessionRequest,
+    PairAnswer,
+    EntryRefused,
 }
 
 impl Envelope {
@@ -84,6 +90,10 @@ impl Envelope {
             Envelope::Command => "command",
             Envelope::Event => "event",
             Envelope::Reply => "reply",
+            Envelope::PairRequest => "pairRequest",
+            Envelope::SessionRequest => "sessionRequest",
+            Envelope::PairAnswer => "pairAnswer",
+            Envelope::EntryRefused => "entryRefused",
         }
     }
 }
@@ -332,6 +342,7 @@ pub fn all() -> Vec<Fixture> {
     ]
     .into_iter()
     .chain(screens::all())
+    .chain(devices::all())
     .collect()
 }
 

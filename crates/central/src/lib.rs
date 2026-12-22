@@ -1,5 +1,5 @@
 //! The central service: it owns the durable state of one space, and serves the client contract
-//! (`crates/client-contract`, version 3, and 2 as before) to the owner's clients over a WebSocket. The system that
+//! (`crates/client-contract`, version 3, and 2 as before; not yet 4) to the owner's clients over a WebSocket. The system that
 //! runs the bots stays behind a port ([`engine`]), so this crate names none.
 //!
 //! `foldbots-central` runs it over one configuration file ([`Config`]), which must be its owner's
@@ -74,7 +74,7 @@
 //! | How a client connects | WebSocket, one contract frame in each text message, with the subprotocols the contract gives |
 //! | Who a client is | Whoever holds its key, as the contract says. The service stores the key's SHA-256, and gives the key a `clientId`. A bad key gets HTTP 400 |
 //! | Which origins connect | Those of the configuration, compared whole. Another, or two at once, gets HTTP 403. A client that sends none is not a browser, and may connect |
-//! | Versions served | From 2 up. A newer client is welcomed, and told the service speaks 3. A second `hello` is welcomed again. A client of version 2 is sent the same frames: what it does not know, it ignores |
+//! | Versions served | From 2 up. A newer client, one of version 4 too, is welcomed, and told the service speaks 3. What version 4 adds, the devices and their links, gets `unknownCommand`, and no state holds it. A second `hello` is welcomed again. A client of version 2 is sent the same frames: what it does not know, it ignores |
 //! | A command before `hello` | `helloFirst`. A resend under that id hears it again, after `hello` too, for as long as the id is remembered. A read is not remembered, so the same one sent after `hello` is answered |
 //! | What is wrong with a command, when several things are | `helloFirst`, then `invalid` for a short id, then `idReused`, then what the command itself finds. For an answer to a request: `notFound`, `requestEnded`, `unknownCommand` for an answer it does not know, `notOffered`, `notShown`, then `invalid` when the replies do not fit the questions |
 //! | How long a command id is remembered | 48 hours of the service running, up to 100,000 for one client. A read or a `hello` is not remembered: it changes nothing |
@@ -332,7 +332,7 @@ mod store;
 
 pub use crate::core::Step;
 pub use clock::Clock;
-pub use commands::OLDEST_VERSION;
+pub use commands::{OLDEST_VERSION, SERVED_VERSION};
 pub use config::{Config, ConfigError};
 pub use courier::Reports;
 pub use limits::{Limits, Timing};

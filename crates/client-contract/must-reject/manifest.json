@@ -72,6 +72,10 @@
       "envelope": "command",
       "why": "The owner's note holds at most 4000 code points."
     },
+    "cmd_end_device_link_without_link": {
+      "envelope": "command",
+      "why": "The end of a link names the link."
+    },
     "cmd_envelope_as_array": {
       "envelope": "command",
       "why": "An envelope is an object."
@@ -119,6 +123,14 @@
     "cmd_mark_read_without_message": {
       "envelope": "command",
       "why": "A read marker names the message it moves to."
+    },
+    "cmd_notice_device_without_client": {
+      "envelope": "command",
+      "why": "A dismissed notice names the device."
+    },
+    "cmd_remove_device_without_client": {
+      "envelope": "command",
+      "why": "A removal names the device."
     },
     "cmd_reply_without_answer": {
       "envelope": "command",
@@ -295,6 +307,26 @@
     "evt_bot_request_without_channel": {
       "envelope": "event",
       "why": "A known kind with a missing field fails, here a new one: a request names its channel."
+    },
+    "evt_device_link_ended_without_how": {
+      "envelope": "event",
+      "why": "How a link ended carries its tag."
+    },
+    "evt_device_link_used_without_client": {
+      "envelope": "event",
+      "why": "A link that was used names the device it let in."
+    },
+    "evt_device_name_41_characters": {
+      "envelope": "event",
+      "why": "A device's name holds at most 40 characters."
+    },
+    "evt_device_without_noticed": {
+      "envelope": "event",
+      "why": "A device always says whether its notice was dismissed."
+    },
+    "evt_devices_33": {
+      "envelope": "event",
+      "why": "A list of devices holds at most 32."
     },
     "evt_empty_key_twice": {
       "envelope": "event",
@@ -560,6 +592,62 @@
       "envelope": "event",
       "why": "Zero is written 0, without a fraction."
     },
+    "http_pair_answer_token_42_characters": {
+      "envelope": "pairAnswer",
+      "why": "A token holds exactly 43 characters."
+    },
+    "http_pair_answer_token_44_characters": {
+      "envelope": "pairAnswer",
+      "why": "A token holds exactly 43 characters."
+    },
+    "http_pair_answer_token_outside_alphabet": {
+      "envelope": "pairAnswer",
+      "why": "A token is written in the base64url alphabet: A-Z, a-z, 0-9, - and _."
+    },
+    "http_pair_request_as_array": {
+      "envelope": "pairRequest",
+      "why": "A body is an object, not a list of its values."
+    },
+    "http_pair_request_code_21_characters": {
+      "envelope": "pairRequest",
+      "why": "A link's code holds exactly 22 characters."
+    },
+    "http_pair_request_code_23_characters": {
+      "envelope": "pairRequest",
+      "why": "A link's code holds exactly 22 characters."
+    },
+    "http_pair_request_code_with_padding": {
+      "envelope": "pairRequest",
+      "why": "A link's code is base64url without padding."
+    },
+    "http_pair_request_key_21_characters": {
+      "envelope": "pairRequest",
+      "why": "A client's key holds at least 22 characters."
+    },
+    "http_pair_request_name_41_characters": {
+      "envelope": "pairRequest",
+      "why": "A device's name holds at most 40 characters."
+    },
+    "http_pair_request_without_key": {
+      "envelope": "pairRequest",
+      "why": "A device sends its key with the link's code."
+    },
+    "http_refused_reason_65_characters": {
+      "envelope": "entryRefused",
+      "why": "A reason the reader does not know holds at most 64 characters."
+    },
+    "http_refused_without_reason": {
+      "envelope": "entryRefused",
+      "why": "A refusal says why."
+    },
+    "http_session_request_as_string": {
+      "envelope": "sessionRequest",
+      "why": "A body is an object."
+    },
+    "http_session_request_key_129_characters": {
+      "envelope": "sessionRequest",
+      "why": "A client's key holds at most 128 characters."
+    },
     "rpl_approvals_4": {
       "envelope": "reply",
       "why": "A request offers at most 3 approvals."
@@ -579,6 +667,30 @@
     "rpl_destination_9_parts": {
       "envelope": "reply",
       "why": "A destination holds at most 8 parts."
+    },
+    "rpl_device_link_address_268_characters": {
+      "envelope": "reply",
+      "why": "The service's address holds at most 267 characters."
+    },
+    "rpl_device_link_code_21_characters": {
+      "envelope": "reply",
+      "why": "A link's code holds exactly 22 characters."
+    },
+    "rpl_device_link_code_23_characters": {
+      "envelope": "reply",
+      "why": "A link's code holds exactly 22 characters."
+    },
+    "rpl_device_link_code_outside_alphabet": {
+      "envelope": "reply",
+      "why": "A link's code is written in the base64url alphabet: A-Z, a-z, 0-9, - and _."
+    },
+    "rpl_device_link_without_code": {
+      "envelope": "reply",
+      "why": "The reply that makes a link carries its code."
+    },
+    "rpl_devices_removed_33": {
+      "envelope": "reply",
+      "why": "A removal names at most 32 devices."
     },
     "rpl_directory_4097_characters": {
       "envelope": "reply",
@@ -647,6 +759,10 @@
     "rpl_request_read_without_token": {
       "envelope": "reply",
       "why": "A requestRead carries the approval token an approval of what it shows must return."
+    },
+    "rpl_state_read_devices_33": {
+      "envelope": "reply",
+      "why": "The state holds at most 32 devices."
     },
     "rpl_state_read_without_owner": {
       "envelope": "reply",

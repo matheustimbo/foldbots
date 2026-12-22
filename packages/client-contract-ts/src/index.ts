@@ -2,7 +2,7 @@
 // Do not edit. Run `mise run client-contract-gen`.
 
 /** The version of the contract this code was generated from. */
-export const CONTRACT_VERSION = 3;
+export const CONTRACT_VERSION = 4;
 /** The most bytes one frame takes, as UTF-8 JSON text. Refuse a longer frame before parsing it. */
 export const FRAME_BYTES_MAX = 2097152;
 /** The most levels of objects and arrays one frame nests, the envelope included. */
@@ -329,7 +329,7 @@ export function encodeCommandEnvelope(v: CommandEnvelope): Record<string, unknow
 export type CommandId = string & { readonly __brand: "CommandId" };
 export const CommandId = (value: string): CommandId => value as CommandId;
 
-export type Command = PostMessage | AnswerAuthorization | RenameBot | ReadMessages | MarkRead | AnswerBotRequest | Hello | CommandReadState | ReadRequest | DismissAway | CommandPing | ReadEndedRequests | CommandUnknown;
+export type Command = PostMessage | AnswerAuthorization | RenameBot | ReadMessages | MarkRead | AnswerBotRequest | Hello | CommandReadState | ReadRequest | DismissAway | CommandPing | ReadEndedRequests | RemoveDevice | NoticeDevice | CommandMakeDeviceLink | EndDeviceLink | CommandUnknown;
 /** A kind this build does not know, sent by a newer client. Keeps every field that arrived. */
 export interface CommandUnknown {
   readonly type: "$unknown";
@@ -362,6 +362,14 @@ export function decodeCommand(j: unknown, at = "$"): Command {
       return decodeCommandPing(o, at);
     case "readEndedRequests":
       return decodeReadEndedRequests(o, at);
+    case "removeDevice":
+      return decodeRemoveDevice(o, at);
+    case "noticeDevice":
+      return decodeNoticeDevice(o, at);
+    case "makeDeviceLink":
+      return decodeCommandMakeDeviceLink(o, at);
+    case "endDeviceLink":
+      return decodeEndDeviceLink(o, at);
     default:
       return { type: "$unknown", raw: unknownMember(o, at, 16, 40000) };
   }
@@ -392,6 +400,14 @@ export function encodeCommand(v: Command): Record<string, unknown> {
       return encodeCommandPing(v);
     case "readEndedRequests":
       return encodeReadEndedRequests(v);
+    case "removeDevice":
+      return encodeRemoveDevice(v);
+    case "noticeDevice":
+      return encodeNoticeDevice(v);
+    case "makeDeviceLink":
+      return encodeCommandMakeDeviceLink(v);
+    case "endDeviceLink":
+      return encodeEndDeviceLink(v);
     case "$unknown":
       return v.raw;
   }
@@ -709,6 +725,116 @@ export function encodeReadEndedRequests(v: ReadEndedRequests): Record<string, un
     ...(v.before === undefined ? {} : { before: v.before }),
   };
 }
+/**
+ * Remove a device, and every device in its chain (see [`Device`](crate::Device)). It takes
+ * effect at once: no later command of theirs applies, and the service closes their connections
+ * with [`DeviceRemoved`](crate::CloseReason::DeviceRemoved).
+ *
+ * The service answers with [`DevicesRemoved`](crate::DevicesRemoved), which names all that left,
+ * and sends `devicesChanged`. A device already removed gets `commandAccepted` with
+ * `alreadyApplied`, one the service does not know `notFound`. A device may remove itself, or one
+ * whose chain it is in. It leaves too, and may hear only the close reason. A client sends this
+ * only to a service whose `welcome` says version 4 or later.
+ */
+export interface RemoveDevice {
+  readonly type: "removeDevice";
+  readonly clientId: ClientId;
+}
+export function decodeRemoveDevice(j: unknown, at = "$"): RemoveDevice {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "removeDevice") fail(`${at}.type`, "expected removeDevice");
+  return {
+    type: "removeDevice",
+    clientId: (text(need(o, "clientId", at), `${at}.clientId`, 64) as ClientId),
+  };
+}
+export function encodeRemoveDevice(v: RemoveDevice): Record<string, unknown> {
+  return {
+    type: "removeDevice",
+    clientId: v.clientId,
+  };
+}
+/**
+ * The owner saw the notice that a device was added. The service marks the device `noticed` and
+ * sends `devicesChanged`, so the notice leaves every client.
+ *
+ * One already noticed gets `commandAccepted` with `alreadyApplied`, one that is not in the list
+ * `notFound`. A device that names itself gets `invalid`: a new device cannot dismiss its own
+ * notice. A client sends this only to a service whose `welcome` says version 4 or later.
+ */
+export interface NoticeDevice {
+  readonly type: "noticeDevice";
+  readonly clientId: ClientId;
+}
+export function decodeNoticeDevice(j: unknown, at = "$"): NoticeDevice {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "noticeDevice") fail(`${at}.type`, "expected noticeDevice");
+  return {
+    type: "noticeDevice",
+    clientId: (text(need(o, "clientId", at), `${at}.clientId`, 64) as ClientId),
+  };
+}
+export function encodeNoticeDevice(v: NoticeDevice): Record<string, unknown> {
+  return {
+    type: "noticeDevice",
+    clientId: v.clientId,
+  };
+}
+/**
+ * Make a link that authorises one more device. The service answers with
+ * [`DeviceLinkMade`](crate::DeviceLinkMade), which alone holds the link's code.
+ *
+ * Any authorised device may. One link is open at a time: a new one ends the one before,
+ * whoever made it, and `deviceLinkEnded` tells its maker. The service refuses with
+ * `tooManyDevices` when the space has [`DEVICES_MAX`](crate::bounds::DEVICES_MAX) of them,
+ * and with `busy` a device that made 10 links in the last minute.
+ *
+ * The service keeps no code, so it cannot tell one twice: a resend is answered
+ * `commandAccepted` with `alreadyApplied`. A client that lost the reply makes another link,
+ * under a new id. It sends this only to a service whose `welcome` says version 4 or later.
+ */
+export interface CommandMakeDeviceLink {
+  readonly type: "makeDeviceLink";
+}
+export function decodeCommandMakeDeviceLink(j: unknown, at = "$"): CommandMakeDeviceLink {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "makeDeviceLink") fail(`${at}.type`, "expected makeDeviceLink");
+  return {
+    type: "makeDeviceLink",
+  };
+}
+export function encodeCommandMakeDeviceLink(_v: CommandMakeDeviceLink): Record<string, unknown> {
+  return {
+    type: "makeDeviceLink",
+  };
+}
+/**
+ * End a link this client made, because the owner closed it. The service answers
+ * `commandAccepted`, and sends `deviceLinkEnded`.
+ *
+ * A link that is over already, however it ended, gets `commandAccepted` with `alreadyApplied`.
+ * One this client did not make, or that the service no longer remembers, gets `notFound`. In
+ * each case the link is not open. A client sends this only to a service whose `welcome` says
+ * version 4 or later.
+ */
+export interface EndDeviceLink {
+  readonly type: "endDeviceLink";
+  readonly linkId: DeviceLinkId;
+}
+export function decodeEndDeviceLink(j: unknown, at = "$"): EndDeviceLink {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "endDeviceLink") fail(`${at}.type`, "expected endDeviceLink");
+  return {
+    type: "endDeviceLink",
+    linkId: (text(need(o, "linkId", at), `${at}.linkId`, 64) as DeviceLinkId),
+  };
+}
+export function encodeEndDeviceLink(v: EndDeviceLink): Record<string, unknown> {
+  return {
+    type: "endDeviceLink",
+    linkId: v.linkId,
+  };
+}
 
 /** A [Channel](crate#glossary). */
 export type ChannelId = string & { readonly __brand: "ChannelId" };
@@ -1005,6 +1131,24 @@ export type Timestamp = string & { readonly __brand: "Timestamp" };
 export const Timestamp = (value: string): Timestamp => value as Timestamp;
 
 /**
+ * One client of the service: a browser or an app, signed in as the owner. The service gives
+ * each client its own, keeps it across that client's connections, and tells it in `welcome`.
+ * A resolution names the client that answered by this id.
+ *
+ * Two tabs of one browser that share its storage can share one id: the service cannot tell
+ * them apart, and a resolution that names it names both.
+ */
+export type ClientId = string & { readonly __brand: "ClientId" };
+export const ClientId = (value: string): ClientId => value as ClientId;
+
+/**
+ * A link that authorises a device, by a name that is no secret: the service draws it apart
+ * from the link's code, and it tells nothing of it.
+ */
+export type DeviceLinkId = string & { readonly __brand: "DeviceLinkId" };
+export const DeviceLinkId = (value: string): DeviceLinkId => value as DeviceLinkId;
+
+/**
  * One frame from the service: an event of the space's history, which has a `seq`, or the reply
  * to a command, which has a `commandId`. A frame with both or neither is refused.
  */
@@ -1076,7 +1220,7 @@ export function encodeEventEnvelope(v: EventEnvelope): Record<string, unknown> {
   };
 }
 
-export type Event = MessageAdded | MessageDelta | TaskStateChanged | AuthorizationPending | MessageCreated | MessageAppended | MessageFinished | MessageFailed | ChannelPreviewChanged | UnreadChanged | BotChanged | BotActivityChanged | BotRequestOpened | BotRequestResolved | AwayDismissed | SpaceFullChanged | EventUnknown;
+export type Event = MessageAdded | MessageDelta | TaskStateChanged | AuthorizationPending | MessageCreated | MessageAppended | MessageFinished | MessageFailed | ChannelPreviewChanged | UnreadChanged | BotChanged | BotActivityChanged | BotRequestOpened | BotRequestResolved | AwayDismissed | SpaceFullChanged | DevicesChanged | DeviceLinkEnded | EventUnknown;
 /**
  * A kind this build does not know, sent by a newer service. Keeps every field that arrived.
  * The client ignores it.
@@ -1120,6 +1264,10 @@ export function decodeEvent(j: unknown, at = "$"): Event {
       return decodeAwayDismissed(o, at);
     case "spaceFullChanged":
       return decodeSpaceFullChanged(o, at);
+    case "devicesChanged":
+      return decodeDevicesChanged(o, at);
+    case "deviceLinkEnded":
+      return decodeDeviceLinkEnded(o, at);
     default:
       return { type: "$unknown", raw: unknownMember(o, at, 16, 40000) };
   }
@@ -1158,6 +1306,10 @@ export function encodeEvent(v: Event): Record<string, unknown> {
       return encodeAwayDismissed(v);
     case "spaceFullChanged":
       return encodeSpaceFullChanged(v);
+    case "devicesChanged":
+      return encodeDevicesChanged(v);
+    case "deviceLinkEnded":
+      return encodeDeviceLinkEnded(v);
     case "$unknown":
       return v.raw;
   }
@@ -1614,6 +1766,60 @@ export function encodeSpaceFullChanged(v: SpaceFullChanged): Record<string, unkn
   return {
     type: "spaceFullChanged",
     full: v.full,
+  };
+}
+/**
+ * The owner's devices changed: one was added, removed with its chain, or noticed, or the service
+ * wrote when one was last seen, which it does at most once an hour for each. The list is whole
+ * and replaces what the client held.
+ */
+export interface DevicesChanged {
+  readonly type: "devicesChanged";
+  /** The one added first comes first. */
+  readonly devices: readonly Device[];
+}
+export function decodeDevicesChanged(j: unknown, at = "$"): DevicesChanged {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "devicesChanged") fail(`${at}.type`, "expected devicesChanged");
+  return {
+    type: "devicesChanged",
+    devices: arr(need(o, "devices", at), `${at}.devices`, 32).map((x0, i0) => decodeDevice(x0, `${at}.devices[${i0}]`)),
+  };
+}
+export function encodeDevicesChanged(v: DevicesChanged): Record<string, unknown> {
+  return {
+    type: "devicesChanged",
+    devices: v.devices.map((x0) => encodeDevice(x0)),
+  };
+}
+/**
+ * A link that authorises a device is over. Every client gets this event, and it never holds the
+ * link's code. A client that made the link closes what it shows of it and says how it ended. Any
+ * other client does not know the id, and ignores the event.
+ *
+ * Only a link that a device made has this event. The service keeps links in memory alone, so one
+ * that was open when the service stopped ends without it: see
+ * [`StateRead::open_link_id`](crate::StateRead).
+ */
+export interface DeviceLinkEnded {
+  readonly type: "deviceLinkEnded";
+  readonly linkId: DeviceLinkId;
+  readonly ending: DeviceLinkEnding;
+}
+export function decodeDeviceLinkEnded(j: unknown, at = "$"): DeviceLinkEnded {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "deviceLinkEnded") fail(`${at}.type`, "expected deviceLinkEnded");
+  return {
+    type: "deviceLinkEnded",
+    linkId: (text(need(o, "linkId", at), `${at}.linkId`, 64) as DeviceLinkId),
+    ending: decodeDeviceLinkEnding(need(o, "ending", at), `${at}.ending`),
+  };
+}
+export function encodeDeviceLinkEnded(v: DeviceLinkEnded): Record<string, unknown> {
+  return {
+    type: "deviceLinkEnded",
+    linkId: v.linkId,
+    ending: encodeDeviceLinkEnding(v.ending),
   };
 }
 
@@ -2487,17 +2693,6 @@ export function encodeResolutionTaskCancelled(_v: ResolutionTaskCancelled): Reco
   };
 }
 
-/**
- * One client of the service: a browser or an app, signed in as the owner. The service gives
- * each client its own, keeps it across that client's connections, and tells it in `welcome`.
- * A resolution names the client that answered by this id.
- *
- * Two tabs of one browser that share its storage can share one id: the service cannot tell
- * them apart, and a resolution that names it names both.
- */
-export type ClientId = string & { readonly __brand: "ClientId" };
-export const ClientId = (value: string): ClientId => value as ClientId;
-
 /** An answer a request took, by name: one of [`Approval`] or [`Refusal`]. */
 export type RequestAnswer = "approveOnce" | "approveForSession" | "reply" | "deny" | "denyWithNote" | "cancelTask" | "dismiss" | RequestAnswerUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
@@ -2521,6 +2716,198 @@ export function decodeRequestAnswer(j: unknown, at = "$"): RequestAnswer {
 }
 export function encodeRequestAnswer(v: RequestAnswer): string {
   return typeof v === "string" ? v : v.raw;
+}
+
+/**
+ * A [Device](crate#glossary) the owner authorised, as the list of them shows it.
+ *
+ * Every authorised device may authorise another and remove each one. Removing one removes with it
+ * every device it authorised, and those they authorised, and so on: its chain. A client finds
+ * the chain in the list alone, by following `addedBy`, and tells the owner who leaves too before
+ * it sends [`RemoveDevice`](crate::RemoveDevice).
+ */
+export interface Device {
+  /** The id `welcome` told the device, and by which `botRequestResolved` names who answered. */
+  readonly clientId: ClientId;
+  /**
+   * What the device calls itself, as in "Safari on iPhone". The service does not check that it
+   * is true: a client shows it as a claim, cleaned like a bot's name.
+   */
+  readonly name: string;
+  readonly addedAt: Timestamp;
+  /** When the service last heard from it. Written at most once an hour. */
+  readonly lastSeenAt: Timestamp;
+  readonly way: DeviceWay;
+  /**
+   * The owner dismissed the notice that this device was added, or it never had one: the first
+   * device of all has no other to show it. Every other device shows the notice while this is
+   * false.
+   */
+  readonly noticed: boolean;
+  /**
+   * The device whose link authorised this one. Absent when the computer's own command made the
+   * link.
+   *
+   * The service never lists a device whose author is gone, since it left with it. A client that
+   * reads one all the same shows it as authorised by a device it does not know, and counts it
+   * in the chain of none. It visits each device once, so that a list that loops ends too.
+   */
+  readonly addedBy?: ClientId;
+}
+export function decodeDevice(j: unknown, at = "$"): Device {
+  const o = obj(j, at);
+  const $addedBy = own(o, "addedBy");
+  return {
+    clientId: (text(need(o, "clientId", at), `${at}.clientId`, 64) as ClientId),
+    name: text(need(o, "name", at), `${at}.name`, 40),
+    addedAt: (shaped(need(o, "addedAt", at), `${at}.addedAt`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
+    lastSeenAt: (shaped(need(o, "lastSeenAt", at), `${at}.lastSeenAt`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
+    way: decodeDeviceWay(need(o, "way", at), `${at}.way`),
+    noticed: bool(need(o, "noticed", at), `${at}.noticed`),
+    ...($addedBy === undefined || $addedBy === null ? {} : { addedBy: (text($addedBy, `${at}.addedBy`, 64) as ClientId) }),
+  };
+}
+export function encodeDevice(v: Device): Record<string, unknown> {
+  return {
+    clientId: v.clientId,
+    name: v.name,
+    addedAt: v.addedAt,
+    lastSeenAt: v.lastSeenAt,
+    way: encodeDeviceWay(v.way),
+    noticed: v.noticed,
+    ...(v.addedBy === undefined ? {} : { addedBy: v.addedBy }),
+  };
+}
+
+/** How a device reached the service when it was authorised, as the service itself saw it. */
+export type DeviceWay = "thisComputer" | "network" | DeviceWayUnknown;
+/** A value this build does not know, sent by a newer one. Keeps the value. */
+export interface DeviceWayUnknown {
+  readonly raw: string;
+}
+export function decodeDeviceWay(j: unknown, at = "$"): DeviceWay {
+  const s = text(j, at, 64);
+  switch (s) {
+    case "thisComputer":
+    case "network":
+      return s;
+    default:
+      return { raw: s };
+  }
+}
+export function encodeDeviceWay(v: DeviceWay): string {
+  return typeof v === "string" ? v : v.raw;
+}
+
+/**
+ * How a link that authorises a device ended. A client that shows a link whose ending it does not
+ * know closes it, and says only that it is no longer good.
+ */
+export type DeviceLinkEnding = UsedLink | DeviceLinkEndingExpired | DeviceLinkEndingCancelled | DeviceLinkEndingReplaced | DeviceLinkEndingUnknown;
+/** An ending this build does not know. Keeps every field that arrived. */
+export interface DeviceLinkEndingUnknown {
+  readonly how: "$unknown";
+  readonly raw: Readonly<Record<string, unknown>>;
+}
+export function decodeDeviceLinkEnding(j: unknown, at = "$"): DeviceLinkEnding {
+  const o = obj(j, at);
+  switch (tagOf(o, "how", at)) {
+    case "used":
+      return decodeUsedLink(o, at);
+    case "expired":
+      return decodeDeviceLinkEndingExpired(o, at);
+    case "cancelled":
+      return decodeDeviceLinkEndingCancelled(o, at);
+    case "replaced":
+      return decodeDeviceLinkEndingReplaced(o, at);
+    default:
+      return { how: "$unknown", raw: unknownMember(o, at, 4, 256) };
+  }
+}
+export function encodeDeviceLinkEnding(v: DeviceLinkEnding): Record<string, unknown> {
+  switch (v.how) {
+    case "used":
+      return encodeUsedLink(v);
+    case "expired":
+      return encodeDeviceLinkEndingExpired(v);
+    case "cancelled":
+      return encodeDeviceLinkEndingCancelled(v);
+    case "replaced":
+      return encodeDeviceLinkEndingReplaced(v);
+    case "$unknown":
+      return v.raw;
+  }
+}
+/** A device was authorised by the link. */
+export interface UsedLink {
+  readonly how: "used";
+  /** The new device. The `devicesChanged` that lists it, with its name, came before. */
+  readonly clientId: ClientId;
+}
+export function decodeUsedLink(j: unknown, at = "$"): UsedLink {
+  const o = obj(j, at);
+  if (tagOf(o, "how", at) !== "used") fail(`${at}.how`, "expected used");
+  return {
+    how: "used",
+    clientId: (text(need(o, "clientId", at), `${at}.clientId`, 64) as ClientId),
+  };
+}
+export function encodeUsedLink(v: UsedLink): Record<string, unknown> {
+  return {
+    how: "used",
+    clientId: v.clientId,
+  };
+}
+/** Its time was over. */
+export interface DeviceLinkEndingExpired {
+  readonly how: "expired";
+}
+export function decodeDeviceLinkEndingExpired(j: unknown, at = "$"): DeviceLinkEndingExpired {
+  const o = obj(j, at);
+  if (tagOf(o, "how", at) !== "expired") fail(`${at}.how`, "expected expired");
+  return {
+    how: "expired",
+  };
+}
+export function encodeDeviceLinkEndingExpired(_v: DeviceLinkEndingExpired): Record<string, unknown> {
+  return {
+    how: "expired",
+  };
+}
+/** The device that made it ended it, or was removed. */
+export interface DeviceLinkEndingCancelled {
+  readonly how: "cancelled";
+}
+export function decodeDeviceLinkEndingCancelled(j: unknown, at = "$"): DeviceLinkEndingCancelled {
+  const o = obj(j, at);
+  if (tagOf(o, "how", at) !== "cancelled") fail(`${at}.how`, "expected cancelled");
+  return {
+    how: "cancelled",
+  };
+}
+export function encodeDeviceLinkEndingCancelled(_v: DeviceLinkEndingCancelled): Record<string, unknown> {
+  return {
+    how: "cancelled",
+  };
+}
+/**
+ * A newer link took its place, made by a device or by the computer's command: one link is
+ * open at a time.
+ */
+export interface DeviceLinkEndingReplaced {
+  readonly how: "replaced";
+}
+export function decodeDeviceLinkEndingReplaced(j: unknown, at = "$"): DeviceLinkEndingReplaced {
+  const o = obj(j, at);
+  if (tagOf(o, "how", at) !== "replaced") fail(`${at}.how`, "expected replaced");
+  return {
+    how: "replaced",
+  };
+}
+export function encodeDeviceLinkEndingReplaced(_v: DeviceLinkEndingReplaced): Record<string, unknown> {
+  return {
+    how: "replaced",
+  };
 }
 
 /**
@@ -2555,7 +2942,7 @@ export function encodeReplyEnvelope(v: ReplyEnvelope): Record<string, unknown> {
   };
 }
 
-export type Reply = Welcome | StateRead | MessagesRead | RequestRead | CommandAccepted | CommandRejected | EndedRequestsRead | ReplyUnknown;
+export type Reply = Welcome | StateRead | MessagesRead | RequestRead | CommandAccepted | CommandRejected | EndedRequestsRead | DevicesRemoved | DeviceLinkMade | ReplyUnknown;
 /**
  * A kind this build does not know, sent by a newer service. Keeps every field that arrived.
  * The command it answers is answered, and was not rejected.
@@ -2581,6 +2968,10 @@ export function decodeReply(j: unknown, at = "$"): Reply {
       return decodeCommandRejected(o, at);
     case "endedRequestsRead":
       return decodeEndedRequestsRead(o, at);
+    case "devicesRemoved":
+      return decodeDevicesRemoved(o, at);
+    case "deviceLinkMade":
+      return decodeDeviceLinkMade(o, at);
     default:
       return { type: "$unknown", raw: unknownMember(o, at, 16, 40000) };
   }
@@ -2601,6 +2992,10 @@ export function encodeReply(v: Reply): Record<string, unknown> {
       return encodeCommandRejected(v);
     case "endedRequestsRead":
       return encodeEndedRequestsRead(v);
+    case "devicesRemoved":
+      return encodeDevicesRemoved(v);
+    case "deviceLinkMade":
+      return encodeDeviceLinkMade(v);
     case "$unknown":
       return v.raw;
   }
@@ -2672,12 +3067,26 @@ export interface StateRead {
    * service older than version 3, which does not tell.
    */
   readonly spaceFull?: boolean;
+  /**
+   * The owner's devices, the one added first first, this client's own among them. Absent from
+   * a service older than version 4, which does not tell.
+   */
+  readonly devices?: readonly Device[];
+  /**
+   * The link this client made, while it is open. Absent when it has none, and from a service
+   * older than version 4. So a client that shows a link and reads a state without it knows that
+   * the link ended while it was away: used, if the list has a device with this client as its
+   * `addedBy` that the client did not hold before.
+   */
+  readonly openLinkId?: DeviceLinkId;
 }
 export function decodeStateRead(j: unknown, at = "$"): StateRead {
   const o = obj(j, at);
   if (tagOf(o, "type", at) !== "stateRead") fail(`${at}.type`, "expected stateRead");
   const $away = need(o, "away", at);
   const $spaceFull = own(o, "spaceFull");
+  const $devices = own(o, "devices");
+  const $openLinkId = own(o, "openLinkId");
   return {
     type: "stateRead",
     position: u64(need(o, "position", at), `${at}.position`),
@@ -2688,6 +3097,8 @@ export function decodeStateRead(j: unknown, at = "$"): StateRead {
     requests: arr(need(o, "requests", at), `${at}.requests`, 50).map((x0, i0) => decodeRequestSummary(x0, `${at}.requests[${i0}]`)),
     away: $away === null ? null : decodeAwayNotice($away, `${at}.away`),
     ...($spaceFull === undefined || $spaceFull === null ? {} : { spaceFull: bool($spaceFull, `${at}.spaceFull`) }),
+    ...($devices === undefined || $devices === null ? {} : { devices: arr($devices, `${at}.devices`, 32).map((x0, i0) => decodeDevice(x0, `${at}.devices[${i0}]`)) }),
+    ...($openLinkId === undefined || $openLinkId === null ? {} : { openLinkId: (text($openLinkId, `${at}.openLinkId`, 64) as DeviceLinkId) }),
   };
 }
 export function encodeStateRead(v: StateRead): Record<string, unknown> {
@@ -2701,6 +3112,8 @@ export function encodeStateRead(v: StateRead): Record<string, unknown> {
     requests: v.requests.map((x0) => encodeRequestSummary(x0)),
     away: v.away === null ? null : encodeAwayNotice(v.away),
     ...(v.spaceFull === undefined ? {} : { spaceFull: v.spaceFull }),
+    ...(v.devices === undefined ? {} : { devices: v.devices.map((x0) => encodeDevice(x0)) }),
+    ...(v.openLinkId === undefined ? {} : { openLinkId: v.openLinkId }),
   };
 }
 /**
@@ -2861,6 +3274,74 @@ export function encodeEndedRequestsRead(v: EndedRequestsRead): Record<string, un
     channelId: v.channelId,
     requests: v.requests.map((x0) => encodeEndedRequest(x0)),
     hasOlder: v.hasOlder,
+  };
+}
+/** The devices that `removeDevice` removed. */
+export interface DevicesRemoved {
+  readonly type: "devicesRemoved";
+  /**
+   * The one the command names first, then its chain, in the order of the list. The chain can
+   * hold a device the client did not know of when it asked: one authorised in between.
+   */
+  readonly clientIds: readonly ClientId[];
+}
+export function decodeDevicesRemoved(j: unknown, at = "$"): DevicesRemoved {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "devicesRemoved") fail(`${at}.type`, "expected devicesRemoved");
+  return {
+    type: "devicesRemoved",
+    clientIds: arr(need(o, "clientIds", at), `${at}.clientIds`, 32).map((x0, i0) => (text(x0, `${at}.clientIds[${i0}]`, 64) as ClientId)),
+  };
+}
+export function encodeDevicesRemoved(v: DevicesRemoved): Record<string, unknown> {
+  return {
+    type: "devicesRemoved",
+    clientIds: v.clientIds.map((x0) => x0),
+  };
+}
+/**
+ * The link that `makeDeviceLink` made. It opens at `<address>/pair#<code>`.
+ *
+ * This reply is the only frame that ever holds a code, and only the connection that asked gets
+ * it: no event holds one, no other client's reply, no resend. A client keeps it only while it
+ * shows it. `deviceLinkEnded` says when the link is over, and never comes before this reply.
+ */
+export interface DeviceLinkMade {
+  readonly type: "deviceLinkMade";
+  readonly linkId: DeviceLinkId;
+  readonly code: DeviceLinkCode;
+  /**
+   * When the link's time is over, by the service's clock. A client counts what is left from
+   * the `at` of this reply, not from its own clock.
+   */
+  readonly endsAt: Timestamp;
+  /**
+   * The outside address of the service, where a new device opens the link: an `https` origin,
+   * with neither path nor final slash. Absent when none is configured. The client then uses the
+   * origin it reaches the service by itself, and says so when that is a name of the computer
+   * alone, which no other device can open.
+   */
+  readonly address?: string;
+}
+export function decodeDeviceLinkMade(j: unknown, at = "$"): DeviceLinkMade {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "deviceLinkMade") fail(`${at}.type`, "expected deviceLinkMade");
+  const $address = own(o, "address");
+  return {
+    type: "deviceLinkMade",
+    linkId: (text(need(o, "linkId", at), `${at}.linkId`, 64) as DeviceLinkId),
+    code: (shaped(need(o, "code", at), `${at}.code`, 22, 22, /^[A-Za-z0-9_-]*$/) as DeviceLinkCode),
+    endsAt: (shaped(need(o, "endsAt", at), `${at}.endsAt`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
+    ...($address === undefined || $address === null ? {} : { address: text($address, `${at}.address`, 267) }),
+  };
+}
+export function encodeDeviceLinkMade(v: DeviceLinkMade): Record<string, unknown> {
+  return {
+    type: "deviceLinkMade",
+    linkId: v.linkId,
+    code: v.code,
+    endsAt: v.endsAt,
+    ...(v.address === undefined ? {} : { address: v.address }),
   };
 }
 
@@ -3473,7 +3954,7 @@ export function encodeRecommendation(v: Recommendation): Record<string, unknown>
  * Why the service did not apply a command. A client treats a reason it does not know as a
  * refusal it must not retry.
  */
-export type CommandRejection = "unknownCommand" | "unsupportedVersion" | "helloFirst" | "notFound" | "notOffered" | "requestEnded" | "notShown" | "idReused" | "invalid" | "spaceFull" | "busy" | CommandRejectionUnknown;
+export type CommandRejection = "unknownCommand" | "unsupportedVersion" | "helloFirst" | "notFound" | "notOffered" | "requestEnded" | "notShown" | "idReused" | "invalid" | "spaceFull" | "tooManyDevices" | "busy" | CommandRejectionUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
 export interface CommandRejectionUnknown {
   readonly raw: string;
@@ -3491,6 +3972,7 @@ export function decodeCommandRejection(j: unknown, at = "$"): CommandRejection {
     case "idReused":
     case "invalid":
     case "spaceFull":
+    case "tooManyDevices":
     case "busy":
       return s;
     default:
@@ -3522,6 +4004,15 @@ export function encodeEndedRequest(v: EndedRequest): Record<string, unknown> {
 }
 
 /**
+ * The secret of a link that authorises a device: 16 random bytes in base64url, without
+ * padding. It works once and for minutes. It stands in the link after a `#`, which a browser
+ * never sends to a server. A client shows it to the owner, as a link or a QR code, and writes
+ * it nowhere else.
+ */
+export type DeviceLinkCode = string & { readonly __brand: "DeviceLinkCode" };
+export const DeviceLinkCode = (value: string): DeviceLinkCode => value as DeviceLinkCode;
+
+/**
  * Why the service closed a connection: the reason of the WebSocket close frame. A client
  * reads a reason it does not know, and the empty one of a connection that just broke, as a
  * lost connection, and connects again.
@@ -3532,7 +4023,7 @@ export function encodeEndedRequest(v: EndedRequest): Record<string, unknown> {
  * upgrade it refuses with an HTTP status, and a network that is gone are all code 1006 with
  * no reason, and no contract can tell them apart.
  */
-export type CloseReason = "undecodableFrame" | "unsupportedVersion" | "helloTimeout" | "slowReader" | "goingAway" | "tooManyConnections" | "silent" | CloseReasonUnknown;
+export type CloseReason = "undecodableFrame" | "unsupportedVersion" | "helloTimeout" | "slowReader" | "goingAway" | "tooManyConnections" | "silent" | "deviceRemoved" | CloseReasonUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
 export interface CloseReasonUnknown {
   readonly raw: string;
@@ -3547,11 +4038,172 @@ export function decodeCloseReason(j: unknown, at = "$"): CloseReason {
     case "goingAway":
     case "tooManyConnections":
     case "silent":
+    case "deviceRemoved":
       return s;
     default:
       return { raw: s };
   }
 }
 export function encodeCloseReason(v: CloseReason): string {
+  return typeof v === "string" ? v : v.raw;
+}
+
+/**
+ * The body of `POST /pair`: a device asks to be authorised by a link.
+ *
+ * A device that got no answer sends the same body again. While the link has time left, the
+ * service knows the `code` and the `key` as a pair, and answers for the same device with a new
+ * credential in place of the first. Another key hears `linkUsed`.
+ */
+export interface PairRequest {
+  /** From the link: what follows its `#`. */
+  readonly code: DeviceLinkCode;
+  /**
+   * What the device calls itself, for the owner to know it by. A [blank](crate::is_blank) one
+   * is `invalid`: the service's check, not a decoder's.
+   */
+  readonly name: string;
+  /** The key it offers on every connection. */
+  readonly key: ClientKey;
+}
+function decodePairRequestValue(j: unknown, at: string): PairRequest {
+  const o = obj(j, at);
+  return {
+    code: (shaped(need(o, "code", at), `${at}.code`, 22, 22, /^[A-Za-z0-9_-]*$/) as DeviceLinkCode),
+    name: text(need(o, "name", at), `${at}.name`, 40),
+    key: (shaped(need(o, "key", at), `${at}.key`, 22, 128, /^[A-Za-z0-9_-]*$/) as ClientKey),
+  };
+}
+/** Reads a PairRequest from a frame's text: the scan, then the types. */
+export function decodePairRequest(text: string): PairRequest {
+  scan(text);
+  return decodePairRequestValue(JSON.parse(text) as unknown, "$");
+}
+export function encodePairRequest(v: PairRequest): Record<string, unknown> {
+  return {
+    code: v.code,
+    name: v.name,
+    key: v.key,
+  };
+}
+
+/**
+ * The key a client drew once and offers on every connection. Alone it lets nobody in, but it
+ * is one half of what a browser on the service's own computer proves itself with.
+ */
+export type ClientKey = string & { readonly __brand: "ClientKey" };
+export const ClientKey = (value: string): ClientKey => value as ClientKey;
+
+/**
+ * The body of `POST /session`: a device asks whether its credential is good, and renews it. The
+ * credential itself travels as it does at the upgrade, never in the body.
+ */
+export interface SessionRequest {
+  /** The key it offers on every connection, so that the verdict is the one an upgrade gets. */
+  readonly key: ClientKey;
+}
+function decodeSessionRequestValue(j: unknown, at: string): SessionRequest {
+  const o = obj(j, at);
+  return {
+    key: (shaped(need(o, "key", at), `${at}.key`, 22, 128, /^[A-Za-z0-9_-]*$/) as ClientKey),
+  };
+}
+/** Reads a SessionRequest from a frame's text: the scan, then the types. */
+export function decodeSessionRequest(text: string): SessionRequest {
+  scan(text);
+  return decodeSessionRequestValue(JSON.parse(text) as unknown, "$");
+}
+export function encodeSessionRequest(v: SessionRequest): Record<string, unknown> {
+  return {
+    key: v.key,
+  };
+}
+
+/** The device is authorised. */
+export interface PairAnswer {
+  /** The id `welcome` will tell this device. */
+  readonly clientId: ClientId;
+  /**
+   * Only for a request without an `Origin`, which no browser makes: an app. A browser gets its
+   * credential in a cookie no script can read, and never here.
+   */
+  readonly token?: DeviceToken;
+}
+function decodePairAnswerValue(j: unknown, at: string): PairAnswer {
+  const o = obj(j, at);
+  const $token = own(o, "token");
+  return {
+    clientId: (text(need(o, "clientId", at), `${at}.clientId`, 64) as ClientId),
+    ...($token === undefined || $token === null ? {} : { token: (shaped($token, `${at}.token`, 43, 43, /^[A-Za-z0-9_-]*$/) as DeviceToken) }),
+  };
+}
+/** Reads a PairAnswer from a frame's text: the scan, then the types. */
+export function decodePairAnswer(text: string): PairAnswer {
+  scan(text);
+  return decodePairAnswerValue(JSON.parse(text) as unknown, "$");
+}
+export function encodePairAnswer(v: PairAnswer): Record<string, unknown> {
+  return {
+    clientId: v.clientId,
+    ...(v.token === undefined ? {} : { token: v.token }),
+  };
+}
+
+/**
+ * The credential of an authorised device that is no browser: 32 random bytes in base64url,
+ * without padding. An app keeps it in the system's keystore, and sends it as
+ * `Authorization: Bearer` at the upgrade and nowhere else.
+ */
+export type DeviceToken = string & { readonly __brand: "DeviceToken" };
+export const DeviceToken = (value: string): DeviceToken => value as DeviceToken;
+
+/** The service did not let the device in. */
+export interface EntryRefused {
+  readonly reason: EntryRefusal;
+}
+function decodeEntryRefusedValue(j: unknown, at: string): EntryRefused {
+  const o = obj(j, at);
+  return {
+    reason: decodeEntryRefusal(need(o, "reason", at), `${at}.reason`),
+  };
+}
+/** Reads a EntryRefused from a frame's text: the scan, then the types. */
+export function decodeEntryRefused(text: string): EntryRefused {
+  scan(text);
+  return decodeEntryRefusedValue(JSON.parse(text) as unknown, "$");
+}
+export function encodeEntryRefused(v: EntryRefused): Record<string, unknown> {
+  return {
+    reason: encodeEntryRefusal(v.reason),
+  };
+}
+
+/**
+ * Why a device was not let in. A client that does not know a reason says that this device is
+ * not authorised, and how to authorise it.
+ */
+export type EntryRefusal = "linkUnknown" | "linkUsed" | "linkExpired" | "tooManyDevices" | "tooManyAttempts" | "invalid" | "notPaired" | "deviceRemoved" | "deviceExpired" | EntryRefusalUnknown;
+/** A value this build does not know, sent by a newer one. Keeps the value. */
+export interface EntryRefusalUnknown {
+  readonly raw: string;
+}
+export function decodeEntryRefusal(j: unknown, at = "$"): EntryRefusal {
+  const s = text(j, at, 64);
+  switch (s) {
+    case "linkUnknown":
+    case "linkUsed":
+    case "linkExpired":
+    case "tooManyDevices":
+    case "tooManyAttempts":
+    case "invalid":
+    case "notPaired":
+    case "deviceRemoved":
+    case "deviceExpired":
+      return s;
+    default:
+      return { raw: s };
+  }
+}
+export function encodeEntryRefusal(v: EntryRefusal): string {
   return typeof v === "string" ? v : v.raw;
 }

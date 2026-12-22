@@ -47,6 +47,17 @@ pub(crate) fn from_text<T: DeserializeOwned>(text: &str) -> Result<T, FrameError
     serde_json::from_str(text).map_err(|e| FrameError(e.to_string()))
 }
 
+/// Reads the body of an HTTP request or answer from its text, as [`from_text`] reads a frame. A
+/// body holds credentials, and serde quotes a string it finds where it expected something else, so
+/// the error says which body it is and nothing of what it held.
+pub(crate) fn body_from_text<T: DeserializeOwned>(name: &str, text: &str) -> Result<T, FrameError> {
+    scan(text).map_err(FrameError)?;
+    // Read as an object first: serde also fills a struct from a list, which no body is.
+    serde_json::from_str::<Map<String, Value>>(text)
+        .and_then(|fields| serde_json::from_value(Value::Object(fields)))
+        .map_err(|_| FrameError(format!("not the body of a {name}")))
+}
+
 /// Checks a frame's text by the rule in this module's docs.
 pub(crate) fn scan(text: &str) -> Result<(), String> {
     if text.len() > FRAME_BYTES_MAX {

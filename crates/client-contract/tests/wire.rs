@@ -325,8 +325,8 @@ fn the_schema_reads_only_an_unknown_tag_as_unknown() {
         );
     }
     assert_eq!(
-        unions, 8,
-        "Command, Event, Reply, Author, TaskState, RequestDetail, RequestReply, Resolution"
+        unions, 9,
+        "Command, Event, Reply, Author, TaskState, RequestDetail, RequestReply, Resolution, DeviceLinkEnding"
     );
 }
 

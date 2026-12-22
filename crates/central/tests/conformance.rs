@@ -14,7 +14,7 @@
 mod support;
 
 use central::engine::{Ended, Refused, Report};
-use central::{Limits, Seed, SeedChannel, Timing};
+use central::{Limits, SERVED_VERSION, Seed, SeedChannel, Timing};
 use client_contract::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -844,7 +844,20 @@ async fn play(path: &Path) -> (Value, Value) {
         .into_iter()
         .map(|(place, value)| (place.to_owned(), value))
         .collect();
-    assert_eq!(run.differ, differs, "{name}: other differences");
+    // The recording is of a service that speaks the contract's own version. This one says at each
+    // `hello` that it speaks an older one.
+    let (versions, others): (Differences, Differences) = run
+        .differ
+        .into_iter()
+        .partition(|(place, _)| place.ends_with("/reply/contractVersion"));
+    let steps = recorded["steps"].as_array().expect("steps");
+    let hellos = steps
+        .iter()
+        .filter(|step| step["envelope"]["command"]["type"] == "hello")
+        .count();
+    let told: Vec<Value> = versions.into_iter().map(|(_, told)| told).collect();
+    assert_eq!(told, vec![json!(SERVED_VERSION); hellos], "{name}: hello");
+    assert_eq!(others, differs, "{name}: other differences");
     assert_eq!(run.lost, known.lost, "{name}: other events");
     let mut expected = recorded["expected"].clone();
     for (member, value) in known.ends {
@@ -864,9 +877,22 @@ async fn play(path: &Path) -> (Value, Value) {
     (json!(run.steps), ended)
 }
 
+/// The sequences of what the service speaks. `device_chain` is of version 4, the devices and their
+/// links, which this service answers `unknownCommand`. The day it speaks version 4, this fails
+/// until the sequence is played.
+fn served_sequences() -> Vec<PathBuf> {
+    let (later, served): (Vec<_>, Vec<_>) = files("sequences")
+        .into_iter()
+        .partition(|path| stem(path) == "device_chain");
+    assert_eq!(later.len(), 1, "device_chain is recorded");
+    assert_eq!(SERVED_VERSION, 3, "play device_chain too");
+    println!("not played: device_chain, of version 4, which the service does not speak");
+    served
+}
+
 #[tokio::test]
 async fn every_recorded_sequence_leaves_a_client_in_its_recorded_state() {
-    let sequences = files("sequences");
+    let sequences = served_sequences();
     for path in &sequences {
         play(path).await;
     }
@@ -878,7 +904,7 @@ async fn every_recorded_sequence_leaves_a_client_in_its_recorded_state() {
 #[tokio::test]
 #[ignore = "needs Node: run it with `mise run central`"]
 async fn the_contracts_own_client_ends_in_the_same_state() {
-    for path in files("sequences") {
+    for path in served_sequences() {
         let (steps, ended) = play(&path).await;
         let dir = tempfile::tempdir().expect("a scratch folder");
         let file = dir.path().join("steps.json");
@@ -941,7 +967,7 @@ async fn every_recorded_command_of_every_version_gets_exactly_one_reply() {
     let world = World::new().await;
     let mut client = world.client("web").await;
     let mut sent = 0;
-    for version in ["golden/v1", "golden/v2", "golden/v3"] {
+    for version in ["golden/v1", "golden/v2", "golden/v3", "golden/v4"] {
         for path in files(version) {
             if !stem(&path).starts_with("cmd_") {
                 continue;

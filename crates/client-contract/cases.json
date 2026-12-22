@@ -54,7 +54,8 @@
       { "reason": "slowReader", "code": 1013 },
       { "reason": "goingAway", "code": 1001 },
       { "reason": "tooManyConnections", "code": 1013 },
-      { "reason": "silent", "code": 1008 }
+      { "reason": "silent", "code": 1008 },
+      { "reason": "deviceRemoved", "code": 1008 }
     ],
     "unknown": ["", "x-unknown-close-reason"]
   }

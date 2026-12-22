@@ -2,7 +2,6 @@
 // contract as frames of text, so the app reads it with the same decoders it reads a socket with.
 import {
   ApprovalToken,
-  CONTRACT_VERSION,
   ClientId,
   MessageId,
   PersonId,
@@ -80,6 +79,8 @@ export const PAGE = 16;
 export const ENDED_PAGE = 4;
 const COMMAND_ID_MIN = 22;
 const OLDEST_VERSION = 2;
+/** What it speaks unless told otherwise: what the real service does, which is not yet version 4. */
+const SERVED_VERSION = 3;
 
 interface Open {
   readonly handlers: TransportHandlers;
@@ -124,7 +125,7 @@ export class MockService {
     this.#schedule = options.schedule ?? ((run, ms) => void setTimeout(run, ms));
     this.#now = options.now ?? (() => new Date());
     this.#streamStepMs = options.streamStepMs ?? 70;
-    this.#version = options.version ?? CONTRACT_VERSION;
+    this.#version = options.version ?? SERVED_VERSION;
     this.#replies = seed.replies ?? {};
     this.#space = seed.space;
     this.#bots = seed.bots;
@@ -424,6 +425,10 @@ export class MockService {
         return accepted;
       }
       case "answerAuthorization":
+      case "removeDevice":
+      case "noticeDevice":
+      case "makeDeviceLink":
+      case "endDeviceLink":
       case "$unknown":
         return rejected("unknownCommand");
     }
@@ -496,6 +501,8 @@ export class MockService {
       case "messageDelta":
       case "taskStateChanged":
       case "authorizationPending":
+      case "devicesChanged":
+      case "deviceLinkEnded":
       case "$unknown":
         return;
     }
