@@ -18,20 +18,26 @@ use support::Lab;
 /// so a call that returns sooner stopped it.
 const HOLD: u64 = 120;
 
+/// How late a stop may be noticed, or a call return, on a loaded machine. Counted from the moment
+/// the stop was due, so how long the lab took to get there is not in it.
+const LATE: Duration = Duration::from_secs(10);
+
 /// The owner's time in the tests that meet a deadline inside it.
 const OWNER_TIME: Duration = Duration::from_secs(3);
 
 /// Makes `attempt` with more and more time for the checks until it reaches the step under test.
 /// The checks run many gits, and how long those take is the machine's business: an attempt whose
-/// deadline came before the step shows nothing about it, and returns `None`.
+/// deadline came before the step shows nothing about it, and returns `None`. Only that may: once
+/// the step is reached, what the import does is judged.
 fn once_reached<T>(attempt: impl Fn(Duration) -> Option<T>) -> T {
     (1..=6)
         .find_map(|doubled| attempt(Duration::from_secs(1 << doubled)))
         .expect("no attempt reached the step under test")
 }
 
-/// Imports `work` with `checks` before the owner's time. `None` when the call ended before a
-/// wrapped git made `mark`; it must have failed then, with the ref unset.
+/// Imports `work` with `checks` before the owner's time, and says how long after its deadline the
+/// call returned. `None` when its time was over before a wrapped git made `mark`; it must have
+/// failed then, with the ref unset.
 fn import_past(
     lab: &mut Lab,
     checks: Duration,
@@ -42,13 +48,14 @@ fn import_past(
         import_time: Duration::from_secs(600),
         ..lab.limits
     };
-    let started = Instant::now();
-    let caller = Caller::until(started + checks + OWNER_TIME);
-    let result = lab.import_with("green", "work", false, &caller);
-    let took = started.elapsed();
+    let checks_end = Instant::now() + checks;
+    let deadline = checks_end + OWNER_TIME;
+    let result = lab.import_with("green", "work", false, &Caller::until(deadline));
+    let ended = Instant::now();
     if mark.exists() {
-        return Some((result, took));
+        return Some((result, ended.saturating_duration_since(deadline)));
     }
+    assert!(ended >= checks_end, "it had time left: {result:?}");
     assert!(
         matches!(result, Err(Error::Deadline | Error::Failed(_))),
         "{result:?}"
@@ -57,8 +64,9 @@ fn import_past(
     None
 }
 
-/// Makes `caller` leave once a wrapped git made `mark`, or after [`HOLD`] without it.
-fn leave_at(caller: &Caller, mark: PathBuf) -> std::thread::JoinHandle<()> {
+/// Makes `caller` leave once a wrapped git made `mark`, or after [`HOLD`] without it. Returns when
+/// it left.
+fn leave_at(caller: &Caller, mark: PathBuf) -> std::thread::JoinHandle<Instant> {
     let flag = caller.cancel.clone();
     let give_up = Instant::now() + Duration::from_secs(HOLD);
     std::thread::spawn(move || {
@@ -66,6 +74,7 @@ fn leave_at(caller: &Caller, mark: PathBuf) -> std::thread::JoinHandle<()> {
             std::thread::sleep(Duration::from_millis(20));
         }
         flag.store(true, Ordering::SeqCst);
+        Instant::now()
     })
 }
 
@@ -94,24 +103,26 @@ fn stays_untouched(
 fn a_caller_that_leaves_during_the_checks_gets_nothing_landed() {
     let mut lab = Lab::new();
     lab.bot_commit("work", &[("a", b"a\n")]);
+    // Only the caller's leaving can stop the check: no deadline comes while it holds.
+    lab.limits.import_time = Duration::from_secs(600);
     let mark = lab.root.join("checking");
     lab.wrap_git(&format!(
-        "case \" $* \" in *\" fsck \"*) : > '{}'; sleep {HOLD} ;; esac",
-        mark.display()
+        "case \" $* \" in *\" fsck \"*) : > '{}'; sleep {} ;; esac",
+        mark.display(),
+        3 * LATE.as_secs()
     ));
     let before = lab.snapshot();
     let store = lab.owner_store_files();
     let caller = lab.caller();
     let leaving = leave_at(&caller, mark);
-    let started = Instant::now();
     let result = lab.import_with("green", "work", false, &caller);
-    let took = started.elapsed();
-    leaving.join().expect("thread");
-    assert!(matches!(result, Err(Error::Deadline)), "{result:?}");
+    let ended = Instant::now();
+    let left = leaving.join().expect("thread");
     assert!(
-        took < Duration::from_secs(HOLD),
+        ended.saturating_duration_since(left) < LATE,
         "the check was not stopped"
     );
+    assert!(matches!(result, Err(Error::Deadline)), "{result:?}");
     stays_untouched(&lab, &before, &store);
 }
 
@@ -170,11 +181,11 @@ fn a_receive_past_the_deadline_leaves_nothing_in_the_store() {
         let mark = stalled_at(&mut lab, "index-pack");
         let before = lab.snapshot();
         let store = lab.owner_store_files();
-        let (result, took) = import_past(&mut lab, checks, &mark)?;
+        let (result, late) = import_past(&mut lab, checks, &mark)?;
         assert!(matches!(result, Err(Error::Deadline)), "{result:?}");
         assert!(
-            took >= checks + OWNER_TIME + GRACE && took < Duration::from_secs(HOLD),
-            "asked to end at the deadline, killed after the grace: {took:?}"
+            late >= GRACE && late < GRACE + LATE,
+            "asked to end at the deadline, killed after the grace: {late:?}"
         );
         assert!(lab.owner_locks().is_empty(), "{:?}", lab.owner_locks());
         stays_untouched(&lab, &before, &store);
@@ -331,17 +342,29 @@ fn an_update_that_ends_when_asked_is_waited_for() {
     once_reached(|checks| {
         let mut lab = Lab::new();
         let commit = lab.bot_commit("work", &[("a", b"a\n")]);
-        // Git asked to end finishes its update first: the answer is what it did. One too slow
-        // for the grace made no mark, and shows nothing.
-        let mark = lab.root.join("updated");
+        // Git asked to end finishes its update first: the answer is what it did. It waits in short
+        // sleeps, between which the shell runs its trap.
+        let [ready, asked, updated] = ["ready", "asked", "updated"].map(|f| lab.root.join(f));
         lab.wrap_git(&format!(
             "case \" $* \" in *\" update-ref \"*)
-               trap '\"$0.real\" \"$@\"; : > \"{}\"; exit 0' TERM; sleep {HOLD} & wait ;;
+               trap ': > \"{asked}\"; \"$0.real\" \"$@\"; : > \"{updated}\"; exit 0' TERM
+               : > '{ready}'
+               n=0; while [ $n -lt {} ]; do n=$((n+1)); sleep 0.05; done
+               exit 1 ;;
              esac",
-            mark.display()
+            20 * HOLD,
+            asked = asked.display(),
+            updated = updated.display(),
+            ready = ready.display(),
         ));
         std::os::unix::fs::symlink(&lab.git, lab.root.join("bin/wrapped-git.real")).expect("link");
-        let (result, _) = import_past(&mut lab, checks, &mark)?;
+        let (result, late) = import_past(&mut lab, checks, &ready)?;
+        assert!(asked.exists(), "it was not asked to end: {result:?}");
+        if !updated.exists() {
+            // Asked, and given its whole grace: the machine was too slow for its update.
+            assert!(late >= GRACE, "killed {late:?} after it was asked");
+            return None;
+        }
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(lab.imported("work").as_deref(), Some(commit.as_str()));
         Some(())
