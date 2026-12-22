@@ -36,9 +36,10 @@
 //!   up to [`GIVE_UP_AFTER_MAX_MS`]. It goes back to [`GIVE_UP_AFTER_MS`] once a ping is answered
 //!   within that. Unless one was on that connection, it also counts as one that failed, however
 //!   long it had lasted, when the client decides how long to wait before it connects again.
-//! - **The service** sends a WebSocket ping when nothing arrived for [`SERVICE_PING_AFTER_MS`],
-//!   and closes with [`CloseReason::Silent`] when nothing arrives for
-//!   [`SERVICE_GIVE_UP_AFTER_MS`] after it. Every WebSocket client answers it without the
+//! - **The service** sends a WebSocket ping when no byte moved for [`SERVICE_PING_AFTER_MS`],
+//!   to the client or from it, and closes with [`CloseReason::Silent`] when none moves for
+//!   [`SERVICE_GIVE_UP_AFTER_MS`] after it. Unlike a page, it sees the parts of a frame, so it does
+//!   not give up a client that is taking a long one. Every WebSocket client answers it without the
 //!   program's help, a page in the background too, whose timers a browser slows to one a minute.
 //!   So the service never gives up a client for being an older version or for being hidden.
 //!
@@ -63,10 +64,10 @@ pub const PING_AFTER_MS: u32 = 10_000;
 /// milliseconds.
 pub const GIVE_UP_AFTER_MS: u32 = 15_000;
 /// The longest a client waits for a frame after a ping, on connections that follow one it gave up
-/// for silence, in milliseconds. With [`PING_AFTER_MS`] it ends as the service's own wait does
-/// ([`SERVICE_PING_AFTER_MS`] and [`SERVICE_GIVE_UP_AFTER_MS`] after the client's last ping), so a
-/// longer one would gain nothing. The largest frame arrives in it at 35 kB a second.
-pub const GIVE_UP_AFTER_MAX_MS: u32 = 60_000;
+/// for silence, in milliseconds. With [`PING_AFTER_MS`], the largest frame arrives in it at 9 kB a
+/// second, and the service waits as long: it sees the bytes move. A longer one would leave a
+/// client on a dead network for minutes, though only one that gave up four connections in a row.
+pub const GIVE_UP_AFTER_MAX_MS: u32 = 240_000;
 /// How long the service hears nothing before it sends a WebSocket ping, in milliseconds.
 pub const SERVICE_PING_AFTER_MS: u32 = 30_000;
 /// How long the service then still waits before it closes the connection, in milliseconds.

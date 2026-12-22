@@ -20,7 +20,7 @@
     "clientKeyMax": 128,
     "pingAfterMs": 10000,
     "giveUpAfterMs": 15000,
-    "giveUpAfterMaxMs": 60000
+    "giveUpAfterMaxMs": 240000
   },
   "x-blank": [
     [

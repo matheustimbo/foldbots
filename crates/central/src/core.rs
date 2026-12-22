@@ -130,7 +130,7 @@ impl Core {
             .collect::<rusqlite::Result<_>>()?;
         let shared = Arc::new(Shared {
             queue: Queue::new(),
-            waiting: Total::new(limits.bytes_in_total),
+            waiting: Total::new(limits.bytes_in_total, &timing),
             limits,
             timing,
             welcomed: AtomicUsize::new(0),

@@ -26,8 +26,18 @@ pub struct Limits {
     pub busy_past_bytes: usize,
     /// Bytes waiting for a connection past which it is closed, with the reason `slowReader`.
     pub bytes_per_connection: usize,
-    /// Bytes waiting for all connections. Past it, those whose bytes waited the most are closed.
+    /// Bytes waiting for all connections. Past it, those that hold much and have waited long are
+    /// closed. The crate's docs say which goes first.
     pub bytes_in_total: usize,
+    /// The send buffer the service asks of the kernel for each connection. Linux grants twice that,
+    /// for its own bookkeeping, and by default allows any process a little more than this.
+    pub kernel_bytes: u32,
+    /// How much of it may wait to be sent before the kernel takes more, on Linux. What is on its way
+    /// to the client counts in the buffer alone.
+    pub unsent_bytes: u32,
+    /// Bytes the service reads and drops from a client whose connection it closed, before it resets
+    /// it. One in the middle of a frame past the bound has the rest of that frame on the way.
+    pub read_after_close: usize,
     /// Commands remembered for one client. Past it, a new one that could take effect twice is
     /// answered `busy`. A read is not remembered.
     pub commands_remembered: usize,
@@ -71,6 +81,9 @@ impl Default for Limits {
             busy_past_bytes: 4 << 20,
             bytes_per_connection: 8 << 20,
             bytes_in_total: 64 << 20,
+            kernel_bytes: 128 << 10,
+            unsent_bytes: 16 << 10,
+            read_after_close: 2 * client_contract::bounds::FRAME_BYTES_MAX,
             commands_remembered: 100_000,
             clients_known: 1_000,
             page_messages: client_contract::bounds::PAGE_MAX,
@@ -100,10 +113,18 @@ pub struct Timing {
     pub away: Duration,
     /// How often the service looks for silent messages and commands to forget.
     pub tick: Duration,
-    /// How long the service hears nothing from a client before it sends a WebSocket ping.
+    /// How long no byte moves to or from a client before the service sends a WebSocket ping.
     pub ping_after: Duration,
-    /// How long it then waits for anything before it closes the connection as `silent`.
+    /// How long it then waits for a byte to move before it closes the connection as `silent`.
     pub give_up_after: Duration,
+    /// How long a client may take no byte of what waits for it and still count as one that reads.
+    /// One that is told why its connection ends has this long too, and is then reset.
+    pub takes_within: Duration,
+    /// How long it may take over all of that, while it goes on taking bytes.
+    pub close_within: Duration,
+    /// How long the service takes over closing a connection whose client has nothing due: it left,
+    /// or is not there, or does not read, or has no place. Also how long a stop gives every client.
+    pub close_hurried: Duration,
     /// How long an engine may take over one delivery before the service tries again.
     pub delivery: Duration,
     /// How long the service waits after an engine failed, twice as long each time, up to 64
@@ -120,6 +141,9 @@ impl Default for Timing {
             tick: Duration::from_secs(10),
             ping_after: Duration::from_millis(SERVICE_PING_AFTER_MS.into()),
             give_up_after: Duration::from_millis(SERVICE_GIVE_UP_AFTER_MS.into()),
+            takes_within: Duration::from_secs(30),
+            close_within: Duration::from_secs(60),
+            close_hurried: Duration::from_secs(2),
             delivery: Duration::from_secs(30),
             retry: Duration::from_millis(500),
         }

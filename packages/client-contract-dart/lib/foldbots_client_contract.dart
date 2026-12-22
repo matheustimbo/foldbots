@@ -31,7 +31,7 @@ const pingAfterMs = 10000;
 const giveUpAfterMs = 15000;
 
 /// The longest a client waits so on connections that follow one it gave up for silence, in milliseconds.
-const giveUpAfterMaxMs = 60000;
+const giveUpAfterMaxMs = 240000;
 
 const _blank = [
   (0x0009, 0x000d),
