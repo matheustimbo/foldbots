@@ -6,6 +6,7 @@ mod support;
 use client_contract::*;
 use rustix::process::Signal;
 use serde_json::json;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use support::client::{Client, open_with, protocols};
@@ -100,6 +101,8 @@ async fn the_owner_lets_a_device_in_sees_it_and_removes_it() {
     let pairing = Pairing::start(&install).await;
     assert!(pairing.link().starts_with(&format!("http://{addr}/pair#")));
     assert!(pairing.printed.contains("within 5 minutes"));
+    // Without `web` a browser gets a 404 at the link, and the owner would wait for nothing.
+    assert!(pairing.printed.contains("serves no page"));
     let hostile = "phone\u{1b}[2J";
     let body = json!({ "code": pairing.code(), "name": hostile, "key": key_of("phone") });
     let answer = post(addr, "/pair", "", &body.to_string()).await;
@@ -115,7 +118,7 @@ async fn the_owner_lets_a_device_in_sees_it_and_removes_it() {
 
     let listed = said(&run(&install, &["devices"]).await);
     assert!(listed.starts_with("phone[2J\n"), "{listed}");
-    for part in [&phone.id.0, "on this computer", "let in by the command"] {
+    for part in [&phone.id.0, "on this computer", "under no other device"] {
         assert!(listed.contains(part), "{part}: {listed}");
     }
 
@@ -180,6 +183,67 @@ async fn a_service_that_cannot_have_its_control_socket_does_not_start() {
     assert!(!ok && complaint.contains("control socket"), "{complaint}");
     let kept = std::fs::read_to_string(socket(&install)).expect("kept");
     assert_eq!(kept, "theirs");
+}
+
+/// `main` started with such a folder, so the refusal says what to do, and that is enough.
+#[tokio::test]
+async fn a_store_below_a_folder_open_to_others_is_refused_with_what_to_do() {
+    let install = Install::new();
+    let config = install.config();
+    let open = std::fs::canonicalize(config.parent().expect("a folder"));
+    let open = open.expect("there").join("open");
+    std::fs::create_dir(&open).expect("made");
+    let mode = |mode| std::fs::set_permissions(&open, PermissionsExt::from_mode(mode));
+    // As a umask of 002 makes it.
+    mode(0o775).expect("chmod");
+    let store = open.join("store/central.db");
+    install.write_config(&config_of(&store), 0o600);
+    let (ok, complaint) = install.refused(&[]).await;
+    let advice = format!("chmod g-w,o-w {}\n", open.display());
+    assert!(!ok && complaint.ends_with(&advice), "{complaint}");
+    mode(0o755).expect("chmod");
+    assert!(install.start(&[]).await.addr.is_some());
+}
+
+#[tokio::test]
+async fn a_store_at_too_long_a_path_is_refused_with_what_to_do() {
+    let install = Install::new();
+    let config = install.config();
+    let folder = std::fs::canonicalize(config.parent().expect("a folder")).expect("there");
+    let room = 107 - "/control.sock".len() - folder.as_os_str().len() - 1;
+    let store = |length| folder.join("s".repeat(length)).join("central.db");
+    install.write_config(&config_of(&store(room + 1)), 0o600);
+    let (ok, complaint) = install.refused(&[]).await;
+    let says = |part: &str| complaint.contains(part);
+    assert!(!ok && says("107 bytes"), "{complaint}");
+    assert!(says("shorter path") && says("`store`"), "{complaint}");
+    // At the bound it starts.
+    install.write_config(&config_of(&store(room)), 0o600);
+    assert!(install.start(&[]).await.addr.is_some());
+}
+
+fn config_of(store: &Path) -> String {
+    json!({ "store": store, "listen": "127.0.0.1:0", "space": "Casa", "machine": "torre" })
+        .to_string()
+}
+
+#[tokio::test]
+async fn a_service_with_a_page_says_nothing_of_one_missing() {
+    let install = Install::new();
+    let web = std::fs::canonicalize(install.config().parent().expect("a folder"));
+    let web = web.expect("there").join("web");
+    std::fs::create_dir(&web).expect("made");
+    std::fs::set_permissions(&web, PermissionsExt::from_mode(0o755)).expect("chmod");
+    let page = web.join("index.html");
+    std::fs::write(&page, r#"<meta name="foldbots-service" content="" />"#).expect("written");
+    std::fs::set_permissions(&page, PermissionsExt::from_mode(0o644)).expect("chmod");
+    let mut config: serde_json::Value =
+        serde_json::from_str(&config_of(&install.store())).expect("json");
+    config["web"] = json!(web);
+    install.write_config(&config.to_string(), 0o600);
+    let _service = install.start(&[]).await;
+    let pairing = Pairing::start(&install).await;
+    assert!(!pairing.printed.contains("serves no page"));
 }
 
 #[tokio::test]

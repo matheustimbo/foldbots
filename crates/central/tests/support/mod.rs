@@ -155,11 +155,11 @@ impl Hand {
     }
 }
 
-/// Holds the core's thread at the start of its next unit of work, so what a test queues meanwhile
-/// waits together.
+/// Holds the core's thread at one step of its next unit of work, the start of it unless the test says
+/// another, so what a test queues meanwhile waits together.
 #[derive(Default)]
 pub struct Gate {
-    frozen: Mutex<bool>,
+    frozen: Mutex<Option<Step>>,
     changed: Condvar,
     /// The core stands at the gate.
     holds: AtomicBool,
@@ -167,26 +167,31 @@ pub struct Gate {
 
 impl Gate {
     pub fn freeze(&self) {
-        *self.frozen.lock().unwrap_or_else(|e| panic!("{e}")) = true;
+        self.freeze_at(Step::Begun);
+    }
+
+    pub fn freeze_at(&self, step: Step) {
+        *self.frozen.lock().unwrap_or_else(|e| panic!("{e}")) = Some(step);
     }
 
     pub fn thaw(&self) {
-        *self.frozen.lock().unwrap_or_else(|e| panic!("{e}")) = false;
+        *self.frozen.lock().unwrap_or_else(|e| panic!("{e}")) = None;
         self.changed.notify_all();
     }
 
     pub fn is_frozen(&self) -> bool {
-        *self.frozen.lock().unwrap_or_else(|e| panic!("{e}"))
+        let frozen = self.frozen.lock().unwrap_or_else(|e| panic!("{e}"));
+        frozen.is_some()
     }
 
-    /// Whether a unit of work began, and waits here.
+    /// Whether a unit of work came to that step, and waits here.
     pub fn holds(&self) -> bool {
         self.holds.load(Ordering::SeqCst)
     }
 
-    fn pass(&self) {
+    fn pass(&self, step: Step) {
         let mut frozen = self.frozen.lock().unwrap_or_else(|e| panic!("{e}"));
-        while *frozen {
+        while *frozen == Some(step) {
             self.holds.store(true, Ordering::SeqCst);
             frozen = self.changed.wait(frozen).unwrap_or_else(|e| panic!("{e}"));
         }
@@ -347,11 +352,7 @@ impl World {
         options.limits = self.limits.clone();
         options.timing = self.timing.clone();
         let gate = self.gate.clone();
-        options.on_step = Some(Box::new(move |step| {
-            if step == Step::Begun {
-                gate.pass();
-            }
-        }));
+        options.on_step = Some(Box::new(move |step| gate.pass(step)));
         let hand = self.hand.clone();
         self.central = Some(
             serve(self.store(), options, |_| hand)

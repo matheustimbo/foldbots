@@ -114,7 +114,7 @@
 //! | `POST /session` | 204 for an authorised device, 401 with the reason for another |
 //! | Either, from an origin that may not connect | 403 |
 //! | Either, with a body past 1 KiB (`entry_body`) | 413 |
-//! | Either, while 16 are being answered (`entries`), or when the store fails | 503. It says nothing of the device |
+//! | Either, with a right code or credential, while 16 such wait for the store (`entries`), or when the store fails | 503. It says nothing of the device |
 //! | Another method on one of these | 405, with those it has |
 //! | Anything else | 404 |
 //! | A `Host` that is not the loopback's, or two | 403, whatever it asks for |
@@ -148,9 +148,21 @@
 //! `foldbots-central pair` prints a link and its QR code, and waits until a device uses it. The link
 //! works once, for 5 minutes. `foldbots-central devices` lists who is in, and `remove <id>` and
 //! `remove --all` take them out. These commands reach the service by a Unix socket, `control.sock` in the
-//! store's folder, which is its owner's alone. The service does not start when it cannot have it, which
-//! includes a folder whose path leaves no room for the socket in the 107 bytes a Unix address holds. It takes
-//! 4 callers at once, each with one line of 4 KiB that has 5 seconds to come, and none of another user.
+//! store's folder, which is its owner's alone. It takes 4 callers at
+//! once, each with one line of 4 KiB that has 5 seconds to come, and none of another user.
+//!
+//! **The service does not start when it cannot have that socket.** Two stores that a build before it opened
+//! are refused for this, and the error says what to do:
+//!
+//! - One below a folder that others can write to and that is not sticky, as a umask of 002 makes them
+//!   (0775). Someone else could put a socket of theirs in the place of this one. Close the folder the error
+//!   names: `chmod g-w,o-w <folder>`.
+//! - One at a path with no room for the socket in the 107 bytes a Unix address holds (103 on macOS):
+//!   `<folder of the store>/control.sock`, with links resolved. Move that folder to a shorter path, and change
+//!   `store` in the configuration.
+//!
+//! By then the store has moved up to the schema of this build: see
+//! [below](#what-the-door-still-lets-through).
 //!
 //! - **A link** has 16 random bytes behind its `#`. The service holds its SHA-256, in memory alone: a
 //!   restart ends every link. Its 5 minutes are over when either the steady clock or the wall clock says
@@ -171,8 +183,31 @@
 //! - After a crash each device and each removal is there whole or not at all. A device that was let in
 //!   while its answer was lost to the crash is in the list, and needs another link.
 //!
+//! - `/pair` and `/session` take a place among the 16 of `entries` only once the door took the code or the
+//!   credential, for as long as the store takes. Until its body came whole such a request has one of the 256
+//!   places of a connection without a seat, for 5 seconds and 1 KiB at most, and the oldest makes way. So a
+//!   program that sends halves without end does not shut the door: beside 800 of them, each opened again as
+//!   soon as it was closed, 200 of 200 `/session` of a device were answered, the slowest in 1.3 seconds.
+//!
 //! No log, error or answer shows a code or a token, but for the line of `pair` that is the link, its QR
 //! code, and the replies the contract gives them.
+//!
+//! # What the door still lets through
+//!
+//! For whoever makes the door ask for a credential. All of this is so today:
+//!
+//! - **A wrong credential is served as none.** It is to get HTTP 401. `Door::judge` in `server.rs` is the
+//!   place: the `.ok()` behind `roll.best` throws away the reason the refusal is to carry.
+//! - `Door::judge` looks at the subprotocols first, so a client without them and without a credential gets
+//!   400. The design wants the 401 before that 400.
+//! - A device removed between its upgrade and its `hello` is cut at its first command, or after the 10
+//!   seconds of `hello_within`. The design says 2 seconds.
+//! - A device let in again loses its old token, and the connections it opened with that one go on.
+//! - Who connects with the key of a device and no credential is the same `clientId` as the device. It hears
+//!   of no device and has none of the four commands, but it shares the 8 connections of that client and its
+//!   memory of commands.
+//! - Once this build opened a store, the build before refuses it: "schema version 4, newer than this
+//!   build's 3". There is no way back but a copy made before.
 //!
 //! # How it closes a connection
 //!

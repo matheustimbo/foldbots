@@ -101,7 +101,9 @@ pub struct Limits {
     pub cookie_life: Duration,
     /// Bytes in the body of `POST /pair` and of `POST /session`.
     pub entry_body: usize,
-    /// Such requests at once. One more is refused with an HTTP status that says nothing of the device.
+    /// Such requests that wait for the store at once: those with a right code or a credential. One more is
+    /// refused with an HTTP status that says nothing of the device. While its body arrives, a request is
+    /// one of the `handshakes`.
     pub entries: usize,
     /// Callers of the control socket at once. One more is closed.
     pub control_callers: usize,

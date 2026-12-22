@@ -144,7 +144,7 @@ async fn forget(shared: &Shared, bot: &BotId, id: u64) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::engine::{Body, Delivery, EngineError, Key};
     use crate::limits::{Limits, Timing};
@@ -159,7 +159,7 @@ mod tests {
     }
 
     /// A service whose core is the test: it takes the jobs itself.
-    fn shared() -> Arc<Shared> {
+    pub(crate) fn shared() -> Arc<Shared> {
         let timing = Timing {
             retry: Duration::from_millis(1),
             ..Timing::default()

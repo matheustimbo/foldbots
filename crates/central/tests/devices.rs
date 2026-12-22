@@ -3,7 +3,7 @@
 
 mod support;
 
-use central::{DEVICE_VERSION, Limits, SERVED_VERSION, Timing};
+use central::{DEVICE_VERSION, Limits, SERVED_VERSION, Step, Timing};
 use client_contract::bounds::DEVICES_MAX;
 use client_contract::*;
 use serde_json::json;
@@ -13,7 +13,7 @@ use support::client::{ACCEPTED, ALREADY, Client, open_with, post as message, pro
 use support::device::*;
 use support::http::{Answered, request, say};
 use support::*;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -33,6 +33,41 @@ async fn world(change: impl FnOnce(&mut Limits)) -> World {
         ..Timing::default()
     };
     World::with(seed(), limits, timing).await
+}
+
+/// One whose service looks at nothing on its own, so what waits for a frozen core is what the test sent.
+async fn still_world(change: impl FnOnce(&mut Limits)) -> World {
+    let mut limits = Limits {
+        hello_within: HANG,
+        ..Limits::default()
+    };
+    change(&mut limits);
+    let timing = Timing {
+        tick: HOUR,
+        ..Timing::default()
+    };
+    World::with(seed(), limits, timing).await
+}
+
+/// Lets a device in, and comes back once the core has nothing left to do for its link. The end of one is
+/// a job too, and a test that freezes the core right after would wait with that one in its way.
+async fn let_in_and_settle(world: &World, name: &str) -> Machine {
+    let (mut call, code) = Call::pair(&world.socket()).await;
+    let device = paired(&pair(world.addr(), &code, name).await, name);
+    assert_eq!(call.told().await.expect("used")["told"], "used");
+    // The service queued that job before it said so, and this one behind it.
+    listed(world).await;
+    device
+}
+
+/// Waits until one job stands in the frozen core and `behind` wait for it.
+async fn until_waiting(world: &World, behind: usize) {
+    soon(async {
+        while !(world.gate.holds() && world.queued().1 == behind) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
 }
 
 fn remove(id: &ClientId) -> Command {
@@ -184,7 +219,7 @@ async fn a_link_lets_one_device_in_and_the_device_is_the_client() {
 
 #[tokio::test]
 async fn two_devices_race_for_one_link_and_one_gets_in() {
-    let world = world(|l| l.links_per_minute = 100).await;
+    let world = still_world(|l| l.links_per_minute = 100).await;
     // Both pass the door and wait for the core together.
     let (_call, code) = Call::pair(&world.socket()).await;
     world.gate.freeze();
@@ -194,13 +229,7 @@ async fn two_devices_race_for_one_link_and_one_gets_in() {
         tokio::spawn(async move { pair(addr, &code, name).await })
     };
     let both = [ask("one"), ask("two")];
-    soon(async {
-        // One stands in the core, the other waits behind it.
-        while !(world.gate.holds() && world.queued().1 == 1) {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-    })
-    .await;
+    until_waiting(&world, 1).await;
     world.gate.thaw();
     let mut answers = vec![];
     for one in both {
@@ -332,6 +361,30 @@ async fn a_link_ends_with_the_service_and_the_devices_stay() {
     assert_eq!(devices(&mut client).await.len(), 1);
 }
 
+/// Each secret is its own, and of the length and the letters the contract says.
+#[tokio::test]
+async fn no_two_codes_and_no_two_tokens_are_the_same() {
+    let world = world(|_| {}).await;
+    let addr = world.addr();
+    let (mut codes, mut tokens) = (vec![], vec![]);
+    for name in ["laptop", "phone"] {
+        let (_call, code) = Call::pair(&world.socket()).await;
+        // The second time for an answer that was lost.
+        for _ in 0..2 {
+            tokens.push(paired(&pair(addr, &code, name).await, name).token);
+        }
+        codes.push(code);
+    }
+    for (secrets, length) in [(codes, 22), (tokens, 43)] {
+        let distinct: BTreeSet<&String> = secrets.iter().collect();
+        // None is shown when this fails.
+        assert!(distinct.len() == secrets.len(), "two are the same");
+        let base64url = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        let fits = |s: &String| s.len() == length && s.chars().all(base64url);
+        assert!(secrets.iter().all(fits), "one of another form");
+    }
+}
+
 // ---------- the door ----------
 
 #[tokio::test]
@@ -405,7 +458,7 @@ async fn a_page_gets_a_cookie_no_script_reads_and_never_its_token() {
 
 #[tokio::test]
 async fn the_door_refuses_in_the_contracts_order_and_words() {
-    let world = world(|l| l.entries = 2).await;
+    let world = world(|_| {}).await;
     let addr = world.addr();
     let good = pair_body(WRONG, "phone");
     for target in ["/pair", "/session"] {
@@ -449,43 +502,117 @@ async fn the_door_refuses_in_the_contracts_order_and_words() {
     );
     let nobody = session(addr, "phone", "").await;
     assert_refused(&nobody, 401, EntryRefusal::NotPaired);
+}
 
-    // Two that never send their body hold both places.
-    let mut held = vec![];
-    for _ in 0..2 {
-        let mut stream = TcpStream::connect(addr).await.expect("connected");
-        let half = request(addr, "POST", "/session", "Content-Length: 9\r\n");
-        stream.write_all(half.as_bytes()).await.expect("sent");
-        held.push(stream);
+/// Only so many wait for the store, and only those the door took: a stranger takes no place of theirs.
+#[tokio::test]
+async fn a_full_door_says_so_and_still_judges_strangers() {
+    let world = still_world(|l| l.entries = 2).await;
+    let addr = world.addr();
+    let laptop = let_in_and_settle(&world, "laptop").await;
+    let (_call, code) = Call::pair(&world.socket()).await;
+    world.gate.freeze();
+    let ask = || {
+        let laptop = laptop.clone();
+        tokio::spawn(async move { laptop.refused(addr).await })
+    };
+    let both = [ask(), ask()];
+    until_waiting(&world, 1).await;
+    let more = format!("Authorization: {}\r\n", laptop.bearer());
+    assert_eq!(session(addr, "laptop", &more).await.status, 503);
+    assert_eq!(pair(addr, &code, "phone").await.status, 503);
+    assert_refused(
+        &session(addr, "phone", "").await,
+        401,
+        EntryRefusal::NotPaired,
+    );
+    let wrong = pair(addr, WRONG, "phone").await;
+    assert_refused(&wrong, 404, EntryRefusal::LinkUnknown);
+    world.gate.thaw();
+    for one in both {
+        assert_eq!(one.await.expect("answered"), None);
     }
-    soon(async {
-        while session(addr, "phone", "").await.status != 503 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await;
-    assert_eq!(pair(addr, WRONG, "phone").await.status, 503);
-    drop(held);
-    soon(async {
-        while session(addr, "phone", "").await.status != 401 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await;
+    paired(&pair(addr, &code, "phone").await, "phone");
+}
+
+/// The first half of a request to be let in. The rest never comes.
+async fn half(addr: std::net::SocketAddr, target: &str) -> TcpStream {
+    let mut stream = TcpStream::connect(addr).await.expect("connected");
+    let half = request(addr, "POST", target, "Content-Length: 900\r\n") + "{";
+    stream.write_all(half.as_bytes()).await.expect("sent");
+    stream
+}
+
+/// Any program of this computer can send such halves, and open each again once it is closed.
+#[tokio::test]
+async fn halves_of_requests_keep_no_device_out() {
+    let world = world(|_| {}).await;
+    let addr = world.addr();
+    let laptop = world.let_in("laptop").await;
+    let (_call, code) = Call::pair(&world.socket()).await;
+    let mut attack = tokio::task::JoinSet::new();
+    let begun = std::sync::Arc::new(tokio::sync::Barrier::new(65));
+    for n in 0..64 {
+        let begun = begun.clone();
+        attack.spawn(async move {
+            let target = ["/pair", "/session"][n % 2];
+            let mut stream = half(addr, target).await;
+            begun.wait().await;
+            loop {
+                // Until the service gives it up.
+                tokio::io::copy(&mut stream, &mut tokio::io::sink())
+                    .await
+                    .ok();
+                stream = half(addr, target).await;
+            }
+        });
+    }
+    soon(begun.wait()).await;
+    for round in 0..200 {
+        let more = format!("Authorization: {}\r\n", laptop.bearer());
+        let answer = session(addr, "laptop", &more).await;
+        assert_eq!(answer.status, 204, "round {round}");
+    }
+    paired(&pair(addr, &code, "phone").await, "phone");
+    attack.shutdown().await;
+}
+
+/// They are bounded all the same: a connection that did not ask whole has one of the places of those
+/// without a seat, and the one there longest makes way.
+#[tokio::test]
+async fn only_so_many_halves_of_requests_stand() {
+    let limits = Limits {
+        handshakes: 4,
+        ..Limits::default()
+    };
+    let timing = Timing {
+        request_within: HOUR,
+        ..Timing::default()
+    };
+    let world = World::with(seed(), limits, timing).await;
+    let mut halves = vec![];
+    for _ in 0..6 {
+        halves.push(half(world.addr(), "/pair").await);
+    }
+    for stream in &mut halves[..2] {
+        // Closed or reset, and never answered.
+        let read = soon(stream.read_u8()).await;
+        assert!(read.is_err());
+    }
+    for stream in &mut halves[2..] {
+        let read = tokio::time::timeout(Duration::from_millis(50), stream.read_u8()).await;
+        assert!(read.is_err(), "one that has a place was closed");
+    }
 }
 
 /// A body that comes a byte at a time has no longer than any other request.
 #[tokio::test]
 async fn a_body_that_does_not_come_whole_is_given_up() {
-    let limits = Limits {
-        entries: 1,
-        ..Limits::default()
-    };
     let timing = Timing {
         request_within: Duration::from_millis(300),
         ..Timing::default()
     };
-    let world = World::with(seed(), limits, timing).await;
+    let world = World::with(seed(), Limits::default(), timing).await;
     let mut stream = TcpStream::connect(world.addr()).await.expect("connected");
     let half = request(world.addr(), "POST", "/pair", "Content-Length: 900\r\n");
     stream.write_all(half.as_bytes()).await.expect("sent");
@@ -495,8 +622,6 @@ async fn a_body_that_does_not_come_whole_is_given_up() {
         }
     })
     .await;
-    // Its place is free again.
-    assert_eq!(session(world.addr(), "phone", "").await.status, 401);
 }
 
 #[tokio::test]
@@ -871,6 +996,71 @@ async fn no_order_of_links_and_removals_makes_a_loop_or_names_a_device_that_left
     }
     println!("{removals} removals, {returns} returns, {depth} deep");
     assert!(removals > 50 && returns > 50 && depth >= 3);
+}
+
+/// The service remembers so many that left, to tell each why. The one that left first makes way.
+#[tokio::test]
+async fn only_so_many_devices_that_left_are_remembered() {
+    let world = world(|l| l.gone_remembered = 2).await;
+    let mut devices = vec![];
+    for name in ["laptop", "phone", "tablet"] {
+        devices.push(world.let_in(name).await);
+    }
+    for device in &devices {
+        remove_by_command(&world, &device.id).await;
+    }
+    let mut told = vec![];
+    for device in &devices {
+        told.push(device.refused(world.addr()).await.expect("it left"));
+    }
+    let removed = EntryRefusal::DeviceRemoved;
+    assert_eq!(told, [EntryRefusal::NotPaired, removed.clone(), removed]);
+    assert_eq!(Limits::default().gone_remembered, 32);
+}
+
+/// The door took its credential, and the device left before the core had its turn.
+#[tokio::test]
+async fn a_device_that_leaves_while_its_session_waits_hears_why() {
+    let world = still_world(|_| {}).await;
+    let addr = world.addr();
+    let laptop = let_in_and_settle(&world, "laptop").await;
+    // The removal is on the disk, and the door does not know yet.
+    world.gate.freeze_at(Step::Committed);
+    let (socket, id) = (world.socket(), laptop.id.clone());
+    let one = json!({ "order": "remove", "clientId": id });
+    let removal = tokio::spawn(async move { order(&socket, one).await });
+    until_waiting(&world, 0).await;
+    let asks = laptop.clone();
+    let asked = tokio::spawn(async move { asks.refused(addr).await });
+    until_waiting(&world, 1).await;
+    world.gate.thaw();
+    assert_eq!(removal.await.expect("answered")["told"], "removed");
+    let told = asked.await.expect("answered");
+    assert_eq!(told, Some(EntryRefusal::DeviceRemoved));
+
+    // And one that is forgotten, by the service's own look, which here comes often.
+    let world = self::world(|_| {}).await;
+    let addr = world.addr();
+    let laptop = let_in_and_settle(&world, "laptop").await;
+    world.gate.freeze_at(Step::Committed);
+    world.pass(91 * DAY);
+    soon(async {
+        while !world.gate.holds() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+    let asked = tokio::spawn(async move { laptop.refused(addr).await });
+    soon(async {
+        // One lane is that of the looks. The other is the device's.
+        while world.queued().0 < 2 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+    world.gate.thaw();
+    let told = asked.await.expect("answered");
+    assert_eq!(told, Some(EntryRefusal::DeviceExpired));
 }
 
 // ---------- unused devices ----------

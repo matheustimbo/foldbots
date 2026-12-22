@@ -30,6 +30,10 @@ pub const MAX_SOCKET_PATH: usize = 107;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub const MAX_SOCKET_PATH: usize = 103;
 
+/// The reason in [`SocketError::UnsafeDir`] of a directory whose mode lets others write.
+pub const OPEN_TO_OTHERS: &str =
+    "an ancestor of the socket directory can be written by group or others and is not sticky";
+
 /// Why there is no socket.
 #[derive(Debug, thiserror::Error)]
 pub enum SocketError {
@@ -227,9 +231,7 @@ fn check_ancestors(parent: &Path) -> Result<(), SocketError> {
         }
         let mode = Mode::from_raw_mode(found.st_mode);
         if mode.intersects(Mode::WGRP | Mode::WOTH) && !mode.contains(Mode::SVTX) {
-            return Err(unsafe_ancestor(
-                "an ancestor of the socket directory can be written by group or others and is not sticky",
-            ));
+            return Err(unsafe_ancestor(OPEN_TO_OTHERS));
         }
     }
     Ok(())

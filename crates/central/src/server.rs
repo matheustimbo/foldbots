@@ -90,7 +90,7 @@ pub enum ServeError {
     Listen(SocketAddr, io::Error),
     #[error(transparent)]
     Store(#[from] StoreError),
-    #[error("cannot open the control socket: {0}")]
+    #[error("cannot open the control socket: {0}{advice}", advice = control::advice(.0))]
     Control(#[from] SocketError),
     #[error("cannot start the core's thread: {0}")]
     Thread(io::Error),
@@ -133,7 +133,8 @@ pub async fn serve<E: Engine>(
     let failed = |e| ServeError::Listen(listen, e);
     let listener = bind(listen, &shared.limits).map_err(failed)?;
     let addr = listener.local_addr().map_err(failed)?;
-    let bound = private_socket::bind(&folder, control::SOCKET_NAME)?;
+    let socket = control::Socket::bind(&folder)?;
+    let page = web.is_some();
 
     let (alive, core_ended) = oneshot::channel();
     let core = std::thread::Builder::new()
@@ -150,7 +151,11 @@ pub async fn serve<E: Engine>(
     for bot in shared.deliveries.keys() {
         around.spawn(carry(shared.clone(), engine.clone(), bot.clone()));
     }
-    around.spawn(control::serve(bound, addr, shared.clone()));
+    around.spawn(control::serve(
+        socket,
+        control::Site { addr, page },
+        shared.clone(),
+    ));
     let ticking = shared.clone();
     around.spawn(async move {
         loop {
@@ -235,7 +240,7 @@ struct Door {
     connections: Arc<Semaphore>,
     /// Connections opened only to say that there is no place for them.
     refusals: Arc<Semaphore>,
-    /// Requests of devices to be let in, or to have their credential renewed.
+    /// Requests of devices to be let in, or to have their credential renewed, that wait for the core.
     entries: Semaphore,
     /// Open connections by the hash of the client's key.
     by_client: Mutex<HashMap<[u8; 32], usize>>,
@@ -302,9 +307,6 @@ impl Door {
     ) -> Result<Response<Answer>, Refused> {
         let is_page = self.page(headers, host)?;
         let limits = &self.shared.limits;
-        let Ok(_place) = self.entries.try_acquire() else {
-            return Ok(entry::busy());
-        };
         let text = entry::read(body, limits.entry_body).await?;
         let asked = PairRequest::from_text(&text).ok();
         let Some(asked) = asked.filter(|asked| !is_blank(&asked.name)) else {
@@ -346,34 +348,35 @@ impl Door {
     ) -> Result<Response<Answer>, Refused> {
         let is_page = self.page(headers, host)?;
         let limits = &self.shared.limits;
-        let Ok(_place) = self.entries.try_acquire() else {
-            return Ok(entry::busy());
-        };
         let text = entry::read(body, limits.entry_body).await?;
         let Ok(SessionRequest { key }) = SessionRequest::from_text(&text) else {
             return Ok(entry::refuse(EntryRefusal::Invalid));
         };
         let key = digest(key.0.as_bytes());
         let carried = entry::carried(headers, host);
-        let (device, carried) = match self.shared.roll.best(&carried, &key) {
+        let known = || self.shared.roll.best(&carried, &key);
+        let (device, found) = match known() {
             Ok(found) => found,
             Err(why) => return Ok(entry::refuse(why)),
         };
         match self.ask(|answer| Job::Seen(device, answer)).await {
             None => return Ok(entry::busy()),
-            // It left meanwhile.
-            Some(false) => return Ok(entry::refuse(EntryRefusal::DeviceRemoved)),
+            // It left meanwhile, and the roll knows by now why.
+            Some(false) => return Ok(known().map_or_else(entry::refuse, |_| entry::busy())),
             Some(true) => {}
         }
         let mut answer = http::done();
         if is_page {
-            carried.renew(&mut answer, host, limits.cookie_life);
+            found.renew(&mut answer, host, limits.cookie_life);
         }
         Ok(answer)
     }
 
-    /// Asks the core for a device. None when it could not answer, or is stopping.
+    /// Asks the core for a device. None when too many wait for it, and when it could not answer or is
+    /// stopping. The place is taken here and no sooner: whoever has neither a right code nor a credential
+    /// takes none, and one that sends its request slowly has its place among the handshakes alone.
     async fn ask<T>(&self, job: impl FnOnce(oneshot::Sender<T>) -> Job) -> Option<T> {
+        let _place = self.entries.try_acquire().ok()?;
         let (answer, answered) = oneshot::channel();
         self.shared.queue.push(Lane::Entry, job(answer)).ok()?;
         answered.await.ok()
@@ -419,6 +422,9 @@ impl Door {
     /// the key it offers, never by its address. Whoever does not speak its subprotocol, or comes from
     /// a page that may not connect, is not upgraded at all, and is judged before any place is taken or
     /// counted: a strange page learns nothing of who is connected, and uses nothing up.
+    ///
+    /// The door closes here, the day it asks for a credential: see "What the door still lets through" in
+    /// the crate's docs. The order is then another: the 401 comes before the 400 for the subprotocols.
     fn judge(self: &Arc<Self>, headers: &HeaderMap, host: &str) -> Result<Pass, Refused> {
         let offered = headers
             .get_all(header::SEC_WEBSOCKET_PROTOCOL)
@@ -444,8 +450,8 @@ impl Door {
         };
         self.page(headers, host)?;
         let key = digest(key.as_bytes());
-        // A client that brings no credential, or one that is no good, is served all the same: the day the
-        // door asks for one, it is refused here.
+        // A client that brings no credential, or one that is no good, is served all the same. The `ok`
+        // below throws away why, which is the reason the 401 is to carry.
         let carried = entry::carried(headers, host);
         let device = self.shared.roll.best(&carried, &key).ok();
         if let Some(seat) = self.seat(key, device.map(|(device, _)| device)) {

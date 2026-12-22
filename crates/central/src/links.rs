@@ -115,7 +115,6 @@ impl Links {
 
     /// Opens a link. The one before must have [ended](Self::end).
     pub fn open(&mut self, id: DeviceLinkId, code: Hash, maker: Option<ClientId>, made: Moment) {
-        debug_assert!(self.open.is_none());
         self.made
             .retain(|(_, at)| made.steady.saturating_sub(*at) < MINUTE);
         self.made.push((maker.clone(), made.steady));

@@ -9,14 +9,15 @@ use crate::devices::{NoLink, Removal};
 use crate::links::Fate;
 use client_contract::bounds::{DEVICE_NAME_MAX, DEVICES_MAX};
 use client_contract::{ClientId, Device, DeviceLinkCode, DeviceLinkId, List, Text};
-use private_socket::Bound;
+use private_socket::SocketError;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
+use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Semaphore, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
@@ -41,10 +42,12 @@ pub(crate) enum Order {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "told", rename_all = "camelCase")]
 pub(crate) enum Told {
-    /// The one line that ever holds a code. `at` is where this computer opens it.
+    /// The one line that ever holds a code. `at` is where this computer opens it, and `page` whether a
+    /// browser finds a page there.
     #[serde(rename_all = "camelCase")]
     Link {
         at: String,
+        page: bool,
         code: DeviceLinkCode,
         life_seconds: u64,
     },
@@ -79,18 +82,52 @@ impl Drop for Place {
     }
 }
 
-/// Serves callers until it is dropped. `web` is where the service listens for browsers.
-pub(crate) async fn serve(bound: Bound, web: SocketAddr, shared: Arc<Shared>) {
-    let Bound {
-        listener, entry, ..
-    } = bound;
-    let _place = Place(entry);
+/// The bound socket. It is gone once this drops, whether or not anyone was served.
+pub(crate) struct Socket {
+    listener: UnixListener,
+    _place: Place,
+}
+
+impl Socket {
+    pub fn bind(folder: &Path) -> Result<Self, SocketError> {
+        let bound = private_socket::bind(folder, SOCKET_NAME)?;
+        Ok(Self {
+            listener: bound.listener,
+            _place: Place(bound.entry),
+        })
+    }
+}
+
+/// What the owner does about a socket that cannot be had, where there is something to do.
+pub(crate) fn advice(error: &SocketError) -> String {
+    match error {
+        SocketError::UnsafeDir { path, reason } if *reason == private_socket::OPEN_TO_OTHERS => {
+            let path = path.display();
+            format!(". Close it to them: chmod g-w,o-w {path}")
+        }
+        SocketError::PathTooLong { .. } => {
+            ". Move the store's folder to a shorter path, and change `store` in the configuration"
+                .into()
+        }
+        _ => String::new(),
+    }
+}
+
+/// Where the service listens for browsers, and whether it has a page for them.
+#[derive(Clone, Copy)]
+pub(crate) struct Site {
+    pub addr: SocketAddr,
+    pub page: bool,
+}
+
+/// Serves callers until it is dropped.
+pub(crate) async fn serve(socket: Socket, site: Site, shared: Arc<Shared>) {
     let callers = Arc::new(Semaphore::new(shared.limits.control_callers));
     let mut open = JoinSet::new();
     loop {
         let accepted = tokio::select! {
             Some(_) = open.join_next() => continue,
-            accepted = listener.accept() => accepted,
+            accepted = socket.listener.accept() => accepted,
         };
         let Ok((stream, _)) = accepted else {
             sleep(Duration::from_millis(50)).await;
@@ -106,13 +143,13 @@ pub(crate) async fn serve(bound: Bound, web: SocketAddr, shared: Arc<Shared>) {
             open.spawn(async move {
                 let _place = place;
                 // A caller that left, or sent no order, hears nothing.
-                call(stream, web, &shared).await.ok();
+                call(stream, site, &shared).await.ok();
             });
         }
     }
 }
 
-async fn call(stream: UnixStream, web: SocketAddr, shared: &Shared) -> io::Result<()> {
+async fn call(stream: UnixStream, site: Site, shared: &Shared) -> io::Result<()> {
     let limits = &shared.limits;
     let (read, mut write) = stream.into_split();
     let mut read = BufReader::new(read.take(limits.control_line as u64));
@@ -141,7 +178,8 @@ async fn call(stream: UnixStream, web: SocketAddr, shared: &Shared) -> io::Resul
                 shared,
             };
             let told = Told::Link {
-                at: format!("http://{web}"),
+                at: format!("http://{}", site.addr),
+                page: site.page,
                 code: link.code,
                 life_seconds: limits.link_life.as_secs(),
             };
@@ -219,11 +257,25 @@ mod tests {
     use crate::devices::{NewLink, Paired};
     use client_contract::{DeviceToken, Timestamp};
 
+    /// A stop right after the start drops the task before its first turn.
+    #[tokio::test]
+    async fn the_socket_goes_with_a_service_that_never_had_its_turn() {
+        let folder = tempfile::tempdir().expect("a scratch folder");
+        let socket = Socket::bind(folder.path()).expect("bound");
+        let place = folder.path().join(SOCKET_NAME);
+        assert!(place.exists());
+        let addr = ([127, 0, 0, 1], 1).into();
+        let site = Site { addr, page: true };
+        drop(serve(socket, site, crate::courier::tests::shared()));
+        assert!(!place.exists(), "the socket stays behind");
+    }
+
     #[test]
     fn what_holds_a_code_or_a_token_shows_neither() {
         let code = || DeviceLinkCode("C".repeat(22));
         let told = Told::Link {
             at: "http://127.0.0.1:1".into(),
+            page: true,
             code: code(),
             life_seconds: 300,
         };

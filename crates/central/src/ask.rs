@@ -1,5 +1,5 @@
-//! The commands of `foldbots-central` that ask a running service over its [control
-//! socket](crate::control): `pair`, `devices` and `remove`.
+//! The commands of `foldbots-central` that ask a running service over its control
+//! socket: `pair`, `devices` and `remove`.
 
 use crate::config::{Config, ConfigError};
 use crate::control::{Order, SOCKET_NAME, Told};
@@ -117,6 +117,7 @@ impl Asked {
         let first = hear(&mut answers)?.ok_or(AskError::Closed)?;
         let Told::Link {
             at,
+            page,
             code,
             life_seconds,
         } = first
@@ -127,9 +128,15 @@ impl Asked {
         let qr = QrCode::encode_text(&link, QrCodeEcc::Medium).ok();
         let drawn = qr.as_ref().map(draw).unwrap_or_default();
         let minutes = life_seconds.div_ceil(60);
+        let missing = if page {
+            ""
+        } else {
+            "This service serves no page (its configuration has no `web`): a browser finds nothing at the \
+             link. Only an app can use it.\n"
+        };
         write!(
             out,
-            "On this computer:   {link}\n\n{drawn}\n\
+            "On this computer:   {link}\n\n{drawn}\n{missing}\
              It lets one device in, once, within {minutes} minutes. Ctrl-C ends it. Waiting...\n"
         )
         .and_then(|()| out.flush())
@@ -202,11 +209,11 @@ fn line(device: &Device, all: &[Device]) -> String {
         })
     });
     format!(
-        "{}\n  id {}\n  added {} {way}, let in by {}\n  last seen {}\n",
+        "{}\n  id {}\n  added {} {way}, under {}\n  last seen {}\n",
         shown(device.name.as_str()),
         shown(&device.client_id.0),
         device.added_at.0,
-        author.as_deref().unwrap_or("the command"),
+        author.as_deref().unwrap_or("no other device"),
         device.last_seen_at.0,
     )
 }
@@ -283,6 +290,23 @@ mod tests {
         for service in ["--config /c", "--config pair", "--config /c --lab"] {
             assert_eq!(order(service), None, "{service}");
         }
+    }
+
+    /// Where a device stands is no proof of who let it in: its author may have left the list.
+    #[test]
+    fn a_device_without_an_author_is_not_said_to_come_from_the_command() {
+        let device = |id: &str, by: Option<&str>| Device {
+            client_id: ClientId(id.into()),
+            name: client_contract::Text::new(id).expect("a name"),
+            added_at: client_contract::Timestamp("2026-12-21T07:45:00Z".into()),
+            last_seen_at: client_contract::Timestamp("2026-12-21T07:45:00Z".into()),
+            way: DeviceWay::ThisComputer,
+            noticed: true,
+            added_by: by.map(|by| ClientId(by.into())),
+        };
+        let all = [device("phone", None), device("tablet", Some("phone"))];
+        assert!(line(&all[0], &all).contains("on this computer, under no other device\n"));
+        assert!(line(&all[1], &all).contains("on this computer, under phone\n"));
     }
 
     #[test]
