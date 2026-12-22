@@ -2,11 +2,11 @@
 
 use crate::bot::{Bot, SpaceProfile};
 use crate::bounded::List;
-use crate::bounds::{BOTS_MAX, CHANNELS_MAX, OPEN_REQUESTS_MAX, PAGE_MAX};
+use crate::bounds::{BOTS_MAX, CHANNELS_MAX, ENDED_REQUESTS_MAX, OPEN_REQUESTS_MAX, PAGE_MAX};
 use crate::event::{AwayNotice, EventEnvelope};
 use crate::message::{Channel, Message};
 use crate::open::{Member, open_enum};
-use crate::request::{BotRequest, RequestSummary};
+use crate::request::{BotRequest, EndedRequest, RequestSummary};
 use crate::scalar::{ApprovalToken, ChannelId, ClientId, CommandId, PersonId, Timestamp, Uint64};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::Error;
@@ -86,6 +86,7 @@ pub enum Reply {
     RequestRead(RequestRead),
     CommandAccepted(CommandAccepted),
     CommandRejected(CommandRejected),
+    EndedRequestsRead(EndedRequestsRead),
     /// A kind this build does not know, sent by a newer service. Keeps every field that arrived.
     /// The command it answers is answered, and was not rejected.
     #[serde(untagged)]
@@ -129,6 +130,10 @@ pub struct StateRead {
     #[serde(deserialize_with = "Option::deserialize")]
     #[schemars(required, schema_with = "crate::scalar::nullable::<AwayNotice>")]
     pub away: Option<AwayNotice>,
+    /// The space is full, as [`SpaceFullChanged`](crate::SpaceFullChanged) says. Absent from a
+    /// service older than version 3, which does not tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_full: Option<bool>,
 }
 
 /// A page of a channel's history, in answer to `readMessages`. It holds the messages as they are
@@ -150,6 +155,25 @@ pub struct MessagesRead {
     /// Oldest first.
     pub messages: List<Message, PAGE_MAX>,
     /// Older messages exist before the first one here.
+    pub has_older: bool,
+}
+
+/// A page of a channel's requests that no longer wait, in answer to `readEndedRequests`. It holds
+/// them as they are at `position`, and events apply on top as they do for a page of messages:
+/// `botRequestResolved` adds one.
+///
+/// The newest page replaces the ended requests the client holds of the channel. An older page
+/// goes in front of the request it was read with, and is dropped when the client no longer holds
+/// that one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EndedRequestsRead {
+    /// As in [`MessagesRead`]: it does not set the last `seq` applied.
+    pub position: Uint64,
+    pub channel_id: ChannelId,
+    /// The one opened first comes first.
+    pub requests: List<EndedRequest, ENDED_REQUESTS_MAX>,
+    /// Requests opened before the first one here ended too.
     pub has_older: bool,
 }
 
@@ -206,10 +230,13 @@ open_enum!(
         /// client's contract version cannot show the request's detail. Said after
         /// `requestEnded` and `notOffered`.
         NotShown = "notShown",
-        /// This client used the id before, for another command.
+        /// This client used the id before, for another command. A service may answer a read
+        /// (`readState`, `readMessages`, `readRequest`, `readEndedRequests`), a `ping`, or a
+        /// `hello` whose id it saw before without saying so: it changes nothing, so there is
+        /// nothing a repeat could do twice.
         IdReused = "idReused",
-        /// Anything else the command breaks: a command id that is too short, or a reply that
-        /// misses a required question.
+        /// Anything else the command breaks: a command id that is too short, a text that is
+        /// [blank](crate::is_blank), or a reply that misses a required question.
         Invalid = "invalid",
         /// The service cannot take it now, and recorded nothing. Send the same envelope again
         /// later, with the same `commandId`. The only reason to retry.
@@ -256,6 +283,7 @@ impl<'de> Deserialize<'de> for Reply {
             "requestRead" => Self::RequestRead(member.known()?),
             "commandAccepted" => Self::CommandAccepted(member.known()?),
             "commandRejected" => Self::CommandRejected(member.known()?),
+            "endedRequestsRead" => Self::EndedRequestsRead(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_REPLY)?),
         })
     }

@@ -540,3 +540,41 @@ fn a_timestamp_has_one_shape() {
         assert!(at(bad).is_err(), "{bad:?} was taken");
     }
 }
+
+/// A page of ended requests, a reply a version 2 client keeps as unknown, fits that client's bound
+/// for one at its worst: every string full and every unknown member at its weight.
+#[test]
+fn an_older_client_takes_the_largest_page_of_ended_requests() {
+    let id = "i".repeat(bounds::ID_MAX);
+    let value = "v".repeat(bounds::UNKNOWN_VALUE_MAX);
+    // One for the object, one for each value, and every code point of its keys and strings.
+    let left = bounds::UNKNOWN_RESOLUTION.weight - 3 - "by".len() - value.len();
+    let request = json!({
+        "requestId": id,
+        "botId": id,
+        "channelId": id,
+        "openedAt": "2026-12-19T10:00:00.123456789Z",
+        "title": "t".repeat(bounds::REQUEST_TITLE_MAX),
+        "summary": "s".repeat(bounds::SUMMARY_MAX),
+        "kind": value,
+        "place": { "after": id },
+    });
+    let ended =
+        json!({ "request": request, "resolution": { "by": value, "n": "n".repeat(left - 1) } });
+    let page = |kind: &str| {
+        let reply = json!({
+            "type": kind,
+            "position": u64::MAX.to_string(),
+            "channelId": id,
+            "requests": vec![ended.clone(); bounds::ENDED_REQUESTS_MAX],
+            "hasOlder": true,
+        });
+        json!({ "commandId": id, "at": "2026-12-19T10:00:00.123456789Z", "reply": reply })
+    };
+    let known: ReplyEnvelope =
+        decode(page("endedRequestsRead")).expect("a page this version reads");
+    assert!(matches!(known.reply, Reply::EndedRequestsRead(_)));
+    // A kind of the same length stands for this one in a client that does not know it.
+    let unknown: ReplyEnvelope = decode(page("x-unknown-replies")).expect("a page older ones keep");
+    assert!(matches!(unknown.reply, Reply::Unknown(_)));
+}

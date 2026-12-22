@@ -7,6 +7,7 @@ use central::engine::Report;
 use central::{Clock, Limits, Options, ServeError, Store, Timing, serve};
 use client_contract::bounds::FRAME_BYTES_MAX;
 use client_contract::*;
+use futures_util::{SinkExt, StreamExt};
 use std::time::{Duration, Instant};
 use support::client::*;
 use support::*;
@@ -99,6 +100,8 @@ async fn the_service_binds_to_loopback_and_nothing_else() {
 #[tokio::test]
 async fn a_page_of_another_origin_and_a_client_without_a_key_are_turned_away() {
     let world = World::new().await;
+    // A browser hides from its page why an upgrade failed, so the page is let in to be told.
+    let refused = Some((1008, "originRefused".to_owned()));
     let good = protocols("web");
     let addr = world.addr();
     for origin in [
@@ -108,8 +111,13 @@ async fn a_page_of_another_origin_and_a_client_without_a_key_are_turned_away() {
         "https://127.0.0.1:5173",
         "http://127.0.0.1:5173.evil.example",
     ] {
-        let refused = open(addr, Some(&good), Some(origin)).await;
-        assert_eq!(status(refused), StatusCode::FORBIDDEN, "{origin}");
+        let socket = open(addr, Some(&good), Some(origin)).await;
+        let mut page = Client::over(socket.expect("upgraded"));
+        // What it sends changes nothing, and nothing but the reason comes back.
+        let early = serde_json::to_string(&envelope(Command::ReadState)).expect("json");
+        page.try_send(early).await.ok();
+        assert_eq!(page.closed().await, refused, "{origin}");
+        assert!(page.frames.is_empty(), "{origin}");
     }
     let short = format!("foldbots, foldbots.key.{}", "a".repeat(21));
     let strange = format!("foldbots, foldbots.key.{}+", "a".repeat(22));
@@ -126,11 +134,50 @@ async fn a_page_of_another_origin_and_a_client_without_a_key_are_turned_away() {
     headers.insert("sec-websocket-protocol", good.parse().expect("ok"));
     headers.append("origin", ORIGIN.parse().expect("ok"));
     headers.append("origin", "http://evil.example".parse().expect("ok"));
-    let refused = tokio_tungstenite::connect_async(request).await;
-    assert_eq!(status(refused), StatusCode::FORBIDDEN);
+    let (socket, _) = tokio_tungstenite::connect_async(request)
+        .await
+        .expect("upgraded");
+    assert_eq!(Client::over(socket).closed().await, refused);
+    assert_eq!(world.connected(), 0);
 
     open(addr, Some(&good), Some(ORIGIN)).await.expect("let in");
     open(addr, Some(&good), None).await.expect("let in");
+}
+
+/// Saying why takes a connection, so only so many are told at once. The others are refused over
+/// HTTP, and take no seat of a client's either.
+#[tokio::test]
+async fn a_flood_of_refused_pages_costs_no_more_than_its_share() {
+    let world = limited(Limits {
+        refusals: 2,
+        connections: 1,
+        ..Limits::default()
+    })
+    .await;
+    let evil = Some("http://evil.example");
+    let good = protocols("web");
+    // Each stays until its client closes, or for as long as the service lingers.
+    let mut told = vec![];
+    for _ in 0..2 {
+        told.push(
+            open(world.addr(), Some(&good), evil)
+                .await
+                .expect("upgraded"),
+        );
+    }
+    let third = open(world.addr(), Some(&good), evil).await;
+    assert_eq!(status(third), StatusCode::FORBIDDEN);
+    let mut web = world.client("web").await;
+    let second = open(world.addr(), Some(&protocols("b")), None).await;
+    assert_eq!(status(second), StatusCode::SERVICE_UNAVAILABLE);
+    served(&mut web).await;
+    drop(told);
+    soon(async {
+        while open(world.addr(), Some(&good), evil).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -227,26 +274,83 @@ async fn one_client_and_all_together_hold_only_so_many_connections() {
         ..Limits::default()
     })
     .await;
-    let addr = world.addr();
     let one = world.client("web").await;
     let _two = world.client("web").await;
-    let third = open(addr, Some(&protocols("web")), None).await;
-    assert_eq!(status(third), StatusCode::SERVICE_UNAVAILABLE);
+    let full = Some((1013, "tooManyConnections".to_owned()));
+    let mut third = world.stranger("web").await;
+    assert_eq!(third.closed().await, full);
     let _others = [
         world.client("a").await,
         world.client("b").await,
         world.client("c").await,
     ];
-    let sixth = open(addr, Some(&protocols("d")), None).await;
-    assert_eq!(status(sixth), StatusCode::SERVICE_UNAVAILABLE);
+    let mut sixth = world.stranger("d").await;
+    assert_eq!(sixth.closed().await, full);
     // A seat is free again once its connection is gone.
     drop(one);
     soon(async {
-        while open(addr, Some(&protocols("web")), None).await.is_err() {
+        loop {
+            // One that is refused may break before its reason arrives: it then has no reply.
+            let mut again = world.stranger("web").await;
+            let hello = serde_json::to_string(&envelope(Command::Hello(Hello {
+                contract_version: CONTRACT_VERSION,
+            })));
+            again.try_send(hello.expect("json")).await.ok();
+            if again.next().await.is_ok() {
+                return;
+            }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await;
+}
+
+// ---------- silence ----------
+
+#[tokio::test]
+async fn a_client_that_went_silent_is_given_up_and_told_so() {
+    let timing = Timing {
+        ping_after: Duration::from_millis(50),
+        give_up_after: Duration::from_millis(50),
+        ..Timing::default()
+    };
+    let world = World::with(seed(), Limits::default(), timing).await;
+    // It does not read, so its library answers no ping.
+    let mut gone = world.client("web").await;
+    until("it is given up", || world.connected() == 0).await;
+    assert_eq!(gone.closed().await, Some((1008, "silent".into())));
+}
+
+/// A page in the background, or a client of version 2, sends nothing of its own for hours. Its
+/// WebSocket library answers for it.
+#[tokio::test]
+async fn a_client_that_only_answers_pings_is_never_given_up() {
+    let timing = Timing {
+        ping_after: Duration::from_millis(50),
+        // Long enough for its answer, however busy the machine.
+        give_up_after: Duration::from_secs(10),
+        ..Timing::default()
+    };
+    let world = World::with(seed(), Limits::default(), timing).await;
+    let socket = open(world.addr(), Some(&protocols("web")), None).await;
+    let mut socket = socket.expect("let in");
+    let hello = envelope(Command::Hello(Hello {
+        contract_version: 2,
+    }));
+    let hello = serde_json::to_string(&hello).expect("json");
+    socket.send(Ws::text(hello)).await.expect("sent");
+    let mut pings = 0;
+    // Each ping waits for the answer to the one before it.
+    while pings < 5 {
+        match soon(socket.next()).await {
+            Some(Ok(Ws::Ping(_))) => pings += 1,
+            Some(Ok(Ws::Text(_))) => {}
+            other => panic!("not a ping: {other:?}"),
+        }
+    }
+    assert_eq!(world.connected(), 1);
+    let mut client = Client::over(socket);
+    served(&mut client).await;
 }
 
 #[tokio::test]

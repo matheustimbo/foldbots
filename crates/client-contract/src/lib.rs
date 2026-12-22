@@ -49,10 +49,12 @@
 //! | Routine | A schedule or a trigger that creates work for the bot responsible for it. |
 //! | Device | A phone or a browser registered to receive push notifications. |
 
+mod blank;
 mod bot;
 mod bounded;
 pub mod bounds;
 mod command;
+mod connection;
 mod event;
 mod frame;
 mod message;
@@ -61,9 +63,11 @@ mod reply;
 mod request;
 mod scalar;
 
+pub use blank::{BLANK, is_blank};
 pub use bot::*;
 pub use bounded::{List, OverBound, Text, TextMap};
 pub use command::*;
+pub use connection::*;
 pub use event::*;
 pub use frame::FrameError;
 pub use message::*;
@@ -73,7 +77,7 @@ pub use scalar::*;
 
 /// The version of this contract. It grows by one whenever the recorded fixtures change, and
 /// every older version's fixtures must still decode. See the crate's `README.md`.
-pub const CONTRACT_VERSION: u32 = 2;
+pub const CONTRACT_VERSION: u32 = 3;
 
 /// The JSON Schema of the contract, as committed in `schema.json`. TypeScript and Dart are
 /// generated from it.
@@ -81,6 +85,7 @@ pub fn schema() -> serde_json::Value {
     let mut generator = schemars::generate::SchemaSettings::draft2020_12().into_generator();
     generator.subschema_for::<CommandEnvelope>();
     generator.subschema_for::<ServiceFrame>();
+    generator.subschema_for::<CloseReason>();
     let mut defs = generator.take_definitions(true);
     for (name, def) in defs.iter_mut() {
         open_member(name, def);
@@ -95,6 +100,15 @@ pub fn schema() -> serde_json::Value {
             "maxBytes": bounds::FRAME_BYTES_MAX,
             "maxDepth": bounds::FRAME_DEPTH_MAX,
         },
+        "x-connection": {
+            "subprotocol": SUBPROTOCOL,
+            "clientKeyPrefix": CLIENT_KEY_PREFIX,
+            "clientKeyMin": CLIENT_KEY_MIN,
+            "clientKeyMax": CLIENT_KEY_MAX,
+            "pingAfterMs": PING_AFTER_MS,
+            "giveUpAfterMs": GIVE_UP_AFTER_MS,
+        },
+        "x-blank": BLANK,
         "$defs": defs,
     })
 }

@@ -1,0 +1,319 @@
+{
+  "contractVersion": 3,
+  "about": "The service goes silent. The client pings after the contract's wait, takes any frame as a sign of life, and gives the connection up when nothing answers a ping in time.",
+  "steps": [
+    {
+      "step": "connect"
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "hello-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "hello",
+          "contractVersion": 3
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "hello-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "welcome",
+          "contractVersion": 3,
+          "oldestContractVersion": 2,
+          "clientId": "client_web_1"
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "state-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "readState"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "state-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "stateRead",
+          "position": "700",
+          "space": {
+            "name": "Lume"
+          },
+          "owner": "p_owner",
+          "bots": [
+            {
+              "botId": "bot_bento",
+              "name": "Bento",
+              "role": "Keeps the release green",
+              "look": {
+                "shape": "cat",
+                "color": "peach",
+                "eyes": "sparkle",
+                "mouth": "double",
+                "cheek": "freckles",
+                "temperament": "calm"
+              },
+              "pinned": false,
+              "activity": "idle"
+            }
+          ],
+          "channels": [
+            {
+              "channelId": "ch_bento",
+              "name": null,
+              "botIds": [
+                "bot_bento"
+              ],
+              "unread": 0,
+              "readUpTo": "m_1",
+              "lastMessage": {
+                "messageId": "m_1",
+                "author": {
+                  "kind": "person",
+                  "personId": "p_owner"
+                },
+                "sentAt": "2026-12-21T07:40:00Z",
+                "text": "Can you fix the HEIC test?"
+              }
+            }
+          ],
+          "requests": [],
+          "away": null,
+          "spaceFull": false
+        }
+      }
+    },
+    {
+      "step": "silence",
+      "ms": 9999
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "701",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "botActivityChanged",
+          "botId": "bot_bento",
+          "activity": "working"
+        }
+      }
+    },
+    {
+      "step": "silence",
+      "ms": 10000
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "ping-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "ping"
+        }
+      }
+    },
+    {
+      "step": "silence",
+      "ms": 14999
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "ping-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "commandAccepted",
+          "alreadyApplied": false
+        }
+      }
+    },
+    {
+      "step": "silence",
+      "ms": 10000
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "ping-2-7c1e44b09a2d4f63",
+        "command": {
+          "type": "ping"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "702",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "botActivityChanged",
+          "botId": "bot_bento",
+          "activity": "writing"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "ping-2-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "commandAccepted",
+          "alreadyApplied": false
+        }
+      }
+    },
+    {
+      "step": "silence",
+      "ms": 10000
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "ping-3-7c1e44b09a2d4f63",
+        "command": {
+          "type": "ping"
+        }
+      }
+    },
+    {
+      "step": "silence",
+      "ms": 15000
+    },
+    {
+      "step": "disconnect"
+    },
+    {
+      "step": "connect"
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "hello-2-7c1e44b09a2d4f63",
+        "command": {
+          "type": "hello",
+          "contractVersion": 3
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "hello-2-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "welcome",
+          "contractVersion": 3,
+          "oldestContractVersion": 2,
+          "clientId": "client_web_1"
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "state-2-7c1e44b09a2d4f63",
+        "command": {
+          "type": "readState"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "state-2-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "stateRead",
+          "position": "710",
+          "space": {
+            "name": "Lume"
+          },
+          "owner": "p_owner",
+          "bots": [
+            {
+              "botId": "bot_bento",
+              "name": "Bento",
+              "role": "Keeps the release green",
+              "look": {
+                "shape": "cat",
+                "color": "peach",
+                "eyes": "sparkle",
+                "mouth": "double",
+                "cheek": "freckles",
+                "temperament": "calm"
+              },
+              "pinned": false,
+              "activity": "done"
+            }
+          ],
+          "channels": [
+            {
+              "channelId": "ch_bento",
+              "name": null,
+              "botIds": [
+                "bot_bento"
+              ],
+              "unread": 0,
+              "readUpTo": "m_1",
+              "lastMessage": {
+                "messageId": "m_1",
+                "author": {
+                  "kind": "person",
+                  "personId": "p_owner"
+                },
+                "sentAt": "2026-12-21T07:40:00Z",
+                "text": "Can you fix the HEIC test?"
+              }
+            }
+          ],
+          "requests": [],
+          "away": null,
+          "spaceFull": false
+        }
+      }
+    }
+  ],
+  "expected": {
+    "clientId": "client_web_1",
+    "position": "710",
+    "ignored": 0,
+    "stale": [],
+    "bots": {
+      "bot_bento": "done"
+    },
+    "channels": {
+      "ch_bento": {
+        "unread": 0,
+        "readUpTo": "m_1",
+        "lastMessageId": "m_1",
+        "page": null,
+        "ended": null
+      }
+    },
+    "requests": [],
+    "spaceFull": false,
+    "liveness": {
+      "pings": 3,
+      "givenUp": 1
+    },
+    "away": null,
+    "commands": {
+      "hello-1-7c1e44b09a2d4f63": "answered",
+      "state-1-7c1e44b09a2d4f63": "answered",
+      "ping-1-7c1e44b09a2d4f63": "accepted",
+      "ping-2-7c1e44b09a2d4f63": "accepted",
+      "hello-2-7c1e44b09a2d4f63": "answered",
+      "state-2-7c1e44b09a2d4f63": "answered"
+    }
+  }
+}

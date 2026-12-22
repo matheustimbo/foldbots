@@ -10,15 +10,15 @@ use crate::clock::millis;
 use crate::commands::{self, Answered, Sender};
 use crate::engine::{Body, Delivery, Refused, Report};
 use crate::limits::{Limits, Timing};
-use crate::outbox::{CloseReason, Outbox, Total};
+use crate::outbox::{Ending, Outbox, Total};
 use crate::queue::Queue;
 use crate::reports;
 use crate::server::Seat;
 use crate::space::{Done, Facts, Tx, parse};
 use crate::store::{Store, StoreError};
 use client_contract::{
-    BotActivity, BotId, CommandEnvelope, CommandId, CommandRejected, CommandRejection, Reply,
-    ReplyEnvelope, ServiceFrame,
+    BotActivity, BotId, CloseReason, CommandEnvelope, CommandId, CommandRejected, CommandRejection,
+    Reply, ReplyEnvelope, ServiceFrame,
 };
 use rusqlite::OptionalExtension;
 use std::collections::HashMap;
@@ -66,7 +66,7 @@ pub(crate) enum Lane {
 pub(crate) enum Job {
     Command(Arc<Conn>, Box<CommandEnvelope>),
     /// The connection ends once every command before this one is answered.
-    End(Arc<Conn>, CloseReason),
+    End(Arc<Conn>, Ending),
     /// A report, with its place among those the bot may have in flight.
     Report(
         BotId,
@@ -103,7 +103,9 @@ pub(crate) struct Core {
     on_step: Option<OnStep>,
     /// The space's age when the store last noted that the owner is here.
     last_here: i64,
-    /// Said once that the space is full.
+    /// Whether the clients know the space as full: what the state says, and the last event did.
+    full: bool,
+    /// Said once on the standard error that the space is full.
     said_full: bool,
 }
 
@@ -141,9 +143,10 @@ impl Core {
             conns: HashMap::new(),
             on_step,
             last_here: i64::MIN,
+            full: false,
             said_full: false,
         };
-        core.run_tx(|tx, _| {
+        core.run_tx(|tx, limits| {
             reports::fail_silent(tx, None)?;
             for bot in &bots {
                 let at_work = tx.bot(bot)?.is_some_and(|b| {
@@ -156,6 +159,7 @@ impl Core {
                     reports::set_activity(tx, bot, &BotActivity::Paused)?;
                 }
             }
+            tx.full = tx.is_full(limits.stored_bytes)?;
             Ok(((), true))
         })?;
         Ok(core)
@@ -196,8 +200,11 @@ impl Core {
                 self.count();
             }
             Job::Report(bot, report, _place, answer) => {
-                let taken =
-                    self.run_tx(|tx, limits| Ok((reports::take(tx, limits, &bot, &report)?, true)));
+                let taken = self.run_tx(|tx, limits| {
+                    let taken = reports::take(tx, limits, &bot, &report)?;
+                    tx.tell_full(limits.stored_bytes)?;
+                    Ok((taken, true))
+                });
                 let taken = taken.unwrap_or(Err(Refused::Unavailable));
                 if taken == Err(Refused::Full) && !self.said_full {
                     self.said_full = true;
@@ -272,7 +279,8 @@ impl Core {
             answered.reply,
         ));
         if refused {
-            conn.out.end(CloseReason::UnsupportedVersion);
+            conn.out
+                .end(Ending::Closed(CloseReason::UnsupportedVersion));
         }
         self.step(Step::Told);
     }
@@ -328,6 +336,7 @@ impl Core {
             facts,
             shared,
             on_step,
+            full,
             ..
         } = self;
         let on_step = on_step.as_ref();
@@ -337,7 +346,7 @@ impl Core {
             }
         };
         let ran = (|| {
-            let mut tx = Tx::begin(store, facts)?;
+            let mut tx = Tx::begin(store, facts, *full)?;
             step(Step::Begun);
             let (out, keep) = work(&mut tx, &shared.limits)?;
             if !keep {
@@ -345,6 +354,7 @@ impl Core {
             }
             step(Step::Applied);
             let done = tx.commit()?;
+            *full = done.full;
             step(Step::Committed);
             Ok((out, done))
         })();

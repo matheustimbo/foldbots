@@ -62,6 +62,9 @@ pub const CHANNEL_BOTS_MAX: usize = 8;
 pub const OPEN_REQUESTS_MAX: usize = 50;
 /// Messages in one page of a channel's history.
 pub const PAGE_MAX: usize = 16;
+/// Ended requests in one page of a channel's. As an older reader keeps a reply it does not know,
+/// a page at its worst weighs less than [`UNKNOWN_REPLY`].
+pub const ENDED_REQUESTS_MAX: usize = 32;
 /// The start of a message, as the home screen shows it.
 pub const PREVIEW_MAX: usize = 200;
 /// What the owner wrote: a note with a refusal, an answer in their own words.

@@ -5,7 +5,9 @@
 
 use crate::clock::Now;
 use crate::store::{Store, StoreError};
-use client_contract::bounds::{BOTS_MAX, CHANNEL_BOTS_MAX, CHANNELS_MAX, PAGE_MAX, PREVIEW_MAX};
+use client_contract::bounds::{
+    BOTS_MAX, CHANNEL_BOTS_MAX, CHANNELS_MAX, ENDED_REQUESTS_MAX, PAGE_MAX, PREVIEW_MAX,
+};
 use client_contract::*;
 use hmac::{Hmac, KeyInit, Mac};
 use rusqlite::types::Type;
@@ -51,6 +53,8 @@ pub(crate) struct Tx<'a> {
     pub events: Vec<EventEnvelope>,
     /// The bots that have a new delivery waiting.
     pub wake: BTreeSet<BotId>,
+    /// Whether the clients know the space as full.
+    pub full: bool,
 }
 
 /// What a commit lets out.
@@ -58,10 +62,11 @@ pub(crate) struct Tx<'a> {
 pub(crate) struct Done {
     pub events: Vec<EventEnvelope>,
     pub wake: BTreeSet<BotId>,
+    pub full: bool,
 }
 
 impl<'a> Tx<'a> {
-    pub fn begin(store: &'a mut Store, facts: &'a Facts) -> Sql<Self> {
+    pub fn begin(store: &'a mut Store, facts: &'a Facts, full: bool) -> Sql<Self> {
         let (now, age) = (store.clock.now(), facts.age(store));
         Ok(Self {
             sql: store.begin()?,
@@ -70,6 +75,7 @@ impl<'a> Tx<'a> {
             age,
             events: Vec::new(),
             wake: BTreeSet::new(),
+            full,
         })
     }
 
@@ -78,6 +84,7 @@ impl<'a> Tx<'a> {
         Ok(Done {
             events: self.events,
             wake: self.wake,
+            full: self.full,
         })
     }
 
@@ -129,6 +136,16 @@ impl<'a> Tx<'a> {
         Ok(pages.unsigned_abs() * count("page_size")?.unsigned_abs() >= most)
     }
 
+    /// Tells the clients that the space filled up, or has room again, when that is news.
+    pub fn tell_full(&mut self, most: u64) -> Sql<()> {
+        let full = self.is_full(most)?;
+        if full != self.full {
+            self.full = full;
+            self.emit(Event::SpaceFullChanged(SpaceFullChanged { full }))?;
+        }
+        Ok(())
+    }
+
     /// The last `seq` given.
     pub fn position(&self) -> Sql<i64> {
         self.sql
@@ -154,9 +171,20 @@ impl<'a> Tx<'a> {
             .optional()
     }
 
+    /// A request's place among those of its channel, when the channel has it.
+    pub fn request_place(&self, channel: &ChannelId, request: &BotRequestId) -> Sql<Option<i64>> {
+        self.sql
+            .query_row(
+                "SELECT ord FROM requests WHERE request_id = ?1 AND channel_id = ?2",
+                [&request.0, &channel.0],
+                |r| r.get(0),
+            )
+            .optional()
+    }
+
     /// Ends a message a bot was writing, tells the home screen, and counts it as unread unless
-    /// the owner's marker is past it.
-    pub fn end_message(&mut self, ord: i64, state: MessageState) -> Sql<()> {
+    /// the owner's marker is past it. It is whole, or it failed for a reason.
+    pub fn end_message(&mut self, ord: i64, failure: Option<FailureReason>) -> Sql<()> {
         let (message_id, channel_id, length) = self.sql.query_row(
             "SELECT message_id, channel_id, length FROM messages WHERE ord = ?1",
             [ord],
@@ -168,26 +196,27 @@ impl<'a> Tx<'a> {
                 ))
             },
         )?;
-        let written = match state {
-            MessageState::Complete => "complete",
-            _ => "failed",
+        let (state, reason) = match &failure {
+            None => ("complete", None),
+            Some(reason) => ("failed", Some(word(reason)?)),
         };
-        let ended = match state {
-            MessageState::Complete => Event::MessageFinished(MessageFinished {
+        let ended = match failure {
+            None => Event::MessageFinished(MessageFinished {
                 message_id,
                 channel_id: channel_id.clone(),
                 length,
             }),
-            _ => Event::MessageFailed(MessageFailed {
+            reason => Event::MessageFailed(MessageFailed {
                 message_id,
                 channel_id: channel_id.clone(),
                 length,
+                reason,
             }),
         };
         let seq = self.emit(ended)?;
         self.sql.execute(
-            "UPDATE messages SET state = ?2, ended_seq = ?3 WHERE ord = ?1",
-            params![ord, written, signed(seq)],
+            "UPDATE messages SET state = ?2, failure = ?3, ended_seq = ?4 WHERE ord = ?1",
+            params![ord, state, reason, signed(seq)],
         )?;
         self.preview_changed(&channel_id, ord)?;
         let counted = self.sql.execute(
@@ -276,6 +305,10 @@ impl<'a> Tx<'a> {
                 "complete" => MessageState::Complete,
                 _ => MessageState::Failed,
             },
+            failure: r
+                .get::<_, Option<String>>("failure")?
+                .map(|reason| named(&reason))
+                .transpose()?,
         })
     }
 
@@ -327,6 +360,7 @@ impl<'a> Tx<'a> {
             channels: fits(List::new(channels))?,
             requests: fits(List::new(requests))?,
             away,
+            space_full: Some(self.full),
         })
     }
 
@@ -379,6 +413,57 @@ impl<'a> Tx<'a> {
             messages: fits(List::new(messages))?,
             has_older,
         })
+    }
+
+    /// The requests of a channel that ended, opened just before the one at `before`, or last.
+    /// They keep the order they were opened in, which is the order of their places too.
+    pub fn ended_requests(
+        &self,
+        channel: &ChannelId,
+        before: Option<i64>,
+        most: usize,
+    ) -> Sql<EndedRequestsRead> {
+        let most = most.clamp(1, ENDED_REQUESTS_MAX);
+        let mut requests = self
+            .sql
+            .prepare(
+                "SELECT summary, resolution FROM requests
+                 WHERE channel_id = ?1 AND ord < ?2
+                   AND resolution IS NOT NULL AND summary IS NOT NULL
+                 ORDER BY ord DESC LIMIT ?3",
+            )?
+            .query_map(
+                params![channel.0, before.unwrap_or(i64::MAX), most as i64 + 1],
+                |r| {
+                    Ok(EndedRequest {
+                        request: parse(&r.get::<_, String>(0)?)?,
+                        resolution: parse(&r.get::<_, String>(1)?)?,
+                    })
+                },
+            )?
+            .collect::<Sql<Vec<_>>>()?;
+        let has_older = requests.len() > most;
+        requests.truncate(most);
+        requests.reverse();
+        Ok(EndedRequestsRead {
+            position: Uint64(self.position()?.unsigned_abs()),
+            channel_id: channel.clone(),
+            requests: fits(List::new(requests))?,
+            has_older,
+        })
+    }
+
+    /// The place a request opened now has: after the channel's newest message.
+    pub fn newest_place(&self, channel: &ChannelId) -> Sql<RequestPlace> {
+        let after = self
+            .sql
+            .query_row(
+                "SELECT message_id FROM messages WHERE channel_id = ?1 ORDER BY ord DESC LIMIT 1",
+                [&channel.0],
+                |r| Ok(MessageId(r.get(0)?)),
+            )
+            .optional()?;
+        Ok(RequestPlace { after })
     }
 
     // ---------- the owner's presence ----------
@@ -500,7 +585,7 @@ fn read_bot(r: &Row<'_>) -> Sql<Bot> {
     })
 }
 
-pub(crate) fn summary(request: &BotRequest) -> RequestSummary {
+pub(crate) fn summary(request: &BotRequest, place: RequestPlace) -> RequestSummary {
     RequestSummary {
         request_id: request.request_id.clone(),
         bot_id: request.bot_id.clone(),
@@ -508,6 +593,8 @@ pub(crate) fn summary(request: &BotRequest) -> RequestSummary {
         opened_at: request.opened_at.clone(),
         title: request.title.clone(),
         summary: request.summary.clone(),
+        kind: request.detail.kind(),
+        place: Some(place),
     }
 }
 
@@ -515,6 +602,16 @@ pub(crate) fn summary(request: &BotRequest) -> RequestSummary {
 
 pub(crate) fn json<T: Serialize>(value: &T) -> Sql<String> {
     serde_json::to_string(value).map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))
+}
+
+/// The word the contract writes a member of a closed set as.
+pub(crate) fn word<T: Serialize>(member: &T) -> Sql<String> {
+    parse(&json(member)?)
+}
+
+/// The member of a closed set that a word names.
+pub(crate) fn named<T: DeserializeOwned>(word: &str) -> Sql<T> {
+    parse(&json(&word)?)
 }
 
 pub(crate) fn parse<T: DeserializeOwned>(text: &str) -> Sql<T> {
@@ -667,8 +764,8 @@ impl Store {
                 };
                 tx.execute(
                     "INSERT INTO messages
-                       (message_id, channel_id, bot_id, sent_at, text, length, state, command_id, ended_seq)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                       (message_id, channel_id, bot_id, sent_at, text, length, state, command_id, ended_seq, failure)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                     params![
                         message.message_id.0,
                         channel.channel_id.0,
@@ -678,7 +775,8 @@ impl Store {
                         message.text.chars().count() as i64,
                         state,
                         message.command_id.as_ref().map(|c| &c.0),
-                        signed(seed.seq)
+                        signed(seed.seq),
+                        message.failure.as_ref().map(word).transpose()?
                     ],
                 )?;
             }

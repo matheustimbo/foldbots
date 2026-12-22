@@ -15,9 +15,10 @@
 
 use client_contract::{
     Approval, Author, AwayKind, AwayNotice, Bot, BotActivity, BotColor, BotRequest, Channel, Cheek,
-    Command, CommandEnvelope, CommandRejection, Decision, Event, EventEnvelope, Eyes, Look,
-    Message, MessageState, Mouth, Refusal, Reply, ReplyEnvelope, RequestAnswer, RequestDetail,
-    RequestReply, Resolution, Shape, SuspendReason, TaskState, Temperament,
+    Command, CommandEnvelope, CommandRejection, Decision, Event, EventEnvelope, Eyes,
+    FailureReason, Look, Message, MessageState, Mouth, Refusal, Reply, ReplyEnvelope,
+    RequestAnswer, RequestDetail, RequestKind, RequestReply, RequestSummary, Resolution, Shape,
+    SuspendReason, TaskState, Temperament,
 };
 use serde_json::{Map, Value};
 
@@ -37,6 +38,8 @@ pub fn command(envelope: &CommandEnvelope) -> String {
         Command::ReadState => "readState".into(),
         Command::ReadRequest(_) => "readRequest".into(),
         Command::DismissAway(_) => "dismissAway".into(),
+        Command::Ping => "ping".into(),
+        Command::ReadEndedRequests(_) => "readEndedRequests".into(),
         Command::Unknown(raw) => unknown(raw, "type"),
     }
 }
@@ -53,7 +56,7 @@ pub fn event(envelope: &EventEnvelope) -> String {
         Event::MessageCreated(created) => format!("messageCreated {}", message(&created.message)),
         Event::MessageAppended(_) => "messageAppended".into(),
         Event::MessageFinished(_) => "messageFinished".into(),
-        Event::MessageFailed(_) => "messageFailed".into(),
+        Event::MessageFailed(failed) => with_failure("messageFailed", failed.reason.as_ref()),
         Event::ChannelPreviewChanged(changed) => {
             format!("channelPreviewChanged {}", author(&changed.preview.author))
         }
@@ -62,11 +65,12 @@ pub fn event(envelope: &EventEnvelope) -> String {
         Event::BotActivityChanged(changed) => {
             format!("botActivityChanged {}", activity(&changed.activity))
         }
-        Event::BotRequestOpened(_) => "botRequestOpened".into(),
+        Event::BotRequestOpened(opened) => with_kind("botRequestOpened", &opened.request),
         Event::BotRequestResolved(resolved) => {
             format!("botRequestResolved {}", resolution(&resolved.resolution))
         }
         Event::AwayDismissed(_) => "awayDismissed".into(),
+        Event::SpaceFullChanged(_) => "spaceFullChanged".into(),
         Event::Unknown(raw) => unknown(raw, "type"),
     }
 }
@@ -78,7 +82,7 @@ pub fn reply(envelope: &ReplyEnvelope) -> String {
             let mut words = vec!["stateRead".to_string()];
             words.extend(state.bots.iter().map(bot));
             words.extend(state.channels.iter().map(channel));
-            words.extend(state.requests.iter().map(|_| "request".to_string()));
+            words.extend(state.requests.iter().map(|r| with_kind("request", r)));
             words.push(away(state.away.as_ref()));
             words.join(" ")
         }
@@ -92,6 +96,14 @@ pub fn reply(envelope: &ReplyEnvelope) -> String {
             read.approval_token.0,
             request(&read.request)
         ),
+        Reply::EndedRequestsRead(read) => {
+            let mut words = vec!["endedRequestsRead".to_string()];
+            words.extend(read.requests.iter().map(|ended| {
+                let request = with_kind("request", &ended.request);
+                format!("{request} {}", resolution(&ended.resolution))
+            }));
+            words.join(" ")
+        }
         Reply::CommandAccepted(_) => "commandAccepted".into(),
         Reply::CommandRejected(rejected) => {
             format!("commandRejected {}", rejection(&rejected.reason))
@@ -208,7 +220,42 @@ fn message(message: &Message) -> String {
         MessageState::Failed => "failed".into(),
         MessageState::Unknown(value) => format!("?{}", value.as_str()),
     };
-    format!("message {} {state}", author(&message.author))
+    let words = format!("message {} {state}", author(&message.author));
+    with_failure(&words, message.failure.as_ref())
+}
+
+/// The words, and the reason after them when there is one: version 2 had none.
+fn with_failure(words: &str, reason: Option<&FailureReason>) -> String {
+    let Some(reason) = reason else {
+        return words.into();
+    };
+    let reason = match reason {
+        FailureReason::Stopped => "stopped".into(),
+        FailureReason::SpaceFull => "spaceFull".into(),
+        FailureReason::TooLong => "tooLong".into(),
+        FailureReason::Unreadable => "unreadable".into(),
+        FailureReason::Silent => "silent".into(),
+        FailureReason::ServiceRestarted => "serviceRestarted".into(),
+        FailureReason::Unknown(value) => format!("?{}", value.as_str()),
+    };
+    format!("{words} {reason}")
+}
+
+/// The words, and the request's kind after them when there is one: version 2 had none.
+fn with_kind(words: &str, request: &RequestSummary) -> String {
+    let Some(kind) = &request.kind else {
+        return words.into();
+    };
+    let kind = match kind {
+        RequestKind::RunCommand => "runCommand".into(),
+        RequestKind::ReadFiles => "readFiles".into(),
+        RequestKind::ChangeFiles => "changeFiles".into(),
+        RequestKind::AppPermission => "appPermission".into(),
+        RequestKind::AppAccess => "appAccess".into(),
+        RequestKind::Questions => "questions".into(),
+        RequestKind::Unknown(value) => format!("?{}", value.as_str()),
+    };
+    format!("{words} {kind}")
 }
 
 fn request(request: &BotRequest) -> String {

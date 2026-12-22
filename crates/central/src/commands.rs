@@ -2,7 +2,7 @@
 
 use crate::engine::{Answer, Body, Key};
 use crate::limits::Limits;
-use crate::space::{Tx, digest, json, new_id, parse};
+use crate::space::{Tx, digest, json, named, new_id, parse, word};
 use client_contract::*;
 use rusqlite::{OptionalExtension, params};
 
@@ -82,13 +82,18 @@ pub(crate) fn answer(
     let known = before.is_some();
     let read = matches!(
         command,
-        Command::Hello(_) | Command::ReadState | Command::ReadMessages(_) | Command::ReadRequest(_)
+        Command::Hello(_)
+            | Command::Ping
+            | Command::ReadState
+            | Command::ReadMessages(_)
+            | Command::ReadRequest(_)
+            | Command::ReadEndedRequests(_)
     );
     let reply = match before {
         _ if early => rejected(CommandRejection::HelloFirst),
         Some((digest, _)) if digest != content => rejected(CommandRejection::IdReused),
         Some((_, outcome)) if outcome == "accepted" => accepted(true),
-        Some((_, reason)) => rejected(parse(&json(&reason)?)?),
+        Some((_, reason)) => rejected(named(&reason)?),
         None => apply(tx, &client, limits, command_id, command)?,
     };
     if read || known {
@@ -123,7 +128,7 @@ fn remember(
     reply: &Reply,
 ) -> Sql<bool> {
     let outcome = match reply {
-        Reply::CommandRejected(r) => parse(&json(&r.reason)?)?,
+        Reply::CommandRejected(r) => word(&r.reason)?,
         _ => "accepted".to_owned(),
     };
     let room = tx.sql.execute(
@@ -215,9 +220,11 @@ fn apply(
                 client_id: client.clone(),
             })
         }),
+        Command::Ping => Ok(accepted(false)),
         Command::ReadState => tx.state().map(Reply::StateRead),
         Command::ReadMessages(read) => read_messages(tx, limits, read),
         Command::ReadRequest(read) => read_request(tx, client, read),
+        Command::ReadEndedRequests(read) => read_ended_requests(tx, limits, read),
         Command::PostMessage(post) => post_message(tx, limits, id, post),
         Command::MarkRead(mark) => mark_read(tx, mark),
         Command::RenameBot(rename) => rename_bot(tx, rename),
@@ -247,6 +254,21 @@ fn read_messages(tx: &Tx<'_>, limits: &Limits, read: &ReadMessages) -> Sql<Reply
         .map(Reply::MessagesRead)
 }
 
+fn read_ended_requests(tx: &Tx<'_>, limits: &Limits, read: &ReadEndedRequests) -> Sql<Reply> {
+    if !tx.has_channel(&read.channel_id)? {
+        return Ok(rejected(CommandRejection::NotFound));
+    }
+    let before = match &read.before {
+        None => None,
+        Some(request) => match tx.request_place(&read.channel_id, request)? {
+            None => return Ok(rejected(CommandRejection::NotFound)),
+            found => found,
+        },
+    };
+    tx.ended_requests(&read.channel_id, before, limits.page_ended_requests)
+        .map(Reply::EndedRequestsRead)
+}
+
 fn post_message(
     tx: &mut Tx<'_>,
     limits: &Limits,
@@ -260,7 +282,7 @@ fn post_message(
     if !post.attachments.is_empty() {
         return Ok(rejected(CommandRejection::NotFound));
     }
-    if post.text.trim().is_empty() {
+    if is_blank(&post.text) {
         return Ok(rejected(CommandRejection::Invalid));
     }
     let bots: Vec<BotId> = tx
@@ -290,6 +312,7 @@ fn post_message(
         reply_to: None,
         command_id: Some(id.clone()),
         state: MessageState::Complete,
+        failure: None,
     };
     tx.sql.execute(
         "INSERT INTO messages (message_id, channel_id, sent_at, text, length, state, command_id)
@@ -316,6 +339,7 @@ fn post_message(
     }
     tx.emit(Event::MessageCreated(MessageCreated { message }))?;
     tx.preview_changed(&post.channel_id, ord)?;
+    tx.tell_full(limits.stored_bytes)?;
     Ok(accepted(false))
 }
 
@@ -344,7 +368,7 @@ fn rename_bot(tx: &mut Tx<'_>, rename: &RenameBot) -> Sql<Reply> {
     let Some(bot) = tx.bot(&rename.bot_id)? else {
         return Ok(rejected(CommandRejection::NotFound));
     };
-    if rename.name.trim().is_empty() {
+    if is_blank(&rename.name) {
         return Ok(rejected(CommandRejection::Invalid));
     }
     if bot.name != rename.name {
@@ -480,7 +504,7 @@ fn answer_request(tx: &mut Tx<'_>, client: &ClientId, sent: &AnswerBotRequest) -
         [&request.request_id.0],
         |r| r.get(0),
     )?;
-    let key: Key = parse(&json(&key)?)?;
+    let key: Key = named(&key)?;
     end_request(
         tx,
         &request.request_id,
@@ -500,7 +524,8 @@ fn answer_request(tx: &mut Tx<'_>, client: &ClientId, sent: &AnswerBotRequest) -
     Ok(accepted(false))
 }
 
-/// Ends a request that waits, and tells every client.
+/// Ends a request that waits, and tells every client. Its summary stays, for the pages of ended
+/// requests.
 pub(crate) fn end_request(
     tx: &mut Tx<'_>,
     request_id: &BotRequestId,
@@ -508,7 +533,7 @@ pub(crate) fn end_request(
     resolution: Resolution,
 ) -> Sql<()> {
     tx.sql.execute(
-        "UPDATE requests SET request = NULL, summary = NULL, resolution = ?2 WHERE request_id = ?1",
+        "UPDATE requests SET request = NULL, resolution = ?2 WHERE request_id = ?1",
         [&request_id.0, &json(&resolution)?],
     )?;
     tx.emit(Event::BotRequestResolved(BotRequestResolved {
@@ -528,10 +553,7 @@ fn replies_fit(detail: &RequestDetail, replies: &[QuestionReply]) -> bool {
     };
     let fits = |(question, reply): (&Question, &QuestionReply)| {
         let chosen = &reply.chosen;
-        let words = reply
-            .own_words
-            .as_ref()
-            .is_some_and(|w| !w.trim().is_empty());
+        let words = reply.own_words.as_ref().is_some_and(|w| !is_blank(w));
         chosen
             .iter()
             .all(|label| question.options.iter().any(|o| o.label == *label))
@@ -607,7 +629,7 @@ mod tests {
             .seed(&Seed::empty(name("s"), Text::new("m").expect("short")))
             .expect("seeded");
         let facts = store.facts().expect("a space");
-        let tx = Tx::begin(&mut store, &facts).expect("begun");
+        let tx = Tx::begin(&mut store, &facts, false).expect("begun");
         for client in 0..50 {
             tx.sql
                 .execute(

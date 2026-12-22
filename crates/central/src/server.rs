@@ -6,11 +6,14 @@ use crate::courier::{Reports, carry};
 use crate::engine::Engine;
 use crate::limits::{Bucket, Limits, Timing};
 use crate::origin::{self, Origin};
-use crate::outbox::{CloseReason, Next, Outbox, PONGS_MAX};
+use crate::outbox::{Ending, Next, Outbox, PONGS_MAX};
 use crate::space::digest;
 use crate::store::{Store, StoreError};
 use client_contract::bounds::FRAME_BYTES_MAX;
-use client_contract::{Command, CommandEnvelope};
+use client_contract::{
+    CLIENT_KEY_MAX, CLIENT_KEY_MIN, CLIENT_KEY_PREFIX, CloseReason, Command, CommandEnvelope,
+    SUBPROTOCOL,
+};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use std::collections::HashMap;
@@ -28,15 +31,8 @@ use tokio::time::{Instant, sleep, timeout, timeout_at};
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode, header};
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
-use tokio_tungstenite::tungstenite::{Error, Message, error::ProtocolError};
+use tokio_tungstenite::tungstenite::{Bytes, Error, Message, error::ProtocolError};
 use tokio_tungstenite::{WebSocketStream, accept_hdr_async_with_config};
-
-/// The subprotocol every client offers, and the one the service answers with.
-pub const PROTOCOL: &str = "foldbots";
-/// What the offered subprotocol that carries the client's key starts with.
-pub const KEY_PREFIX: &str = "foldbots.key.";
-/// The characters of a client's key: 128 random bits in base64url take 22.
-const KEY_LENGTH: std::ops::RangeInclusive<usize> = 22..=128;
 
 /// How long the service takes over closing a connection whose client does not help.
 const CLOSE_WITHIN: Duration = Duration::from_secs(2);
@@ -144,6 +140,7 @@ pub async fn serve<E: Engine>(
     let (stop, stopped) = watch::channel(false);
     let door = Arc::new(Door {
         connections: Arc::new(Semaphore::new(shared.limits.connections)),
+        refusals: Arc::new(Semaphore::new(shared.limits.refusals)),
         by_client: Mutex::new(HashMap::new()),
         next_id: AtomicU64::new(0),
         shared: shared.clone(),
@@ -211,6 +208,8 @@ impl Central {
 /// What every connection comes through.
 struct Door {
     connections: Arc<Semaphore>,
+    /// Connections opened only to say why they are refused.
+    refusals: Arc<Semaphore>,
     /// Open connections by the hash of the client's key.
     by_client: Mutex<HashMap<[u8; 32], usize>>,
     next_id: AtomicU64,
@@ -227,24 +226,26 @@ pub(crate) struct Seat {
     _permit: OwnedSemaphorePermit,
 }
 
+/// How the door answers an upgrade request.
+enum Verdict {
+    Admitted(Seat),
+    /// Upgraded, then closed with the reason: a browser shows its page nothing of a refused
+    /// upgrade. The permit bounds how many are at it.
+    Closed(CloseReason, OwnedSemaphorePermit),
+    /// Refused over HTTP.
+    Refused(StatusCode, &'static str),
+}
+
 impl Door {
     /// Judges an upgrade request. A client is known by the key it offers, never by its address.
-    fn admit(self: &Arc<Self>, request: &Request) -> Result<Seat, (StatusCode, &'static str)> {
+    /// Whoever calls the service by another's name, or does not speak its subprotocol, is not
+    /// upgraded at all.
+    fn judge(self: &Arc<Self>, request: &Request) -> Verdict {
         // A page can make a name of its own lead here, and the browser then names that host.
         let mut hosts = request.headers().get_all(header::HOST).iter();
         let host = hosts.next().and_then(|host| host.to_str().ok());
         if !host.is_some_and(origin::is_loopback_host) || hosts.next().is_some() {
-            return Err((StatusCode::FORBIDDEN, "this host is not the service's"));
-        }
-        let mut origins = request.headers().get_all(header::ORIGIN).iter();
-        if let Some(origin) = origins.next() {
-            let known = self
-                .origins
-                .iter()
-                .any(|o| o.as_str().as_bytes() == origin.as_bytes());
-            if !known || origins.next().is_some() {
-                return Err((StatusCode::FORBIDDEN, "this origin may not connect"));
-            }
+            return Verdict::Refused(StatusCode::FORBIDDEN, "this host is not the service's");
         }
         let offered = request
             .headers()
@@ -255,38 +256,62 @@ impl Door {
             .map(str::trim);
         let (mut speaks, mut key) = (false, None);
         for protocol in offered {
-            speaks |= protocol == PROTOCOL;
-            key = key.or(protocol.strip_prefix(KEY_PREFIX));
+            speaks |= protocol == SUBPROTOCOL;
+            key = key.or(protocol.strip_prefix(CLIENT_KEY_PREFIX));
         }
         let base64url = |k: &&str| {
-            KEY_LENGTH.contains(&k.len())
+            (CLIENT_KEY_MIN..=CLIENT_KEY_MAX).contains(&k.len())
                 && k.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         };
         let Some(key) = key.filter(base64url).filter(|_| speaks) else {
-            return Err((
+            return Verdict::Refused(
                 StatusCode::BAD_REQUEST,
                 "offer the subprotocols foldbots and foldbots.key.<22 to 128 characters of base64url>",
-            ));
+            );
         };
-        let full = (StatusCode::SERVICE_UNAVAILABLE, "too many connections");
-        let permit = self
-            .connections
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| full)?;
-        let key_hash = digest(key.as_bytes());
+        let mut origins = request.headers().get_all(header::ORIGIN).iter();
+        if let Some(origin) = origins.next() {
+            let known = self
+                .origins
+                .iter()
+                .any(|o| o.as_str().as_bytes() == origin.as_bytes());
+            if !known || origins.next().is_some() {
+                return self.turn_away(CloseReason::OriginRefused);
+            }
+        }
+        match self.seat(digest(key.as_bytes())) {
+            Some(seat) => Verdict::Admitted(seat),
+            None => self.turn_away(CloseReason::TooManyConnections),
+        }
+    }
+
+    fn turn_away(&self, why: CloseReason) -> Verdict {
+        if let Ok(permit) = self.refusals.clone().try_acquire_owned() {
+            return Verdict::Closed(why, permit);
+        }
+        match why {
+            CloseReason::OriginRefused => {
+                Verdict::Refused(StatusCode::FORBIDDEN, "this origin may not connect")
+            }
+            _ => Verdict::Refused(StatusCode::SERVICE_UNAVAILABLE, "too many connections"),
+        }
+    }
+
+    /// A place for one more connection of the client with this key, when there is one.
+    fn seat(self: &Arc<Self>, key_hash: [u8; 32]) -> Option<Seat> {
+        let permit = self.connections.clone().try_acquire_owned().ok()?;
         let mut by_client = self
             .by_client
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let open = by_client.entry(key_hash).or_default();
         if *open >= self.shared.limits.connections_per_client {
-            return Err(full);
+            return None;
         }
         *open += 1;
         drop(by_client);
-        Ok(Seat {
+        Some(Seat {
             door: self.clone(),
             key_hash,
             _permit: permit,
@@ -352,21 +377,21 @@ async fn connection(stream: TcpStream, door: Arc<Door>, slot: OwnedSemaphorePerm
     let mut stopped = door.stopped.clone();
     // A refused write is an error the write itself reports.
     stream.set_nodelay(true).ok();
-    let mut seat = None;
+    let mut verdict = None;
     #[allow(clippy::result_large_err)] // The type is the WebSocket library's.
-    let judge = |request: &Request, mut response: Response| match door.admit(request) {
-        Ok(admitted) => {
-            seat = Some(admitted);
-            response.headers_mut().insert(
-                header::SEC_WEBSOCKET_PROTOCOL,
-                HeaderValue::from_static(PROTOCOL),
-            );
-            Ok(response)
-        }
-        Err((status, why)) => {
+    let judge = |request: &Request, mut response: Response| match door.judge(request) {
+        Verdict::Refused(status, why) => {
             let mut refusal = ErrorResponse::new(Some(why.to_owned()));
             *refusal.status_mut() = status;
             Err(refusal)
+        }
+        upgraded => {
+            verdict = Some(upgraded);
+            response.headers_mut().insert(
+                header::SEC_WEBSOCKET_PROTOCOL,
+                HeaderValue::from_static(SUBPROTOCOL),
+            );
+            Ok(response)
         }
     };
     let config = WebSocketConfig::default()
@@ -381,8 +406,17 @@ async fn connection(stream: TcpStream, door: Arc<Door>, slot: OwnedSemaphorePerm
         _ = stopped.wait_for(|stop| *stop) => return,
     };
     drop(slot);
-    let (Ok(Ok(socket)), Some(seat)) = (upgraded, seat) else {
+    let Ok(Ok(mut socket)) = upgraded else {
         return;
+    };
+    let seat = match verdict {
+        Some(Verdict::Admitted(seat)) => seat,
+        Some(Verdict::Closed(why, _permit)) => {
+            let close = socket.send(close_frame(&Ending::Closed(why)));
+            timeout(CLOSE_WITHIN, close).await.ok();
+            return linger(socket.into_inner()).await;
+        }
+        _ => return,
     };
 
     let shared = &door.shared;
@@ -394,8 +428,8 @@ async fn connection(stream: TcpStream, door: Arc<Door>, slot: OwnedSemaphorePerm
         greeted: AtomicBool::new(false),
     });
     let (mut sink, mut frames) = socket.split();
-    let end = |why| {
-        let job = Job::End(conn.clone(), why);
+    let end = |why: Ending| {
+        let job = Job::End(conn.clone(), why.clone());
         // A closed queue means the service is stopping, and the connection with it.
         if shared.queue.push(Lane::Conn(conn.id), job).is_err() {
             conn.out.end(why);
@@ -406,26 +440,28 @@ async fn connection(stream: TcpStream, door: Arc<Door>, slot: OwnedSemaphorePerm
         let mut writing = pin!(write(&mut sink, &conn.out));
         let why = tokio::select! {
             why = &mut reading => Some(why),
-            _ = stopped.wait_for(|stop| *stop) => Some(CloseReason::GoingAway),
+            _ = stopped.wait_for(|stop| *stop) => Some(Ending::Closed(CloseReason::GoingAway)),
             () = &mut writing => None,
         };
-        match why {
-            // No one is there to answer.
-            None | Some(CloseReason::Gone) => conn.out.cut(CloseReason::Gone),
-            // The commands before what ended the connection are still answered, unless the service
-            // stops: `read_out` then ends it at once.
-            Some(_) => {}
+        let writes = why.is_some();
+        let why = why.unwrap_or(Ending::Gone);
+        // No one is there to answer. Otherwise the commands before what ended the connection are
+        // still answered, unless the service stops: `read_out` then ends it at once.
+        if why == Ending::Gone {
+            conn.out.cut(Ending::Gone);
         }
-        end(why.unwrap_or(CloseReason::Gone));
+        end(why);
         // However long the core takes to answer those, the client then has this long to read.
         let read_out = async {
             tokio::select! {
                 () = conn.out.ended() => {}
-                _ = stopped.wait_for(|stop| *stop) => conn.out.end(CloseReason::GoingAway),
+                _ = stopped.wait_for(|stop| *stop) => {
+                    conn.out.end(Ending::Closed(CloseReason::GoingAway));
+                }
             }
             sleep(CLOSE_WITHIN).await;
         };
-        if why.is_some() {
+        if writes {
             tokio::select! {
                 () = writing => {}
                 () = read_out => {}
@@ -446,24 +482,46 @@ async fn linger(mut stream: TcpStream) {
     timeout(CLOSE_WITHIN, drain).await.ok();
 }
 
-/// Reads commands and queues them, until the connection ends. Says why it did.
+/// Reads commands and queues them, until the connection ends. Says why it did. A client that sends
+/// nothing for long is asked whether it is there, once, and then given up.
 async fn read(
     frames: &mut SplitStream<Socket>,
     conn: &Arc<Conn>,
     door: &Door,
     deadline: Instant,
-) -> CloseReason {
+) -> Ending {
     let shared = &door.shared;
+    let Timing {
+        ping_after,
+        give_up_after,
+        ..
+    } = shared.timing;
     let mut bucket = Bucket::new(shared.limits.frames_per_second);
     let mut said_hello = false;
+    // When the service last began to wait for a frame, and whether it sent a ping since.
+    let mut quiet = (Instant::now(), false);
     loop {
         let next = if conn.greeted.load(Ordering::Relaxed) {
-            frames.next().await
+            let (since, pinged) = quiet;
+            let patience = if pinged {
+                ping_after + give_up_after
+            } else {
+                ping_after
+            };
+            match timeout_at(since + patience, frames.next()).await {
+                Ok(next) => next,
+                Err(_) if pinged => return Ending::Closed(CloseReason::Silent),
+                Err(_) => {
+                    conn.out.ping();
+                    quiet.1 = true;
+                    continue;
+                }
+            }
         } else {
             match timeout_at(deadline, frames.next()).await {
                 Ok(next) => next,
                 Err(_) if conn.greeted.load(Ordering::Relaxed) => continue,
-                Err(_) => return CloseReason::HelloTimeout,
+                Err(_) => return Ending::Closed(CloseReason::HelloTimeout),
             }
         };
         let (text, size) = match next {
@@ -477,14 +535,14 @@ async fn read(
             }
             Some(Ok(Message::Pong(_))) => (None, 0),
             Some(Ok(Message::Binary(_) | Message::Frame(_))) => {
-                return CloseReason::UndecodableFrame;
+                return Ending::Closed(CloseReason::UndecodableFrame);
             }
-            Some(Ok(Message::Close(_))) | None => return CloseReason::Gone,
+            Some(Ok(Message::Close(_))) | None => return Ending::Gone,
             Some(Err(e)) => return broken(&e),
         };
         if let Some(text) = text {
             let Ok(envelope) = CommandEnvelope::from_text(&text) else {
-                return CloseReason::UndecodableFrame;
+                return Ending::Closed(CloseReason::UndecodableFrame);
             };
             drop(text);
             let first_hello = !said_hello && matches!(envelope.command, Command::Hello(_));
@@ -492,6 +550,7 @@ async fn read(
             queue(conn, door, envelope, first_hello);
         }
         sleep(bucket.take(1.0 + size as f64 / 65_536.0)).await;
+        quiet = (Instant::now(), false);
     }
 }
 
@@ -512,12 +571,22 @@ fn queue(conn: &Arc<Conn>, door: &Door, envelope: CommandEnvelope, first_hello: 
 
 /// What a read error means. One the peer's frames caused is a frame no one can decode; any
 /// other means the connection broke.
-fn broken(error: &Error) -> CloseReason {
+fn broken(error: &Error) -> Ending {
     match error {
-        Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => CloseReason::Gone,
-        Error::Capacity(_) | Error::Utf8(_) | Error::Protocol(_) => CloseReason::UndecodableFrame,
-        _ => CloseReason::Gone,
+        Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => Ending::Gone,
+        Error::Capacity(_) | Error::Utf8(_) | Error::Protocol(_) => {
+            Ending::Closed(CloseReason::UndecodableFrame)
+        }
+        _ => Ending::Gone,
     }
+}
+
+fn close_frame(ending: &Ending) -> Message {
+    let (code, reason) = ending.frame();
+    Message::Close(Some(CloseFrame {
+        code: code.into(),
+        reason: reason.into(),
+    }))
 }
 
 /// Writes what waits for the connection, then its close frame.
@@ -528,14 +597,12 @@ async fn write(sink: &mut SplitSink<Socket, Message>, out: &Outbox) {
         let (cost, message) = match out.next().await {
             Next::Frame(frame) => (frame.len(), Some(Message::Text(frame))),
             Next::Pong(cost) => (cost, None),
+            Next::Ping(cost) => (cost, Some(Message::Ping(Bytes::new()))),
             Next::Close(why) => {
-                let (code, reason) = why.code();
-                let close = Message::Close(Some(CloseFrame {
-                    code: code.into(),
-                    reason: reason.into(),
-                }));
                 // The client may be gone, or not reading: it learns the reason if it can.
-                timeout(CLOSE_WITHIN, sink.send(close)).await.ok();
+                timeout(CLOSE_WITHIN, sink.send(close_frame(&why)))
+                    .await
+                    .ok();
                 out.written(held);
                 return;
             }

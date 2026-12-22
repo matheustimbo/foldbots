@@ -18,6 +18,8 @@ String describeCommand(CommandEnvelope envelope) => switch (envelope.command) {
   CommandReadState() => 'readState',
   ReadRequest() => 'readRequest',
   DismissAway() => 'dismissAway',
+  CommandPing() => 'ping',
+  ReadEndedRequests() => 'readEndedRequests',
   CommandUnknown(:final raw) => _unknown(raw, 'type'),
 };
 
@@ -29,17 +31,18 @@ String describeEvent(EventEnvelope envelope) => switch (envelope.event) {
   MessageCreated(:final message) => 'messageCreated ${_message(message)}',
   MessageAppended() => 'messageAppended',
   MessageFinished() => 'messageFinished',
-  MessageFailed() => 'messageFailed',
+  MessageFailed(:final reason) => _withFailure('messageFailed', reason),
   ChannelPreviewChanged(:final preview) =>
     'channelPreviewChanged ${_author(preview.author)}',
   UnreadChanged() => 'unreadChanged',
   BotChanged(:final bot) => 'botChanged ${_bot(bot)}',
   BotActivityChanged(:final activity) =>
     'botActivityChanged ${_activity(activity)}',
-  BotRequestOpened() => 'botRequestOpened',
+  BotRequestOpened(:final request) => _withKind('botRequestOpened', request),
   BotRequestResolved(:final resolution) =>
     'botRequestResolved ${_resolution(resolution)}',
   AwayDismissed() => 'awayDismissed',
+  SpaceFullChanged() => 'spaceFullChanged',
   EventUnknown(:final raw) => _unknown(raw, 'type'),
 };
 
@@ -49,18 +52,50 @@ String describeReply(ReplyEnvelope envelope) => switch (envelope.reply) {
     'stateRead',
     ...bots.map(_bot),
     ...channels.map(_channel),
-    ...requests.map((_) => 'request'),
+    ...requests.map((r) => _withKind('request', r)),
     _away(away),
   ].join(' '),
   MessagesRead(:final messages) => [
     'messagesRead',
     ...messages.map(_message),
   ].join(' '),
-  RequestRead(:final approvalToken, :final request) => 'requestRead ${approvalToken.value} ${_request(request)}',
+  EndedRequestsRead(:final requests) => [
+    'endedRequestsRead',
+    ...requests.map(
+      (r) => '${_withKind('request', r.request)} ${_resolution(r.resolution)}',
+    ),
+  ].join(' '),
+  RequestRead(:final approvalToken, :final request) =>
+    'requestRead ${approvalToken.value} ${_request(request)}',
   CommandAccepted() => 'commandAccepted',
   CommandRejected(:final reason) => 'commandRejected ${_rejection(reason)}',
   ReplyUnknown(:final raw) => _unknown(raw, 'type'),
 };
+
+// The words, and the reason after them when there is one: version 2 had none.
+String _withFailure(String words, FailureReason? reason) => switch (reason) {
+  null => words,
+  FailureReasonKnown.stopped => '$words stopped',
+  FailureReasonKnown.spaceFull => '$words spaceFull',
+  FailureReasonKnown.tooLong => '$words tooLong',
+  FailureReasonKnown.unreadable => '$words unreadable',
+  FailureReasonKnown.silent => '$words silent',
+  FailureReasonKnown.serviceRestarted => '$words serviceRestarted',
+  FailureReasonUnknown(:final raw) => '$words ?$raw',
+};
+
+// The words, and the request's kind after them when there is one: version 2 had none.
+String _withKind(String words, RequestSummary request) =>
+    switch (request.kind) {
+      null => words,
+      RequestKindKnown.runCommand => '$words runCommand',
+      RequestKindKnown.readFiles => '$words readFiles',
+      RequestKindKnown.changeFiles => '$words changeFiles',
+      RequestKindKnown.appPermission => '$words appPermission',
+      RequestKindKnown.appAccess => '$words appAccess',
+      RequestKindKnown.questions => '$words questions',
+      RequestKindUnknown(:final raw) => '$words ?$raw',
+    };
 
 String _bot(Bot bot) => 'bot ${_look(bot.look)} ${_activity(bot.activity)}';
 
@@ -138,13 +173,15 @@ String _channel(Channel channel) => switch (channel.lastMessage) {
   final last => 'channel ${_author(last.author)}',
 };
 
-String _message(Message message) =>
-    'message ${_author(message.author)} ${switch (message.state) {
-      MessageStateKnown.writing => 'writing',
-      MessageStateKnown.complete => 'complete',
-      MessageStateKnown.failed => 'failed',
-      MessageStateUnknown(:final raw) => '?$raw',
-    }}';
+String _message(Message message) => _withFailure(
+  'message ${_author(message.author)} ${switch (message.state) {
+    MessageStateKnown.writing => 'writing',
+    MessageStateKnown.complete => 'complete',
+    MessageStateKnown.failed => 'failed',
+    MessageStateUnknown(:final raw) => '?$raw',
+  }}',
+  message.failure,
+);
 
 String _request(BotRequest request) => [
   'request',
@@ -189,7 +226,8 @@ String _answer(RequestAnswer answer) => switch (answer) {
 
 String _reply(RequestReply reply) => switch (reply) {
   OnceApproval(:final approvalToken) => 'approveOnce ${approvalToken.value}',
-  SessionApproval(:final approvalToken) => 'approveForSession ${approvalToken.value}',
+  SessionApproval(:final approvalToken) =>
+    'approveForSession ${approvalToken.value}',
   RequestReplyDeny() => 'deny',
   DenialNote() => 'denyWithNote',
   RequestReplyCancelTask() => 'cancelTask',

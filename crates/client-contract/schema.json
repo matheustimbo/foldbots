@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$comment": "Generated from crates/client-contract by `mise run client-contract-gen`. Do not edit.",
   "title": "FoldBots client contract",
-  "x-contract-version": 2,
+  "x-contract-version": 3,
   "x-roots": [
     "CommandEnvelope",
     "ServiceFrame",
@@ -13,6 +13,60 @@
     "maxBytes": 2097152,
     "maxDepth": 32
   },
+  "x-connection": {
+    "subprotocol": "foldbots",
+    "clientKeyPrefix": "foldbots.key.",
+    "clientKeyMin": 22,
+    "clientKeyMax": 128,
+    "pingAfterMs": 10000,
+    "giveUpAfterMs": 15000
+  },
+  "x-blank": [
+    [
+      9,
+      13
+    ],
+    [
+      32,
+      32
+    ],
+    [
+      133,
+      133
+    ],
+    [
+      160,
+      160
+    ],
+    [
+      5760,
+      5760
+    ],
+    [
+      8192,
+      8202
+    ],
+    [
+      8232,
+      8233
+    ],
+    [
+      8239,
+      8239
+    ],
+    [
+      8287,
+      8287
+    ],
+    [
+      12288,
+      12288
+    ],
+    [
+      65279,
+      65279
+    ]
+  ],
   "$defs": {
     "CommandEnvelope": {
       "type": "object",
@@ -169,6 +223,32 @@
         },
         {
           "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "ping"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "description": "Ask whether the service is still there. It answers `commandAccepted`, and does nothing\nelse. When a client sends one, and when it gives up, is on\n[`PING_AFTER_MS`](crate::PING_AFTER_MS). A service older than version 3 answers\n`unknownCommand`, which says as much: it is there."
+        },
+        {
+          "$ref": "#/$defs/ReadEndedRequests",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "readEndedRequests"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
           "additionalProperties": true,
           "description": "A kind this build does not know, sent by a newer client. Keeps every field that arrived.",
           "required": [
@@ -188,7 +268,9 @@
                   "hello",
                   "readState",
                   "readRequest",
-                  "dismissAway"
+                  "dismissAway",
+                  "ping",
+                  "readEndedRequests"
                 ]
               }
             }
@@ -643,6 +725,29 @@
       ],
       "description": "The owner saw the notice of what happened while they were away. The service marks it\ndismissed and sends `awayDismissed` to every client. A notice whose `since` differs is\nalready gone: the service answers `commandAccepted` with `alreadyApplied`."
     },
+    "ReadEndedRequests": {
+      "type": "object",
+      "properties": {
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        },
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotRequestId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent for the newest page."
+        }
+      },
+      "required": [
+        "channelId"
+      ],
+      "description": "Read a page of the requests of a channel that no longer wait, each with how it ended and its\nplace among the messages. The service answers with `endedRequestsRead`.\n\nA page holds at most [`ENDED_REQUESTS_MAX`](crate::bounds::ENDED_REQUESTS_MAX) requests.\nWithout `before`, it holds the ones opened last. With `before`, it holds those opened just\nbefore that one. A client reads the newest page with a channel's newest messages, and an older\none when it shows messages older than the first request it holds, until a page says\n`hasOlder: false`. It sends this only to a service whose `welcome` says version 3 or later."
+    },
     "ServiceFrame": {
       "description": "One frame from the service: an event of the space's history, which has a `seq`, or the reply\nto a command, which has a `commandId`. A frame with both or neither is refused.",
       "oneOf": [
@@ -876,6 +981,19 @@
           ]
         },
         {
+          "$ref": "#/$defs/SpaceFullChanged",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "spaceFullChanged"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "type": "object",
           "additionalProperties": true,
           "description": "A kind this build does not know, sent by a newer service. Keeps every field that arrived.\nThe client ignores it.",
@@ -901,7 +1019,8 @@
                   "botActivityChanged",
                   "botRequestOpened",
                   "botRequestResolved",
-                  "awayDismissed"
+                  "awayDismissed",
+                  "spaceFullChanged"
                 ]
               }
             }
@@ -1307,6 +1426,17 @@
         },
         "state": {
           "$ref": "#/$defs/MessageState"
+        },
+        "failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FailureReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the bot stopped, in a `failed` message. Absent in every other state, from a service\nolder than version 3, and in a message that failed under one."
         }
       },
       "required": [
@@ -1345,6 +1475,46 @@
         }
       ],
       "description": "Whether a message is whole."
+    },
+    "FailureReason": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "stopped",
+          "description": "The bot stopped: it failed, or its work was cut short."
+        },
+        {
+          "type": "string",
+          "const": "spaceFull",
+          "description": "The space is full: the service takes no more text from a bot."
+        },
+        {
+          "type": "string",
+          "const": "tooLong",
+          "description": "The bot wrote more in one message than the service takes."
+        },
+        {
+          "type": "string",
+          "const": "unreadable",
+          "description": "The bot wrote something that is not text, or a piece larger than the service takes."
+        },
+        {
+          "type": "string",
+          "const": "silent",
+          "description": "The bot wrote nothing more for too long."
+        },
+        {
+          "type": "string",
+          "const": "serviceRestarted",
+          "description": "The service stopped while the bot was writing, and started again."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "Why a message a bot was writing ended before it was whole. A client shows a reason it does\nnot know, and an absent one, as a message that stopped."
     },
     "MessageCreated": {
       "type": "object",
@@ -1420,6 +1590,17 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FailureReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Always sent from version 3 on. Absent from an older service."
         }
       },
       "required": [
@@ -1427,7 +1608,7 @@
         "channelId",
         "length"
       ],
-      "description": "A bot stopped writing a message before it finished. Its text stays as it was, `length` code\npoints long. A client applies it as it applies [`MessageFinished`], and marks the message\n`failed`."
+      "description": "A bot stopped writing a message before it finished. Its text stays as it was, `length` code\npoints long. A client applies it as it applies [`MessageFinished`], and marks the message\n`failed`, with the reason as its `failure`."
     },
     "MessagePreview": {
       "type": "object",
@@ -1806,11 +1987,33 @@
         "title": {
           "type": "string",
           "maxLength": 120,
-          "description": "The heading, written by the service from the request's kind, never by the bot: \"May I\nrun this command?\""
+          "description": "Version 2. The heading in English, written by the service from the request's kind, never by\nthe bot. From version 3 a client writes the heading itself, in its owner's language, from\n`kind`, and does not show this one."
         },
         "summary": {
           "$ref": "#/$defs/ClaimedSummary",
           "description": "The bot's one line, shown as the bot's: \"May I push the HEIC fix?\""
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the bot asks for. It is all a heading needs: no kind has a parameter in it. Absent\nfrom a service older than version 3."
+        },
+        "place": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestPlace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the bot asked, among the channel's messages. It never changes, however the request\nends. Absent when the service does not know it: from one older than version 3, or for a\nrequest opened under one."
         }
       },
       "required": [
@@ -1827,6 +2030,47 @@
       "type": "string",
       "maxLength": 200,
       "description": "The bot's one line about what it asks, in its own words: what the bot claims, not what the\napp or the service says."
+    },
+    "RequestKind": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "runCommand",
+            "readFiles",
+            "changeFiles",
+            "appPermission",
+            "appAccess",
+            "questions"
+          ]
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "What a request asks for: the `kind` of its [`RequestDetail`]. A client heads one it does\nnot know with words that fit every request, and the bot's own line still says what it wants."
+    },
+    "RequestPlace": {
+      "type": "object",
+      "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MessageId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Always present. The channel's newest message when the bot asked, one being written\nincluded. Null when the channel had none."
+        }
+      },
+      "required": [
+        "after"
+      ],
+      "description": "A place between the messages of a channel. Requests with the same place come in the order of\ntheir `openedAt`, and then as the service lists them."
     },
     "BotRequestOpened": {
       "type": "object",
@@ -2021,6 +2265,18 @@
       ],
       "description": "The owner saw the notice of what happened while they were away. Every client stops showing\nthe notice whose `since` this is."
     },
+    "SpaceFullChanged": {
+      "type": "object",
+      "properties": {
+        "full": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "full"
+      ],
+      "description": "The space filled up, or has room again. While it is full the service takes no text from a bot\nand no new request, so a bot may go quiet with no message that says why. What the owner\nsends is still taken. Replaces the `spaceFull` of the state."
+    },
     "ReplyEnvelope": {
       "type": "object",
       "properties": {
@@ -2123,6 +2379,19 @@
           ]
         },
         {
+          "$ref": "#/$defs/EndedRequestsRead",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "endedRequestsRead"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "type": "object",
           "additionalProperties": true,
           "description": "A kind this build does not know, sent by a newer service. Keeps every field that arrived.\nThe command it answers is answered, and was not rejected.",
@@ -2139,7 +2408,8 @@
                   "messagesRead",
                   "requestRead",
                   "commandAccepted",
-                  "commandRejected"
+                  "commandRejected",
+                  "endedRequestsRead"
                 ]
               }
             }
@@ -2373,6 +2643,13 @@
             }
           ],
           "description": "Always present. What happened while the owner was away. Null when there is nothing to\ntell."
+        },
+        "spaceFull": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "The space is full, as [`SpaceFullChanged`](crate::SpaceFullChanged) says. Absent from a\nservice older than version 3, which does not tell."
         }
       },
       "required": [
@@ -2440,7 +2717,7 @@
         "title": {
           "type": "string",
           "maxLength": 120,
-          "description": "The heading, written by the service from the kind of `detail`, never by the bot."
+          "description": "Version 2, as in [`RequestSummary`]. From version 3 a client heads the request by the kind\nof `detail`."
         },
         "summary": {
           "$ref": "#/$defs/ClaimedSummary",
@@ -2491,7 +2768,7 @@
         "approvals",
         "refusals"
       ],
-      "description": "A [Request](crate#glossary) that waits for its owner, whole.\n\nA request never changes once it is open, and its id is never used again, so an answer always\nanswers the request the owner saw. A bot whose request does not fit the contract's bounds, or\nholds a path that is not Unicode text, has it denied by the service: the service never cuts\nwhat an owner approves. It also denies a question whose options repeat a label.\n\nThe service writes `title` and every fact: a [`CommandLine`] and a [`FilePath`]. The bot\nwrites every claim: the types named `Claimed`, which a client shows as the bot's words. A\nclient shows each fact and claim whole, never cut, with every control character (U+0000 to\nU+001F, U+007F to U+009F), line or paragraph separator (U+2028, U+2029), and bidirectional\nformatting character (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) shown\nescaped, as `\\u{202E}`, so none can hide or reorder what the owner approves."
+      "description": "A [Request](crate#glossary) that waits for its owner, whole.\n\nA request never changes once it is open, and its id is never used again, so an answer always\nanswers the request the owner saw. A bot whose request does not fit the contract's bounds, or\nholds a path that is not Unicode text, has it denied by the service: the service never cuts\nwhat an owner approves. It also denies a question whose options repeat a label.\n\nThe service writes every fact: a [`CommandLine`] and a [`FilePath`]. The bot\nwrites every claim: the types named `Claimed`, which a client shows as the bot's words. A\nclient shows each fact and claim whole, never cut, with every control character (U+0000 to\nU+001F, U+007F to U+009F), line or paragraph separator (U+2028, U+2029), and bidirectional\nformatting character (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) shown\nescaped, as `\\u{202E}`, so none can hide or reorder what the owner approves."
     },
     "ClaimedReason": {
       "type": "string",
@@ -2581,7 +2858,7 @@
         {
           "type": "object",
           "additionalProperties": true,
-          "description": "A kind this build does not know. Keeps every field that arrived, and shows none of them.\nA client shows the request's title, summary, and reason, and offers only its refusals:\nnever an approval of what it cannot show.",
+          "description": "A kind this build does not know. Keeps every field that arrived, and shows none of them.\nA client shows the request's summary and reason, and offers only its refusals:\nnever an approval of what it cannot show.",
           "required": [
             "kind"
           ],
@@ -2979,12 +3256,12 @@
         {
           "type": "string",
           "const": "idReused",
-          "description": "This client used the id before, for another command."
+          "description": "This client used the id before, for another command. A service may answer a read\n(`readState`, `readMessages`, `readRequest`, `readEndedRequests`), a `ping`, or a\n`hello` whose id it saw before without saying so: it changes nothing, so there is\nnothing a repeat could do twice."
         },
         {
           "type": "string",
           "const": "invalid",
-          "description": "Anything else the command breaks: a command id that is too short, or a reply that\nmisses a required question."
+          "description": "Anything else the command breaks: a command id that is too short, a text that is\n[blank](crate::is_blank), or a reply that misses a required question."
         },
         {
           "type": "string",
@@ -3010,6 +3287,104 @@
         "reason"
       ],
       "description": "The service did not apply the command, and never will under this id, except when the reason\nis `busy`."
+    },
+    "EndedRequest": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/RequestSummary",
+          "description": "As it was while it waited."
+        },
+        "resolution": {
+          "$ref": "#/$defs/Resolution"
+        }
+      },
+      "required": [
+        "request",
+        "resolution"
+      ],
+      "description": "A request that no longer waits, and how it ended."
+    },
+    "EndedRequestsRead": {
+      "type": "object",
+      "properties": {
+        "position": {
+          "$ref": "#/$defs/Uint64",
+          "description": "As in [`MessagesRead`]: it does not set the last `seq` applied."
+        },
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        },
+        "requests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EndedRequest"
+          },
+          "maxItems": 32,
+          "description": "The one opened first comes first."
+        },
+        "hasOlder": {
+          "type": "boolean",
+          "description": "Requests opened before the first one here ended too."
+        }
+      },
+      "required": [
+        "position",
+        "channelId",
+        "requests",
+        "hasOlder"
+      ],
+      "description": "A page of a channel's requests that no longer wait, in answer to `readEndedRequests`. It holds\nthem as they are at `position`, and events apply on top as they do for a page of messages:\n`botRequestResolved` adds one.\n\nThe newest page replaces the ended requests the client holds of the channel. An older page\ngoes in front of the request it was read with, and is dropped when the client no longer holds\nthat one."
+    },
+    "CloseReason": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "undecodableFrame",
+          "description": "The client sent a frame the service cannot decode. The client must not send the same\nbytes again."
+        },
+        {
+          "type": "string",
+          "const": "unsupportedVersion",
+          "description": "The client's contract version is older than the oldest served."
+        },
+        {
+          "type": "string",
+          "const": "helloTimeout",
+          "description": "The client did not say `hello` in time."
+        },
+        {
+          "type": "string",
+          "const": "slowReader",
+          "description": "The client reads slower than the service writes, past the service's bound."
+        },
+        {
+          "type": "string",
+          "const": "goingAway",
+          "description": "The service is stopping."
+        },
+        {
+          "type": "string",
+          "const": "originRefused",
+          "description": "The page comes from an origin the service does not serve. Connecting again changes\nnothing until the service is told of the origin."
+        },
+        {
+          "type": "string",
+          "const": "tooManyConnections",
+          "description": "This client, or all of them together, hold as many connections as the service takes.\nThere is room again once one closes: a tab, say."
+        },
+        {
+          "type": "string",
+          "const": "silent",
+          "description": "Nothing arrived from the client for too long, not even the answer to a ping."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "Why the service closed a connection: the reason of the WebSocket close frame. A client\nreads a reason it does not know, and the empty one of a connection that just broke, as a\nlost connection, and connects again.\n\nOnly a connection that was opened can carry one. A browser tells a page nothing about an\nupgrade that failed, so that no page can probe the network: a service that is down, a name\nthe service does not answer to (`Host`), an upgrade it refuses with an HTTP status, and a\nnetwork that is gone are all code 1006 with no reason, and no contract can tell them apart."
     }
   }
 }

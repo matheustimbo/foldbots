@@ -14,10 +14,15 @@ pub struct Held {
     pub bots: BTreeMap<String, BotActivity>,
     pub channels: BTreeMap<String, HeldChannel>,
     /// Oldest first, with the kind of the detail once read.
-    pub requests: Vec<(String, Option<String>)>,
+    pub requests: Vec<(RequestSummary, Option<String>)>,
+    pub space_full: Option<bool>,
+    /// Pings sent, and connections given up.
+    pub liveness: (u32, u32),
     pub away: Option<(String, bool)>,
     pub commands: BTreeMap<String, String>,
     reads: BTreeMap<String, Option<String>>,
+    /// Nothing arrived since the last ping.
+    pinged: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -26,6 +31,8 @@ pub struct HeldChannel {
     pub read_up_to: Option<String>,
     pub last_message: Option<String>,
     pub page: Option<Vec<HeldMessage>>,
+    /// The requests that ended, the one opened first first.
+    pub ended: Option<Vec<EndedRequest>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +40,7 @@ pub struct HeldMessage {
     pub id: String,
     pub text: String,
     pub state: MessageState,
+    pub failure: Option<FailureReason>,
 }
 
 fn wire<T: serde::Serialize>(value: &T) -> Value {
@@ -44,18 +52,34 @@ fn message(m: &Message) -> HeldMessage {
         id: m.message_id.0.clone(),
         text: m.text.as_str().to_owned(),
         state: m.state.clone(),
+        failure: m.failure.clone(),
     }
 }
 
 impl Held {
     pub fn sent(&mut self, envelope: &CommandEnvelope) {
-        if let Command::ReadMessages(read) = &envelope.command {
-            let before = read.before.as_ref().map(|m| m.0.clone());
-            self.reads.insert(envelope.command_id.0.clone(), before);
+        let before = match &envelope.command {
+            Command::ReadMessages(read) => read.before.as_ref().map(|m| m.0.clone()),
+            Command::ReadEndedRequests(read) => read.before.as_ref().map(|r| r.0.clone()),
+            Command::Ping => {
+                self.liveness.0 += 1;
+                self.pinged = true;
+                return;
+            }
+            _ => return,
+        };
+        self.reads.insert(envelope.command_id.0.clone(), before);
+    }
+
+    /// Nothing arrives for `ms`: past the contract's bound after a ping, the client gives up.
+    pub fn silence(&mut self, ms: u64) {
+        if self.pinged && ms >= u64::from(GIVE_UP_AFTER_MS) {
+            self.liveness.1 += 1;
         }
     }
 
     pub fn take(&mut self, frame: &ServiceFrame) {
+        self.pinged = false;
         match frame {
             ServiceFrame::Reply(r) => self.reply(&r.command_id.0, &r.reply),
             ServiceFrame::Event(e) if self.position.is_some_and(|p| e.seq.0 <= p) => {
@@ -91,15 +115,13 @@ impl Held {
                             read_up_to: c.read_up_to.as_ref().map(|m| m.0.clone()),
                             last_message: c.last_message.as_ref().map(|m| m.message_id.0.clone()),
                             page: None,
+                            ended: None,
                         };
                         (c.channel_id.0.clone(), held)
                     })
                     .collect();
-                self.requests = s
-                    .requests
-                    .iter()
-                    .map(|r| (r.request_id.0.clone(), None))
-                    .collect();
+                self.requests = s.requests.iter().map(|r| (r.clone(), None)).collect();
+                self.space_full = s.space_full;
                 self.away = s.away.as_ref().map(|a| (a.since.0.clone(), a.dismissed));
                 "answered".into()
             }
@@ -107,12 +129,16 @@ impl Held {
                 self.page(id, p);
                 "answered".into()
             }
+            Reply::EndedRequestsRead(p) => {
+                self.ended_page(id, p);
+                "answered".into()
+            }
             Reply::RequestRead(r) => {
                 let kind = wire(&r.request.detail)["kind"].as_str().map(str::to_owned);
                 if let Some(held) = self
                     .requests
                     .iter_mut()
-                    .find(|(q, _)| *q == r.request.request_id.0)
+                    .find(|(q, _)| q.request_id == r.request.request_id)
                 {
                     held.1 = kind;
                 }
@@ -148,6 +174,23 @@ impl Held {
         }
     }
 
+    fn ended_page(&mut self, id: &str, read: &EndedRequestsRead) {
+        let Some(channel) = self.channels.get_mut(&read.channel_id.0) else {
+            return;
+        };
+        let page = read.requests.to_vec();
+        match (self.reads.get(id).cloned().flatten(), &mut channel.ended) {
+            (None, ended) => *ended = Some(page),
+            (Some(anchor), Some(held)) => {
+                let at = held.iter().position(|r| r.request.request_id.0 == anchor);
+                if let Some(at) = at {
+                    held.splice(..at, page);
+                }
+            }
+            (Some(_), None) => {}
+        }
+    }
+
     /// The channel an event names, or the note that the client lost an event.
     fn channel(&mut self, id: &ChannelId) -> Option<&mut HeldChannel> {
         if !self.channels.contains_key(&id.0) {
@@ -162,12 +205,19 @@ impl Held {
             .find(|m| m.id == id.0 && m.state == MessageState::Writing)
     }
 
-    fn end(&mut self, channel: &ChannelId, id: &MessageId, length: u32, state: MessageState) {
+    fn end(
+        &mut self,
+        channel: &ChannelId,
+        id: &MessageId,
+        length: u32,
+        (state, failure): (MessageState, Option<FailureReason>),
+    ) {
         let Some(m) = self.writing(channel, id) else {
             return;
         };
         if m.text.chars().count() == length as usize {
             m.state = state;
+            m.failure = failure;
         } else {
             self.stale.insert(format!("page {}", channel.0));
         }
@@ -201,11 +251,12 @@ impl Held {
                     &e.channel_id,
                     &e.message_id,
                     e.length,
-                    MessageState::Complete,
+                    (MessageState::Complete, None),
                 );
             }
             Event::MessageFailed(e) => {
-                self.end(&e.channel_id, &e.message_id, e.length, MessageState::Failed);
+                let failed = (MessageState::Failed, e.reason.clone());
+                self.end(&e.channel_id, &e.message_id, e.length, failed);
             }
             Event::ChannelPreviewChanged(e) => {
                 if let Some(channel) = self.channel(&e.channel_id) {
@@ -227,16 +278,30 @@ impl Held {
                 None => drop(self.stale.insert("state".into())),
             },
             Event::BotRequestOpened(e) => {
-                let id = &e.request.request_id.0;
-                if !self.requests.iter().any(|(q, _)| q == id) {
-                    self.requests.push((id.clone(), None));
+                let known = |(q, _): &(RequestSummary, _)| q.request_id == e.request.request_id;
+                if !self.requests.iter().any(known) {
+                    self.requests.push((e.request.clone(), None));
                 }
             }
             Event::BotRequestResolved(e) => {
-                let before = self.requests.len();
-                self.requests.retain(|(q, _)| *q != e.request_id.0);
-                if self.requests.len() == before {
+                let mut held = self.requests.iter();
+                let Some(at) = held.position(|(q, _)| q.request_id == e.request_id) else {
                     self.stale.insert("state".into());
+                    return;
+                };
+                let (request, _) = self.requests.remove(at);
+                let channel = self.channels.get_mut(&e.channel_id.0);
+                if let Some(ended) = channel.and_then(|c| c.ended.as_mut()) {
+                    let later = |r: &EndedRequest| r.request.opened_at.0 > request.opened_at.0;
+                    let at = ended.iter().position(later).unwrap_or(ended.len());
+                    let resolution = e.resolution.clone();
+                    ended.insert(
+                        at,
+                        EndedRequest {
+                            request,
+                            resolution,
+                        },
+                    );
                 }
             }
             Event::AwayDismissed(e) => {
@@ -246,7 +311,8 @@ impl Held {
                     *dismissed = true;
                 }
             }
-            other => panic!("not an event of version 2: {other:?}"),
+            Event::SpaceFullChanged(e) => self.space_full = Some(e.full),
+            other => panic!("not an event this version knows: {other:?}"),
         }
     }
 
@@ -254,7 +320,20 @@ impl Held {
     pub fn recorded(&self) -> Value {
         let page = |page: &Vec<HeldMessage>| -> Value {
             page.iter()
-                .map(|m| json!({ "messageId": m.id, "text": m.text, "state": m.state }))
+                .map(|m| json!({ "messageId": m.id, "text": m.text, "state": m.state, "failure": m.failure }))
+                .collect()
+        };
+        let ended = |ended: &Vec<EndedRequest>| -> Value {
+            ended
+                .iter()
+                .map(|r| {
+                    json!({
+                        "requestId": r.request.request_id,
+                        "kind": r.request.kind,
+                        "place": r.request.place,
+                        "resolution": wire(&r.resolution)["by"],
+                    })
+                })
                 .collect()
         };
         json!({
@@ -268,10 +347,18 @@ impl Held {
                 "readUpTo": c.read_up_to,
                 "lastMessageId": c.last_message,
                 "page": c.page.as_ref().map(page),
+                "ended": c.ended.as_ref().map(ended),
             }))).collect::<serde_json::Map<_, _>>(),
             "requests": self.requests.iter()
-                .map(|(id, detail)| json!({ "requestId": id, "detail": detail }))
+                .map(|(r, detail)| json!({
+                    "requestId": r.request_id,
+                    "kind": r.kind,
+                    "place": r.place,
+                    "detail": detail,
+                }))
                 .collect::<Vec<_>>(),
+            "spaceFull": self.space_full,
+            "liveness": { "pings": self.liveness.0, "givenUp": self.liveness.1 },
             "away": self.away.as_ref()
                 .map(|(since, dismissed)| json!({ "since": since, "dismissed": dismissed })),
             "commands": self.commands,

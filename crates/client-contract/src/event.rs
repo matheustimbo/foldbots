@@ -6,7 +6,7 @@ use crate::bounds::{
     ATTACHMENTS_MAX, AWAY_COUNTS_MAX, EMOJI_MAX, MESSAGE_TEXT_MAX, REACTIONS_MAX, SUMMARY_MAX,
 };
 use crate::command::AttachmentRef;
-use crate::message::{Message, MessagePreview};
+use crate::message::{FailureReason, Message, MessagePreview};
 use crate::open::{Member, open_enum};
 use crate::request::{RequestSummary, Resolution};
 use crate::scalar::{
@@ -65,6 +65,7 @@ pub enum Event {
     BotRequestOpened(BotRequestOpened),
     BotRequestResolved(BotRequestResolved),
     AwayDismissed(AwayDismissed),
+    SpaceFullChanged(SpaceFullChanged),
     /// A kind this build does not know, sent by a newer service. Keeps every field that arrived.
     /// The client ignores it.
     #[serde(untagged)]
@@ -263,13 +264,16 @@ pub struct MessageFinished {
 
 /// A bot stopped writing a message before it finished. Its text stays as it was, `length` code
 /// points long. A client applies it as it applies [`MessageFinished`], and marks the message
-/// `failed`.
+/// `failed`, with the reason as its `failure`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageFailed {
     pub message_id: MessageId,
     pub channel_id: ChannelId,
     pub length: u32,
+    /// Always sent from version 3 on. Absent from an older service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<FailureReason>,
 }
 
 /// A channel's newest message that is not being written changed: a message was posted whole, or
@@ -335,6 +339,15 @@ pub struct AwayDismissed {
     pub since: Timestamp,
 }
 
+/// The space filled up, or has room again. While it is full the service takes no text from a bot
+/// and no new request, so a bot may go quiet with no message that says why. What the owner
+/// sends is still taken. Replaces the `spaceFull` of the state.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceFullChanged {
+    pub full: bool,
+}
+
 impl EventEnvelope {
     /// Reads an event from its text, as a client reads one: the scan in `frame.rs`, then the types.
     pub fn from_text(text: &str) -> Result<Self, crate::FrameError> {
@@ -375,6 +388,7 @@ impl<'de> Deserialize<'de> for Event {
             "botRequestOpened" => Self::BotRequestOpened(member.known()?),
             "botRequestResolved" => Self::BotRequestResolved(member.known()?),
             "awayDismissed" => Self::AwayDismissed(member.known()?),
+            "spaceFullChanged" => Self::SpaceFullChanged(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_EVENT)?),
         })
     }

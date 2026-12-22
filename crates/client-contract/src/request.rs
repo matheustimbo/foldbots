@@ -9,7 +9,7 @@ use crate::bounds::{
 use crate::open::{Member, open_enum};
 use crate::scalar::{
     ApprovalToken, BotId, BotRequestId, ChannelId, ClaimedAction, ClaimedName, ClaimedPath,
-    ClaimedReason, ClaimedSummary, ClientId, CommandLine, FilePath, Timestamp,
+    ClaimedReason, ClaimedSummary, ClientId, CommandLine, FilePath, MessageId, Timestamp,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -25,12 +25,56 @@ pub struct RequestSummary {
     /// The channel where the bot asks. The request appears there and in the home list.
     pub channel_id: ChannelId,
     pub opened_at: Timestamp,
-    /// The heading, written by the service from the request's kind, never by the bot: "May I
-    /// run this command?"
+    /// Version 2. The heading in English, written by the service from the request's kind, never by
+    /// the bot. From version 3 a client writes the heading itself, in its owner's language, from
+    /// `kind`, and does not show this one.
     pub title: Text<REQUEST_TITLE_MAX>,
     /// The bot's one line, shown as the bot's: "May I push the HEIC fix?"
     pub summary: ClaimedSummary,
+    /// What the bot asks for. It is all a heading needs: no kind has a parameter in it. Absent
+    /// from a service older than version 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<RequestKind>,
+    /// Where the bot asked, among the channel's messages. It never changes, however the request
+    /// ends. Absent when the service does not know it: from one older than version 3, or for a
+    /// request opened under one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<RequestPlace>,
 }
+
+/// A place between the messages of a channel. Requests with the same place come in the order of
+/// their `openedAt`, and then as the service lists them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestPlace {
+    /// Always present. The channel's newest message when the bot asked, one being written
+    /// included. Null when the channel had none.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schemars(required, schema_with = "crate::scalar::nullable::<MessageId>")]
+    pub after: Option<MessageId>,
+}
+
+/// A request that no longer waits, and how it ended.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EndedRequest {
+    /// As it was while it waited.
+    pub request: RequestSummary,
+    pub resolution: Resolution,
+}
+
+open_enum!(
+    /// What a request asks for: the `kind` of its [`RequestDetail`]. A client heads one it does
+    /// not know with words that fit every request, and the bot's own line still says what it wants.
+    RequestKind {
+        RunCommand = "runCommand",
+        ReadFiles = "readFiles",
+        ChangeFiles = "changeFiles",
+        AppPermission = "appPermission",
+        AppAccess = "appAccess",
+        Questions = "questions",
+    }
+);
 
 /// A [Request](crate#glossary) that waits for its owner, whole.
 ///
@@ -39,7 +83,7 @@ pub struct RequestSummary {
 /// holds a path that is not Unicode text, has it denied by the service: the service never cuts
 /// what an owner approves. It also denies a question whose options repeat a label.
 ///
-/// The service writes `title` and every fact: a [`CommandLine`] and a [`FilePath`]. The bot
+/// The service writes every fact: a [`CommandLine`] and a [`FilePath`]. The bot
 /// writes every claim: the types named `Claimed`, which a client shows as the bot's words. A
 /// client shows each fact and claim whole, never cut, with every control character (U+0000 to
 /// U+001F, U+007F to U+009F), line or paragraph separator (U+2028, U+2029), and bidirectional
@@ -54,7 +98,8 @@ pub struct BotRequest {
     pub opened_at: Timestamp,
     /// The name of the machine the bot works on, as the service knows it.
     pub machine: Text<NAME_MAX>,
-    /// The heading, written by the service from the kind of `detail`, never by the bot.
+    /// Version 2, as in [`RequestSummary`]. From version 3 a client heads the request by the kind
+    /// of `detail`.
     pub title: Text<REQUEST_TITLE_MAX>,
     /// The bot's one line, shown as the bot's.
     pub summary: ClaimedSummary,
@@ -90,10 +135,25 @@ pub enum RequestDetail {
     AppAccess(AppAccess),
     Questions(Questions),
     /// A kind this build does not know. Keeps every field that arrived, and shows none of them.
-    /// A client shows the request's title, summary, and reason, and offers only its refusals:
+    /// A client shows the request's summary and reason, and offers only its refusals:
     /// never an approval of what it cannot show.
     #[serde(untagged)]
     Unknown(Map<String, Value>),
+}
+
+impl RequestDetail {
+    /// The kind, as a summary carries it. `None` for one this build does not know.
+    pub fn kind(&self) -> Option<RequestKind> {
+        Some(match self {
+            Self::RunCommand(_) => RequestKind::RunCommand,
+            Self::ReadFiles(_) => RequestKind::ReadFiles,
+            Self::ChangeFiles(_) => RequestKind::ChangeFiles,
+            Self::AppPermission(_) => RequestKind::AppPermission,
+            Self::AppAccess(_) => RequestKind::AppAccess,
+            Self::Questions(_) => RequestKind::Questions,
+            Self::Unknown(_) => return None,
+        })
+    }
 }
 
 /// Run a command line.

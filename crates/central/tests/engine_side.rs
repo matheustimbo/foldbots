@@ -23,6 +23,26 @@ fn finished(message: &str) -> Report {
     }
 }
 
+/// The state and reason the newest message ended with, as a page says and as the event said.
+async fn how_it_ended(client: &mut Client) -> (MessageState, Option<FailureReason>) {
+    let message = last_message(client).await;
+    let told = client.frames.iter().rev().find_map(|f| match f {
+        ServiceFrame::Event(e) => match &e.event {
+            Event::MessageFailed(f) if f.message_id == message.message_id => Some(f.reason.clone()),
+            _ => None,
+        },
+        ServiceFrame::Reply(_) => None,
+    });
+    if let Some(told) = told {
+        assert_eq!(told, message.failure);
+    }
+    (message.state, message.failure)
+}
+
+fn failed_as(reason: FailureReason) -> (MessageState, Option<FailureReason>) {
+    (MessageState::Failed, Some(reason))
+}
+
 async fn last_message(client: &mut Client) -> Message {
     let page = client.page("ch_bento", None).await;
     page.messages.last().expect("a message").clone()
@@ -121,7 +141,8 @@ async fn a_text_longer_than_a_message_goes_on_in_the_next_one() {
     let too_long = "x".repeat(3 * MESSAGE_TEXT_MAX + 1);
     let refused = world.report(piece_of("b", 0, too_long.as_str())).await;
     assert_eq!(refused, Err(Refused::Unshowable));
-    assert_eq!(last_message(&mut client).await.state, MessageState::Failed);
+    let ended = how_it_ended(&mut client).await;
+    assert_eq!(ended, failed_as(FailureReason::TooLong));
     let late = world.report(finished("b")).await;
     assert_eq!(late, Err(Refused::Ended));
 }
@@ -141,6 +162,9 @@ async fn a_restart_ends_what_was_being_written_and_pauses_the_bot() {
     let states: Vec<_> = page.messages.iter().map(|m| m.state.clone()).collect();
     use MessageState::{Complete, Failed};
     assert_eq!(states, [Complete, Failed, Complete]);
+    let reasons: Vec<_> = page.messages.iter().map(|m| m.failure.clone()).collect();
+    let restarted = Some(FailureReason::ServiceRestarted);
+    assert_eq!(reasons, [None, restarted, None]);
     assert_eq!(page.messages[1].text.as_str(), "Half a");
     let state = client.state().await;
     assert_eq!(state.bots[0].activity, BotActivity::Paused);
@@ -169,6 +193,18 @@ async fn a_bot_that_goes_silent_in_a_message_fails_it() {
         _ => None,
     });
     assert_eq!(length.await, 12);
+    let ended = how_it_ended(&mut client).await;
+    assert_eq!(ended, failed_as(FailureReason::Silent));
+}
+
+#[tokio::test]
+async fn a_bot_that_stops_in_a_message_fails_it() {
+    let world = World::new().await;
+    let mut client = world.client("web").await;
+    world.wrote("a", 0, "Let me").await;
+    world.report(failed("a")).await.expect("taken");
+    let ended = how_it_ended(&mut client).await;
+    assert_eq!(ended, failed_as(FailureReason::Stopped));
 }
 
 #[tokio::test]
@@ -237,6 +273,7 @@ async fn a_bot_that_writes_without_end_fills_the_space_and_no_more() {
     };
     let mut world = World::with(seed(), limits, Timing::default()).await;
     let mut client = world.client("web").await;
+    assert_eq!(client.state().await.space_full, Some(false));
     world.asks(push_request("before")).await;
     let piece = "x".repeat(MESSAGE_TEXT_MAX);
     world.wrote("open", 0, "Let me").await;
@@ -253,14 +290,22 @@ async fn a_bot_that_writes_without_end_fills_the_space_and_no_more() {
     assert_eq!(why, Refused::Full);
     println!("full after {count} messages of {MESSAGE_TEXT_MAX} characters");
 
+    // Every client hears of it once, before anything was refused for it.
+    let told = client.event(|e| match e {
+        Event::SpaceFullChanged(c) => Some(c.full),
+        _ => None,
+    });
+    assert!(told.await);
+    assert_eq!(client.state().await.space_full, Some(true));
+
     // The message that was being written ends as failed, and what it had stays.
     let more = world.report(piece_of("open", 6, " think")).await;
     assert_eq!(more, Err(Refused::Full));
     let failed = client.event(|e| match e {
-        Event::MessageFailed(f) => Some(f.length),
+        Event::MessageFailed(f) => Some((f.length, f.reason.clone())),
         _ => None,
     });
-    assert_eq!(failed.await, 6);
+    assert_eq!(failed.await, (6, Some(FailureReason::SpaceFull)));
     assert_eq!(world.report(finished("open")).await, Err(Refused::Ended));
     let ask = Report::Asked(Box::new(push_request("after")));
     assert_eq!(world.report(ask).await, Err(Refused::Full));
@@ -283,6 +328,36 @@ async fn a_bot_that_writes_without_end_fills_the_space_and_no_more() {
     world.limits.stored_bytes = 2 * most;
     world.start().await;
     world.wrote("later", 0, "Room again").await;
+    let mut client = world.client("web").await;
+    assert_eq!(client.state().await.space_full, Some(false));
+}
+
+/// What the owner writes is not held to the bound, and fills the space like anything else.
+#[tokio::test]
+async fn an_owner_who_fills_the_space_is_told_and_still_heard() {
+    let limits = Limits {
+        stored_bytes: 1 << 20,
+        ..Limits::default()
+    };
+    let world = World::with(seed(), limits, Timing::default()).await;
+    let mut client = world.client("web").await;
+    let long = "x".repeat(MESSAGE_TEXT_MAX);
+    let mut posts = 0;
+    let told = |frame: &ServiceFrame| match frame {
+        ServiceFrame::Event(e) => {
+            e.event == Event::SpaceFullChanged(SpaceFullChanged { full: true })
+        }
+        ServiceFrame::Reply(_) => false,
+    };
+    while !client.frames.iter().any(told) {
+        assert_eq!(client.ask(post("ch_bento", &long)).await, ACCEPTED);
+        posts += 1;
+        assert!(posts < 100, "it never filled");
+    }
+    assert_eq!(client.ask(post("ch_bento", &long)).await, ACCEPTED);
+    let refused = world.report(piece_of("a", 0, "Let me")).await;
+    assert_eq!(refused, Err(Refused::Full));
+    assert_eq!(client.frames.iter().filter(|f| told(f)).count(), 1);
 }
 
 #[tokio::test]
@@ -342,8 +417,9 @@ async fn text_no_client_could_read_fails_its_message_and_none_sees_it() {
         let page = client.page("ch_bento", None).await;
         assert_eq!(page.messages.len(), before + 1);
         let message = page.messages.last().expect("a message");
-        assert_eq!(message.state, MessageState::Failed);
         assert_eq!(message.text.as_str(), "good");
+        let ended = how_it_ended(&mut client).await;
+        assert_eq!(ended, failed_as(FailureReason::Unreadable));
     }
 }
 

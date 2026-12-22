@@ -4,13 +4,50 @@
 import 'dart:convert';
 
 /// The version of the contract this code was generated from.
-const contractVersion = 2;
+const contractVersion = 3;
 
 /// The most bytes one frame takes, as UTF-8 JSON text. Refuse a longer frame before parsing it.
 const frameMaxBytes = 2097152;
 
 /// The most levels of objects and arrays one frame nests, the envelope included.
 const frameMaxDepth = 32;
+
+/// The WebSocket subprotocol every client offers, and the one the service answers with.
+const subprotocol = 'foldbots';
+
+/// What the offered subprotocol that carries the client's key starts with.
+const clientKeyPrefix = 'foldbots.key.';
+
+/// The least characters of a client's key.
+const clientKeyMin = 22;
+
+/// The most characters of a client's key.
+const clientKeyMax = 128;
+
+/// How long a client hears nothing before it sends a ping, in milliseconds.
+const pingAfterMs = 10000;
+
+/// How long a client then still waits for a frame before it gives the connection up, in milliseconds.
+const giveUpAfterMs = 15000;
+
+const _blank = [
+  (0x0009, 0x000d),
+  (0x0020, 0x0020),
+  (0x0085, 0x0085),
+  (0x00a0, 0x00a0),
+  (0x1680, 0x1680),
+  (0x2000, 0x200a),
+  (0x2028, 0x2029),
+  (0x202f, 0x202f),
+  (0x205f, 0x205f),
+  (0x3000, 0x3000),
+  (0xfeff, 0xfeff),
+];
+
+/// Whether a text holds nothing but the characters the contract calls blank. The empty text is blank. A language's own `trim` takes other characters: do not use it for this.
+bool isBlank(String text) => text.codeUnits.every(
+  (c) => _blank.any((range) => range.$1 <= c && c <= range.$2),
+);
 
 /// The input is not a valid value of the contract. [at] is the path to the bad part.
 final class ContractDecodeError implements Exception {
@@ -406,6 +443,8 @@ sealed class Command {
       'readState' => CommandReadState.fromJson(o, at),
       'readRequest' => ReadRequest.fromJson(o, at),
       'dismissAway' => DismissAway.fromJson(o, at),
+      'ping' => CommandPing.fromJson(o, at),
+      'readEndedRequests' => ReadEndedRequests.fromJson(o, at),
       _ => CommandUnknown(_unknown(o, at, 16, 40000)),
     };
   }
@@ -706,6 +745,60 @@ final class DismissAway extends Command {
   Map<String, Object?> toJson() => {
     'type': 'dismissAway',
     'since': since.value,
+  };
+}
+
+/// Ask whether the service is still there. It answers `commandAccepted`, and does nothing
+/// else. When a client sends one, and when it gives up, is on
+/// [`PING_AFTER_MS`](crate::PING_AFTER_MS). A service older than version 3 answers
+/// `unknownCommand`, which says as much: it is there.
+final class CommandPing extends Command {
+  const CommandPing();
+  factory CommandPing.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'ping') {
+      _fail('$at.type', 'expected ping');
+    }
+    return CommandPing();
+  }
+  @override
+  Map<String, Object?> toJson() => {'type': 'ping'};
+}
+
+/// Read a page of the requests of a channel that no longer wait, each with how it ended and its
+/// place among the messages. The service answers with `endedRequestsRead`.
+///
+/// A page holds at most [`ENDED_REQUESTS_MAX`](crate::bounds::ENDED_REQUESTS_MAX) requests.
+/// Without `before`, it holds the ones opened last. With `before`, it holds those opened just
+/// before that one. A client reads the newest page with a channel's newest messages, and an older
+/// one when it shows messages older than the first request it holds, until a page says
+/// `hasOlder: false`. It sends this only to a service whose `welcome` says version 3 or later.
+final class ReadEndedRequests extends Command {
+  const ReadEndedRequests({required this.channelId, this.before});
+  final ChannelId channelId;
+
+  /// Absent for the newest page.
+  final BotRequestId? before;
+  factory ReadEndedRequests.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'readEndedRequests') {
+      _fail('$at.type', 'expected readEndedRequests');
+    }
+    return ReadEndedRequests(
+      channelId: ChannelId(
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
+      ),
+      before: switch (o['before']) {
+        null => null,
+        final v => BotRequestId(_text(v, '$at.before', 64)),
+      },
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'readEndedRequests',
+    'channelId': channelId.value,
+    if (before case final v?) 'before': v.value,
   };
 }
 
@@ -1125,6 +1218,7 @@ sealed class Event {
       'botRequestOpened' => BotRequestOpened.fromJson(o, at),
       'botRequestResolved' => BotRequestResolved.fromJson(o, at),
       'awayDismissed' => AwayDismissed.fromJson(o, at),
+      'spaceFullChanged' => SpaceFullChanged.fromJson(o, at),
       _ => EventUnknown(_unknown(o, at, 16, 40000)),
     };
   }
@@ -1440,16 +1534,20 @@ final class MessageFinished extends Event {
 
 /// A bot stopped writing a message before it finished. Its text stays as it was, `length` code
 /// points long. A client applies it as it applies [`MessageFinished`], and marks the message
-/// `failed`.
+/// `failed`, with the reason as its `failure`.
 final class MessageFailed extends Event {
   const MessageFailed({
     required this.messageId,
     required this.channelId,
     required this.length,
+    this.reason,
   });
   final MessageId messageId;
   final ChannelId channelId;
   final int length;
+
+  /// Always sent from version 3 on. Absent from an older service.
+  final FailureReason? reason;
   factory MessageFailed.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     if (_tag(o, 'type', at) != 'messageFailed') {
@@ -1463,6 +1561,10 @@ final class MessageFailed extends Event {
         _text(_need(o, 'channelId', at), '$at.channelId', 64),
       ),
       length: _int(_need(o, 'length', at), '$at.length', 0, 4294967295),
+      reason: switch (o['reason']) {
+        null => null,
+        final v => FailureReason.fromJson(v, '$at.reason'),
+      },
     );
   }
   @override
@@ -1471,6 +1573,7 @@ final class MessageFailed extends Event {
     'messageId': messageId.value,
     'channelId': channelId.value,
     'length': length,
+    if (reason case final v?) 'reason': v.toJson(),
   };
 }
 
@@ -1659,6 +1762,23 @@ final class AwayDismissed extends Event {
     'type': 'awayDismissed',
     'since': since.value,
   };
+}
+
+/// The space filled up, or has room again. While it is full the service takes no text from a bot
+/// and no new request, so a bot may go quiet with no message that says why. What the owner
+/// sends is still taken. Replaces the `spaceFull` of the state.
+final class SpaceFullChanged extends Event {
+  const SpaceFullChanged({required this.full});
+  final bool full;
+  factory SpaceFullChanged.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'spaceFullChanged') {
+      _fail('$at.type', 'expected spaceFullChanged');
+    }
+    return SpaceFullChanged(full: _bool(_need(o, 'full', at), '$at.full'));
+  }
+  @override
+  Map<String, Object?> toJson() => {'type': 'spaceFullChanged', 'full': full};
 }
 
 /// Who wrote a message.
@@ -1869,6 +1989,7 @@ final class Message {
     this.replyTo,
     this.commandId,
     required this.state,
+    this.failure,
   });
   final MessageId messageId;
   final ChannelId channelId;
@@ -1888,6 +2009,10 @@ final class Message {
   /// posted from a client, so the client that sent it can replace its own echo.
   final CommandId? commandId;
   final MessageState state;
+
+  /// Why the bot stopped, in a `failed` message. Absent in every other state, from a service
+  /// older than version 3, and in a message that failed under one.
+  final FailureReason? failure;
   factory Message.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     return Message(
@@ -1919,6 +2044,10 @@ final class Message {
         final v => CommandId(_text(v, '$at.commandId', 64)),
       },
       state: MessageState.fromJson(_need(o, 'state', at), '$at.state'),
+      failure: switch (o['failure']) {
+        null => null,
+        final v => FailureReason.fromJson(v, '$at.failure'),
+      },
     );
   }
   Map<String, Object?> toJson() => {
@@ -1931,6 +2060,7 @@ final class Message {
     if (replyTo case final v?) 'replyTo': v.value,
     if (commandId case final v?) 'commandId': v.value,
     'state': state.toJson(),
+    if (failure case final v?) 'failure': v.toJson(),
   };
 }
 
@@ -1965,6 +2095,53 @@ enum MessageStateKnown implements MessageState {
 /// A value this build does not know, sent by a newer one. Keeps the value.
 final class MessageStateUnknown implements MessageState {
   const MessageStateUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// Why a message a bot was writing ended before it was whole. A client shows a reason it does
+/// not know, and an absent one, as a message that stopped.
+sealed class FailureReason {
+  static FailureReason fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in FailureReasonKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return FailureReasonUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum FailureReasonKnown implements FailureReason {
+  /// The bot stopped: it failed, or its work was cut short.
+  stopped('stopped'),
+
+  /// The space is full: the service takes no more text from a bot.
+  spaceFull('spaceFull'),
+
+  /// The bot wrote more in one message than the service takes.
+  tooLong('tooLong'),
+
+  /// The bot wrote something that is not text, or a piece larger than the service takes.
+  unreadable('unreadable'),
+
+  /// The bot wrote nothing more for too long.
+  silent('silent'),
+
+  /// The service stopped while the bot was writing, and started again.
+  serviceRestarted('serviceRestarted');
+
+  const FailureReasonKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class FailureReasonUnknown implements FailureReason {
+  const FailureReasonUnknown(this.raw);
   final String raw;
   @override
   String toJson() => raw;
@@ -2368,6 +2545,8 @@ final class RequestSummary {
     required this.openedAt,
     required this.title,
     required this.summary,
+    this.kind,
+    this.place,
   });
   final BotRequestId requestId;
   final BotId botId;
@@ -2376,12 +2555,22 @@ final class RequestSummary {
   final ChannelId channelId;
   final Timestamp openedAt;
 
-  /// The heading, written by the service from the request's kind, never by the bot: "May I
-  /// run this command?"
+  /// Version 2. The heading in English, written by the service from the request's kind, never by
+  /// the bot. From version 3 a client writes the heading itself, in its owner's language, from
+  /// `kind`, and does not show this one.
   final String title;
 
   /// The bot's one line, shown as the bot's: "May I push the HEIC fix?"
   final ClaimedSummary summary;
+
+  /// What the bot asks for. It is all a heading needs: no kind has a parameter in it. Absent
+  /// from a service older than version 3.
+  final RequestKind? kind;
+
+  /// Where the bot asked, among the channel's messages. It never changes, however the request
+  /// ends. Absent when the service does not know it: from one older than version 3, or for a
+  /// request opened under one.
+  final RequestPlace? place;
   factory RequestSummary.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     return RequestSummary(
@@ -2405,6 +2594,14 @@ final class RequestSummary {
       summary: ClaimedSummary(
         _text(_need(o, 'summary', at), '$at.summary', 200),
       ),
+      kind: switch (o['kind']) {
+        null => null,
+        final v => RequestKind.fromJson(v, '$at.kind'),
+      },
+      place: switch (o['place']) {
+        null => null,
+        final v => RequestPlace.fromJson(v, '$at.place'),
+      },
     );
   }
   Map<String, Object?> toJson() => {
@@ -2414,12 +2611,75 @@ final class RequestSummary {
     'openedAt': openedAt.value,
     'title': title,
     'summary': summary.value,
+    if (kind case final v?) 'kind': v.toJson(),
+    if (place case final v?) 'place': v.toJson(),
   };
 }
 
 /// The bot's one line about what it asks, in its own words: what the bot claims, not what the
 /// app or the service says.
 extension type const ClaimedSummary(String value) {}
+
+/// What a request asks for: the `kind` of its [`RequestDetail`]. A client heads one it does
+/// not know with words that fit every request, and the bot's own line still says what it wants.
+sealed class RequestKind {
+  static RequestKind fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in RequestKindKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return RequestKindUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum RequestKindKnown implements RequestKind {
+  runCommand('runCommand'),
+  readFiles('readFiles'),
+  changeFiles('changeFiles'),
+  appPermission('appPermission'),
+  appAccess('appAccess'),
+  questions('questions');
+
+  const RequestKindKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class RequestKindUnknown implements RequestKind {
+  const RequestKindUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// A place between the messages of a channel. Requests with the same place come in the order of
+/// their `openedAt`, and then as the service lists them.
+final class RequestPlace {
+  const RequestPlace({required this.after});
+
+  /// Always present. The channel's newest message when the bot asked, one being written
+  /// included. Null when the channel had none.
+  final MessageId? after;
+  factory RequestPlace.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return RequestPlace(
+      after: switch (_need(o, 'after', at)) {
+        null => null,
+        final v => MessageId(_text(v, '$at.after', 64)),
+      },
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'after': switch (after) {
+      null => null,
+      final v => v.value,
+    },
+  };
+}
 
 /// Who or what ended a request, tagged by `by`. However it ended, every client removes the
 /// request from every screen, for a way it does not know too.
@@ -2626,6 +2886,7 @@ sealed class Reply {
       'requestRead' => RequestRead.fromJson(o, at),
       'commandAccepted' => CommandAccepted.fromJson(o, at),
       'commandRejected' => CommandRejected.fromJson(o, at),
+      'endedRequestsRead' => EndedRequestsRead.fromJson(o, at),
       _ => ReplyUnknown(_unknown(o, at, 16, 40000)),
     };
   }
@@ -2703,6 +2964,7 @@ final class StateRead extends Reply {
     required this.channels,
     required this.requests,
     required this.away,
+    this.spaceFull,
   });
 
   /// The `seq` of the newest event this state holds.
@@ -2721,6 +2983,10 @@ final class StateRead extends Reply {
   /// Always present. What happened while the owner was away. Null when there is nothing to
   /// tell.
   final AwayNotice? away;
+
+  /// The space is full, as [`SpaceFullChanged`](crate::SpaceFullChanged) says. Absent from a
+  /// service older than version 3, which does not tell.
+  final bool? spaceFull;
   factory StateRead.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     if (_tag(o, 'type', at) != 'stateRead') {
@@ -2758,6 +3024,10 @@ final class StateRead extends Reply {
         null => null,
         final v => AwayNotice.fromJson(v, '$at.away'),
       },
+      spaceFull: switch (o['spaceFull']) {
+        null => null,
+        final v => _bool(v, '$at.spaceFull'),
+      },
     );
   }
   @override
@@ -2773,6 +3043,7 @@ final class StateRead extends Reply {
       null => null,
       final v => v.toJson(),
     },
+    if (spaceFull case final v?) 'spaceFull': v,
   };
 }
 
@@ -2914,6 +3185,61 @@ final class CommandRejected extends Reply {
   Map<String, Object?> toJson() => {
     'type': 'commandRejected',
     'reason': reason.toJson(),
+  };
+}
+
+/// A page of a channel's requests that no longer wait, in answer to `readEndedRequests`. It holds
+/// them as they are at `position`, and events apply on top as they do for a page of messages:
+/// `botRequestResolved` adds one.
+///
+/// The newest page replaces the ended requests the client holds of the channel. An older page
+/// goes in front of the request it was read with, and is dropped when the client no longer holds
+/// that one.
+final class EndedRequestsRead extends Reply {
+  const EndedRequestsRead({
+    required this.position,
+    required this.channelId,
+    required this.requests,
+    required this.hasOlder,
+  });
+
+  /// As in [`MessagesRead`]: it does not set the last `seq` applied.
+  final BigInt position;
+  final ChannelId channelId;
+
+  /// The one opened first comes first.
+  final List<EndedRequest> requests;
+
+  /// Requests opened before the first one here ended too.
+  final bool hasOlder;
+  factory EndedRequestsRead.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'endedRequestsRead') {
+      _fail('$at.type', 'expected endedRequestsRead');
+    }
+    return EndedRequestsRead(
+      position: _u64(_need(o, 'position', at), '$at.position'),
+      channelId: ChannelId(
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
+      ),
+      requests: [
+        for (final (i0, x0) in _list(
+          _need(o, 'requests', at),
+          '$at.requests',
+          32,
+        ).indexed)
+          EndedRequest.fromJson(x0, '$at.requests[$i0]'),
+      ],
+      hasOlder: _bool(_need(o, 'hasOlder', at), '$at.hasOlder'),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'endedRequestsRead',
+    'position': position.toString(),
+    'channelId': channelId.value,
+    'requests': [for (final x0 in requests) x0.toJson()],
+    'hasOlder': hasOlder,
   };
 }
 
@@ -3104,7 +3430,7 @@ final class AwayKindUnknown implements AwayKind {
 /// holds a path that is not Unicode text, has it denied by the service: the service never cuts
 /// what an owner approves. It also denies a question whose options repeat a label.
 ///
-/// The service writes `title` and every fact: a [`CommandLine`] and a [`FilePath`]. The bot
+/// The service writes every fact: a [`CommandLine`] and a [`FilePath`]. The bot
 /// writes every claim: the types named `Claimed`, which a client shows as the bot's words. A
 /// client shows each fact and claim whole, never cut, with every control character (U+0000 to
 /// U+001F, U+007F to U+009F), line or paragraph separator (U+2028, U+2029), and bidirectional
@@ -3132,7 +3458,8 @@ final class BotRequest {
   /// The name of the machine the bot works on, as the service knows it.
   final String machine;
 
-  /// The heading, written by the service from the kind of `detail`, never by the bot.
+  /// Version 2, as in [`RequestSummary`]. From version 3 a client heads the request by the kind
+  /// of `detail`.
   final String title;
 
   /// The bot's one line, shown as the bot's.
@@ -3245,7 +3572,7 @@ sealed class RequestDetail {
 }
 
 /// A kind this build does not know. Keeps every field that arrived, and shows none of them.
-/// A client shows the request's title, summary, and reason, and offers only its refusals:
+/// A client shows the request's summary and reason, and offers only its refusals:
 /// never an approval of what it cannot show.
 final class RequestDetailUnknown extends RequestDetail {
   const RequestDetailUnknown(this.raw);
@@ -3698,11 +4025,14 @@ enum CommandRejectionKnown implements CommandRejection {
   /// `requestEnded` and `notOffered`.
   notShown('notShown'),
 
-  /// This client used the id before, for another command.
+  /// This client used the id before, for another command. A service may answer a read
+  /// (`readState`, `readMessages`, `readRequest`, `readEndedRequests`), a `ping`, or a
+  /// `hello` whose id it saw before without saying so: it changes nothing, so there is
+  /// nothing a repeat could do twice.
   idReused('idReused'),
 
-  /// Anything else the command breaks: a command id that is too short, or a reply that
-  /// misses a required question.
+  /// Anything else the command breaks: a command id that is too short, a text that is
+  /// [blank](crate::is_blank), or a reply that misses a required question.
   invalid('invalid'),
 
   /// The service cannot take it now, and recorded nothing. Send the same envelope again
@@ -3718,6 +4048,91 @@ enum CommandRejectionKnown implements CommandRejection {
 /// A value this build does not know, sent by a newer one. Keeps the value.
 final class CommandRejectionUnknown implements CommandRejection {
   const CommandRejectionUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// A request that no longer waits, and how it ended.
+final class EndedRequest {
+  const EndedRequest({required this.request, required this.resolution});
+
+  /// As it was while it waited.
+  final RequestSummary request;
+  final Resolution resolution;
+  factory EndedRequest.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return EndedRequest(
+      request: RequestSummary.fromJson(_need(o, 'request', at), '$at.request'),
+      resolution: Resolution.fromJson(
+        _need(o, 'resolution', at),
+        '$at.resolution',
+      ),
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'request': request.toJson(),
+    'resolution': resolution.toJson(),
+  };
+}
+
+/// Why the service closed a connection: the reason of the WebSocket close frame. A client
+/// reads a reason it does not know, and the empty one of a connection that just broke, as a
+/// lost connection, and connects again.
+///
+/// Only a connection that was opened can carry one. A browser tells a page nothing about an
+/// upgrade that failed, so that no page can probe the network: a service that is down, a name
+/// the service does not answer to (`Host`), an upgrade it refuses with an HTTP status, and a
+/// network that is gone are all code 1006 with no reason, and no contract can tell them apart.
+sealed class CloseReason {
+  static CloseReason fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in CloseReasonKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return CloseReasonUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum CloseReasonKnown implements CloseReason {
+  /// The client sent a frame the service cannot decode. The client must not send the same
+  /// bytes again.
+  undecodableFrame('undecodableFrame'),
+
+  /// The client's contract version is older than the oldest served.
+  unsupportedVersion('unsupportedVersion'),
+
+  /// The client did not say `hello` in time.
+  helloTimeout('helloTimeout'),
+
+  /// The client reads slower than the service writes, past the service's bound.
+  slowReader('slowReader'),
+
+  /// The service is stopping.
+  goingAway('goingAway'),
+
+  /// The page comes from an origin the service does not serve. Connecting again changes
+  /// nothing until the service is told of the origin.
+  originRefused('originRefused'),
+
+  /// This client, or all of them together, hold as many connections as the service takes.
+  /// There is room again once one closes: a tab, say.
+  tooManyConnections('tooManyConnections'),
+
+  /// Nothing arrived from the client for too long, not even the answer to a ping.
+  silent('silent');
+
+  const CloseReasonKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class CloseReasonUnknown implements CloseReason {
+  const CloseReasonUnknown(this.raw);
   final String raw;
   @override
   String toJson() => raw;

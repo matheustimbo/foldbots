@@ -52,12 +52,12 @@ async fn a_command_before_hello_is_refused_for_good_and_hello_still_works() {
 #[tokio::test]
 async fn hello_serves_version_two_and_newer_and_closes_on_an_older_one() {
     let world = World::new().await;
-    for newer in [CONTRACT_VERSION, CONTRACT_VERSION + 7] {
+    for served in [2, CONTRACT_VERSION, CONTRACT_VERSION + 7] {
         let mut client = world.stranger("web").await;
-        let Reply::Welcome(w) = client.ask(hello(newer)).await else {
+        let Reply::Welcome(w) = client.ask(hello(served)).await else {
             panic!("not welcomed");
         };
-        assert_eq!((w.contract_version, w.oldest_contract_version), (2, 2));
+        assert_eq!((w.contract_version, w.oldest_contract_version), (3, 2));
     }
     let mut old = world.stranger("old").await;
     let reply = old.ask(hello(1)).await;
@@ -379,10 +379,30 @@ async fn a_post_that_says_nothing_or_names_nothing_held_is_refused() {
         client.ask(post("ch_x", "hi")).await,
         rejected(Why::NotFound)
     );
-    for blank in ["", " \n\t\u{2003}"] {
-        let reply = client.ask(post("ch_bento", blank)).await;
-        assert_eq!(reply, rejected(Why::Invalid));
+    // The contract's own list of what is blank, in a post and in a name.
+    let cases = include_str!("../../client-contract/cases.json");
+    let cases: serde_json::Value = serde_json::from_str(cases).expect("json");
+    let (mut blank, mut said) = (0, 0);
+    for case in cases["blank"].as_array().expect("cases") {
+        let body = case["text"].as_str().expect("a text");
+        let rename = Command::RenameBot(RenameBot {
+            bot_id: lola(),
+            name: text(body),
+        });
+        let expected = match case["blank"].as_bool().expect("a verdict") {
+            true => (rejected(Why::Invalid), &mut blank),
+            false => (ACCEPTED, &mut said),
+        };
+        assert_eq!(
+            client.ask(post("ch_lola", body)).await,
+            expected.0,
+            "{case}"
+        );
+        assert_eq!(client.ask(rename).await, expected.0, "{case}");
+        *expected.1 += 1;
     }
+    assert!(blank >= 10 && said >= 10, "{blank} blank, {said} not");
+    world.hand.wait(said).await;
     let golden = include_str!("../../client-contract/golden/v2/cmd_post_message.json");
     let mut envelope = CommandEnvelope::from_text(golden).expect("golden");
     let Command::PostMessage(with_file) = &mut envelope.command else {
@@ -394,7 +414,7 @@ async fn a_post_that_says_nothing_or_names_nothing_held_is_refused() {
     let reply = client.ask(envelope.command).await;
     assert_eq!(reply, rejected(Why::NotFound));
     assert_eq!(client.page("ch_bento", None).await.messages.len(), 1);
-    assert!(world.hand.tries().is_empty());
+    assert_eq!(world.hand.taken().len(), said);
 }
 
 #[tokio::test]
@@ -816,6 +836,7 @@ async fn replies_to_questions_must_fit_the_questions() {
     let bad = [
         vec![one(&["bug"], None)],
         vec![one(&[], None), one(&[], None)],
+        vec![one(&[], Some("\u{85}\u{feff}")), one(&[], None)],
         vec![one(&["bug", "bug"], None), one(&[], None)],
         vec![one(&["desktop"], None), one(&[], None)],
         vec![one(&["bug"], Some("no words here")), one(&[], None)],
@@ -887,6 +908,126 @@ async fn a_note_reaches_the_bot_with_the_refusal() {
     assert_eq!(told.1, Answer::DenyWithNote("Ask Lola first".into()));
 }
 
+// ---------- the requests that ended ----------
+
+#[tokio::test]
+async fn an_ended_request_is_read_back_at_its_place_after_a_restart() {
+    let limits = Limits {
+        page_ended_requests: 2,
+        ..Limits::default()
+    };
+    let mut world = World::with(seed(), limits, Timing::default()).await;
+    let mut web = world.client("web").await;
+    // One before the first message, two after one being written, one that waits.
+    let elsewhere = Asked {
+        channel: ch("ch_lola"),
+        ..push_request("lola")
+    };
+    let report = Report::Asked(Box::new(elsewhere));
+    let asked = world.reports().report(&lola(), report).await;
+    asked.expect("taken");
+    world.wrote("a", 0, "Looking").await;
+    let mut summaries = vec![];
+    for name in ["one", "two", "three"] {
+        world.pass(Duration::from_secs(1));
+        world.asks(push_request(name)).await;
+        let opened = web.event(|e| match e {
+            Event::BotRequestOpened(o) if o.request.channel_id == ch("ch_bento") => {
+                Some(o.request.clone())
+            }
+            _ => None,
+        });
+        summaries.push(opened.await);
+        world.wrote("a", 7 + summaries.len() as u64 - 1, ".").await;
+    }
+    world.asks(questions("four")).await;
+    let page = web.page("ch_bento", None).await;
+    let last = page.messages.last().expect("a message").message_id.clone();
+    for summary in &summaries {
+        assert_eq!(summary.kind, Some(RequestKind::RunCommand));
+        let after = Some(last.clone());
+        assert_eq!(summary.place, Some(RequestPlace { after }));
+    }
+    // They end in another order than they were asked in.
+    let no = answer(&summaries[2].request_id, RequestReply::Deny);
+    assert_eq!(web.ask(no).await, ACCEPTED);
+    for (name, how) in [("one", Ended::Expired), ("two", Ended::Withdrawn)] {
+        let ended = Report::RequestEnded {
+            request: key(name),
+            how,
+        };
+        world.report(ended).await.expect("taken");
+    }
+    let lolas = web.state().await.requests[0].clone();
+    assert_eq!(lolas.place, Some(RequestPlace { after: None }));
+    let no = answer(&lolas.request_id, RequestReply::Deny);
+    assert_eq!(web.ask(no).await, ACCEPTED);
+
+    drop(web);
+    world.stop().await;
+    world.start().await;
+    let mut web = world.client("web").await;
+    let newest = web.ended("ch_bento", None).await;
+    let of = |page: &EndedRequestsRead| -> Vec<RequestSummary> {
+        page.requests.iter().map(|r| r.request.clone()).collect()
+    };
+    assert_eq!(
+        (of(&newest), newest.has_older),
+        (summaries[1..].to_vec(), true)
+    );
+    assert_eq!(newest.requests[0].resolution, Resolution::Withdrawn);
+    assert!(matches!(
+        newest.requests[1].resolution,
+        Resolution::Client(_)
+    ));
+    let older = web.ended("ch_bento", Some(&summaries[1].request_id)).await;
+    assert_eq!(
+        (of(&older), older.has_older),
+        (summaries[..1].to_vec(), false)
+    );
+    assert_eq!(older.requests[0].resolution, Resolution::Expired);
+    let state = web.state().await;
+    assert_eq!(state.requests.len(), 1, "the one that waits");
+    assert_eq!(state.requests[0].kind, Some(RequestKind::Questions));
+
+    let before = |request: &BotRequestId| {
+        Command::ReadEndedRequests(ReadEndedRequests {
+            channel_id: ch("ch_bento"),
+            before: Some(request.clone()),
+        })
+    };
+    // Another channel's request, and one of no one.
+    for request in [&lolas.request_id, &BotRequestId("req_x".into())] {
+        assert_eq!(web.ask(before(request)).await, rejected(Why::NotFound));
+    }
+    let nowhere = Command::ReadEndedRequests(ReadEndedRequests {
+        channel_id: ch("ch_x"),
+        before: None,
+    });
+    assert_eq!(web.ask(nowhere).await, rejected(Why::NotFound));
+}
+
+// ---------- the ping ----------
+
+#[tokio::test]
+async fn a_ping_is_answered_and_leaves_nothing_behind() {
+    let mut world = World::new().await;
+    let mut web = world.stranger("web").await;
+    let early = web.ask(Command::Ping).await;
+    assert_eq!(early, rejected(Why::HelloFirst));
+    web.hello().await;
+    let position = web.state().await.position;
+    let same = with_id("ping", Command::Ping);
+    for _ in 0..3 {
+        assert_eq!(web.ask_with(&same).await, ACCEPTED);
+    }
+    assert_eq!(web.state().await.position, position);
+    drop(web);
+    world.stop().await;
+    // The one before `hello` is remembered as every command refused then is.
+    assert_eq!(world.count("SELECT count(*) FROM commands"), 0);
+}
+
 // ---------- the notice after time away ----------
 
 #[tokio::test]
@@ -952,6 +1093,23 @@ async fn the_owner_is_told_once_what_happened_while_every_client_was_away() {
 }
 
 // ---------- what this version does not know ----------
+
+/// What a client of version 2 leans on is all still there: it reads the same commands' replies,
+/// and the heading it shows is still the service's.
+#[tokio::test]
+async fn a_version_two_client_is_served_as_before() {
+    let world = World::new().await;
+    let mut old = world.stranger("old").await;
+    assert!(matches!(old.ask(hello(2)).await, Reply::Welcome(_)));
+    world.asks(push_request("push")).await;
+    let state = old.state().await;
+    assert_eq!(state.requests[0].title.as_str(), "May I run this command?");
+    let read = old.read_request(&state.requests[0].request_id).await;
+    assert_eq!(read.request.title.as_str(), "May I run this command?");
+    let yes = answer(&read.request.request_id, approve(&read.approval_token));
+    assert_eq!(old.ask(yes).await, ACCEPTED);
+    assert_eq!(old.ask(post("ch_bento", "hi")).await, ACCEPTED);
+}
 
 #[tokio::test]
 async fn commands_of_other_versions_get_an_answer() {

@@ -19,6 +19,8 @@ const sample = {
   "x-contract-version": 7,
   "x-roots": ["Root", "Frame", "Ping", "Pong"],
   "x-frame": { maxBytes: 4096, maxDepth: 6 },
+  "x-connection": { subprotocol: "sample", clientKeyPrefix: "sample.key.", clientKeyMin: 3, clientKeyMax: 9, pingAfterMs: 100, giveUpAfterMs: 200 },
+  "x-blank": [[32, 32], [133, 133], [8192, 8202]],
   $defs: {
     Id: { type: "string", maxLength: 8 },
     Token: { type: "string", minLength: 3, maxLength: 6, pattern: "^[A-Za-z0-9_-]*$" },
@@ -152,6 +154,9 @@ const minimal = {
   },
 };
 
+// Texts and whether the sample's x-blank calls them blank.
+const blankCases = [["", true], [" ", true], ["\u0085 \u2000\u200a", true], ["\u200b", false], ["\t", false], [" a ", false], ["😀", false]];
+
 const tool = (name) => {
   try {
     execFileSync(name, ["--version"], { stdio: "pipe" });
@@ -243,6 +248,15 @@ describe("generated TypeScript", () => {
   });
 
   test("the contract version is exported", () => assert.equal(C.CONTRACT_VERSION, 7));
+
+  test("the connection's constants are exported", () => {
+    const { SUBPROTOCOL, CLIENT_KEY_PREFIX, CLIENT_KEY_MIN, CLIENT_KEY_MAX, PING_AFTER_MS, GIVE_UP_AFTER_MS } = C;
+    assert.deepEqual([SUBPROTOCOL, CLIENT_KEY_PREFIX, CLIENT_KEY_MIN, CLIENT_KEY_MAX, PING_AFTER_MS, GIVE_UP_AFTER_MS], ["sample", "sample.key.", 3, 9, 100, 200]);
+  });
+
+  test("blank is what the schema lists, not what trim takes", () => {
+    for (const [value, blank] of blankCases) assert.equal(C.isBlank(value), blank, JSON.stringify(value));
+  });
 
   test("a nullable primitive written as a type array", () => {
     assert.equal(root(full).done, false);
@@ -426,6 +440,7 @@ describe("generated Dart", () => {
       execFileSync("dart", ["pub", "get", "--offline"], { cwd: dir, stdio: "pipe" });
       // Every case is a frame's text, as the TypeScript reads it.
       const input = JSON.stringify({
+        blank: blankCases.map(([value]) => value),
         cases: Object.fromEntries(Object.entries({
           full,
           unknownColor: withField("color", "blue"),
@@ -452,6 +467,8 @@ describe("generated Dart", () => {
       const out = JSON.parse(execFileSync("dart", ["run", "bin/main.dart"], { cwd: dir, input, encoding: "utf8" }));
       assert.deepEqual(out.roundTrip, JSON.parse(JSON.stringify(full)));
       assert.equal(out.contractVersion, 7);
+      assert.deepEqual(out.connection, ["sample", "sample.key.", 3, 9, 100, 200]);
+      assert.deepEqual(out.blank, blankCases.map(([, blank]) => blank));
       assert.equal(out.size, "18446744073709551615");
       assert.equal(out.name, "n", "a field named name keeps its name in Dart");
       assert.equal(out.unknownColor, "blue");
@@ -630,6 +647,16 @@ describe("shapes the generator refuses, naming the schema path", () => {
     refuses(withField("x", { type: "object", maxProperties: 1, propertyNames: { maxLength: 1, pattern: "^a$" }, additionalProperties: { type: "boolean" } }), new RegExp(`^${point}/x/propertyNames/pattern: keyword "pattern" is not supported here`)));
   test("a missing contract version", () => refuses({ ...sample, "x-contract-version": undefined }, /^#\/x-contract-version: must be a positive integer/));
   test("a missing frame bound", () => refuses({ ...sample, "x-frame": undefined }, /^#\/x-frame: expected a schema object/));
+  test("a connection without one of its values", () =>
+    refuses({ ...sample, "x-connection": { ...sample["x-connection"], pingAfterMs: undefined } }, /^#\/x-connection\/pingAfterMs: must be an integer from 0/));
+  test("a connection with a value it does not know", () =>
+    refuses({ ...sample, "x-connection": { ...sample["x-connection"], color: 1 } }, /^#\/x-connection\/color: keyword "color" is not supported here/));
+  test("a subprotocol that is not one plain token", () =>
+    refuses({ ...sample, "x-connection": { ...sample["x-connection"], subprotocol: "a b" } }, /^#\/x-connection\/subprotocol: must be letters, digits, and dots/));
+  test("blank ranges out of order", () =>
+    refuses({ ...sample, "x-blank": [[133, 133], [32, 32]] }, /^#\/x-blank\/1: must be a \[first, last\] pair of code points, after the one before it/));
+  test("blank ranges that reach the surrogates", () =>
+    refuses({ ...sample, "x-blank": [[32, 0xd800]] }, /^#\/x-blank\/0: must be/));
   test("an unknown member without its bound", () => {
     const schema = clone(sample);
     delete schema.$defs.Shape.anyOf[3]["x-maxWeight"];

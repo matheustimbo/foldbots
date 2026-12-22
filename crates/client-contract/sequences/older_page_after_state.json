@@ -1,5 +1,5 @@
 {
-  "contractVersion": 2,
+  "contractVersion": 3,
   "about": "The newest page held, an older page asked, an event lost, the state read again, then the newest page; the older page's reply arrives last and is dropped, its anchor no longer held. An older page of what the client holds now goes in front of it.",
   "steps": [
     {
@@ -11,7 +11,7 @@
         "commandId": "hello-1-7c1e44b09a2d4f63",
         "command": {
           "type": "hello",
-          "contractVersion": 2
+          "contractVersion": 3
         }
       }
     },
@@ -22,7 +22,7 @@
         "at": "2026-12-21T07:45:00Z",
         "reply": {
           "type": "welcome",
-          "contractVersion": 2,
+          "contractVersion": 3,
           "oldestContractVersion": 2,
           "clientId": "client_web_1"
         }
@@ -87,7 +87,8 @@
             }
           ],
           "requests": [],
-          "away": null
+          "away": null,
+          "spaceFull": false
         }
       }
     },
@@ -238,7 +239,8 @@
             }
           ],
           "requests": [],
-          "away": null
+          "away": null,
+          "spaceFull": false
         }
       }
     },
@@ -364,17 +366,25 @@
           {
             "messageId": "m_0",
             "text": "Good morning",
-            "state": "complete"
+            "state": "complete",
+            "failure": null
           },
           {
             "messageId": "m_1",
             "text": "Can you fix the HEIC test?",
-            "state": "complete"
+            "state": "complete",
+            "failure": null
           }
-        ]
+        ],
+        "ended": null
       }
     },
     "requests": [],
+    "spaceFull": false,
+    "liveness": {
+      "pings": 0,
+      "givenUp": 0
+    },
     "away": null,
     "commands": {
       "hello-1-7c1e44b09a2d4f63": "answered",

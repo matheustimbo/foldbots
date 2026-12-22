@@ -1,14 +1,18 @@
 //! What one client and one bot may take of the service.
 
+use client_contract::{SERVICE_GIVE_UP_AFTER_MS, SERVICE_PING_AFTER_MS};
 use std::time::Duration;
 
 /// Every limit of the service, with the defaults the crate's docs state.
 #[derive(Clone, Debug)]
 pub struct Limits {
-    /// Connections open at once. One more is refused with HTTP 503.
+    /// Connections open at once. One more is closed with the reason `tooManyConnections`.
     pub connections: usize,
-    /// Connections open at once by one client. One more is refused with HTTP 503.
+    /// Connections open at once by one client. One more is closed with the same reason.
     pub connections_per_client: usize,
+    /// Connections being closed at once only to say why they are refused. One more is refused with
+    /// an HTTP status, which a browser does not show its page.
+    pub refusals: usize,
     /// TCP connections that have not finished their upgrade. One more is closed at once.
     pub handshakes: usize,
     /// How long a connection may take to upgrade, and then to be welcomed.
@@ -32,6 +36,8 @@ pub struct Limits {
     pub clients_known: usize,
     /// Messages in one page of history, at most the contract's `PAGE_MAX`.
     pub page_messages: usize,
+    /// Requests in one page of those that ended, at most the contract's `ENDED_REQUESTS_MAX`.
+    pub page_ended_requests: usize,
     /// The owner's messages and answers waiting for one bot's engine. A message past it is
     /// answered `busy`.
     pub deliveries_waiting: usize,
@@ -56,6 +62,7 @@ impl Default for Limits {
         Self {
             connections: 64,
             connections_per_client: 8,
+            refusals: 16,
             handshakes: 64,
             hello_within: Duration::from_secs(10),
             frames_per_second: 50,
@@ -66,6 +73,7 @@ impl Default for Limits {
             commands_remembered: 100_000,
             clients_known: 1_000,
             page_messages: client_contract::bounds::PAGE_MAX,
+            page_ended_requests: client_contract::bounds::ENDED_REQUESTS_MAX,
             deliveries_waiting: 256,
             reports_in_flight: 16,
             reports_per_second: 200,
@@ -91,6 +99,10 @@ pub struct Timing {
     pub away: Duration,
     /// How often the service looks for silent messages and commands to forget.
     pub tick: Duration,
+    /// How long the service hears nothing from a client before it sends a WebSocket ping.
+    pub ping_after: Duration,
+    /// How long it then waits for anything before it closes the connection as `silent`.
+    pub give_up_after: Duration,
     /// How long an engine may take over one delivery before the service tries again.
     pub delivery: Duration,
     /// How long the service waits after an engine failed, twice as long each time, up to 64
@@ -105,6 +117,8 @@ impl Default for Timing {
             silence: Duration::from_secs(600),
             away: Duration::from_secs(1800),
             tick: Duration::from_secs(10),
+            ping_after: Duration::from_millis(SERVICE_PING_AFTER_MS.into()),
+            give_up_after: Duration::from_millis(SERVICE_GIVE_UP_AFTER_MS.into()),
             delivery: Duration::from_secs(30),
             retry: Duration::from_millis(500),
         }

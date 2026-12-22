@@ -50,6 +50,12 @@ pub enum Command {
     ReadState,
     ReadRequest(ReadRequest),
     DismissAway(DismissAway),
+    /// Ask whether the service is still there. It answers `commandAccepted`, and does nothing
+    /// else. When a client sends one, and when it gives up, is on
+    /// [`PING_AFTER_MS`](crate::PING_AFTER_MS). A service older than version 3 answers
+    /// `unknownCommand`, which says as much: it is there.
+    Ping,
+    ReadEndedRequests(ReadEndedRequests),
     /// A kind this build does not know, sent by a newer client. Keeps every field that arrived.
     #[serde(untagged)]
     Unknown(Map<String, Value>),
@@ -167,6 +173,23 @@ pub struct ReadRequest {
     pub request_id: BotRequestId,
 }
 
+/// Read a page of the requests of a channel that no longer wait, each with how it ended and its
+/// place among the messages. The service answers with `endedRequestsRead`.
+///
+/// A page holds at most [`ENDED_REQUESTS_MAX`](crate::bounds::ENDED_REQUESTS_MAX) requests.
+/// Without `before`, it holds the ones opened last. With `before`, it holds those opened just
+/// before that one. A client reads the newest page with a channel's newest messages, and an older
+/// one when it shows messages older than the first request it holds, until a page says
+/// `hasOlder: false`. It sends this only to a service whose `welcome` says version 3 or later.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadEndedRequests {
+    pub channel_id: ChannelId,
+    /// Absent for the newest page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<BotRequestId>,
+}
+
 /// The owner saw the notice of what happened while they were away. The service marks it
 /// dismissed and sends `awayDismissed` to every client. A notice whose `since` differs is
 /// already gone: the service answers `commandAccepted` with `alreadyApplied`.
@@ -217,6 +240,8 @@ impl<'de> Deserialize<'de> for Command {
             "readState" => Self::ReadState,
             "readRequest" => Self::ReadRequest(member.known()?),
             "dismissAway" => Self::DismissAway(member.known()?),
+            "ping" => Self::Ping,
+            "readEndedRequests" => Self::ReadEndedRequests(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_COMMAND)?),
         })
     }

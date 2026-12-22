@@ -78,6 +78,47 @@ function docOf(node, where) {
   return doc;
 }
 
+// The connection's constants, each with its doc and its name in both languages.
+const CONNECTION = [
+  ["subprotocol", "The WebSocket subprotocol every client offers, and the one the service answers with."],
+  ["clientKeyPrefix", "What the offered subprotocol that carries the client's key starts with."],
+  ["clientKeyMin", "The least characters of a client's key."],
+  ["clientKeyMax", "The most characters of a client's key."],
+  ["pingAfterMs", "How long a client hears nothing before it sends a ping, in milliseconds."],
+  ["giveUpAfterMs", "How long a client then still waits for a frame before it gives the connection up, in milliseconds."],
+];
+const upperSnake = (name) => name.replace(/[A-Z]/g, (c) => `_${c}`).toUpperCase();
+
+function readConnection(node) {
+  const at = "#/x-connection";
+  only(node, at, CONNECTION.map(([name]) => name));
+  return CONNECTION.map(([name, doc]) => {
+    if (name !== "subprotocol" && name !== "clientKeyPrefix") return { name, doc, value: bound(node, name, at) };
+    const value = node[name];
+    if (typeof value !== "string" || !/^[A-Za-z0-9.]+$/.test(value)) unsupported(pointer(at, name), "must be letters, digits, and dots");
+    return { name, doc, value };
+  });
+}
+
+// The blank characters, as [first, last] ranges of code points. None is a surrogate or beyond
+// the 16-bit characters, so TypeScript and Dart test a text one UTF-16 unit at a time.
+function readBlank(ranges) {
+  if (!Array.isArray(ranges) || ranges.length === 0) unsupported("#/x-blank", "must be a list of ranges");
+  let before = -1;
+  ranges.forEach((range, i) => {
+    const [first, last] = Array.isArray(range) && range.length === 2 ? range : [];
+    const plain = Number.isInteger(first) && Number.isInteger(last) && last <= 0xffff && !(first <= 0xdfff && last >= 0xd800);
+    if (!plain || first <= before || last < first) {
+      unsupported(`#/x-blank/${i}`, "must be a [first, last] pair of code points, after the one before it, without a surrogate");
+    }
+    before = last;
+  });
+  return ranges;
+}
+
+const hex = (n) => `0x${n.toString(16).padStart(4, "0")}`;
+const BLANK_DOC = "Whether a text holds nothing but the characters the contract calls blank. The empty text is blank. A language's own `trim` takes other characters: do not use it for this.";
+
 /**
  * The model: named types, each one of
  *   { kind: "u64" } | { kind: "brand", max, min, pattern } | { kind: "enum", values: [{ value, doc }], unknownDoc, max }
@@ -88,7 +129,7 @@ function docOf(node, where) {
  *   | { k: "list", of, max } | { k: "map", of, max, keyMax }. A brand also has its `max`.
  */
 export function readSchema(schema) {
-  only(schema, "#", ["$schema", "$comment", "title", "x-contract-version", "x-roots", "x-frame", "$defs"]);
+  only(schema, "#", ["$schema", "$comment", "title", "x-contract-version", "x-roots", "x-frame", "x-connection", "x-blank", "$defs"]);
   const version = schema["x-contract-version"];
   if (!Number.isInteger(version) || version < 1) unsupported("#/x-contract-version", "must be a positive integer");
   // What every reader checks on a whole frame: its size in bytes, which the transport checks before
@@ -96,6 +137,8 @@ export function readSchema(schema) {
   const frame = schema["x-frame"];
   only(frame, "#/x-frame", ["maxBytes", "maxDepth"]);
   const limits = { maxBytes: bound(frame, "maxBytes", "#/x-frame"), maxDepth: bound(frame, "maxDepth", "#/x-frame") };
+  const connection = schema["x-connection"] === undefined ? undefined : readConnection(schema["x-connection"]);
+  const blank = schema["x-blank"] === undefined ? undefined : readBlank(schema["x-blank"]);
   const defs = schema.$defs;
   if (!isSchema(defs)) unsupported("#/$defs", "expected an object of definitions");
 
@@ -383,7 +426,7 @@ export function readSchema(schema) {
       }
     }
   }
-  return { version, limits, roots: new Set(roots), choiceOf, types };
+  return { version, limits, connection, blank, roots: new Set(roots), choiceOf, types };
 }
 
 // ---------- shared ----------
@@ -422,7 +465,7 @@ function usedHelpers(helpers, body) {
 
 // ---------- TypeScript ----------
 
-function typescript({ version, limits, roots, types }) {
+function typescript({ version, limits, connection, blank, roots, types }) {
   const kindOf = (name) => types[name].kind;
   const tsType = (t) => {
     switch (t.k) {
@@ -535,6 +578,19 @@ function typescript({ version, limits, roots, types }) {
     `export const FRAME_BYTES_MAX = ${limits.maxBytes};`,
     `/** The most levels of objects and arrays one frame nests, the envelope included. */`,
     `export const FRAME_DEPTH_MAX = ${limits.maxDepth};`,
+    ...(connection ?? []).flatMap(({ name, doc, value }) => [`/** ${doc} */`, `export const ${upperSnake(name)} = ${JSON.stringify(value)};`]),
+    ...(blank === undefined ? [] : [
+      "",
+      `const BLANK: readonly (readonly [number, number])[] = [${blank.map(([first, last]) => `[${hex(first)}, ${hex(last)}]`).join(", ")}];`,
+      `/** ${BLANK_DOC} */`,
+      `export const isBlank = (text: string): boolean => {`,
+      `  for (let i = 0; i < text.length; i++) {`,
+      `    const c = text.charCodeAt(i);`,
+      `    if (!BLANK.some(([first, last]) => first <= c && c <= last)) return false;`,
+      `  }`,
+      `  return true;`,
+      `};`,
+    ]),
     "",
     `/** The input is not a valid value of the contract. \`at\` is the path to the bad part. */`,
     `export class ContractDecodeError extends Error {`,
@@ -886,7 +942,7 @@ const dartField = (n) => (DART_FIELD_TAKEN.has(n) ? `${n}_` : n);
 const dartEnumValue = (n) => (DART_ENUM_TAKEN.has(n) ? `${n}_` : n);
 const dartStr = (s) => `'${s.replaceAll("\\", "\\\\").replaceAll("'", "\\'").replaceAll("$", "\\$")}'`;
 
-function dart({ version, limits, roots, choiceOf, types }) {
+function dart({ version, limits, connection, blank, roots, choiceOf, types }) {
   const kindOf = (name) => types[name].kind;
   const dType = (t) => {
     switch (t.k) {
@@ -987,6 +1043,13 @@ function dart({ version, limits, roots, choiceOf, types }) {
     `const frameMaxBytes = ${limits.maxBytes};`,
     `/// The most levels of objects and arrays one frame nests, the envelope included.`,
     `const frameMaxDepth = ${limits.maxDepth};`,
+    ...(connection ?? []).flatMap(({ name, doc, value }) => [`/// ${doc}`, `const ${name} = ${typeof value === "string" ? dartStr(value) : value};`]),
+    ...(blank === undefined ? [] : [
+      "",
+      `const _blank = [${blank.map(([first, last]) => `(${hex(first)}, ${hex(last)})`).join(", ")}];`,
+      `/// ${BLANK_DOC}`,
+      `bool isBlank(String text) => text.codeUnits.every((c) => _blank.any((range) => range.$1 <= c && c <= range.$2));`,
+    ]),
     "",
     `/// The input is not a valid value of the contract. [at] is the path to the bad part.`,
     `final class ContractDecodeError implements Exception {`,

@@ -4,7 +4,7 @@ use crate::admit::{Admitted, admit};
 use crate::commands::end_request;
 use crate::engine::{Asked, Denial, Ended, Key, RawText, Refused, Report};
 use crate::limits::Limits;
-use crate::space::{Tx, digest, json, new_id, parse, signed, summary};
+use crate::space::{Tx, digest, json, named, new_id, signed, summary};
 use client_contract::bounds::{MESSAGE_TEXT_MAX, OPEN_REQUESTS_MAX};
 use client_contract::*;
 use rusqlite::{OptionalExtension, params};
@@ -26,8 +26,8 @@ pub(crate) fn take(
             offset,
             text,
         } => wrote(tx, limits, bot, channel, message, *offset, text),
-        Report::Finished { message } => end_writing(tx, bot, message, MessageState::Complete),
-        Report::Failed { message } => end_writing(tx, bot, message, MessageState::Failed),
+        Report::Finished { message } => end_writing(tx, bot, message, None),
+        Report::Failed { message } => end_writing(tx, bot, message, Some(FailureReason::Stopped)),
         Report::Asked(asked) => ask(tx, limits, bot, asked),
         Report::RequestEnded { request, how } => request_ended(tx, bot, request, how),
         Report::Activity(BotActivity::Unknown(_)) => Ok(Err(Refused::Invalid)),
@@ -98,7 +98,7 @@ fn wrote(
     }
     let Some(text) = raw.text().filter(|t| t.len() <= limits.piece_bytes) else {
         if held.is_some() {
-            end_writing(tx, bot, key, MessageState::Failed)?.ok();
+            end_writing(tx, bot, key, Some(FailureReason::Unreadable))?.ok();
         }
         return Ok(Err(Refused::Unshowable));
     };
@@ -114,7 +114,7 @@ fn wrote(
     let mut rest = &text[start..];
     if !rest.is_empty() && tx.is_full(limits.stored_bytes)? {
         if held.is_some() {
-            end_writing(tx, bot, key, MessageState::Failed)?.ok();
+            end_writing(tx, bot, key, Some(FailureReason::SpaceFull))?.ok();
         }
         return Ok(Err(Refused::Full));
     }
@@ -134,7 +134,7 @@ fn wrote(
             .as_ref()
             .is_some_and(|w| full && w.parts >= limits.message_parts)
         {
-            end_writing(tx, bot, key, MessageState::Failed)?.ok();
+            end_writing(tx, bot, key, Some(FailureReason::TooLong))?.ok();
             return Ok(Err(Refused::Unshowable));
         }
         let room = if full {
@@ -159,7 +159,7 @@ fn wrote(
                 // The first message, or the next one of a text longer than one holds.
                 let (before, parts) = match &held {
                     Some(w) => {
-                        tx.end_message(w.ord, MessageState::Complete)?;
+                        tx.end_message(w.ord, None)?;
                         (w.before + length as u64, w.parts + 1)
                     }
                     None => (0, 1),
@@ -242,6 +242,7 @@ fn start_message(
         reply_to: None,
         command_id: None,
         state: MessageState::Writing,
+        failure: None,
     };
     tx.sql.execute(
         "INSERT INTO messages (message_id, channel_id, bot_id, sent_at, text, length, state)
@@ -264,7 +265,7 @@ fn end_writing(
     tx: &mut Tx<'_>,
     bot: &BotId,
     key: &Key,
-    state: MessageState,
+    failure: Option<FailureReason>,
 ) -> Sql<Result<(), Refused>> {
     let ord = match writing(tx, bot, key)? {
         None => return Ok(Err(Refused::Unknown)),
@@ -275,21 +276,24 @@ fn end_writing(
         "UPDATE writings SET touched = NULL WHERE bot_id = ?1 AND key = ?2",
         [&bot.0, key.as_str()],
     )?;
-    tx.end_message(ord, state)?;
+    tx.end_message(ord, failure)?;
     Ok(Ok(()))
 }
 
 /// Fails every message whose last piece came before `limit`, by the space's age, or every one
-/// being written when there is no limit.
+/// being written when there is no limit: the service started, and no one writes them now.
 pub(crate) fn fail_silent(tx: &mut Tx<'_>, limit: Option<i64>) -> Sql<()> {
     let silent: Vec<(String, String)> = tx
         .sql
         .prepare("SELECT bot_id, key FROM writings WHERE touched <= ?1 ORDER BY message_ord")?
         .query_map([limit.unwrap_or(i64::MAX)], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Sql<_>>()?;
+    let why = match limit {
+        Some(_) => FailureReason::Silent,
+        None => FailureReason::ServiceRestarted,
+    };
     for (bot, key) in silent {
-        let key: Key = parse(&json(&key)?)?;
-        end_writing(tx, &BotId(bot), &key, MessageState::Failed)?.ok();
+        end_writing(tx, &BotId(bot), &named(&key)?, Some(why.clone()))?.ok();
     }
     Ok(())
 }
@@ -377,7 +381,7 @@ fn ask(tx: &mut Tx<'_>, limits: &Limits, bot: &BotId, asked: &Asked) -> Sql<Resu
         approvals: fits(List::new(approvals))?,
         refusals: fits(List::new(refusals))?,
     };
-    let short = summary(&request);
+    let short = summary(&request, tx.newest_place(&request.channel_id)?);
     let shown = json(&short)?;
     let seq = tx.emit(Event::BotRequestOpened(BotRequestOpened { request: short }))?;
     tx.sql.execute(

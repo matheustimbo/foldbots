@@ -304,6 +304,14 @@
       "envelope": "event",
       "why": "A pair takes one low surrogate; a second one is lone."
     },
+    "evt_failure_reason_65_characters": {
+      "envelope": "event",
+      "why": "An unknown enum value holds at most 64 characters."
+    },
+    "evt_failure_reason_as_number": {
+      "envelope": "event",
+      "why": "A failure reason is a string, whether this build knows it or not."
+    },
     "evt_finished_without_length": {
       "envelope": "event",
       "why": "A finish carries the length of the whole text."
@@ -400,6 +408,10 @@
       "envelope": "event",
       "why": "A map is an object."
     },
+    "evt_request_place_without_after": {
+      "envelope": "event",
+      "why": "A place always says after which message, with null for none: an empty one would read as the top of the channel."
+    },
     "evt_resolution_answer_as_tagged_object": {
       "envelope": "event",
       "why": "An enum value is a string. Rust's derive took the externally tagged form."
@@ -431,6 +443,10 @@
     "evt_seq_with_sign": {
       "envelope": "event",
       "why": "A Uint64 has no sign."
+    },
+    "evt_space_full_without_full": {
+      "envelope": "event",
+      "why": "The event says whether the space is full. Absent does not mean false."
     },
     "evt_suspend_reason_as_tagged_object": {
       "envelope": "event",
@@ -563,6 +579,14 @@
     "rpl_directory_4097_characters": {
       "envelope": "reply",
       "why": "A path holds at most 4,096 code points, a folder the bot claims too."
+    },
+    "rpl_ended_request_without_resolution": {
+      "envelope": "reply",
+      "why": "An ended request says how it ended."
+    },
+    "rpl_ended_requests_33": {
+      "envelope": "reply",
+      "why": "A page holds at most 32 ended requests."
     },
     "rpl_file_path_4097_characters": {
       "envelope": "reply",

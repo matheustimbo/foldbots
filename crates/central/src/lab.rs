@@ -321,6 +321,7 @@ pub fn seed() -> Result<Seed, OverBound> {
             reply_to: None,
             command_id: None,
             state: MessageState::Complete,
+            failure: None,
         })
     };
     let channel =
