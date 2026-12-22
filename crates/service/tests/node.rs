@@ -71,6 +71,8 @@ async fn the_launcher_settings_name_this_bots_exit_and_our_tool_server_alone() {
         json!({"foldbots": {"type": "http", "url": ours}})
     );
     assert_eq!(written["port"], json!(service::PROVIDER_PORT));
+    // How long a start waits for another is the launcher's to say, not a bot's.
+    assert_eq!(written["wait_seconds"], json!(10));
     let env = written["env"].as_array().unwrap();
     let base = format!("http://127.0.0.1:{}", service::PROVIDER_PORT);
     assert!(

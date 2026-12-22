@@ -39,7 +39,8 @@ const FORMAT: u32 = 1;
 pub enum What {
     /// A run, for what the engine sent: it ended, or never started its provider.
     Run,
-    /// A session, for another one of the bot's that is open. That one goes on.
+    /// A session, for another one of the bot's: one that is open, and goes on, or one that left
+    /// its project mounted.
     Session,
 }
 

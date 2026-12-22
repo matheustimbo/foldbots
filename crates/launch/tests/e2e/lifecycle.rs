@@ -90,7 +90,9 @@ pub fn second_start() {
     let lab = Lab::new();
     let mut child = lab.launch(&["-c", WAIT]).spawn().expect("the launcher");
     wait_for_file(&lab.project.join(".lab-up"), &mut child);
+    let came = std::time::Instant::now();
     let second = lab.run_script("touch \"$P/.lab-second\"", &[]);
+    assert!(came.elapsed() >= launch::queue::WAIT, "it did not wait");
     assert_eq!(second.status.code(), Some(125), "{}", text(&second));
     assert!(
         String::from_utf8_lossy(&second.stderr).contains("another launcher runs this bot"),
@@ -108,26 +110,36 @@ pub fn second_start() {
     assert_nothing_left(&lab);
 }
 
+/// A lab whose starts wait `seconds` for the lock, where the limit is not the point.
+fn waits(seconds: u16) -> Lab {
+    let mut lab = Lab::new();
+    lab.settings["wait_seconds"] = serde_json::json!(seconds);
+    lab
+}
+
 /// Notes when it runs and when it ends, in the order the host reads.
 fn noted(name: &str) -> String {
     format!(r#"echo "{name} in" >>"$P/.lab-order"; sleep 0.5; echo "{name} out" >>"$P/.lab-order""#)
 }
 
+/// Whether `launcher` has `path` open.
+fn opened(launcher: &std::process::Child, path: &Path) -> bool {
+    let open = fs::read_dir(format!("/proc/{}/fd", launcher.id()));
+    let mut open = open.into_iter().flatten().flatten();
+    open.any(|fd| fs::read_link(fd.path()).is_ok_and(|to| to == path))
+}
+
 /// Waits until `launcher` stands in the queue at `place`, 1 being the next to run.
 fn wait_for_place(lab: &Lab, launcher: &std::process::Child, place: usize) {
     let place = lab.private.join(format!("waiting-{place}"));
-    let there = eventually(Duration::from_secs(20), || {
-        let open = fs::read_dir(format!("/proc/{}/fd", launcher.id()));
-        let mut open = open.into_iter().flatten().flatten();
-        open.any(|fd| fs::read_link(fd.path()).is_ok_and(|to| to == place))
-    });
+    let there = eventually(Duration::from_secs(20), || opened(launcher, &place));
     assert!(there, "no start waits at {}", place.display());
 }
 
 /// Starts that find a session open wait for it, holding no process and making nothing, and run
 /// one at a time in the order they came. A stop signal ends one that waits.
 pub fn waiting_starts() {
-    let lab = Lab::new();
+    let lab = waits(120);
     let mut first = lab.launch(&["-c", WAIT]).spawn().expect("the launcher");
     wait_for_file(&lab.project.join(".lab-up"), &mut first);
     let start = |name: &str| {
@@ -168,7 +180,7 @@ pub fn waiting_starts() {
 /// killed one's mount.
 pub fn waiting_for_a_killed_start() {
     for _ in 0..5 {
-        let lab = Lab::new();
+        let lab = waits(120);
         let mut first = lab.launch(&["-c", WAIT]).spawn().expect("the launcher");
         wait_for_file(&lab.project.join(".lab-up"), &mut first);
         let second = lab.launch(&["-c", "exit 0"]).spawn().expect("a second");
@@ -184,7 +196,7 @@ pub fn waiting_for_a_killed_start() {
 /// A mount left at the mount point, on the host or in another namespace, stops the launcher
 /// before it starts anything. Once it is gone, the launcher starts.
 pub fn leftover_mount() {
-    let lab = Lab::new();
+    let lab = waits(0);
     let out = lab.run_script("exit 0", &[]);
     assert!(out.status.success(), "{}", text(&out));
 
@@ -193,6 +205,11 @@ pub fn leftover_mount() {
     stop_host_filter(&lab, &mut filter);
     assert_eq!(refused.status.code(), Some(125), "{}", text(&refused));
     assert!(String::from_utf8_lossy(&refused.stderr).contains("still mounted"));
+    // The owner is told, though the caller drops standard error.
+    let told = launch::refused::read(&lab.private.join("refused")).expect("the refusals");
+    let told = told.iter().map(|(_, one)| one.as_ref().expect("a refusal"));
+    let told: Vec<&str> = told.map(|one| one.reason.as_str()).collect();
+    assert!(told.len() == 1 && told[0].contains("still"), "{told:?}");
 
     let ready = lab.root.join("tmp/holder-ready");
     let mut holder = Command::new("/usr/bin/unshare")
@@ -231,7 +248,7 @@ pub fn leftover_mount() {
 /// until the test writes to it (`exp/fifo-include.out`). The second start, made in that window,
 /// finds nothing mounted, so only the lock can stop it.
 pub fn held_start() {
-    let lab = Lab::new();
+    let lab = waits(1);
     let hold = lab.root.join("tmp/hold");
     let made = Command::new("/usr/bin/mkfifo")
         .env_clear()
@@ -293,7 +310,7 @@ pub fn held_start() {
 /// either mounts. Only the lock tells them apart: exactly one runs its provider, and the other
 /// stops before reading or making anything.
 pub fn racing_starts() {
-    let lab = Lab::new();
+    let lab = waits(1);
     let out = lab.run_script("exit 0", &[]);
     assert!(out.status.success(), "the first start: {}", text(&out));
     // One settings file and so one provider for both, which names itself at each start.

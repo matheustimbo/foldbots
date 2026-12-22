@@ -660,6 +660,12 @@ async fn a_turn_sent_while_its_bot_is_asked_something_runs() {
         let (mut node, engine) = serving(&lab, client, &bots).await;
         let bot = &bots[0];
 
+        // The lab's steps count in the wait: only the last start keeps the launcher's own.
+        let settings = lab.dir().join("run/green/launch.json");
+        let own = read(&settings);
+        let mut long: Value = serde_json::from_str(&own).expect("the settings");
+        long["wait_seconds"] = json!(120);
+        write(&settings, &long.to_string(), 0o600);
         write(&bot.state("hold"), "", 0o600);
         let owner = lab.operator().await;
         let folder = bot.folder.clone();
@@ -669,7 +675,6 @@ async fn a_turn_sent_while_its_bot_is_asked_something_runs() {
         });
         assert!(soon(|| bot.state("held").exists()).await, "never asked");
         bot.turn(&engine).await.expect("T3 Code takes the launch");
-        let settings = lab.dir().join("run/green/launch.json");
         let launchers = || {
             let named = settings.display().to_string();
             let processes = fs::read_dir("/proc").expect("/proc").flatten();
@@ -689,6 +694,7 @@ async fn a_turn_sent_while_its_bot_is_asked_something_runs() {
         let status = asked.await.expect("the question");
         assert!(status.installed && status.status == "ready", "{status:?}");
 
+        write(&settings, &own, 0o600);
         let again = std::time::Instant::now();
         bot.turn(&engine).await.expect("T3 Code takes the launch");
         let mut told = Vec::new();

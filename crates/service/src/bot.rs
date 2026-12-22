@@ -313,6 +313,8 @@ pub(crate) fn written(launch: &Launch, socket_dir: &Path) -> Value {
     out.insert("tools".into(), Value::Object(tools));
     out.insert("socket".into(), json!(socket_dir.join(SOCKET_NAME)));
     out.insert("port".into(), json!(PROVIDER_PORT));
+    let wait = launch::queue::WAIT.as_secs();
+    out.insert("wait_seconds".into(), json!(wait));
     let tools = json!({
         "type": "http",
         "url": format!("http://127.0.0.1:{PROVIDER_PORT}{}", node::TOOLS_PATH),

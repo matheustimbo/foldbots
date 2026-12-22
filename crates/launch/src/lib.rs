@@ -9,7 +9,8 @@
 //!    lock and without step 4 ([`asks`]);
 //! 2. takes a lock on `<private>/lock`, so one session of the bot runs at a time, and refuses to
 //!    start while any mount namespace of the machine still has a mount at `<private>/mnt`. It waits
-//!    for both, [`queue::WAIT`] at most, in the order the starts came;
+//!    for the lock, [`queue::WAIT`] at most, in the order the starts came, and gives the mount of a
+//!    session that was just killed 2 seconds more if it needs them;
 //! 3. refuses to start when a `protect` path, a folder above one or anything below a protected
 //!    folder is a symbolic link, or a protected file that is not a folder has more than one hard link
 //!    ([`protected`]);
@@ -50,7 +51,8 @@
 //!   ends the provider, and confirms the unmount.
 //! - [`inner::LAUNCH_FAILED`] (125) when it failed itself: settings it refuses, a start it
 //!   refuses or could not make, or an unmount it could not confirm after the run. A session
-//!   refused because another of the bot's is open leaves its reason in `<private>/refused` too.
+//!   refused because another of the bot's is open, or left its mount, leaves its reason in
+//!   `<private>/refused` too.
 //! - Otherwise the provider's status, as the jail's bubblewrap passes it on: 128 plus the
 //!   signal's number when a signal ended the provider (`lifecycle_provider_killed`: 137).
 //!

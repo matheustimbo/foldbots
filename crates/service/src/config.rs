@@ -26,7 +26,7 @@
 //! - `run` is the service's own folder: per bot, the launcher settings it writes and the program
 //!   the engine runs in place of the provider. Mode `0700`, this user's.
 //! - `launch` is a bot's launcher settings ([`launch::settings::Settings`]) less the fields the
-//!   service owns: `socket`, `port` and `mcp_servers`. The service reads every other field
+//!   service owns: `socket`, `port`, `mcp_servers` and `wait_seconds`. The service reads every other field
 //!   into a typed value and checks it ([`Launch`]); it never hands the launcher a field it did
 //!   not read. Who checks each field:
 //!   - `project`, `private`, `state`, `read_only`: a bot's places, here.
@@ -152,7 +152,7 @@ pub const MAX_BOT_ID: usize = 32;
 const MAX_LINKS: usize = 40;
 
 /// The launcher settings the service writes itself. A bot's `launch` that names one is refused.
-pub const SERVICE_OWNED: [&str; 3] = ["socket", "port", "mcp_servers"];
+pub const SERVICE_OWNED: [&str; 4] = ["socket", "port", "mcp_servers", "wait_seconds"];
 
 /// The provider kinds a confined bot may run, by the name the configuration gives them.
 ///

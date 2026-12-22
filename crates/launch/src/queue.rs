@@ -18,8 +18,7 @@ use std::time::{Duration, Instant};
 use crate::owner::{Error, error};
 use crate::settings::Private;
 
-/// How long a start waits for the bot's lock, and for the mount of a killed session to go, before
-/// it is refused. What it waits for takes a provider's start and a few answers. What bounds it is
+/// How long a start waits for the bot's lock before it is refused. What it waits for takes a provider's start and a few answers. What bounds it is
 /// the engine's patience, measured on T3 Code 0.1.17: it ends a provider that does not say what it
 /// can do after 25 s and starts another, and still held a turn whose provider said nothing after
 /// 148 s.
@@ -66,5 +65,84 @@ fn taken(file: &File, path: &Path, until: Instant) -> Result<bool, Error> {
                 return Err(error!("cannot lock {}: {e}", path.display()));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::fs::File;
+    use std::path::Path;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    use super::{PLACES, enter, open, taken};
+    use crate::settings::Private;
+
+    /// Far more than any of these takes on a loaded machine.
+    fn long() -> Instant {
+        Instant::now() + Duration::from_secs(120)
+    }
+
+    /// Not at once: a process that another test starts holds what this one had until it runs.
+    fn locked(path: &Path) -> File {
+        let file = open(path).unwrap();
+        assert!(taken(&file, path, long()).unwrap(), "{}", path.display());
+        file
+    }
+
+    fn is_held(path: &Path) -> bool {
+        open(path).unwrap().try_lock().is_err()
+    }
+
+    fn until_held(path: &Path) {
+        let deadline = long();
+        while !is_held(path) {
+            assert!(Instant::now() < deadline, "no one takes {}", path.display());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// With the lock free, one that comes stays behind whoever stands at any place.
+    #[test]
+    fn no_one_passes_a_start_that_waits() {
+        let lab = tempfile::tempdir().unwrap();
+        let private = Private(lab.path());
+        for place in 1..=PLACES {
+            let stands = locked(&private.waiting(place));
+            assert!(enter(private, Instant::now()).unwrap().is_none(), "{place}");
+            drop(stands);
+        }
+        assert!(enter(private, long()).unwrap().is_some(), "control");
+    }
+
+    /// Those that wait take the lock in the order they came. Each keeps its place until it has the
+    /// next one, or another could take it meanwhile.
+    #[test]
+    fn those_that_wait_are_served_in_order() {
+        let lab = tempfile::tempdir().unwrap();
+        let private = Private(lab.path());
+        let session = locked(&private.lock());
+        let (served, order) = mpsc::channel();
+        std::thread::scope(|scope| {
+            for place in 1..=PLACES {
+                let served = served.clone();
+                scope.spawn(move || {
+                    let lock = enter(private, long()).unwrap().unwrap();
+                    served.send(place).unwrap();
+                    drop(lock);
+                });
+                until_held(&private.waiting(place));
+                for _ in 0..20 {
+                    assert!(is_held(&private.waiting(place)), "{place} left its place");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            drop(session);
+        });
+        drop(served);
+        let order: Vec<usize> = order.iter().collect();
+        assert_eq!(order, (1..=PLACES).collect::<Vec<_>>());
     }
 }

@@ -68,7 +68,16 @@ pub struct Settings {
     /// the host who can read their environment reads it: put no secret in it.
     #[serde(default)]
     pub label: Option<String>,
+    /// How long a start waits for the bot's lock, in seconds: [`crate::queue::WAIT`] when absent.
+    /// A test whose point is another than the limit sets one that a loaded machine does not reach.
+    /// The service always writes the launcher's own, and refuses a bot's configuration that names it.
+    #[serde(default = "default_wait")]
+    pub wait_seconds: u16,
     pub tools: Tools,
+}
+
+fn default_wait() -> u16 {
+    crate::queue::WAIT.as_secs() as u16
 }
 
 /// The largest settings file the launcher reads, in bytes: far above any bot's settings, and
@@ -247,7 +256,7 @@ fn canonical(path: &Path) -> Result<PathBuf, Error> {
 
 /// The files of the launcher's own folder.
 #[derive(Clone, Copy)]
-pub struct Private<'a>(&'a Path);
+pub struct Private<'a>(pub(crate) &'a Path);
 
 impl Private<'_> {
     /// The bot's git directory, which the filter shows as the project's `.git`.

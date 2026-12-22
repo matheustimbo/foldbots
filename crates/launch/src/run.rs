@@ -156,7 +156,7 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
         let prepared = make(&settings, Prepared { owner: None })?;
         return confined(&settings, &prepared, &start.args, input);
     }
-    let until = Instant::now() + queue::WAIT;
+    let until = Instant::now() + Duration::from_secs(settings.wait_seconds.into());
     let Some(lock) = queue::enter(private, until)? else {
         refused::tell(&private.refused(), What::Session, SESSION_OPEN);
         return Err(error!(
@@ -164,7 +164,7 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
             private.root().display()
         ));
     };
-    not_mounted(settings, until)?;
+    not_mounted(settings, until.max(Instant::now() + MOUNT_GOES))?;
     // They were judged at load, and a session of the bot may have run since.
     settings.check()?;
     let prepared = prepare(settings)?;
@@ -175,6 +175,11 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
 
 /// Why a second session of a bot does not start.
 const SESSION_OPEN: &str = "another session of this bot is open, and it runs one at a time";
+/// Why no session of a bot starts over what a last one left.
+const STILL_MOUNTED: &str = "a last session of this bot still has its project mounted";
+
+/// The least time a start gives the mount of a last session to go, however late it took the lock.
+const MOUNT_GOES: Duration = Duration::from_secs(2);
 
 /// Fails when something is still mounted at the mount point at `until`. The kernel gives back the
 /// lock of a launcher that was killed before it ends the mount.
@@ -188,6 +193,7 @@ fn not_mounted(settings: &Settings, until: Instant) -> Result<(), Error> {
     if left.is_empty() {
         return Ok(());
     }
+    refused::tell(&settings.private().refused(), What::Session, STILL_MOUNTED);
     Err(error!(
         "{} is still mounted, in the mount namespace of process {left:?}. Stop it first",
         mount.display()
