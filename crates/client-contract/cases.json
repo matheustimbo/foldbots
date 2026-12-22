@@ -1,5 +1,5 @@
 {
-  "about": "Rules of the contract that no frame carries, as cases every language must agree on: which texts are blank, the reason of each close frame with its code, which devices leave when one is removed, and what a client does with the answer to `makeDeviceLink`. Written by hand. A close reason in `unknown` reads as one the client does not know. `leave` names the one removed first, then its chain in the order of the list. `waiting` says whether the owner still waits for the link.",
+  "about": "Rules of the contract that no frame carries, as cases every language must agree on: which texts are blank, the reason of each close frame with its code, which devices are left when one is removed, which devices have an author the list does not hold, what a client says of a link that ended while it was away, and what it does with the answer to `makeDeviceLink`. Written by hand. A close reason in `unknown` reads as one the client does not know. `left` is the list after `removeDevice` names `remove`. Of each list in `authors`, a view that puts every device under its author shows every device once. In `openLinks`, `me` made a link while it held the list `before`, and reads a state with the list `after` and no `openLinkId`: `then` is what it says of the link. `waiting` says whether the owner still waits for the link.",
   "blank": [
     { "text": "", "blank": true },
     { "text": "\u0008", "blank": false },
@@ -61,7 +61,7 @@
   },
   "removals": [
     {
-      "about": "The chain goes to every depth, and another branch stays.",
+      "about": "Only the one named leaves. The one it let in passes to its author, and the one below that keeps its own. Another branch stays as it was.",
       "devices": [
         { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
         { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" },
@@ -71,63 +71,174 @@
         { "clientId": "f", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "d" }
       ],
       "remove": "b",
-      "leave": ["b", "c", "e"],
-      "unknownAuthor": []
+      "left": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
+        { "clientId": "c", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" },
+        { "clientId": "d", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" },
+        { "clientId": "e", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "c" },
+        { "clientId": "f", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "d" }
+      ]
     },
     {
-      "about": "Each device stands before its author, so one pass over the list does not find them all. The one named comes first, though the list has it last.",
+      "about": "The one named had no author, so those it let in have none either.",
       "devices": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" },
+        { "clientId": "c", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "b" },
+        { "clientId": "d", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" }
+      ],
+      "remove": "a",
+      "left": [
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
+        { "clientId": "c", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "b" },
+        { "clientId": "d", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true }
+      ]
+    },
+    {
+      "about": "Each device stands before its author. All that the one named let in pass to its author, and the list keeps its order.",
+      "devices": [
+        { "clientId": "d", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "b" },
         { "clientId": "c", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "b" },
         { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" },
         { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true }
       ],
-      "remove": "a",
-      "leave": ["a", "c", "b"],
-      "unknownAuthor": []
+      "remove": "b",
+      "left": [
+        { "clientId": "d", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" },
+        { "clientId": "c", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" },
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true }
+      ]
     },
     {
-      "about": "A loop ends: each device counts once.",
+      "about": "A device below the first of all, removed from a line of four: the line closes over it.",
       "devices": [
         { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
-        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "d" },
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" },
         { "clientId": "c", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "b" },
         { "clientId": "d", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "c" }
       ],
       "remove": "c",
-      "leave": ["c", "b", "d"],
-      "unknownAuthor": []
-    },
+      "left": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" },
+        { "clientId": "d", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "b" }
+      ]
+    }
+  ],
+  "authors": [
     {
-      "about": "A device that authorised itself is alone in its chain.",
+      "about": "Every author is in the list.",
       "devices": [
         { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
-        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "b" }
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" },
+        { "clientId": "c", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "b" }
       ],
-      "remove": "b",
-      "leave": ["b"],
       "unknownAuthor": []
     },
     {
-      "about": "An author the list does not have: the device is authorised by one the client does not know, and is in the chain of none but itself and those below it.",
+      "about": "An author the list does not have, which no service sends: a client shows the device as authorised by one it does not know. The one below has a known author.",
       "devices": [
         { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
         { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "gone" },
         { "clientId": "c", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "b" }
       ],
-      "remove": "a",
-      "leave": ["a"],
       "unknownAuthor": ["b"]
     },
     {
-      "about": "Removing that device takes those below it.",
+      "about": "Two devices under each other, which no service sends. Each has a known author, and a view that starts from the top alone finds neither: it must end, and show both.",
       "devices": [
         { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
-        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "gone" },
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "c" },
         { "clientId": "c", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "b" }
       ],
-      "remove": "b",
-      "leave": ["b", "c"],
-      "unknownAuthor": ["b"]
+      "unknownAuthor": []
+    }
+  ],
+  "openLinks": [
+    {
+      "about": "A new device under this client, and those it had are still there.",
+      "me": "a",
+      "before": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" }
+      ],
+      "after": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" },
+        { "clientId": "c", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" }
+      ],
+      "then": "used"
+    },
+    {
+      "about": "No new device: one the list had may have used the link, or nobody did.",
+      "me": "a",
+      "before": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" }
+      ],
+      "after": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" }
+      ],
+      "then": "over"
+    },
+    {
+      "about": "The new device came in by a link of `b`, which then left the list, and passed to this client.",
+      "me": "a",
+      "before": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" }
+      ],
+      "after": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
+        { "clientId": "c", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" }
+      ],
+      "then": "over"
+    },
+    {
+      "about": "The same, and `b` is in the list again, let in by another device.",
+      "me": "a",
+      "before": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" },
+        { "clientId": "d", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true }
+      ],
+      "after": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
+        { "clientId": "d", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
+        { "clientId": "c", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" },
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "d" }
+      ],
+      "then": "over"
+    },
+    {
+      "about": "The new device stands under another.",
+      "me": "a",
+      "before": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" }
+      ],
+      "after": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" },
+        { "clientId": "c", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "b" }
+      ],
+      "then": "over"
+    },
+    {
+      "about": "A device left that did not stand under this client.",
+      "me": "a",
+      "before": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" },
+        { "clientId": "d", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true }
+      ],
+      "after": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" },
+        { "clientId": "c", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" }
+      ],
+      "then": "used"
     }
   ],
   "linkAnswers": [

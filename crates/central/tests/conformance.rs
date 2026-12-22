@@ -841,53 +841,7 @@ fn known(sequence: &str) -> Known {
                 ),
             ],
         },
-        // The owner decided after it was recorded that a removal takes one device and no other. So the
-        // tablet stays when the phone leaves, and passes to the phone's author.
-        "device_chain" => {
-            let device = |id: &str, name: &str, added: &str, seen: &str, by: Option<&str>| {
-                let mut device = json!({
-                    "clientId": id, "name": name, "addedAt": added, "lastSeenAt": seen,
-                    "way": "thisComputer", "noticed": true,
-                });
-                if let Some(by) = by {
-                    device["addedBy"] = by.into();
-                }
-                device
-            };
-            let now = "2026-12-21T07:45:00Z";
-            let web = Some("client_web_1");
-            let tablet = device("client_tablet", "Chrome on Android", now, now, web);
-            Known {
-                differs: vec![
-                    ("remove-1/reply/clientIds/1", Value::Null),
-                    ("810/event/devices/3", tablet.clone()),
-                    ("811/event/devices/2", tablet.clone()),
-                ],
-                // What happened while the client was away reached nobody.
-                lost: &[],
-                ends: vec![(
-                    "/devices",
-                    json!([
-                        device(
-                            "client_web_1",
-                            "Firefox on Linux",
-                            "2026-09-01T07:00:00Z",
-                            "2026-12-21T07:40:00Z",
-                            None
-                        ),
-                        device(
-                            "client_reader",
-                            "Firefox on Android",
-                            "2026-09-02T09:00:00Z",
-                            "2026-12-21T06:30:00Z",
-                            web
-                        ),
-                        tablet,
-                    ]),
-                )],
-            }
-        }
-        "ended_older_than_page" | "silent_peer" => Known {
+        "device_chain" | "ended_older_than_page" | "silent_peer" => Known {
             differs: vec![],
             lost: &[],
             ends: vec![],
@@ -1048,6 +1002,11 @@ async fn play(path: &Path) -> (Value, Value) {
     let mut expected = recorded["expected"].clone();
     for (member, value) in known.ends {
         *expected.pointer_mut(member).expect("the member") = value;
+    }
+    if name == "device_chain" {
+        for device in expected["devices"].as_array_mut().expect("devices") {
+            device["way"] = json!("thisComputer");
+        }
     }
     let mut expected = run.names.translate(&expected);
     if name == "failed_message" {
