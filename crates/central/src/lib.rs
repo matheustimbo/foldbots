@@ -5,7 +5,77 @@
 //!
 //! `foldbots-central` runs it over one configuration file ([`Config`]), which must be its owner's
 //! alone (mode 0600) and in a folder that is too (0700): in one of mode 0755 it is refused.
-//! [`lab`] is an engine with no model, for tests and for trying a client.
+//! It has no engine, so what the owner writes waits. A program that has one calls [`run`] with it, and
+//! is the same service over the same file. [`lab`] is an engine with no model, for tests and for trying
+//! a client.
+//!
+//! # The bots
+//!
+//! The owner declares them in the configuration, and [`Config`] says what else it holds:
+//!
+//! ```json
+//! {
+//!   "store": "/home/ana/.foldbots/central.db",
+//!   "listen": "127.0.0.1:4780",
+//!   "space": "Casa",
+//!   "machine": "torre",
+//!   "bots": [
+//!     {
+//!       "id": "lia",
+//!       "name": "Lia",
+//!       "job": "Revisora",
+//!       "role": "Lê cada mudança antes de ela entrar",
+//!       "look": {
+//!         "shape": "cat", "color": "grape", "eyes": "moon",
+//!         "mouth": "smile", "cheek": "spot", "temperament": "calm"
+//!       }
+//!     }
+//!   ],
+//!   "engine": {}
+//! }
+//! ```
+//!
+//! `job` may be left out. The service reads the file when it starts, and the file is the truth: in
+//! one transaction, before any client connects, the bots of the space become those of the list.
+//!
+//! - A new `id` is a new bot, `idle`, with a channel of its own.
+//! - An `id` the space has gets the name, role, job and look of the file, over a name it got in the
+//!   app, and keeps its channels and history.
+//! - A bot the file no longer names keeps all of it too, and is `paused`. The engine does not hear of it,
+//!   and what it reports is refused as [`Refused::Unknown`](engine::Refused::Unknown). What the owner
+//!   writes to it waits, and reaches the engine if the `id` comes back. So does an answer to a request
+//!   it left open. Each start says on the standard error how many such bots there are.
+//! - A bot whose `id` comes back stays `paused` until an engine reports what it does. `foldbots-central`
+//!   alone has none: there the owner sees it paused for good, can write to it, and what they write
+//!   waits. A new bot is `idle` there, and does not answer either.
+//!
+//! The service refuses to start, and changes nothing, in two cases that are more likely a mistake: when
+//! an `id` differs from one the space has only in its capitals, and when the file has no `bots` and the
+//! space has some. An empty list, `"bots": []`, lets every one go.
+//!
+//! A list that is wrong anywhere refuses the whole file: more than 50 bots; an `id` that is not 1 to 32
+//! ASCII letters, digits, `-` and `_`, or that two bots share with capitals set aside; a name, a role or
+//! a job that is blank, or holds a control character or one that hides or reorders text; a name or a job
+//! of two lines; a part of a look that this build does not know; a field it does not know. The reason says which bot, by its place in
+//! the list, or which line, and quotes nothing of the list.
+//!
+//! With `--lab` a file with no `bots` is taken, over a space with bots too: the lab plays every bot the
+//! space has, one that left an earlier list included. A list over a space the lab made takes over a bot
+//! that has the same `id`, `bot_bento` say, with its history and its channels, and one of those has two
+//! bots: "a channel of its own" holds for the bots a list added.
+//!
+//! Known limits:
+//!
+//! - Nothing removes a bot from the store, and the contract holds 50 bots and 100 channels. Those that
+//!   left the file count, and past either the service does not start.
+//! - **A request that a bot left open when it left the file can still be approved.** Its card stays,
+//!   the approval is accepted, and it is delivered when the `id` comes back, with no bound in time. An
+//!   engine that still holds the request would then run the command, weeks later perhaps.
+//! - Once 256 deliveries wait for a bot (`deliveries_waiting`), a message to it is refused as `busy`, and
+//!   so is one to a channel it shares with a bot that is served. An answer is still taken. When the bot
+//!   comes back all of them are delivered, however old.
+//!
+//! `engine` is for the engine alone. The service hands it over unread ([`EngineSection`]).
 //!
 //! # It has no authentication yet
 //!
@@ -42,6 +112,10 @@
 //!   They wait in the store until it takes them. **It may get the same one twice, with the same
 //!   id**: after a crash, or when it took one and the service did not hear so in time. The engine
 //!   must recognize the id and act once; the service cannot do that for it.
+//! - **An engine can ask what the service holds of a message** ([`Reports::message`]), and the answer
+//!   is what is on the disk. So after a crash of either side it sends what is missing, and the text is
+//!   there whole, once. Only what stood in the one message that was cut is sent again: that message stays,
+//!   marked as failed. [`Written`](engine::Written) says how.
 //! - **No client gets a frame its decoder refuses.** What an engine reports is checked against the
 //!   contract's bounds first. A request that does not fit is denied whole, never cut.
 //!
@@ -94,7 +168,7 @@
 //! | A request's place | After the channel's newest message when the bot asked, one being written included. It is kept with the request, and never changes |
 //! | The requests that ended | Kept, and read in pages of 32. Of those that ended under version 2, the ones whose opening event the store still held when it moved up came back; the others are not listed |
 //! | A read marker | A move back, or to where it is, is accepted, and no event says so |
-//! | A new name | A blank one is `invalid`. The same one is accepted, without an event |
+//! | A new name | A blank one is `invalid`. The same one is accepted, without an event. It lasts until the service starts again, when the name in the file takes its place |
 //! | An approval token | 48 bytes: a random nonce, and an HMAC of it with the request's and the client's ids under the store's own key. The service keeps none, and each works until its request ends |
 //! | The notice after time away | Made when the first client is welcomed after none was connected for 30 minutes and something happened. It counts the bots' messages, requests, and failures since, and replaces the one before. Dismissing another notice, or one dismissed already, is accepted as `alreadyApplied` |
 //! | Version 1's `answerAuthorization` | `notFound`: no bot opens one |
@@ -376,7 +450,8 @@
 //! # What it does not do yet
 //!
 //! - It has no adapter to a real engine and no link to the node service: [`engine`] is the port
-//!   they will use.
+//!   they will use, and [`run`] is where the program that has one starts.
+//! - It does not add, change or remove a bot while it runs: that takes the file and a restart.
 //! - It does not split a channel into segments or switch between them, and it has no library and no
 //!   notes.
 //! - It has no tasks, no routines, no push notifications, and no list of the owner's devices.
@@ -384,6 +459,7 @@
 //!   WebSocket on one port changes nothing of that: no proxy, tunnel or other device may reach it yet.
 
 mod admit;
+mod bots;
 mod clock;
 mod commands;
 mod config;
@@ -398,6 +474,7 @@ mod outbox;
 mod pace;
 mod places;
 mod private;
+mod program;
 mod queue;
 mod reports;
 mod server;
@@ -406,13 +483,15 @@ mod store;
 mod web;
 
 pub use crate::core::Step;
+pub use bots::{BadBots, Bots, DeclaredBot};
 pub use clock::Clock;
 pub use commands::{OLDEST_VERSION, SERVED_VERSION};
-pub use config::{Config, ConfigError};
+pub use config::{Config, ConfigError, EngineSection};
 pub use courier::Reports;
 pub use limits::{Limits, Timing};
 pub use origin::{NotAnOrigin, Origin};
 pub use private::NotPrivate;
+pub use program::{Setup, run};
 pub use server::{Central, Options, ServeError, serve};
 pub use space::{Seed, SeedChannel};
 pub use store::{Store, StoreError};

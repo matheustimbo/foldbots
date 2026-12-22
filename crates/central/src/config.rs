@@ -1,11 +1,13 @@
 //! The configuration file: read once, at the start, and judged whole before the service touches
 //! anything else.
 
+use crate::bots::{Bots, Named};
 use crate::origin::Origin;
 use crate::private::{self, NotPrivate};
 use client_contract::Text;
 use client_contract::bounds::{NAME_MAX, SPACE_NAME_MAX};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
+use std::fmt;
 use std::fs::OpenOptions;
 use std::io::{self, Read};
 use std::net::SocketAddr;
@@ -40,6 +42,38 @@ pub struct Config {
     pub space: Text<SPACE_NAME_MAX>,
     /// The name of the machine the bots work on. Used only when the store holds no space.
     pub machine: Text<NAME_MAX>,
+    /// The bots of the space. The file is the truth: each start gives every bot what the file says
+    /// of it, over a name it got in the app, and pauses one the file no longer names. May be left out
+    /// only while the space has no bots, or with `foldbots-central --lab`, which then leaves them as
+    /// they are.
+    #[serde(default, deserialize_with = "written")]
+    pub bots: Option<Bots>,
+    /// What the engine is to know. The service passes it on and does not read it.
+    #[serde(default)]
+    pub engine: EngineSection,
+}
+
+/// Reads a field that is there, so that `null` is a mistake in it and not the same as none.
+fn written<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+/// The `engine` section as the file has it, `null` when it has none. Only the engine knows what is in
+/// it, so its `Debug` shows nothing.
+#[derive(Clone, Default, Deserialize)]
+#[serde(transparent)]
+pub struct EngineSection(serde_json::Value);
+
+impl EngineSection {
+    pub fn into_value(self) -> serde_json::Value {
+        self.0
+    }
+}
+
+impl fmt::Debug for EngineSection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("EngineSection(not shown)")
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -53,7 +87,7 @@ pub enum ConfigError {
     #[error("{0} is larger than 64 KiB")]
     TooLarge(PathBuf),
     #[error("{0}: {1}")]
-    Invalid(PathBuf, serde_json::Error),
+    Invalid(PathBuf, String),
     #[error("{0} is not a loopback address, and the service has no way to know its clients yet")]
     NotLoopback(SocketAddr),
 }
@@ -80,8 +114,8 @@ impl Config {
         if text.len() as u64 > MAX_FILE {
             return Err(ConfigError::TooLarge(path.to_owned()));
         }
-        let config: Self =
-            serde_json::from_str(&text).map_err(|e| ConfigError::Invalid(path.to_owned(), e))?;
+        let Named(config): Named<Self> = serde_json::from_str(&text)
+            .map_err(|e| ConfigError::Invalid(path.to_owned(), without_values(&e)))?;
         if !config.store.is_absolute() {
             return Err(ConfigError::NotAbsolute(config.store));
         }
@@ -92,6 +126,22 @@ impl Config {
             return Err(ConfigError::NotLoopback(config.listen));
         }
         Ok(config)
+    }
+}
+
+/// What is wrong with the file and where, without what the file holds there: a secret may stand in
+/// the wrong place. serde quotes a value of the wrong type, and a field it does not know, between the
+/// kind of the mistake and what it expected. The other errors of this module and those of the web app
+/// come once the file was read whole, and they do show a value: the path in `store` or `web`, and the
+/// address in `listen`.
+fn without_values(error: &serde_json::Error) -> String {
+    let said = error.to_string();
+    let quoting = ["invalid type", "invalid value", "unknown field"];
+    let kind = quoting.iter().find(|kind| said.starts_with(*kind));
+    match (kind, said.rfind(", expected ")) {
+        (Some(kind), Some(expected)) => format!("{kind}{}", &said[expected..]),
+        (Some(kind), None) => format!("{kind} at line {}", error.line()),
+        (None, _) => said,
     }
 }
 
@@ -123,6 +173,172 @@ mod tests {
         assert_eq!(config.store, Path::new("/srv/central.db"));
         assert_eq!(config.origins[0].as_str(), "http://127.0.0.1:5173");
         assert_eq!((config.origins.len(), config.stored_bytes), (1, None));
+        assert_eq!(config.bots, None);
+        assert!(config.engine.into_value().is_null());
+    }
+
+    const LIA: &str = r#"{"id":"lia","name":"Lia","job":"Code","role":"Helps","look":{"shape":"cat",
+        "color":"mint","eyes":"round","mouth":"none","cheek":"plain","temperament":"curious"}}"#;
+    const LOOK: &str = r#"{"shape":"cat",
+        "color":"mint","eyes":"round","mouth":"none","cheek":"plain","temperament":"curious"}"#;
+
+    /// Reads a good file with more fields at its end.
+    fn read_with(more: &str) -> Result<Config, ConfigError> {
+        let text = GOOD.strip_suffix('}').expect("an object");
+        read(&format!("{text},{more}}}"), 0o600)
+    }
+
+    #[test]
+    fn the_bots_and_the_section_of_the_engine_are_read() {
+        let max = LIA
+            .replace("\"lia\"", "\"Max-2_\"")
+            .replace(r#""job":"Code","#, "");
+        let section = r#"{"node":"/a","deep":[{"x":null}, 1.5, "SECRET"]}"#;
+        let config = read_with(&format!(r#""bots":[{LIA},{max}],"engine":{section}"#));
+        let config = config.expect("a good file");
+        assert!(!format!("{config:?}").contains("SECRET"));
+        let bots = config.bots.expect("a list");
+        let found: Vec<_> = bots.iter().map(|b| (&*b.id.0, b.job.as_deref())).collect();
+        assert_eq!(found, [("lia", Some("Code")), ("Max-2_", None)]);
+        let given: serde_json::Value = serde_json::from_str(section).expect("json");
+        assert_eq!(config.engine.into_value(), given);
+        // What joins an emoji shows, and a role may have more than one line.
+        let shown = LIA
+            .replace("\"Lia\"", "\"Lia 👩\u{200d}💻\"")
+            .replace("\"Helps\"", "\"Helps\\nwith tests\"");
+        read_with(&format!(r#""bots":[{shown}]"#)).expect("a good file");
+        // No bots at all is a list too.
+        let none = read_with(r#""bots":[]"#).expect("a good file").bots;
+        assert_eq!(none, Some(Bots::default()));
+    }
+
+    #[test]
+    fn a_bad_list_of_bots_refuses_the_file_and_the_reason_quotes_nothing_of_it() {
+        // The second of two bots, with one thing about it changed.
+        let second = |from: &str, to: &str| {
+            let other = LIA.replace("\"lia\"", "\"max\"");
+            let bad = other.replacen(from, to, 1);
+            assert_ne!(bad, other, "{from}");
+            format!("[{LIA},{bad}]")
+        };
+        let long = |more: usize| format!("\"SECRET{}\"", "x".repeat(more));
+        let id = |text: &str| second("\"max\"", text);
+        let name = |text: &str| second("\"Lia\"", text);
+        let role = |text: &str| second("\"Helps\"", text);
+        let job = |text: &str| second("\"Code\"", text);
+        let gone = |field: &str| second(field, "");
+        let secret = "\"SECRET\"";
+        let many: Vec<_> = (0..51)
+            .map(|n| LIA.replace("\"lia\"", &format!("\"b{n}\"")))
+            .collect();
+        let bad_id = "bot 2 of `bots`: its `id` is not 1 to 32";
+        let same_id = "bots 1 and 2 of `bots` have the same id";
+        let no_list = "invalid type, expected a sequence";
+        let no_bot = "invalid type, expected an object";
+        let cases = [
+            (secret.to_owned(), no_list),
+            ("null".to_owned(), no_list),
+            ("{}".to_owned(), no_list),
+            (format!("[{secret}]"), no_bot),
+            ("[\"a, expected SECRET\"]".to_owned(), no_bot),
+            (format!("[{}]", many.join(",")), "`bots` holds more than 50"),
+            (id("\"lia\""), same_id),
+            (id("\"LIA\""), same_id),
+            (
+                format!("[{LIA},{},{LIA}]", LIA.replace("\"lia\"", "\"max\"")),
+                "bots 1 and 3 of `bots` have the same id",
+            ),
+            (id("\"\""), bad_id),
+            (id("\"-SECRET\""), bad_id),
+            (id("\"SECRET/x\""), bad_id),
+            (id("\"SECRETé\""), bad_id),
+            (id(&long(27)), bad_id),
+            (id(&long(99)), "expected at most 64"),
+            (gone("\"id\":\"max\","), "missing field `id`"),
+            (gone("\"name\":\"Lia\","), "missing field `name`"),
+            (gone("\"role\":\"Helps\","), "missing field `role`"),
+            (gone("\"eyes\":\"round\","), "missing field `eyes`"),
+            (id("\"max\",\"id\":\"SECRET\""), "duplicate field `id`"),
+            (
+                second("\"round\"", "\"round\",\"eyes\":\"SECRET\""),
+                "duplicate field `eyes`",
+            ),
+            (
+                second("\"id\"", "\"SECRET\":1,\"id\""),
+                "unknown field, expected one of `id`",
+            ),
+            (
+                second("\"eyes\"", "\"SECRET\":1,\"eyes\""),
+                "unknown field, expected one of `shape`",
+            ),
+            (name("7351946028"), "invalid type, expected a string"),
+            (name("[\"SECRET\"]"), "invalid type, expected a string"),
+            (
+                name("\" \\u0085 \""),
+                "bot 2 of `bots`: its `name` is blank",
+            ),
+            (name("\"SECRET\\nb\""), "bot 2 of `bots`: its `name`"),
+            (name("\"SECRET\\u001b[2J\""), "bot 2 of `bots`: its `name`"),
+            (name("\"SECRET\\u0000\""), "bot 2 of `bots`: its `name`"),
+            (name(&long(35)), "expected at most 40"),
+            (role("\"\""), "bot 2 of `bots`: its `role` is blank"),
+            (role("\"SECRET\\u001b[2J\""), "bot 2 of `bots`: its `role`"),
+            (role("\"SECRET\\u202e\""), "bot 2 of `bots`: its `role`"),
+            (name("\"SECRET\\u202e\""), "bot 2 of `bots`: its `name`"),
+            (name("\"SECRET\\u2066\""), "bot 2 of `bots`: its `name`"),
+            (name("\"\\u200b\""), "bot 2 of `bots`: its `name`"),
+            (name("\"SECRET\\ufeff\""), "bot 2 of `bots`: its `name`"),
+            (job("\"SECRET\\u200b\""), "bot 2 of `bots`: its `job`"),
+            (role(&long(115)), "expected at most 120"),
+            (job("\"\""), "bot 2 of `bots`: its `job`"),
+            (job("\"SECRET\\nb\""), "bot 2 of `bots`: its `job`"),
+            (job("\"SECRET\\u001b[2J\""), "bot 2 of `bots`: its `job`"),
+            (job(&long(19)), "expected at most 24"),
+            (format!(r#"[["SECRET","Lia","Helps",null,{LOOK}]]"#), no_bot),
+            (
+                second(LOOK, r#"["cat","mint","round","none","plain","curious"]"#),
+                no_bot,
+            ),
+            (second("\"cat\"", secret), "bot 2 of `bots`: no `shape`"),
+            (second("\"mint\"", secret), "bot 2 of `bots`: no `color`"),
+            (second("\"round\"", secret), "bot 2 of `bots`: no `eyes`"),
+            (second("\"none\"", secret), "bot 2 of `bots`: no `mouth`"),
+            (second("\"plain\"", secret), "bot 2 of `bots`: no `cheek`"),
+            (
+                second("\"curious\"", secret),
+                "bot 2 of `bots`: no `temperament`",
+            ),
+        ];
+        for (list, why) in cases {
+            let refused = read_with(&format!("\"engine\":{secret},\"bots\":{list}"));
+            let said = refused.expect_err(&list).to_string();
+            assert!(said.contains(why), "{list}: {said}");
+            assert!(said.contains(" at line "), "{said}");
+            assert!(
+                !said.contains("SECRET") && !said.contains("7351946028"),
+                "{said}"
+            );
+        }
+        // The same holds for a secret in the wrong place of the rest of the file.
+        for wrong in [
+            "\"SECRET\":1",
+            "\"storedBytes\":\"SECRET\"",
+            "\"web\":[\"SECRET\"]",
+        ] {
+            let said = read_with(wrong).expect_err(wrong).to_string();
+            assert!(!said.contains("SECRET"), "{said}");
+        }
+        let origin = GOOD.replace("http://127", "http://ana:SECRET@127");
+        let said = read(&origin, 0o600).expect_err("no origin").to_string();
+        assert!(said.contains("not an origin"), "{said}");
+        assert!(!said.contains("SECRET"), "{said}");
+    }
+
+    #[test]
+    fn a_file_that_names_no_field_is_refused() {
+        let by_place = r#"["/srv/central.db","127.0.0.1:0",[],null,null,"Lume","torre",[],null]"#;
+        let said = read(by_place, 0o600).expect_err("a list").to_string();
+        assert!(said.contains("expected an object"), "{said}");
     }
 
     #[test]

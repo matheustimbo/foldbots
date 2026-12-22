@@ -7,13 +7,29 @@
 //! the contract's bounds before any of it reaches the store or a client.
 
 use client_contract::{
-    Approval, BotActivity, BotId, ChannelId, MessageId, QuestionReply, Refusal, RequestAnswer,
+    Approval, BotActivity, BotId, ChannelId, FailureReason, MessageId, QuestionReply, Refusal,
+    RequestAnswer,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::future::Future;
 
-/// What the service asks of an engine.
+/// What the service asks of an engine: to take what the owner says to a bot. The broker has a trait of
+/// the same name (`crates/broker`) for what a bot asks through its tools. They stay apart, so nothing
+/// a bot can call answers for the owner.
+///
+/// What an engine has to see to, because the service does not:
+///
+/// - **When it starts, it reports each bot's activity**, `Idle` when the bot has nothing to do. A bot that
+///   was at work when the service stopped, and one that came back to the configuration, stay `paused`
+///   until then.
+/// - **It catches its own panics.** The service does not notice one in [`deliver`](Self::deliver): that
+///   bot gets nothing more until the service starts again, and the others go on.
+/// - **It does not leave work that blocks a thread**, as in `spawn_blocking`, going for long. After the
+///   signal to stop, the program ends only once that work did.
+/// - **A delivery may be old.** What the owner wrote or answered while the bot was out of the
+///   configuration is delivered when it comes back, all of it, however long that took. An approval too:
+///   the engine judges whether the request still stands.
 pub trait Engine: Send + Sync + 'static {
     /// Hands one delivery to a bot's conversation. `Ok` means the engine has it for good: the
     /// service forgets it and hands over the bot's next one.
@@ -248,6 +264,48 @@ pub enum Ended {
     Withdrawn,
     /// The work the bot asked for was cancelled.
     TaskCancelled,
+}
+
+/// Where a message stands that an engine reports under a key, as
+/// [`Reports::message`](crate::Reports::message) says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Written {
+    /// The service holds nothing under the key. No client saw any of it.
+    NotHeld,
+    /// It is being written. The next piece starts at `have`, in Unicode code points from the start of
+    /// what was written under this key.
+    Writing { have: u64 },
+    /// It finished, and the owner has it whole.
+    Finished,
+    /// It ended before it was whole, and takes no more.
+    ///
+    /// `serviceRestarted` and `silent` (no new piece for ten minutes) say that the service cut it and
+    /// not the bot, so the engine may still have the rest. A text longer than one message holds
+    /// is several of them, and only the last was cut: the first `whole` code points stand in messages
+    /// that are complete. So the engine sends the text **from `whole` on**, under another key, where
+    /// its offsets start from 0 again. All of the text would be there twice. The message that was cut
+    /// is not in `whole`, not even when it was full: the owner sees it as failed, and then its text again.
+    ///
+    /// What it sends again can be cut too. So the keys are a chain that the engine makes the same way at
+    /// each start, such as `k`, `k.2`, `k.3`, and it asks each in turn. The first answer of these ends
+    /// the chain:
+    ///
+    /// - [`NotHeld`](Self::NotHeld): the rest goes under this key.
+    /// - [`Finished`](Self::Finished): nothing is missing.
+    /// - `Failed` for any other reason, or for none that is known: the text ended there. Going on to the
+    ///   next key would show its end twice.
+    ///
+    /// Each `whole` counts code points from where its own key began, so the engine adds them up along
+    /// the chain. With `k.2` every time, the second cut loses the rest: that key has ended
+    /// ([`Refused::Ended`]). With a key made at random, the text is there again at each start.
+    ///
+    /// A [`Key`] holds 64 bytes, so the engine leaves room for the suffix. The service sees nothing special in
+    /// `k.2`, so the engine gives no other message a key of that form.
+    Failed {
+        /// None when it failed under a version of the service that kept none.
+        reason: Option<FailureReason>,
+        whole: u64,
+    },
 }
 
 /// Why the service did not take a report.

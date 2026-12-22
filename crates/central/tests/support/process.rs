@@ -56,21 +56,7 @@ impl Install {
 
     /// Starts it, and waits until it listens or ends.
     pub async fn start(&self, args: &[&str]) -> Process {
-        let mut child = self
-            .command(args)
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("it starts");
-        let stdout = child.stdout.take().expect("piped");
-        let mut line = String::new();
-        super::soon(BufReader::new(stdout).read_line(&mut line))
-            .await
-            .expect("read");
-        let addr = line
-            .trim_end()
-            .strip_prefix("listening on ws://")
-            .map(|addr| addr.parse().expect("an address"));
-        Process { child, addr }
+        Process::listening(self.command(args)).await
     }
 
     /// Runs it to its end: whether it succeeded, and what it said.
@@ -104,6 +90,21 @@ pub fn command(config: &Path, args: &[&str]) -> Command {
 }
 
 impl Process {
+    /// Starts `command`, and waits until it listens or ends.
+    pub async fn listening(mut command: Command) -> Self {
+        let mut child = command.stdout(Stdio::piped()).spawn().expect("it starts");
+        let stdout = child.stdout.take().expect("piped");
+        let mut line = String::new();
+        super::soon(BufReader::new(stdout).read_line(&mut line))
+            .await
+            .expect("read");
+        let addr = line
+            .trim_end()
+            .strip_prefix("listening on ws://")
+            .map(|addr| addr.parse().expect("an address"));
+        Process { child, addr }
+    }
+
     pub fn addr(&self) -> SocketAddr {
         self.addr.expect("it listens")
     }

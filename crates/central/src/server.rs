@@ -1,6 +1,7 @@
 //! The listener, and the task of each connection: its one HTTP request, and then its WebSocket.
 
 use crate::Clock;
+use crate::bots::Bots;
 use crate::core::{Conn, Core, Job, Lane, OnStep, Shared, Step, busy, reply_frame};
 use crate::courier::{Reports, carry};
 use crate::engine::Engine;
@@ -59,6 +60,9 @@ pub struct Options {
     pub origins: Vec<Origin>,
     /// The web app the service serves. Its page may connect too.
     pub web: Option<Web>,
+    /// The bots the space is to have, and the only ones the engine hears of. `None` leaves the space
+    /// as it is, and serves every bot it has.
+    pub bots: Option<Bots>,
     pub limits: Limits,
     pub timing: Timing,
     /// Called on the core's thread at each step of each unit of work, for tests of crashes.
@@ -71,6 +75,7 @@ impl Options {
             listen,
             origins: vec![],
             web: None,
+            bots: None,
             limits: Limits::default(),
             timing: Timing::default(),
             on_step: None,
@@ -113,6 +118,7 @@ pub async fn serve<E: Engine>(
         listen,
         origins,
         web,
+        bots,
         limits,
         timing,
         on_step,
@@ -121,7 +127,13 @@ pub async fn serve<E: Engine>(
         return Err(ServeError::NotLoopback(listen));
     }
     let clock = store.clock.clone();
-    let core = Core::start(store, limits, timing, on_step as Option<OnStep>)?;
+    let core = Core::start(
+        store,
+        bots.as_ref(),
+        limits,
+        timing,
+        on_step as Option<OnStep>,
+    )?;
     let shared = core.shared.clone();
     let failed = |e| ServeError::Listen(listen, e);
     let listener = bind(listen, &shared.limits).map_err(failed)?;
@@ -139,7 +151,7 @@ pub async fn serve<E: Engine>(
     let reports = Reports::new(shared.clone());
     let engine = Arc::new(engine(reports.clone()));
     let mut around = JoinSet::new();
-    for bot in shared.deliveries.keys() {
+    for bot in shared.served.keys() {
         around.spawn(carry(shared.clone(), engine.clone(), bot.clone()));
     }
     let ticking = shared.clone();
