@@ -39,7 +39,6 @@ export default defineConfig({
     environment: "jsdom",
     include: ["src/**/*.test.{ts,tsx}"],
     restoreMocks: true,
-    setupFiles: ["src/test-setup.ts"],
     // The stylesheet's text, for the test that no face of the app animates on its own.
     css: { include: [/\/theme\/app\.css/] },
   },

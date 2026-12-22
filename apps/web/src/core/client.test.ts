@@ -707,12 +707,19 @@ describe("requests", () => {
     expect(client.answer(ACCESS, { answer: "approveOnce" })).toBe(true);
   });
 
-  it("takes a refusal of another request right after an answer", async () => {
-    const { client, clock } = await setup("requests");
-    for (const id of [PENDING, ACCESS]) client.showRequest(id);
+  it("ignores a refusal of another request right after an answer too, and takes it a moment later", async () => {
+    const { service, client, clock } = await setup("requests");
+    for (const id of [PENDING, ACCESS, LABELS]) client.showRequest(id);
     await clock.settle();
-    client.answer(PENDING, { answer: "approveOnce" });
+    expect(client.answer(PENDING, { answer: "deny" })).toBe(true);
+    expect(client.answer(ACCESS, { answer: "deny" })).toBe(false);
+    expect(client.answer(ACCESS, { answer: "denyWithNote", note: "Não" })).toBe(false);
+    expect(client.answer(ACCESS, { answer: "cancelTask" })).toBe(false);
+    expect(client.answer(LABELS, { answer: "dismiss" })).toBe(false);
+    await clock.advance(ANSWER_GUARD_MS);
     expect(client.answer(ACCESS, { answer: "deny" })).toBe(true);
+    await clock.settle();
+    expect(service.received("answerBotRequest").map((c) => c.requestId)).toEqual([PENDING, ACCESS]);
   });
 
   it("reads at most a few whole requests at a time, and the others as those arrive", async () => {

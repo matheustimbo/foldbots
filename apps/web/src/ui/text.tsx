@@ -69,14 +69,20 @@ export function Said({ as: Tag = "span", className, ...rest }: SaidProps) {
 }
 
 /** A bot by what it does, when its owner said so, and then its name, smaller. Else by its name. */
-export function BotName({ bot: { job, name }, ...rest }: SaidProps & { bot: Bot }) {
+export function BotName({ bot: { job, name }, beside = "fb-text-aside", ...rest }: SaidProps & { bot: Bot; /** The text of the name after the job. */ beside?: string }) {
   if (job === undefined) return <Said {...rest}>{name}</Said>;
   return (
     <Said {...rest}>
-      <Said>{job}</Said> <Said className="fb-text-small muted">{name}</Said>
+      <Said>{job}</Said> <Said className={`beside ${beside}`}>{name}</Said>
     </Said>
   );
 }
+
+/** A bot in one of the app's sentences: by what it does, or by its name. */
+export const calledBy = ({ job, name }: Bot): string => job ?? name;
+
+/** A bot in a label read aloud: what it does and its name. */
+export const spokenName = ({ job, name }: Bot): string => (job === undefined ? name : `${job}, ${name}`);
 
 /**
  * A command or a path as the machine takes it: every character in the order it is stored, left to

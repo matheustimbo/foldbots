@@ -19,7 +19,7 @@ mise run launch     # crates/launch end to end: a hostile provider in the jail o
 mise run node       # crates/service end to end: two bots at once, each with its jail, filter mount and exit
 mise run unicode-tables  # the fold and masking tables are what crates/gitferry/src/fold/table.py writes (Python 3.14; part of check)
 mise run web-check  # web app: token tests, unit and component tests, build with tsc and eslint, no mock in the build
-mise run web-capture <abs dir>  # web app: the visual check in headless Chromium at 390 x 844 and 1440 x 900
+mise run web-capture <abs dir>  # web app: the visual check in headless Chromium, at four widths in the three themes
 mise run web-central  # web app and crates/central together: the production build in headless Chromium against the real service
 mise run foldies    # packages/foldies: install from the lockfile, type check, unit tests, gallery build
 mise run foldies-gallery  # the Foldies gallery on 127.0.0.1:5199

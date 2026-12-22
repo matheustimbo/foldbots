@@ -26,20 +26,63 @@ export const ptBR = {
     noAddress: "Esta instalação não diz onde está o serviço do FoldBots.",
   },
   time: {
+    now: "agora",
+    minutesAgo: (n: number) => `há ${n} min`,
+    since: (time: string) => `desde ${time}`,
     yesterday: "ontem",
+    /** The same day, alone on its line. */
+    yesterdayLabel: "Ontem",
     today: "Hoje",
   },
+  names: {
+    two: (first: string, second: string) => `${first} e ${second}`,
+    more: (first: string, others: number) => `${first} e mais ${others}`,
+  },
+  places: {
+    label: "Lugares",
+    bots: "Bots",
+    tasks: "Tarefas",
+    routines: "Rotinas",
+    library: "Biblioteca",
+    newRequest: "Novo pedido",
+    waiting: (n: number) => `${n} ${plural(n, "precisa", "precisam")} de você`,
+    notYet: (place: string) => `${place}: ainda não existe nesta versão.`,
+  },
   home: {
-    pinned: "Bots fixados",
-    waiting: "Esperam você",
-    recent: "Recentes",
+    waiting: "Precisam de você",
+    noneWaiting: "Ninguém precisa de você agora.",
+    working: "Trabalhando",
+    talks: "Conversas",
+    question: "Pergunta",
+    stopped: "Parou",
+    finished: "Terminou",
+    finishedCount: (n: number) => count(n, "terminou", "terminaram"),
     requestCount: (n: number) => count(n, "pedido", "pedidos"),
-    unreadCount: (n: number) => count(n, "não lida", "não lidas"),
+    newCount: (n: number) => count(n, "nova", "novas"),
     unreadLabel: (n: number) => count(n, "mensagem não lida", "mensagens não lidas"),
-    search: "Buscar ou chamar um bot com @",
-    searchLabel: "Buscar bot",
-    noMatch: (query: string) => `Nenhum bot com “${query}”.`,
-    open: (name: string) => `Abrir conversa com ${name}`,
+    you: (text: string) => `Você: ${text}`,
+    /** What a bot asks, in the channel where it asks. */
+    inChannel: (channel: string, text: string) => `${channel}: ${text}`,
+    openSearch: "Buscar",
+    closeSearch: "Fechar a busca",
+    search: "Buscar bot ou canal",
+    noMatch: (query: string) => `Nenhum bot ou canal com “${query}”.`,
+  },
+  theme: {
+    label: "Tema escuro",
+    dark: "Escuro",
+    blue: "Azul",
+    follows: "O app fica claro ou escuro junto com o aparelho. Aqui você escolhe qual escuro usar.",
+  },
+  /** Beside the list, with no conversation open. `names` arrive isolated. */
+  empty: {
+    label: "Nenhuma conversa aberta",
+    waiting: (names: string, n: number) => (n > 2 ? `${n} bots precisam de você.` : `${names} ${plural(n, "precisa", "precisam")} de você.`),
+    chooseWaiting: (n: number) => plural(n, "Abra a conversa para ver o pedido.", "Escolha um deles para abrir a conversa."),
+    choose: "Escolha alguém na lista para conversar.",
+    working: (names: string, n: number) => `${names} ${plural(n, "está", "estão")} trabalhando.`,
+    keys: "No teclado, as setas andam na lista e Enter abre.",
+    open: (name: string) => `Abrir a conversa com ${name}`,
   },
   away: {
     since: (time: string) => `Desde ${time}`,
@@ -58,18 +101,39 @@ export const ptBR = {
     thinking: "Pensando",
     working: "Trabalhando",
     writing: "Escrevendo",
-    awaitingApproval: "Espera sua aprovação",
-    asking: "Faz uma pergunta",
-    done: "Concluiu",
+    awaitingApproval: "Espera sua resposta",
+    asking: "Espera sua resposta",
+    done: "Terminou",
     paused: "Em pausa",
-    error: "Encontrou um erro",
-    rateLimited: "Na fila do limite",
+    error: "Parou",
+    rateLimited: "Na fila",
   } satisfies Record<Known<BotActivity>, string>,
   /** An activity this build cannot name. */
   unknownActivity: "Em atividade",
   conversation: {
     back: "Voltar ao início",
     messages: (name: string) => `Mensagens com ${name}`,
+    orInWords: "Ou responda com suas palavras",
+    /** The field's name, while what is written in it answers this question. */
+    answerTo: (question: string) => `Responder com suas palavras: ${question}`,
+    /** Over the field, while what is written in it answers a request. `bot` arrives isolated. */
+    answering: (bot: string) => `Resposta para ${bot}:`,
+    /** In the field, while a request waits and what is written does not answer it. The second is read aloud after the first. */
+    goesAsMessage: "Vai como mensagem.",
+    notAnAnswer: "Nenhum pedido recebe este texto.",
+    writeMessage: "Escrever uma mensagem",
+    /** The request that the text answered waits no more. */
+    answerGone: (why: string) => `${why}. O seu texto continua aqui.`,
+    /** After the owner tried to send it all the same, beside `sendAsMessage`. */
+    nothingSent: "Nada foi enviado.",
+    noLongerWaits: "O pedido não espera mais resposta",
+    questionChanged: "A pergunta mudou",
+    sendAsMessage: "Enviar como mensagem",
+    /** What arrived under the part of the conversation on screen. It goes there. */
+    news: { request: "Chegou outro pedido", message: "Chegou mensagem nova" },
+    /** The field could not send the answer: another request was answered a moment ago. */
+    answerAgain: "A resposta não saiu. O texto continua aqui: envie de novo em um instante.",
+    tooLongAnswer: (max: string) => `Uma resposta vai até ${max} caracteres. O texto continua aqui para você encurtar.`,
     placeholder: (name: string) => `Mensagem para ${name}`,
     send: "Enviar mensagem",
     sending: "Enviando…",
@@ -101,11 +165,14 @@ export const ptBR = {
   channel: {
     unnamed: "Canal sem nome",
     named: (name: string) => `#${name}`,
-    members: (n: number) => `Você e ${count(n, "bot", "bots")}`,
-    details: (name: string) => `Sobre ${name}`,
+    members: (n: number) => (n === 0 ? "Só você" : `Você e mais ${count(n, "bot", "bots")}`),
+    here: "Quem está aqui",
   },
   request: {
-    asks: (name: string) => `${name} pede sua resposta`,
+    /** Before the name of the bot that asks. */
+    from: "Pedido de",
+    stopped: "Tarefa interrompida",
+    machine: (name: string) => `No computador ${name}`,
     says: (name: string) => `${name} diz`,
     heading: {
       runCommand: "Posso rodar este comando?",
@@ -113,12 +180,9 @@ export const ptBR = {
       changeFiles: "Posso mudar estes arquivos?",
       appPermission: "Posso usar este app?",
       appAccess: "Posso acessar este app?",
-      questions: "Preciso de uma resposta sua",
-    } satisfies Record<Known<RequestKind>, string>,
+    } satisfies Record<Exclude<Known<RequestKind>, "questions">, string>,
     /** A kind this build does not know, or that an older service does not say. */
     unknownHeading: "Preciso de uma decisão sua",
-    seeAnswers: "Ver respostas",
-    close: "Fechar",
     loading: "Buscando o pedido inteiro…",
     notRead: (reason: string) => `O pedido inteiro não veio. ${reason}`,
     retry: "Tentar de novo",
@@ -134,43 +198,80 @@ export const ptBR = {
     claims: { directory: "Pasta", destination: "Destino", reason: "Motivo", app: "App", use: "O que quer fazer", access: "O que quer acessar" },
     noApp: "Não disse qual",
     unknownKind: "Esta versão do FoldBots não conhece este tipo de pedido e não consegue mostrar tudo o que ele pede. Por isso você só pode recusar.",
+    /** What each answer does, beside the conversation. */
+    does: {
+      approveOnce: "Libera só este pedido.",
+      approveForSession: "Libera este e os iguais até o bot terminar esta sessão.",
+      reply: "Manda o que você escolheu ou escreveu.",
+      deny: "O bot não faz, e segue sem isso.",
+      denyWithNote: "O bot não faz, e lê o seu recado.",
+      cancelTask: "O bot para a tarefa inteira.",
+      dismiss: "O bot segue sem a sua resposta.",
+    },
     approve: { approveOnce: "Aprovar", approveForSession: "Aprovar nesta sessão", reply: "Enviar resposta" },
     refuse: { deny: "Negar", denyWithNote: "Negar com um recado", cancelTask: "Cancelar a tarefa", dismiss: "Dispensar a pergunta" },
     note: (name: string) => `Recado para ${name}`,
     sendNote: "Negar e enviar o recado",
     noNote: "Voltar às respostas",
     sending: "Enviando sua resposta…",
-    accepted: "Resposta enviada",
+    accepted: "Respondido",
+    /** On a request that arrived while the conversation was open. */
+    open: "Abrir",
     notAnswered: (reason: string) => `Sua resposta não foi aceita. ${reason}`,
     many: "Escolha uma ou mais",
     one: "Escolha uma",
     optional: "Pode ficar sem resposta",
     clear: "Limpar a escolha",
     recommended: "Recomendada pelo bot",
+    answers: "Respostas",
     ownWords: "Outra resposta…",
+    /** Points the conversation's field at this letter. */
+    inWords: "Responder com suas palavras",
     ownWordsLabel: (question: string) => `Outra resposta para: ${question}`,
     mustAnswer: "Falta responder esta pergunta.",
   },
+  /** What cannot be taken back asks for a second press, in the place of the first. */
+  confirm: {
+    /** What the control says then. As short as this, it leaves the buttons in the rows they were in. */
+    asks: (says: string) => `${says}?`,
+    /** Read out with it. */
+    again: (does: string) => `Confirma mais uma vez. ${does}`,
+    /** Read out when it no longer asks. */
+    withdrawn: "Sem a confirmação, nada foi feito.",
+    discardDoes: "O texto some e não volta.",
+    reloadDoes: "O que você escreveu e não enviou some.",
+    awayDoes: "Ele não volta.",
+  },
+  /** Why a press did nothing, over the top of the conversation. */
+  refused: {
+    steadying: "A conversa acabou de mudar. Os botões voltam em um segundo.",
+    notTaken: "Sua resposta não saiu. Tente de novo em um instante.",
+  },
+  /** The head of a letter that no longer waits. */
   ended: {
-    here: {
-      approveOnce: "Você aprovou",
-      approveForSession: "Você aprovou nesta sessão",
-      reply: "Você respondeu",
-      deny: "Você negou",
-      denyWithNote: "Você negou com um recado",
-      cancelTask: "Você cancelou a tarefa",
-      dismiss: "Você dispensou a pergunta",
-    } satisfies Record<Known<RequestAnswer>, string>,
-    unknownAnswer: "Você respondeu de um jeito que esta versão não conhece",
-    elsewhere: (sentence: string) => `${sentence} em outro aparelho`,
-    outside: (sentence: string) => `${sentence} fora do FoldBots`,
+    here: "Respondido",
+    elsewhere: "Respondido em outro aparelho",
+    outside: "Respondido fora do FoldBots",
+    /** What the owner answered, when the words themselves are not known here. */
+    answer: {
+      approveOnce: "Aprovar",
+      approveForSession: "Aprovar nesta sessão",
+      reply: null,
+      deny: "Negar",
+      denyWithNote: "Negar com um recado",
+      cancelTask: "Cancelar a tarefa",
+      dismiss: "Dispensar a pergunta",
+    } satisfies Record<Known<RequestAnswer>, string | null>,
     expired: "O prazo do pedido acabou",
     withdrawn: "O bot retirou o pedido",
     taskCancelled: "A tarefa foi cancelada",
     unknown: "O pedido terminou de um jeito que esta versão não conhece",
     missed: "O pedido terminou enquanto você estava sem conexão",
-    /** Too many ended after it for this client to remember how. */
-    forgotten: "Este pedido já terminou",
+  },
+  /** A bot that stopped and asks nothing. */
+  stopped: {
+    title: "A tarefa parou antes do fim",
+    next: "Escreva abaixo o que fazer agora.",
   },
   refusal: {
     unknownCommand: "O serviço não conhece essa ação.",
@@ -194,7 +295,9 @@ export const ptBR = {
     details: (name: string) => `Sobre ${name}`,
     unnamed: "Bot sem nome",
     waiting: "Espera sua resposta",
-    waitingSince: (time: string) => `Espera você desde ${time}`,
+    request: "Este pedido",
+    answers: "O que cada resposta faz",
+    channels: "Nos canais",
   },
 };
 

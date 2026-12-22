@@ -1,28 +1,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { balloon, tokensToCss } from "./tokens2css.mjs";
+import { coloursOf, tokensToCss } from "./tokens2css.mjs";
 
-const tokens = JSON.parse(readFileSync(new URL("./tokens.json", import.meta.url), "utf8"));
-
-test("the balloon formula gives the approved balloon of every bot color", () => {
-  // The table on the approved board (concept I, "Pedido em forma de balão").
-  const approved = {
-    iris: "#242130",
-    peach: "#2D221D",
-    mint: "#192928",
-    sky: "#1C2730",
-    leaf: "#1F2921",
-    sun: "#2D291C",
-    pitanga: "#2D1F25",
-    sand: "#2C2B28",
-    grape: "#282130",
-    ice: "#222A2D",
-  };
-  for (const [name, hex] of Object.entries(tokens.bot.colors)) {
-    assert.equal(balloon(hex, tokens.color.background, tokens.bot.balloonMix), approved[name], name);
-  }
-});
+const read = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
+const tokens = read("./tokens.json");
+const { paints } = read("../packages/foldies/data/geometry.json");
+const css = tokensToCss(tokens, paints);
+const themes = Object.fromEntries(["dark", "blue", "light"].map((name) => [name, coloursOf(tokens, paints, name)]));
 
 const luminance = (hex) => {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
@@ -34,30 +19,66 @@ const contrast = (a, b) => {
   return (hi + 0.05) / (lo + 0.05);
 };
 
-test("every text color the web app uses meets WCAG AA (4.5:1) on every surface it sits on", () => {
-  const c = tokens.color;
-  const surfaces = [c.background, c.sidebar, c.surface, c.field];
-  for (const text of [c.text, c.textSupport, c.textMuted, c.accent, c.danger, c.success]) {
-    for (const surface of surfaces) {
-      const ratio = contrast(text, surface);
-      assert.ok(ratio >= 4.5, `${text} on ${surface}: ${ratio.toFixed(2)}`);
-    }
-  }
-  assert.ok(contrast(c.onAccent, c.accent) >= 4.5, "text on the primary button");
-  for (const [name, hex] of Object.entries(tokens.bot.colors)) {
-    const behind = balloon(hex, c.background, tokens.bot.balloonMix);
-    for (const text of [hex, c.text, c.textMuted]) {
-      const ratio = contrast(text, behind);
-      assert.ok(ratio >= 4.5, `${name}: ${text} on ${behind}: ${ratio.toFixed(2)}`);
-    }
-  }
+test("a bot has one colour, the one its face is painted with", () => {
+  for (const [name, hex] of Object.entries(paints)) assert.ok(css.includes(`--fb-bot-${name}: ${hex};`), name);
+  const own = JSON.stringify(tokens).toUpperCase();
+  for (const [name, hex] of Object.entries(paints)) assert.ok(!own.includes(hex), `tokens.json has its own ${name}`);
 });
 
-test("no text style is below the minimum size, and titles from 20 take the tracking", () => {
-  const css = tokensToCss(tokens);
-  assert.match(css, /\.fb-text-section \{[^}]*letter-spacing: -0\.65px;/);
-  assert.match(css, /\.fb-text-body \{[^}]*font-size: 1rem;[^}]*line-height: 1\.4375rem;/);
-  assert.doesNotMatch(css, /font-size: [\d.]+px/, "text sizes follow the reader's font size");
-  assert.match(css, /\.fb-text-preview \{[^}]*letter-spacing: 0;/);
-  assert.throws(() => tokensToCss({ ...tokens, text: { tiny: { family: "sans", size: 12, weight: 400 } } }), /below the minimum/);
+test("a conversation takes its colours from its bot, less so from the two that turn brown in the dark", () => {
+  // Worked out by hand from the design's table.
+  assert.equal(themes.dark.talks.sky.balloon, "#2E3040");
+  assert.equal(themes.dark.talks.peach.top, "#231C20");
+  assert.equal(themes.dark.talks.sky.own, paints.sky);
+  assert.equal(themes.light.talks.sky.own, "#C2DEF6");
+  assert.equal(themes.blue.talks.sky.balloon, "#202B3E");
+  assert.deepEqual(themes.blue.talks.peach, themes.blue.talks.sky);
+});
+
+test("every text meets WCAG AA (4.5:1) on every surface it sits on, in the three themes", () => {
+  const low = [];
+  const check = (where, text, surface) => {
+    if (contrast(text, surface) < 4.5) low.push(`${where}: ${text} on ${surface}: ${contrast(text, surface).toFixed(2)}`);
+  };
+  for (const [theme, { color: c, rows, talks }] of Object.entries(themes)) {
+    for (const text of ["text", "hintStrong", "hint", "faint", "question", "stopped", "finished", "working"]) {
+      for (const surface of ["listBackground", "sheet", "hover", "emptySide"]) check(`${theme} ${text}/${surface}`, c[text], c[surface]);
+    }
+    for (const surface of ["top", "menuBottom", "menuSide", "placeMarkBottom", "placeMarkSide"]) check(`${theme} topText/${surface}`, c.topText, c[surface]);
+    for (const surface of ["top", "menuBottom", "menuSide"]) check(`${theme} place/${surface}`, c.place, c[surface]);
+    check(`${theme} count`, c.countText, c.countBackground);
+    for (const [bot, row] of Object.entries(rows)) {
+      for (const text of ["text", "hintStrong", "hint", "faintSelected", "question", "stoppedTalk", "finished", "working"]) check(`${theme} ${bot} row ${text}`, c[text], row.selected);
+      if (bot !== "channel") check(`${theme} ${bot} speaker`, row.speaker, talks.channel.background);
+    }
+    for (const [bot, talk] of Object.entries(talks)) {
+      for (const surface of ["top", "background", "balloon", "panel"]) {
+        check(`${theme} ${bot} text/${surface}`, c.text, talk[surface]);
+        check(`${theme} ${bot} support/${surface}`, talk.support, talk[surface]);
+        check(`${theme} ${bot} stopped/${surface}`, c.stoppedTalk, talk[surface]);
+      }
+      check(`${theme} ${bot} dates`, talk.dates, talk.background);
+      check(`${theme} ${bot} own`, talk.ownText, talk.own);
+      check(`${theme} ${bot} answer`, talk.answerText, talk.answer);
+      check(`${theme} ${bot} strong`, talk.strongText, talk.strong);
+      if (bot !== "channel") check(`${theme} ${bot} letter title`, talk.letterTitle, talk.balloon);
+    }
+  }
+  assert.deepEqual(low, []);
+});
+
+test("each theme names its scheme with only, so no browser repaints it, and light and dark change with the device", () => {
+  const [beforeLight, light] = css.split("@media (prefers-color-scheme: light) {");
+  const [dark, blue] = beforeLight.split("@media (prefers-color-scheme: dark) {");
+  assert.match(dark, /color-scheme: only dark;/);
+  assert.match(blue, /:root\[data-dark="blue"\] \{[^}]*--fb-color-list-background: #0F1521;/);
+  assert.match(light, /:root \{[^}]*color-scheme: only light;/);
+  assert.doesNotMatch(css, /^\s*color-scheme: (?!only )/m);
+});
+
+test("no text style is below the minimum size, and every size follows the reader's font size", () => {
+  assert.match(css, /\.fb-text-body \{[^}]*font-size: 1rem;[^}]*line-height: 1\.375rem;/);
+  assert.match(css, /\.fb-text-question \{[^}]*font-family: var\(--fb-font-letter\);[^}]*font-weight: 800;[^}]*letter-spacing: -0\.03em;/);
+  assert.doesNotMatch(css, /font-size: [\d.]+px/);
+  assert.throws(() => tokensToCss({ ...tokens, text: { tiny: { family: "sans", size: 11, line: 16, weight: 400 } } }, paints), /below the minimum/);
 });

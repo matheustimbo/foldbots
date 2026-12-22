@@ -15,7 +15,7 @@ export const emptyDraft: Draft = { chosen: [], ownWords: "" };
 /** The contract's bound for the owner's words, in code points. The field counts UTF-16 units, which are never fewer. */
 export const NOTE_MAX = 4_000;
 
-const isEmpty = (draft: Draft) => draft.chosen.length === 0 && isBlank(draft.ownWords);
+export const isEmpty = (draft: Draft) => draft.chosen.length === 0 && isBlank(draft.ownWords);
 
 /** The questions that must be answered and are not. */
 export const unanswered = (questions: readonly Question[], drafts: readonly Draft[]): number[] =>
@@ -27,6 +27,41 @@ export const repliesOf = (questions: readonly Question[], drafts: readonly Draft
     const { chosen, ownWords } = drafts[i] ?? emptyDraft;
     return { chosen, ...(isBlank(ownWords) ? {} : { ownWords: ownWords.trim() }) };
   });
+
+/** The answers of a letter's only question. Choosing one sends it. */
+export function DirectAnswers({
+  question: { options },
+  recommended,
+  ready,
+  waitingId,
+  onPick,
+}: {
+  question: Question;
+  recommended: string | null;
+  ready: boolean;
+  waitingId: string;
+  onPick: (label: string) => void;
+}) {
+  if (options.length === 0) return null;
+  return (
+    <div className="answers" role="group" aria-label={t.request.answers}>
+      {options.map(({ label, description }) => (
+        <button
+          key={label}
+          type="button"
+          className={label === recommended ? "answer answer-approves answer-recommended" : "answer answer-approves"}
+          disabled={!ready}
+          aria-describedby={ready ? undefined : waitingId}
+          onClick={() => onPick(label)}
+        >
+          <Said className="fb-text-strong">{inFull(label)}</Said>
+          {label === recommended && <span className="visually-hidden">, {t.request.recommended}</span>}
+          {description !== "" && <Said className="fb-text-note">{inFull(description)}</Said>}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 export function QuestionFields({
   question,
@@ -52,10 +87,10 @@ export function QuestionFields({
   return (
     <fieldset className="question" aria-describedby={missing ? `${id}-hint ${id}-missing` : `${id}-hint`}>
       <legend>
-        <Said className="fb-text-small muted">{inFull(header)}</Said>
-        <Said className="fb-text-body">{inFull(prompt)}</Said>
+        <Said className="fb-text-note">{inFull(header)}</Said>
+        <Said className="fb-text-strong">{inFull(prompt)}</Said>
       </legend>
-      <p id={`${id}-hint`} className="fb-text-small support">
+      <p id={`${id}-hint`} className="quiet fb-text-note">
         {hints.join(". ")}
       </p>
       {options.map(({ label, description }) => {
@@ -65,20 +100,20 @@ export function QuestionFields({
             <input type={multiple ? "checkbox" : "radio"} name={id} checked={on} onChange={(e) => toggle(label, e.target.checked)} />
             <span className="option-text">
               <Said className="fb-text-body">{inFull(label)}</Said>
-              {label === recommended && <span className="fb-text-small muted">{t.request.recommended}</span>}
-              {description !== "" && <Said className="fb-text-support support">{inFull(description)}</Said>}
+              {label === recommended && <span className="quiet fb-text-note">{t.request.recommended}</span>}
+              {description !== "" && <Said className="quiet fb-text-note">{inFull(description)}</Said>}
             </span>
           </label>
         );
       })}
       {!multiple && !required && draft.chosen.length > 0 && (
-        <button type="button" className="link fb-text-small" onClick={() => onChange({ ...draft, chosen: [] })}>
+        <button type="button" className="link fb-text-note" onClick={() => onChange({ ...draft, chosen: [] })}>
           {t.request.clear}
         </button>
       )}
       {ownWords && (
         <textarea
-          className="own-words fb-text-preview"
+          className="own-words fb-text-body"
           rows={1}
           maxLength={NOTE_MAX}
           aria-label={t.request.ownWordsLabel(inFull(prompt))}
@@ -88,7 +123,7 @@ export function QuestionFields({
         />
       )}
       {missing && (
-        <p id={`${id}-missing`} className="fb-text-small danger" role="alert">
+        <p id={`${id}-missing`} className="fb-text-note danger" role="alert">
           {t.request.mustAnswer}
         </p>
       )}
