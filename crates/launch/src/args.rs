@@ -57,6 +57,8 @@ enum Takes {
     Word(&'static [&'static str]),
     /// Some of these, with commas between, or nothing for none.
     Words(&'static [&'static str]),
+    /// `default` for all the provider's own tools, or some of [`READING`], with commas between.
+    Tools,
     /// The UUID of a session or of a message.
     Id,
     /// A model's id: 1 to 256 ASCII letters, digits and `-._:/@[]`, a letter or a digit first,
@@ -73,7 +75,10 @@ enum Takes {
     Replaced,
 }
 
-use Takes::{Folder, Id, Model, Nothing, Ours, Replaced, Settings, Word, Words};
+use Takes::{Folder, Id, Model, Nothing, Ours, Replaced, Settings, Tools, Word, Words};
+
+/// The provider's tools an engine names one by one: those of a session that only reads.
+const READING: &[&str] = &["Read", "Glob", "Grep"];
 
 const JSON_LINES: Takes = Word(&["stream-json"]);
 
@@ -88,7 +93,7 @@ const OPTIONS: &[(&str, Takes, bool)] = &[
     ("--effort", Word(table::EFFORTS), false),
     ("--model", Model, false),
     ("--permission-prompt-tool", Word(&["stdio"]), false),
-    ("--tools", Word(&["default"]), false),
+    ("--tools", Tools, false),
     (
         "--setting-sources",
         Words(&["user", "project", "local"]),
@@ -282,6 +287,7 @@ impl Takes {
         match self {
             Word(words) => words.contains(&value),
             Words(words) => value.is_empty() || value.split(',').all(|word| words.contains(&word)),
+            Tools => value == "default" || value.split(',').all(|word| READING.contains(&word)),
             Id => {
                 let groups: Vec<&str> = value.split('-').collect();
                 groups.iter().map(|group| group.len()).eq([8, 4, 4, 4, 12])
