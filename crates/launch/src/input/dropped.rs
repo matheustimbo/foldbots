@@ -70,11 +70,17 @@
 //!   or `=`, and mostly by chance has no digit. Of random ones that start with `/`, 4 in 10,000 of
 //!   40 letters and 1 in 100 of 20 do.
 //! - A key that reads as the name of a variable: capitals and digits with a `_` between, one run of
-//!   which ends as a word of [`SECRET_WORDS`] does, such as `KEY`.
+//!   which ends as a word of [`SECRET_WORDS`] does, such as `KEY`. After an option that says a
+//!   variable follows, any secret written so: `--password-env CORRECT_HORSE_PASS`, by someone who
+//!   gave the password where its variable's name goes.
 //!
 //! # What it takes for a credential and is none
 //!
 //! - Any other value of 16 bytes or more, once a session says it.
+//! - Under the name of a key, the path of a file below a folder with a random name, which reads as
+//!   base64 with slashes: a volume's id, as in `/media/me/1A2B-3C4D/ssh/id_key`, or a container's,
+//!   as in `/Users/me/Library/Containers/0F9A7C42-5B1E-4D83-9C6F-2E8B7A1D3C50/Data/tls/key`. A
+//!   session that says such a path ends.
 //! - The host of an address with no `/` after it and an `@` further on, such as
 //!   `https://api.a-company.example:443?by=a@b.example`: what is before the `@` may be a user.
 
