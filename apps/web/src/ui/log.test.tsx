@@ -182,6 +182,7 @@ describe("a long conversation", () => {
     const text = container.querySelector("[data-message]")?.parentElement;
     if (!log || !text) throw new Error("no log");
     height.mockReturnValue(1200);
+    fireEvent.scroll(log); // the browser's word on the app's own scroll comes after the text grew
     watched.get(text)?.();
     expect(log.scrollTop).toBe(1200);
   });

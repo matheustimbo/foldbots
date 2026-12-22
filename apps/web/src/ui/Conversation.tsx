@@ -235,6 +235,8 @@ function takesWords(state: ClientState, { requestId }: RequestSummary): boolean 
 function useLog(messages: readonly Message[], toSee: boolean, on: { onOlder: () => void; onSeen: (messageId: MessageId) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
+  /** Where the log was last seen or put. Only a move up from it takes the owner from the end: text that grows does not. */
+  const lastTop = useRef(0);
   const place = useRef<{ id: string; top: number } | null>(null);
 
   const rows = (log: HTMLElement) => [...log.querySelectorAll<HTMLElement>("[data-message]")];
@@ -261,6 +263,7 @@ function useLog(messages: readonly Message[], toSee: boolean, on: { onOlder: () 
       const row = rows(log).find((r) => r.dataset.message === id);
       if (row) log.scrollTop += row.getBoundingClientRect().top - log.getBoundingClientRect().top - top;
     }
+    lastTop.current = log.scrollTop;
     remember(log);
   });
 
@@ -271,6 +274,7 @@ function useLog(messages: readonly Message[], toSee: boolean, on: { onOlder: () 
     if (log === null || typeof ResizeObserver === "undefined") return;
     const sizes = new ResizeObserver(() => {
       if (atEnd.current) log.scrollTop = log.scrollHeight;
+      lastTop.current = log.scrollTop;
     });
     for (const box of [log, ...log.children]) sizes.observe(box);
     return () => sizes.disconnect();
@@ -292,7 +296,9 @@ function useLog(messages: readonly Message[], toSee: boolean, on: { onOlder: () 
     onScroll: () => {
       const log = ref.current;
       if (log === null) return;
-      atEnd.current = log.scrollHeight - log.scrollTop - log.clientHeight <= END_SLACK;
+      if (log.scrollHeight - log.scrollTop - log.clientHeight <= END_SLACK) atEnd.current = true;
+      else if (log.scrollTop < lastTop.current) atEnd.current = false;
+      lastTop.current = log.scrollTop;
       remember(log);
       see();
       if (log.scrollTop < OLDER_WITHIN && !atEnd.current) on.onOlder();

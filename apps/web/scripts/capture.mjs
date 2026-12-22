@@ -97,13 +97,13 @@ const cut = (page) => eventually(() => page.evaluate(cuts), []);
 const cuts = () => {
   const bad = [];
   const name = (el) => `${el.tagName.toLowerCase()}.${[...el.classList].join(".")} "${el.textContent.slice(0, 24)}"`;
-  const shown = (el) => el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && !el.closest(".visually-hidden");
-  const boxes = ".balloon, .fact-box, .option, .answer, .notice, .letter, .theme-option, .toast, .composer, .panel-row";
+  const shown = (el) => el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && !el.closest(".visually-hidden") && getComputedStyle(el).clipPath !== "inset(50%)";
+  const boxes = ".balloon, .fact-box, .option, .answer, .notice, .letter, .theme-option, .toast, .composer, .panel-row, .place, .row";
   const clips = (el) => {
     for (let at = el.parentElement; at; at = at.parentElement) if (getComputedStyle(at).overflowX !== "visible") return at;
     return document.documentElement;
   };
-  for (const el of document.querySelectorAll(".said, .wraps, button, input, h1, h2, h3, p")) {
+  for (const el of document.querySelectorAll(".said, .wraps, .row-end, .fb-text-place, button, input, h1, h2, h3, p")) {
     if (!shown(el) || el.parentElement.closest(".ellipsis")) continue;
     for (const around of [clips(el), el.parentElement.closest(boxes)]) {
       if (around === null) continue;
@@ -111,7 +111,11 @@ const cuts = () => {
       if (r.width > 0 && (r.right > a.right + 1 || r.left < a.left - 1)) bad.push(`${name(el)} leaves ${around.tagName.toLowerCase()}.${around.className}`);
     }
   }
-  // Text on one line ends in "…" when it does not fit. Any other text shows whole.
+  // Text on one line ends in "…" when it does not fit, after enough of it to know it by. Any other text shows whole.
+  for (const el of document.querySelectorAll(".ellipsis")) {
+    const least = Math.min(el.scrollWidth, 3 * parseFloat(getComputedStyle(el).fontSize));
+    if (shown(el) && el.textContent !== "" && el.clientWidth < least) bad.push(`${name(el)} shows ${el.clientWidth} px of its text`);
+  }
   for (const el of document.querySelectorAll("button, h1, h2, h3, p, span, legend, label, time")) {
     if (!shown(el) || el.closest(".ellipsis, .standing-name, svg") || el.querySelector(".ellipsis")) continue;
     if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0 && getComputedStyle(el).overflowX !== "visible") bad.push(`${name(el)} hides ${el.scrollWidth - el.clientWidth} px`);

@@ -213,6 +213,7 @@ button:disabled {
   border-radius: 50%;
   background: var(--fb-color-hover);
   color: var(--fb-color-text);
+  font-size: 13px; /* drawn with the faces, so it keeps their scale; the words beside them say how many */
   font-weight: 600;
 }
 
@@ -242,6 +243,10 @@ button:disabled {
   min-width: 0;
   min-height: 0;
   height: 100%;
+}
+
+.home {
+  container: home / inline-size;
 }
 
 /* Two equal halves, with nothing across the fold of the device between them. */
@@ -493,6 +498,30 @@ button:disabled {
   content: none;
 }
 
+/* The same little room at the foot: the places keep their pictures, and their names for a screen reader. */
+@container home (width < 18rem) {
+  .app:is([data-width="phone"], [data-width="halves"]) .fb-text-place {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .place {
+    padding-block: 8px;
+  }
+
+  .place[aria-current] .place-figure::before {
+    inset-inline: -5px;
+  }
+
+  .place-count {
+    right: -8px;
+    left: auto;
+  }
+}
+
 /* ---- The list */
 
 .list {
@@ -703,6 +732,27 @@ button:disabled {
 .none-waiting {
   padding: 14px var(--fb-size-group-head-margin) 8px;
   color: var(--fb-color-hint);
+}
+
+/* Little room for the text, as at 200% zoom or in a large font: what a row says of its bot goes under it. */
+@container home (width < 18rem) {
+  .row {
+    grid-template-columns: 57px minmax(0, 1fr);
+    padding-block: 8px;
+  }
+
+  .row-end {
+    flex-flow: row wrap;
+    grid-column: 2;
+    gap: 0 10px;
+    min-height: 0;
+    padding-left: 0;
+  }
+
+  .row-under {
+    flex-wrap: wrap;
+    gap: 0 8px;
+  }
 }
 
 /* What the app has to say above the list, or above a conversation that stands alone. */
