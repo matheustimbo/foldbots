@@ -272,13 +272,14 @@ impl Owner {
         let store = self.install.store();
         let left = |only: &str| count(&store, &format!("SELECT count(*) FROM deliveries {only}"));
         let mut pause = Duration::from_millis(20);
+        let started = std::time::Instant::now();
         while left("") > 0 {
             let last = left("WHERE json_extract(body, '$.Message.text') = 'bye'");
             assert_eq!((left(""), last), (1, 1), "{at}: an older delivery is left");
-            assert!(pause < Duration::from_secs(5), "{at}: it is never taken");
+            assert!(started.elapsed() < HANG, "{at}: it is never taken");
             self.service = self.install.start(&["--lab", "--lab-kill-at", NEVER]).await;
             tokio::time::sleep(pause).await;
-            pause *= 2;
+            pause = (pause * 2).min(Duration::from_secs(5));
             self.stop().await;
         }
     }

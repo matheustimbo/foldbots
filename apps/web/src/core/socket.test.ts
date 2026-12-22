@@ -13,6 +13,7 @@ import { webSocketTransport } from "./socket.ts";
 import { UNDECODABLE_FRAME, type Connection, type Transport } from "./transport.ts";
 
 const DM = channelOf(BENTO);
+const KEY = "k".repeat(22);
 /** The client's waits run this much faster. Its timeouts keep their length: a slow machine is not a lost connection. */
 const SPEED = 50;
 const POLICY = 1008;
@@ -30,7 +31,7 @@ async function serve(onConnection: (connection: ServerConnection) => ConnectionH
 
 function start(address: string) {
   let frames = 0;
-  const socket = webSocketTransport(address);
+  const socket = webSocketTransport(address, KEY);
   const counted: Transport = {
     connect: (handlers, signal) =>
       socket.connect(
@@ -327,7 +328,7 @@ describe("a server that takes the connection and never answers", () => {
   it("holds one socket at most however often the client tries, and none once it stopped", async () => {
     const server = await serveSilence();
     open.push({ stop: () => server.close() });
-    const client = new FoldClient(webSocketTransport(server.address), {
+    const client = new FoldClient(webSocketTransport(server.address, KEY), {
       setTimer: (run, ms) => {
         const timer = setTimeout(run, ms === CONNECT_TIMEOUT_MS ? 50 : 10);
         return () => clearTimeout(timer);
@@ -344,11 +345,23 @@ describe("a server that takes the connection and never answers", () => {
 });
 
 describe("the transport", () => {
+  it("says who the client is on every connection: the service takes none without", async () => {
+    const keys: string[] = [];
+    const server = await serve((connection) => {
+      keys.push(connection.key);
+      return { text: () => {} };
+    });
+    const transport = webSocketTransport(server.address, KEY);
+    for (let i = 0; i < 2; i++) (await transport.connect({ frame: () => {}, closed: () => {} }, new AbortController().signal)).close();
+    expect(keys).toEqual([KEY, KEY]);
+    await expect(webSocketTransport(server.address, "short").connect({ frame: () => {}, closed: () => {} }, new AbortController().signal)).rejects.toThrow();
+  });
+
   it("rejects when nothing listens, and tells of it once", async () => {
     const server = await serveSockets(() => ({ text: () => {} }));
     await server.close();
     const closed = vi.fn();
-    await expect(webSocketTransport(server.address).connect({ frame: () => {}, closed }, new AbortController().signal)).rejects.toThrow();
+    await expect(webSocketTransport(server.address, KEY).connect({ frame: () => {}, closed }, new AbortController().signal)).rejects.toThrow();
     expect(closed).toHaveBeenCalledTimes(1);
   });
 
@@ -357,7 +370,7 @@ describe("the transport", () => {
     const gone = vi.fn();
     const server = await serve(() => ({ text: (text) => void heard.push(text), closed: gone }));
     const closed = vi.fn();
-    const connection = await webSocketTransport(server.address).connect({ frame: () => {}, closed }, new AbortController().signal);
+    const connection = await webSocketTransport(server.address, KEY).connect({ frame: () => {}, closed }, new AbortController().signal);
     connection.send("a");
     connection.close();
     connection.send("b");

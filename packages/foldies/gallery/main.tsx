@@ -1,4 +1,4 @@
-import { StrictMode, useEffect, useRef, useState, type ReactElement } from 'react';
+import { StrictMode, useEffect, useRef, useState, type CSSProperties, type ReactElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   boredom,
@@ -32,22 +32,37 @@ interface Bot {
 }
 const bot = (name: string, shape: FoldieLook['shape'], paint: FoldieLook['paint'], eyes: FoldieLook['eyes'], mouth: FoldieLook['mouth'], cheek: FoldieLook['cheek'], temperament: Temperament): Bot => ({
   name,
-  look: { version: 1, shape, paint, eyes, mouth, cheek, temperament },
+  look: { version: 2, shape, paint, eyes, mouth, cheek, temperament },
 });
 
 const family: readonly Bot[] = [
-  bot('Íris', 'sprout', 'iris', 'sparkle', 'smile', 'dashes', 'shy'),
-  bot('Bento', 'cat', 'peach', 'sparkle', 'double', 'freckles', 'calm'),
-  bot('Coral', 'wave', 'mint', 'moon', 'dot', 'spot', 'curious'),
-  bot('Pipa', 'flame', 'sky', 'star', 'smile', 'heart', 'lively'),
-  bot('Musgo', 'clover', 'leaf', 'seed', 'none', 'plain', 'calm'),
-  bot('Vega', 'bolt', 'sun', 'moon', 'smile', 'freckles', 'curious'),
-  bot('Tomé', 'curl', 'pitanga', 'sparkle', 'dot', 'dashes', 'lively'),
+  bot('Íris', 'drop', 'iris', 'round', 'smile', 'glasses', 'shy'),
+  bot('Bento', 'ears', 'peach', 'round', 'smile', 'spot', 'calm'),
+  bot('Coral', 'arch', 'mint', 'moon', 'smirk', 'plain', 'curious'),
+  bot('Pipa', 'kite', 'sky', 'oval', 'smile', 'plain', 'lively'),
+  bot('Musgo', 'pebble', 'leaf', 'line', 'none', 'plain', 'calm'),
+  bot('Vega', 'tent', 'sun', 'oval', 'none', 'plain', 'curious'),
+  bot('Tomé', 'sheet', 'pitanga', 'block', 'smile', 'brows', 'lively'),
+  bot('Nina', 'loaf', 'sand', 'wide', 'smirk', 'band', 'calm'),
 ];
 const byTemperament: readonly Bot[] = [family[1]!, family[0]!, family[3]!, family[5]!];
 const bento = family[1]!;
-const sizes = [24, 36, 40, 48, 78, 80, 102, 150, 182, 200] as const;
-const matrixSizes = [48, 102, 182] as const;
+const sizes = [22, 24, 36, 40, 42, 46, 52, 76, 182, 200] as const;
+const matrixSizes = [42, 76, 182] as const;
+const catalogueSizes = [42, 104] as const;
+
+/** The app's three themes: the list's background, its sheets, and the text on them. */
+const themes = {
+  dark: { scheme: 'only dark', bg: '#17151B', card: '#25212D', line: '#3B3547', text: '#ECEAE6', muted: '#BDB9C1', accent: '#BDE384' },
+  blue: { scheme: 'only dark', bg: '#0F1521', card: '#1B2537', line: '#33415B', text: '#FFFDF3', muted: '#B6C3DB', accent: '#A9C0FF' },
+  light: { scheme: 'only light', bg: '#EAEBEE', card: '#FFFFFF', line: '#DDE0E5', text: '#1B1C20', muted: '#50545D', accent: '#1B1C20' },
+} as const;
+type Theme = keyof typeof themes;
+const themeKeys = Object.keys(themes) as Theme[];
+const themeStyle = (theme: Theme): Record<string, string> => {
+  const { scheme, ...values } = themes[theme];
+  return { colorScheme: scheme, ...Object.fromEntries(Object.entries(values).map(([k, v]) => [`--${k}`, v])) };
+};
 
 const params = new URLSearchParams(location.search);
 const only = params.get('only');
@@ -264,8 +279,8 @@ function Small(): ReactElement {
     <section>
       <h2>{copy.small}</h2>
       <p className="sub">{copy.smallHint}</p>
-      {[24, 32].map(size => (
-        <div key={size} className="card" style={{ marginBottom: 12, background: '#0E0F11', border: '1px solid #262A30' }} data-capture={`small-${size}`}>
+      {[22, 24].map(size => (
+        <div key={size} className="card" style={{ marginBottom: 12 }} data-capture={`small-${size}`}>
           <table className="matrix">
             <thead>
               <tr>
@@ -351,13 +366,65 @@ function Parts({ reduced }: { reduced: boolean }): ReactElement {
         ))}
       </div>
       <p className="mono" style={{ marginTop: 12 }}>
-        {`7 × 10 × 4 × 4 × 5 × 4 = ${copy.combinations(lookCount)}`}
+        {`8 × 10 × 6 × 6 × 6 × 4 = ${copy.combinations(lookCount)}`}
       </p>
     </section>
   );
 }
 
-function Family({ reduced }: { reduced: boolean }): ReactElement {
+/** Every shape in every state, and every value of every part, at list size and large, on one theme. */
+function Catalogue({ theme, reduced }: { theme: Theme; reduced: boolean }): ReactElement {
+  const face = (look: FoldieLook, state: FoldieState, size: number, name: string) => (
+    <Foldie look={look} state={state} name={name} size={size} reducedMotion={reduced} attention="none" gestures="none" />
+  );
+  return (
+    <div className="panel" style={themeStyle(theme) as CSSProperties} data-capture={`catalogue-${theme}`}>
+      <h3 style={{ marginTop: 0 }}>{copy.themes[theme]}</h3>
+      {catalogueSizes.map(size => (
+        <div className="card" key={size}>
+          <table className="matrix">
+            <thead>
+              <tr>
+                <th className="mono">{`${size} px`}</th>
+                {stateKeys.map(s => (
+                  <th key={s}>{ptBR.states[s].name}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {family.map(b => (
+                <tr key={b.name}>
+                  <th>{ptBR.parts.shape[b.look.shape]}</th>
+                  {stateKeys.map(s => (
+                    <td key={s}>{face(b.look, s, size, b.name)}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ))}
+      {(['paint', 'eyes', 'mouth', 'cheek'] as const).map(part => (
+        <div className="card row" key={part}>
+          {lookParts[part].map(value => {
+            const label = (ptBR.parts[part] as Record<string, string>)[value]!;
+            const look = { ...family[6]!.look, cheek: 'plain', eyes: 'oval', [part]: value } as FoldieLook;
+            return (
+              <div className="cell" key={value}>
+                {catalogueSizes.map(size => (
+                  <span key={size}>{face(look, 'idle', size, label)}</span>
+                ))}
+                <span>{label}</span>
+              </div>
+            );
+          })}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function Family({ reduced, theme }: { reduced: boolean; theme: Theme }): ReactElement {
   const stripBots = (n: number): StackBot[] =>
     Array.from({ length: n }, (_, i) => {
       const b = family[i % family.length]!;
@@ -376,11 +443,11 @@ function Family({ reduced }: { reduced: boolean }): ReactElement {
         ))}
       </div>
       <h3>{copy.strip}</h3>
-      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8, background: '#0E0F11', border: '1px solid #262A30' }}>
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         {[1, 3, 7, 9, 120].map(n => (
           <div key={n} style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
             <span className="mono" style={{ width: 64 }}>{copy.stripCount(n)}</span>
-            <FoldieStack bots={stripBots(n)} background="#0E0F11" reducedMotion={reduced} />
+            <FoldieStack bots={stripBots(n)} background={themes[theme].card} reducedMotion={reduced} />
           </div>
         ))}
       </div>
@@ -435,6 +502,11 @@ function Many({ reduced }: { reduced: boolean }): ReactElement {
 
 function Gallery(): ReactElement {
   const { reduced, system, forced, setForced } = useReduced();
+  const asked = params.get('theme');
+  const [theme, setTheme] = useState<Theme>(themeKeys.find(t => t === asked) ?? 'dark');
+  useEffect(() => {
+    for (const [k, v] of Object.entries(themeStyle(theme))) document.documentElement.style.setProperty(k === 'colorScheme' ? 'color-scheme' : k, v);
+  }, [theme]);
   return (
     <>
       <h1>{copy.title}</h1>
@@ -444,18 +516,30 @@ function Gallery(): ReactElement {
           {`${copy.reducedMotion}: ${copy.reducedForced}`}
         </Chip>
         <span className="mono">{copy.reducedSystem(system)}</span>
+        <span>{copy.theme}</span>
+        {themeKeys.map(t => (
+          <Chip key={t} pressed={t === theme} onClick={() => setTheme(t)}>
+            {copy.themes[t]}
+          </Chip>
+        ))}
       </div>
       {only === 'matrix' ? <Matrix reduced={reduced} /> : null}
       {only === 'many' ? <Many reduced={reduced} /> : null}
       {only === 'study' ? <Study reduced={reduced} /> : null}
       {only === 'small' ? <Small /> : null}
+      {only === 'catalogue' ? themeKeys.map(t => <Catalogue key={t} theme={t} reduced={reduced} />) : null}
       {only === null ? (
         <>
           <Featured reduced={reduced} />
+          <section>
+            <h2>{copy.catalogue}</h2>
+            <p className="sub">{copy.catalogueHint}</p>
+            <Catalogue theme={theme} reduced={reduced} />
+          </section>
           <Sizes reduced={reduced} />
           <Small />
           <Parts reduced={reduced} />
-          <Family reduced={reduced} />
+          <Family reduced={reduced} theme={theme} />
           <Matrix reduced={reduced} />
           <Many reduced={reduced} />
         </>

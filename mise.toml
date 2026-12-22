@@ -76,6 +76,11 @@ extends = "web-tools"
 description = "Web app: the visual check in headless Chromium at 390 x 844 and 1440 x 900. Usage: mise run web-capture <out dir> [chromium path]"
 run = "pnpm --filter @foldbots/web build:mock && cd apps/web && node scripts/capture.mjs"
 
+[tasks.web-central]
+extends = "web-tools"
+description = "Web app and central service together: the production build in headless Chromium against the real service on loopback, judged from outside. FOLDBOTS_CHROMIUM names another Chromium than /usr/bin/chromium"
+run = "scripts/web-central.sh"
+
 [tasks.foldies]
 extends = "web-tools"
 description = "Foldies: install from the lockfile, type check, unit tests, and the gallery build"

@@ -11,7 +11,6 @@ import {
   type Reaction,
   type ReactionDef,
   type ReducedPose,
-  type Sign,
   type StateDef,
   type TemperamentKey,
   type MotionTable,
@@ -21,7 +20,7 @@ import {
 
 const motion: MotionTable = table;
 
-/** Sizes up to this many px follow the study's list rules: 60% amplitude, no breathing, no eye parallax, no zz. */
+/** Sizes up to this many px follow the study's list rules: 60% amplitude, no breathing, no zz. */
 export const smallSize = 64;
 
 export type Channels = Record<NumericChannel, number>;
@@ -31,9 +30,9 @@ export interface Frame {
   readonly gazeX: number;
   readonly gazeY: number;
   readonly eyes: EyeShape;
-  readonly mouthDot: boolean;
+  /** The mouth the state draws over the look's own, or null. */
+  readonly mouth: StateDef['mouth'];
   readonly foldColor: FoldColor;
-  readonly sign: Sign | null;
   readonly foldClose: number;
   readonly small: boolean;
 }
@@ -296,7 +295,8 @@ export class FoldieEngine {
     if (this.inertia.target || Math.abs(this.inertia.x) + Math.abs(this.inertia.v) > 0.001) return false;
     if (Math.abs(this.gaze.vx) + Math.abs(this.gaze.vy) > 1e-3 || this.attentionWeight > 1e-3) return false;
     const targets = this.poseTargets(false);
-    return numericChannels.every(c => settled(this.springs[c], targets[c]));
+    // The gaze has a spring of its own, checked above.
+    return numericChannels.every(c => c === 'gazeX' || c === 'gazeY' || settled(this.springs[c], targets[c]));
   }
 
   private cycleRunning(): boolean {
@@ -450,8 +450,8 @@ export class FoldieEngine {
     if (this.attentionWeight < 1e-4) this.attentionWeight = 0;
     out.gazeX = this.gaze.x;
     out.gazeY = this.gaze.y;
-    out.faceX += this.gaze.x * 1.5;
-    out.faceY += this.gaze.y * 1.2;
+    out.faceX += this.gaze.x * motion.guided.gazeFace[0];
+    out.faceY += this.gaze.y * motion.guided.gazeFace[1];
     const lean = t.lean * this.attentionWeight * (this.small ? 0.5 : 1);
     out.bodyTilt += this.gaze.x * 4 * lean;
     out.faceX += this.gaze.x * 2 * lean;
@@ -507,9 +507,8 @@ export class FoldieEngine {
       gazeX: out.gazeX,
       gazeY: out.gazeY,
       eyes,
-      mouthDot: this.def.mouth === 'dot',
-      foldColor: this.fold.color,
-      sign: this.fold.sign,
+      mouth: this.def.mouth,
+      foldColor: this.fold,
       foldClose,
       small: this.small,
     };

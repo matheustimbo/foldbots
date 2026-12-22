@@ -12,7 +12,7 @@
     },
     "version": {
       "description": "The look's `version` field must equal this.",
-      "const": 1
+      "const": 2
     },
     "parts": {
       "type": "object",

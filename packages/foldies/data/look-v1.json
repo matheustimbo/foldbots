@@ -1,0 +1,52 @@
+{
+  "$schema": "./look-v1.schema.json",
+  "version": 1,
+  "parts": {
+    "shape": {
+      "sprout": "drop",
+      "cat": "ears",
+      "wave": "arch",
+      "flame": "kite",
+      "clover": "pebble",
+      "bolt": "tent",
+      "curl": "sheet"
+    },
+    "paint": {
+      "iris": "iris",
+      "peach": "peach",
+      "mint": "mint",
+      "sky": "sky",
+      "leaf": "leaf",
+      "sun": "sun",
+      "pitanga": "pitanga",
+      "sand": "sand",
+      "grape": "grape",
+      "ice": "ice"
+    },
+    "eyes": {
+      "sparkle": "round",
+      "moon": "moon",
+      "star": "round",
+      "seed": "oval"
+    },
+    "mouth": {
+      "smile": "smile",
+      "double": "smile",
+      "dot": "dot",
+      "none": "none"
+    },
+    "cheek": {
+      "dashes": "plain",
+      "freckles": "spot",
+      "spot": "spot",
+      "heart": "plain",
+      "plain": "plain"
+    },
+    "temperament": {
+      "calm": "calm",
+      "shy": "shy",
+      "lively": "lively",
+      "curious": "curious"
+    }
+  }
+}

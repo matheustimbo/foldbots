@@ -1,5 +1,5 @@
 import { decodeServiceFrame, Timestamp, type Bot, type BotActivity, type Look } from "@foldbots/client-contract";
-import { cheeks, eyeStyles, mouths, paints, parseLook, shapes, temperaments } from "@foldbots/foldies/description";
+import { parseLook } from "@foldbots/foldies/description";
 import { describe, expect, it } from "vitest";
 import { BENTO } from "../../mock/scenario.ts";
 import { faceOf, lookOf } from "./face.ts";
@@ -15,19 +15,28 @@ const arrived = (raw: Record<string, unknown>): Bot => {
 };
 
 describe("a bot's look", () => {
-  it("is the one the contract sends, part by part", () => {
-    expect(lookOf(look)).toEqual({ version: 1, shape: "cat", paint: "peach", eyes: "sparkle", mouth: "double", cheek: "freckles", temperament: "calm" });
+  it("is what each part the contract sends draws as now", () => {
+    expect(lookOf(look)).toEqual({ version: 2, shape: "ears", paint: "peach", eyes: "round", mouth: "smile", cheek: "spot", temperament: "calm" });
   });
 
-  it("draws every part of the package's lists that the contract can send", () => {
-    const parts = { shape: shapes, color: paints, eyes: eyeStyles, mouth: mouths, cheek: cheeks, temperament: temperaments };
+  it("draws every part the contract can send, and keeps shapes and colours apart", () => {
+    const parts = {
+      shape: ["sprout", "cat", "wave", "flame", "clover", "bolt", "curl"],
+      color: ["iris", "peach", "mint", "sky", "leaf", "sun", "pitanga", "sand", "grape", "ice"],
+      eyes: ["sparkle", "moon", "star", "seed"],
+      mouth: ["smile", "double", "dot", "none"],
+      cheek: ["dashes", "freckles", "spot", "heart", "plain"],
+      temperament: ["calm", "shy", "lively", "curious"],
+    } satisfies { [P in keyof Look]: Extract<Look[P], string>[] };
+    const drawn = (part: string, value: string) => lookOf(arrived({ look: { ...look, [part]: value } }).look);
     for (const [part, values] of Object.entries(parts)) {
       for (const value of values) {
-        const drawn = lookOf(arrived({ look: { ...look, [part]: value } }).look);
-        expect(drawn[part === "color" ? "paint" : (part as "shape")], `${part} ${value}`).toBe(value);
-        expect(parseLook(drawn).ok).toBe(true);
+        const now = drawn(part, value);
+        expect(parseLook(now), `${part} ${value}`).toEqual({ ok: true, look: now });
       }
     }
+    expect(new Set(parts.shape.map((s) => drawn("shape", s).shape)).size).toBe(parts.shape.length);
+    expect(parts.color.map((c) => drawn("color", c).paint)).toEqual(parts.color);
   });
 
   it("shows a part it does not know as the plain one, a valid look and the same for every bot", () => {

@@ -21,7 +21,7 @@ const AT_ONCE = 6;
  * Runs in the page before the app. In every frame it notes the lines of the request painted then,
  * so it knows what was on screen before the app reacts to it. `window.stands(answer)` tells.
  */
-function watch() {
+export function watch() {
   let box = null;
   let seen = new Set();
   let count = 0;
@@ -53,7 +53,7 @@ function watch() {
     return { whole: count > 0 && missing === "", seen: seen.size, all: count, missing, enabled: button !== undefined && !button.disabled };
   };
 }
-const stands = (page, answer) => page.evaluate((a) => window.stands(a), answer);
+export const stands = (page, answer) => page.evaluate((a) => window.stands(a), answer);
 
 const frames = (page) => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => done())))));
 
@@ -72,7 +72,7 @@ async function open(page, base, [, query, bot, answer]) {
  * Reads the request as a person does: down the box that scrolls around it, from its start to its
  * end, and in each place down its own. `each` returns true to stop.
  */
-async function read(page, each) {
+export async function read(page, each) {
   const to = async (outer, inner) => {
     const more = await page.evaluate(([y, x]) => {
       const box = document.querySelector(".request-detail");

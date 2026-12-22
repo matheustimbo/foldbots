@@ -6,6 +6,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { serviceAddress } from "./core/address.ts";
 import { FoldClient } from "./core/client.ts";
+import { clientKey } from "./core/key.ts";
 import { webSocketTransport } from "./core/socket.ts";
 import type { Transport } from "./core/transport.ts";
 import { App, NoAddress } from "./ui/App.tsx";
@@ -19,7 +20,7 @@ async function pickTransport(): Promise<Transport | null> {
   }
   const served = document.querySelector<HTMLMetaElement>('meta[name="foldbots-service"]')?.content;
   const address = serviceAddress([served, import.meta.env.VITE_FOLDBOTS_SERVICE_URL], window.location.href);
-  return address === null ? null : webSocketTransport(address);
+  return address === null ? null : webSocketTransport(address, clientKey(() => window.localStorage));
 }
 
 const root = document.getElementById("root");

@@ -104,7 +104,7 @@ export function fixtureCases(): FixtureScript[] {
     if (to === 'working') continue;
     add({
       name: `transition/working-${to}`,
-      about: `working to ${to}: the fold closes, swaps colour and sign, reopens; then ${to}'s entry`,
+      about: `working to ${to}: the fold closes, swaps colour, reopens; then ${to}'s entry`,
       state: 'working',
       until: 1440,
       every: 2,

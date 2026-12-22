@@ -1,12 +1,12 @@
 {
   "$schema": "./look.schema.json",
-  "version": 1,
+  "version": 2,
   "parts": {
-    "shape": ["sprout", "cat", "wave", "flame", "clover", "bolt", "curl"],
+    "shape": ["sheet", "pebble", "arch", "tent", "kite", "ears", "drop", "loaf"],
     "paint": ["iris", "peach", "mint", "sky", "leaf", "sun", "pitanga", "sand", "grape", "ice"],
-    "eyes": ["sparkle", "moon", "star", "seed"],
-    "mouth": ["smile", "double", "dot", "none"],
-    "cheek": ["dashes", "freckles", "spot", "heart", "plain"],
+    "eyes": ["round", "oval", "line", "moon", "block", "wide"],
+    "mouth": ["none", "straight", "smile", "smirk", "dot", "frown"],
+    "cheek": ["plain", "glasses", "brows", "crease", "band", "spot"],
     "temperament": ["calm", "shy", "lively", "curious"]
   },
   "maxJsonBytes": 1024
