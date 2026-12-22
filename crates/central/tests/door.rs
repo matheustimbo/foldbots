@@ -244,3 +244,48 @@ async fn an_answered_request_gives_its_place_back() {
         .await;
     }
 }
+
+fn one_place() -> Limits {
+    Limits {
+        handshakes: 1,
+        ..Limits::default()
+    }
+}
+
+#[tokio::test]
+async fn a_request_that_is_there_is_answered_by_one_that_must_go() {
+    let world = World::with_web(one_place(), Timing::default()).await;
+    let addr = world.addr();
+    let mut first = TcpStream::connect(addr).await.expect("connected");
+    let asked = request(addr, "GET", "/", "");
+    first.write_all(asked.as_bytes()).await.expect("sent");
+    // Takes the only place, so the first is told to go with its whole request already there.
+    let _next = TcpStream::connect(addr).await.expect("connected");
+    let mut answer = vec![];
+    soon(first.read_to_end(&mut answer)).await.ok();
+    assert!(
+        answer.starts_with(b"HTTP/1.1 200"),
+        "{} bytes",
+        answer.len()
+    );
+}
+
+#[tokio::test]
+async fn an_answered_one_that_never_ends_its_side_makes_way_too() {
+    let never = Duration::from_secs(3_600);
+    let timing = Timing {
+        close_within: never,
+        close_hurried: never,
+        ..Timing::default()
+    };
+    let world = World::with_web(one_place(), timing).await;
+    let addr = world.addr();
+    let mut first = TcpStream::connect(addr).await.expect("connected");
+    let asked = request(addr, "GET", "/", "");
+    first.write_all(asked.as_bytes()).await.expect("sent");
+    // Reads the answer and stays, its own side open.
+    let got = head(&mut first).await;
+    assert_eq!(got.status, 200);
+    let next = tokio::time::timeout(Duration::from_secs(20), get(addr, "/")).await;
+    assert_eq!(next.expect("the place was not given up").status, 200);
+}

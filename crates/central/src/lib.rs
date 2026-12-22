@@ -75,7 +75,7 @@
 //!
 //! | Question | Here |
 //! |---|---|
-//! | How a client connects | WebSocket at `/service`, one contract frame in each text message, with the subprotocols the contract gives. An upgrade at `/`, where every client connected before, opens the same |
+//! | How a client connects | WebSocket at `/service`, one contract frame in each text message, with the subprotocols the contract gives. An upgrade at `/`, where every client of this repository connected before, opens the same. Before, an upgrade at any path opened; another path now gets HTTP 404 |
 //! | Who a client is | Whoever holds its key, as the contract says. The service stores the key's SHA-256, and gives the key a `clientId`. A bad key gets HTTP 400 |
 //! | Which origins connect | Those of the configuration, compared whole, and with `web` that of the service's own page. Another, or two at once, gets HTTP 403. A client that sends none is not a browser, and may connect |
 //! | Versions served | From 2 up. A newer client is welcomed, and told the service speaks 3. A second `hello` is welcomed again. A client of version 2 is sent the same frames: what it does not know, it ignores |
@@ -233,7 +233,10 @@
 //! With 1,000 the wait is in the kernel's queue, before the service sees the connection. The longest seen
 //! in other runs was 239 ms.
 //!
-//! A known limit: a slow client that takes a file is pushed out too, and has to ask again. With 256
+//! A known limit: a slow client that takes a file is pushed out too, and has to ask again. What counts is every
+//! connection that has no seat yet, silent or not: with 255 silent ones and 8 downloads none came whole
+//! either, and fewer than 256 clients that open and close without stop fill the places too on a loaded
+//! machine (64 of them cut 2 of 10 downloads of 4 seconds). With 256
 //! silent connections or more, none of 312 downloads of the app's script (351 kB) at 200 kB a second
 //! came whole. As fast as the loopback goes, 1,161 of 1,162 did. A client that has its seat loses nothing.
 //!

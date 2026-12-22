@@ -23,7 +23,9 @@ pub struct Limits {
     pub web_files: usize,
     /// Bytes they may hold together. All of them are in memory while the service runs.
     pub web_bytes: usize,
-    /// How long a connection may take to upgrade, and then to be welcomed.
+    /// How long a connection may take to be welcomed, counted from when it connected and not from its
+    /// upgrade: one that upgrades later than this is upgraded and closed at once with `helloTimeout`.
+    /// How long it may take to ask at all is the HTTP entry's own bound.
     pub hello_within: Duration,
     /// Frames one connection may send at once, and then per second. The service reads a faster
     /// client no faster than this; a frame costs one more for each 64 KiB it holds.
