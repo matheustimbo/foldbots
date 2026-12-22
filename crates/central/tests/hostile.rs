@@ -842,8 +842,236 @@ async fn the_kernel_holds_no_more_for_a_connection_than_the_service_asked_of_it(
     let asked = TcpSocket::new_v4().expect("a socket");
     asked.set_send_buffer_size(128 << 10).expect("set");
     let granted = asked.send_buffer_size().expect("asked");
-    let held = accepted(&world, &client).await.send_buffer_size();
-    assert_eq!(held.expect("asked"), granted);
+    let held = accepted(&world, &client).await;
+    assert_eq!(held.send_buffer_size().expect("asked"), granted);
+    let unsent = socket2::SockRef::from(&held).tcp_notsent_lowat();
+    assert_eq!(unsent.expect("asked"), 16 << 10);
+}
+
+/// How many sockets of the service the kernel holds bytes for, and how many bytes, whether or not
+/// the service still has them open.
+fn held_by_the_kernel(world: &World) -> (usize, usize) {
+    let port = format!(":{:04X}", world.addr().port());
+    let sockets = std::fs::read_to_string("/proc/net/tcp").expect("the kernel's list");
+    let held = sockets.lines().skip(1).filter_map(|line| {
+        let of: Vec<_> = line.split_whitespace().collect();
+        // One that listens counts its backlog there.
+        let of_the_service = of[1].ends_with(&port) && of[3] != "0A";
+        let unsent = of[4].split(':').next()?;
+        let bytes = usize::from_str_radix(unsent, 16).expect("a number");
+        (of_the_service && bytes > 0).then_some(bytes)
+    });
+    held.fold((0, 0), |(sockets, sum), bytes| (sockets + 1, sum + bytes))
+}
+
+/// Waits until the kernel holds nothing for the service.
+async fn let_go(world: &World) {
+    soon(async {
+        while held_by_the_kernel(world).0 > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+}
+
+/// A client that asks for the largest page, says something no one can decode, and does not read.
+async fn due_and_deaf(world: &World, name: &str) -> Client {
+    let mut client = small(world, name).await;
+    client.send(&newest_page()).await;
+    client.send_raw(Ws::text("junk")).await;
+    client
+}
+
+#[tokio::test]
+async fn a_client_that_never_reads_leaves_nothing_in_the_kernel() {
+    let timing = Timing {
+        close_stall: Duration::from_millis(300),
+        // Longer than this test waits: only the stall ends them.
+        close_within: Duration::from_secs(600),
+        ..Timing::default()
+    };
+    let world = World::with(seed(), fast_bots(Limits::default()), timing).await;
+    worst_page(&world).await;
+    let mut deaf = vec![];
+    let mut most = (0, 0);
+    // Three times as many as it has seats, and every one keeps its own end open.
+    while deaf.len() < 24 {
+        let seats = Limits::default().connections_per_client;
+        for _ in 0..seats {
+            deaf.push(due_and_deaf(&world, "deaf").await);
+            most = most.max(held_by_the_kernel(&world));
+        }
+        let_go(&world).await;
+        // Their seats come back with them.
+        soon(async {
+            while open(world.addr(), Some(&protocols("deaf")), None)
+                .await
+                .is_err()
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+    }
+    println!("{} sockets held {} bytes at most", most.0, most.1);
+    assert!(most.0 <= 8 && most.1 <= 8 * (256 << 10), "{most:?}");
+}
+
+#[tokio::test]
+async fn what_is_due_at_a_close_arrives_while_the_client_reads_it() {
+    // Far less than the reading takes, and far more than a busy machine keeps this test waiting.
+    let timing = Timing {
+        close_stall: Duration::from_secs(5),
+        ..Timing::default()
+    };
+    let world = World::with(seed(), fast_bots(Limits::default()), timing).await;
+    worst_page(&world).await;
+    let page = newest_page();
+    let mut client = small(&world, "slow").await;
+    client.send(&page).await;
+    client.send_raw(Ws::text("junk")).await;
+    let mut taken = vec![];
+    for _ in 0..16 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let took = client.take_raw(&mut taken, 64 << 10).await;
+        assert!(took > 0, "cut after {} bytes", taken.len());
+    }
+    let mut client = client.and_read(taken).await;
+    let reply = client.reply_to(&page.command_id).await;
+    assert!(matches!(reply, Reply::MessagesRead(_)));
+    assert_eq!(client.closed().await, undecodable());
+}
+
+#[tokio::test]
+async fn a_close_takes_only_so_long_however_the_client_reads() {
+    let timing = Timing {
+        close_within: Duration::from_secs(1),
+        // So that only the time in all can end it.
+        close_stall: Duration::from_secs(600),
+        ..Timing::default()
+    };
+    let world = World::with(seed(), fast_bots(Limits::default()), timing).await;
+    worst_page(&world).await;
+    let mut client = due_and_deaf(&world, "slow").await;
+    // It takes something all along, and would need 40 seconds for the page at this.
+    let (mut taken, mut some) = (0, [0; 4 << 10]);
+    while let Ok(took @ 1..) = soon(client.raw().read(&mut some)).await {
+        taken += took;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(taken < 1 << 20, "it had the time to take {taken} bytes");
+    let_go(&world).await;
+}
+
+#[tokio::test]
+async fn a_stop_does_not_wait_for_a_close_that_is_under_way() {
+    let mut world = World::with(
+        seed(),
+        fast_bots(Limits::default()),
+        Timing {
+            close_stall: Duration::from_secs(600),
+            close_within: Duration::from_secs(600),
+            ..Timing::default()
+        },
+    )
+    .await;
+    worst_page(&world).await;
+    let _deaf = due_and_deaf(&world, "deaf").await;
+    until("it is closing", || world.connected() == 0).await;
+    // It fails here when the stop waits for longer than it may.
+    world.stop().await;
+}
+
+/// What a client on a slow line does for longer than the service bears silence.
+#[tokio::test]
+async fn a_client_whose_bytes_move_is_not_silent() {
+    let timing = Timing {
+        // Long enough for a busy machine, and together less than what follows takes.
+        ping_after: Duration::from_secs(4),
+        give_up_after: Duration::from_secs(4),
+        ..Timing::default()
+    };
+    let world = World::with(seed(), fast_bots(Limits::default()), timing).await;
+    worst_page(&world).await;
+    let page = newest_page();
+    let mut reads = small(&world, "reads").await;
+    let mut writes = world.client("writes").await;
+    reads.send(&page).await;
+    let mut taken = vec![];
+    // The largest frame the contract allows, as a client's library would send it: masked, and here
+    // the mask is zero.
+    let command = envelope(Command::ReadState);
+    let mut text = serde_json::to_string(&command).expect("json");
+    text.push_str(&" ".repeat(FRAME_BYTES_MAX - text.len()));
+    let mut frame = vec![0x81, 0x80 | 127];
+    frame.extend((text.len() as u64).to_be_bytes());
+    frame.extend([0; 4]);
+    frame.extend(text.into_bytes());
+    let mut pieces = frame.chunks(frame.len().div_ceil(20));
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(550)).await;
+        let took = reads.take_raw(&mut taken, 32 << 10).await;
+        assert!(took > 0, "given up after {} bytes", taken.len());
+        let piece = pieces.next().expect("twenty pieces");
+        let wrote = soon(writes.raw().write_all(piece)).await;
+        wrote.expect("given up in the middle of a frame");
+    }
+    let mut reads = reads.and_read(taken).await;
+    let reply = reads.reply_to(&page.command_id).await;
+    assert!(matches!(reply, Reply::MessagesRead(_)));
+    let reply = writes.reply_to(&command.command_id).await;
+    assert!(matches!(reply, Reply::StateRead(_)));
+}
+
+/// The kernel goes on taking bytes for a client that is not there, until its buffer is full. That is
+/// no sign of the client.
+#[tokio::test]
+async fn a_client_that_vanished_gives_its_seat_back_whatever_is_written_to_it() {
+    let timing = Timing {
+        ping_after: Duration::from_millis(300),
+        give_up_after: Duration::from_millis(300),
+        // Longer than this test waits: they are not for a client that is not there.
+        close_stall: Duration::from_secs(600),
+        close_within: Duration::from_secs(600),
+        ..Timing::default()
+    };
+    let one_seat = Limits {
+        connections: 1,
+        ..Limits::default()
+    };
+    let world = World::with(seed(), fast_bots(one_seat), timing).await;
+    let _gone = small(&world, "web").await;
+    let began = Instant::now();
+    let mut n = 0;
+    // Little enough that all of it goes to the kernel at once.
+    while world.connected() > 0 {
+        world
+            .report(Report::Activity(match n % 2 {
+                0 => BotActivity::Thinking,
+                _ => BotActivity::Working,
+            }))
+            .await
+            .expect("taken");
+        n += 1;
+        assert!(began.elapsed() < HANG, "{n} events kept it");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let hello = envelope(Command::Hello(Hello {
+        contract_version: CONTRACT_VERSION,
+    }));
+    let hello = serde_json::to_string(&hello).expect("json");
+    soon(async {
+        loop {
+            // Refused as one too many until the seat is back.
+            let mut next = world.stranger("next").await;
+            next.try_send(hello.clone()).await.ok();
+            if next.next().await.is_ok() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -916,6 +1144,43 @@ async fn a_client_that_reads_is_not_the_one_cut_for_what_deaf_ones_hold() {
     }
     assert!(world.connected() < 3, "no one was cut");
     served(&mut healthy).await;
+}
+
+#[tokio::test]
+async fn a_client_that_reads_slowly_is_not_the_one_cut_for_a_deaf_one() {
+    // Room for two of the largest pages and a little more.
+    let world = limited(fast_bots(Limits {
+        bytes_in_total: 3_152_600,
+        ..Limits::default()
+    }))
+    .await;
+    worst_page(&world).await;
+    let page = newest_page();
+    let mut slow = small(&world, "slow").await;
+    slow.send(&page).await;
+    until("its page waits", || world.waiting() > 1_500_000).await;
+    // It takes more than was on its way, so some of it left the service only now, and pauses. Its
+    // page is not whole yet.
+    let mut taken = vec![];
+    slow.take_raw(&mut taken, 600 << 10).await;
+    let mut deaf = small(&world, "deaf").await;
+    deaf.send(&newest_page()).await;
+    until("both pages wait", || world.waiting() > 3_000_000).await;
+    // The deaf one has had its time to begin. The slow one last took some before that one asked,
+    // so by the time alone it is the one that waited the most.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut healthy = world.client("healthy").await;
+    for _ in 0..50 {
+        healthy.ask_with(&newest_page()).await;
+        if world.connected() < 3 {
+            break;
+        }
+    }
+    assert_eq!(world.connected(), 2, "one was cut");
+    let mut slow = slow.and_read(taken).await;
+    let reply = slow.reply_to(&page.command_id).await;
+    assert!(matches!(reply, Reply::MessagesRead(_)));
+    served(&mut slow).await;
 }
 
 /// Bento writes a long message in pieces, until `until` holds.

@@ -168,7 +168,7 @@ mod tests {
             queue: Queue::new(),
             limits: Limits::default(),
             timing,
-            waiting: Total::new(1),
+            waiting: Total::new(1, &Timing::default()),
             welcomed: AtomicUsize::new(0),
             deliveries: HashMap::from([(bot(), Notify::new())]),
         })

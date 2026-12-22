@@ -78,9 +78,11 @@ went silent only from a command that gets no answer.
 
 A page hears of a frame only when all of it arrived. While a long one is on its way, nothing tells it
 from silence, and no code in a page can. So a connection given up for silence doubles the wait of the
-next, from 15 seconds after a ping to 60, and does not start the waits between connections over. The
-first ping answered in time takes both back. A frame that needs more than about 70 seconds never
-arrives; the app then asks for it less and less often, up to every 30 seconds after each try.
+next, from 15 seconds after a ping to 240, and does not start the waits between connections over. The
+first ping answered in time takes both back. A frame that needs more than about 250 seconds never
+arrives, which for the largest is a line under 9 kB a second; the app then asks for it less and less
+often, up to every 30 seconds after each try. The price is on a network that died: after four
+connections in a row given up for silence, the app takes up to 250 seconds to notice the fifth.
 
 ## A full space
 

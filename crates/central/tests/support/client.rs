@@ -7,8 +7,10 @@ use client_contract::*;
 use futures_util::{SinkExt, StreamExt};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
+use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::protocol::Role;
 use tokio_tungstenite::tungstenite::{Error, Message as Ws};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
@@ -89,6 +91,34 @@ impl Client {
             last_seq: 0,
             floor: 0,
         }
+    }
+
+    /// The socket under the frames. Nothing may be on its way when it is taken.
+    pub fn raw(&mut self) -> &mut TcpStream {
+        match self.socket.get_mut() {
+            MaybeTlsStream::Plain(stream) => stream,
+            _ => unreachable!("no test speaks TLS"),
+        }
+    }
+
+    /// Takes at least `least` bytes off the socket into `taken`, and answers nothing. No byte came
+    /// when the service ended the connection.
+    pub async fn take_raw(&mut self, taken: &mut Vec<u8>, least: usize) -> usize {
+        let before = taken.len();
+        while taken.len() < before + least {
+            taken.reserve(64 << 10);
+            if !matches!(soon(self.raw().read_buf(taken)).await, Ok(1..)) {
+                break;
+            }
+        }
+        taken.len() - before
+    }
+
+    /// Goes on by frames, from the bytes [`Client::take_raw`] took.
+    pub async fn and_read(self, taken: Vec<u8>) -> Self {
+        let stream = self.socket.into_inner();
+        let socket = WebSocketStream::from_partially_read(stream, taken, Role::Client, None).await;
+        Self { socket, ..self }
     }
 
     /// Sends a text frame, or says that the connection broke.

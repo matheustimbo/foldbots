@@ -105,9 +105,9 @@
 //! | 1008 | `unsupportedVersion` | The client's version is older than the oldest served |
 //! | 1008 | `helloTimeout` | No `hello` within 10 seconds of the connection. The replies due go first |
 //! | 1013 | `tooManyConnections` | All 64 connections are taken, or this client's 8. Nothing it sent is read |
-//! | 1008 | `silent` | Nothing came from the client for 30 seconds, nor for 30 more after a WebSocket ping. A frame that is not whole yet does not count |
+//! | 1008 | `silent` | No byte moved to or from the client for 30 seconds, nor for 30 more after a WebSocket ping. A part of a frame counts |
 //! | 1013 | `slowReader` | The client reads slower than the service writes, past a bound. What waited is dropped, and the frame may not reach it |
-//! | 1001 | `goingAway` | The service is stopping. The replies already made go first; a command without one was not applied, or its client finds `alreadyApplied` when it sends it again |
+//! | 1001 | `goingAway` | The service is stopping. The replies already made go first, for 2 seconds; a command without one was not applied, or its client finds `alreadyApplied` when it sends it again |
 //!
 //! For `tooManyConnections` the service finishes the upgrade first, because a browser tells its
 //! page nothing of one that was refused. Only 16 connections are at it at once; past that the
@@ -121,14 +121,22 @@
 //! service that is down. All three are judged before any place is taken, so a strange page learns
 //! nothing of how many are connected, and takes no place from them.
 //!
-//! A client has 2 seconds to read what is due, from the moment the last of it is ready, however
-//! long the service took to make it. One that does not loses the rest.
+//! What is due goes first, and the close frame after it. A client that is told `undecodableFrame`,
+//! `unsupportedVersion` or `helloTimeout` has the time to take all of it: as long as it goes on
+//! taking bytes, with no pause of 10 seconds (`close_stall`), and 60 seconds in all
+//! (`close_within`), from the moment the last reply is ready, however long the service took to make
+//! it. So the largest page needs 26 kB a second here. The service sees no more of the last bytes
+//! once the kernel has them, so for those only the 60 seconds count. A client that takes longer, or
+//! pauses for longer, loses the rest and the reason, and sends again what got no reply.
 //!
-//! A known limit: the close frame comes after what is due, so it is lost too when that does not
-//! leave in time. The kernel takes about 200 KB for the service, beside what the client's own socket
-//! takes in; past that, a client that stops reading for those 2 seconds gets neither the replies
-//! nor the reason. One that asked for a page of 1.6 MB, sent a frame no one can decode, and read
-//! nothing for 3 seconds got no reply and no `undecodableFrame`. It sends again what got no reply.
+//! The other endings have 2 seconds (`close_hurried`): the client left, is `silent`, or is a
+//! `slowReader`, and would only keep its seat. So has every connection when the service stops, one
+//! that was closing already included: a client on a slow line can then lose a reply that was made.
+//!
+//! The service keeps the socket, and the seat, until the client ended its side or its time is up,
+//! and then has the kernel drop what the client did not take (a reset). So the kernel never holds
+//! bytes on a socket the service has let go of. A client that read the close frame and closed
+//! notices nothing. A client that never ends its side keeps its seat for those 60 seconds.
 //!
 //! # Limits
 //!
@@ -141,30 +149,44 @@
 //! open.
 //!
 //! What the kernel took is on its way, and no longer waits here. The service sets how much that may
-//! be, 256 KiB for each connection as Linux counts it, because the kernel's own default lets it
-//! grow to megabytes. What a client's socket took in beyond that is the client's.
+//! be, because the kernel's own defaults let it grow to megabytes. The send buffer of a connection is
+//! 256 KiB as Linux counts it (`kernel_bytes`, which it doubles): up to about 310 KB were seen in it
+//! on a slow line. On Linux, no more than about 16 KiB of it are bytes not sent yet
+//! (`unsent_bytes`), so a client that does not read leaves about 14 KB there, and the service sees a
+//! slow one take bytes in small steps. Neither rests on `tcp_wmem` or `tcp_notsent_lowat`. A
+//! `net.core.wmem_max` under 128 KiB makes the buffer smaller, and `tcp_rmem` says how much the
+//! kernel of a client on Linux takes in before the client reads any: that is the client's.
 //!
-//! These bounds do not add up to a ceiling on memory. Two things are outside them:
+//! So what clients that do not read keep in the kernel has a bound: one buffer for each of the 64
+//! connections, about 20 MB, and a few hundred bytes for each of the 16 being refused and the 64 in
+//! their handshake. None of it outlives its connection.
 //!
-//! - The socket of a client that does not read outlives its connection. The service closes it and
-//!   gives the seat back, and the kernel keeps the bytes it took (FIN-WAIT-1) for as long as it
-//!   goes on trying to send them: 20 such sockets held about 260 KB each, and all were still there
-//!   after 85 seconds. So a client that connects again and again, and never reads, adds more of
-//!   them for as long as the kernel keeps them, and the service neither counts nor limits them. The
-//!   likely fix is `TCP_USER_TIMEOUT`, or a linger setting, on each socket. It is not done.
-//! - The frame being written to a connection that was cut does not count against the 64 MiB. It is
-//!   in memory until the service gives up on it, within 2 seconds.
+//! These bounds do not add up to a ceiling on memory: the frame being written to a connection that
+//! was cut does not count against the 64 MiB. It is in memory until the service gives up on it,
+//! within 2 seconds, or within the 60 of its close when the connection was closing already.
+//!
+//! **What tells a slow client from one that does not read is bytes that moved**, not frames that are
+//! whole. A client took bytes when a write that had to wait for it went on. What the kernel takes at
+//! once says nothing, since it does so for a client that is long gone.
 //!
 //! Past the 64 MiB, the service closes the connection whose bytes waited the most: how many they
-//! are, the frame being written included, times how long since the client last took one. So a
-//! client that reads what it is sent is not the one, even when it just asked for a page as large
-//! as what a deaf one holds. What a closed connection still held in the service is freed within 2
-//! seconds.
+//! are, the frame being written included, times how long since the client last took any, as a share
+//! of how long it may take over that. One that took some of what waits for it has 10 seconds for
+//! the next bytes (`takes_within`), and one that took none of it yet has half a second to begin
+//! (`starts_within`). So a client that reads slowly goes after one that does not read, though it
+//! has as much waiting and has waited longer. What a closed connection still held in the service is
+//! freed as said above.
 //!
-//! A known limit, which follows from the code and was not reproduced: an honest client on a slow
-//! link may be the one. A frame counts whole until the last of it leaves, and only then did the
-//! client take one. So a client in the middle of a large page looks as if it had stopped, and the
-//! small send buffer makes that last longer, since less of the page is in the kernel's hands.
+//! The lowest rate this tolerates is about 2 kB a second: the service sees a client take steps of
+//! about 16 KiB, so a slower one has more than 10 seconds between two. Down to that rate, it still
+//! takes those that do not read a moment to weigh more than a slow client with as much waiting: a
+//! twentieth of the time between its steps, which is 0.1 seconds at 8 kB a second and 0.4 at 2. If
+//! the 64 MiB fill within that moment, the slow client can go first.
+//!
+//! A known limit: this compares connections, and one of them has to go. When every one reads, the
+//! slow one with the most waiting goes, and a program that reads a little of a lot all the time
+//! looks like an honest client on a slow line. A client that is 8 MiB behind is closed however
+//! steadily it reads.
 //!
 //! The store holds 4 GiB ([`Limits::stored_bytes`], `storedBytes` in the configuration), counted
 //! by SQLite's own count of pages in use, so counting costs nothing. At that bound a report that
@@ -194,10 +216,25 @@
 //! authentication ends that. When a client was last seen is only for that, and is written down once
 //! an hour: a `ping` and a read write nothing else, so they cost the disk nothing.
 //!
-//! A client that vanished without a word gives its seat back within a minute, by the ping. A known
-//! limit: the ping waits behind what is due to the client, and only a frame that arrived counts. So
-//! a client that sends nothing of its own, and takes more than 30 seconds over what was due, is
-//! closed as `silent` while it still reads. One of version 3 pings every 10 seconds, and is not.
+//! A client that vanished without a word gives its seat back 62 seconds after the last byte moved:
+//! 30 until the ping, 30 more, and 2 for the close. What is written to it meanwhile changes nothing.
+//! The ping waits behind what is due, and need not arrive for a client to count as there: bytes that
+//! move are enough, either way. So a client that sends nothing of its own may take minutes over a
+//! large reply.
+//!
+//! A known limit: once the kernel holds the last of a reply, the service sees nothing move until the
+//! client answers the ping behind it. So a client must take what the kernel holds within those 60
+//! seconds: at most 310 KB, or about 5 kB a second. One of version 3 is no better off, since it
+//! sends one ping and waits.
+//!
+//! A page hears of a frame only when it is whole, so the web client cannot see bytes move. It waits
+//! up to 250 seconds for one (`GIVE_UP_AFTER_MAX_MS` of the contract), after shorter waits on the
+//! connections before: the largest frame needs 9 kB a second there. A slower line never brings it.
+//! Only a reply cut in parts would end that, and it takes a change of the contract.
+//!
+//! On other systems than Linux, `unsent_bytes` is not set. The buffer still bounds what the kernel
+//! holds, and the steps in which a slow client is seen to take bytes are as large as that system
+//! makes them. This was not tried.
 //!
 //! # What it does not do yet
 //!
@@ -219,6 +256,7 @@ pub mod lab;
 mod limits;
 mod origin;
 mod outbox;
+mod pace;
 mod private;
 mod queue;
 mod reports;

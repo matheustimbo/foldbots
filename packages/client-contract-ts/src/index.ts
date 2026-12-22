@@ -20,7 +20,7 @@ export const PING_AFTER_MS = 10000;
 /** How long a client then still waits for a frame before it gives the connection up, in milliseconds. */
 export const GIVE_UP_AFTER_MS = 15000;
 /** The longest a client waits so on connections that follow one it gave up for silence, in milliseconds. */
-export const GIVE_UP_AFTER_MAX_MS = 60000;
+export const GIVE_UP_AFTER_MAX_MS = 240000;
 
 const BLANK: readonly (readonly [number, number])[] = [[0x0009, 0x000d], [0x0020, 0x0020], [0x0085, 0x0085], [0x00a0, 0x00a0], [0x1680, 0x1680], [0x2000, 0x200a], [0x2028, 0x2029], [0x202f, 0x202f], [0x205f, 0x205f], [0x3000, 0x3000], [0xfeff, 0xfeff]];
 /** Whether a text holds nothing but the characters the contract calls blank. The empty text is blank. A language's own `trim` takes other characters: do not use it for this. */
