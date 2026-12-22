@@ -161,7 +161,7 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
     }
     let until = Instant::now() + Duration::from_secs(settings.wait_seconds.into());
     let Some(lock) = queue::enter(private, until, &engine_left)? else {
-        refused::tell(&private.refused(), What::Session, SESSION_OPEN);
+        refused::tell(&private.refused(), What::Session, unless_left(SESSION_OPEN));
         return Err(error!(
             "another launcher runs this bot ({})",
             private.root().display()
@@ -179,6 +179,14 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
 const SESSION_OPEN: &str = "another session of this bot is open, and it runs one at a time";
 /// Why no session of a bot starts over what a last one left.
 const STILL_MOUNTED: &str = "a last session of this bot still has its project mounted";
+
+/// Why a session does not start whose engine did not wait for its turn.
+const ENGINE_LEFT: &str = "the engine left while its session waited for a last one to end";
+
+/// What to tell the owner of a start that waited in vain: `why`, unless its engine left.
+fn unless_left(why: &'static str) -> &'static str {
+    if engine_left() { ENGINE_LEFT } else { why }
+}
 
 /// The least time a start gives the mount of a last session to go, however late it took the lock.
 const MOUNT_GOES: Duration = Duration::from_secs(2);
@@ -207,7 +215,8 @@ fn not_mounted(settings: &Settings, until: Instant) -> Result<(), Error> {
     if gone {
         return Ok(());
     }
-    refused::tell(&settings.private().refused(), What::Session, STILL_MOUNTED);
+    let why = unless_left(STILL_MOUNTED);
+    refused::tell(&settings.private().refused(), What::Session, why);
     Err(error!(
         "{} is still mounted, in the mount namespace of process {left:?}. Stop it first",
         mount.display()

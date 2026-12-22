@@ -4,10 +4,12 @@ use std::io::{Read, Seek, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 
+use command_fds::{CommandFdExt, FdMapping};
 use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
 
-use super::{Launcher, Outer, fill, give_when_asked, nul_list, sealed};
+use super::{Launcher, Outer, PLAN_FD, SEALS, fill, give_when_asked, nul_list, reap, sealed};
 
 fn read_all(fd: std::os::fd::OwnedFd) -> Vec<u8> {
     let mut back = Vec::new();
@@ -182,4 +184,82 @@ fn no_lock_comes_from_a_launcher_that_is_gone() {
     let (launcher, inner) = UnixStream::pair().expect("a socket");
     drop(launcher);
     assert!(Launcher(inner).lock().is_err());
+}
+
+/// The plan of a start over `mount`, as the launcher writes it.
+pub(crate) fn plan_of(mount: &Path) -> Vec<u8> {
+    let plan = crate::inner::Plan {
+        mount: mount.to_owned(),
+        daemon: Vec::new(),
+        path: String::new(),
+        fusermount: PathBuf::new(),
+        label: None,
+        bwrap: PathBuf::new(),
+        jail: Vec::new(),
+        input: crate::inner::Input {
+            args: Vec::new(),
+            own: crate::args::Own::default(),
+            elsewhere: false,
+            refused: PathBuf::new(),
+        },
+        launcher_namespaces: Vec::new(),
+    };
+    serde_json::to_vec(&plan).expect("a plan")
+}
+
+/// A process with a memory file `name` that holds `bytes` where a start's plan is.
+pub(crate) fn holder(name: &str, bytes: &[u8], seals: SealFlags) -> Held {
+    let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
+    let mut file = File::from(memfd_create(name, flags).expect("a memory file"));
+    file.write_all(bytes).expect("its bytes");
+    fcntl_add_seals(&file, seals).expect("its seals");
+    // Not at that number in this process, which a scan reads too.
+    let file = file.try_clone().expect("another number");
+    let mut command = Command::new("/usr/bin/sleep");
+    let descriptor = FdMapping {
+        parent_fd: file.into(),
+        child_fd: PLAN_FD,
+    };
+    let mapped = command.arg("60").fd_mappings(vec![descriptor]);
+    mapped.expect("its descriptor");
+    Held(command.spawn().expect("a process"))
+}
+
+pub(crate) struct Held(Child);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Whether it is still there once a signal sent before has had its time.
+pub(crate) fn lives(held: &mut Held) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+    !crate::inner::eventually(deadline, || held.0.try_wait().expect("wait").is_some())
+}
+
+/// Only a process that holds a plan as the launcher makes it, and this bot's, is ended.
+#[test]
+fn only_what_holds_this_bots_plan_is_ended() {
+    let lab = tempfile::tempdir().expect("a folder");
+    let mount = lab.path().join("a \"b\"/mnt");
+    let (ours, text) = (plan_of(&mount), "foldbots-plan");
+    let longer = plan_of(&lab.path().join("a \"b\"/mnt-2"));
+    let within = [b" ", ours.as_slice()].concat();
+    let mut others = [
+        ("another bot's", holder(text, &longer, SEALS)),
+        ("one cut short", holder(text, &ours[..20], SEALS)),
+        ("an empty one", holder(text, b"", SEALS)),
+        ("one that begins otherwise", holder(text, &within, SEALS)),
+        ("one open to change", holder(text, &ours, SealFlags::GROW)),
+        ("a file of another name", holder("other", &ours, SEALS)),
+    ];
+    let mut left = holder(text, &ours, SEALS);
+    reap(&mount);
+    assert!(!lives(&mut left), "what was left runs on");
+    for (what, other) in &mut others {
+        assert!(lives(other), "{what} was ended");
+    }
 }

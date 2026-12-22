@@ -44,6 +44,7 @@ pub const INPUT_REFUSED: i32 = 123;
 /// What the host half hands to this one. No `Debug`: the engine's arguments may hold credentials.
 #[derive(Serialize, Deserialize)]
 pub struct Plan {
+    /// The first field: [`handoff::reap`] knows a bot's plan by how it begins.
     pub mount: PathBuf,
     /// The filter's program and arguments.
     pub daemon: Vec<String>,

@@ -153,6 +153,10 @@ const TESTS: &[(&str, fn())] = &[
     ("lifecycle_orphaned_start", lifecycle::orphaned_start),
     ("killed_stuck_before_it_runs", killed::stuck_before_it_runs),
     (
+        "killed_others_hold_no_start_up",
+        killed::others_hold_no_start_up,
+    ),
+    (
         "killed_session_keeps_its_lock",
         killed::session_keeps_its_lock,
     ),

@@ -18,6 +18,7 @@ use crate::lab::{
     ENGINE, Lab, assert_nothing_left, eventually, finish, nonce, processes_naming, signal,
     stand_in, text, wait_for_file,
 };
+use crate::lifecycle::waits;
 use crate::procs::{Role, chain};
 
 const LIMIT: Duration = Duration::from_secs(60);
@@ -326,7 +327,7 @@ fn processes_of(lab: &Lab) -> usize {
 /// and the session goes on. A second start in the project is refused, and the owner is told that
 /// it was, beside why another run ended.
 pub fn what_starts_no_turn_answers_beside_an_open_session() {
-    let lab = Lab::new();
+    let lab = waits(1);
     let session = lab.launch_script(r#": >"$P/.lab-up"; cat >"$P/.lab-stdin"; exit 7"#, &ENGINE);
     let mut session = { session }
         .stdin(Stdio::piped())
@@ -370,7 +371,13 @@ mkdir -p "$P/x/y" && chmod 000 "$P/x/y" "$P/x""#;
     command.current_dir(&lab.root);
     let out = run(command, turn.clone());
     assert_eq!(out.status.code(), Some(123), "a turn there: {}", text(&out));
-    let out = run(lab.launch_script("cat", &ENGINE), turn);
+    // Its engine stays: one that leaves is told as that.
+    let mut second = lab.launch_script("cat", &ENGINE);
+    let mut second = second.stdin(Stdio::piped()).spawn().expect("a second");
+    let mut stays = second.stdin.take().expect("a pipe");
+    stays.write_all(&turn).expect("a turn");
+    let out = finish(second, LIMIT);
+    drop(stays);
     assert_eq!(out.status.code(), Some(125), "a second: {}", text(&out));
 
     let left = all_left(&lab);

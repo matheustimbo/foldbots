@@ -12,14 +12,15 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, IoSlice, IoSliceMut, Read, Seek, SeekFrom, Write};
 use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 
 use command_fds::{CommandFdExt, FdMapping};
 use rustix::event::{PollFd, PollFlags, poll};
-use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
+use rustix::fs::{MemfdFlags, OFlags, SealFlags, fcntl_add_seals, fcntl_get_seals, memfd_create};
 use rustix::io::retry_on_intr;
 use rustix::net::{
     RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
@@ -41,6 +42,12 @@ pub const LAUNCHER_FD: i32 = 5;
 /// What the plan's memory file is called.
 const PLAN: &str = "foldbots-plan";
 
+/// The seals of a file that no one can change.
+pub(crate) const SEALS: SealFlags = SealFlags::SEAL
+    .union(SealFlags::SHRINK)
+    .union(SealFlags::GROW)
+    .union(SealFlags::WRITE);
+
 /// A sealed, close-on-exec memory file named `name` that holds `bytes`, read from its start.
 pub fn sealed(name: &str, bytes: &[u8]) -> io::Result<OwnedFd> {
     let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
@@ -60,8 +67,7 @@ fn fill(mut file: File, bytes: &[u8]) -> io::Result<OwnedFd> {
             bytes.len()
         )));
     }
-    let seals = SealFlags::SEAL | SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE;
-    fcntl_add_seals(&file, seals)?;
+    fcntl_add_seals(&file, SEALS)?;
     file.seek(SeekFrom::Start(0))?;
     Ok(file.into())
 }
@@ -234,14 +240,21 @@ impl Launcher {
 }
 
 /// Kills what a killed launcher left of a start over the mount point `mount` that never came to
-/// ask for its lock: every process that still has its plan. The caller holds that lock, so none of
-/// them is a session's.
+/// ask for its lock: every process that holds its plan at [`PLAN_FD`]. The caller holds that lock,
+/// so none of them is a session's.
+///
+/// This looks at every process of the machine, a hostile provider of another bot among them, and
+/// does the same little for each whatever it holds there ([`is_plan`]). A process that makes itself
+/// a plan of this bot's, sealed and with this mount point, is ended too. A descriptor gets to that
+/// number only by the process's own doing or its parent's, so that is no one else's process.
 pub fn reap(mount: &Path) {
-    #[derive(serde::Deserialize)]
-    struct Of {
-        mount: PathBuf,
-    }
-    let name = format!("/memfd:{PLAN} ");
+    let Ok(mount) = serde_json::to_string(mount) else {
+        return;
+    };
+    let begins = format!("{{\"mount\":{mount},");
+    let Ok(memory) = sealed(PLAN, &[]).and_then(|own| mount_id(&own)) else {
+        return;
+    };
     for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
         let number = entry.file_name().to_str().and_then(|n| n.parse().ok());
         let Some(pid) = number.and_then(Pid::from_raw) else {
@@ -251,18 +264,50 @@ pub fn reap(mount: &Path) {
         let Ok(process) = pidfd_open(pid, PidfdFlags::empty()) else {
             continue;
         };
-        let plan = entry.path().join("fd").join(PLAN_FD.to_string());
-        let named = std::fs::read_link(&plan);
-        if !named.is_ok_and(|to| to.to_string_lossy().starts_with(&name)) {
-            continue;
-        }
-        let of = std::fs::read(&plan).ok();
-        let of = of.and_then(|plan| serde_json::from_slice::<Of>(&plan).ok());
-        if of.is_some_and(|of| of.mount == mount) {
+        let held = entry.path().join("fd").join(PLAN_FD.to_string());
+        if is_plan(&held, begins.as_bytes(), &memory).unwrap_or(false) {
             let _ = pidfd_send_signal(&process, Signal::KILL);
         }
     }
 }
 
+/// Whether the descriptor `held` of another process is a plan that starts with `begins`. `memory`
+/// is the mount all memory files are on.
+///
+/// All is asked of one file, whatever the process puts at that number meanwhile. It is taken by its
+/// path alone first, which runs nothing of the file's: opening a FIFO, a device or a file on a mount
+/// that some process serves may wait for ever. Only a memory file is then opened, without waiting for
+/// a lease on it, and only one that no one can change is read, no further than `begins` goes.
+fn is_plan(held: &Path, begins: &[u8], memory: &str) -> io::Result<bool> {
+    let open = |path: &Path, flags: OFlags| {
+        let mut options = File::options();
+        options.read(true).custom_flags(flags.bits() as i32);
+        options.open(path)
+    };
+    let found = open(held, OFlags::PATH)?;
+    let itself = PathBuf::from(format!("/proc/self/fd/{}", found.as_raw_fd()));
+    let name = std::fs::read_link(&itself)?;
+    let named = name.as_os_str().as_encoded_bytes();
+    // Any file may have this for its path in a mount of its own, so the name alone says nothing.
+    if !named.starts_with(format!("/memfd:{PLAN} ").as_bytes()) || mount_id(&found)? != memory {
+        return Ok(false);
+    }
+    let mut file = open(&itself, OFlags::NONBLOCK)?;
+    if !fcntl_get_seals(&file)?.contains(SEALS) {
+        return Ok(false);
+    }
+    let mut start = vec![0; begins.len()];
+    file.read_exact(&mut start)?;
+    Ok(start == begins)
+}
+
+/// The mount `file` is on, as the kernel numbers it. Asks nothing of the file or its file system.
+fn mount_id(file: &impl AsRawFd) -> io::Result<String> {
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))?;
+    let id = info.lines().find_map(|line| line.strip_prefix("mnt_id:"));
+    let id = id.ok_or_else(|| io::Error::other("the kernel names no mount"))?;
+    Ok(id.trim().to_owned())
+}
+
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

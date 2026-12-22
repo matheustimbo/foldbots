@@ -99,18 +99,26 @@ fn clear(private: &Path) {
             continue;
         }
         let at = entry.path();
-        let left = File::open(&at).ok().filter(|dir| dir.try_lock().is_ok());
-        let Some(left) = left else {
-            continue;
-        };
-        crate::handoff::reap(&Private(&at).mount());
-        // Its own start may have removed it meanwhile, and another made one of the same name.
-        let is = |meta: std::fs::Metadata| (meta.dev(), meta.ino());
-        let there = std::fs::symlink_metadata(&at).map(is).ok();
-        if there.is_some() && there == left.metadata().map(is).ok() {
-            remove(&at);
+        if let Ok(folder) = File::open(&at) {
+            clear_one(&at, &folder);
         }
     }
+}
+
+/// Removes the folder at `at`, opened there as `folder`, and ends what is left of its start.
+fn clear_one(at: &Path, folder: &File) {
+    if folder.try_lock().is_err() {
+        return;
+    }
+    // Its own start may have removed it since, and another made one of the same name, which runs. The
+    // one that is locked and still there stays there: only who has its lock removes it.
+    let is = |meta: std::fs::Metadata| (meta.dev(), meta.ino());
+    let there = std::fs::symlink_metadata(at).map(is).ok();
+    if there.is_none() || there != folder.metadata().map(is).ok() {
+        return;
+    }
+    crate::handoff::reap(&Private(at).mount());
+    remove(at);
 }
 
 /// Removes the folder at `at` and all below it, or says why it stays.
@@ -211,7 +219,9 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
-    use super::{Asks, Errno, PREFIX, child};
+    use super::{Asks, Errno, PREFIX, Private, child, clear_one};
+    use crate::handoff::SEALS;
+    use crate::handoff::tests::{holder, lives, plan_of};
 
     #[test]
     fn a_folder_goes_with_its_start_and_a_left_one_with_the_next() {
@@ -229,6 +239,28 @@ mod tests {
         assert!(two.at.join("project").is_dir());
         drop(two);
         assert_eq!(names(), 1, "only the bot's own folder stays");
+    }
+
+    /// A start opens a folder that is then removed by its own start, and another start with the same
+    /// process ID makes one of that name: neither that folder nor what runs over it is a left one's.
+    #[test]
+    fn a_folder_that_took_the_name_of_a_left_one_stays() {
+        let private = tempfile::tempdir().unwrap();
+        let at = private.path().join(format!("{PREFIX}1-0"));
+        let plan = plan_of(&Private(&at).mount());
+        for (replaced, stays) in [(true, true), (false, false)] {
+            std::fs::create_dir_all(at.join("project")).unwrap();
+            let opened = std::fs::File::open(&at).unwrap();
+            if replaced {
+                std::fs::remove_dir_all(&at).unwrap();
+                std::fs::create_dir_all(at.join("project")).unwrap();
+            }
+            let mut runs = holder("foldbots-plan", &plan, SEALS);
+            clear_one(&at, &opened);
+            let there = at.join("project").is_dir();
+            let lives = lives(&mut runs);
+            assert_eq!((there, lives), (stays, stays), "replaced: {replaced}");
+        }
     }
 
     fn mode(path: &Path, mode: u32) {

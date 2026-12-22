@@ -15,8 +15,8 @@ use rustix::process::{Pid, Signal, kill_process};
 
 use crate::input::{initialize, lines, prompt};
 use crate::lab::{
-    BWRAP, ENGINE, Lab, assert_nothing_left, eventually, finish, processes_naming, signal, text,
-    wait_for_file,
+    BWRAP, ENGINE, Lab, assert_nothing_left, becomes, eventually, finish, processes_naming, signal,
+    text, wait_for_file,
 };
 use crate::lifecycle::{WAIT, opened, wait_for_place, waits};
 
@@ -190,6 +190,146 @@ pub fn stuck_before_it_runs() {
         assert_nothing_left(&lab);
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A provider that holds at descriptor 3, where a start's plan is, what `argv[1]` names. Its name
+/// is a plan's each time. `argv[2]` is the mount point of another bot.
+const HOLDS: &str = r#"
+import fcntl, os, signal, sys, time
+kind, mount = sys.argv[1:]
+def memory(text=b"", size=0, sealed=False):
+    fd = os.memfd_create("foldbots-plan", os.MFD_ALLOW_SEALING)
+    os.write(fd, text)
+    if size: os.ftruncate(fd, size)
+    if sealed: fcntl.fcntl(fd, fcntl.F_ADD_SEALS, 15)
+    return fd
+plan = b'{"mount":"%s","more":1}' % mount.encode()
+up = lambda: open(os.environ["HOME"] + "/up", "w").close()
+if kind == "a FIFO":
+    # The jail's root, so this is all of its path.
+    at = "/memfd:foldbots-plan x"
+    os.mkfifo(at)
+    # With no one to write, so that opening it waits too.
+    held = os.open(at, os.O_RDONLY | os.O_NONBLOCK)
+elif kind == "a pipe now and then":
+    # Kept at another number too: the first free one is 3 itself.
+    held, (pipe, other) = os.dup2(memory(), 20), os.pipe()
+    os.dup2(held, 3)
+    up()
+    for _ in range(3): os.fork()
+    while True:
+        os.dup2(pipe, 3)
+        os.dup2(held, 3)
+elif kind == "a lease":
+    signal.signal(signal.SIGIO, signal.SIG_IGN)
+    whole = memory(plan)
+    held = os.open("/proc/self/fd/%d" % whole, os.O_RDONLY)
+    os.close(whole)
+    fcntl.fcntl(held, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+elif kind == "1 GiB":
+    held = memory(size=1 << 30)
+elif kind == "1 GiB, sealed":
+    held = memory(size=1 << 30, sealed=True)
+elif kind == "the other's plan, not sealed":
+    held = memory(plan)
+elif kind == "the other's plan, sealed":
+    # Whoever holds this goes. The one that made it does not hold it there.
+    held = memory(plan, sealed=True)
+    if os.fork():
+        held = os.open("/dev/null", os.O_RDONLY)
+os.dup2(held, 3)
+up()
+while True: time.sleep(1)
+"#;
+
+const HELD: [&str; 7] = [
+    "a FIFO",
+    "a pipe now and then",
+    "a lease",
+    "1 GiB",
+    "1 GiB, sealed",
+    "the other's plan, not sealed",
+    "the other's plan, sealed",
+];
+
+/// Waits at most `limit` for `child`, and gives the most memory it had, in KiB.
+fn most_memory(child: &mut Child, limit: Duration) -> u64 {
+    let deadline = Instant::now() + limit;
+    let mut most = 0;
+    while child.try_wait().expect("wait").is_none() && Instant::now() < deadline {
+        let status = fs::read_to_string(format!("/proc/{}/status", child.id()));
+        let status = status.unwrap_or_default();
+        let peak = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
+        let peak = peak.and_then(|line| line.split_whitespace().next()?.parse().ok());
+        most = most.max(peak.unwrap_or(0));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    most
+}
+
+/// The next start of a bot looks for what a killed one left in the descriptors of every process.
+/// Whatever the provider of another bot holds there, that start neither waits for it nor takes it
+/// into memory, still ends what was left, and ends no process that does not hold this bot's plan.
+pub fn others_hold_no_start_up() {
+    let mut wrong = Vec::new();
+    for held in HELD.iter().map(|one| vec![*one]).chain([HELD.to_vec()]) {
+        let what = if held.len() == 1 { held[0] } else { "all" };
+        let mut lab = waits(3);
+        let quick = lab.settings["tools"]["bwrap"].clone();
+        stretched(&mut lab, "STRETCH_SLOW");
+        let left = lab.launch(&["-c", "exit 0"]).spawn();
+        let mut left = left.expect("the launcher");
+        let first = sought(left.id(), Who::First, Duration::from_secs(20)).expect("a namespace");
+        std::thread::sleep(Duration::from_millis(200));
+        signal(left.id(), Signal::KILL);
+        let _ = left.wait();
+        std::thread::sleep(Duration::from_millis(500));
+        let stuck = || Path::new(&format!("/proc/{first}")).exists();
+        assert!(stuck(), "control: nothing was left");
+
+        let mut others: Vec<(Lab, Child)> = held
+            .iter()
+            .map(|kind| {
+                let other = Lab::new();
+                let mount = lab.mount().display().to_string();
+                let args = ["-I", "-c", HOLDS, kind, &mount];
+                let script = becomes(Path::new("/usr/bin/python3"), &args);
+                let provider = other.launch_script(&script, &ENGINE).spawn();
+                let mut provider = provider.expect("another bot");
+                wait_for_file(&other.state.join("up"), &mut provider);
+                (other, provider)
+            })
+            .collect();
+
+        lab.settings["tools"]["bwrap"] = quick;
+        let from = Instant::now();
+        let next = lab.launch(&["-c", "exit 0"]).spawn();
+        let mut next = next.expect("the next launcher");
+        let memory = most_memory(&mut next, Duration::from_secs(10)) >> 10;
+        let took = from.elapsed();
+        let ended = next.try_wait().expect("wait").is_some();
+        let next = finish(next, Duration::ZERO);
+        let others_run = others
+            .iter_mut()
+            .all(|(_, other)| other.try_wait().expect("wait").is_none());
+        println!(
+            "  {what}: {} in {:.1} s, {memory} MiB, left {}, the other runs {others_run}",
+            next.status,
+            took.as_secs_f32(),
+            stuck()
+        );
+        if !ended || !next.status.success() || memory > 64 || stuck() || !others_run {
+            wrong.push(what);
+            let _ = kill(first, Signal::KILL);
+        }
+        for (other, provider) in others {
+            let _ = kill(provider.id(), Signal::TERM);
+            let _ = finish(provider, Duration::from_secs(60));
+            assert_nothing_left(&other);
+        }
+        assert_nothing_left(&lab);
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 /// The launcher killed, and bubblewrap not told: the inner half sees it and ends the session, which
@@ -430,6 +570,8 @@ pub fn engine_leaves_as_it_waits() {
         assert!(first.status.success(), "{what}: {}", text(&first));
         let told = launch::refused::read(&lab.private.join("refused")).expect("the refusals");
         assert_eq!(told.len(), 1, "{what}: a turn was not run, untold");
+        let told = told[0].1.as_ref().expect("a refusal");
+        assert!(told.reason.contains("left"), "{what}: {}", told.reason);
         assert_nothing_left(&lab);
     }
 }

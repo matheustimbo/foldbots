@@ -185,6 +185,11 @@
 //!   the launcher was killed (`killed_stuck_before_it_runs`, `killed_launcher_as_it_starts`). Until
 //!   then it keeps the launcher's standard streams open. The same holds for the folder of a start that
 //!   runs no turn (`killed_asks_keeps_its_folder`).
+//! - Nothing a process outside this bot's own start can do makes the look for such a left process
+//!   wait, grow without bound, or end a process that does not hold this bot's plan. It is by its plan
+//!   that one is known: a memory file at descriptor 3 that no one can change and that begins with
+//!   this bot's mount point. A process that forges one is ended, and it alone
+//!   (`killed_others_hold_no_start_up`, unit tests in `handoff` and [`asks`]).
 //! - A second launcher for the same bot, two starts racing before either mounts, or a mount left
 //!   at the mount point on the host or in any namespace, stops the start when it outlasts
 //!   [`queue::WAIT`] (`lifecycle_*`;
