@@ -3,9 +3,12 @@
 //! `foldbots-launch run SETTINGS [--] ARGS...` reads a bot's settings ([`settings::Settings`],
 //! a JSON file the caller writes), then:
 //!
-//! 1. takes a lock on `<private>/lock` and refuses to start while any mount namespace of the
-//!    machine still has a mount at `<private>/mnt`;
-//! 2. removes the named MCP servers from `--mcp-config` in `ARGS`;
+//! 1. judges `ARGS` by a closed list ([`args`]), puts our own tool servers in place of the
+//!    engine's, and notes whether it was started in the bot's project. A start that runs no turn,
+//!    `--version` or one in another folder, goes on over an empty project of its own, without the
+//!    lock and without step 4 ([`asks`]);
+//! 2. takes a lock on `<private>/lock`, so one session of the bot runs at a time, and refuses to
+//!    start while any mount namespace of the machine still has a mount at `<private>/mnt`;
 //! 3. refuses to start when a `protect` path, a folder above one or anything below a protected
 //!    folder is a symbolic link, or a protected file that is not a folder has more than one hard link
 //!    ([`protected`]);
@@ -17,9 +20,16 @@
 //! 6. starts its own inner half in a new user, mount and PID namespace (an outer bubblewrap
 //!    that holds `CAP_SYS_ADMIN` only there), which starts the filter, waits for its ready line
 //!    and for the mount in its own `mountinfo`, drops every capability and runs the jail over
-//!    the mount;
-//! 7. when the provider ends, or on SIGTERM, SIGINT or SIGHUP, stops the jail and the filter,
-//!    and confirms that no process of the machine keeps a mount at the mount point.
+//!    the mount. The provider's standard input is a pipe that only the inner half writes, line by
+//!    line, with what [`input::Filter`] gives for each line the engine sent ([`pump`]);
+//! 7. when the provider ends, when a line is refused, or on SIGTERM, SIGINT or SIGHUP, stops the
+//!    jail and the filter, and confirms that no process of the machine keeps a mount at the mount
+//!    point.
+//!
+//! The filter of the standard input runs in the inner half because that is the one process of the
+//! chain that starts the jail and outlives it, on the host's side of it: the credentials it reads
+//! stay in a memory the jail cannot see, and it ends the jail itself on a refusal. It is a thread
+//! that starts after the capabilities are dropped, so it holds none.
 //!
 //! The filter keeps the settings' `protect` paths, and everything below each, read-only to the
 //! bot: an engine's own files, named by the caller. Those are the only work-tree paths the
@@ -31,18 +41,24 @@
 //!   if the provider had already exited by then. A stop signal kills the provider at once,
 //!   with SIGKILL and no grace; the filter is then asked to stop, and past 30 seconds the
 //!   namespace is killed whole.
+//! - [`inner::INPUT_REFUSED`] (123) when it refused what the engine sent, an argument or a line of
+//!   the standard input. The reason, with no value of the engine's, is in a file of its own in
+//!   `<private>/refused` ([`refused`]), whatever becomes of standard error, and then there too
+//!   (`a_refusal_is_left_when_standard_error_takes_nothing`).
 //! - [`inner::FILTER_DIED`] (124) when the filter ended while the provider ran: the launcher
 //!   ends the provider, and confirms the unmount.
 //! - [`inner::LAUNCH_FAILED`] (125) when it failed itself: settings it refuses, a start it
-//!   refuses or could not make, or an unmount it could not confirm after the run.
+//!   refuses or could not make, or an unmount it could not confirm after the run. A session
+//!   refused because another of the bot's is open leaves its reason in `<private>/refused` too.
 //! - Otherwise the provider's status, as the jail's bubblewrap passes it on: 128 plus the
 //!   signal's number when a signal ended the provider (`lifecycle_provider_killed`: 137).
 //!
 //! The caller cannot tell from the status alone who ended the run. The provider shares the
-//! launcher's standard error, so it can print the launcher's own message, and it can exit 124, 125,
-//! 129, 130 or 143 itself; a stop signal the launcher got and a signal that ended the provider both
-//! read as 128 plus its number. The launcher writes no report beside the status, so a provider's
-//! own 124 and the filter's death read the same.
+//! launcher's standard error, so it can print the launcher's own message, and it can exit 123, 124,
+//! 125, 129, 130 or 143 itself; a stop signal the launcher got and a signal that ended the provider
+//! both read as 128 plus its number. Only a refusal is written beside the status, where the
+//! provider cannot reach it (`a_hostile_provider_changes_nothing_of_a_refusal`); a provider's own
+//! 124 and the filter's death read the same.
 //!
 //! # Guarantees
 //!
@@ -84,8 +100,28 @@
 //!   [`jail::PORT_ENV`], nothing of the launcher's caller (`provider_environment`, by name only). The launcher's own git runs with
 //!   `HOME`, `PATH`, `GIT_OPTIONAL_LOCKS` and `GIT_TERMINAL_PROMPT` alone (unit tests in
 //!   `owner`).
-//! - The provider's standard input and output are the launcher's; the jail's system call filter
+//! - The provider's standard output and error are the launcher's; the jail's system call filter
 //!   and options go to bubblewrap on descriptors of their own (`stdio_passes_through`).
+//! - The provider reads no byte the engine wrote: every line it gets is one the filter wrote
+//!   ([`input`] says what passes). None of the engine's tool servers nor the owner's reaches it,
+//!   by an argument or on its standard input, whatever their names; ours are in its arguments
+//!   (`the_engines_tool_servers_never_reach_the_provider`).
+//! - A line that is refused, and a last line with no newline, do not reach it. A refused argument
+//!   starts nothing (`a_refused_line_ends_the_run`, `refused_arguments_start_nothing`, unit tests
+//!   in [`pump`]).
+//! - The run ends cleanly, with nothing left, when the engine closes its end early, in the middle
+//!   of a line or with the provider not reading, when a line never ends, when the provider ends
+//!   first and on a stop signal (`input_ends_cleanly_however_it_ends`).
+//! - No turn runs for another folder: a launcher started elsewhere than in the project refuses
+//!   the first `user` line. It starts all the same, since an engine asks a provider its version
+//!   and what it can do from any folder (`a_turn_in_another_folder_is_refused`).
+//! - What an engine asks so is answered while a session of the bot is open, and the provider that
+//!   answers sees an empty project (`what_starts_no_turn_answers_beside_an_open_session`). A
+//!   provider asked in the project's own folder is taken for a session, whatever it is asked: it
+//!   waits for no one and is refused while one is open, and one that comes first refuses a session
+//!   for as long as it runs.
+//! - The inner half takes less than [`input::RESERVED`] with the longest line a filter takes
+//!   (`the_longest_line_takes_no_more_memory_than_is_reserved`).
 //! - No descriptor the launcher's caller left open reaches anything the launcher starts, and the
 //!   provider holds none above 2: the lock, the filter's FUSE descriptor and the launcher's
 //!   folders stay with the launcher and the filter, the plan with the inner half, close-on-exec,
@@ -119,9 +155,6 @@
 //!   [`protected::ENTRIES`] (10,000) entries below the protected folders, all together, and
 //!   stops the start past that. A path that does not exist yet passes: the filter refuses to
 //!   create it.
-//! - Named MCP servers never reach the jail: not in the provider's arguments, not in any command
-//!   line it can read (`mcp_servers_are_stripped`). Every `--mcp-config` in the arguments is read,
-//!   after `--` too (unit tests in `mcp`).
 //! - The filter stops and its unmount is confirmed when the provider exits or is killed, and
 //!   when the launcher gets SIGTERM, SIGINT or SIGHUP. A filter that ends while the provider
 //!   runs ends the provider, with status 124 (`lifecycle_filter_killed`). No thread of the
@@ -187,8 +220,8 @@
 //!   fetch at a server the bot chose, which then receives the owner's LFS objects or serves its
 //!   own. It runs no program. Add `.lfsconfig` to the settings' `protect` to keep it read-only.
 //! - What a local user on the host still reads. Any user: the launcher's command line, as its
-//!   caller wrote it (the settings' path and the provider's arguments, MCP config included,
-//!   before any server is stripped); `fusermount3`'s, which names the mount point below the
+//!   caller wrote it (the settings' path and the engine's arguments, an MCP config among them
+//!   included); `fusermount3`'s, which names the mount point below the
 //!   launcher's folder, as libfuse starts it; and the jail's command on the jail's bubblewrap,
 //!   the entry and the provider. The launcher's own user, besides: the launcher's environment,
 //!   which is its caller's, and the provider's, which holds the jail's variables; the entry's
@@ -257,12 +290,14 @@
 //!   let the bot in with the owner's consent, run the owner's git there with hooks and drivers
 //!   off, or keep the bot out. Naming such a file in `protect` keeps that file read-only, not
 //!   what it runs or reads.
-//! - Pass MCP config inline: with servers to strip, a `--mcp-config` value that is not a JSON
-//!   object (a file path) stops the launcher, and so does a provider argument that is literally
-//!   `--mcp-config` with no inline config after it, such as a prompt, wherever it stands. A
-//!   provider that takes its config over standard input, as JSON-RPC, would need a proxy on
-//!   that input that parses every message, removes the named servers from the config it
-//!   carries, and ends the run on anything it cannot parse. The launcher does not do that.
+//! - Give the provider's tool servers in the settings' `mcp_servers`, with no credential in one.
+//!   What the engine names is dropped, in either channel, and no other form of provider starts:
+//!   it speaks JSON lines in and out, or answers `--version`.
+//! - Reserve [`input::RESERVED`] of memory for each launcher that runs at once. The launcher
+//!   bounds what it takes and reserves nothing itself.
+//! - Start one session at a time for a bot: a second one is refused while the first is open (125),
+//!   and an engine may keep one open after its turn. Take each refusal out of `<private>/refused`
+//!   and tell the owner: past [`refused::KEPT`] the oldest go.
 //! - Point the engine's provider binary at a wrapper that calls `foldbots-launch run`, so the
 //!   engine's arguments reach the launcher, not the provider. Put no secret in those arguments:
 //!   any local user reads the launcher's command line. Values go in the settings' `env`.
@@ -303,15 +338,24 @@
     )
 )]
 
+/// Says `message` on standard error, or nothing when it takes nothing: the engine may have closed
+/// it, and the provider shares it and may have filled it. No run ends otherwise for that.
+pub fn say(message: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "foldbots-launch: {message}");
+}
+
 pub mod args;
+pub mod asks;
 pub mod botgit;
 pub mod handoff;
 pub mod inner;
 pub mod input;
-pub mod mcp;
 pub mod mounts;
 pub mod owner;
 pub mod protected;
+pub mod pump;
+pub mod refused;
 pub mod run;
 pub mod settings;
 pub mod tools;

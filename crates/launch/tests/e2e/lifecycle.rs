@@ -4,7 +4,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -222,25 +222,35 @@ pub fn racing_starts() {
     let lab = Lab::new();
     let out = lab.run_script("exit 0", &[]);
     assert!(out.status.success(), "the first start: {}", text(&out));
-    let up = |n: usize| lab.project.join(format!(".lab-up-{n}"));
-    let wait = r#"touch "$P/.lab-up-$1"; while [ ! -e "$P/.lab-stop" ]; do sleep 0.1; done"#;
+    // One settings file and so one provider for both, which names itself at each start.
+    let wait = r#"read -r me </proc/sys/kernel/random/uuid; touch "$P/.lab-up-$me"
+while [ ! -e "$P/.lab-stop" ]; do sleep 0.1; done"#;
+    let up = || -> Vec<PathBuf> {
+        let entries = fs::read_dir(&lab.project).expect("the project").flatten();
+        let named = |e: &fs::DirEntry| e.file_name().to_string_lossy().starts_with(".lab-up-");
+        entries.filter(named).map(|e| e.path()).collect()
+    };
     for round in 0..5 {
-        let (a, b) = (2 * round, 2 * round + 1);
-        let first = lab.launch(&["-c", wait, "provider", &a.to_string()]);
-        let second = lab.launch(&["-c", wait, "provider", &b.to_string()]);
+        let first = lab.launch(&["-c", wait]);
+        let second = lab.launch(&["-c", wait]);
         let mut children = [first, second].map(|mut c| c.spawn().expect("a launcher"));
         let settled = eventually(Duration::from_secs(60), || {
-            children
-                .iter_mut()
-                .zip([a, b])
-                .all(|(c, n)| up(n).exists() || c.try_wait().is_ok_and(|s| s.is_some()))
+            let ended = |c: &mut std::process::Child| c.try_wait().is_ok_and(|s| s.is_some());
+            up().len()
+                + children
+                    .iter_mut()
+                    .filter_map(|c| ended(c).then_some(()))
+                    .count()
+                >= 2
         });
         // Each provider has had its time to start once the other launcher is up.
         std::thread::sleep(Duration::from_secs(2));
-        let running = [a, b].into_iter().filter(|n| up(*n).exists()).count();
+        let running = up().len();
         fs::write(lab.project.join(".lab-stop"), "").expect("stop");
         let outs = children.map(|c| finish(c, Duration::from_secs(60)));
-        let _ = fs::remove_file(lab.project.join(".lab-stop"));
+        for left in up().into_iter().chain([lab.project.join(".lab-stop")]) {
+            fs::remove_file(left).expect("the round's file");
+        }
         let refused = outs
             .iter()
             .filter(|o| {
@@ -453,9 +463,9 @@ pub fn private_in_a_home_place_programs_read() {
     assert_nothing_left(&control);
 }
 
-/// The capability sets every thread of `pid` holds, as `/proc` shows them: effective and
-/// permitted, nonzero for any capability.
-fn thread_capabilities(pid: u32) -> Vec<(bool, bool)> {
+/// The capability sets every thread of `pid` holds, as `/proc` shows them, by the thread's name:
+/// effective and permitted, nonzero for any capability.
+fn thread_capabilities(pid: u32) -> Vec<(String, bool, bool)> {
     let mut found = Vec::new();
     for task in fs::read_dir(format!("/proc/{pid}/task"))
         .expect("the threads")
@@ -468,17 +478,22 @@ fn thread_capabilities(pid: u32) -> Vec<(bool, bool)> {
                 .find_map(|l| l.strip_prefix(name))
                 .is_some_and(|v| v.trim().chars().any(|c| c != '0'))
         };
-        found.push((set("CapEff:"), set("CapPrm:")));
+        let name = status.lines().find_map(|l| l.strip_prefix("Name:"));
+        let name = name.expect("a thread's name").trim().to_owned();
+        found.push((name, set("CapEff:"), set("CapPrm:")));
     }
     found
 }
 
 /// While the jail runs, no thread of the inner half holds a capability: the threads it starts
-/// come after it drops them. The control is the filter, which holds `CAP_SYS_ADMIN` in the
-/// namespace to mount, read the same way.
+/// come after it drops them, the one that carries the provider's standard input among them, which
+/// lives while the engine keeps its end open. The control is the filter, which holds
+/// `CAP_SYS_ADMIN` in the namespace to mount, read the same way.
 pub fn inner_half_threads_hold_no_capability() {
     let lab = Lab::new();
-    let mut child = lab.launch(&["-c", WAIT]).spawn().expect("the launcher");
+    let mut command = lab.launch(&["-c", WAIT]);
+    let mut child = command.stdin(Stdio::piped()).spawn().expect("the launcher");
+    let engine = child.stdin.take().expect("a pipe");
     wait_for_file(&lab.project.join(".lab-up"), &mut child);
     let processes = chain(child.id());
     let of = |role: Role| {
@@ -489,18 +504,22 @@ pub fn inner_half_threads_hold_no_capability() {
             .unwrap_or_default()
     };
     let (inner, filter) = (of(Role::InnerHalf), of(Role::Filter));
+    drop(engine);
     fs::write(lab.project.join(".lab-stop"), "").expect("stop");
     let out = finish(child, Duration::from_secs(60));
     assert!(out.status.success(), "{}", text(&out));
     assert_nothing_left(&lab);
     println!("  inner half's threads (effective, permitted): {inner:?}; filter's: {filter:?}");
-    assert!(inner.len() > 1, "the inner half's threads: {inner:?}");
     assert!(
-        inner.iter().all(|(eff, prm)| !eff && !prm),
+        inner.iter().any(|(name, ..)| name == "input"),
+        "the thread of the standard input is not among them: {inner:?}"
+    );
+    assert!(
+        inner.iter().all(|(_, eff, prm)| !eff && !prm),
         "a thread of the inner half holds a capability: {inner:?}"
     );
     assert!(
-        filter.iter().any(|(eff, _)| *eff),
+        filter.iter().any(|(_, eff, _)| *eff),
         "control: the filter shows no capability: {filter:?}"
     );
 }

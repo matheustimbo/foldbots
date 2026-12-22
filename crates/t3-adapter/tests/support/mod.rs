@@ -244,12 +244,17 @@ pub struct StatusCheck {
 
 impl Lab {
     pub async fn start(bin: &Binary) -> Lab {
-        Self::start_inner(bin, None, None, false).await
+        Self::start_inner(bin, None, None, false, &[]).await
+    }
+
+    /// A lab where `programs` may run too: those that confine a provider.
+    pub async fn start_with_programs(bin: &Binary, programs: &[PathBuf]) -> Lab {
+        Self::start_inner(bin, None, None, false, programs).await
     }
 
     /// A lab whose `PATH` holds `stand_in` as a harmless `codex`, to see the provider guard fire.
     pub async fn start_with_provider_stand_in(bin: &Binary, stand_in: &'static str) -> Lab {
-        Self::start_inner(bin, Some(stand_in), None, true).await
+        Self::start_inner(bin, Some(stand_in), None, true, &[]).await
     }
 
     /// A lab with one more provider instance, `SCRIPTED_INSTANCE`, whose binary is `script`, a
@@ -257,7 +262,7 @@ impl Lab {
     /// nothing else: every other provider must stay unresolved, and every process must still run
     /// an allowed executable, so the script may use only the shell and `TOOLS`.
     pub async fn start_with_scripted_provider(bin: &Binary, script: &'static str) -> Lab {
-        Self::start_inner(bin, None, Some(script), false).await
+        Self::start_inner(bin, None, Some(script), false, &[]).await
     }
 
     /// A lab for the guard's own tests, with a `codex` stand-in in `PATH`, a scripted provider,
@@ -267,7 +272,7 @@ impl Lab {
         stand_in: Option<&'static str>,
         scripted: Option<&'static str>,
     ) -> Lab {
-        Self::start_inner(bin, stand_in, scripted, true).await
+        Self::start_inner(bin, stand_in, scripted, true, &[]).await
     }
 
     async fn start_inner(
@@ -275,6 +280,7 @@ impl Lab {
         stand_in: Option<&'static str>,
         scripted: Option<&'static str>,
         guard_test: bool,
+        programs: &[PathBuf],
     ) -> Lab {
         fs::create_dir_all(lab_root()).expect("lab root");
         let dir = tempfile::Builder::new()
@@ -282,7 +288,7 @@ impl Lab {
             .tempdir_in(lab_root())
             .expect("lab directory")
             .keep();
-        let watch = ProcessWatch::start(&dir, &bin.path);
+        let watch = ProcessWatch::start(&dir, &bin.path, programs);
         let mut lab = Lab {
             bin: bin.clone(),
             dir,
@@ -837,6 +843,40 @@ impl Rpc for GetServerConfig {
     type Response = ServerConfig;
 }
 
+/// `server.refreshProviders` of one instance: T3 Code starts its provider again and answers once
+/// it has judged what that said. The owner's page asks for it, with `cwd` when a message is
+/// written for the project there, and then the provider is also started in that folder.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RefreshProvider<'a> {
+    instance_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cwd: Option<&'a Path>,
+    /// Asks again what T3 Code still remembers.
+    fresh: bool,
+}
+
+impl Rpc for RefreshProvider<'_> {
+    const TAG: &'static str = "server.refreshProviders";
+    type Response = ServerConfig;
+}
+
+/// The status T3 Code gives the provider `instance` after it asked it anew.
+pub async fn refreshed(client: &T3Client, instance: &str, cwd: Option<&Path>) -> ProviderStatus {
+    let asked = RefreshProvider {
+        instance_id: instance,
+        cwd,
+        fresh: true,
+    };
+    let answer = tokio::time::timeout(PROVIDER_STATUS_LIMIT, client.call(asked)).await;
+    let providers = answer
+        .expect("server.refreshProviders in time")
+        .expect("server.refreshProviders")
+        .providers;
+    let mut of = providers.into_iter().filter(|p| p.instance_id == instance);
+    of.next().expect("the provider that was refreshed")
+}
+
 #[derive(Deserialize)]
 struct ServerConfig {
     providers: Vec<ProviderStatus>,
@@ -871,10 +911,11 @@ struct ProcessWatch {
 }
 
 impl ProcessWatch {
-    fn start(dir: &Path, server: &Path) -> Self {
+    fn start(dir: &Path, server: &Path, programs: &[PathBuf]) -> Self {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
-        let allowed = Allowed::new(dir, server);
+        let mut allowed = Allowed::new(dir, server);
+        allowed.files.extend(programs.iter().cloned());
         let thread = std::thread::spawn({
             let (seen, stop) = (seen.clone(), stop.clone());
             move || {

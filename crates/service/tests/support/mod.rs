@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use broker::{
-    BotId, Engine, EngineError, Launch, ProjectId, ProviderStart, Provision, Slot, ThreadEntry,
-    ThreadId, ThreadView, ToolServerChannel,
+    BotId, Engine, EngineError, EngineVersion, Launch, ProjectId, ProviderStart, Provision, Slot,
+    ThreadEntry, ThreadId, ThreadView, ToolServerChannel,
 };
 use bytes::Bytes;
 use http::Request;
@@ -21,9 +21,6 @@ use serde_json::{Value, json};
 use tokio::net::UnixStream;
 
 pub use service::config::Config;
-
-/// The tool server the lab engine hands each provider.
-pub const LAB_SERVER: &str = "lab-engine-tools";
 
 /// What reached the lab engine: each call, with the bot it was made for when the port names one.
 #[derive(Clone, Default)]
@@ -61,10 +58,10 @@ pub struct LabEngine {
     pub hang_register: bool,
     /// How it says it hands its tool servers; in an argument when `None`.
     pub channel: Option<ToolServerChannel>,
-    /// The tool servers it names; [`LAB_SERVER`] when `None`.
-    pub servers: Option<Vec<String>>,
-    /// A file whose presence it records, as `present` or `absent`, when the node first asks it
-    /// for its tool servers.
+    /// What it answers for its version. A tested one when absent.
+    pub version: Option<Result<EngineVersion, EngineError>>,
+    /// A file whose presence it records, as `present` or `absent`, when the node asks it how it
+    /// hands its tool servers: the first it asks for a bot.
     pub watch: Option<PathBuf>,
     /// Per thread id: the locate calls running now, and the most that ever ran at once.
     pub in_flight: Arc<Mutex<HashMap<String, (usize, usize)>>>,
@@ -172,18 +169,18 @@ impl Engine for LabEngine {
 }
 
 impl Provision for LabEngine {
-    fn tool_servers(&self) -> Vec<String> {
+    fn tool_server_channel(&self) -> ToolServerChannel {
         if let Some(watch) = &self.watch {
             let state = if watch.exists() { "present" } else { "absent" };
-            self.seen.push(format!("tool_servers {state}"));
+            self.seen.push(format!("channel {state}"));
         }
-        self.servers
-            .clone()
-            .unwrap_or_else(|| vec![LAB_SERVER.to_owned()])
+        self.channel.clone().unwrap_or(ToolServerChannel::Argument)
     }
 
-    fn tool_server_channel(&self) -> ToolServerChannel {
-        self.channel.clone().unwrap_or(ToolServerChannel::Argument)
+    async fn version(&self) -> Result<EngineVersion, EngineError> {
+        self.version
+            .clone()
+            .unwrap_or_else(|| Ok(EngineVersion::Tested("lab".into())))
     }
 
     fn descriptors_per_call(&self) -> usize {

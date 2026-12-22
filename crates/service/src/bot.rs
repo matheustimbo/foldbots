@@ -3,6 +3,7 @@
 //! the engine runs, and last the engine's registration. A step that fails undoes the ones before it
 //! that would let the engine start the bot.
 
+use std::collections::HashSet;
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
@@ -11,6 +12,7 @@ use std::time::Duration;
 
 use broker::{ProviderStart, Provision, ToolServerChannel};
 use launch::owner::Waiting;
+use launch::refused::{Record, What};
 use node::{
     Credential, Exit, ExitConfig, Limits, ModelPolicy, SOCKET_NAME, ToolsEndpoint, Upstream,
     UpstreamAuth,
@@ -22,6 +24,10 @@ use crate::config::{BotConfig, Config, Launch, ProviderKind};
 /// The loopback port the jail's entry listens on inside every bot's jail. Each jail has its own
 /// network namespace, so one fixed port serves them all.
 pub const PROVIDER_PORT: u16 = 9480;
+
+/// The name each bot's provider knows our tool server by, its only one. The exit answers it, and
+/// knows the bot by the socket, so it takes no credential.
+pub const TOOL_SERVER: &str = "foldbots";
 
 /// The variables the service gives the provider itself. Never the owner's to set.
 pub const SERVICE_VARIABLES: [&str; 4] = [
@@ -74,6 +80,76 @@ pub const CHECK_LIMIT: Duration = Duration::from_secs(10);
 pub struct Running {
     pub id: node::BotId,
     pub exit: Exit,
+    pub(crate) refused: Refused,
+}
+
+/// What the launcher refused of a bot, as it leaves it in the bot's `private` folder
+/// ([`launch::refused`]), which no bot sees. The engine starts the launcher, so this is the one way
+/// the service learns of it. A refusal is removed as it is told, so a later start of the service
+/// does not tell it again.
+pub(crate) struct Refused {
+    folder: PathBuf,
+    /// What was told and is still there: a file that is not the launcher's, or could not be
+    /// removed.
+    stays: HashSet<PathBuf>,
+}
+
+impl Refused {
+    fn of(launch: &Launch) -> Refused {
+        Refused {
+            folder: launch.private.join(launch::settings::REFUSED),
+            stays: HashSet::new(),
+        }
+    }
+
+    /// What there is to tell since the last call, the oldest first: one line each, its control
+    /// characters escaped.
+    pub(crate) fn untold(&mut self) -> Vec<String> {
+        let found = launch::refused::read(&self.folder)
+            .unwrap_or_else(|e| vec![(self.folder.clone(), Err(e))]);
+        self.stays
+            .retain(|path| found.iter().any(|(p, _)| p == path));
+        let mut lines = Vec::new();
+        for (path, record) in found {
+            if self.stays.contains(&path) {
+                continue;
+            }
+            let line = match &record {
+                Ok(Record {
+                    at, reason, what, ..
+                }) => match what {
+                    What::Run => format!(
+                        "its run was ended {}: the launcher refused what the engine sent: {reason}",
+                        ago(*at)
+                    ),
+                    What::Session => {
+                        format!("a session was not started {}: {reason}", ago(*at))
+                    }
+                },
+                Err(e) => format!("why the launcher refused a run cannot be read: {e}"),
+            };
+            lines.push(crate::one_line(line.chars()));
+            if record.is_err() || remove(&path).is_err() {
+                self.stays.insert(path);
+            }
+        }
+        lines
+    }
+}
+
+/// How long ago `at` was, in milliseconds since 1970, in its largest whole unit.
+fn ago(at: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64);
+    let seconds = now.saturating_sub(at) / 1000;
+    match seconds {
+        0..5 => "just now".into(),
+        5..120 => format!("{seconds} s ago"),
+        120..7200 => format!("{} min ago", seconds / 60),
+        7200..172_800 => format!("{} h ago", seconds / 3600),
+        _ => format!("{} days ago", seconds / 86_400),
+    }
 }
 
 /// The program the engine runs for `id`, in this node's `run`.
@@ -149,6 +225,7 @@ pub async fn start<T: ToolsEndpoint, E: Provision>(
     Ok(Running {
         id: bot.id.clone(),
         exit,
+        refused: Refused::of(&bot.launch),
     })
 }
 
@@ -179,27 +256,24 @@ async fn check(path: PathBuf) -> Result<(), String> {
 /// The bot's launcher settings, or why the engine cannot run it confined.
 fn settings<E: Provision>(bot: &BotConfig, engine: &E) -> Result<Value, String> {
     let ProviderKind::ClaudeCode = bot.provider;
-    if let ToolServerChannel::Other(how) = engine.tool_server_channel() {
-        return Err(format!(
-            "the engine hands its tool servers to the provider {how}, where the launcher cannot \
-             strip them: their token would reach the bot, so no bot runs confined with this \
-             engine"
-        ));
+    match engine.tool_server_channel() {
+        // The launcher closes both whatever an engine says of them: what it says decides only
+        // whether there is a third.
+        ToolServerChannel::Argument | ToolServerChannel::StandardInput => {}
+        ToolServerChannel::Other(how) => {
+            return Err(format!(
+                "the engine hands its tool servers to the provider {how}, where the launcher \
+                 cannot keep them from it: their token would reach the bot, so no bot runs \
+                 confined with this engine"
+            ));
+        }
     }
-    let servers = engine.tool_servers();
-    if servers.is_empty() {
-        return Err(
-            "the engine names no tool server to keep from the provider: a confined provider \
-             runs only where the engine says which of its servers to strip"
-                .into(),
-        );
-    }
-    Ok(written(&bot.launch, &bot.socket_dir, &servers))
+    Ok(written(&bot.launch, &bot.socket_dir))
 }
 
 /// The launcher settings the service writes: every field of `launch`, each from its checked
 /// value, the variables the service sets, and the fields the service owns.
-pub(crate) fn written(launch: &Launch, socket_dir: &Path, servers: &[String]) -> Value {
+pub(crate) fn written(launch: &Launch, socket_dir: &Path) -> Value {
     let mut env: Vec<Value> = launch
         .env
         .iter()
@@ -241,7 +315,11 @@ pub(crate) fn written(launch: &Launch, socket_dir: &Path, servers: &[String]) ->
     out.insert("tools".into(), Value::Object(tools));
     out.insert("socket".into(), json!(socket_dir.join(SOCKET_NAME)));
     out.insert("port".into(), json!(PROVIDER_PORT));
-    out.insert("strip_mcp_servers".into(), json!(servers));
+    let tools = json!({
+        "type": "http",
+        "url": format!("http://127.0.0.1:{PROVIDER_PORT}{}", node::TOOLS_PATH),
+    });
+    out.insert("mcp_servers".into(), json!({(TOOL_SERVER): tools}));
     Value::Object(out)
 }
 
