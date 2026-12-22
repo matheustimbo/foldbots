@@ -54,6 +54,10 @@ id!(
 );
 id!(ProviderInstanceId);
 id!(
+    /// Names one turn of the agent in a thread.
+    RunId
+);
+id!(
     /// Names a request a thread waits on, such as an approval or a question.
     RuntimeRequestId
 );

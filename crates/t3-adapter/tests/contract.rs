@@ -19,9 +19,9 @@ use t3_adapter::model::{
     ThreadStreamItem,
 };
 use t3_adapter::requests::{
-    Answer, AnswerError, ApprovalDecision, Ask, PendingRequest, QuestionOption, RequestChange,
-    RequestKind, RequestRefusal, RequestStatus, RequestStreamItem, RequestWatch, RequestWatchError,
-    ResponseCapability,
+    Answer, AnswerError, ApprovalDecision, Ask, GivenAnswer, PendingRequest, QuestionOption,
+    RequestChange, RequestKind, RequestRefusal, RequestStatus, RequestStreamItem, RequestWatch,
+    RequestWatchError, ResponseCapability,
 };
 use t3_adapter::rpc::{
     DispatchCommand, GetPendingRequests, GetSettings, Rpc, SearchThreads, SettingsPatch,
@@ -1603,6 +1603,10 @@ async fn the_stream_shows_a_request_arrive_and_go_away() {
             RequestChange::Ended {
                 id: request.id().clone(),
                 status: Some(RequestStatus::Resolved),
+                answer: Some(GivenAnswer::Decision {
+                    decision: ApprovalDecision::Decline,
+                    feedback: None,
+                }),
             },
             "the end of the request"
         );
@@ -1825,3 +1829,6 @@ mod engine_contract;
 
 #[path = "contract/confined.rs"]
 mod confined;
+
+#[path = "contract/turn.rs"]
+mod turn;

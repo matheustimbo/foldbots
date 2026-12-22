@@ -14,6 +14,12 @@ pub enum Command {
     MessageDispatch(MessageDispatch),
     #[serde(rename = "thread.stop", rename_all = "camelCase")]
     ThreadStop { thread_id: ThreadId },
+    /// How the thread's next turn acts.
+    #[serde(rename = "thread.runtime-mode.set", rename_all = "camelCase")]
+    ThreadRuntimeModeSet {
+        thread_id: ThreadId,
+        runtime_mode: RuntimeMode,
+    },
     #[serde(rename = "thread.settle", rename_all = "camelCase")]
     ThreadSettle { thread_id: ThreadId },
     #[serde(rename = "thread.archive", rename_all = "camelCase")]
@@ -31,6 +37,8 @@ pub struct ModelSelection {
 #[serde(rename_all = "kebab-case")]
 pub enum RuntimeMode {
     FullAccess,
+    Auto,
+    AutoAcceptEdits,
     ApprovalRequired,
 }
 
@@ -122,5 +130,27 @@ mod tests {
             serde_json::to_value(&command).ok(),
             Some(json!({ "type": "thread.settle", "threadId": "t" }))
         );
+    }
+
+    /// The four modes, by the names T3 Code reads.
+    #[test]
+    fn a_mode_goes_out_by_the_name_t3_reads() {
+        for (mode, name) in [
+            (RuntimeMode::FullAccess, "full-access"),
+            (RuntimeMode::Auto, "auto"),
+            (RuntimeMode::AutoAcceptEdits, "auto-accept-edits"),
+            (RuntimeMode::ApprovalRequired, "approval-required"),
+        ] {
+            let command = Command::ThreadRuntimeModeSet {
+                thread_id: ThreadId::new("t"),
+                runtime_mode: mode,
+            };
+            assert_eq!(
+                serde_json::to_value(&command).ok(),
+                Some(json!({
+                    "type": "thread.runtime-mode.set", "threadId": "t", "runtimeMode": name
+                }))
+            );
+        }
     }
 }

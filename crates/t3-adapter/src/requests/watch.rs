@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-use super::{PendingRequest, RequestRecord, RequestStatus, TurnItem, one_per_id, pending};
+use super::{
+    GivenAnswer, PendingRequest, RequestRecord, RequestStatus, TurnItem, one_per_id, pending,
+};
 use crate::ids::{RuntimeRequestId, ThreadId};
 
 /// One item of `orchestration.subscribeThread`, read only for the requests it carries. Feed each
@@ -121,6 +123,8 @@ pub enum RequestChange {
     Ended {
         id: RuntimeRequestId,
         status: Option<RequestStatus>,
+        /// The answer it got, when it ended by one and T3 Code says which.
+        answer: Option<GivenAnswer>,
     },
 }
 
@@ -227,13 +231,13 @@ impl RequestWatch {
             .waiting
             .iter()
             .filter(|before| !now.iter().any(|request| request.id == before.id))
-            .map(|before| RequestChange::Ended {
-                id: before.id.clone(),
-                status: self
-                    .records
-                    .iter()
-                    .find(|record| record.id == before.id)
-                    .map(|record| record.status.clone()),
+            .map(|before| {
+                let record = self.records.iter().find(|record| record.id == before.id);
+                RequestChange::Ended {
+                    id: before.id.clone(),
+                    status: record.map(|record| record.status.clone()),
+                    answer: record.and_then(RequestRecord::given),
+                }
             });
         let raised = now
             .iter()
@@ -294,8 +298,9 @@ fn one_per_item_id(items: &[TurnItem]) -> impl Iterator<Item = TurnItem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ids::QuestionId;
     use crate::requests::tests::{REQUEST, THREAD, approval_item, question_item, record};
-    use crate::requests::{Ask, ResponseCapability};
+    use crate::requests::{ApprovalDecision, Ask, ResponseCapability};
     use serde_json::json;
 
     fn item(value: Value) -> RequestStreamItem {
@@ -401,6 +406,7 @@ mod tests {
             [RequestChange::Ended {
                 id: RuntimeRequestId::new(REQUEST),
                 status: Some(RequestStatus::Resolved),
+                answer: None,
             }]
         );
         assert_eq!(watch.pending(), []);
@@ -467,6 +473,7 @@ mod tests {
             [RequestChange::Ended {
                 id: RuntimeRequestId::new(REQUEST),
                 status: None,
+                answer: None,
             }]
         );
     }
@@ -971,5 +978,47 @@ mod tests {
             "projection": { "thread": { "id": THREAD }, "turnItems": [] }
         }));
         assert!(decoded.is_err());
+    }
+
+    /// The answer comes with the end, from whichever client it was given.
+    #[test]
+    fn a_request_that_was_answered_ends_with_its_answer() {
+        let answered = |kind: &str, more: Value| {
+            let mut watch = watch();
+            apply(
+                &mut watch,
+                &snapshot(vec![record(REQUEST, kind, "pending")], vec![]),
+            );
+            let mut resolved = record(REQUEST, kind, "resolved");
+            for (key, value) in more.as_object().expect("fields") {
+                resolved[key] = value.clone();
+            }
+            let changes = apply(&mut watch, &event("runtime-request.updated", resolved));
+            let [RequestChange::Ended { answer, .. }] = &changes[..] else {
+                panic!("expected one end")
+            };
+            answer.clone()
+        };
+        assert_eq!(
+            answered(
+                "command",
+                json!({ "decision": "decline", "feedback": "not that" })
+            ),
+            Some(GivenAnswer::Decision {
+                decision: ApprovalDecision::Decline,
+                feedback: Some("not that".into()),
+            })
+        );
+        assert_eq!(
+            answered(
+                "user_input",
+                json!({ "answers": { "color": "Red", "size": ["S", "L"] } })
+            ),
+            Some(GivenAnswer::Answers(BTreeMap::from([
+                (QuestionId::new("color"), vec!["Red".into()]),
+                (QuestionId::new("size"), vec!["S".into(), "L".into()]),
+            ])))
+        );
+        assert_eq!(answered("command", json!({})), None);
     }
 }

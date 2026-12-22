@@ -12,6 +12,7 @@ use crate::model::{
 use crate::requests::{
     Answer, ApprovalDecision, FreeText, PendingRequest, PendingRequests, RequestStreamItem,
 };
+use crate::turn::TurnStreamItem;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
@@ -234,6 +235,13 @@ impl RespondToRequest {
     pub fn command_id(&self) -> &CommandId {
         &self.command_id
     }
+
+    /// Sends the answer under `command_id`, an id the caller keeps, so that the same answer sent
+    /// again, by this value or by another made later, stays one answer.
+    #[must_use]
+    pub fn with_command_id(self, command_id: CommandId) -> Self {
+        Self { command_id, ..self }
+    }
 }
 
 impl Rpc for RespondToRequest {
@@ -270,6 +278,12 @@ impl DismissRequest {
     pub fn command_id(&self) -> &CommandId {
         &self.command_id
     }
+
+    /// Sends the dismiss under `command_id`, as [`RespondToRequest::with_command_id`] does.
+    #[must_use]
+    pub fn with_command_id(self, command_id: CommandId) -> Self {
+        Self { command_id, ..self }
+    }
 }
 
 impl Rpc for DismissRequest {
@@ -301,6 +315,20 @@ pub struct SubscribeRequests {
 impl StreamRpc for SubscribeRequests {
     const TAG: &'static str = "orchestration.subscribeThread";
     type Item = RequestStreamItem;
+}
+
+/// The thread stream, read for whole turns, requests included. Feed each item to a
+/// [`TurnWatch`](crate::turn::TurnWatch). It is the same stream as [`SubscribeThread`] and
+/// [`SubscribeRequests`], and holds what both read.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscribeTurns {
+    pub thread_id: ThreadId,
+}
+
+impl StreamRpc for SubscribeTurns {
+    const TAG: &'static str = "orchestration.subscribeThread";
+    type Item = TurnStreamItem;
 }
 
 #[derive(Debug, Serialize)]

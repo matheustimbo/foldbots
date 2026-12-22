@@ -12,6 +12,7 @@ use crate::T3Error;
 use crate::ids::{QuestionId, RuntimeRequestId, ThreadId};
 use crate::model::open_enum;
 use crate::rpc::{DismissRequest, Reply, RespondToRequest};
+use crate::turn::NativeRef;
 
 mod watch;
 pub use watch::{RequestChange, RequestStreamItem, RequestWatch, RequestWatchError};
@@ -178,6 +179,7 @@ pub struct PendingRequest {
     kind: RequestKind,
     created_at: CreatedAt,
     response_capability: ResponseCapability,
+    native_id: Option<String>,
     ask: Ask,
 }
 
@@ -249,6 +251,11 @@ impl PendingRequest {
 
     pub fn ask(&self) -> &Ask {
         &self.ask
+    }
+
+    /// The provider's own id for what it asks about: its use of a tool, for one.
+    pub(crate) fn native_id(&self) -> Option<&str> {
+        self.native_id.as_deref()
     }
 }
 
@@ -847,6 +854,58 @@ pub(crate) struct RequestRecord {
     pub(crate) status: RequestStatus,
     pub(crate) response_capability: ResponseCapability,
     pub(crate) created_at: CreatedAt,
+    #[serde(default)]
+    pub(crate) native_request_ref: Option<NativeRef>,
+    #[serde(default)]
+    decision: Option<ApprovalDecision>,
+    #[serde(default)]
+    feedback: Option<FreeText>,
+    #[serde(default)]
+    answers: Option<BTreeMap<QuestionId, Given>>,
+}
+
+/// An answer to a question as T3 Code keeps it: one text, or several for a multiple choice.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+enum Given {
+    One(FreeText),
+    Several(Vec<FreeText>),
+}
+
+/// The answer that ended a request, from whichever client it came.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GivenAnswer {
+    Decision {
+        decision: ApprovalDecision,
+        feedback: Option<FreeText>,
+    },
+    /// What was answered to each question: options and the owner's own words alike, since T3 Code
+    /// does not tell them apart.
+    Answers(BTreeMap<QuestionId, Vec<FreeText>>),
+}
+
+impl RequestRecord {
+    /// The answer that resolved the request. `None` for one that ended without an answer, or
+    /// where T3 Code does not say which.
+    pub(crate) fn given(&self) -> Option<GivenAnswer> {
+        if self.status != RequestStatus::Resolved {
+            return None;
+        }
+        if let Some(answers) = &self.answers {
+            let answers = answers.iter().map(|(question, given)| {
+                let given = match given {
+                    Given::One(text) => vec![text.clone()],
+                    Given::Several(texts) => texts.clone(),
+                };
+                (question.clone(), given)
+            });
+            return Some(GivenAnswer::Answers(answers.collect()));
+        }
+        Some(GivenAnswer::Decision {
+            decision: self.decision.clone()?,
+            feedback: self.feedback.clone(),
+        })
+    }
 }
 
 /// A turn item, read only for what a request asks.
@@ -936,6 +995,10 @@ pub(crate) fn pending(
             kind: record.kind.clone(),
             created_at: record.created_at.clone(),
             response_capability: record.response_capability.clone(),
+            native_id: record
+                .native_request_ref
+                .as_ref()
+                .and_then(|native| native.native_id.clone()),
             ask: items
                 .iter()
                 .rev()
@@ -1164,6 +1227,7 @@ mod tests {
                 response_capability: ResponseCapability::Live {
                     supports_feedback: false
                 },
+                native_id: Some("lab-item-1".into()),
                 ask: Ask::Approval(Approval {
                     prompt: Some("printf lab\ncwd /tmp/lab".into()),
                     reason: Some("The lab asks to run a command.".into()),
