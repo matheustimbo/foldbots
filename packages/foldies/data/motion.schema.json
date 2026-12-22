@@ -152,6 +152,7 @@
       "required": [
         "longPressMs",
         "longPressLean",
+        "gazeFace",
         "tapWindowMs",
         "dragThresholdPx",
         "scrollThreshold",
@@ -163,6 +164,15 @@
         },
         "longPressLean": {
           "type": "number"
+        },
+        "gazeFace": {
+          "description": "How far a gaze of 1 turns the face, right and down, in box units. The mouth goes with the face; the eyes travel further, by gazeTravel in geometry.json as well.",
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2
         },
         "tapWindowMs": {
           "$ref": "#/$defs/ms"
@@ -263,20 +273,12 @@
             "$ref": "#/$defs/name"
           },
           "mouth": {
-            "enum": ["dot", null]
+            "description": "A mouth of the look's set that the state draws over the look's own, or null.",
+            "oneOf": [{"$ref": "#/$defs/name"}, {"type": "null"}]
           },
           "fold": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["color", "sign"],
-            "properties": {
-              "color": {
-                "$ref": "#/$defs/name"
-              },
-              "sign": {
-                "oneOf": [{"$ref": "#/$defs/name"}, {"type": "null"}]
-              }
-            }
+            "description": "The fold's colour: a key of foldColors in geometry.json, or `own` for the bot's colour mixed with white.",
+            "$ref": "#/$defs/name"
           },
           "cycle": {
             "oneOf": [{"$ref": "#/$defs/cycle"}, {"type": "null"}]

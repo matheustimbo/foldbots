@@ -9,7 +9,7 @@ import { fakeHost } from './host.ts';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const look: FoldieLook = { version: 1, shape: 'cat', paint: 'peach', eyes: 'sparkle', mouth: 'double', cheek: 'freckles', temperament: 'lively' };
+const look: FoldieLook = { version: 2, shape: 'ears', paint: 'peach', eyes: 'round', mouth: 'smile', cheek: 'spot', temperament: 'lively' };
 let host: HTMLDivElement;
 let root: Root;
 let page: ReturnType<typeof fakeHost>;
@@ -58,7 +58,7 @@ describe('an avatar on the page', () => {
     const first = bodyTransform(svg);
     for (let i = 0; i < 120; i++) act(() => page.frame());
     expect(bodyTransform(svg)).toBe(first);
-    expect(first).toContain('rotate(2.5 50 95)');
+    expect(first).toContain('rotate(0 50 91)');
   });
 
   it('leaves the loop when unmounted', () => {

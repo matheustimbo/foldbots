@@ -13,7 +13,7 @@ const read = path => JSON.parse(readFileSync(root + path, 'utf8'));
 const ajv = new Ajv2020({ allErrors: true, strict: true });
 const data = {};
 let failed = false;
-for (const name of ['look', 'motion', 'geometry']) {
+for (const name of ['look', 'look-v1', 'motion', 'geometry']) {
   const validate = ajv.compile(read(`data/${name}.schema.json`));
   data[name] = read(`data/${name}.json`);
   if (!validate(data[name])) {
@@ -21,6 +21,17 @@ for (const name of ['look', 'motion', 'geometry']) {
     for (const e of validate.errors) console.error(`data/${name}.json${e.instancePath}: ${e.message}`);
   }
   delete data[name].$schema;
+}
+if (failed) process.exit(1);
+
+for (const [part, map] of Object.entries(data['look-v1'].parts)) {
+  for (const [from, to] of Object.entries(map)) {
+    const now = data.look.parts[part];
+    if (now.includes(to) && (from === to || !now.includes(from))) continue;
+    failed = true;
+    const why = now.includes(to) ? `is still a ${part}, so it must stay itself` : `becomes "${to}", which is not a ${part} of look.json`;
+    console.error(`data/look-v1.json/parts/${part}/${from}: ${why}`);
+  }
 }
 if (failed) process.exit(1);
 
@@ -41,6 +52,9 @@ const files = {
       .map(([name, part]) => `export const ${name} = ${list(parts[part])};\n`)
       .join('') +
     `/** Every visual combination times every temperament. */\nexport const lookCount = ${lookCount};\n`,
+  'src/generated/look-v1.ts':
+    header('data/look-v1.json') +
+    `/** What each part of a version 1 look becomes. */\nexport const lookV1 = ${literal(data['look-v1'].parts)} as const;\n`,
   'src/generated/keys.ts':
     header('data/motion.json') +
     `export const stateKeys = ${list(Object.keys(motion.states))};\n` +

@@ -13,7 +13,7 @@ import {
   type Ref,
 } from 'react';
 import { FoldieEngine, stillFrame, type Target } from './engine.ts';
-import { smallSigns } from './geometry.ts';
+import { mouthless } from './geometry.ts';
 import { lookToJson, type FoldieLook } from './look.ts';
 import { motion } from './motion/table.ts';
 import type { FoldieState, Modifier, Reaction } from './motion/types.ts';
@@ -111,8 +111,8 @@ export function Foldie(props: FoldieProps): ReactElement {
   live.current.attention = attention;
   const lookAtRef = useRef<{ until: number; point: () => Point | null } | null>(null);
   const painterRef = useRef<Painter | null>(null);
-  const small = smallSigns(size);
-  // The svg remounts when the look or the sign marks' size class changes; the painter binds to it.
+  const small = mouthless(size);
+  // The svg remounts when the look changes or the size crosses into the mouthless ones; the painter binds to it.
   const skeletonKey = `${lookToJson(look)}${small ? ':small' : ''}`;
   // Computed once per mount of the svg, so React never rewrites what the painter owns.
   const first = useMemo(() => firstPaint(stillFrame(state, look.temperament, size), look, small), [skeletonKey]);

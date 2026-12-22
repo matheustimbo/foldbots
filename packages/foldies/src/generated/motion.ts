@@ -27,19 +27,19 @@ export const motionData = {
       "unit": "scale",
       "min": -0.4,
       "max": 0.4,
-      "about": "horizontal stretch of the body about its foot (50, 95); 0 is unscaled"
+      "about": "horizontal stretch of the body about its foot (50, 91); 0 is unscaled"
     },
     "bodyScaleY": {
       "unit": "scale",
       "min": -0.4,
       "max": 0.4,
-      "about": "vertical stretch of the body about its foot (50, 95); 0 is unscaled"
+      "about": "vertical stretch of the body about its foot (50, 91); 0 is unscaled"
     },
     "bodyTilt": {
       "unit": "deg",
       "min": -30,
       "max": 30,
-      "about": "rotation of the body about its foot (50, 95), clockwise"
+      "about": "rotation of the body about its foot (50, 91), clockwise"
     },
     "bodySpin": {
       "unit": "deg",
@@ -59,16 +59,28 @@ export const motionData = {
       "max": 10,
       "about": "face offset downward"
     },
+    "asideX": {
+      "unit": "box",
+      "min": -10,
+      "max": 10,
+      "about": "face offset to the right that makes room for the fold; the painter scales it by the fold's place"
+    },
+    "asideY": {
+      "unit": "box",
+      "min": -10,
+      "max": 10,
+      "about": "face offset downward that makes room for the fold; the painter scales it by the fold's place"
+    },
     "gazeX": {
       "unit": "gaze",
-      "min": -1.5,
-      "max": 1.5,
+      "min": -1.6,
+      "max": 1.6,
       "about": "where the eyes look, -1 left to 1 right"
     },
     "gazeY": {
       "unit": "gaze",
-      "min": -1.5,
-      "max": 1.5,
+      "min": -1.6,
+      "max": 1.6,
       "about": "where the eyes look, -1 up to 1 down"
     },
     "gazeAvert": {
@@ -76,18 +88,6 @@ export const motionData = {
       "min": 0,
       "max": 1,
       "about": "how far the eyes turn away from what they look at"
-    },
-    "rightEyeX": {
-      "unit": "box",
-      "min": -10,
-      "max": 10,
-      "about": "extra offset of the right eye"
-    },
-    "rightEyeY": {
-      "unit": "box",
-      "min": -10,
-      "max": 10,
-      "about": "extra offset of the right eye, downward"
     },
     "eyeOpen": {
       "unit": "fraction",
@@ -101,11 +101,11 @@ export const motionData = {
       "max": 1,
       "about": "eye scale added to 1"
     },
-    "eyeSpin": {
-      "unit": "deg",
-      "min": -720,
-      "max": 720,
-      "about": "rotation of spiral eyes, left eye clockwise, right eye counter"
+    "browLift": {
+      "unit": "fraction",
+      "min": 0,
+      "max": 1,
+      "about": "how far the brows rise, for a look that has them"
     },
     "mouthCurve": {
       "unit": "bend",
@@ -125,53 +125,23 @@ export const motionData = {
       "max": 6,
       "about": "mouth offset to the right"
     },
-    "blush": {
-      "unit": "fraction",
-      "min": 0,
-      "max": 2,
-      "about": "blush strength; the painter draws at most 1"
-    },
     "foldOpen": {
-      "unit": "fraction",
-      "min": -0.5,
-      "max": 1.5,
-      "about": "how far the folded corner opens"
+      "unit": "box",
+      "min": 0,
+      "max": 30,
+      "about": "how deep the fold line cuts into the body, before the shape's own fold scale"
     },
     "foldPeek": {
-      "unit": "fraction",
+      "unit": "box",
       "min": 0,
-      "max": 1.5,
-      "about": "extra opening of the corner, added to foldOpen"
+      "max": 10,
+      "about": "extra fold depth while a reaction lifts it"
     },
     "foldClose": {
       "unit": "fraction",
       "min": 0,
       "max": 1.5,
       "about": "unused by the state table; the flip lives in Frame.foldClose"
-    },
-    "signTilt": {
-      "unit": "deg",
-      "min": -360,
-      "max": 360,
-      "about": "rotation of the sign about its pivot"
-    },
-    "signScale": {
-      "unit": "scale",
-      "min": -0.5,
-      "max": 0.5,
-      "about": "sign scale added to 1, about its pivot"
-    },
-    "signY": {
-      "unit": "box",
-      "min": -10,
-      "max": 10,
-      "about": "sign offset downward"
-    },
-    "signPhase": {
-      "unit": "fraction",
-      "min": 0,
-      "max": 1,
-      "about": "reveal of sequenced signs: the bubble ring and the three lines"
     },
     "pauseTint": {
       "unit": "fraction",
@@ -184,27 +154,9 @@ export const motionData = {
       "min": 0,
       "max": 1,
       "about": "progress of the floating zz, 0 hidden"
-    },
-    "fxSweat": {
-      "unit": "fraction",
-      "min": 0,
-      "max": 1,
-      "about": "progress of the sweat drop, 0 hidden"
-    },
-    "fxHeart": {
-      "unit": "fraction",
-      "min": 0,
-      "max": 1,
-      "about": "progress of the rising heart, 0 hidden"
-    },
-    "fxSparkle": {
-      "unit": "fraction",
-      "min": 0,
-      "max": 1,
-      "about": "progress of the sparkle ring, 0 hidden"
     }
   },
-  "eyeShapes": ["open", "happy", "sleepy", "cross", "squeeze", "spiral"],
+  "eyeShapes": ["open", "happy", "sleepy", "droopy", "squeeze"],
   "limits": {
     "reactions": 4
   },
@@ -244,6 +196,7 @@ export const motionData = {
   "guided": {
     "longPressMs": 480,
     "longPressLean": 6,
+    "gazeFace": [2.7, 1.26],
     "tapWindowMs": 1200,
     "dragThresholdPx": 8,
     "scrollThreshold": 0.8,
@@ -298,13 +251,12 @@ export const motionData = {
   },
   "states": {
     "idle": {
-      "pose": {},
+      "pose": {
+        "foldOpen": 13
+      },
       "eyes": "open",
       "mouth": null,
-      "fold": {
-        "color": "cream",
-        "sign": null
-      },
+      "fold": "own",
       "cycle": {
         "period": 9000,
         "tracks": [
@@ -327,39 +279,24 @@ export const motionData = {
     },
     "thinking": {
       "pose": {
-        "gazeX": -0.55,
-        "gazeY": -0.75,
-        "mouthCurve": -0.8,
-        "mouthX": -2.5,
-        "faceY": -1,
-        "foldOpen": 0.85
+        "gazeX": -0.889,
+        "gazeY": -1.528,
+        "bodyTilt": -3,
+        "foldOpen": 13
       },
       "eyes": "open",
       "mouth": null,
-      "fold": {
-        "color": "cream",
-        "sign": "bubble"
-      },
+      "fold": "own",
       "cycle": {
         "period": 2600,
-        "reducedFrame": 1300,
         "tracks": [
           {
             "channel": "bodyTilt",
-            "keys": [[0, -2.5], [1300, 2.5], [2600, -2.5]]
+            "keys": [[0, 0], [650, 2], [1950, -2], [2600, 0]]
           },
           {
             "channel": "gazeX",
             "keys": [[0, 0], [1300, 0.2], [2600, 0]]
-          },
-          {
-            "channel": "signPhase",
-            "keys": [[0, 0], [700, 0.5], [2200, 0.9], [2600, 1]],
-            "ease": "linear"
-          },
-          {
-            "channel": "signScale",
-            "keys": [[0, 0], [900, 0], [1500, 0.14], [2100, 0]]
           }
         ]
       },
@@ -367,43 +304,30 @@ export const motionData = {
     },
     "working": {
       "pose": {
-        "gazeX": 0.35,
-        "gazeY": 0.55,
-        "faceY": 1,
-        "foldOpen": 1
+        "gazeX": 0.556,
+        "gazeY": 1.389,
+        "eyeOpen": -0.2,
+        "foldOpen": 17
       },
       "eyes": "open",
       "mouth": null,
-      "fold": {
-        "color": "cream",
-        "sign": "dots"
-      },
+      "fold": "own",
       "cycle": {
-        "period": 900,
-        "tracks": [
-          {
-            "channel": "signTilt",
-            "keys": [[0, 0], [250, 120], [300, 120], [550, 240], [600, 240], [850, 360], [900, 360]]
-          },
-          {
-            "channel": "faceX",
-            "keys": [[0, 0], [300, 1], [600, 0], [900, 0]]
-          }
-        ]
+        "period": 2400,
+        "tracks": [{"channel": "foldOpen", "keys": [[0, 0], [500, 8, "out"], [1100, 0]]}]
       },
       "entry": null
     },
     "writing": {
       "pose": {
-        "gazeY": 0.05,
-        "foldOpen": 1
+        "gazeX": 0.556,
+        "gazeY": 1.389,
+        "eyeOpen": -0.2,
+        "foldOpen": 17
       },
       "eyes": "open",
       "mouth": null,
-      "fold": {
-        "color": "cream",
-        "sign": "lines"
-      },
+      "fold": "own",
       "cycle": {
         "period": 1400,
         "reducedFrame": 1100,
@@ -422,11 +346,6 @@ export const motionData = {
             ]
           },
           {
-            "channel": "signPhase",
-            "keys": [[0, 0], [1100, 1], [1400, 1]],
-            "ease": "linear"
-          },
-          {
             "channel": "bodyY",
             "keys": [[0, 0], [140, -0.6], [300, 0], [460, -0.5], [620, 0], [1400, 0]]
           }
@@ -436,24 +355,43 @@ export const motionData = {
     },
     "awaitingApproval": {
       "pose": {
-        "foldOpen": 1
+        "asideX": -3.5,
+        "asideY": -3,
+        "eyeOpen": 0.14,
+        "browLift": 1,
+        "bodyScaleX": -0.02,
+        "bodyScaleY": 0.03,
+        "foldOpen": 21
       },
       "eyes": "open",
-      "mouth": "dot",
-      "fold": {
-        "color": "lime",
-        "sign": "exclamation"
-      },
+      "mouth": null,
+      "fold": "lime",
       "cycle": {
-        "period": 3000,
+        "period": 4600,
         "tracks": [
           {
-            "channel": "bodyY",
-            "keys": [[0, 0], [180, -4], [360, 0], [3000, 0]]
+            "channel": "bodyScaleX",
+            "keys": [[0, 0], [138, 0.05], [276, 0]]
           },
           {
-            "channel": "signTilt",
-            "keys": [[0, 0], [180, -8], [360, 0], [3000, 0]]
+            "channel": "bodyScaleY",
+            "keys": [[0, 0], [138, -0.07], [276, 0]]
+          },
+          {
+            "channel": "bodyY",
+            "keys": [[0, 0], [138, 0], [276, -9.5], [414, 0]]
+          },
+          {
+            "channel": "bodyTilt",
+            "keys": [[0, 0], [138, 0], [276, -5], [414, 4], [529, -1], [644, 0]]
+          },
+          {
+            "channel": "asideX",
+            "keys": [[0, 0], [2200, 0], [2450, 3.5], [3300, 3.5], [3550, 0]]
+          },
+          {
+            "channel": "asideY",
+            "keys": [[0, 0], [2200, 0], [2450, 3], [3300, 3], [3550, 0]]
           }
         ]
       },
@@ -461,26 +399,43 @@ export const motionData = {
     },
     "asking": {
       "pose": {
-        "rightEyeX": -3,
-        "rightEyeY": -5,
-        "foldOpen": 1
+        "asideX": -3.5,
+        "asideY": -3,
+        "eyeOpen": 0.14,
+        "browLift": 1,
+        "bodyScaleX": -0.02,
+        "bodyScaleY": 0.03,
+        "foldOpen": 21
       },
       "eyes": "open",
       "mouth": null,
-      "fold": {
-        "color": "lime",
-        "sign": "question"
-      },
+      "fold": "lime",
       "cycle": {
-        "period": 3200,
+        "period": 4600,
         "tracks": [
           {
-            "channel": "faceX",
-            "keys": [[0, -3], [800, 3], [1600, 3], [2400, -3], [3200, -3]]
+            "channel": "bodyScaleX",
+            "keys": [[0, 0], [138, 0.05], [276, 0]]
           },
           {
-            "channel": "gazeX",
-            "keys": [[0, -0.4], [800, 0.4], [1600, 0.4], [2400, -0.4], [3200, -0.4]]
+            "channel": "bodyScaleY",
+            "keys": [[0, 0], [138, -0.07], [276, 0]]
+          },
+          {
+            "channel": "bodyY",
+            "keys": [[0, 0], [138, 0], [276, -9.5], [414, 0]]
+          },
+          {
+            "channel": "bodyTilt",
+            "keys": [[0, 0], [138, 0], [276, -5], [414, 4], [529, -1], [644, 0]]
+          },
+          {
+            "channel": "asideX",
+            "keys": [[0, 0], [2200, 0], [2450, 3.5], [3300, 3.5], [3550, 0]]
+          },
+          {
+            "channel": "asideY",
+            "keys": [[0, 0], [2200, 0], [2450, 3], [3300, 3], [3550, 0]]
           }
         ]
       },
@@ -488,80 +443,61 @@ export const motionData = {
     },
     "done": {
       "pose": {
-        "mouthCurve": 0.35,
-        "foldOpen": 1
+        "asideX": -2.5,
+        "asideY": -1,
+        "foldOpen": 17
       },
       "eyes": "happy",
       "mouth": null,
-      "fold": {
-        "color": "green",
-        "sign": "check"
-      },
+      "fold": "green",
       "cycle": null,
-      "entry": [
-        {
-          "channel": "bodyY",
-          "keys": [[0, 0], [200, -6], [400, 0]]
-        },
-        {
-          "channel": "signScale",
-          "keys": [[0, -0.4], [300, 0.1, "out"], [420, 0]]
-        }
-      ]
+      "entry": [{"channel": "bodyY", "keys": [[0, 0], [200, -6], [400, 0]]}]
     },
     "paused": {
       "pose": {
-        "bodyY": 3,
+        "gazeY": 0.833,
+        "bodyScaleX": 0.03,
+        "bodyScaleY": -0.05,
         "pauseTint": 1,
-        "faceY": 1,
-        "foldOpen": 1
+        "foldOpen": 8
       },
       "eyes": "sleepy",
       "mouth": null,
-      "fold": {
-        "color": "gray",
-        "sign": "bars"
-      },
+      "fold": "gray",
       "cycle": null,
       "entry": null
     },
     "error": {
       "pose": {
-        "foldOpen": 1
+        "asideX": -3,
+        "asideY": -1,
+        "foldOpen": 18
       },
-      "eyes": "cross",
-      "mouth": "dot",
-      "fold": {
-        "color": "red",
-        "sign": "cross"
-      },
+      "eyes": "droopy",
+      "mouth": "straight",
+      "fold": "red",
       "cycle": null,
       "entry": [
         {
-          "channel": "bodyX",
-          "keys": [[0, 0], [90, -4], [180, 4], [270, -3], [360, 0]],
-          "ease": "linear"
+          "channel": "bodyScaleX",
+          "keys": [[0, 0], [160, -0.06, "out"], [520, 0]]
+        },
+        {
+          "channel": "bodyScaleY",
+          "keys": [[0, 0], [160, -0.1, "out"], [520, 0]]
         }
       ]
     },
     "rateLimited": {
       "pose": {
-        "gazeX": 0.55,
-        "gazeY": -0.35,
-        "bodyY": 1,
-        "mouthCurve": -0.6,
-        "foldOpen": 1
+        "gazeX": 1.222,
+        "eyeOpen": -0.48,
+        "foldOpen": 8
       },
       "eyes": "open",
       "mouth": null,
-      "fold": {
-        "color": "cream",
-        "sign": "hourglass"
-      },
-      "cycle": {
-        "period": 3000,
-        "tracks": [{"channel": "signTilt", "keys": [[0, 0], [2300, 0], [3000, 180]]}]
-      },
+      "fold": "own",
+      "cycle": null,
       "entry": null
     }
   },
@@ -585,7 +521,7 @@ export const motionData = {
         },
         {
           "channel": "foldPeek",
-          "keys": [[0, 0], [140, 0.16, "out"], [420, 0]]
+          "keys": [[0, 0], [140, 1.6, "out"], [420, 0]]
         }
       ],
       "reduced": null
@@ -606,18 +542,9 @@ export const motionData = {
         {
           "channel": "gazeAvert",
           "keys": [[0, 0], [350, 0], [550, 1], [1200, 1], [1400, 0]]
-        },
-        {
-          "channel": "blush",
-          "keys": [[0, 0], [400, 0], [600, 0.9], [1200, 0.9], [1400, 0]]
         }
       ],
-      "reduced": {
-        "pose": {
-          "blush": 0.9
-        },
-        "duration": 1000
-      }
+      "reduced": null
     },
     "tap": {
       "group": "base",
@@ -642,7 +569,7 @@ export const motionData = {
         },
         {
           "channel": "foldPeek",
-          "keys": [[0, 0], [90, 0.25, "out"], [400, 0]]
+          "keys": [[0, 0], [90, 2.5, "out"], [400, 0]]
         }
       ],
       "reduced": null
@@ -654,13 +581,7 @@ export const motionData = {
       "tracks": [
         {
           "channel": "eyeShape",
-          "keys": [[0, "spiral"], [1300, null]]
-        },
-        {
-          "channel": "eyeSpin",
-          "keys": [[0, 0], [1300, 720]],
-          "ease": "linear",
-          "fixed": true
+          "keys": [[0, "squeeze"], [1300, null]]
         },
         {
           "channel": "bodyTilt",
@@ -692,7 +613,7 @@ export const motionData = {
         },
         {
           "channel": "foldPeek",
-          "keys": [[0, 0], [95, 0.2], [380, 0]]
+          "keys": [[0, 0], [95, 2], [380, 0]]
         }
       ],
       "reduced": null
@@ -748,7 +669,7 @@ export const motionData = {
         },
         {
           "channel": "foldPeek",
-          "keys": [[0, 0], [80, 0.35, "out"], [420, 0]]
+          "keys": [[0, 0], [80, 3.5, "out"], [420, 0]]
         },
         {
           "channel": "eyeSize",
@@ -757,7 +678,7 @@ export const motionData = {
       ],
       "reduced": {
         "pose": {
-          "foldPeek": 0.3
+          "foldPeek": 3
         },
         "duration": 400
       }
@@ -777,7 +698,7 @@ export const motionData = {
         },
         {
           "channel": "foldPeek",
-          "keys": [[0, 0], [2300, 0], [2500, 0.18, "out"], [2800, 0]]
+          "keys": [[0, 0], [2300, 0], [2500, 1.8, "out"], [2800, 0]]
         }
       ],
       "reduced": null
@@ -797,7 +718,7 @@ export const motionData = {
         },
         {
           "channel": "foldPeek",
-          "keys": [[0, 0], [120, 0.3], [500, 0]]
+          "keys": [[0, 0], [120, 3], [500, 0]]
         }
       ],
       "reduced": null
@@ -821,7 +742,7 @@ export const motionData = {
         },
         {
           "channel": "foldPeek",
-          "keys": [[0, 0], [80, 0.3], [500, 0]]
+          "keys": [[0, 0], [80, 3], [500, 0]]
         },
         {
           "channel": "mouthOpen",
@@ -881,7 +802,7 @@ export const motionData = {
       "tracks": [
         {
           "channel": "foldPeek",
-          "keys": [[0, 0], [220, 0.55, "out"], [700, 0.55], [1100, 0]]
+          "keys": [[0, 0], [220, 5.5, "out"], [700, 5.5], [1100, 0]]
         },
         {
           "channel": "eyeSize",
@@ -890,7 +811,7 @@ export const motionData = {
       ],
       "reduced": {
         "pose": {
-          "foldPeek": 0.5
+          "foldPeek": 5
         },
         "duration": 900
       }
@@ -899,26 +820,9 @@ export const motionData = {
       "group": "delight",
       "duration": 1300,
       "cooldown": 3000,
-      "tracks": [
-        {
-          "channel": "bodyY",
-          "keys": [[0, 0], [180, -4], [450, 0]]
-        },
-        {
-          "channel": "blush",
-          "keys": [[0, 0], [140, 0.45], [900, 0.45], [1300, 0]]
-        },
-        {
-          "channel": "fxHeart",
-          "keys": [[0, 0.001], [1250, 1], [1251, 0]],
-          "ease": "linear",
-          "fixed": true
-        }
-      ],
+      "tracks": [{"channel": "bodyY", "keys": [[0, 0], [180, -4], [450, 0]]}],
       "reduced": {
-        "pose": {
-          "blush": 1
-        },
+        "pose": {},
         "eyes": "happy",
         "duration": 1200
       },
@@ -930,18 +834,8 @@ export const motionData = {
       "cooldown": 20000,
       "tracks": [
         {
-          "channel": "blush",
-          "keys": [[0, 0], [200, 1], [1400, 1], [1800, 0]]
-        },
-        {
           "channel": "eyeShape",
           "keys": [[0, "happy"], [1400, null]]
-        },
-        {
-          "channel": "fxHeart",
-          "keys": [[0, 0.001], [1600, 1], [1601, 0]],
-          "ease": "linear",
-          "fixed": true
         },
         {
           "channel": "bodyY",
@@ -949,9 +843,7 @@ export const motionData = {
         }
       ],
       "reduced": {
-        "pose": {
-          "blush": 1
-        },
+        "pose": {},
         "eyes": "happy",
         "duration": 1400
       }
@@ -963,7 +855,7 @@ export const motionData = {
       "tracks": [
         {
           "channel": "foldPeek",
-          "keys": [[0, 0], [100, 0.32, "out"], [450, 0]]
+          "keys": [[0, 0], [100, 3.2, "out"], [450, 0]]
         },
         {
           "channel": "eyeSize",
@@ -976,7 +868,7 @@ export const motionData = {
       ],
       "reduced": {
         "pose": {
-          "foldPeek": 0.3
+          "foldPeek": 3
         },
         "duration": 800
       }
@@ -1035,9 +927,12 @@ export const motionData = {
       "cooldown": 0,
       "tracks": [
         {
-          "channel": "bodyX",
-          "keys": [[0, 0], [80, -6], [160, 6], [240, -5], [320, 4], [400, -2], [520, 0]],
-          "ease": "linear"
+          "channel": "bodyScaleX",
+          "keys": [[0, 0], [160, -0.08, "out"], [520, 0]]
+        },
+        {
+          "channel": "bodyScaleY",
+          "keys": [[0, 0], [160, -0.16, "out"], [520, 0]]
         }
       ],
       "reduced": null
@@ -1057,11 +952,6 @@ export const motionData = {
           "keys": [[0, 0], [150, 2], [450, -10], [850, 0]]
         },
         {
-          "channel": "fxSparkle",
-          "keys": [[0, 0], [400, 0.001], [1300, 1, "out"], [1301, 0]],
-          "fixed": true
-        },
-        {
           "channel": "eyeShape",
           "keys": [[0, "happy"], [1300, null]]
         }
@@ -1079,7 +969,7 @@ export const motionData = {
       "tracks": [
         {
           "channel": "foldPeek",
-          "keys": [[0, 0], [120, 0.45, "out"], [500, 0]]
+          "keys": [[0, 0], [120, 4.5, "out"], [500, 0]]
         },
         {
           "channel": "bodyScaleY",
@@ -1088,7 +978,7 @@ export const motionData = {
       ],
       "reduced": {
         "pose": {
-          "foldPeek": 0.4
+          "foldPeek": 4
         },
         "duration": 500
       }
@@ -1100,7 +990,7 @@ export const motionData = {
       "tracks": [
         {
           "channel": "foldPeek",
-          "keys": [[0, 0], [120, 0.4, "out"], [600, 0]]
+          "keys": [[0, 0], [120, 4, "out"], [600, 0]]
         },
         {
           "channel": "bodyY",
@@ -1117,7 +1007,7 @@ export const motionData = {
       ],
       "reduced": {
         "pose": {
-          "foldPeek": 0.4
+          "foldPeek": 4
         },
         "duration": 800
       }
@@ -1169,7 +1059,7 @@ export const motionData = {
         },
         {
           "channel": "foldPeek",
-          "keys": [[0, 0], [120, 0.3], [600, 0]]
+          "keys": [[0, 0], [120, 3], [600, 0]]
         }
       ],
       "reduced": null
@@ -1189,7 +1079,7 @@ export const motionData = {
         },
         {
           "channel": "foldPeek",
-          "keys": [[0, 0], [200, 0.35], [800, 0]]
+          "keys": [[0, 0], [200, 3.5], [800, 0]]
         },
         {
           "channel": "bodyTilt",
@@ -1205,7 +1095,7 @@ export const motionData = {
       "tracks": [
         {
           "channel": "foldPeek",
-          "keys": [[0, 0], [120, 0.5, "out"], [520, 0]]
+          "keys": [[0, 0], [120, 5, "out"], [520, 0]]
         },
         {
           "channel": "bodyY",
@@ -1214,7 +1104,7 @@ export const motionData = {
       ],
       "reduced": {
         "pose": {
-          "foldPeek": 0.4
+          "foldPeek": 4
         },
         "duration": 600
       }
@@ -1223,7 +1113,7 @@ export const motionData = {
       "group": "delight",
       "duration": 1400,
       "cooldown": 0,
-      "tracks": [{"channel": "blush", "keys": [[0, 0], [500, 0], [700, 0.6], [1200, 0.6], [1400, 0]]}],
+      "tracks": [{"channel": "gazeAvert", "keys": [[0, 0], [500, 0], [700, 1], [1200, 1], [1400, 0]]}],
       "reduced": null
     }
   },
@@ -1246,7 +1136,6 @@ export const motionData = {
     "petting": {
       "group": "base",
       "pose": {
-        "blush": 0.9,
         "bodyScaleY": -0.04,
         "bodyScaleX": 0.03
       },
@@ -1258,16 +1147,13 @@ export const motionData = {
       "enter": 180,
       "leave": 250,
       "reduced": {
-        "pose": {
-          "blush": 0.9
-        },
+        "pose": {},
         "eyes": "happy"
       }
     },
     "pettingMelt": {
       "group": "delight",
       "pose": {
-        "blush": 0.6,
         "bodyScaleY": -0.1,
         "bodyScaleX": 0.07,
         "bodyY": 2
@@ -1280,16 +1166,13 @@ export const motionData = {
       "enter": 400,
       "leave": 300,
       "reduced": {
-        "pose": {
-          "blush": 0.6
-        },
+        "pose": {},
         "eyes": "sleepy"
       }
     },
     "pettingGiggle": {
       "group": "delight",
       "pose": {
-        "blush": 0.7,
         "mouthOpen": 0.5
       },
       "eyes": "happy",
@@ -1310,9 +1193,7 @@ export const motionData = {
       "enter": 120,
       "leave": 200,
       "reduced": {
-        "pose": {
-          "blush": 0.7
-        },
+        "pose": {},
         "eyes": "happy"
       }
     },
@@ -1393,27 +1274,18 @@ export const motionData = {
     "forgotten": {
       "group": "inform",
       "pose": {
-        "foldOpen": 0.18
+        "foldOpen": 3
       },
       "eyes": null,
       "cycle": {
         "period": 8000,
-        "tracks": [
-          {
-            "channel": "bodyY",
-            "keys": [[0, 0], [240, -2.5], [480, 0], [8000, 0]]
-          },
-          {
-            "channel": "signTilt",
-            "keys": [[0, 0], [240, -10], [480, 0], [8000, 0]]
-          }
-        ]
+        "tracks": [{"channel": "bodyY", "keys": [[0, 0], [240, -2.5], [480, 0], [8000, 0]]}]
       },
       "enter": 400,
       "leave": 300,
       "reduced": {
         "pose": {
-          "foldOpen": 0.18
+          "foldOpen": 3
         }
       },
       "onlyIn": "awaitingApproval",
@@ -1425,22 +1297,11 @@ export const motionData = {
         "eyeOpen": -0.15
       },
       "eyes": null,
-      "cycle": {
-        "period": 5000,
-        "tracks": [
-          {
-            "channel": "fxSweat",
-            "keys": [[0, 0], [3000, 0], [3001, 0.001], [5000, 1]],
-            "ease": "linear",
-            "fixed": true
-          }
-        ]
-      },
+      "cycle": null,
       "enter": 600,
       "leave": 300,
       "reduced": {
         "pose": {
-          "fxSweat": 0.4,
           "eyeOpen": -0.15
         }
       },
@@ -1454,24 +1315,13 @@ export const motionData = {
         "mouthCurve": -1.3
       },
       "eyes": "open",
-      "cycle": {
-        "period": 4000,
-        "tracks": [
-          {
-            "channel": "fxSweat",
-            "keys": [[0, 0.001], [2500, 1], [4000, 1]],
-            "ease": "linear",
-            "fixed": true
-          }
-        ]
-      },
+      "cycle": null,
       "enter": 300,
       "leave": 300,
       "reduced": {
         "pose": {
           "eyeSize": 0.18,
-          "mouthCurve": -1.3,
-          "fxSweat": 0.4
+          "mouthCurve": -1.3
         },
         "eyes": "open"
       },
@@ -1483,10 +1333,9 @@ export const motionData = {
       "pose": {
         "bodyScaleX": 0.07,
         "bodyScaleY": -0.03,
-        "blush": 0.5,
         "mouthCurve": -0.6,
         "eyeOpen": -0.15,
-        "foldOpen": -0.25
+        "foldOpen": -4
       },
       "eyes": null,
       "cycle": {
@@ -1498,7 +1347,6 @@ export const motionData = {
       "reduced": {
         "pose": {
           "bodyScaleX": 0.07,
-          "blush": 0.5,
           "mouthCurve": -0.6
         }
       }

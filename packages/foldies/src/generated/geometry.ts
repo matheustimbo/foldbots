@@ -3,413 +3,254 @@
 export const geometryData = {
   "box": 100,
   "colors": {
-    "ink": "#17141B",
-    "cream": "#FFF6E6",
-    "blush": "#DF4467",
-    "paused": "#858B95",
-    "sweat": "#A7E2E8",
-    "lime": "#B4F06A"
+    "ink": "#18171A",
+    "highlight": "#FFFDF8",
+    "white": "#FFFFFF",
+    "paused": "#8B8892"
   },
   "paints": {
-    "iris": "#B79CFF",
-    "peach": "#FF9F6E",
-    "mint": "#5FD4C0",
-    "sky": "#76C4FF",
-    "leaf": "#91D68A",
-    "sun": "#FFD563",
-    "pitanga": "#FF89AE",
-    "sand": "#F2E3C3",
-    "grape": "#D998FE",
-    "ice": "#A7E2E8"
+    "iris": "#B19CED",
+    "peach": "#EE9A6E",
+    "mint": "#65C5B3",
+    "sky": "#7AB8EC",
+    "leaf": "#92C481",
+    "sun": "#EDC762",
+    "pitanga": "#EA89A6",
+    "sand": "#E2D5BA",
+    "grape": "#9FABBF",
+    "ice": "#ADDADF"
   },
   "foldColors": {
-    "cream": "#FFF6E6",
-    "lime": "#B4F06A",
-    "green": "#7DDC8A",
-    "gray": "#C5CAD1",
-    "red": "#F2777A"
+    "lime": "#BDE384",
+    "red": "#EB8080",
+    "green": "#86CFA0",
+    "gray": "#AEACB3"
   },
-  "fold": {
-    "rest": [57, 91, 56, 72.5, 65.25, 64.25, 74.5, 56, 94, 58, 94, 58, 94, 58, 75.5, 74.5, 57, 91],
-    "open": [57, 91, 45, 90, 54, 66, 65, 46, 90, 54, 96, 55, 94, 61, 91, 89, 57, 91]
+  "ownFoldWhite": 0.52,
+  "swell": {
+    "sides": 0.09,
+    "ends": 0.05
   },
-  "outlines": {
-    "sprout": "M57 91 C32 98 4 86 5 65 Q5 48 21 43 C6 14 35 3 48 29 C53 -8 91 1 76 34 Q98 35 94 58 Z",
-    "cat": "M57 91 C37 96 3 91 4 62 Q4 44 16 37 Q11 14 29 12 Q40 11 46 21 Q67 17 76 11 Q93 4 88 35 Q98 43 94 58 Z",
-    "wave": "M57 91 C21 97 5 82 5 59 Q5 32 29 32 C23 6 43 2 55 21 C74 -4 95 22 81 36 Q96 42 94 58 Z",
-    "flame": "M57 91 Q9 100 6 64 C1 37 29 29 36 10 C42 -5 69 15 69 27 Q92 24 94 58 Z",
-    "clover": "M57 91 C40 99 26 92 24 84 C-1 91 -1 58 14 52 C-4 33 15 20 28 25 C26 2 55 0 61 19 C75 5 94 22 85 37 Q98 45 94 58 Z",
-    "bolt": "M57 91 Q35 101 31 83 C8 98 1 76 13 61 C-6 58 3 37 19 38 C6 19 30 10 38 26 C42 1 62 -3 65 24 C82 5 99 28 83 41 Q101 41 94 58 Z",
-    "curl": "M57 91 Q17 99 13 75 C-1 66 1 44 16 40 C5 21 24 9 39 19 C53 -7 84 8 80 31 Q97 36 94 58 Z"
-  },
-  "eyeCentres": [[29, 49], [58, 49]],
-  "eyes": {
-    "sparkle": {
-      "pupil": {
-        "kind": "circle",
-        "cx": 0,
-        "cy": 0,
-        "r": 7.8,
-        "fill": "ink"
-      },
-      "highlight": {
-        "kind": "circle",
-        "cx": -2,
-        "cy": -3,
-        "r": 2.7,
-        "fill": "cream"
-      }
+  "shapes": {
+    "sheet": {
+      "corners": [[12, 11, 25.2], [88, 11, 50.4], [88, 90, 10.5], [12, 90, 25.2]],
+      "fold": "corner",
+      "foldScale": 1,
+      "face": [47, 48],
+      "eyeGap": 12,
+      "tilt": -3,
+      "crease": 24
     },
-    "moon": {
-      "pupil": {
-        "kind": "fill",
-        "d": "M-7 4C-13 -10 8 -12 7 4 Q0 1 -7 4Z",
-        "fill": "ink"
+    "pebble": {
+      "circle": {
+        "center": [50, 50.5],
+        "r": 41.5,
+        "wobble": 0.035,
+        "phase": 0.6
       },
-      "highlight": {
-        "kind": "circle",
-        "cx": -2,
-        "cy": -3.5,
-        "r": 2.4,
-        "fill": "cream"
-      }
+      "fold": "corner",
+      "foldScale": 0.86,
+      "face": [48, 47],
+      "eyeGap": 12,
+      "tilt": 4,
+      "crease": 24
     },
-    "star": {
-      "pupil": {
-        "kind": "circle",
-        "cx": 0,
-        "cy": 0,
-        "r": 8.6,
-        "fill": "ink"
-      },
-      "highlight": {
-        "kind": "fill",
-        "d": "M-6 -1 Q-1 -1 -1 -7 Q-1 -1 5 -1 Q-1 0 -1 5 Q-1 0 -6 -1",
-        "fill": "cream"
-      }
+    "arch": {
+      "corners": [[14, 8, 75.6], [86, 8, 75.6], [86, 91, 10.5], [14, 91, 18.9]],
+      "fold": "corner",
+      "foldScale": 1,
+      "face": [48, 46],
+      "eyeGap": 11.5,
+      "tilt": -3,
+      "crease": 24
     },
-    "seed": {
-      "pupil": {
-        "kind": "fill",
-        "d": "M-6 1 Q-5 -10 3 -8 C11 -6 6 9 -1 8 Q-7 7 -6 1",
-        "fill": "ink"
-      },
-      "highlight": {
-        "kind": "circle",
-        "cx": 1,
-        "cy": -4,
-        "r": 2.3,
-        "fill": "cream"
-      }
+    "tent": {
+      "corners": [[50, 5, 23.1], [97, 90, 12.6], [3, 90, 23.1]],
+      "fold": "corner",
+      "foldScale": 1,
+      "face": [48, 62],
+      "eyeGap": 10.5,
+      "tilt": 3,
+      "crease": 30
+    },
+    "kite": {
+      "corners": [[50, 3, 16.8], [91, 38, 21], [50, 98, 10.5], [9, 38, 21]],
+      "fold": "bottom",
+      "foldScale": 1.05,
+      "face": [50, 39],
+      "eyeGap": 11.5,
+      "tilt": -4,
+      "crease": 24
+    },
+    "ears": {
+      "corners": [[11, 8, 10.2], [35, 25, 13.6], [65, 25, 13.6], [89, 8, 10.2], [89, 90, 8.5], [11, 90, 33.6]],
+      "fold": "corner",
+      "foldScale": 1,
+      "face": [47, 52],
+      "eyeGap": 12.5,
+      "tilt": 3,
+      "crease": 24
+    },
+    "drop": {
+      "corners": [[10, 9, 10.5], [90, 9, 84], [90, 91, 84], [10, 91, 84]],
+      "fold": "corner",
+      "foldScale": 0.86,
+      "face": [47, 49],
+      "eyeGap": 12,
+      "tilt": -3,
+      "crease": 24
+    },
+    "loaf": {
+      "corners": [[3, 29, 63], [97, 29, 63], [97, 89, 63], [3, 89, 63]],
+      "fold": "corner",
+      "foldScale": 0.86,
+      "face": [46, 57],
+      "eyeGap": 14,
+      "tilt": 2,
+      "crease": 24
     }
   },
+  "folds": {
+    "corner": {
+      "toward": [1, 1],
+      "room": [1, 1]
+    },
+    "bottom": {
+      "toward": [0, 1],
+      "room": [0, 0.67]
+    }
+  },
+  "gazeTravel": [1.8, 2.34],
+  "eyes": {
+    "round": {
+      "kind": "fill",
+      "d": "M-6.9 0A6.9 6.9 0 1 1 6.9 0A6.9 6.9 0 1 1 -6.9 0Z",
+      "highlight": true
+    },
+    "oval": {
+      "kind": "fill",
+      "d": "M-6.15 0A6.15 9.45 0 1 1 6.15 0A6.15 9.45 0 1 1 -6.15 0Z",
+      "highlight": true
+    },
+    "line": {
+      "kind": "stroke",
+      "half": 5.4,
+      "width": 6.6
+    },
+    "moon": {
+      "kind": "fill",
+      "d": "M-8.19 5.04H8.19C8.19 -10.5 -8.19 -10.5 -8.19 5.04Z",
+      "highlight": false
+    },
+    "block": {
+      "kind": "fill",
+      "d": "M-6.6 -7.5H6.6V7.5H-6.6Z",
+      "highlight": true
+    },
+    "wide": {
+      "kind": "fill",
+      "d": "M-7.5 0A7.5 5.5 0 1 1 7.5 0A7.5 5.5 0 1 1 -7.5 0Z",
+      "highlight": true
+    }
+  },
+  "highlight": {
+    "cx": -1.4,
+    "cy": -2.4,
+    "r": 1.7
+  },
   "drawnEyes": {
-    "happy": [{"d": "M-6 3q6 -11 12 0", "width": 4}, {"d": "M-6 3q6 -11 12 0", "width": 4}],
-    "sleepy": [{"d": "M-6 1q6 6 12 0", "width": 4}, {"d": "M-6 1q6 6 12 0", "width": 4}],
-    "cross": [
-      {
-        "d": "M-5 -4l10 10m0 -10l-10 10",
-        "width": 4.5
-      },
-      {
-        "d": "M-5 -4l10 10m0 -10l-10 10",
-        "width": 4.5
-      }
-    ],
-    "squeeze": [{"d": "M-5 -5L4 0L-5 5", "width": 4}, {"d": "M5 -5L-4 0L5 5", "width": 4}],
-    "spiral": [
-      {
-        "d": "M0 0m-1.6 0a1.6 1.6 0 1 1 3.2 0a3.4 3.4 0 1 1 -6.8 0a5.3 5.3 0 1 1 10.6 0",
-        "width": 3
-      },
-      {
-        "d": "M0 0m-1.6 0a1.6 1.6 0 1 1 3.2 0a3.4 3.4 0 1 1 -6.8 0a5.3 5.3 0 1 1 10.6 0",
-        "width": 3
-      }
-    ]
+    "happy": {
+      "left": "M-5 2Q0 -6 5 2",
+      "right": "M-5 2Q0 -6 5 2",
+      "width": 4
+    },
+    "sleepy": {
+      "left": "M-5 0Q0 4 5 0",
+      "right": "M-5 0Q0 4 5 0",
+      "width": 3.6
+    },
+    "droopy": {
+      "left": "M-4.6 2.2L4.6 -2.2",
+      "right": "M-4.6 -2.2L4.6 2.2",
+      "width": 4.2
+    },
+    "squeeze": {
+      "left": "M-5 -5L4 0L-5 5",
+      "right": "M5 -5L-4 0L5 5",
+      "width": 4
+    }
+  },
+  "mouthY": 14,
+  "mouthStroke": {
+    "width": 3.6,
+    "bend": 5
   },
   "mouths": {
-    "smile": {
-      "kind": "arc",
-      "from": [39, 56],
-      "control": [43.5, 56],
-      "to": [48, 56],
-      "bend": 7,
-      "width": 3.4
+    "none": {
+      "kind": "none"
     },
-    "double": {
-      "kind": "double",
-      "from": [37, 56],
-      "span": 6,
-      "bend": 6,
-      "width": 3.2
+    "straight": {
+      "kind": "stroke",
+      "from": [-4, 0],
+      "control": [0, 0],
+      "to": [4, 0]
+    },
+    "smile": {
+      "kind": "stroke",
+      "from": [-5, -1],
+      "control": [0, 4],
+      "to": [5, -1]
+    },
+    "smirk": {
+      "kind": "stroke",
+      "from": [-3, 1],
+      "control": [3, 1.6],
+      "to": [6, -2.4]
     },
     "dot": {
       "kind": "dot"
     },
-    "none": {
-      "kind": "frown",
-      "from": [40, 59],
-      "control": [43.5, 59],
-      "to": [47, 59],
-      "bend": 6,
-      "below": -0.25,
-      "width": 3
+    "frown": {
+      "kind": "stroke",
+      "from": [-4.5, 2],
+      "control": [0, -2],
+      "to": [4.5, 2]
     }
   },
   "mouthDot": {
-    "cx": 43,
-    "cy": 58,
-    "r": 3.4
+    "cy": 0.6,
+    "rx": 2.4,
+    "ry": 2.6
   },
   "mouthOpen": {
-    "cx": 43.5,
-    "cy": 58,
     "rx": [2.8, 1.4],
     "ry": [0.8, 4.2],
     "threshold": 0.06
   },
-  "cheeks": {
-    "dashes": [{"kind": "stroke", "d": "M18 59l-2 4M24 59l-2 4", "width": 3.3, "color": "blush"}],
-    "freckles": [
-      {
-        "kind": "circle",
-        "cx": 16,
-        "cy": 59,
-        "r": 2,
-        "fill": "ink"
-      },
-      {
-        "kind": "circle",
-        "cx": 23,
-        "cy": 62,
-        "r": 2,
-        "fill": "ink"
-      },
-      {
-        "kind": "circle",
-        "cx": 18,
-        "cy": 66,
-        "r": 1.7,
-        "fill": "ink"
-      }
-    ],
-    "spot": [{"kind": "circle", "cx": 20, "cy": 62, "r": 4.8, "fill": "blush"}],
-    "heart": [{"kind": "fill", "d": "M20 60C13 53 11 62 20 67C30 60 24 55 20 60", "fill": "blush"}],
-    "plain": []
+  "mouthlessSize": 32,
+  "glasses": {
+    "r": 0.8,
+    "width": 2.6,
+    "happyEyes": 2.8
   },
-  "blush": {
-    "cx": 20,
-    "cy": 63,
-    "rx": 7.5,
-    "ry": 4.2,
-    "opacity": 0.55
+  "brows": {
+    "left": [[-4.5, -11, 0], [4.5, -11.6, -1.4]],
+    "right": [[-4.5, -11.6, -4.4], [4.5, -11, -4]],
+    "width": 3
   },
-  "signs": {
-    "dots": {
-      "pivot": [70, 67],
-      "marks": [
-        {
-          "kind": "circle",
-          "cx": 69,
-          "cy": 59,
-          "r": 3.8,
-          "fill": "ink"
-        },
-        {
-          "kind": "circle",
-          "cx": 62,
-          "cy": 71,
-          "r": 2.9,
-          "fill": "ink"
-        },
-        {
-          "kind": "circle",
-          "cx": 76,
-          "cy": 71,
-          "r": 2.4,
-          "fill": "ink"
-        }
-      ],
-      "small": [
-        {
-          "kind": "circle",
-          "cx": 69,
-          "cy": 58,
-          "r": 5.2,
-          "fill": "ink"
-        },
-        {
-          "kind": "circle",
-          "cx": 61,
-          "cy": 72,
-          "r": 4.6,
-          "fill": "ink"
-        },
-        {
-          "kind": "circle",
-          "cx": 77,
-          "cy": 72,
-          "r": 4.2,
-          "fill": "ink"
-        }
-      ]
-    },
-    "exclamation": {
-      "pivot": [69, 67],
-      "marks": [
-        {
-          "kind": "stroke",
-          "d": "M69 58V68",
-          "width": 5.6,
-          "color": "ink"
-        },
-        {
-          "kind": "circle",
-          "cx": 69,
-          "cy": 75,
-          "r": 3,
-          "fill": "ink"
-        }
-      ]
-    },
-    "question": {
-      "pivot": [68, 66],
-      "marks": [
-        {
-          "kind": "stroke",
-          "d": "M62 62C63 54 78 55 74 63Q73 65 68 68L68 69",
-          "width": 4.6,
-          "color": "ink"
-        },
-        {
-          "kind": "circle",
-          "cx": 68,
-          "cy": 75,
-          "r": 2.8,
-          "fill": "ink"
-        }
-      ]
-    },
-    "check": {
-      "pivot": [69, 67],
-      "marks": [{"kind": "stroke", "d": "M60 67L66 73L78 60", "width": 5, "color": "ink"}]
-    },
-    "bars": {
-      "pivot": [68.5, 67],
-      "marks": [{"kind": "stroke", "d": "M64 61V73M73 61V73", "width": 5, "color": "ink"}]
-    },
-    "cross": {
-      "pivot": [68.5, 66.5],
-      "marks": [{"kind": "stroke", "d": "M62 60L75 73M75 60L62 73", "width": 5, "color": "ink"}]
-    },
-    "bubble": {
-      "pivot": [69, 66],
-      "marks": [{"kind": "ring", "cx": 69, "cy": 66, "r": 7, "width": 3.4}],
-      "sequence": "bubble",
-      "small": [{"kind": "ring", "cx": 69, "cy": 66, "r": 7.5, "width": 5.5}]
-    },
-    "lines": {
-      "pivot": [69, 67],
-      "marks": [
-        {
-          "kind": "line",
-          "x": 60,
-          "y": 60,
-          "length": 18,
-          "width": 4,
-          "color": "ink"
-        },
-        {
-          "kind": "line",
-          "x": 60,
-          "y": 67,
-          "length": 18,
-          "width": 4,
-          "color": "ink"
-        },
-        {
-          "kind": "line",
-          "x": 60,
-          "y": 74,
-          "length": 11,
-          "width": 4,
-          "color": "ink"
-        }
-      ],
-      "sequence": "lines",
-      "small": [
-        {
-          "kind": "line",
-          "x": 59,
-          "y": 61,
-          "length": 20,
-          "width": 6,
-          "color": "ink"
-        },
-        {
-          "kind": "line",
-          "x": 59,
-          "y": 72,
-          "length": 13,
-          "width": 6,
-          "color": "ink"
-        }
-      ]
-    },
-    "hourglass": {
-      "pivot": [69.5, 67],
-      "marks": [
-        {
-          "kind": "stroke",
-          "d": "M62 58H77L62 76H77Z",
-          "width": 3.4,
-          "color": "ink"
-        },
-        {
-          "kind": "circle",
-          "cx": 69.5,
-          "cy": 67,
-          "r": 1.6,
-          "fill": "ink"
-        }
-      ]
-    }
+  "crease": {
+    "ink": 0.13
   },
-  "signOffset": [3, 4],
-  "smallSigns": 32,
+  "band": {
+    "from": -22,
+    "to": -14,
+    "white": 0.42
+  },
+  "spot": {
+    "dx": -3,
+    "dy": 13,
+    "r": 2.1
+  },
   "separation": 12,
-  "fx": {
-    "sleep": [
-      {
-        "kind": "stroke",
-        "d": "M78 16h6l-6 7h6",
-        "width": 2,
-        "color": "ink"
-      },
-      {
-        "kind": "stroke",
-        "d": "M88 4h4.5l-4.5 5h4.5",
-        "width": 1.8,
-        "color": "ink"
-      }
-    ],
-    "sweat": {
-      "d": "M0 0q-5 7 0 10.5q5 -3.5 0 -10.5z",
-      "fill": "sweat",
-      "stroke": "ink",
-      "width": 1.8
-    },
-    "heart": {
-      "d": "M0 2C-4 -2 -1.5 -6 0 -3C1.5 -6 4 -2 0 2Z",
-      "fill": "blush"
-    },
-    "sparkle": {
-      "count": 8,
-      "r": 2.6,
-      "fills": ["cream", "lime"],
-      "stroke": "ink",
-      "width": 1
-    }
-  }
+  "sleep": [{"d": "M78 16h6l-6 7h6", "width": 2}, {"d": "M88 4h4.5l-4.5 5h4.5", "width": 1.8}]
 } as const;

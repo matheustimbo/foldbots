@@ -1,4 +1,4 @@
-// Visual proof: every state of one avatar per temperament at 48, 102 and 182 px, across the cycles,
+// Visual proof: every state of one avatar per temperament at 42, 76 and 182 px, across the cycles,
 // through a state change, and under reduced motion. Usage: node check/capture.mjs <out dir>
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -9,7 +9,7 @@ const out = process.argv[2];
 if (!out) throw new Error('usage: node check/capture.mjs <out dir>');
 mkdirSync(out, { recursive: true });
 
-const cycleTimes = [0, 180, 300, 400, 600, 800, 1300, 2300, 2650, 3000];
+const cycleTimes = [0, 140, 280, 410, 530, 800, 1300, 2300, 2900, 4600];
 const changeTimes = [0, 90, 150, 200, 300, 400, 600];
 const report = [];
 
@@ -57,12 +57,21 @@ try {
   report.push(`state change from working to each state, at ${changeTimes.join(', ')} ms`);
   await page.close();
 
-  // Small faces as a 1x screen shows them, still: only the fold and its sign tell the states apart.
+  // Every shape, part and state on the three themes, still and at one moment of the motion.
+  for (const [tag, query] of [['still', '?only=catalogue&reduced'], ['moving', '?only=catalogue']]) {
+    page = await open(query);
+    if (tag === 'moving') await page.evaluate(() => window.__foldies.clock.advance(500));
+    await shoot(page, tag);
+    await page.close();
+  }
+  report.push('catalogue: every shape in every state and every part, at 42 and 104 px, on the three themes, still and 500 ms into the motion');
+
+  // Small faces as a 1x screen shows them, still: only the fold and the eyes tell the states apart.
   page = await browser.newPage({ viewport: { width: 1400, height: 900 }, deviceScaleFactor: 1 });
   await page.goto(`${gallery.url}?only=small&frozen`);
   await page.waitForSelector('[data-capture]');
   await shoot(page, '1x');
-  report.push('small: every state of the family at 24 and 32 px, reduced motion, 1x');
+  report.push('small: every state of the family at 22 and 24 px, reduced motion, 1x');
   await page.close();
 
   for (const [label, query, media] of [

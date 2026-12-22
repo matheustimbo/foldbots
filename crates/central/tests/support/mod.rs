@@ -21,11 +21,20 @@ pub use client::Client;
 
 pub const ORIGIN: &str = "http://127.0.0.1:5173";
 
-/// Waits for a future that must end soon. A test fails here instead of hanging.
+/// How long a test waits for what must happen, before it fails instead of hanging. The wait ends
+/// when the thing happens, so no test that passes takes longer for it. It says nothing of how
+/// fast the service is: several suites at once can keep a process from the disk or a core for
+/// more than 20 s. A test that means something to happen in time says so with a bound of its own.
+pub const HANG: Duration = Duration::from_secs(75);
+
+/// How long the service may take to stop. It gives a client 2 s to read what is due, whatever
+/// the client does, and the rest is for a machine that is busy.
+const STOPS_WITHIN: Duration = Duration::from_secs(30);
+
+/// Waits for a future that must end. A test fails here instead of hanging.
 pub async fn soon<T>(what: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(20), what)
-        .await
-        .expect("nothing came for 20 s")
+    let ended = tokio::time::timeout(HANG, what).await;
+    ended.unwrap_or_else(|_| panic!("nothing came for {HANG:?}"))
 }
 
 pub fn text<const N: usize>(s: &str) -> Text<N> {
@@ -201,7 +210,12 @@ pub const START: i64 = 1_797_839_100_000;
 
 impl World {
     pub async fn new() -> Self {
-        Self::with(seed(), Limits::default(), Timing::default()).await
+        // A test that means a client to be late for its `hello` sets its own limit.
+        let limits = Limits {
+            hello_within: HANG,
+            ..Limits::default()
+        };
+        Self::with(seed(), limits, Timing::default()).await
     }
 
     pub async fn with(seed: Seed, limits: Limits, timing: Timing) -> Self {
@@ -297,7 +311,8 @@ impl World {
 
     pub async fn stop(&mut self) {
         if let Some(central) = self.central.take() {
-            soon(central.stop()).await;
+            let stopped = tokio::time::timeout(STOPS_WITHIN, central.stop()).await;
+            stopped.expect("the service waited for something as it stopped");
         }
     }
 
