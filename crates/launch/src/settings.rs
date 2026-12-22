@@ -22,7 +22,8 @@ pub struct Settings {
     #[serde(default)]
     pub inside: Option<PathBuf>,
     /// The launcher's own folder for this bot, mode `0700`, outside everything the jail shows:
-    /// the bot's git directory, the mount point, the lock and the last refusal.
+    /// the bot's git directory, the mount point, the lock, the refusals and, while a start that
+    /// takes no turn runs, a folder of its own.
     pub private: PathBuf,
     /// The bot's state folder, read-write in the jail.
     pub state: PathBuf,
@@ -74,8 +75,8 @@ pub struct Settings {
 /// a bound on what a file named by mistake, such as a device, makes it read.
 pub const SETTINGS_BYTES: u64 = 1 << 20;
 
-/// The file in [`Settings::private`] that says why a run was refused ([`crate::refused`]).
-pub const REFUSED: &str = "refused.json";
+/// The folder in [`Settings::private`] that says what was refused, and why ([`crate::refused`]).
+pub const REFUSED: &str = "refused";
 
 /// The variable that carries [`Settings::label`].
 pub const LABEL_ENV: &str = "FOLDBOTS_LAUNCH_LABEL";
@@ -259,12 +260,12 @@ impl Private<'_> {
         self.0.join("mnt")
     }
 
-    /// Held locked while a launcher runs this bot.
+    /// Held locked while a session of this bot runs.
     pub fn lock(&self) -> PathBuf {
         self.0.join("lock")
     }
 
-    /// Why the bot's last refused run ended ([`crate::refused`]).
+    /// What was refused, and why ([`crate::refused`]).
     pub fn refused(&self) -> PathBuf {
         self.0.join(REFUSED)
     }

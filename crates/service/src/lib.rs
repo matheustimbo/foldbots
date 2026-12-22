@@ -50,7 +50,7 @@
 //!   (`two_bots_at_once`, `a_refused_run_ends_alone`).
 //! - **A run the launcher refuses is told, and ends alone.** The launcher ends a bot's run at the
 //!   first argument or line it does not know, and leaves why where no bot can write. The service
-//!   says it with the bot's name ([`Node::ended_runs`]); the other bots run on.
+//!   says it with the bot's name ([`Node::refused_runs`]); the other bots run on.
 //! - **An engine version that was not tested is told, one known not to work runs no bot.** The
 //!   engine port says which it is ([`broker::Provision::version`]). The first is a warning at
 //!   start ([`Node::warnings`]); with the second, or an engine that does not say, every bot is
@@ -69,7 +69,8 @@
 //!   reloads the policy.
 //! - **Nothing of the owner's is deleted.** The service writes only in `run/<bot>`, and there
 //!   replaces or removes only its own names (`launch.json`, `provider` and their `.new`), each
-//!   only when it is a regular file of this user's with one name. A bot whose folder holds
+//!   only when it is a regular file of this user's with one name. In a bot's `private/refused` it
+//!   removes each refusal the launcher left once it told it. A bot whose folder holds
 //!   anything else is refused, and that entry stays.
 //!
 //! # Known limits of the MVP
@@ -79,9 +80,17 @@
 //!   settings the other then runs inside its own jail, with its own identity.
 //! - **Of the engine's own folder, only its work trees.** A bot's project may be a linked work tree
 //!   the engine keeps in its base folder, exactly where the engine puts them; any other place of
-//!   a bot there stops the node ([`config::Owner::check_base`]).
-//! - **One provider of a bot at a time.** The launcher holds a lock in the bot's folder, so a
-//!   second one the engine starts for the same bot while the first runs is refused.
+//!   a bot there stops the node, and one of those that is gone refuses its bot alone
+//!   ([`config::Owner::check_base`]).
+//! - **One open conversation of a bot at a time.** The launcher holds a lock in the bot's folder
+//!   while a session runs, and an engine may keep a provider alive after its turn. A message to a
+//!   second conversation of the bot starts another provider, which the launcher refuses: the engine
+//!   shows that turn as failed, no provider reads the message, and the service says
+//!   `bot X: a session was not started just now: another session of this bot is open`. The owner
+//!   ends the open one, or waits until the engine does, and sends the message again. What an engine
+//!   asks a provider from its own folder, and `--version`, need no lock and answer meanwhile. What
+//!   it asks in the project's folder, as when the owner writes a message there, is refused as a
+//!   conversation is and told with the same line, though no message was lost.
 //!
 //! # What it does not guarantee
 //!
@@ -146,8 +155,8 @@ pub type Refused = (String, String, usize);
 /// How long [`run`] waits, once it has stopped, for a bot's checks that still run.
 const STOP_GRACE: Duration = Duration::from_secs(2);
 
-/// How often [`run`] looks whether the launcher ended a bot's run.
-const ENDED_RUNS_EVERY: Duration = Duration::from_secs(1);
+/// How often [`run`] looks for what the launcher refused.
+const REFUSED_RUNS_EVERY: Duration = Duration::from_secs(1);
 
 /// How many kinds of refused request [`run`] reports per bot when it stops.
 pub const REFUSALS_SHOWN: usize = 20;
@@ -609,13 +618,15 @@ impl<E: Engine> Node<E> {
             .collect()
     }
 
-    /// The runs the launcher ended for what the engine sent and that were not told yet, each with
-    /// its bot and why. A run ended before this start is told at the first call.
-    pub fn ended_runs(&mut self) -> Vec<(BotId, String)> {
-        self.running
-            .iter_mut()
-            .filter_map(|r| r.ended.untold().map(|why| (r.id.clone(), why)))
-            .collect()
+    /// What the launcher refused and was not told yet, each with its bot and why: a run ended for
+    /// what the engine sent, or a second session. Each is told once, by this start or a later one,
+    /// however many come at once; one from before this start is told at the first call.
+    pub fn refused_runs(&mut self) -> Vec<(BotId, String)> {
+        let each = self.running.iter_mut().flat_map(|r| {
+            let lines = r.refused.untold().into_iter();
+            lines.map(|why| (r.id.clone(), why)).collect::<Vec<_>>()
+        });
+        each.collect()
     }
 
     /// The broker: the owner's grants go through it.
@@ -657,7 +668,8 @@ impl<E: Engine> Node<E> {
 /// Runs the node from the configuration at `path` until SIGTERM or SIGINT, and reloads the policy
 /// on SIGHUP. `engine` builds the engine, in the runtime, from the configuration's `engine`
 /// section, the ids of the bots that passed its checks, and every bot's places, against which it
-/// checks its own paths ([`Owner::check`]). Every line it prints goes to standard error and
+/// checks its own paths ([`Owner::check`]). With the engine it gives the bots refused there
+/// ([`Owner::check_base`]). Every line it prints goes to standard error and
 /// starts with `foldbots-node:`. Returns the process's exit status: 0 after a stop by signal, 2
 /// for a configuration or start it refuses, 1 when no bot runs, 130 or 143 for SIGINT or SIGTERM
 /// while it starts.
@@ -665,11 +677,11 @@ pub fn run<E, F, Fut>(path: &Path, engine: F) -> std::process::ExitCode
 where
     E: Engine + Provision,
     F: FnOnce(serde_json::Value, Vec<BotId>, Owner) -> Fut,
-    Fut: Future<Output = Result<E, String>>,
+    Fut: Future<Output = Result<(E, Vec<Refusal>), String>>,
 {
     use std::process::ExitCode;
     let say = |line: &str| eprintln!("foldbots-node: {line}");
-    let config = match Config::load(path) {
+    let mut config = match Config::load(path) {
         Ok(config) => config,
         Err(e) => {
             say(&e.to_string());
@@ -705,9 +717,12 @@ where
         let ids = config.bots.iter().map(|b| b.id.clone()).collect();
         let owner = config.owner.clone();
         let starting = async {
-            let engine = engine(config.engine.clone(), ids, owner)
+            let (engine, refused) = engine(config.engine.clone(), ids, owner)
                 .await
                 .map_err(|e| format!("the engine: {e}"))?;
+            for refusal in refused {
+                config.refuse(refusal);
+            }
             Node::start_within(config, engine, Room::now(room.left))
                 .await
                 .map_err(|e| e.to_string())
@@ -758,14 +773,14 @@ where
             return ExitCode::from(1);
         }
         say("ready");
-        let mut look = tokio::time::interval(ENDED_RUNS_EVERY);
+        let mut look = tokio::time::interval(REFUSED_RUNS_EVERY);
         look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 _ = look.tick() => {
-                    // Off the runtime's workers: it reads one small file for each bot.
-                    let ended = tokio::task::block_in_place(|| node.ended_runs());
-                    for (bot, why) in ended {
+                    // Off the runtime's workers: it reads a small folder for each bot.
+                    let refused = tokio::task::block_in_place(|| node.refused_runs());
+                    for (bot, why) in refused {
                         say(&format!("bot {bot}: {why}"));
                     }
                 }

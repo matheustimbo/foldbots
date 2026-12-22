@@ -3,15 +3,16 @@
 //! The launcher reads the engine's lines for a provider and judges them whole, outside the jail, so
 //! a line the engine sends costs the host memory: at most [`PER_BOT`] for one provider process, the
 //! longest line included. The filter keeps itself to that by the length of a line and of what it
-//! remembers ([`launch::input`]), and `launch`'s own tests hold it there. A bot has one launcher at
-//! a time, by the lock in its folder, so one provider process.
+//! remembers ([`launch::input`]), and `launch`'s own tests hold it there. A bot has one session at
+//! a time, by the lock in its folder, so one such process.
 //!
 //! The service adds up those worst cases at start: it runs a bot only while the memory the kernel
 //! says is available ([`room`]) holds one more, two bots about 352 MiB. The memory itself is
 //! taken by the launchers, which the engine starts, not by this process.
 //!
-//! Not held back: what the provider itself takes in its jail, and memory another program takes
-//! after the start.
+//! Not held back: a start that runs no turn, which may come beside a session and reads lines of
+//! 1 MiB at most ([`launch::input::Filter::longest`]); what the provider itself takes in its jail;
+//! and memory another program takes after the start.
 
 /// One bot's worst case: one provider process's filter.
 pub const PER_BOT: u64 = launch::input::RESERVED as u64;
@@ -19,10 +20,11 @@ pub const PER_BOT: u64 = launch::input::RESERVED as u64;
 /// The memory available for bots now, in bytes: what the kernel says a new program can take without
 /// swapping. Zero when it cannot be read, so no bot runs.
 pub fn room() -> u64 {
-    std::fs::read_to_string("/proc/meminfo")
-        .ok()
-        .and_then(|text| available(&text))
-        .unwrap_or(0)
+    left(std::fs::read_to_string("/proc/meminfo"))
+}
+
+fn left(meminfo: std::io::Result<String>) -> u64 {
+    meminfo.ok().and_then(|text| available(&text)).unwrap_or(0)
 }
 
 /// `MemAvailable` of a `meminfo` text, in bytes.
@@ -45,7 +47,10 @@ mod tests {
             "MemAvailable: x kB\n",
         ] {
             assert_eq!(super::available(bad), None, "{bad}");
+            assert_eq!(super::left(Ok(bad.into())), 0, "{bad}: room for a bot");
         }
+        let unread = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(super::left(Err(unread)), 0, "unread: room for a bot");
         assert!(super::room() > 0, "this host's");
     }
 

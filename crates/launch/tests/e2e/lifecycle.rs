@@ -463,9 +463,9 @@ pub fn private_in_a_home_place_programs_read() {
     assert_nothing_left(&control);
 }
 
-/// The capability sets every thread of `pid` holds, as `/proc` shows them: effective and
-/// permitted, nonzero for any capability.
-fn thread_capabilities(pid: u32) -> Vec<(bool, bool)> {
+/// The capability sets every thread of `pid` holds, as `/proc` shows them, by the thread's name:
+/// effective and permitted, nonzero for any capability.
+fn thread_capabilities(pid: u32) -> Vec<(String, bool, bool)> {
     let mut found = Vec::new();
     for task in fs::read_dir(format!("/proc/{pid}/task"))
         .expect("the threads")
@@ -478,17 +478,22 @@ fn thread_capabilities(pid: u32) -> Vec<(bool, bool)> {
                 .find_map(|l| l.strip_prefix(name))
                 .is_some_and(|v| v.trim().chars().any(|c| c != '0'))
         };
-        found.push((set("CapEff:"), set("CapPrm:")));
+        let name = status.lines().find_map(|l| l.strip_prefix("Name:"));
+        let name = name.expect("a thread's name").trim().to_owned();
+        found.push((name, set("CapEff:"), set("CapPrm:")));
     }
     found
 }
 
 /// While the jail runs, no thread of the inner half holds a capability: the threads it starts
-/// come after it drops them. The control is the filter, which holds `CAP_SYS_ADMIN` in the
+/// come after it drops them, the one that carries the provider's standard input among them, which
+/// lives while the engine keeps its end open. The control is the filter, which holds `CAP_SYS_ADMIN` in the
 /// namespace to mount, read the same way.
 pub fn inner_half_threads_hold_no_capability() {
     let lab = Lab::new();
-    let mut child = lab.launch(&["-c", WAIT]).spawn().expect("the launcher");
+    let mut command = lab.launch(&["-c", WAIT]);
+    let mut child = command.stdin(Stdio::piped()).spawn().expect("the launcher");
+    let engine = child.stdin.take().expect("a pipe");
     wait_for_file(&lab.project.join(".lab-up"), &mut child);
     let processes = chain(child.id());
     let of = |role: Role| {
@@ -499,18 +504,22 @@ pub fn inner_half_threads_hold_no_capability() {
             .unwrap_or_default()
     };
     let (inner, filter) = (of(Role::InnerHalf), of(Role::Filter));
+    drop(engine);
     fs::write(lab.project.join(".lab-stop"), "").expect("stop");
     let out = finish(child, Duration::from_secs(60));
     assert!(out.status.success(), "{}", text(&out));
     assert_nothing_left(&lab);
     println!("  inner half's threads (effective, permitted): {inner:?}; filter's: {filter:?}");
-    assert!(inner.len() > 1, "the inner half's threads: {inner:?}");
     assert!(
-        inner.iter().all(|(eff, prm)| !eff && !prm),
+        inner.iter().any(|(name, ..)| name == "input"),
+        "the thread of the standard input is not among them: {inner:?}"
+    );
+    assert!(
+        inner.iter().all(|(_, eff, prm)| !eff && !prm),
         "a thread of the inner half holds a capability: {inner:?}"
     );
     assert!(
-        filter.iter().any(|(eff, _)| *eff),
+        filter.iter().any(|(_, eff, _)| *eff),
         "control: the filter shows no capability: {filter:?}"
     );
 }

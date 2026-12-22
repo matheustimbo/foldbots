@@ -360,7 +360,7 @@ pub fn an_inner_half_in_the_launchers_namespaces_starts_nothing() {
                 args: vec!["--version".into()],
                 own: launch::args::Own::default(),
                 elsewhere: false,
-                refused: lab.path().join("refused.json"),
+                refused: lab.path().join("refused"),
             },
             launcher_namespaces,
         };

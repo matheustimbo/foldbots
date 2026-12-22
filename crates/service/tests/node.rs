@@ -1139,18 +1139,20 @@ async fn a_bot_whose_repository_never_answers_is_refused_and_the_next_runs() {
     .await;
 }
 
-/// Why the launcher ended a bot's run is told once, with the bot's name, whether it was there at
-/// the start or came later; another bot's stays its own; and a control character of a reason is
-/// shown escaped.
+/// What the launcher refused is told once, with the bot's name, whether it was there at the start or
+/// came later, and all of it when several come at once; another bot's stays its own; a control
+/// character of a reason is shown escaped; and a later start tells none of it again.
 #[tokio::test(flavor = "multi_thread")]
-async fn why_a_run_was_refused_is_told_once_and_for_its_bot_alone() {
+async fn what_the_launcher_refused_is_told_once_and_for_its_bot_alone() {
+    use launch::refused::{What, write};
     let lab = Lab::new();
-    let at = |bot: &str| lab.root.join(format!("{bot}-private/refused.json"));
-    let mut bots = vec![lab.bot("a"), lab.bot("b")];
-    launch::refused::write(&at("a"), "argument 2: an old one").unwrap();
-    let mut node = start(&lab, LabEngine::default(), std::mem::take(&mut bots)).await;
+    let at = |bot: &str| lab.root.join(format!("{bot}-private/refused"));
+    let bots = || vec![lab.bot("a"), lab.bot("b")];
+    let made = bots();
+    write(&at("a"), What::Run, "argument 2: an old one").unwrap();
+    let mut node = start(&lab, LabEngine::default(), made).await;
     let told = |node: &mut Node<LabEngine>| -> Vec<(String, String)> {
-        let new = node.ended_runs().into_iter();
+        let new = node.refused_runs().into_iter();
         new.map(|(bot, why)| (bot.to_string(), why)).collect()
     };
     let first = told(&mut node);
@@ -1159,26 +1161,34 @@ async fn why_a_run_was_refused_is_told_once_and_for_its_bot_alone() {
     assert!(first[0].1.contains("argument 2: an old one"), "{first:?}");
     assert!(told(&mut node).is_empty(), "told twice");
 
-    launch::refused::write(&at("b"), "line 3: a new\u{1b}[2J one").unwrap();
+    // Three between two looks, one of them a session refused for another.
+    write(&at("b"), What::Run, "line 3: a new\u{1b}[2J one").unwrap();
+    write(&at("b"), What::Session, "another one is open").unwrap();
+    write(&at("b"), What::Run, "line 3: a new\u{1b}[2J one").unwrap();
     let new = told(&mut node);
-    assert_eq!(new.len(), 1, "{new:?}");
-    assert_eq!(new[0].0, "b");
-    assert!(new[0].1.contains("line 3: a new\\u{1b}[2J one"), "{new:?}");
+    assert_eq!(new.len(), 3, "{new:?}");
+    assert!(new.iter().all(|(bot, _)| bot == "b"));
+    let ended = |(_, why): &&(String, String)| {
+        why.starts_with("its run was ended") && why.contains("line 3: a new\\u{1b}[2J one")
+    };
+    assert_eq!(new.iter().filter(ended).count(), 2, "{new:?}");
+    let session = |(_, why): &(String, String)| {
+        why.starts_with("a session was not started") && why.contains("another one is open")
+    };
+    assert!(new.iter().any(session), "{new:?}");
     assert!(told(&mut node).is_empty(), "told twice");
 
-    // The same reason again is another run.
-    std::thread::sleep(Duration::from_millis(5));
-    launch::refused::write(&at("b"), "line 3: a new\u{1b}[2J one").unwrap();
-    assert_eq!(told(&mut node).len(), 1, "the same reason of another run");
-
-    // A file the launcher did not write is said, once.
-    std::fs::write(at("a"), "{}").unwrap();
-    assert!(
-        told(&mut node)[0]
-            .1
-            .contains("is not what the launcher writes")
-    );
+    // A file the launcher did not write is said, once, and stays.
+    let strange = at("a").join("notes");
+    std::fs::write(&strange, "{}").unwrap();
+    let said = told(&mut node);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].1.contains("cannot be read"), "{said:?}");
     assert!(told(&mut node).is_empty(), "told twice");
+    assert!(strange.exists());
+    std::fs::remove_file(&strange).unwrap();
     assert_eq!(node.serving().len(), 2, "both still serve");
     drop(node);
+    let mut again = start(&lab, LabEngine::default(), bots()).await;
+    assert_eq!(told(&mut again), [], "told again after a restart");
 }

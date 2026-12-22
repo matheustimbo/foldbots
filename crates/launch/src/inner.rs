@@ -22,6 +22,7 @@ use crate::input::Filter;
 use crate::mounts::{filter_mounted_here, mounted_here};
 use crate::owner::{Error, error};
 use crate::pump::{Pump, Refused};
+use crate::refused::What;
 use crate::settings::LABEL_ENV;
 
 /// How long the filter may take to say it is ready and to show in `mountinfo`.
@@ -71,7 +72,7 @@ pub struct Input {
     pub own: Own,
     /// The launcher was started in another folder than the bot's project.
     pub elsewhere: bool,
-    /// Where a refusal is left.
+    /// The folder a refusal is left in.
     pub refused: PathBuf,
 }
 
@@ -139,13 +140,13 @@ impl Plan {
 /// one thread, which then drops every capability before any other thread exists. The signal
 /// handler is registered first, and the thread that reads it starts after the drop, as does the
 /// one that reads the filter's ready line and the one that carries the provider's standard input.
-/// No thread of the inner half holds `CAP_SYS_ADMIN`
-/// while the jail runs (`inner_half_threads_hold_no_capability` reads them from the host).
+/// No thread of the inner half holds `CAP_SYS_ADMIN` while the jail runs
+/// (`inner_half_threads_hold_no_capability` reads them from the host).
 pub fn run(plan: &Plan) -> i32 {
     let stop = Arc::new(AtomicI32::new(0));
     let jail_pid = Arc::new(AtomicU32::new(0));
     let failed = |e: Error| {
-        eprintln!("foldbots-launch: {e}");
+        crate::say(&e.to_string());
         LAUNCH_FAILED
     };
     let filter = match plan.input.filter() {
@@ -175,16 +176,13 @@ pub fn run(plan: &Plan) -> i32 {
     };
     let stopped_cleanly = stop_filter(plan, &mut daemon);
     if let Ok(Ended::Refused(reason)) = &ended {
-        eprintln!("foldbots-launch: refused: {reason}");
-        if let Err(e) = crate::refused::write(&plan.input.refused, reason) {
-            eprintln!("foldbots-launch: {e}");
-        }
+        crate::refused::tell(&plan.input.refused, What::Run, reason);
     }
     match (ended, stopped_cleanly) {
         (Ok(Ended::Refused(_)), Ok(())) => stopped(&stop).unwrap_or(INPUT_REFUSED),
         (Ok(Ended::Jail(code)), Ok(())) => stopped(&stop).unwrap_or(code),
         (Ok(Ended::FilterDied), Ok(())) => {
-            eprintln!("foldbots-launch: the filter ended while the jail ran");
+            crate::say("the filter ended while the jail ran");
             FILTER_DIED
         }
         (Err(e), _) | (_, Err(e)) => failed(e),
@@ -464,7 +462,7 @@ mod tests {
                 args: vec!["--version".into()],
                 own: Own::default(),
                 elsewhere: false,
-                refused: "/lab/private/refused.json".into(),
+                refused: "/lab/private/refused".into(),
             },
             launcher_namespaces,
         }

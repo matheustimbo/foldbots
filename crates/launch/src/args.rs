@@ -160,7 +160,7 @@ pub fn provider(args: &[String], own: &Own) -> Result<Start, Refusal> {
     if matches!(args, [only] if only == "--version") {
         return Ok(Start {
             args: args.to_vec(),
-            input: Filter::default(),
+            input: Filter::version(),
         });
     }
     // Before any argument is judged: a credential may come back in one that is before its list.

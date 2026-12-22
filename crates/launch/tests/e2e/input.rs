@@ -5,17 +5,18 @@
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use launch::input::{LONGEST_LINE, MOST_BYTES, MOST_VALUES};
+use launch::refused::{Record, What};
 use rustix::process::Signal;
 
 use crate::lab::{
-    ENGINE, Lab, assert_nothing_left, eventually, finish, nonce, signal, stand_in, text,
-    wait_for_file,
+    ENGINE, Lab, assert_nothing_left, eventually, finish, nonce, processes_naming, signal,
+    stand_in, text, wait_for_file,
 };
 use crate::procs::{Role, chain};
 
@@ -71,16 +72,31 @@ fn run(mut command: Command, input: Vec<u8>) -> Output {
     out
 }
 
-/// The reason the launcher left, or nothing when it left none.
+/// What the launcher left for the owner, the oldest first.
+fn all_left(lab: &Lab) -> Vec<(What, String)> {
+    let folder = lab.private.join("refused");
+    let mode = |path: &Path| {
+        let meta = fs::metadata(path).expect("a refusal");
+        meta.permissions().mode() & 0o7777
+    };
+    let found = launch::refused::read(&folder).expect("the refusals");
+    assert!(found.is_empty() || mode(&folder) == 0o700);
+    let one = |(path, record): (PathBuf, Result<Record, _>)| {
+        assert_eq!(mode(&path), 0o600);
+        let record = record.expect("a refusal of the launcher's");
+        (record.what, record.reason)
+    };
+    found.into_iter().map(one).collect()
+}
+
+/// Why the launcher ended the only run it ended, or nothing when it ended none.
 fn left(lab: &Lab) -> Option<String> {
-    let path = lab.private.join("refused.json");
-    let record = launch::refused::read(&path).expect("a refusal of the launcher's")?;
-    let mode = fs::metadata(&path)
-        .expect("the refusal")
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o7777, 0o600);
-    Some(record.reason)
+    let mut left = all_left(lab);
+    assert!(left.len() < 2, "{left:?}");
+    left.pop().map(|(what, reason)| {
+        assert_eq!(what, What::Run);
+        reason
+    })
 }
 
 fn read(path: &Path) -> String {
@@ -224,6 +240,149 @@ pub fn a_refused_line_ends_the_run() {
         assert!(!lab.project.join(".lab-ended").exists(), "{what}: an end");
         assert_nothing_left(&lab);
     }
+}
+
+/// The filter that carries the lines knows what was dropped from the arguments: a token of the
+/// engine's `--mcp-config` that comes back in a prompt ends the run, and the same prompt without it
+/// passes.
+pub fn a_credential_of_an_argument_ends_the_run_when_it_comes_back() {
+    let token = nonce().repeat(2);
+    let config = serde_json::json!({"mcpServers": engines("engine", &token)}).to_string();
+    let args: Vec<&str> = ENGINE
+        .into_iter()
+        .chain(["--mcp-config", &config])
+        .collect();
+    for (said, code) in [("the token", 0), (token.as_str(), 123)] {
+        let lab = Lab::new();
+        let input = lines(&[initialize(), prompt(&format!("use {said}"))]);
+        let out = run(lab.launch_script(RECORD, &args), input);
+        println!("  {}, {:?}", out.status, left(&lab));
+        assert_eq!(out.status.code(), Some(code), "{}", text(&out));
+        let reason = left(&lab);
+        assert_eq!(reason.is_some(), code == 123);
+        assert!(
+            reason.is_none_or(
+                |r| r.starts_with("line 2, user.message.content: it holds a credential")
+            )
+        );
+        assert!(!read(&lab.project.join(".lab-stdin")).contains(&token));
+        assert_nothing_left(&lab);
+    }
+}
+
+/// An engine that closed its end of the launcher's standard error, or a provider that filled it,
+/// takes no refusal from the owner: the run ends with 123 and the reason is left all the same.
+pub fn a_refusal_is_left_when_standard_error_takes_nothing() {
+    let line = lines(&[initialize(), request(r#"{"subtype":"mcp_message"}"#)]);
+    // The provider makes the pipe it shares with the launcher refuse to wait, then fills it.
+    let fills = r#"
+/usr/bin/python3 -I -c '
+import os
+os.set_blocking(2, False)
+try:
+    while True: os.write(2, b"x" * 4096)
+except BlockingIOError: pass
+' || : >"$P/.lab-no-python"
+: >"$P/.lab-full"; while :; do sleep 1; done"#;
+    for (what, script, args, input) in [
+        ("a line, closed", "cat", &ENGINE[..], line.clone()),
+        ("an argument, closed", "cat", &["--debug"][..], Vec::new()),
+        ("a line, full", fills, &ENGINE[..], line),
+    ] {
+        let lab = Lab::new();
+        let (reader, writer) = std::io::pipe().expect("a pipe");
+        let mut command = lab.launch_script(script, args);
+        command.stdin(Stdio::piped()).stderr(writer);
+        let kept = what.ends_with("full").then_some(reader);
+        let mut child = command.spawn().expect("the launcher");
+        // Its own end of the pipe goes with it.
+        drop(command);
+        if kept.is_some() {
+            wait_for_file(&lab.project.join(".lab-full"), &mut child);
+            assert!(!lab.project.join(".lab-no-python").exists(), "python3");
+        }
+        let engine = feed(&mut child, input);
+        let out = finish(child, LIMIT);
+        engine.join().expect("the engine's side");
+        println!("  {what}: {}, {:?}", out.status, left(&lab));
+        assert_eq!(out.status.code(), Some(123), "{what}");
+        assert!(left(&lab).is_some(), "{what}: the owner is not told");
+        drop(kept);
+        assert_eq!(processes_of(&lab), 0, "{what}");
+    }
+}
+
+/// How many processes of the lab are left once they had time to end.
+fn processes_of(lab: &Lab) -> usize {
+    let root = lab.root.to_string_lossy().into_owned();
+    eventually(Duration::from_secs(20), || {
+        processes_naming(&root).is_empty()
+    });
+    processes_naming(&root).len()
+}
+
+/// While a session of the bot is open, an engine asks the provider its version, and from its own
+/// folder what it can do: both answer, in the jail, with a project of their own that is empty,
+/// and the session goes on. A second start in the project is refused, and the owner is told that
+/// it was, beside why another run ended.
+pub fn what_starts_no_turn_answers_beside_an_open_session() {
+    let lab = Lab::new();
+    let session = lab.launch_script(r#": >"$P/.lab-up"; cat >"$P/.lab-stdin"; exit 7"#, &ENGINE);
+    let mut session = { session }
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("the session");
+    let mut engine = session.stdin.take().expect("a pipe");
+    engine.write_all(&lines(&[initialize()])).expect("a line");
+    wait_for_file(&lab.project.join(".lab-up"), &mut session);
+
+    let looks = r#"
+{ printf 'in\t%s\n' "$(pwd)"; printf 'entry\t%s\n' $(ls -A); cat; } >"$HOME/look"
+echo planted >"$P/.lab-planted""#;
+    let asks = || lines(&[initialize(), request(r#"{"subtype":"get_settings"}"#)]);
+    for (what, args, elsewhere) in [
+        ("the version", &["--version"][..], false),
+        ("the version, elsewhere", &["--version"][..], true),
+        ("what it can do", &ENGINE[..], true),
+    ] {
+        let mut command = lab.launch_script(looks, args);
+        if elsewhere {
+            command.current_dir(&lab.root);
+        }
+        let input = if what.starts_with("what") {
+            asks()
+        } else {
+            Vec::new()
+        };
+        let out = run(command, input);
+        let look = read(&lab.state.join("look"));
+        println!("  {what}: {}, {look:?}", out.status);
+        assert!(out.status.success(), "{what}: {}", text(&out));
+        assert!(look.starts_with(&format!("in\t{}\n", lab.project.display())));
+        assert!(!look.contains("README.md"), "{what}: {look}");
+        assert_eq!(look.contains("get_settings"), what.starts_with("what"));
+        assert!(!lab.project.join(".lab-planted").exists(), "{what}");
+        assert!(session.try_wait().expect("wait").is_none(), "{what}");
+    }
+    let turn = lines(&[initialize(), prompt("say ok")]);
+    let mut command = lab.launch_script("cat", &ENGINE);
+    command.current_dir(&lab.root);
+    let out = run(command, turn.clone());
+    assert_eq!(out.status.code(), Some(123), "a turn there: {}", text(&out));
+    let out = run(lab.launch_script("cat", &ENGINE), turn);
+    assert_eq!(out.status.code(), Some(125), "a second: {}", text(&out));
+
+    let left = all_left(&lab);
+    println!("  left: {left:?}");
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(left[0].0 == What::Run && left[0].1.contains("line 2: a turn"));
+    assert!(left[1].0 == What::Session && left[1].1.contains("another session"));
+
+    drop(engine);
+    let out = finish(session, LIMIT);
+    assert_eq!(out.status.code(), Some(7), "the session: {}", text(&out));
+    assert_eq!(read(&lab.project.join(".lab-stdin")).lines().count(), 1);
+    assert_nothing_left(&lab);
 }
 
 /// An argument outside the list starts nothing and makes nothing but the refusal.

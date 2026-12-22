@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 
 use broker::BotId;
 use serde::Deserialize;
-use service::config::{Owner, OwnerKind, OwnerPath, WorkTrees};
+use service::config::{Owner, OwnerKind, OwnerPath, Refusal, WorkTrees};
 
 use crate::cli::T3Cli;
 use crate::command::ModelSelection;
@@ -63,6 +63,8 @@ pub struct Section {
     pub cli: OwnerPath,
     pub base_dir: OwnerPath,
     pub model: String,
+    /// The bots whose project is in a work tree's place in `base_dir` and is not one.
+    pub refused: Vec<Refusal>,
 }
 
 impl Section {
@@ -70,23 +72,26 @@ impl Section {
     pub fn check(section: serde_json::Value, owner: &Owner) -> Result<Section, String> {
         let file: SectionFile =
             serde_json::from_value(section).map_err(|e| format!("the engine section: {e}"))?;
+        let (base_dir, refused) =
+            owner.check_base("engine.base_dir", &file.base_dir, WORK_TREES)?;
         Ok(Section {
             endpoint: Endpoint::parse(&file.endpoint).map_err(|e| e.to_string())?,
             session: owner.check("engine.session", &file.session, OwnerKind::Secret)?,
             cli: owner.check("engine.cli", &file.cli, OwnerKind::Program)?,
-            base_dir: owner.check_base("engine.base_dir", &file.base_dir, WORK_TREES)?,
+            base_dir,
             model: file.model,
+            refused,
         })
     }
 }
 
 /// The engine `foldbots-node` runs: T3 Code at the section's endpoint, every bot of `bots` on
-/// its own instance.
+/// its own instance; and the bots the section refuses.
 pub async fn engine(
     section: serde_json::Value,
     bots: Vec<BotId>,
     owner: Owner,
-) -> Result<T3Engine, String> {
+) -> Result<(T3Engine, Vec<Refusal>), String> {
     let section = Section::check(section, &owner)?;
     let token = session(section.session.path())?;
     let client = T3Client::connect(&section.endpoint, &token)
@@ -103,7 +108,7 @@ pub async fn engine(
         })
         .collect::<HashMap<_, _>>();
     let cli = T3Cli::new(section.cli.path(), section.base_dir.path());
-    Ok(T3Engine::new(client, cli, runs_as))
+    Ok((T3Engine::new(client, cli, runs_as), section.refused))
 }
 
 /// The session token in `path`: read without following a link, from a private regular file of

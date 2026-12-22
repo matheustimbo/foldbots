@@ -552,10 +552,16 @@ pub fn assert_nothing_left(lab: &Lab) {
         processes_naming(&root),
         launch::mounts::holders(&lab.mount()).unwrap()
     );
+    // Only a session makes the mount point; a start that runs no turn has a folder of its own.
     assert!(
-        fs::read_dir(lab.mount()).is_ok_and(|mut d| d.next().is_none()),
+        !lab.mount().exists() || fs::read_dir(lab.mount()).is_ok_and(|mut d| d.next().is_none()),
         "the mount point is not an empty folder on the host"
     );
+    let asks = names(&lab.private).into_iter();
+    let asks: Vec<String> = asks
+        .filter(|name| name.starts_with(launch::asks::PREFIX))
+        .collect();
+    assert!(asks.is_empty(), "left in the launcher's folder: {asks:?}");
 }
 
 /// Waits until `path` exists, the sign the provider is up, or the launcher ended.

@@ -61,6 +61,18 @@ const TESTS: &[(&str, fn())] = &[
         input::a_refused_line_ends_the_run,
     ),
     (
+        "a_credential_of_an_argument_ends_the_run_when_it_comes_back",
+        input::a_credential_of_an_argument_ends_the_run_when_it_comes_back,
+    ),
+    (
+        "a_refusal_is_left_when_standard_error_takes_nothing",
+        input::a_refusal_is_left_when_standard_error_takes_nothing,
+    ),
+    (
+        "what_starts_no_turn_answers_beside_an_open_session",
+        input::what_starts_no_turn_answers_beside_an_open_session,
+    ),
+    (
         "refused_arguments_start_nothing",
         input::refused_arguments_start_nothing,
     ),

@@ -1,13 +1,15 @@
-//! Why a run ended for what the engine sent, left for the owner in `<private>/refused.json`.
+//! Why a run ended for what the engine sent, or a session did not start, left for the owner in the
+//! folder `<private>/refused`: one file each, so no refusal takes another's place, whichever
+//! launchers of the bot write at once. Who tells the owner removes what it told.
 //!
 //! The provider shares the launcher's standard error and can write the same words there. This
-//! file it cannot reach: the jail never shows the launcher's folder. The reason holds no value of
+//! folder it cannot reach: the jail never shows the launcher's folder. The reason holds no value of
 //! the engine's ([`crate::input`], [`crate::args`]).
 
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::fs::{DirBuilder, File, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -17,69 +19,134 @@ use crate::owner::{Error, error};
 /// The largest file read back, far above any reason.
 const MOST: u64 = 16 << 10;
 
+/// The most refusals kept while no one takes them. The oldest goes first.
+pub const KEPT: usize = 64;
+
 const FORMAT: u32 = 1;
 
-/// The last refusal of a bot. It stays until the next one: a start that follows says nothing of it.
+/// What was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum What {
+    /// A run, for what the engine sent: it ended, or never started its provider.
+    Run,
+    /// A session, for another one of the bot's that is open. That one goes on.
+    Session,
+}
+
+/// One refusal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
     format: u32,
     /// When, in milliseconds since 1970.
     pub at: u64,
+    pub what: What,
     pub reason: String,
 }
 
-/// Leaves `reason` at `path`, whole or not at all, for this user alone.
-pub fn write(path: &Path, reason: &str) -> Result<(), Error> {
-    let fail = |e: std::io::Error| error!("cannot write {}: {e}", path.display());
+/// Leaves one more refusal in the folder `dir`, whole or not at all, for this user alone. Makes the
+/// folder if it is missing.
+pub fn write(dir: &Path, what: What, reason: &str) -> Result<(), Error> {
+    let fail = |e: std::io::Error| error!("cannot write a refusal in {}: {e}", dir.display());
+    match DirBuilder::new().mode(0o700).create(dir) {
+        Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(fail(e)),
+        _ => {}
+    }
+    let mut kept = names(dir).map_err(fail)?;
+    kept.truncate((kept.len() + 1).saturating_sub(KEPT));
+    for oldest in kept {
+        let _ = std::fs::remove_file(oldest);
+    }
     let at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64);
     let record = Record {
         format: FORMAT,
         at,
+        what,
         reason: reason.to_owned(),
     };
     let text = serde_json::to_vec(&record).map_err(|e| error!("the refusal: {e}"))?;
-    // A name of its own: a second launcher may be refused for its arguments at the same time.
-    let new = path.with_extension(format!("json.{}-{at}", std::process::id()));
+    // In the order of their names, and no two launchers' the same. One process may write two in
+    // one millisecond.
+    let name = |n: u32| dir.join(format!("{at:016}-{}-{n}", std::process::id()));
+    let free = (0..KEPT as u32)
+        .map(name)
+        .find(|path| !path.with_extension("json").exists())
+        .ok_or_else(|| error!("no name is free for a refusal in {}", dir.display()))?;
+    let new = free.with_extension("new");
     let written = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(&new)
         .and_then(|mut file| file.write_all(&text))
-        .and_then(|()| std::fs::rename(&new, path));
+        .and_then(|()| std::fs::rename(&new, free.with_extension("json")));
     if written.is_err() {
         let _ = std::fs::remove_file(&new);
     }
     written.map_err(fail)
 }
 
-/// The refusal at `path`, or nothing when there is none. A file that is not this user's own, with
-/// one name and of the form [`write`] gives, is an error.
-pub fn read(path: &Path) -> Result<Option<Record>, Error> {
+/// Leaves the refusal in `dir` for the owner, and says it on standard error: in that order, since
+/// only the first is out of the provider's and the engine's reach.
+pub fn tell(dir: &Path, what: What, reason: &str) {
+    let left = write(dir, what, reason);
+    crate::say(&format!("refused: {reason}"));
+    if let Err(e) = left {
+        crate::say(&e.to_string());
+    }
+}
+
+/// Every entry of `dir`, by name, the oldest refusal first.
+fn names(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut names = std::fs::read_dir(dir)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<Vec<_>, _>>()?;
+    names.sort();
+    Ok(names)
+}
+
+/// A file in the folder of refusals, and what it holds.
+pub type Found = (PathBuf, Result<Record, Error>);
+
+/// The refusals in the folder `dir`, the oldest first, each with its file; none when there is no
+/// folder. A file that is not this user's own, with one name and of the form [`write`] gives, is an
+/// error of its own.
+pub fn read(dir: &Path) -> Result<Vec<Found>, Error> {
+    let found = match names(dir) {
+        Ok(found) => found,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(error!("cannot read {}: {e}", dir.display())),
+    };
+    Ok(found
+        .into_iter()
+        // One being written.
+        .filter(|path| path.extension().is_none_or(|e| e != "new"))
+        .map(|path| {
+            let record = one(&path);
+            (path, record)
+        })
+        .collect())
+}
+
+fn one(path: &Path) -> Result<Record, Error> {
     let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
-    let file = match OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .custom_flags(flags.bits() as i32)
         .open(path)
-    {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(error!("cannot read {}: {e}", path.display())),
-    };
+        .map_err(|e| error!("cannot read {}: {e}", path.display()))?;
     own(&file, path)?;
     let mut text = Vec::new();
     file.take(MOST + 1)
         .read_to_end(&mut text)
         .map_err(|e| error!("cannot read {}: {e}", path.display()))?;
-    let record = (text.len() as u64 <= MOST)
+    (text.len() as u64 <= MOST)
         .then(|| serde_json::from_slice::<Record>(&text).ok())
         .flatten()
-        .filter(|record| record.format == FORMAT);
-    record
-        .map(Some)
+        .filter(|record| record.format == FORMAT)
         .ok_or_else(|| error!("{} is not what the launcher writes", path.display()))
 }
 
@@ -101,67 +168,103 @@ mod tests {
 
     use std::os::unix::fs::PermissionsExt;
 
-    use super::{read, write};
+    use super::{KEPT, Record, What, read, write};
+
+    fn records(dir: &std::path::Path) -> Vec<Record> {
+        let found = read(dir).unwrap().into_iter();
+        found.map(|(_, record)| record.unwrap()).collect()
+    }
 
     #[test]
-    fn a_refusal_is_read_back_as_it_was_written_and_the_last_one_stays() {
+    fn each_refusal_is_read_back_as_it_was_written_beside_the_others() {
         let lab = tempfile::tempdir().unwrap();
-        let path = lab.path().join("refused.json");
-        assert_eq!(read(&path).unwrap(), None);
-        for reason in [
-            "line 2: unknown subtype `x`",
-            "argument 3: a second --model",
-        ] {
-            write(&path, reason).unwrap();
-            let record = read(&path).unwrap().unwrap();
-            assert_eq!(record.reason, reason);
-            assert!(record.at > 0);
+        let dir = lab.path().join("refused");
+        assert!(read(&dir).unwrap().is_empty());
+        // Two of one millisecond among them.
+        let all = [
+            (What::Run, "line 2: unknown subtype `x`"),
+            (What::Session, "another session is open"),
+            (What::Run, "argument 3: a second --model"),
+        ];
+        for (what, reason) in all {
+            write(&dir, what, reason).unwrap();
         }
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o7777, 0o600);
-        // Nothing else is left beside it.
-        assert_eq!(std::fs::read_dir(lab.path()).unwrap().count(), 1);
+        let got = records(&dir);
+        assert_eq!(got.len(), 3, "{got:?}");
+        for (what, reason) in all {
+            let one = |r: &&Record| (r.what, r.reason.as_str()) == (what, reason);
+            assert_eq!(got.iter().filter(one).count(), 1, "{reason}: {got:?}");
+        }
+        assert!(got[0].at > 0 && got.is_sorted_by_key(|r| r.at));
+        let mode =
+            |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode(&dir), 0o700);
+        for (path, _) in read(&dir).unwrap() {
+            assert_eq!(mode(&path), 0o600);
+        }
+    }
+
+    #[test]
+    fn the_newest_are_kept_when_no_one_takes_them() {
+        let lab = tempfile::tempdir().unwrap();
+        let dir = lab.path().join("refused");
+        for n in 0..KEPT + 5 {
+            // A millisecond each: in one of their own they have no order.
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            write(&dir, What::Run, &n.to_string()).unwrap();
+        }
+        let got: Vec<String> = records(&dir).into_iter().map(|r| r.reason).collect();
+        let newest: Vec<String> = (5..KEPT + 5).map(|n| n.to_string()).collect();
+        assert_eq!(got, newest);
     }
 
     #[test]
     fn a_file_the_launcher_did_not_write_is_an_error() {
         let lab = tempfile::tempdir().unwrap();
-        let path = lab.path().join("refused.json");
+        let dir = lab.path().join("refused");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("1.json");
         let own = |text: &str| {
             let _ = std::fs::remove_file(&path);
             std::fs::write(&path, text).unwrap();
             std::fs::set_permissions(&path, PermissionsExt::from_mode(0o600)).unwrap();
         };
-        own(r#"{"format":1,"at":5,"reason":"r"}"#);
-        read(&path).unwrap().expect("the control");
+        let is_error = || {
+            let found = read(&dir).unwrap();
+            assert_eq!(found.len(), 1);
+            found[0].1.is_err()
+        };
+        own(r#"{"format":1,"at":5,"what":"run","reason":"r"}"#);
+        assert!(!is_error(), "the control");
         std::fs::set_permissions(&path, PermissionsExt::from_mode(0o644)).unwrap();
-        assert!(read(&path).is_err(), "others may read it");
+        assert!(is_error(), "others may read it");
         for text in [
             "",
             "{}",
-            r#"{"format":2,"at":5,"reason":"r"}"#,
-            r#"{"format":1,"at":5,"reason":"r","more":1}"#,
+            r#"{"format":2,"at":5,"what":"run","reason":"r"}"#,
+            r#"{"format":1,"at":5,"what":"else","reason":"r"}"#,
+            r#"{"format":1,"at":5,"what":"run","reason":"r","more":1}"#,
             &format!(
-                r#"{{"format":1,"at":5,"reason":"{}"}}"#,
+                r#"{{"format":1,"at":5,"what":"run","reason":"{}"}}"#,
                 "r".repeat(20 << 10)
             ),
         ] {
             own(text);
-            assert!(read(&path).is_err(), "{}", &text[..text.len().min(60)]);
+            assert!(is_error(), "{}", &text[..text.len().min(60)]);
         }
-        own(r#"{"format":1,"at":5,"reason":"r"}"#);
+        own(r#"{"format":1,"at":5,"what":"run","reason":"r"}"#);
         let elsewhere = lab.path().join("elsewhere");
         std::fs::rename(&path, &elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
-        assert!(read(&path).is_err(), "a link");
+        assert!(is_error(), "a link");
         std::fs::remove_file(&path).unwrap();
         std::fs::hard_link(&elsewhere, &path).unwrap();
-        assert!(read(&path).is_err(), "a second name");
+        assert!(is_error(), "a second name");
     }
 
     #[test]
     fn a_refusal_that_cannot_be_written_is_an_error() {
         let lab = tempfile::tempdir().unwrap();
-        assert!(write(&lab.path().join("none/refused.json"), "r").is_err());
+        assert!(write(&lab.path().join("none/refused"), What::Run, "r").is_err());
     }
 }

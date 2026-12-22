@@ -1,7 +1,7 @@
 //! The launcher's half on the host: everything it reads and makes before the bot starts, then
 //! the mount namespace, its stop, and the check that nothing is left mounted.
 
-use std::fs::{DirBuilder, File};
+use std::fs::{DirBuilder, File, TryLockError};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -14,11 +14,13 @@ use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 use crate::args::{self, Own};
+use crate::asks::Asks;
 use crate::botgit::{self, OBJECTS_INSIDE};
 use crate::handoff::Outer;
 use crate::inner::{self, INPUT_REFUSED, Input, Plan, eventually, exit_code};
 use crate::mounts::holders;
 use crate::owner::{self, Caller, Error, Git, error};
+use crate::refused::{self, What};
 use crate::settings::{LABEL_ENV, Settings};
 
 /// How long a stop may take before everything left in the namespace is killed.
@@ -43,7 +45,11 @@ fn read(settings: &Settings, git: &Git) -> Result<Prepared, Error> {
 /// Reads the owner's repository after the checks of `protect`, and makes the bot's git directory
 /// and the mount point. Runs nothing the bot has touched.
 pub fn prepare(settings: &Settings) -> Result<Prepared, Error> {
-    let prepared = read(settings, &settings.git())?;
+    make(settings, read(settings, &settings.git())?)
+}
+
+/// Makes the bot's git directory and the mount point.
+fn make(settings: &Settings, prepared: Prepared) -> Result<Prepared, Error> {
     let private = settings.private();
     botgit::ensure(&private.git(), prepared.owner.as_ref())?;
     let mount = private.mount();
@@ -129,46 +135,75 @@ fn plan(settings: &Settings, jail: Vec<String>, input: Input) -> Result<Plan, Er
 }
 
 /// Runs the bot's provider with what [`args::provider`] makes of the engine's `args` and returns
-/// the status to exit with.
+/// the status to exit with. A start that may run a turn is a session of the bot's: one at a time,
+/// by a lock in its folder. One that may not ([`crate::input::Filter::takes_turns`]) needs no lock
+/// and nothing of the project ([`crate::asks`]).
 pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
     let private = settings.private();
     let input = input(settings, args, !runs_in(&settings.project)?);
     let start = match args::provider(args, &input.own) {
         Ok(start) => start,
         Err(refusal) => {
-            let reason = refusal.to_string();
-            eprintln!("foldbots-launch: refused: {reason}");
-            crate::refused::write(&private.refused(), &reason)?;
+            refused::tell(&private.refused(), What::Run, &refusal.to_string());
             return Ok(INPUT_REFUSED);
         }
     };
+    if !start.input.elsewhere(input.elsewhere).takes_turns() {
+        let asks = Asks::new(private.root())?;
+        let settings = asks.settings(settings);
+        let prepared = make(&settings, Prepared { owner: None })?;
+        return confined(&settings, &prepared, &start.args, input);
+    }
     let lock = File::options()
         .create(true)
         .truncate(false)
         .write(true)
         .open(private.lock())
         .map_err(|e| error!("cannot open {}: {e}", private.lock().display()))?;
-    lock.try_lock().map_err(|_| {
+    lock.try_lock().map_err(|e| {
+        if let TryLockError::WouldBlock = e {
+            refused::tell(&private.refused(), What::Session, SESSION_OPEN);
+        }
         error!(
             "another launcher runs this bot ({})",
             private.root().display()
         )
     })?;
-    let left = holders(&private.mount())?;
-    if !left.is_empty() {
-        return Err(error!(
-            "{} is still mounted, in the mount namespace of process {left:?}. Stop it first",
-            private.mount().display()
-        ));
-    }
+    not_mounted(settings)?;
     let prepared = prepare(settings)?;
-    let spec = spec(settings, &prepared, &start.args)?;
+    let status = confined(settings, &prepared, &start.args, input)?;
+    drop(lock);
+    Ok(status)
+}
+
+/// Why a second session of a bot does not start.
+const SESSION_OPEN: &str = "another session of this bot is open, and it runs one at a time";
+
+fn not_mounted(settings: &Settings) -> Result<(), Error> {
+    let mount = settings.private().mount();
+    let left = holders(&mount)?;
+    if left.is_empty() {
+        return Ok(());
+    }
+    Err(error!(
+        "{} is still mounted, in the mount namespace of process {left:?}. Stop it first",
+        mount.display()
+    ))
+}
+
+/// Runs the provider with `args` in the jail over the filter's view, to its end.
+fn confined(
+    settings: &Settings,
+    prepared: &Prepared,
+    args: &[String],
+    input: Input,
+) -> Result<i32, Error> {
+    let spec = spec(settings, prepared, args)?;
     let jail = Jail::new(spec, &settings.home).map_err(|e| error!("{e}"))?;
     let plan = plan(settings, text(jail.args())?, input)?;
     let plan_json = serde_json::to_vec(&plan).map_err(|e| error!("the plan: {e}"))?;
     let status = run_namespace(settings, &plan_json)?;
     confirm_unmounted(settings)?;
-    drop(lock);
     Ok(status)
 }
 

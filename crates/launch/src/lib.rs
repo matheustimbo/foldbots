@@ -4,9 +4,11 @@
 //! a JSON file the caller writes), then:
 //!
 //! 1. judges `ARGS` by a closed list ([`args`]), puts our own tool servers in place of the
-//!    engine's, and notes whether it was started in the bot's project;
-//! 2. takes a lock on `<private>/lock` and refuses to start while any mount namespace of the
-//!    machine still has a mount at `<private>/mnt`;
+//!    engine's, and notes whether it was started in the bot's project. A start that runs no turn,
+//!    `--version` or one in another folder, goes on over an empty project of its own, without the
+//!    lock and without step 4 ([`asks`]);
+//! 2. takes a lock on `<private>/lock`, so one session of the bot runs at a time, and refuses to
+//!    start while any mount namespace of the machine still has a mount at `<private>/mnt`;
 //! 3. refuses to start when a `protect` path, a folder above one or anything below a protected
 //!    folder is a symbolic link, or a protected file that is not a folder has more than one hard link
 //!    ([`protected`]);
@@ -40,12 +42,14 @@
 //!   with SIGKILL and no grace; the filter is then asked to stop, and past 30 seconds the
 //!   namespace is killed whole.
 //! - [`inner::INPUT_REFUSED`] (123) when it refused what the engine sent, an argument or a line of
-//!   the standard input. The reason, with no value of the engine's, is on standard error and in
-//!   `<private>/refused.json` ([`refused`]), which stays until the next refusal.
+//!   the standard input. The reason, with no value of the engine's, is in a file of its own in
+//!   `<private>/refused` ([`refused`]), whatever becomes of standard error, and then there too
+//!   (`a_refusal_is_left_when_standard_error_takes_nothing`).
 //! - [`inner::FILTER_DIED`] (124) when the filter ended while the provider ran: the launcher
 //!   ends the provider, and confirms the unmount.
 //! - [`inner::LAUNCH_FAILED`] (125) when it failed itself: settings it refuses, a start it
-//!   refuses or could not make, or an unmount it could not confirm after the run.
+//!   refuses or could not make, or an unmount it could not confirm after the run. A session
+//!   refused because another of the bot's is open leaves its reason in `<private>/refused` too.
 //! - Otherwise the provider's status, as the jail's bubblewrap passes it on: 128 plus the
 //!   signal's number when a signal ended the provider (`lifecycle_provider_killed`: 137).
 //!
@@ -111,6 +115,11 @@
 //! - No turn runs for another folder: a launcher started elsewhere than in the project refuses
 //!   the first `user` line. It starts all the same, since an engine asks a provider its version
 //!   and what it can do from any folder (`a_turn_in_another_folder_is_refused`).
+//! - What an engine asks so is answered while a session of the bot is open, and the provider that
+//!   answers sees an empty project (`what_starts_no_turn_answers_beside_an_open_session`). A
+//!   provider asked in the project's own folder is taken for a session, whatever it is asked: it
+//!   waits for no one and is refused while one is open, and one that comes first refuses a session
+//!   for as long as it runs.
 //! - The inner half takes less than [`input::RESERVED`] with the longest line a filter takes
 //!   (`the_longest_line_takes_no_more_memory_than_is_reserved`).
 //! - No descriptor the launcher's caller left open reaches anything the launcher starts, and the
@@ -286,8 +295,9 @@
 //!   it speaks JSON lines in and out, or answers `--version`.
 //! - Reserve [`input::RESERVED`] of memory for each launcher that runs at once. The launcher
 //!   bounds what it takes and reserves nothing itself.
-//! - Start one launcher at a time for a bot: a second one is refused while the first runs (125),
-//!   also when an engine asks a provider something while a turn of the bot's runs.
+//! - Start one session at a time for a bot: a second one is refused while the first is open (125),
+//!   and an engine may keep one open after its turn. Take each refusal out of `<private>/refused`
+//!   and tell the owner: past [`refused::KEPT`] the oldest go.
 //! - Point the engine's provider binary at a wrapper that calls `foldbots-launch run`, so the
 //!   engine's arguments reach the launcher, not the provider. Put no secret in those arguments:
 //!   any local user reads the launcher's command line. Values go in the settings' `env`.
@@ -328,7 +338,15 @@
     )
 )]
 
+/// Says `message` on standard error, or nothing when it takes nothing: the engine may have closed
+/// it, and the provider shares it and may have filled it. No run ends otherwise for that.
+pub fn say(message: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "foldbots-launch: {message}");
+}
+
 pub mod args;
+pub mod asks;
 pub mod botgit;
 pub mod handoff;
 pub mod inner;

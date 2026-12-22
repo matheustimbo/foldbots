@@ -7,18 +7,20 @@
 //!
 //! - One line at a time, with no queue: while the provider does not read, the write waits, and so
 //!   does the engine. A stop signal kills the jail, which ends the wait.
-//! - A line past [`LONGEST_LINE`] refuses without being read to its end.
+//! - A line past [`Filter::longest`] refuses without being read to its end.
 //! - At the end of the input the provider's is closed too. A last line with no newline does not
 //!   pass: it may have been cut.
 //! - A provider that ended, or closed its input, ends the thread. The jail's status counts.
-//! - A refused line, an input that cannot be read, and a thread that fails end the run: the pipe
-//!   stays open until the jail is gone, so the provider never sees an ordinary end first.
+//! - A refused line and an input that cannot be read end the run: the pipe stays open until the
+//!   jail is gone, so the provider never sees an ordinary end first.
+//! - A thread that fails ends the run too, but its pipe closes as it fails: the provider may read
+//!   an ordinary end, after whole lines only, in the moment before the jail is ended.
 
 use std::io::{self, Read, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
-use crate::input::{Filter, LONGEST_LINE};
+use crate::input::Filter;
 use crate::owner::{Error, error};
 
 /// How much is read at once.
@@ -127,7 +129,7 @@ fn feed(input: &mut impl Read, out: &mut impl Write, filter: &mut Filter) -> Res
             }
         }
         held.extend_from_slice(rest);
-        if held.len() > LONGEST_LINE {
+        if held.len() > filter.longest() {
             // Judged now, before its end: the filter refuses a line this long whatever follows.
             filter.line(&held).map_err(|e| e.to_string())?;
             return Err("a line of the standard input is larger than its bound".into());

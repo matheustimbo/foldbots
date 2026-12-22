@@ -138,7 +138,9 @@ fn probe_command(lab: &ProbeLab, private: &Path, through_launcher: bool, plan: &
             .env("PATH", marked_path(&lab.root))
             .env("HOME", &lab.home)
             .env("LAB_SECRET", &lab.secret)
-            .stdin(Stdio::null());
+            .stdin(Stdio::null())
+            // Where a turn starts: elsewhere the launcher shows an empty project.
+            .current_dir(&lab.project);
         command
     } else {
         // A shell that stays alive around the entry, holding what a careless launcher would:

@@ -96,6 +96,11 @@ Differences seen in answers the adapter does not read:
   other: `--version` and `initialize` with `get_usage` and `get_settings`, both in its own
   profile's folder, and then the turn, in the thread's project. The launcher's filter passes all
   of it and refuses nothing (`two_bots_run_at_once_on_the_real_engine_each_in_its_jail`).
+- `server.refreshProviders` starts a provider with `--version`, and `initialize` when its answer
+  is no longer remembered, both in T3 Code's profile's folder. With `cwd` it also sends `initialize`
+  to one started in that folder. A `--version` that fails turns the provider's status to `error`; an
+  `initialize` that fails in `cwd` leaves it `ready`. The same test asks both of each bot while its
+  session is open: the first two are answered, the one in `cwd` is refused, and it stays `ready`.
 - T3 Code makes a project's work trees at `<base>/worktrees/<project>/<tree>` (read in the 0.1.17
   server). The node lets a bot's project sit there and nowhere else in the base folder
   (`WORK_TREES` in `src/node.rs`); the confined test runs one bot in a work tree the lab makes

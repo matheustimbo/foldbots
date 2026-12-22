@@ -62,7 +62,7 @@ fn main() -> std::process::ExitCode {
             };
             // The service's own exit code, whatever it is.
             return service::run(std::path::Path::new(&args[1]), |_, _, _| async move {
-                Ok(engine)
+                Ok((engine, Vec::new()))
             });
         }
         Some("probe") => {

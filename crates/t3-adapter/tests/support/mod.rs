@@ -843,6 +843,40 @@ impl Rpc for GetServerConfig {
     type Response = ServerConfig;
 }
 
+/// `server.refreshProviders` of one instance: T3 Code starts its provider again and answers once
+/// it has judged what that said. The owner's page asks for it, with `cwd` when a message is
+/// written for the project there, and then the provider is also started in that folder.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RefreshProvider<'a> {
+    instance_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cwd: Option<&'a Path>,
+    /// Asks again what T3 Code still remembers.
+    fresh: bool,
+}
+
+impl Rpc for RefreshProvider<'_> {
+    const TAG: &'static str = "server.refreshProviders";
+    type Response = ServerConfig;
+}
+
+/// The status T3 Code gives the provider `instance` after it asked it anew.
+pub async fn refreshed(client: &T3Client, instance: &str, cwd: Option<&Path>) -> ProviderStatus {
+    let asked = RefreshProvider {
+        instance_id: instance,
+        cwd,
+        fresh: true,
+    };
+    let answer = tokio::time::timeout(PROVIDER_STATUS_LIMIT, client.call(asked)).await;
+    let providers = answer
+        .expect("server.refreshProviders in time")
+        .expect("server.refreshProviders")
+        .providers;
+    let mut of = providers.into_iter().filter(|p| p.instance_id == instance);
+    of.next().expect("the provider that was refreshed")
+}
+
 #[derive(Deserialize)]
 struct ServerConfig {
     providers: Vec<ProviderStatus>,

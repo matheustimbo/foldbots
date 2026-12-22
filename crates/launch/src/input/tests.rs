@@ -659,7 +659,7 @@ fn a_turn_in_another_folder_is_refused_and_a_question_is_not() {
         let turn = filter.line(prompt(json!("hi")).to_string().as_bytes());
         assert_eq!(turn.is_err(), elsewhere);
         if let Err(refusal) = turn {
-            assert_eq!((refusal.line, &refusal.rule), (3, &Rule::OtherFolder));
+            assert_eq!((refusal.line, &refusal.rule), (3, &Rule::NoTurn));
             assert!(filter.line(asks.to_string().as_bytes()).is_err());
         }
     }

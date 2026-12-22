@@ -16,7 +16,7 @@ use service::Node;
 use service::config::Config;
 use t3_adapter::T3Engine;
 use t3_adapter::command::ModelSelection;
-use t3_adapter::engine::instance_for;
+use t3_adapter::engine::{TESTED_VERSIONS, instance_for};
 use t3_adapter::ids::ProjectId;
 use t3_adapter::node::WORK_TREES;
 use t3_adapter::rpc::CreateProject;
@@ -38,7 +38,9 @@ done <"$1"
 /// Notes each start in the bot's state folder, by a name of its own: its arguments and its
 /// input. A turn waits there for `go`, so the host sees both bots' turns up at once.
 const PROVIDER: &str = r#"#!/bin/sh
-for a in "$@"; do [ "$a" = --version ] && { echo '2.1.354 (Claude Code)'; exit 0; }; done
+for a in "$@"; do
+  [ "$a" = --version ] && { echo asked >>"$HOME/versions"; echo '2.1.354 (Claude Code)'; exit 0; }
+done
 read -r me </proc/sys/kernel/random/uuid
 cd "$HOME" || exit 1
 for a in "$@"; do printf '%s\n' "$a"; done >"argv.$me"
@@ -365,10 +367,11 @@ async fn two_bots_run_at_once_on_the_real_engine_each_in_its_jail() {
         write(&lab.dir().join("node.json"), &config.to_string(), 0o600);
         let config = Config::load(&lab.dir().join("node.json")).expect("the configuration");
 
-        config
+        let (_, refused) = config
             .owner
             .check_base("engine.base_dir", &lab.profile(), WORK_TREES)
             .expect("the engine's folder may hold blue's work tree");
+        assert!(refused.is_empty(), "{refused:?}");
 
         let mut runs_as = HashMap::new();
         for bot in &bots {
@@ -381,8 +384,18 @@ async fn two_bots_run_at_once_on_the_real_engine_each_in_its_jail() {
         let provision = T3Engine::new(client, lab.cli(), runs_as.clone());
         let mut node = Node::start(config, provision).await.expect("the node");
         assert!(node.refused().is_empty(), "{:?}", node.refused());
-        // The version this server says it is, is one this suite runs confined bots on.
-        assert!(node.warnings().is_empty(), "{:?}", node.warnings());
+        // The owner is told of a version that is not one of the tested, and of nothing else.
+        let version = t3_adapter::environment(&lab.endpoint())
+            .await
+            .expect("the engine's version")
+            .server_version;
+        let told = node.warnings();
+        if TESTED_VERSIONS.contains(&version.as_str()) {
+            assert!(told.is_empty(), "{version}: {told:?}");
+        } else {
+            let of_it = |warning: &String| warning.contains(&format!("version {version} was not"));
+            assert!(told.len() == 1 && told.iter().all(of_it), "{told:?}");
+        }
         assert_eq!(node.serving().len(), 2);
 
         let engine = engine().await;
@@ -408,7 +421,7 @@ async fn two_bots_run_at_once_on_the_real_engine_each_in_its_jail() {
             );
         }
         let up = all_have(&bots, "up").await;
-        let ended = node.ended_runs();
+        let ended = node.refused_runs();
         let passed = bots.each_ref().map(Bot::kinds);
         assert!(
             up,
@@ -418,6 +431,38 @@ async fn two_bots_run_at_once_on_the_real_engine_each_in_its_jail() {
             .each_ref()
             .map(|bot| read(&bot.state("up")).trim().to_owned());
         println!("both turns up at once, in {jailed:?}");
+
+        // T3 Code asks a provider anew what it is while its bot's session is open. It gets its
+        // answers from starts of their own, and the provider stays one it can run.
+        let owner = lab.operator().await;
+        for bot in &bots {
+            let instance = instance_for(&BotId::new(bot.id));
+            let asked = || {
+                let versions = read(&bot.state("versions")).lines().count();
+                (versions, bot.starts().len())
+            };
+            let first = asked();
+            let status = refreshed(&owner, instance.as_str(), None).await;
+            let second = asked();
+            println!("{}: refreshed beside its session: {status:?}", bot.id);
+            assert!(status.installed && status.status == "ready", "{status:?}");
+            assert!(second.0 > first.0, "T3 Code did not ask the version anew");
+            assert!(node.refused_runs().is_empty(), "a refresh was refused");
+
+            // Written for the bot's project, it also starts the provider there, which is where a
+            // turn starts: that one is refused, and the owner reads why. The rest is answered.
+            let status = refreshed(&owner, instance.as_str(), Some(&bot.folder)).await;
+            let third = asked();
+            println!("{}: and for its project: {status:?}", bot.id);
+            assert!(status.installed && status.status == "ready", "{status:?}");
+            assert!(third.1 > second.1, "T3 Code did not ask its abilities anew");
+            let told = node.refused_runs();
+            let of_it = |(id, line): &(BotId, String)| {
+                *id == BotId::new(bot.id) && line.contains("another session of this bot is open")
+            };
+            assert!(!told.is_empty() && told.iter().all(of_it), "{told:?}");
+            assert!(!bot.state("answered").exists(), "the session is over");
+        }
 
         // Both are up now, held by the lab: the host's own look is the control.
         let plans = [
@@ -544,7 +589,7 @@ async fn two_bots_run_at_once_on_the_real_engine_each_in_its_jail() {
         {
             wrong.push(format!("the providers ran in {jailed:?}"));
         }
-        let ended = node.ended_runs();
+        let ended = node.refused_runs();
         println!(
             "runs the launcher ended for what T3 Code sent: {}",
             ended.len()

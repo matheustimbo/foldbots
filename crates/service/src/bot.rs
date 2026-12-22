@@ -3,6 +3,7 @@
 //! the engine runs, and last the engine's registration. A step that fails undoes the ones before it
 //! that would let the engine start the bot.
 
+use std::collections::HashSet;
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
@@ -11,7 +12,7 @@ use std::time::Duration;
 
 use broker::{ProviderStart, Provision, ToolServerChannel};
 use launch::owner::Waiting;
-use launch::refused::Record;
+use launch::refused::{Record, What};
 use node::{
     Credential, Exit, ExitConfig, Limits, ModelPolicy, SOCKET_NAME, ToolsEndpoint, Upstream,
     UpstreamAuth,
@@ -79,44 +80,60 @@ pub const CHECK_LIMIT: Duration = Duration::from_secs(10);
 pub struct Running {
     pub id: node::BotId,
     pub exit: Exit,
-    pub(crate) ended: EndedRuns,
+    pub(crate) refused: Refused,
 }
 
-/// Why the launcher ended a bot's run for what the engine sent, as it leaves it in the bot's
-/// `private` folder ([`launch::refused`]), which no bot sees. The engine starts the launcher, so
-/// this is the one way the service learns of it.
-pub(crate) struct EndedRuns {
-    path: PathBuf,
-    told: Option<Result<Record, String>>,
+/// What the launcher refused of a bot, as it leaves it in the bot's `private` folder
+/// ([`launch::refused`]), which no bot sees. The engine starts the launcher, so this is the one way
+/// the service learns of it. A refusal is removed as it is told, so a later start of the service
+/// does not tell it again.
+pub(crate) struct Refused {
+    folder: PathBuf,
+    /// What was told and is still there: a file that is not the launcher's, or could not be
+    /// removed.
+    stays: HashSet<PathBuf>,
 }
 
-impl EndedRuns {
-    fn of(launch: &Launch) -> EndedRuns {
-        EndedRuns {
-            path: launch.private.join(launch::settings::REFUSED),
-            told: None,
+impl Refused {
+    fn of(launch: &Launch) -> Refused {
+        Refused {
+            folder: launch.private.join(launch::settings::REFUSED),
+            stays: HashSet::new(),
         }
     }
 
-    /// What there is to tell since the last call, if anything: one line, its control characters
-    /// escaped.
-    pub(crate) fn untold(&mut self) -> Option<String> {
-        let found = launch::refused::read(&self.path)
-            .map_err(|e| e.to_string())
-            .transpose();
-        if found == self.told {
-            return None;
+    /// What there is to tell since the last call, the oldest first: one line each, its control
+    /// characters escaped.
+    pub(crate) fn untold(&mut self) -> Vec<String> {
+        let found = launch::refused::read(&self.folder)
+            .unwrap_or_else(|e| vec![(self.folder.clone(), Err(e))]);
+        self.stays
+            .retain(|path| found.iter().any(|(p, _)| p == path));
+        let mut lines = Vec::new();
+        for (path, record) in found {
+            if self.stays.contains(&path) {
+                continue;
+            }
+            let line = match &record {
+                Ok(Record {
+                    at, reason, what, ..
+                }) => match what {
+                    What::Run => format!(
+                        "its run was ended {}: the launcher refused what the engine sent: {reason}",
+                        ago(*at)
+                    ),
+                    What::Session => {
+                        format!("a session was not started {}: {reason}", ago(*at))
+                    }
+                },
+                Err(e) => format!("why the launcher refused a run cannot be read: {e}"),
+            };
+            lines.push(crate::one_line(line.chars()));
+            if record.is_err() || remove(&path).is_err() {
+                self.stays.insert(path);
+            }
         }
-        self.told = found;
-        let line = match self.told.as_ref()? {
-            Ok(record) => format!(
-                "its run was ended {}: the launcher refused what the engine sent: {}",
-                ago(record.at),
-                record.reason
-            ),
-            Err(e) => format!("why its last run was ended cannot be read: {e}"),
-        };
-        Some(crate::one_line(line.chars()))
+        lines
     }
 }
 
@@ -208,7 +225,7 @@ pub async fn start<T: ToolsEndpoint, E: Provision>(
     Ok(Running {
         id: bot.id.clone(),
         exit,
-        ended: EndedRuns::of(&bot.launch),
+        refused: Refused::of(&bot.launch),
     })
 }
 

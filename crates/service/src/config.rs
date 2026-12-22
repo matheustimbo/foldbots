@@ -114,7 +114,9 @@
 //! folder in `run`, no room for its descriptors or its memory, a registration of another's, an
 //! engine that cannot run it, its exit, the launcher's own checks, and the engine's refusal to
 //! register it. The engine's own paths are checked when the engine is made, and one that fails
-//! stops the node.
+//! stops the node. So does a bot's place in the engine's base folder, but for a project in the place
+//! of one of its work trees: one that is gone or broken there refuses its bot alone
+//! ([`Owner::check_base`]).
 //!
 //! A bot refused alone keeps its places: its provider from an earlier run may still be alive. So
 //! every bot's places are read and compared before anything else of a bot is judged, and every
@@ -353,24 +355,29 @@ impl Owner {
     /// a name that is not there yet too. Such a project is
     ///
     /// - exactly at `<base>/<trees.folder>/`, `trees.depth` folders down, neither above nor below;
-    /// - a folder of this user's, with no link on the way to it, whose `.git` is a file of this
-    ///   user's, as a linked work tree's is: a repository of its own there is not the engine's
-    ///   making;
+    /// - a folder of this user's whose `.git` is a file of this user's, as a linked work tree's is: a
+    ///   repository of its own there is not the engine's making;
     /// - with no mount between the base and it, at it or below it, and shown by no other mount in
     ///   the base: one could show the rest of the base there.
     ///
     /// Two bots share no work tree, as they share no place.
+    ///
+    /// A project of another place in the base, or with such a mount, may be the engine's own files:
+    /// it is an error, and the node does not start. One in a work tree's place that is not there,
+    /// or not such a folder, only its own bot can use: it comes back as that bot's refusal
+    /// ([`Config::refuse`]), and the others run.
     pub fn check_base(
         &self,
         field: &str,
         path: &Path,
         trees: WorkTrees,
-    ) -> Result<OwnerPath, String> {
+    ) -> Result<(OwnerPath, Vec<Refusal>), String> {
         let info = mountinfo().map_err(|e| format!("{field} {}: {}", path.display(), e.0))?;
         let (inside, others): (Vec<&Place>, Vec<&Place>) =
             self.places.iter().partition(|p| p.path.starts_with(path));
+        let mut refused = Vec::new();
         for place in inside {
-            work_tree(&info, path, place, trees).map_err(|why| {
+            let broken = work_tree(&info, path, place, trees).map_err(|why| {
                 format!(
                     "{field} {}: holds bot {}'s {} {}: {why}. In the engine's own folder a bot may \
                      have only a project that is one of its work trees, {}/{}{}",
@@ -383,14 +390,28 @@ impl Owner {
                     "/<name>".repeat(trees.depth)
                 )
             })?;
+            refused.extend(broken.map(|why| Refusal {
+                bot: place.bot.clone(),
+                reason: format!(
+                    "its project {} is not a work tree of the engine's: {why}",
+                    place.path.display()
+                ),
+            }));
         }
-        self.judge(field, path, OwnerKind::Folder, &others)
+        let base = self.judge(field, path, OwnerKind::Folder, &others)?;
+        Ok((base, refused))
     }
 }
 
 /// Whether `place`, at or below `base`, is a project in one of the engine's work trees
-/// ([`Owner::check_base`]), by a `mountinfo` text, or why not.
-fn work_tree(info: &[u8], base: &Path, place: &Place, trees: WorkTrees) -> Result<(), String> {
+/// ([`Owner::check_base`]), by a `mountinfo` text: an error when it is or may show another of the
+/// engine's files, and why it is no work tree when it is in the place of one.
+fn work_tree(
+    info: &[u8],
+    base: &Path,
+    place: &Place,
+    trees: WorkTrees,
+) -> Result<Option<String>, String> {
     if place.role != Role::Project {
         return Err("it is not a project".into());
     }
@@ -403,21 +424,12 @@ fn work_tree(info: &[u8], base: &Path, place: &Place, trees: WorkTrees) -> Resul
     if below.len() != trees.depth + 1 || below[0].as_os_str() != trees.folder {
         return Err("it is another folder of the engine's".into());
     }
-    let real = path.canonicalize().map_err(|e| e.to_string())?;
-    if real != *path {
-        return Err("a link is on the way to it".into());
-    }
-    let me = rustix::process::geteuid().as_raw();
-    let mine = |path: &Path| {
-        std::fs::symlink_metadata(path)
-            .map_err(|e| format!("{}: {e}", path.display()))
-            .map(|meta| (meta.uid() == me).then(|| meta.file_type()))
-    };
-    if !mine(path)?.is_some_and(|kind| kind.is_dir()) {
-        return Err("it is not a folder of this user's".into());
-    }
-    if !mine(&path.join(".git"))?.is_some_and(|kind| kind.is_file()) {
-        return Err("its .git is not a file of this user's, as a linked work tree's is".into());
+    // No link is on the way: the place is where the file's name led when it was read.
+    if let Err(e) = std::fs::symlink_metadata(path) {
+        return Ok(Some(match e.kind() {
+            std::io::ErrorKind::NotFound => "it is not there".into(),
+            _ => e.to_string(),
+        }));
     }
     let mounts = launch::mounts::points_within(info, base);
     for point in mounts.iter().filter(|point| *point != base) {
@@ -431,7 +443,20 @@ fn work_tree(info: &[u8], base: &Path, place: &Place, trees: WorkTrees) -> Resul
             ));
         }
     }
-    Ok(())
+    let me = rustix::process::geteuid().as_raw();
+    let mine = |path: &Path, kind: fn(&std::fs::FileType) -> bool| {
+        std::fs::symlink_metadata(path)
+            .is_ok_and(|meta| meta.uid() == me && kind(&meta.file_type()))
+    };
+    if !mine(path, std::fs::FileType::is_dir) {
+        return Ok(Some("it is not a folder of this user's".into()));
+    }
+    if !mine(&path.join(".git"), std::fs::FileType::is_file) {
+        return Ok(Some(
+            "its .git is not a file of this user's, as a linked work tree's is".into(),
+        ));
+    }
+    Ok(None)
 }
 
 /// The policy file, checked at load, with what it was then: every later read judges the open
@@ -684,6 +709,15 @@ struct Placed {
 }
 
 impl Config {
+    /// Takes a bot out of those that run, for a reason found after the file was read. A bot refused
+    /// already keeps its first reason.
+    pub fn refuse(&mut self, refusal: Refusal) {
+        self.bots.retain(|bot| bot.id.as_str() != refusal.bot);
+        if self.refused.iter().all(|r| r.bot != refusal.bot) {
+            self.refused.push(refusal);
+        }
+    }
+
     pub fn load(path: &Path) -> Result<Config, ConfigError> {
         let text = read_private(path)?;
         let file: File = serde_json::from_slice(&text)
