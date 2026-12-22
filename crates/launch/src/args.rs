@@ -215,10 +215,9 @@ pub fn provider(args: &[String], own: &Own) -> Result<Start, Refusal> {
             _ if takes.takes(value) && !value.bytes().any(|b| b.is_ascii_control()) => {}
             _ => return Err(refuse(Rule::WrongValue(name))),
         }
-        if dropped.in_text(value) {
-            let rule = input::Rule::DroppedCameBack;
-            return Err(refuse(Rule::Inside(name, Vec::new(), rule)));
-        }
+        dropped
+            .check(value)
+            .map_err(|rule| refuse(Rule::Inside(name, Vec::new(), rule)))?;
         out.push(arg.clone());
         if attached.is_none() {
             out.push(value.to_owned());

@@ -1081,12 +1081,14 @@ fn after(list: Value) -> Filter {
     filter
 }
 
+const CAME_BACK: &str = "it holds a credential dropped from a tool server list";
+
 fn came_back(filter: &mut Filter, message: &Value) -> bool {
     match filter.line(message.to_string().as_bytes()) {
         Ok(_) => false,
         Err(refusal) => {
             assert!(!format!("{refusal} {refusal:?} {filter:?}").contains(SECRET));
-            assert_eq!(refusal.rule, Rule::DroppedCameBack);
+            assert!(refusal.rule.to_string().starts_with(CAME_BACK), "{refusal}");
             true
         }
     }
@@ -1290,7 +1292,7 @@ fn a_dropped_credential_is_found_whatever_was_written_around_it() {
 }
 
 /// What an owner's server commonly has in its headers and variables, and a session then says.
-const ORDINARY: [(&str, &str, &str); 38] = [
+const ORDINARY: [(&str, &str, &str); 49] = [
     ("env", "GITHUB_REPOSITORY", "owner/some-project-name"),
     ("env", "GOOGLE_CLOUD_PROJECT", "my-company-production"),
     ("env", "AWS_REGION", "a-region-of-some-cloud"),
@@ -1318,6 +1320,21 @@ const ORDINARY: [(&str, &str, &str); 38] = [
         "ORIGINS",
         "https://app.a-host.example,https://www.a-host.example",
     ),
+    ("env", "NODE_OPTIONS", "--max-old-space-size=4096"),
+    ("env", "NODE_OPTIONS", "--require a-long-module-name"),
+    ("env", "JAVA_TOOL_OPTIONS", "-XX:+UseContainerSupport"),
+    ("env", "MAVEN_OPTS", "-Dsome.long.name.of.it=a-long-value"),
+    ("env", "AWS_PROFILE", "a-company-production"),
+    ("env", "GCP_PROJECT_ID", "a-company-production"),
+    ("env", "KEYCLOAK_URL", "https://login.a-host.example/x"),
+    (
+        "env",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "/home/u/.config/a-cloud/key.json",
+    ),
+    ("env", "SSH_AUTH_SOCK", "/run/user/1000/a-folder/agent"),
+    ("env", "AUTHOR_HOME", "relative/folder/of-data"),
+    ("headers", "X-Bypass", "https://a-host.example/a/b"),
     ("headers", "X-Site", "https://a-host.example/?abcdef"),
     ("headers", "X-Site", "ftp://a-host.example/abc"),
     ("env", "NOTES", "/home/u/My Documents and Notes"),
@@ -1524,6 +1541,9 @@ fn a_credential_among_the_arguments_of_a_server_is_remembered() {
         json!([custom]),
         json!(["--token", SECRET]),
         json!(["-token", SECRET, "x"]),
+        json!(["--token", "--api-key", SECRET]),
+        json!([format!("X-Api-Key:{SECRET}")]),
+        json!([format!("STORE=AccountKey={SECRET};Endpoint=h")]),
         json!([format!("--api-key={SECRET}")]),
         json!([format!("API_KEY={SECRET}")]),
         json!(["-e", format!("A_TOKEN={SECRET}")]),
@@ -1533,6 +1553,26 @@ fn a_credential_among_the_arguments_of_a_server_is_remembered() {
         json!([format!("--db={database}")]),
         json!([format!("https://a-host.example/mcp?api_key={SECRET}")]),
         json!([{"headers": {"A": SECRET}}]),
+        json!([
+            "--connection-string",
+            format!("Server=h;User Id=u;Password={SECRET}")
+        ]),
+        json!([
+            "--connection-string",
+            format!("Server=h; User Id=u; Pwd={SECRET}; x=y")
+        ]),
+        json!([format!("--db=Endpoint=sb://h/;AccountKey={SECRET}==")]),
+        json!([
+            "-e",
+            format!("STORE=BlobEndpoint=h;SharedAccessSignature={SECRET}")
+        ]),
+        json!([format!(
+            "jdbc:sqlserver://a-host:1433;user=u;password={SECRET}"
+        )]),
+        json!([
+            "-c",
+            format!("a-bridge https://app:{SECRET}@a-host.example")
+        ]),
     ] {
         for list in [
             json!({"x": {"command": "c", "args": args}}),
@@ -1563,7 +1603,14 @@ fn a_credential_among_the_arguments_of_a_server_is_remembered() {
         "Accept: application/json, text/event-stream",
         "--token",
         1,
-        "a-long-word-after-a-number"
+        "a-long-word-after-a-number",
+        "--token",
+        "x",
+        "a-long-word-after-a-value",
+        "PWD=a-long-value-of-it",
+        "SSH_AUTH_SOCK=/run/user/1000/a-folder/agent",
+        "--connection-string",
+        "Server=a-long-host-name.example;Database=a-long-database-name"
     ]);
     let mut filter = after(json!({"x": {"args": plain}}));
     let words: Vec<_> = plain
@@ -1623,12 +1670,100 @@ fn a_credential_in_an_address_is_remembered_and_the_rest_of_it_is_not() {
     for server in [
         json!({"url": "https://a:shortpassword@x/"}),
         json!({"args": ["--token", "shortpassword"]}),
+        json!({"args": ["https://a:shortpassword@x/"]}),
     ] {
         let refusal = after(json!({"x": server}))
             .line(named.to_string().as_bytes())
             .expect_err("refused");
         assert_eq!(refusal.rule, withheld("field"));
     }
+}
+
+/// Some readers of an address take these marks as any other in a password.
+#[test]
+fn a_password_with_a_mark_of_the_rest_of_an_address_is_remembered() {
+    for mark in ['#', '?'] {
+        for (before, after_it) in [("Zq9", "wRt7Lm2xVb8Ks4p"), ("Zq9wRt7Lm2xVb8Ks4p", "x")] {
+            let password = format!("{before}{mark}{after_it}");
+            let address = format!("postgres://app:{password}@db:5432/x");
+            for list in [
+                json!({"x": {"env": {"DATABASE_URL": address}}}),
+                json!({"x": {"env": [format!("DATABASE_URL={address}")]}}),
+                json!({"x": {"headers": {"X-Site": address}}}),
+                json!({"x": {"args": [address]}}),
+                json!({"x": {"url": address}}),
+            ] {
+                for text in [&address, &password] {
+                    assert!(
+                        came_back(&mut after(list.clone()), &prompt(json!(text))),
+                        "{list}"
+                    );
+                }
+            }
+        }
+    }
+    // A `/` ends what may hold a user, so nothing after it is one.
+    let plain = "https://a-long-host-name.example/@scope/a-package?by=a@b.example";
+    let list = json!({"x": {"url": plain, "env": {"API": plain}}});
+    pass(&mut after(list), &prompt(json!(plain)));
+}
+
+/// An address that is signed, or that brings a code to trade for a token, needs nothing more.
+#[test]
+fn the_signature_of_an_address_is_remembered() {
+    let signature = "Ab3dEf6hIj9lMn2pQr5tUv8x";
+    for name in [
+        "sig",
+        "code",
+        "Signature",
+        "X-Amz-Signature",
+        "X-Goog-Signature",
+    ] {
+        let address = format!("https://a-host.example/c?sv=2024&{name}={signature}&x=y");
+        for list in [
+            json!({"x": {"env": {"BLOB_SAS_URL": address}}}),
+            json!({"x": {"headers": {"X-Site": address}}}),
+            json!({"x": {"args": [address]}}),
+            json!({"x": {"url": address}}),
+        ] {
+            for text in [signature, &address] {
+                assert!(
+                    came_back(&mut after(list.clone()), &prompt(json!(text))),
+                    "{list}"
+                );
+            }
+        }
+    }
+    let plain = "https://a-host.example/c?design=a-long-word-of-it&postcode=a-long-word-of-it";
+    let list = json!({"x": {"env": {"API": plain}}});
+    pass(&mut after(list), &prompt(json!(plain)));
+}
+
+/// No name says that an address of its own has no credential in it.
+#[test]
+fn a_credential_in_an_address_is_remembered_under_any_name() {
+    let user = format!("https://app:{SECRET}@a-host.example/x");
+    let parameter = format!("https://a-host.example/x?a=b&token={SECRET}");
+    for address in [&user, &parameter] {
+        for list in [
+            json!({"x": {"headers": {"Referer": address}}}),
+            json!({"x": {"headers": {"Origin": format!("see {address}")}}}),
+            json!({"x": {"headers": [{"name": "Referer", "value": address}]}}),
+            json!({"x": {"env": {"REGISTRY_PATH": address}}}),
+            json!({"x": {"env": {"HOME": format!("https://b.example,{address}")}}}),
+            json!({"x": {"env": [format!("REGISTRY_PATH={address}")]}}),
+            json!({"x": {"env": {"NOTES": format!("/a/path {address}")}}}),
+            json!({"x": {"env": {"NODE_OPTIONS": format!("--proxy={address}")}}}),
+        ] {
+            assert!(
+                came_back(&mut after(list.clone()), &prompt(json!(SECRET))),
+                "{list}"
+            );
+        }
+    }
+    let plain = "https://a-long-host-name.example/x?a=b";
+    let list = json!({"x": {"headers": {"Referer": plain}, "env": {"A_PATH": plain}}});
+    pass(&mut after(list), &prompt(json!(plain)));
 }
 
 /// What comes back is the credential alone, without what stood around it in its field.
@@ -1720,7 +1855,10 @@ fn a_field_named_for_a_secret_has_no_ordinary_value() {
         "webhook",
         "dsn",
     ] {
-        for name in [format!("A_{}_B", word.to_uppercase()), format!("x{word}")] {
+        for name in [
+            format!("A_{}_B", word.to_uppercase()),
+            format!("x{}{}", word[..1].to_uppercase(), &word[1..]),
+        ] {
             for (key, value) in [
                 ("env", "/home/u/projects"),
                 ("env", "http://localhost:3000"),
@@ -1829,7 +1967,7 @@ fn the_search_takes_no_longer_for_values_made_to_slow_it() {
     let took = |filter: &Filter| {
         let once = || {
             let started = std::time::Instant::now();
-            assert!(!filter.dropped.in_text(&text));
+            assert!(filter.dropped.check(&text).is_ok());
             started.elapsed()
         };
         once();
@@ -1881,7 +2019,211 @@ fn a_list_is_made_ready_once() {
     assert_eq!(one_more.expect_err("refused").rule, Rule::TooManyDropped);
 }
 
+/// A name is one of a secret by its words, however they are joined.
+#[test]
+fn a_secret_is_told_by_the_words_of_a_name() {
+    // An address that would be ordinary, so that the name alone decides.
+    let value = "http://localhost:3000/a";
+    let remembers = |name: &str| {
+        let list = json!({"x": {"env": {name: value}}});
+        came_back(&mut after(list), &prompt(json!(value)))
+    };
+    for name in [
+        // Of the recorded sessions and of what was found before.
+        "LAB_KEY",
+        "Authorization",
+        "Proxy-Authorization",
+        "API_KEY",
+        "api_key",
+        "apiKey",
+        "X-Api-Key",
+        "access_token",
+        "clientSecret",
+        "A_TOKEN_PATH",
+        "SLACK_WEBHOOK_URL",
+        "SENTRY_DSN",
+        "Set-Cookie",
+        // Each other form of a word.
+        "APIKEY",
+        "APIKEYS",
+        "APITOKEN",
+        "SSH_KEYS",
+        "accesskey",
+        "secretkey",
+        "privatekey",
+        "TOKENS",
+        "authtoken",
+        "accesstoken",
+        "SECRETS",
+        "clientsecret",
+        "DB_PASS",
+        "DBPassword",
+        "PGPASSWORD",
+        "SSHPASS",
+        "PASSWORDS",
+        "MYSQL_PASSWD",
+        "GPG_PASSPHRASE",
+        "OAUTH2_CLIENT",
+        "authentication",
+        "COOKIES",
+        "AWS_CREDENTIALS",
+        "CREDS",
+        "WEBHOOKS",
+        // A number at the end of a word, and capitals that run into the next one.
+        "TOKEN2",
+        "API_KEY_1",
+        "HTTPToken",
+        "AWSAccessKeyId",
+    ] {
+        assert!(remembers(name), "{name}");
+    }
+    for name in [
+        "BYPASS_CACHE",
+        "bypassCache",
+        "COMPASS_URL",
+        "AUTHOR",
+        "AUTHORITY_URL",
+        "KEYCLOAK_URL",
+        "KEYBOARD",
+        "MONKEY",
+        "TOKENIZER",
+        "SECRETARY",
+        "PASSENGER",
+    ] {
+        assert!(!remembers(name), "{name}");
+    }
+}
+
+/// These options take no credential, so what follows one is as any other argument.
+#[test]
+fn an_option_that_only_sounds_like_a_secret_takes_none() {
+    for args in [
+        json!(["--no-auth", "@scope/a-long-package"]),
+        json!(["--bypass-cache", "/a/path/of-some-length"]),
+        json!(["--author", "A-Long-Name Surname"]),
+    ] {
+        let said = args[1].clone();
+        pass(&mut after(json!({"x": {"args": args}})), &prompt(said));
+    }
+    // One of these is no name of a path that holds a credential unless its value is one.
+    for name in ["GOOGLE_APPLICATION_CREDENTIALS", "SSH_AUTH_SOCK"] {
+        for value in [
+            SECRET.to_owned(),
+            format!(r#"{{"private_key": "{SECRET}"}}"#),
+        ] {
+            let list = json!({"x": {"env": {name: value}}});
+            assert!(came_back(&mut after(list), &prompt(json!(SECRET))));
+        }
+    }
+    // What such options hold is judged as arguments are.
+    for value in [
+        format!("--a-token={SECRET}"),
+        format!("--token {SECRET}"),
+        format!("-Dstore.keyStorePassword={SECRET} -Dx=y"),
+        format!("--max-old-space-size=4096 --token {SECRET}"),
+    ] {
+        for list in [
+            json!({"x": {"env": {"JAVA_TOOL_OPTIONS": value}}}),
+            json!({"x": {"env": [format!("JAVA_TOOL_OPTIONS={value}")]}}),
+        ] {
+            assert!(came_back(&mut after(list), &prompt(json!(SECRET))));
+        }
+    }
+    // Not each item of an array, nor under a secret's name, nor in a header.
+    for list in [
+        json!({"x": {"env": {"NODE_OPTIONS": [SECRET]}}}),
+        json!({"x": {"env": {"AUTH_OPTIONS": SECRET}}}),
+        json!({"x": {"headers": {"A_OPTIONS": SECRET}}}),
+    ] {
+        assert!(came_back(&mut after(list), &prompt(json!(SECRET))));
+    }
+}
+
 // The reason.
+
+/// The owner has to find what ended the session, and is told no part of the value.
+#[test]
+fn a_refusal_says_where_the_credential_was_dropped_from() {
+    let bearer = format!("Bearer {SECRET}");
+    let long = "a".repeat(41);
+    for (list, told) in [
+        (
+            json!({"a server": {"env": {"A_KEY": SECRET}}}),
+            ": list `env`, server `a server`, field `A_KEY`",
+        ),
+        (
+            json!({"x": {"headers": {"Authorization": bearer}}}),
+            ": list `headers`, server `x`, field `Authorization`",
+        ),
+        (
+            json!({"x": {"headers": [{"name": "A-B", "value": bearer}]}}),
+            // The name is a string of the list too.
+            ": list `headers`, server `x`",
+        ),
+        (
+            json!({"x": {"oauth": {"clientSecret": SECRET}}}),
+            ": list `oauth`, server `x`, field `clientSecret`",
+        ),
+        (
+            json!({"x": {"args": ["--token", SECRET]}}),
+            ": list `args`, server `x`, field `--token`",
+        ),
+        (
+            json!({"x": {"args": ["--header", format!("A-B: {SECRET}")]}}),
+            ": list `args`, server `x`, field `A-B`",
+        ),
+        (
+            json!({"x": {"url": format!("https://{SECRET}@h/")}}),
+            ": list `url`, server `x`",
+        ),
+        (
+            json!({"x": {"env": {"K": {"deeper": SECRET}}}}),
+            ": list `env`, server `x`, field `K`",
+        ),
+        // Of the one that came back, among others.
+        (
+            json!({"x": {"env": {"A": "made-up-value-one", "B": "made-up-value-two", "K": SECRET,
+                "C": "made-up-value-ten"}}}),
+            ": list `env`, server `x`, field `K`",
+        ),
+        // A name that is long, or not plain, or shows some of a value, is left out.
+        (json!({&long: {"env": {&long: SECRET}}}), ": list `env`"),
+        (
+            json!({&long[1..]: {"env": {"é": SECRET}}}),
+            &format!(": list `env`, server `{}`", &long[1..]),
+        ),
+        (json!({"a\nb": {"env": {"a`b": SECRET}}}), ": list `env`"),
+        (json!({"": {"env": {"": SECRET}}}), ": list `env`"),
+        (
+            json!({SECRET: {"env": {&SECRET[..9]: SECRET}}}),
+            ": list `env`",
+        ),
+        (
+            json!({"x": {"env": {"K": SECRET, "shortpassword": "Bearer shortpassword"}},
+                "shortpass": {}}),
+            ": list `env`, server `x`, field `K`",
+        ),
+        (
+            json!({"shortpass": {"env": {"my_shortpassword": SECRET, "K": "shortpassword"}}}),
+            ": list `env`",
+        ),
+        // The whole item is a value, and its start may be one as well.
+        (
+            json!({"x": {"env": [format!("{SECRET}==")]}}),
+            ": list `env`, server `x`",
+        ),
+    ] {
+        let refusal = after(list.clone())
+            .line(
+                prompt(json!(format!("use {SECRET}")))
+                    .to_string()
+                    .as_bytes(),
+            )
+            .expect_err("refused");
+        assert_eq!(refusal.rule.to_string(), format!("{CAME_BACK}{told}"));
+        assert!(!format!("{refusal:?}").contains(&SECRET[..8]), "{list}");
+    }
+}
 
 #[test]
 fn a_refusal_says_where_and_which_rule() {

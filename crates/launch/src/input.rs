@@ -23,12 +23,15 @@
 //! - **Bounded.** 34 MiB for a `user` line and 1 MiB for any other or for the first; 32 levels and
 //!   200,000 values. All are judged over the bytes before anything is built. What goes out takes
 //!   at most twice [`LONGEST_LINE`]: a line break of three bytes is written in six. The most
-//!   memory a session was measured to take, its line included, is 155 MiB, and
-//!   `tests/input_memory.rs` holds it under 176 MiB.
+//!   memory a filter was measured to take, its line included, is 155 MiB, and
+//!   `tests/input_memory.rs` holds it under 176 MiB. That is for each provider process: two at
+//!   once may take twice that.
 //! - **A refusal holds no value.** It has the line's number, the place in the table's own words,
 //!   and the rule. A name the table lacks is given only when it is at most 40 letters or `_`,
 //!   holds no string read from a dropped server list, shares no 8 bytes in a row with one, and
-//!   is no part of one, unless it is a part of three letters or fewer.
+//!   is no part of one, unless it is a part of three letters or fewer. For a credential that came
+//!   back it says which list it was dropped from, and the names of the server and the field, each
+//!   held to the same rule but for its letters: see [`Origin`].
 //!
 //! A number in a tool's input keeps its value for a reader of doubles, which the provider is:
 //! serde_json's `float_roundtrip` reads every number to the nearest double, and an integer of up
@@ -51,6 +54,8 @@ use serde_json::Value;
 
 use dropped::Dropped;
 use shape::Writer;
+
+pub use dropped::{MOST_BYTES, MOST_VALUES};
 
 pub(crate) mod dropped;
 pub(crate) mod json;
@@ -200,8 +205,8 @@ pub enum Rule {
     WrongValue,
     BeforeInitialize,
     InitializedTwice,
-    /// A text holds a value that was dropped from a server list.
-    DroppedCameBack,
+    /// A text holds a value that was dropped from a server list, and where it was there.
+    DroppedCameBack(Origin),
     /// More dropped values, or more lists with new ones, than the filter remembers.
     TooManyDropped,
     /// The filter could not write what passed. No input is known to cause it.
@@ -221,14 +226,75 @@ impl fmt::Display for Rule {
             Rule::WrongValue => f.write_str("not a value this place takes"),
             Rule::BeforeInitialize => f.write_str("it came before `initialize`"),
             Rule::InitializedTwice => f.write_str("a second `initialize`"),
-            Rule::DroppedCameBack => {
-                f.write_str("it holds a credential dropped from a tool server list")
+            Rule::DroppedCameBack(origin) => {
+                write!(f, "it holds a credential dropped from a tool server list: {origin}")
             }
             Rule::TooManyDropped => {
                 f.write_str("the tool server lists bring more credentials, or bring new ones more often, than can be remembered")
             }
             Rule::NotWritten => f.write_str("the filter could not write it"),
         }
+    }
+}
+
+/// Where in a server list a credential was dropped, for the owner to find it. The two names are
+/// the owner's, but nothing holds the engine to that: each is given only when it is 1 to 40 bytes
+/// of printable ASCII with no `` ` ``, and shows nothing of a dropped value as a [`Name`] would.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    /// `env`, `headers`, `oauth`, `args` or `url`.
+    pub list: &'static str,
+    server: Option<String>,
+    field: Option<String>,
+}
+
+impl Origin {
+    pub(crate) fn new(list: &'static str, server: &str, field: &str) -> Origin {
+        let plain = |name: &str| {
+            let plain = (1..=40).contains(&name.len())
+                && name
+                    .bytes()
+                    .all(|b| (b' '..=b'~').contains(&b) && b != b'`');
+            plain.then(|| name.to_owned())
+        };
+        Origin {
+            list,
+            server: plain(server),
+            field: plain(field),
+        }
+    }
+
+    /// Without the names that show some of what was dropped, up to now.
+    pub(crate) fn without_dropped(self, dropped: &Dropped) -> Origin {
+        let shows_none = |name: &String| !dropped.shown_by(name);
+        Origin {
+            server: self.server.filter(shows_none),
+            field: self.field.filter(shows_none),
+            ..self
+        }
+    }
+
+    /// The server's name, or nothing when it was withheld.
+    pub fn server(&self) -> Option<&str> {
+        self.server.as_deref()
+    }
+
+    /// The name of the header, the variable, the key or the option, or nothing when it was
+    /// withheld or there is none.
+    pub fn field(&self) -> Option<&str> {
+        self.field.as_deref()
+    }
+}
+
+impl fmt::Display for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "list `{}`", self.list)?;
+        for (what, name) in [("server", self.server()), ("field", self.field())] {
+            if let Some(name) = name {
+                write!(f, ", {what} `{name}`")?;
+            }
+        }
+        Ok(())
     }
 }
 

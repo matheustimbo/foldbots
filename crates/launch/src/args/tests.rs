@@ -177,10 +177,26 @@ fn an_attached_value_is_the_only_one() {
     }
 }
 
+const CAME_BACK: &str = "it holds a credential dropped from a tool server list";
+
+/// The owner is told where to look when a start is refused.
+#[test]
+fn a_refused_start_says_where_the_credential_was_dropped_from() {
+    let servers = json!({"mcpServers": {"x": {"env": {"A_KEY": SECRET}}}}).to_string();
+    let args = list(&[&LINES[..], &["--mcp-config", &servers, "--model", SECRET]].concat());
+    let refusal = provider(&args, &own()).expect_err("refused").to_string();
+    let told = format!("--model: {CAME_BACK}: list `env`, server `x`, field `A_KEY`");
+    assert!(refusal.ends_with(&told), "{refusal}");
+}
+
 #[test]
 fn a_credential_of_a_dropped_server_list_comes_back_in_no_argument() {
-    let came_back =
-        |name: &'static str, path| Rule::Inside(name, path, input::Rule::DroppedCameBack);
+    // Which option it is in and where, once the rule is told.
+    let place = |rule: Rule| match rule {
+        Rule::Inside(name, path, rule) if rule.to_string().starts_with(CAME_BACK) => (name, path),
+        rule => panic!("{rule:?}"),
+    };
+    let came_back = |name: &'static str, path: Vec<&'static str>| (name, path);
     let sent = config(&format!("Bearer {SECRET}"));
     let folder = format!("/{SECRET}");
     let skill = json!({"skillOverrides": {SECRET: "off"}}).to_string();
@@ -204,8 +220,8 @@ fn a_credential_of_a_dropped_server_list_comes_back_in_no_argument() {
             &["--mcp-config", "{}", &sent],
             &[&attached],
         ] {
-            assert_eq!(refused(&[list, &argument].concat()), rule);
-            assert_eq!(refused(&[&argument, list].concat()), rule);
+            assert_eq!(place(refused(&[list, &argument].concat())), rule);
+            assert_eq!(place(refused(&[&argument, list].concat())), rule);
         }
     }
     // Below the configuration's own keys, in the values of a second option, and after one attached.
@@ -217,7 +233,7 @@ fn a_credential_of_a_dropped_server_list_comes_back_in_no_argument() {
         &["--mcp-config", "x", &attached],
     ] {
         assert_eq!(
-            refused(&[list, &["--model", SECRET]].concat()),
+            place(refused(&[list, &["--model", SECRET]].concat())),
             came_back("--model", vec![])
         );
     }
@@ -245,7 +261,7 @@ fn the_input_filter_knows_the_credentials_the_arguments_held() {
         input.line(start.to_string().as_bytes())
     };
     let came_back = lines(&["--mcp-config", &config(SECRET)]).expect_err("refused");
-    assert_eq!(came_back.rule, input::Rule::DroppedCameBack);
+    assert!(came_back.rule.to_string().starts_with(CAME_BACK));
     // Of a file nothing is known but its path.
     for file in ["/etc/servers.json", "servers.json"] {
         lines(&["--mcp-config", file]).expect("passes");

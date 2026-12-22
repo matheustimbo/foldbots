@@ -4,7 +4,7 @@
 
 use std::process::{Child, Command, Stdio};
 
-use launch::input::{Filter, LONGEST_LINE};
+use launch::input::{Filter, LONGEST_LINE, MOST_BYTES, MOST_VALUES};
 
 const MIB: usize = 1 << 20;
 
@@ -98,6 +98,14 @@ fn credentials(values: usize, long: usize) -> Vec<String> {
         .collect()
 }
 
+/// Credentials that fill both bounds.
+fn most() -> Vec<String> {
+    credentials(MOST_VALUES, MOST_BYTES / MOST_VALUES)
+}
+
+/// The most that all that is remembered, and what finds it, may take.
+const FOUND: usize = 23 * MIB;
+
 const ROOM: usize = LONGEST_LINE - 200;
 
 /// A name, the lines, whether they pass, and the most memory they may take besides themselves.
@@ -159,35 +167,61 @@ const CASES: &[Case] = &[
     ),
     // Refused at the bound, with nothing built that finds them.
     (
-        "1,000 credentials of 1,024 bytes",
-        || vec![servers(&credentials(1000, 1024))],
+        "one byte more than is remembered",
+        || {
+            let mut all = most();
+            all[0].push('x');
+            vec![servers(&all)]
+        },
         false,
         8 * MIB,
     ),
-    // As many credentials as are remembered, and what finds them.
     (
-        "1,024 credentials of 256 bytes",
-        || vec![servers(&credentials(1024, 256))],
+        "one value more than is remembered",
+        || vec![servers(&credentials(MOST_VALUES + 1, 16))],
+        false,
+        8 * MIB,
+    ),
+    // As many credentials and bytes of them as are remembered, and what finds them.
+    (
+        "all that is remembered",
+        || vec![servers(&most())],
         true,
-        23 * MIB,
+        FOUND,
+    ),
+    // As many of the length that fills both bounds today. When one bound alone is raised, the
+    // other refuses one of these.
+    (
+        "as many values, of 256 bytes",
+        || vec![servers(&credentials(MOST_VALUES, 256))],
+        true,
+        FOUND,
+    ),
+    (
+        "as many bytes, in values of 256",
+        || vec![servers(&credentials(MOST_BYTES / 256, 256))],
+        true,
+        FOUND,
     ),
     // What found the first ones is gone before what finds them all is built.
     (
-        "1,023 credentials and then one",
+        "all but one, and then one",
         || {
-            let all = credentials(1024, 256);
-            vec![servers(&all[..1023]), servers(&all[1023..])]
+            let all = most();
+            let (last, first) = all.split_last().expect("some");
+            vec![servers(first), servers(std::slice::from_ref(last))]
         },
         true,
-        23 * MIB,
+        FOUND,
     ),
     (
-        "1,023 credentials, one, and 34 MiB of U+2028",
+        "all but one, one, and 34 MiB of U+2028",
         || {
-            let all = credentials(1024, 256);
+            let all = most();
+            let (last, first) = all.split_last().expect("some");
             vec![
-                servers(&all[..1023]),
-                servers(&all[1023..]),
+                servers(first),
+                servers(std::slice::from_ref(last)),
                 long_prompt("\u{2028}"),
             ]
         },

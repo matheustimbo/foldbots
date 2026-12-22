@@ -295,7 +295,7 @@ fn rounds(seed: u64, rows: &[Value], words: &[String], allowed: &BTreeSet<String
             Err(refusal) => {
                 reached.refused += 1;
                 reached.came_back +=
-                    usize::from(refusal.rule == crate::input::Rule::DroppedCameBack);
+                    usize::from(refusal.rule.to_string().starts_with(super::CAME_BACK));
                 let reason = format!("{refusal} {refusal:?}");
                 assert!(!reason.contains("LAB-"), "round {round}: {reason}");
             }

@@ -89,9 +89,7 @@ impl<'d> Writer<'d> {
                 if text.len() > *most {
                     return Err(Rule::TooLarge);
                 }
-                if self.dropped.in_text(text) {
-                    return Err(Rule::DroppedCameBack);
-                }
+                self.dropped.check(text)?;
                 json::write(&mut self.out, text)
             }
             (Shape::Word(words), Value::String(text)) if words.contains(&text.as_str()) => {
@@ -115,9 +113,7 @@ impl<'d> Writer<'d> {
                 json::write(&mut self.out, text)
             }
             (Shape::Free(most), Value::Object(_)) => {
-                if self.dropped.in_value(value) {
-                    return Err(Rule::DroppedCameBack);
-                }
+                self.dropped.check_value(value)?;
                 let before = self.out.len();
                 json::write(&mut self.out, value)?;
                 if self.out.len() - before > *most {
@@ -190,9 +186,7 @@ impl<'d> Writer<'d> {
             if !is_plain(name) {
                 return Err(Rule::WrongValue);
             }
-            if self.dropped.in_text(name) {
-                return Err(Rule::DroppedCameBack);
-            }
+            self.dropped.check(name)?;
             self.key(&mut empty, name)?;
             self.write(shape, value)?;
         }
@@ -230,9 +224,7 @@ impl<'d> Writer<'d> {
             self.path.push(name);
             if let Shape::Dropped = shape {
                 // It goes nowhere, but a credential in it says this engine writes it into text.
-                if self.dropped.in_value(value) {
-                    return Err(Rule::DroppedCameBack);
-                }
+                self.dropped.check_value(value)?;
             } else {
                 self.key(&mut empty, name)?;
                 self.write(shape, value)?;
