@@ -1,5 +1,6 @@
-//! The owner's devices on the wire: what lets one in never reaches a formatted string, each secret
-//! has one exact length, and the whole list fits an older reader.
+//! The owner's devices on the wire: what lets one in never reaches a formatted string, and neither
+//! does what lets a client approve. Each secret of a device has one exact length, and the whole list
+//! fits an older reader.
 
 use client_contract::*;
 use serde_json::{Value, json};
@@ -14,10 +15,15 @@ fn token() -> String {
 fn key() -> String {
     "J".repeat(CLIENT_KEY_MIN)
 }
+fn approval() -> String {
+    "X".repeat(bounds::APPROVAL_TOKEN_MIN)
+}
 
 /// No run of a secret's letter, which no word of a type or of an error holds.
 fn shows_a_secret(text: &str) -> bool {
-    ["QQ", "ZZ", "JJ"].iter().any(|run| text.contains(run))
+    ["QQ", "ZZ", "JJ", "XX"]
+        .iter()
+        .any(|run| text.contains(run))
 }
 
 fn link_made(code: &Value) -> Value {
@@ -63,11 +69,76 @@ fn a_secret_that_lets_a_device_in_never_reaches_a_formatted_string() {
     }
 }
 
+fn request_read(token: &Value) -> Value {
+    json!({
+        "commandId": "cmd_read",
+        "at": "2026-12-22T10:00:00Z",
+        "reply": {
+            "type": "requestRead",
+            "request": {
+                "requestId": "req_1",
+                "botId": "bot_1",
+                "channelId": "ch_1",
+                "openedAt": "2026-12-22T10:00:00Z",
+                "machine": "torre",
+                "title": "May an app act for you?",
+                "summary": "May I push the fix?",
+                "reason": null,
+                "approvals": ["approveOnce"],
+                "refusals": ["deny"],
+                "detail": { "kind": "appPermission", "app": "Monitor", "action": "Read" },
+            },
+            "approvalToken": token,
+        },
+    })
+}
+
+/// The three answers that carry an approval token.
+fn approving(token: &Value) -> [Value; 3] {
+    [
+        json!({ "answer": "approveOnce", "approvalToken": token }),
+        json!({ "answer": "approveForSession", "approvalToken": token }),
+        json!({ "answer": "reply", "approvalToken": token, "replies": [{ "chosen": ["Bug"] }] }),
+    ]
+    .map(|reply| {
+        let command = json!({ "type": "answerBotRequest", "requestId": "req_1", "reply": reply });
+        json!({ "commandId": "cmd_answer", "command": command })
+    })
+}
+
+#[test]
+fn a_token_that_lets_a_client_approve_never_reaches_a_formatted_string() {
+    let read = ReplyEnvelope::from_text(&request_read(&json!(approval())).to_string());
+    let read = read.expect("a request");
+    let Reply::RequestRead(whole) = &read.reply else {
+        panic!("not a requestRead");
+    };
+    assert_eq!(whole.approval_token.0.len(), bounds::APPROVAL_TOKEN_MIN);
+    let mut written = vec![
+        format!("{:?}", ApprovalToken(approval())),
+        format!("{read:?}"),
+        format!("{read:#?}"),
+        format!("{:?}", ServiceFrame::Reply(read)),
+    ];
+    for command in approving(&json!(approval())) {
+        let command = CommandEnvelope::from_text(&command.to_string()).expect("an answer");
+        // The token is there to hide, and still goes onto the wire whole.
+        let wire = serde_json::to_string(&command).expect("JSON");
+        assert!(wire.contains(&approval()), "an answer lost its token");
+        written.push(format!("{command:?}"));
+        written.push(format!("{command:#?}"));
+    }
+    for (i, text) in written.iter().enumerate() {
+        assert!(!shows_a_secret(text), "string {i} shows the token");
+        assert!(text.contains("[redacted]"), "{i}: {text}");
+    }
+}
+
 /// A decoder's error goes to logs. It names the rule, never the text it found, wherever a secret
 /// stands: in its own field, in the place of something else, or as the tag of a union.
 #[test]
 fn no_error_of_a_decoder_quotes_a_secret() {
-    let (code, token, key) = (code(), token(), key());
+    let (code, token, key, approval) = (code(), token(), key(), approval());
     let bad = [
         // Off the shape, too short, too long.
         json!(format!("{}.", &code[1..])),
@@ -99,9 +170,36 @@ fn no_error_of_a_decoder_quotes_a_secret() {
     errors.push(PairAnswer::from_text(&json!(token).to_string()).err());
     errors.push(PairAnswer::from_text(&json!({ "clientId": [token] }).to_string()).err());
     errors.push(EntryRefused::from_text(&json!(token).to_string()).err());
+    // An approval token off its shape, too short, too long, or of another type.
+    for value in [
+        json!(format!("{approval}.")),
+        json!(approval[1..]),
+        json!(approval.repeat(bounds::APPROVAL_TOKEN_MAX)),
+        json!([approval]),
+        json!({ "token": approval }),
+    ] {
+        errors.push(ReplyEnvelope::from_text(&request_read(&value).to_string()).err());
+        errors.push(ServiceFrame::from_text(&request_read(&value).to_string()).err());
+        for command in approving(&value) {
+            errors.push(CommandEnvelope::from_text(&command.to_string()).err());
+        }
+    }
+    // And one where the answer, or the whole command, belongs.
+    for command in [
+        json!(approval),
+        json!({ "type": "answerBotRequest", "requestId": "req_1", "reply": approval }),
+        json!({ "type": "answerBotRequest", "requestId": [approval], "reply": { "answer": "deny" } }),
+    ] {
+        let command = json!({ "commandId": "cmd_answer", "command": command });
+        errors.push(CommandEnvelope::from_text(&command.to_string()).err());
+    }
     // In a frame: in the place of a list, a boolean, a number, an object, a `seq`, or a tag, alone
     // and beside a quote that would end the text early.
-    for secret in [code.clone(), format!("\"{code}\\\" {code}")] {
+    for secret in [
+        code.clone(),
+        approval.clone(),
+        format!("\"{code}\\\" {code}"),
+    ] {
         let heavy = json!({ "type": secret, "more": "x".repeat(bounds::FRAME_BYTES_MAX / 4) });
         for event in [
             json!({ "type": "devicesChanged", "devices": secret }),
@@ -191,7 +289,16 @@ fn a_secret_stands_only_where_the_contract_says() {
         holders(&schema, "ClientKey"),
         ["PairRequest.key", "SessionRequest.key"]
     );
-    // And what holds one is itself only a reply, or a body.
+    assert_eq!(
+        holders(&schema, "ApprovalToken"),
+        [
+            "OnceApproval.approvalToken",
+            "SessionApproval.approvalToken",
+            "Replies.approvalToken",
+            "RequestRead.approvalToken",
+        ]
+    );
+    // And what holds one of a device's is itself only a reply, or a body.
     assert_eq!(holders(&schema, "DeviceLinkMade"), ["Reply"]);
     for body in ["PairRequest", "SessionRequest", "PairAnswer"] {
         assert_eq!(holders(&schema, body), [""; 0], "{body}");

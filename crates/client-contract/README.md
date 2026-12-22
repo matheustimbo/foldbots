@@ -102,7 +102,7 @@ A device is authorised by a link that works once: `<address>/pair#<code>`. The c
 - A device not used for 90 days is forgotten, and `/session` says `deviceExpired`. That is no removal: see `addedBy` in [The stream](#the-stream).
 
 - A code is exactly 22 characters of base64url (16 random bytes), and a token exactly 43 (32 random bytes). A decoder refuses another length.
-- `DeviceLinkCode`, `DeviceToken`, and `ClientKey` have a `Debug` that shows nothing of them, and so does a union member the build does not know. No error of a `from_text` in Rust shows a text it found (`tests/devices.rs`). What that does not cover: a secret written in a field of text (a device's name, say), in an id (`commandId`, `clientId`, `linkId`), in `approvalToken`, or as an unknown value of an enum is that field's own value, and `Debug` shows it. In TypeScript and Dart they are strings at run time: a client does not print them, nor an object that holds one.
+- `DeviceLinkCode`, `DeviceToken`, `ClientKey`, and `ApprovalToken` have a `Debug` that shows nothing of them, and so does a union member the build does not know. No error of a `from_text` in Rust shows a text it found (`tests/devices.rs`). What that does not cover: a secret written in a field of text (a device's name, say), in an id (`commandId`, `clientId`, `linkId`), or as an unknown value of an enum is that field's own value, and `Debug` shows it. In TypeScript and Dart they are strings at run time: a client does not print them, nor an object that holds one.
 
 ### The stream
 
