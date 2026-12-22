@@ -129,6 +129,11 @@ impl Transport {
         }
     }
 
+    /// Whether calls still go out: false once the socket closed.
+    pub(crate) fn is_open(&self) -> bool {
+        !self.commands.is_closed()
+    }
+
     /// Interrupted unary calls whose `Exit` never came within the grace, since the connection
     /// opened.
     pub(crate) fn unanswered_interrupts(&self) -> u64 {

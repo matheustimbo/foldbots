@@ -2,7 +2,7 @@
 //! adapter reads of each, what T3 Code tells the provider, and what a restart leaves.
 
 mod reader;
-mod stage;
+pub(super) mod stage;
 
 use serde_json::Value;
 use stage::*;
@@ -12,13 +12,13 @@ use t3_adapter::turn::{FailureClass, RunStatus, ToolAction, TurnChange};
 
 use super::*;
 
-fn command(line: &str) -> Value {
+pub(super) fn command(line: &str) -> Value {
     json!({ "command": line, "description": "lab" })
 }
 
 /// A turn that uses one tool, with the provider's request for it. `more` is what else that
 /// request holds.
-fn one_tool(id: &str, tool: &str, input: &Value, more: Value) -> Vec<String> {
+pub(super) fn one_tool(id: &str, tool: &str, input: &Value, more: Value) -> Vec<String> {
     vec![
         uses(id, tool, input),
         asks(id, tool, input, more),
@@ -453,7 +453,7 @@ async fn a_request_can_name_another_command_than_the_tools_item() {
     .await;
 }
 
-fn questions() -> Value {
+pub(super) fn questions() -> Value {
     json!({ "questions": [
         {
             "question": "Which color?", "header": "Color", "multiSelect": false,

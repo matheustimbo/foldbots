@@ -1769,6 +1769,8 @@ version = "0.0.0"
 dependencies = [
  "broker",
  "bytes",
+ "central",
+ "client-contract",
  "futures-util",
  "http",
  "node",
@@ -1777,6 +1779,7 @@ dependencies = [
  "serde",
  "serde_json",
  "service",
+ "sha2",
  "tempfile",
  "thiserror",
  "tokio",

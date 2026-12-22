@@ -427,8 +427,9 @@ hold back nothing there but what is listed below. The confinement the bot runs i
     not read. (`a_plan_is_refused_unasked`)
 - `thread.runtime-mode.set` is refused while a turn runs. The mode stays with the thread for all
   later turns, and making the thread again does not change it: under the same command id T3 Code
-  answers with the first receipt, and under another it refuses. The adapter does not read a thread's
-  mode. (`a_mode_stays_through_a_running_turn_and_a_repeated_create`)
+  answers with the first receipt, and under another it refuses. `foldbots-server` reads it
+  from the thread's summary before each message, and sets it when it is another.
+  (`a_mode_stays_through_a_running_turn_and_a_repeated_create`)
 
 ### A new subscription
 
@@ -458,8 +459,10 @@ hold back nothing there but what is listed below. The confinement the bot runs i
   names the cut one, while the setting `continueThreadsAfterServerUpdate` is on. It is on by
   default. A turn the provider had not begun does not go on (read in the source).
 - A message that was queued stays `queued` with `queueHeld: true`, whatever that setting says, and
-  also once the turn that went on has ended. The owner's next message is answered first, and lets
-  the held one go after it.
+  also once the turn that went on has ended. The owner's next message lets it go. With no turn under
+  way that message is answered first, and the held one after it. While the cut turn goes on it is
+  queued behind the held one, which is then answered first.
+  (`a_conversation_goes_on_after_t3_code_was_killed`, and read in the source)
 - T3 Code resumes Claude Code's session only when it finds the session's transcript in the
   provider's home. The stand-in keeps none, so T3 Code began a new session and wrote the old
   conversation into its first prompt.
@@ -482,3 +485,22 @@ Checked against stable 0.1.17 only (`engine_contract` in `tests/contract.rs`).
   lab with no provider; the thread holds the prompt as its user message. The run it starts has
   no provider binary to run, so nothing past the stored message is checked.
   (`a_launch_creates_the_thread_and_its_first_message`)
+
+## The central service's engine
+
+What `foldbots-server` relies on, checked against stable 0.1.17 only, with a confined stand-in for
+Claude Code (`talk` in `tests/contract.rs`).
+
+- `GET /api/auth/session` with the session as a bearer token lists its `scopes`.
+- `GET /api/projects` lists every project with its folder as `workspaceRoot`. T3 Code takes one
+  project for a folder, so the bot's thread goes into the one the owner made.
+- `modelSelection` on `message.dispatch` picks the instance that answers, whatever the thread's own
+  selection is.
+- Claude Code's session ends after two idle minutes. The next message starts another process, and is
+  answered. (`a_message_after_a_long_pause_is_answered`)
+- A command T3 Code refuses for a reason that passes, such as `Active run … has no provider thread
+  for queued dispatch`, is refused under its id for ever after (read in the source). So the
+  connector sends it again under the next id of a chain, which it makes the same way each time.
+- A provider that is under way does not end with `foldbots-node`. Its turn goes on, and fails only
+  if it needs the model, whose way out the node service holds. The suite's stand-in calls none.
+  (`a_conversation_goes_on_after_the_node_service_was_killed`)

@@ -271,7 +271,7 @@ impl Provision for T3Engine {
 }
 
 /// What is known of the version a server says it is.
-fn known(environment: &EnvironmentDescriptor) -> EngineVersion {
+pub(crate) fn known(environment: &EnvironmentDescriptor) -> EngineVersion {
     let version = environment.server_version.clone();
     let protocol = environment.orchestration_protocol_version;
     if protocol != ORCHESTRATION_PROTOCOL {
@@ -291,7 +291,7 @@ fn known(environment: &EnvironmentDescriptor) -> EngineVersion {
 }
 
 /// The program an instance starts, if it names one.
-fn program_of(instance: &Value) -> Option<PathBuf> {
+pub(crate) fn program_of(instance: &Value) -> Option<PathBuf> {
     instance["config"]["binaryPath"].as_str().map(PathBuf::from)
 }
 
@@ -336,7 +336,7 @@ fn found<T>(answer: crate::Result<T>) -> Result<Option<T>, EngineError> {
 /// T3 Code 0.1.17's cause for `getThreadProjection` of a thread it does not have, as the contract
 /// suite pins it: one `Fail` whose error is `OrchestrationV2GetThreadProjectionError`, caused by a
 /// `ProjectionStoreThreadNotFoundError`.
-fn thread_not_found(cause: &Value) -> bool {
+pub(crate) fn thread_not_found(cause: &Value) -> bool {
     let [failure] = cause.as_array().map(Vec::as_slice).unwrap_or_default() else {
         return false;
     };
@@ -416,6 +416,7 @@ fn commands(selection: &ModelSelection, thread: &ThreadId, launch: &Launch) -> [
             creation_source: CreationSource::Web,
             dispatch_mode: DispatchMode::StartImmediately,
             fresh_context: None,
+            model_selection: None,
         }),
     ]
 }

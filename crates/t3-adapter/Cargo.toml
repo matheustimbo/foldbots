@@ -14,6 +14,9 @@ workspace = true
 [dependencies]
 # The engine port this crate implements for T3 Code.
 broker = { path = "../broker" }
+# The central service, which `foldbots-server` runs with this engine behind its other port.
+central = { path = "../central" }
+client-contract = { path = "../client-contract" }
 # The node service, which `foldbots-node` runs with this engine.
 service = { path = "../service" }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
@@ -21,6 +24,7 @@ reqwest = { version = "0.13.5", default-features = false }
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11"
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "sync", "time", "net", "process", "io-util"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect"] }

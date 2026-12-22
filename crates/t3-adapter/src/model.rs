@@ -143,6 +143,16 @@ pub struct Project {
     pub id: ProjectId,
 }
 
+/// A project as `GET /api/projects` lists it.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListedProject {
+    pub id: ProjectId,
+    /// Its folder, as it resolves.
+    pub workspace_root: PathBuf,
+    pub deleted_at: Option<String>,
+}
+
 /// T3 Code's answer to an accepted command. The same command id always gets the same sequence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub struct CommandReceipt {
@@ -168,8 +178,14 @@ pub struct ThreadSummary {
     pub id: ThreadId,
     pub project_id: ProjectId,
     pub title: String,
+    /// What its next turns may do without asking: [`RuntimeMode::as_str`] has the names.
+    ///
+    /// [`RuntimeMode::as_str`]: crate::command::RuntimeMode::as_str
+    pub runtime_mode: String,
     pub archived_at: Option<String>,
     pub settled_at: Option<String>,
+    #[serde(default)]
+    pub deleted_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

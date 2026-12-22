@@ -158,6 +158,7 @@ impl Stage {
                 creation_source: CreationSource::Web,
                 dispatch_mode: DispatchMode::StartImmediately,
                 fresh_context: None,
+                model_selection: None,
             }),
         )
         .await;

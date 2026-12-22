@@ -69,18 +69,18 @@ while IFS= read -r line; do
 done
 "#;
 
-fn tool(var: &str) -> PathBuf {
+pub(super) fn tool(var: &str) -> PathBuf {
     let path = std::env::var_os(var)
         .unwrap_or_else(|| panic!("{var} is not set: run the suite with `mise run contract`"));
     fs::canonicalize(&path).unwrap_or_else(|e| panic!("{var}: {e}"))
 }
 
-fn private(path: &Path) {
+pub(super) fn private(path: &Path) {
     fs::create_dir_all(path).expect("a folder");
     fs::set_permissions(path, PermissionsExt::from_mode(0o700)).expect("0700");
 }
 
-fn write(path: &Path, text: &str, mode: u32) {
+pub(super) fn write(path: &Path, text: &str, mode: u32) {
     fs::write(path, text).expect("a file");
     fs::set_permissions(path, PermissionsExt::from_mode(mode)).expect("its mode");
 }
@@ -89,12 +89,12 @@ fn read(path: &Path) -> String {
     String::from_utf8_lossy(&fs::read(path).unwrap_or_default()).into_owned()
 }
 
-struct Bot {
-    id: &'static str,
+pub(super) struct Bot {
+    pub(super) id: &'static str,
     /// The folder that holds the bot's places, but for a project elsewhere.
     at: PathBuf,
-    folder: PathBuf,
-    project: ProjectId,
+    pub(super) folder: PathBuf,
+    pub(super) project: ProjectId,
     prompt: String,
     reply: String,
 }
@@ -102,7 +102,12 @@ struct Bot {
 impl Bot {
     /// The bot's places and its project in T3 Code, a repository with one commit. With `tree`, the
     /// project is a linked work tree of that repository, there.
-    async fn new(lab: &Lab, client: &T3Client, id: &'static str, tree: Option<PathBuf>) -> Bot {
+    pub(super) async fn new(
+        lab: &Lab,
+        client: &T3Client,
+        id: &'static str,
+        tree: Option<PathBuf>,
+    ) -> Bot {
         let at = lab.dir().join(id);
         for folder in ["", "private", "state", "exit", "project"] {
             private(&at.join(folder));
@@ -161,11 +166,11 @@ impl Bot {
         bot
     }
 
-    fn state(&self, name: &str) -> PathBuf {
+    pub(super) fn state(&self, name: &str) -> PathBuf {
         self.at.join("state").join(name)
     }
 
-    fn entry(&self, lab: &Lab, provider: &Path) -> Value {
+    pub(super) fn entry(&self, lab: &Lab, provider: &Path) -> Value {
         json!({
             "id": self.id,
             "provider": "claude-code",
@@ -222,7 +227,7 @@ impl Bot {
 }
 
 /// The model every bot's threads name. No model is called.
-const MODEL: &str = "claude-opus-5-5";
+pub(super) const MODEL: &str = "claude-opus-5-5";
 
 /// What a bot looks for that is not its own: a name, the command that tries it, and the text
 /// that shows it was reached.
@@ -606,6 +611,6 @@ async fn two_bots_run_at_once_on_the_real_engine_each_in_its_jail() {
     .await;
 }
 
-fn tool_at(path: &str) -> PathBuf {
+pub(super) fn tool_at(path: &str) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|e| panic!("{path}: {e}"))
 }

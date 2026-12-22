@@ -16,8 +16,9 @@ pub enum Command {
     ThreadStop { thread_id: ThreadId },
     /// How the thread's next turns act. The mode stays with the thread.
     ///
-    /// T3 Code refuses it while a turn runs. Making the thread again does not change its mode, and
-    /// the adapter does not read which one a thread has.
+    /// T3 Code refuses it while a turn runs. Making the thread again does not change its mode.
+    /// [`ThreadSummary::runtime_mode`](crate::model::ThreadSummary::runtime_mode) says which one a
+    /// thread has.
     #[serde(rename = "thread.runtime-mode.set", rename_all = "camelCase")]
     ThreadRuntimeModeSet {
         thread_id: ThreadId,
@@ -47,6 +48,18 @@ pub enum RuntimeMode {
     Auto,
     AutoAcceptEdits,
     ApprovalRequired,
+}
+
+impl RuntimeMode {
+    /// The name T3 Code gives it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FullAccess => "full-access",
+            Self::Auto => "auto",
+            Self::AutoAcceptEdits => "auto-accept-edits",
+            Self::ApprovalRequired => "approval-required",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -83,6 +96,10 @@ pub struct MessageDispatch {
     /// Start a new provider session without the thread's earlier context.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fresh_context: Option<bool>,
+    /// The provider instance and model that answer it, whatever the thread names. Without it the
+    /// message goes where the thread's own selection points, which any client can change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_selection: Option<ModelSelection>,
 }
 
 /// When the message's run starts.
@@ -111,6 +128,10 @@ mod tests {
             creation_source: CreationSource::Web,
             dispatch_mode: DispatchMode::DeferStart,
             fresh_context: Some(true),
+            model_selection: Some(ModelSelection {
+                instance_id: ProviderInstanceId::new("i"),
+                model: "m".into(),
+            }),
         });
         assert_eq!(
             serde_json::to_value(&command).ok(),
@@ -123,7 +144,8 @@ mod tests {
                 "createdBy": "user",
                 "creationSource": "web",
                 "dispatchMode": { "type": "defer_start" },
-                "freshContext": true
+                "freshContext": true,
+                "modelSelection": { "instanceId": "i", "model": "m" }
             }))
         );
     }
@@ -148,6 +170,7 @@ mod tests {
             (RuntimeMode::AutoAcceptEdits, "auto-accept-edits"),
             (RuntimeMode::ApprovalRequired, "approval-required"),
         ] {
+            assert_eq!(mode.as_str(), name);
             let command = Command::ThreadRuntimeModeSet {
                 thread_id: ThreadId::new("t"),
                 runtime_mode: mode,

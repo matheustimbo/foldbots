@@ -482,7 +482,10 @@ impl Lab {
     }
 
     async fn serve(&mut self) {
-        let port = free_port();
+        self.serve_on(free_port()).await;
+    }
+
+    async fn serve_on(&mut self, port: u16) {
         let mut command = Command::new(&self.bin.path);
         command
             .args([
@@ -628,8 +631,8 @@ impl Lab {
         .expect("connect")
     }
 
-    /// A WebSocket to this lab's server without the adapter, for the frames the adapter hides.
-    pub async fn raw_socket(&self, scopes: &[Scope]) -> RawSocket {
+    /// A session's token as text, for a file of the lab's.
+    pub async fn session_text(&self, scopes: &[Scope]) -> String {
         let mut args = vec!["auth", "session", "issue", "--token-only", "--ttl", "30m"];
         for scope in scopes {
             args.extend(["--scope", scope.as_str()]);
@@ -639,6 +642,12 @@ impl Lab {
             .expect("t3 auth session issue runs");
         assert!(output.status.success(), "t3 auth session issue failed");
         let token = String::from_utf8(output.stdout).expect("token is UTF-8");
+        token.trim().to_owned()
+    }
+
+    /// A WebSocket to this lab's server without the adapter, for the frames the adapter hides.
+    pub async fn raw_socket(&self, scopes: &[Scope]) -> RawSocket {
+        let token = self.session_text(scopes).await;
         let base = self.endpoint().url().clone();
         let answer: serde_json::Value = within(
             "websocket ticket",
@@ -647,7 +656,7 @@ impl Lab {
                 .build()
                 .expect("http client")
                 .post(base.join("/api/auth/websocket-ticket/rpc").expect("url"))
-                .bearer_auth(token.trim())
+                .bearer_auth(token)
                 .send(),
         )
         .await
@@ -708,6 +717,12 @@ impl Lab {
         if let Some(group) = self.server_group() {
             signal_group(group, "STOP");
         }
+    }
+
+    /// Starts the server again after [`Lab::kill`], where it was. What else runs in the lab goes on:
+    /// [`Lab::restart`] ends all of it.
+    pub async fn serve_again(&mut self, endpoint: &Endpoint) {
+        self.serve_on(endpoint.url().port().expect("a port")).await;
     }
 
     pub async fn restart(&mut self) {
@@ -1210,6 +1225,7 @@ pub fn deferred(thread: &ThreadId, text: &str) -> MessageDispatch {
         creation_source: CreationSource::Web,
         dispatch_mode: DispatchMode::DeferStart,
         fresh_context: None,
+        model_selection: None,
     }
 }
 

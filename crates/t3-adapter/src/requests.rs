@@ -779,7 +779,7 @@ impl RequestRefusal {
         }
         let detail = error["detail"].as_str()?;
         // Before the rest: the first reason follows, and would read as this one's.
-        if detail.starts_with("Command ") && detail.contains(" was previously rejected: ") {
+        if refused_before(error) {
             return Some(Self::RefusedBefore);
         }
         match command {
@@ -816,6 +816,14 @@ impl RequestRefusal {
             .find(|status| about_request.ends_with(&format!(" is {}.", status.as_str())))
             .map(Self::Ended)
     }
+}
+
+/// Whether the cause of a refused `orchestration.dispatchCommand` says that T3 Code refused the
+/// command's id once, and so refuses it for ever. `error` is the cause's one `Fail`'s.
+pub(crate) fn refused_before(error: &Value) -> bool {
+    error["detail"].as_str().is_some_and(|detail| {
+        detail.starts_with("Command ") && detail.contains(" was previously rejected: ")
+    })
 }
 
 const RESPOND: &str = "runtime-request.respond";

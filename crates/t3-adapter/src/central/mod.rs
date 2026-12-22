@@ -1,0 +1,241 @@
+//! The central service's engine port over T3 Code: what `foldbots-server` runs. What the owner
+//! writes to a bot in the app goes to the bot's own thread, and what the bot writes and does there
+//! comes back.
+//!
+//! ```json
+//! "engine": {
+//!   "node": "/home/owner/.config/foldbots/node.json",
+//!   "session": "/home/owner/.config/foldbots/central-session"
+//! }
+//! ```
+//!
+//! `node` is the node service's file. The connector reads there each bot's folder, T3 Code's
+//! address and the model, so that nothing is written down twice, and it refuses that file for the
+//! reasons the node service does. `session` is a file of the same kind as the node's own
+//! ([`crate::node`]), with a session that may do `orchestration:read` and `orchestration:operate`
+//! and nothing else: with more, the bots stay paused.
+//!
+//! - **One thread for each bot**, made when the owner first writes to it, in the project of the
+//!   bot's folder. Only the bot's confined instance answers there: see `link.rs`.
+//! - **Every id is made** from one the store keeps: see `ids.rs`.
+//! - **A bot does not ask before it acts.** Its thread runs in `full-access`, and its confinement
+//!   is the only wall. What it asks all the same is refused: see `refuse.rs`.
+//! - **T3 Code may come and go**, and so may this program. The bot is `paused` while T3 Code cannot
+//!   be reached or the bot is not registered, and what the owner writes waits in the store.
+//! - **What the app has no place for** goes to the terminal: why a turn failed, a message T3 Code
+//!   holds back, a request that was refused.
+
+mod follow;
+mod ids;
+mod link;
+mod refuse;
+mod say;
+mod story;
+mod teller;
+
+use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use central::engine::{Body, Delivery, Engine, EngineError};
+use central::{Reports, Setup};
+use client_contract::{BotActivity, BotId, ChannelId};
+use futures_util::FutureExt;
+use serde::Deserialize;
+use service::config::{Config, OwnerKind};
+use tokio::task::JoinSet;
+
+use crate::Endpoint;
+use crate::command::ModelSelection;
+use crate::engine::instance_for;
+use crate::node;
+use crate::secret::SessionToken;
+use link::{Link, Place};
+use say::say;
+
+/// The `engine` section of the central service's file.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SectionFile {
+    node: PathBuf,
+    session: PathBuf,
+}
+
+/// Reads the `engine` section and the node service's file, and gives back what makes the engine.
+/// It connects to nothing, so T3 Code may start later.
+pub async fn engine(setup: Setup) -> Result<impl FnOnce(Reports) -> Connector, String> {
+    let plan = Plan::read(setup)?;
+    Ok(|reports| plan.connect(reports))
+}
+
+/// What the files say, all of it checked.
+struct Plan {
+    endpoint: Endpoint,
+    token: SessionToken,
+    bots: HashMap<BotId, Planned>,
+}
+
+struct Planned {
+    name: String,
+    folder: PathBuf,
+    selection: ModelSelection,
+    program: PathBuf,
+}
+
+impl Plan {
+    fn read(setup: Setup) -> Result<Self, String> {
+        let section = setup.section.into_value();
+        if section.is_null() {
+            return Err(
+                "the configuration has no `engine` section: it names `node`, the node service's \
+                 file, and `session`, a file with a session of T3 Code"
+                    .into(),
+            );
+        }
+        let section: SectionFile =
+            serde_json::from_value(section).map_err(|e| format!("the engine section: {e}"))?;
+        let file = section.node.display();
+        let of_node = |e: String| format!("the node service's file {file}: {e}");
+        let config = Config::load(&section.node).map_err(|e| of_node(e.to_string()))?;
+        let engine = node::Section::check(config.engine, &config.owner).map_err(of_node)?;
+        let session = config
+            .owner
+            .check("engine.session", &section.session, OwnerKind::Secret)?;
+        if session.path() == engine.session.path() {
+            return Err(
+                "engine.session is the node service's own session, which may change T3 Code's \
+                 settings. The connector takes one of its own"
+                    .into(),
+            );
+        }
+        let refused: HashMap<_, _> = config
+            .refused
+            .iter()
+            .chain(&engine.refused)
+            .map(|refusal| (refusal.bot.as_str(), refusal.reason.as_str()))
+            .collect();
+        let mut bots = HashMap::new();
+        for bot in setup.bots.iter() {
+            let id = bot.id.0.as_str();
+            if let Some(reason) = refused.get(id) {
+                say(&format!("bot {id}: the node service refuses it: {reason}"));
+                continue;
+            }
+            let known = config.bots.iter().find(|known| known.id.as_str() == id);
+            let known = known.ok_or_else(|| of_node(format!("it has no bot {id}")))?;
+            let planned = Planned {
+                name: bot.name.to_string(),
+                folder: known.launch.project.clone(),
+                selection: ModelSelection {
+                    instance_id: instance_for(&known.id),
+                    model: engine.model.clone(),
+                },
+                program: service::bot::program(config.run.path(), id),
+            };
+            bots.insert(bot.id.clone(), planned);
+        }
+        Ok(Self {
+            endpoint: engine.endpoint,
+            token: node::session(session.path())?,
+            bots,
+        })
+    }
+
+    fn connect(mut self, reports: Reports) -> Connector {
+        let link = Arc::new(Link::new(self.endpoint, self.token));
+        let mut places = HashMap::new();
+        let mut tasks = JoinSet::new();
+        for (bot, channels) in reports.bots() {
+            let place = self
+                .bots
+                .remove(bot)
+                .and_then(|planned| place(bot, channels, planned));
+            let Some(place) = place else {
+                let (bot, reports) = (bot.clone(), reports.clone());
+                tasks.spawn(async move { pause(bot, reports).await });
+                continue;
+            };
+            let place = Arc::new(place);
+            tasks.spawn(follow::follow(link.clone(), place.clone(), reports.clone()));
+            places.insert(bot.clone(), place);
+        }
+        Connector {
+            link,
+            places,
+            _tasks: Mutex::new(tasks),
+        }
+    }
+}
+
+/// Where the bot goes on, or `None` for one with no channel of its own. The words of two channels
+/// in one thread would tell the bot in each what was said in the other.
+fn place(bot: &BotId, channels: &[ChannelId], planned: Planned) -> Option<Place> {
+    let [channel] = channels else {
+        say(&format!(
+            "bot {}: it is in {} channels, and this program takes a bot with one alone. It gets \
+             nothing, and what you write to it waits",
+            bot.0,
+            channels.len()
+        ));
+        return None;
+    };
+    Some(Place::new(
+        bot.clone(),
+        planned.name,
+        channel.clone(),
+        planned.folder,
+        planned.selection,
+        planned.program,
+    ))
+}
+
+/// Says that a bot this program does not run is paused.
+async fn pause(bot: BotId, reports: Reports) {
+    let paused = || central::engine::Report::Activity(BotActivity::Paused);
+    while reports.report(&bot, paused()).await == Err(central::engine::Refused::Unavailable) {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+}
+
+/// T3 Code as the central service's engine.
+pub struct Connector {
+    link: Arc<Link>,
+    places: HashMap<BotId, Arc<Place>>,
+    /// One follows each bot, and all end with the connector.
+    _tasks: Mutex<JoinSet<()>>,
+}
+
+impl Engine for Connector {
+    async fn deliver(&self, delivery: Delivery) -> Result<(), EngineError> {
+        let place = self.places.get(&delivery.bot).ok_or(EngineError)?;
+        let taken = AssertUnwindSafe(self.take(place, delivery.body)).catch_unwind();
+        taken.await.unwrap_or_else(|_| {
+            place.say("this program made a mistake with what you wrote, which waits");
+            Err(EngineError)
+        })
+    }
+}
+
+impl Connector {
+    async fn take(&self, place: &Place, body: Body) -> Result<(), EngineError> {
+        let (message, text) = match body {
+            Body::Message { message, text, .. } => (message, text),
+            Body::Answer { .. } => {
+                place.say("an answer to a request came, and no request reaches the app yet");
+                return Ok(());
+            }
+        };
+        match self.link.send(place, &message, &text).await {
+            Ok(()) => {
+                place.delivering.well();
+                Ok(())
+            }
+            Err(trouble) => {
+                self.link.after(&trouble).await;
+                place.delivering.once(place.line(&trouble.to_string()));
+                Err(EngineError)
+            }
+        }
+    }
+}
