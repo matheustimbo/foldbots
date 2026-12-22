@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, createEvent, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ANSWER_GUARD_MS } from "../core/client.ts";
@@ -155,10 +155,43 @@ describe("a press that is not a new one", () => {
       Object.defineProperty(event, "timeStamp", { value: timeStamp });
       fireEvent(button(), event);
     };
-    click(1000);
+    const first = performance.now();
+    click(first);
     await later();
-    click(1000 + LEAST / 2);
+    click(first + LEAST / 2);
     expect(done).not.toHaveBeenCalled();
+  });
+
+  it.each(["pointerDown", "keyDown"] as const)("one made less than that after the question was shown does not, however late it was shown: %s", (down) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"] });
+    let frames: (() => void)[] = [];
+    vi.stubGlobal("requestAnimationFrame", (run: () => void) => frames.push(run));
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    const draw = () => act(() => frames.splice(0).forEach((run) => run()));
+    const press = () => {
+      const event = createEvent[down](button(), { key: "Enter" });
+      Object.defineProperty(event, "timeStamp", { value: performance.now() });
+      fireEvent(button(), event);
+      fireEvent.click(button());
+    };
+    try {
+      frames = [];
+      mount();
+      press();
+      act(() => void vi.advanceTimersByTime(LEAST * 5)); // the page is too busy to draw
+      draw();
+      draw();
+      act(() => void vi.advanceTimersByTime(LEAST - 1));
+      press();
+      expect(done).not.toHaveBeenCalled();
+      draw();
+      draw();
+      act(() => void vi.advanceTimersByTime(LEAST));
+      press();
+      expect(done).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -194,15 +227,16 @@ describe("where the browser puts the focus", () => {
 
 describe("the question goes away by itself", () => {
   it("after a few seconds, and a press is again a first one", () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"] });
     mount({ ms: ANSWER_GUARD_MS });
     fireEvent.click(button());
+    for (let i = 0; i < 2; i++) act(() => void vi.advanceTimersToNextFrame()); // it is on screen
     expect(button().dataset.asking).toBe("early");
     act(() => void vi.advanceTimersByTime(ANSWER_GUARD_MS - 1));
     expect(button().dataset.asking).toBe("early");
     act(() => void vi.advanceTimersByTime(1));
     expect(button().dataset.asking).toBe("ready");
-    act(() => void vi.advanceTimersByTime(ASKS_MS - ANSWER_GUARD_MS));
+    act(() => void vi.advanceTimersByTime(ASKS_MS - ANSWER_GUARD_MS)); // counted from the press, a moment before it was on screen
     expect(asks()).toBe(false);
     // It is said, for a while: who does not see the button would press it as if it still asked.
     expect(screen.getByRole("status").textContent).toBe("Sem a confirmação, nada foi feito.");

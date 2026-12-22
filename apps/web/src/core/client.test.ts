@@ -87,7 +87,7 @@ async function setup(name: ScenarioName = "away", { random = () => 1 - Number.EP
   const service = new MockService(scenario(name), { schedule: () => {}, version });
   const clock = new Clock();
   const wire = listen(takes === undefined ? service.transport : slowly(service.transport, clock, takes));
-  const client = new FoldClient(wire.transport, { setTimer: clock.setTimer, random });
+  const client = new FoldClient(wire.transport, { setTimer: clock.setTimer, now: clock.now, random });
   running.add(client);
   client.start();
   await clock.settle();
@@ -720,6 +720,18 @@ describe("requests", () => {
     expect(client.answer(ACCESS, { answer: "deny" })).toBe(true);
     await clock.settle();
     expect(service.received("answerBotRequest").map((c) => c.requestId)).toEqual([PENDING, ACCESS]);
+  });
+
+  it("ignores an answer to another request that was pressed inside that time, though it hears of it after", async () => {
+    const { client, clock } = await setup("requests");
+    for (const id of [PENDING, ACCESS]) client.showRequest(id);
+    await clock.settle();
+    expect(client.answer(PENDING, { answer: "deny" })).toBe(true);
+    await clock.settle(); // it left, and the time counts from here too
+    const from = clock.now();
+    await clock.advance(ANSWER_GUARD_MS + 30);
+    expect(client.answer(ACCESS, { answer: "approveOnce" }, from + ANSWER_GUARD_MS - 12)).toBe(false);
+    expect(client.answer(ACCESS, { answer: "approveOnce" }, from + ANSWER_GUARD_MS)).toBe(true);
   });
 
   it("reads at most a few whole requests at a time, and the others as those arrive", async () => {
