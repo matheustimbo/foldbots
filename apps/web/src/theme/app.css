@@ -785,10 +785,21 @@ button:disabled {
   padding: 2px 0 2px 12px;
 }
 
+/* What it asks stands where its text was, and takes no other room. */
 .away-text {
   flex: 1;
+  display: grid;
+  align-items: center;
   min-width: 0;
   padding: 6px 0;
+}
+
+.away-text > * {
+  grid-area: 1 / 1;
+}
+
+.away-text > [aria-hidden="true"] {
+  visibility: hidden;
 }
 
 .toast {
@@ -1116,13 +1127,6 @@ button:disabled {
   max-width: var(--fb-size-own-max);
   margin-top: 4px;
   text-align: right;
-}
-
-.message-ways {
-  display: flex;
-  gap: 0 14px;
-  min-width: 13em; /* room for what stands in their place */
-  justify-content: flex-end;
 }
 
 /* A line of a channel: who says it, small, and beside them what they do, their name and the time. */
@@ -1552,40 +1556,36 @@ button:disabled {
   color: inherit;
 }
 
-/* Buttons that are not where the owner saw them keep their room, and one that only brings them back stands in it. */
-[data-unarmed] {
-  position: relative;
+/* What cannot be taken back (Confirm.tsx). It has room for both of its texts, so nothing moves when it asks. */
+.confirm:not(.icon-button) {
+  display: grid;
+  align-content: center;
 }
 
-[data-unarmed] > :not(.rearm) {
+.confirm:not(.icon-button) > span,
+.confirm:not(.icon-button)::after {
+  grid-area: 1 / 1;
+}
+
+.confirm:not(.icon-button)::after {
+  content: attr(data-room);
   visibility: hidden;
 }
 
-.rearm {
-  position: absolute;
-  top: 0;
-  right: 0;
-  left: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 0 8px;
-  min-height: max(100%, var(--fb-size-touch));
-  padding: 4px 12px;
-  border-radius: var(--fb-size-answer-radius);
-  box-shadow: inset 0 0 0 var(--fb-size-border) var(--fb-talk-border);
-  color: var(--fb-talk-support);
-  text-align: center;
+.confirm[data-asking] {
+  color: var(--fb-color-stopped-talk);
 }
 
-.rearm-does {
-  color: var(--fb-color-text);
-  text-decoration: underline;
-  text-underline-offset: 3px;
+.answer.confirm[data-asking] {
+  box-shadow: inset 0 0 0 var(--fb-size-border) currentColor;
 }
 
-/* The letters just moved: their buttons do nothing for a moment (steady.ts). */
+/* Too soon after the first press: another does nothing yet. */
+.confirm[data-asking="early"] {
+  opacity: 0.6;
+}
+
+/* The letters just moved: their buttons do nothing for a moment (lock.ts). */
 .log[data-moved] .answers button,
 .log[data-moved] .letter .option,
 .log[data-moved] .letter-closed > button,
@@ -1595,6 +1595,7 @@ button:disabled {
 }
 
 .answer-aside {
+  text-align: start;
   min-height: var(--fb-size-touch);
   padding: 0 14px 0 0;
   color: var(--fb-talk-support);

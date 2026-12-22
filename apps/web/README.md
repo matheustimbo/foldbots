@@ -13,7 +13,7 @@ mise run web-capture /abs/out/dir # the visual check in headless Chromium (defau
 | Path | What it holds |
 |---|---|
 | `src/core/` | The client core, free of React, on version 3 of the client contract. It also works with a service on version 2, which says less (below). `model.ts` is the pure state: it takes each command sent and each frame received, and replays `crates/client-contract/sequences/` to their recorded ends. `client.ts` connects, sends, and reads again: hello, the state, then the events, with a bounded number of reads after a loss. It gives up a service that says nothing within the contract's bound. `transport.ts` is the seam: the text of one frame at a time. `socket.ts` is the transport to a real service, `address.ts` where that service is, `key.ts` who this client is to it |
-| `src/ui/` | The screens. `App.tsx` is the shell and the layout of each width, `Home.tsx` the list in its groups (`groups.ts`), `Conversation.tsx` the log and the field, `Letter.tsx` what a bot needs of the owner, `Panel.tsx` the third column, `EmptySide.tsx` what stands beside the list with nothing open. `memory.ts` is what the page remembers while it is open. `draft.ts` is the text in the field and where it goes. `seen.ts` knows whether the whole of a request was on screen, `fonts.ts` holds its text back until its fonts are here, `steady.ts` keeps a press from acting on another thing than the one aimed at, and `Acts.tsx` is the group of buttons it takes away and brings back. A bot's face is a Foldie from `packages/foldies`: `face.ts` turns the contract's look and activity into it, `reactions.ts` holds what its faces react to. `RequestDetail.tsx` and `Questions.tsx` show the whole of a request, by kind. `words.ts` has a sentence for each activity, refusal, way a request ends and reason a message stopped, and the question of each kind of request. `text.tsx` holds what makes chosen text safe to show: cleaned names, bidi isolation, wrapping, and characters written out |
+| `src/ui/` | The screens. `App.tsx` is the shell and the layout of each width, `Home.tsx` the list in its groups (`groups.ts`), `Conversation.tsx` the log and the field, `Letter.tsx` what a bot needs of the owner, `Panel.tsx` the third column, `EmptySide.tsx` what stands beside the list with nothing open. `memory.ts` is what the page remembers while it is open. `draft.ts` is the text in the field and where it goes. `seen.ts` knows whether the whole of a request was on screen, `fonts.ts` holds its text back until its fonts are here, `confirming.ts` is the rule for what cannot be taken back, and `Confirm.tsx` the button that follows it. `lock.ts` is the second in which no letter answers, and `scroll.ts` tells the owner's scroll from the app's. A bot's face is a Foldie from `packages/foldies`: `face.ts` turns the contract's look and activity into it, `reactions.ts` holds what its faces react to. `RequestDetail.tsx` and `Questions.tsx` show the whole of a request, by kind. `words.ts` has a sentence for each activity, refusal, way a request ends and reason a message stopped, and the question of each kind of request. `text.tsx` holds what makes chosen text safe to show: cleaned names, bidi isolation, wrapping, and characters written out |
 | `src/i18n/` | Every string, in one catalogue per language |
 | `src/theme/` | `tokens.css` is generated from `design/tokens.json` by `design/tokens2css.mjs`, with the bots' colours from `packages/foldies/data/geometry.json`: do not edit it. `app.css` is the layout. `theme.ts` follows the device and keeps which dark the owner chose |
 | `mock/` | The in-memory service and its scenarios, behind the same seam and the same decoders as the socket, and a WebSocket server in Node (`socket-server.mjs`) for the tests that need a real one. Tests and `--mode mock` only: a production build fails when a module of it ships (`vite.config.ts`), and `scripts/check-bundle.mjs` fails on any of its strings in the build |
@@ -62,30 +62,37 @@ message, or one request, as its answer. Without the line it is a message.
 - Only the owner points the field at a request, with "Responder com suas palavras" in its letter. One case is
   given: a conversation that opens with a single request, one that takes words, starts pointed at it. A request
   that comes later never takes the field, and a second one gives it back to messages while it is empty.
-- The place is settled when the text starts and is kept with it, for each conversation. Nothing that arrives,
-  ends or changes moves it. After anything is sent, the field is back to messages.
-- When the request is gone, the line says why and the text stays. If the owner sends it all the same, nothing
+- The place is settled when the owner goes to the field, before the first letter, and is kept with the text, for each
+  conversation. Nothing that arrives, ends, changes or is read meanwhile moves it. An empty field that they leave is
+  settled no more. After anything is sent, the field is back to messages.
+- When the request is gone, or asks another thing by now, the line says why and the text stays. If the owner sends it all the same, nothing
   goes, and only then, for that same request, is there a button that sends it as a message. "Escrever uma mensagem" keeps its place and its
   meaning: a button that publishes never comes by itself where another one was.
 - A request the owner chose is kept when they leave the conversation, with nothing written too.
 - Words never approve. A request to do something has no such button, and a text beside it is a message.
 
-No press may act on another thing than the one the owner aimed at. One rule sees to it, at the moment of the press and
-whatever the cause (`steady.ts`):
+**What cannot be taken back asks first** (`confirming.ts`). The first press only changes the control: the act with a
+question mark, in the colour of what stopped, in the same place and the same room. The second press does it, if it
 
-**What answers, refuses, cancels, dismisses or publishes acts only where it was armed.** The owner arms it: by opening
-the conversation, by opening the letter, or by asking for its buttons back. At each click, touch or key its place on
-screen is compared with that one, less only what the owner scrolled since. Anywhere else it does nothing, the letter
-loses its buttons, and the owner is told so. A window that changes size is no scroll. The rule needs nothing on the
-page to have noticed the move.
+- began a second or more after the last one (`ANSWER_GUARD_MS`), by when it was made and not by when a busy page heard of it,
+- is a new one: a held key, or a finger that went down too soon, is not,
+- is on the same control, which has not moved on screen since by a pixel, whatever moved it,
+- and is still about the same request, asking the same thing, with the same note.
 
-- A letter that is seen to move loses its buttons at once, any letter, the one the field answers too. One neutral button
-  stands in their room, "Os botões saíram do lugar. Reativar" (`Acts.tsx`). It only brings them back. The letter
-  stays as it is: what is typed in it, the focus, and where it is read. A letter that did not move loses nothing.
-- Buttons that come by themselves where others were, and those of a message that was not sent, start that way too.
-- The field sends only to the place its line named when the owner last used it.
+Otherwise it is a first press again. The question goes away by itself after six seconds, when the control moves, when
+the owner presses, writes or goes anywhere else, and with Escape, which then does nothing more. Pointer, Enter and Space
+follow the one rule, and a screen reader is told what will happen. One hook has it all, so an act is either under it or not:
 
-Three things keep that rare, and the owner's hands safe while they move:
+| Asks first | One press |
+|---|---|
+| "Negar", "Negar e enviar o recado", "Cancelar a tarefa", "Dispensar a pergunta" | Approving, and every answer: an option, a form, the owner's words |
+| "Descartar", for a message that was not sent: its text is nowhere else | Sending, sending again, "Enviar como mensagem" |
+| "Recarregar", in a page too old for its service: what was written and not sent lives in the page | Reading a page or a request again |
+| "Dispensar o aviso", of what happened while the owner was away: no device shows it again | Opening, closing, going back, "Escrever uma mensagem" |
+| | "Negar com um recado" and "Voltar às respostas": they open and close the note, and what is written in it stays |
+| | "Limpar a escolha", which the owner makes again |
+
+The confirmation does not cover what takes one press. Three things keep an answer from being under a finger that was on its way to another:
 
 1. **A request that arrives while the conversation is open is closed**: one line with who asks and what, and
    "Abrir". Its answers are not on the page, and nothing of it is read, until the owner opens it. That holds with nothing
@@ -94,8 +101,8 @@ Three things keep that rare, and the owner's hands safe while they move:
    with the focus, or else the last one with its answers in view. Where there is nothing to scroll, blank space over the
    column or under it holds the letter, for as long as it is needed. What arrives out of sight is said by a sign under
    the log. The notices of the connection and of a full space take no room from the log.
-3. **For a second after any letter arrives, opens, leaves, shrinks or moves, and after the sign took the owner to the end**,
-   no button or option of any letter does anything, by pointer or keyboard. The owner's own scroll starts no second.
+3. **For a second after any letter arrives, opens, leaves, shrinks or moves, also when the sign took the owner to it**,
+   no button or option of any letter does anything, by pointer or keyboard (`lock.ts`). The owner's own scroll starts no second.
    They are dimmed and `aria-disabled` meanwhile, and a press says why nothing happened, over the header, where it moves
    and hides nothing of a request. The client holds the same second after an answer, against an answer of any kind to
    another request, and that is said there too. One second is longer than the slowest double click a system can be set to
@@ -103,9 +110,8 @@ Three things keep that rare, and the owner's hands safe while they move:
    number.
 
 `scripts/moving.mjs` clicks where a button was, at once and later than that second, in long and short conversations.
-`scripts/sweep.mjs` draws states, sizes and changes from a seed, presses the key at the focus and every place where a
-button was, and compares what the service received with what was aimed at. It prints the seed. The defects found so far
-are pinned in it, and so is a move that nothing on the page can notice.
+`scripts/wrong-taps.mjs` taps twice at one point, the second time later than any lock, while the first changes the screen:
+nothing that cannot be taken back may come of it. Its cases come from a fixed list of seeds.
 
 A bot is named by what it does (`job`), and then by its name. Without a job, by its name.
 

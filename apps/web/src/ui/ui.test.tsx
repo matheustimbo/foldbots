@@ -30,7 +30,7 @@ import { App } from "./App.tsx";
 import { ClientContext } from "./client-context.ts";
 import { ANNOUNCE_QUIET_MS, TYPING_QUIET_MS } from "./Conversation.tsx";
 import { BotReactionsContext, botReactions } from "./reactions.ts";
-import { SteadyContext } from "./steady.ts";
+import { GuardContext } from "./lock.ts";
 import { displayName, exactly, inFull, isolate } from "./text.tsx";
 
 const clients: FoldClient[] = [];
@@ -101,9 +101,9 @@ async function mount(name: ScenarioName, { wide = false, px = wide ? 1440 : 390,
   render(
     <ClientContext value={client}>
       <BotReactionsContext value={reactions}>
-        <SteadyContext value={steady}>
+        <GuardContext value={steady}>
           <App />
-        </SteadyContext>
+        </GuardContext>
       </BotReactionsContext>
     </ClientContext>,
   );
@@ -137,6 +137,28 @@ const approveIn = async (where: HTMLElement) => {
   const button = await within(where).findByRole("button", { name: "Aprovar" });
   await offered(where);
   fireEvent.click(button);
+};
+/** Every frame of the service goes through `hear`, which passes it on, changed or later. */
+const between = (service: MockService, hear: (text: string, pass: (text: string) => void) => void) => {
+  const connect = service.transport.connect.bind(service.transport);
+  service.transport.connect = (handlers, signal) =>
+    connect(
+      {
+        ...handlers,
+        frame: (text) => {
+          hear(text, (passed) => {
+            handlers.frame(passed);
+          });
+        },
+      },
+      signal,
+    );
+};
+/** What cannot be taken back: the first press only asks. */
+const confirm = async (user: ReturnType<typeof userEvent.setup>, button: HTMLElement) => {
+  await user.click(button);
+  await vi.waitFor(() => expect(button.dataset.asking).toBe("ready"), { timeout: ANSWER_GUARD_MS * 2 });
+  await user.click(button);
 };
 /** The line of a request that ended, once it is there. */
 const endedLetter = async (head = "Respondido", timeout = 1000) => {
@@ -279,7 +301,7 @@ describe("home", () => {
 
   it("dismisses the away notice, and leaves the focus on the page's title", async () => {
     const { service, user } = await mount("away");
-    await user.click(screen.getByRole("button", { name: "Dispensar o aviso" }));
+    await confirm(user, screen.getByRole("button", { name: "Dispensar o aviso" }));
     await vi.waitFor(() => expect(screen.queryByRole("button", { name: "Dispensar o aviso" })).toBeNull());
     expect(service.received("dismissAway")).toHaveLength(1);
     expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 }));
@@ -452,7 +474,7 @@ describe("a request", () => {
   it("gives every answer of an approval the same weight, also when the service recommends one", async () => {
     await mount("away", { at: channelOf(BENTO), seed: (s) => ({ ...s, requests: s.requests.map((r) => ({ ...r, recommended: { question: 0, option: "Aprovar" } })) }) });
     await offered(letter());
-    const kinds = within(letter()).getAllByRole("button").map((b) => b.className.replace(" answer-approves", ""));
+    const kinds = within(letter()).getAllByRole("button").map((b) => b.className.replace(/ answer-approves| confirm/, ""));
     expect(new Set(kinds).size).toBe(1);
     expect(document.querySelector(".answer-recommended")).toBeNull();
   });
@@ -566,7 +588,7 @@ describe("a request", () => {
   });
 
   it("says why it cannot be approved while disconnected, and takes a refusal", async () => {
-    const { service } = await mount("away", { wide: true, at: channelOf(BENTO) });
+    const { service, user } = await mount("away", { wide: true, at: channelOf(BENTO) });
     const approve = await within(letter()).findByRole<HTMLButtonElement>("button", { name: "Aprovar" });
     await vi.waitFor(() => expect(approve.disabled).toBe(false));
     act(() => {
@@ -575,7 +597,7 @@ describe("a request", () => {
     });
     expect(approve.disabled).toBe(true);
     expect(document.getElementById(approve.getAttribute("aria-describedby") ?? "")?.textContent).toBe("Sem conexão. Para aprovar, o pedido precisa ser lido de novo quando ela voltar.");
-    fireEvent.click(within(letter()).getByRole("button", { name: "Negar" }));
+    await confirm(user, within(letter()).getByRole("button", { name: "Negar" }));
     expect(within(letter()).getByText("Enviando sua resposta…")).toBeTruthy();
   });
 
@@ -593,14 +615,14 @@ describe("a request", () => {
     expect(document.querySelectorAll(".request-ended")).toHaveLength(1);
   });
 
-  it.each(["Negar", "Cancelar a tarefa"])("does not give the next request the second click of a double click on %s", async (name) => {
-    const { service } = await mount("pair", { wide: true, at: channelOf(BENTO) });
+  it.each(["Negar", "Cancelar a tarefa"])("does not give the next request one more click on %s", async (name) => {
+    const { service, user } = await mount("pair", { wide: true, at: channelOf(BENTO) });
     const buttons = () => screen.findAllByRole<HTMLButtonElement>("button", { name });
     await vi.waitFor(async () => expect(await buttons()).toHaveLength(2));
     await vi.waitFor(() => expect(document.querySelector("[data-moved]")).toBeNull(), { timeout: 3000 });
-    fireEvent.click((await buttons())[1] ?? document.body);
+    await confirm(user, (await buttons())[1] ?? document.body);
     await endedLetter();
-    fireEvent.click((await buttons())[0] ?? document.body);
+    await user.click((await buttons())[0] ?? document.body);
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(service.received("answerBotRequest").map((c) => c.requestId)).toEqual([SECOND]);
   });
@@ -652,7 +674,7 @@ describe("a request", () => {
     const { service, user } = await mount("requests", { wide: true, at: channelOf(TOME) });
     await screen.findByText(t.request.unknownKind);
     expect([...document.querySelectorAll(".request-card .answers button")].map((b) => b.textContent)).toEqual(["Negar", "Negar com um recado", "Cancelar a tarefa"]);
-    await user.click(screen.getByRole("button", { name: "Negar" }));
+    await confirm(user, screen.getByRole("button", { name: "Negar" }));
     expect(answerUnder(await endedLetter())).toBe("Negar");
     expect(service.received("answerBotRequest").map((c) => c.requestId)).toEqual([NEW_KIND]);
   });
@@ -673,12 +695,14 @@ describe("a request", () => {
     expect(sendNote.disabled).toBe(true);
     fireEvent.change(note, { target: { value: " \u0085" } }); // blank for the contract, and not for `trim`
     expect(sendNote.disabled).toBe(true);
-    fireEvent.change(note, { target: { value: "" } });
+    fireEvent.change(note, { target: { value: "Espere" } });
     await user.click(within(letter()).getByRole("button", { name: "Voltar às respostas" }));
     await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("Negar com um recado"));
     await user.click(within(letter()).getByRole("button", { name: "Negar com um recado" }));
-    await user.type(within(letter()).getByRole("textbox"), "Espere o CI");
-    await user.click(within(letter()).getByRole("button", { name: "Negar e enviar o recado" }));
+    // Going back is one tap, so it throws nothing away.
+    expect(within(letter()).getByRole<HTMLTextAreaElement>("textbox").value).toBe("Espere");
+    await user.type(within(letter()).getByRole("textbox"), " o CI");
+    await confirm(user, within(letter()).getByRole("button", { name: "Negar e enviar o recado" }));
     expect(answerUnder(await endedLetter())).toBe("Negar\nEspere o CI");
     expect(service.received("answerBotRequest")[0]?.reply).toEqual({ answer: "denyWithNote", note: "Espere o CI" });
   });
@@ -769,6 +793,8 @@ describe("a request", () => {
   it("answers from the keyboard on a desktop", async () => {
     const { user } = await mount("away", { wide: true, at: channelOf(BENTO) });
     (await within(letter()).findByRole("button", { name: "Negar" })).focus();
+    await user.keyboard("{Enter}");
+    await vi.waitFor(() => expect(within(letter()).getByRole("button", { name: "Negar?" }).dataset.asking).toBe("ready"));
     await user.keyboard("{Enter}");
     expect(answerUnder(await endedLetter())).toBe("Negar");
   });
@@ -863,7 +889,7 @@ describe("a request that asks one thing", () => {
   it("can be left, or have its task stopped, like any other question", async () => {
     const { service, user } = await mount("busy", { at: channelOf(JADE) });
     await offered(ask());
-    await user.click(within(ask()).getByRole("button", { name: "Dispensar a pergunta" }));
+    await confirm(user, within(ask()).getByRole("button", { name: "Dispensar a pergunta" }));
     expect(answerUnder(await endedLetter())).toBe("Dispensar a pergunta");
     expect(service.received("answerBotRequest")[0]?.reply).toEqual({ answer: "dismiss" });
   });
@@ -910,6 +936,59 @@ describe("where the owner's text goes", () => {
     await user.type(field(), "{Enter}");
     await vi.waitFor(() => expect(answersTo(service)).toEqual([[ROUNDS, "Três vezes"]]));
     expect(posted(service)).toEqual([]);
+  });
+
+  it("a text for an answer stays one when another request arrives after the owner went to the field", async () => {
+    const { service, user } = await mount("busy", { at: channelOf(VEGA) });
+    await user.click(await screen.findByRole("textbox", { name: /^Responder com suas palavras/ }));
+    await arrives(service, asks("request-delete", "Apago os dados antigos?", VEGA));
+    expect(line()).toContain("Quantas vezes eu repito a medição?");
+    await user.keyboard("Três vezes{Enter}");
+    await vi.waitFor(() => expect(answersTo(service)).toEqual([[ROUNDS, "Três vezes"]]));
+    expect(posted(service)).toEqual([]);
+  });
+
+  it("a text for a message stays one when a question comes whole after the owner went to the field", async () => {
+    const held: (() => void)[] = [];
+    const slow = (service: MockService) => 
+      between(service, (text, pass) => {
+        if (text.includes('"requestRead"')) held.push(() => pass(text));
+        else pass(text);
+      });
+    const { service, user } = await mount("busy", { at: channelOf(VEGA), before: slow });
+    await user.click(await screen.findByRole("textbox", { name: /^Mensagem para/ }));
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    act(() => held.splice(0).forEach((say) => say()));
+    await inWords("Quantas vezes eu repito a medição?");
+    await offeredField();
+    expect(line()).toMatch(/^Vai como mensagem\./);
+    await user.keyboard("bom dia{Enter}");
+    await vi.waitFor(() => expect(posted(service)).toEqual(["bom dia"]));
+    expect(answersTo(service)).toEqual([]);
+  });
+
+  it("a field the owner left empty goes where it is offered next", async () => {
+    const { service, user } = await mount("busy", { at: channelOf(VEGA) });
+    await user.click(await screen.findByRole("textbox", { name: /^Responder com suas palavras/ }));
+    await user.tab();
+    await arrives(service, asks("request-delete", "Apago os dados antigos?", VEGA));
+    expect(field().getAttribute("placeholder")).toMatch(/^Mensagem para/);
+  });
+
+  it("an answer whose question changed goes nowhere, and says why", async () => {
+    let changed = false;
+    const before = (service: MockService) => 
+      between(service, (text, pass) => {
+        pass(changed ? text.replaceAll("Quantas vezes eu repito a medição?", "Apago tudo?") : text);
+      });
+    const { service, user } = await mount("busy", { at: channelOf(VEGA), before });
+    await screen.findByRole("textbox", { name: /^Responder com suas palavras/ });
+    await user.type(field(), "Três");
+    changed = true;
+    act(() => service.dropConnections());
+    await vi.waitFor(() => expect(line()).toContain("A pergunta mudou. O seu texto continua aqui."), { timeout: 3000 });
+    await user.type(field(), "{Enter}");
+    expect([posted(service), answersTo(service), field().value]).toEqual([[], [], "Três"]);
   });
 
   it("a text left for later comes back with where it was going", async () => {
@@ -1098,8 +1177,8 @@ describe("buttons that move", () => {
     await user.click(deny);
     deny.focus();
     await user.keyboard("{Enter}");
+    expect(deny.dataset.asking).toBeUndefined();
     await still();
-    expect(service.received("answerBotRequest")).toEqual([]);
     act(() => service.ask(force));
     await arrivedClosed("Posso rodar este comando?");
     await user.click(deny);
@@ -1109,9 +1188,9 @@ describe("buttons that move", () => {
     await endedLetter("O bot retirou o pedido");
     await new Promise((resolve) => setTimeout(resolve, ANSWER_GUARD_MS * 0.7));
     await user.click(deny);
-    expect(service.received("answerBotRequest")).toEqual([]);
+    expect(deny.dataset.asking).toBeUndefined();
     await still();
-    await user.click(deny);
+    await confirm(user, deny);
     await vi.waitFor(() => expect(service.received("answerBotRequest").map((c) => c.requestId)).toEqual([PENDING]));
   });
 
@@ -1147,75 +1226,80 @@ describe("buttons that move", () => {
     await vi.waitFor(() => expect(screen.getAllByRole("button", { name: "Negar" })).toHaveLength(2));
     const second = screen.getAllByRole("button", { name: "Negar" })[1] ?? document.body;
     await still();
-    await user.click(screen.getAllByRole("button", { name: "Negar" })[0] ?? document.body);
+    await confirm(user, screen.getAllByRole("button", { name: "Negar" })[0] ?? document.body);
     await still();
-    await user.click(second);
+    await confirm(user, second);
     expect(service.received("answerBotRequest")).toHaveLength(1);
     const said = "Sua resposta não saiu. Tente de novo em um instante.";
     expect(document.querySelector(".conversation-header [role=status]")?.textContent).toBe(said);
     await vi.waitFor(() => expect(screen.queryByText(said)).toBeNull(), { timeout: 4000 });
   });
+});
 
-  /** Everything in the log this much lower on screen than jsdom, which has no layout, puts it. */
-  const layout = () => {
-    const by = { low: 0 };
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-      const top = this.matches(".log, .writing") ? 0 : 100 + by.low;
-      return new DOMRect(0, top, 300, this.matches(".log, .writing") ? 700 : 40);
-    });
-    return by;
+describe("what cannot be taken back", () => {
+  type Mounted = Awaited<ReturnType<typeof mount>>;
+  const answers = ({ service }: Mounted) => service.received("answerBotRequest").map((c) => c.reply.answer);
+  const noted = async ({ user }: Mounted) => {
+    await user.click(await within(letter()).findByRole("button", { name: "Negar com um recado" }));
+    await user.type(within(letter()).getByRole("textbox"), "Espere o CI");
   };
-  const refuse = () => within(letter()).queryByRole("button", { name: "Negar" });
-
-  it("answer nothing once out of their place, whatever moved them, and come back when the owner asks", async () => {
-    const by = layout();
-    const { service, user } = await mount("away", { at: channelOf(BENTO), steady: 1 });
-    await within(letter()).findByRole("button", { name: "Negar" });
-    await still();
-    // Nothing the page watches says it.
-    by.low = 40;
-    await user.click(refuse() ?? document.body);
-    expect(service.received("answerBotRequest")).toEqual([]);
-    expect(screen.getByText("Os botões saíram do lugar. Nada foi feito.")).toBeTruthy();
-    const group = letter().querySelector("[data-acts]");
-    expect(group?.getAttribute("data-unarmed")).toBe("moved");
-    await still();
-    await user.click(within(letter()).getByRole("button", { name: /Reativar$/ }));
-    expect(service.received("answerBotRequest")).toEqual([]);
-    expect(group?.hasAttribute("data-unarmed")).toBe(false);
-    await still();
-    await user.click(refuse() ?? document.body);
-    await vi.waitFor(() => expect(service.received("answerBotRequest").map((c) => c.requestId)).toEqual([PENDING]));
-  });
-
-  it("go when their letter is seen to move, and what the owner writes in it goes on", async () => {
-    const by = layout();
-    const { service, user } = await mount("away", { at: channelOf(BENTO), steady: 1 });
-    await within(letter()).findByRole("button", { name: "Negar com um recado" });
-    await still();
-    await user.click(within(letter()).getByRole("button", { name: "Negar com um recado" }));
-    const note = await within(letter()).findByRole<HTMLTextAreaElement>("textbox");
-    await user.type(note, "antes ");
-    // A letter that just changed is given a moment before it counts as seen.
-    await new Promise((resolve) => setTimeout(resolve, 700));
-    by.low = 40;
-    act(() => void service.post(channelOf(BENTO), { kind: "bot", botId: BENTO }, "Mais uma nota."));
-    await vi.waitFor(() => expect(letter().querySelector("[data-unarmed]")).not.toBeNull());
-    await user.keyboard("e depois");
-    expect([note.isConnected, note.value, document.activeElement === note]).toEqual([true, "antes e depois", true]);
-  });
-
-  it("of a message that was not sent come by themselves, so one asks what to do with it first", async () => {
-    const { user } = await mount("away", { at: channelOf(BENTO), steady: 1, before: (s) => s.refuseNext("invalid") });
+  const refused = async ({ user }: Mounted) => {
     await user.type(await screen.findByRole("textbox", { name: "Mensagem para Bento" }), "Texto recusado{Enter}");
-    const first = await screen.findByRole("button", { name: "O que fazer com ela" });
-    expect(screen.getByRole("button", { name: "Descartar" }).closest("[data-unarmed]")).not.toBeNull();
-    await still();
-    await user.click(first);
-    expect(screen.getByText("Texto recusado")).toBeTruthy();
-    await still();
-    await user.click(screen.getByRole("button", { name: "Descartar" }));
-    expect(screen.queryByText("Texto recusado")).toBeNull();
+    await screen.findByText(/^Não enviada/);
+  };
+  const unsent = () => (screen.queryByText("Texto recusado") === null ? ["discarded"] : []);
+  const away = ({ service }: Mounted) => service.received("dismissAway").map((c) => c.type);
+  // Where it is, what the control says, what brings it there, and what was done.
+  const acts: [string, ScenarioName, ChannelId | undefined, string, (m: Mounted) => Promise<void>, (m: Mounted) => string[], string][] = [
+    ["denies", "away", channelOf(BENTO), "Negar", async () => {}, answers, "deny"],
+    ["denies with a note", "away", channelOf(BENTO), "Negar e enviar o recado", noted, answers, "denyWithNote"],
+    ["cancels the task", "away", channelOf(BENTO), "Cancelar a tarefa", async () => {}, answers, "cancelTask"],
+    ["cancels the task of a question", "busy", channelOf(JADE), "Cancelar a tarefa", async () => {}, answers, "cancelTask"],
+    ["dismisses a question", "busy", channelOf(JADE), "Dispensar a pergunta", async () => {}, answers, "dismiss"],
+    ["dismisses a form", "requests", channelOf(CORAL), "Dispensar a pergunta", async () => {}, answers, "dismiss"],
+    ["discards a text that was not sent", "away", channelOf(BENTO), "Descartar", refused, unsent, "discarded"],
+    ["dismisses the notice of what happened", "away", undefined, "Dispensar o aviso", async () => {}, away, "dismissAway"],
+  ];
+
+  it.each(acts)("%s only at the second press, on the control that asked", async (_, name, at, says, reach, done, act_) => {
+    const mounted = await mount(name, { ...(at && { at }), before: (s) => at === channelOf(BENTO) && s.refuseNext("invalid", "postMessage") });
+    await reach(mounted);
+    const button = await screen.findByRole("button", { name: says });
+    await mounted.user.click(button);
+    await vi.waitFor(() => expect(button.dataset.asking).toBe("ready"));
+    expect(done(mounted)).toEqual([]);
+    expect(screen.getByRole("button", { name: `${says}?` })).toBe(button);
+    await mounted.user.keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: says })).toBe(button);
+    await confirm(mounted.user, button);
+    await vi.waitFor(() => expect(done(mounted)).toEqual([act_]));
+  });
+
+  it("asks again when the request is no longer the one it asked about", async () => {
+    let changed = false;
+    const before = (service: MockService) => 
+      between(service, (text, pass) => {
+        pass(changed ? text.replaceAll("Quantas vezes eu repito a medição?", "Apago tudo?") : text);
+      });
+    const { service, user } = await mount("busy", { at: channelOf(VEGA), before });
+    const cancel = await screen.findByRole("button", { name: "Cancelar a tarefa" });
+    await user.click(cancel);
+    expect(cancel.textContent).toBe("Cancelar a tarefa?");
+    changed = true;
+    act(() => service.dropConnections());
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Cancelar a tarefa" })).toBeTruthy(), { timeout: 3000 });
+    expect(service.received("answerBotRequest")).toEqual([]);
+  });
+
+  it("everything else takes one press", async () => {
+    const approved = await mount("away", { at: channelOf(BENTO) });
+    await approveIn(letter());
+    expect(answers(approved)).toEqual(["approveOnce"]);
+    cleanup();
+    const chosen = await mount("busy", { at: channelOf(JADE) });
+    await offered(document.body);
+    await chosen.user.click(screen.getByRole("button", { name: /^Curta/ }));
+    await vi.waitFor(() => expect(answers(chosen)).toEqual(["reply"]));
   });
 });
 
@@ -1298,7 +1382,7 @@ describe("an answer the service rejects", () => {
     const noted = await mount("away", { at: channelOf(BENTO), before: refusing });
     await noted.user.click(await within(letter()).findByRole("button", { name: "Negar com um recado" }));
     await noted.user.type(within(letter()).getByRole("textbox"), "Espere o CI");
-    await noted.user.click(within(letter()).getByRole("button", { name: "Negar e enviar o recado" }));
+    await confirm(noted.user, within(letter()).getByRole("button", { name: "Negar e enviar o recado" }));
     await within(letter()).findByText(/^Sua resposta não foi aceita/);
     expect(within(letter()).getByRole<HTMLTextAreaElement>("textbox").value).toBe("Espere o CI");
     cleanup();
@@ -1551,7 +1635,7 @@ describe("conversation", () => {
     await user.type(screen.getByRole("textbox", { name: "Mensagem para Bento" }), "Texto recusado{Enter}");
     await screen.findByText("Não enviada. O serviço não aceitou o conteúdo.");
     expect(screen.queryByRole("button", { name: "Tentar de novo" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Descartar" }));
+    await confirm(user, screen.getByRole("button", { name: "Descartar" }));
     expect(screen.queryByText("Texto recusado")).toBeNull();
   });
 
@@ -1683,6 +1767,18 @@ describe("the connection, as the owner sees it", () => {
     );
     await screen.findByText(t.app.outdated);
     expect(screen.getByRole("button", { name: "Recarregar" })).toBeTruthy();
+  });
+
+  it("asks before a new version of the page throws away what was not sent", async () => {
+    const { service, user } = await mount("away", { at: channelOf(BENTO) });
+    await user.type(await screen.findByRole("textbox", { name: "Mensagem para Bento" }), "Ainda não enviei");
+    act(() => {
+      service.refuseNext("unsupportedVersion", "hello");
+      service.dropConnections();
+    });
+    const reload = await screen.findByRole("button", { name: "Recarregar" }, { timeout: 3000 });
+    await user.click(reload);
+    expect(reload.textContent).toBe("Recarregar?");
   });
 
   it("says why the service turns the page away", async () => {

@@ -22,24 +22,17 @@ export async function unfold(page, title) {
   await press(page, (title === undefined ? closed : closed.filter({ hasText: title })).last().getByRole("button"));
 }
 
-/** Asks for the buttons back where they are not armed, as the owner does. In every letter and message on the page. */
-export async function rearm(page) {
-  const instead = page.locator(".rearm");
-  while ((await instead.count()) > 0) {
-    const left = await instead.count();
-    await steady(page);
-    await instead.first().evaluate((el) => el.click()); // the mouse would scroll to it
-    await page.waitForFunction((left) => document.querySelectorAll(".rearm").length < left, left, { polling: 50 });
-  }
+/** Does what cannot be taken back, as the owner does: a press, and a second one once the control asked long enough. */
+export async function confirm(page, locator) {
+  await locator.waitFor();
   await steady(page);
+  const control = await locator.elementHandle();
+  await control.click();
+  await page.waitForFunction((el) => el.dataset.asking === "ready", control, { polling: 50 });
+  await control.click();
 }
 
-/** The conversation is open. On a slow machine a letter may come after the one over it was seen, and move it. */
-const opened = async (page) => {
-  await steady(page);
-  await rearm(page);
-};
-/** The page has drawn what it shows. Then it counts its buttons as seen. */
+/** The page has drawn what it shows. */
 const drawn = (page) => page.evaluate(async () => { for (let i = 0; i < 4; i++) await new Promise((done) => requestAnimationFrame(done)); });
 
 const answers = (page) => page.evaluate(() => window.mock.service.received("answerBotRequest").map((c) => `${c.requestId} ${c.reply.answer}`));
@@ -56,6 +49,9 @@ export const middle = async (locator) => {
 };
 /** The same place in the window, whatever is there now. */
 const again = (page, at) => page.mouse.click(...at);
+
+/** Pages open at once. */
+const AT_ONCE = 24;
 
 /** A loaded machine took more than the second a check is about: it says nothing, and is done again. */
 class Late extends Error {}
@@ -90,7 +86,7 @@ export async function movingLetters(anyPage, base) {
     await page.goto(`${base}?scenario=${scenario}#/c/channel-bot-bento`);
     await page.locator(".answer-approves:enabled").first().waitFor({ state: "attached" });
     await page.evaluate(() => document.fonts.ready);
-    await opened(page);
+    await steady(page);
     return page;
   };
   const jobs = [[390, 844], [1440, 900]].flatMap(([width, height]) => {
@@ -136,31 +132,27 @@ export async function movingLetters(anyPage, base) {
           await page.context().close();
         }
       },
-      ...["another device", "the owner", "the owner, before the page counts it as still"].flatMap((who) => [0, 1, 2].map((nth) => async () => {
+      ...["another device", "the owner"].flatMap((who) => [0, 1, 2].map((nth) => async () => {
         // Three letters open, in a window with room for one. The one on screen goes, and the others are not to
         // come to where the pointer is with their answers.
         const page = await anyPage(width, 640);
-        // A slow machine: the frames the page waits for come long after the owner sees the buttons.
-        if (who.includes("before")) await page.addInitScript(() => (window.requestAnimationFrame = (then) => setTimeout(() => then(performance.now()), 60_000)));
         await page.goto(`${base}?scenario=pair`);
         await page.waitForFunction(() => window.mock !== undefined);
         await asks(page, "request-force", "git push --force");
         await page.evaluate(() => (location.hash = "#/c/channel-bot-bento"));
         await page.locator("[data-asks] .answers").nth(2).waitFor();
         await page.evaluate(() => document.fonts.ready);
-        await opened(page);
+        await steady(page);
         await page.getByRole("log").evaluate((log, nth) => {
           log.scrollTop += log.querySelectorAll("[data-asks]")[nth].getBoundingClientRect().bottom - log.getBoundingClientRect().bottom;
         }, nth);
         await wait(500);
-        // Those over it may lose their buttons to the scroll: when the end of this one is read, its line goes.
-        await opened(page);
+        await steady(page);
         const letter = page.locator("[data-asks]").nth(nth);
         const id = await letter.getAttribute("data-asks");
         const spots = [];
         for (const name of ["Negar", "Cancelar a tarefa"]) spots.push(await middle(letter.getByRole("button", { name, exact: true })));
-        // With the mouse: `click` waits for frames.
-        if (who !== "another device") await again(page, spots[0]);
+        if (who === "the owner") await confirm(page, letter.getByRole("button", { name: "Negar", exact: true }));
         else await page.evaluate((id) => window.mock.service.resolve(id, { by: "client", clientId: "client-of-the-phone", answer: "deny" }), id);
         await page.locator(".request-ended").waitFor({ state: "attached" });
         await wait(1500);
@@ -191,7 +183,13 @@ export async function movingLetters(anyPage, base) {
         await wait(200);
         await again(page, spot);
         await wait(300);
-        add(`${at}: a double click on ${name}, and one more, answer one request`, (await answers(page)).length, 1);
+        add(`${at}: a double click on ${name}, and one more, only ask`, await answers(page), []);
+        await wait(1100);
+        await again(page, spot);
+        await wait(200);
+        await again(page, spot);
+        await wait(300);
+        add(`${at}: a moment later a press on ${name} answers one request`, (await answers(page)).length, 1);
         await page.context().close();
       }),
       async () => {
@@ -206,8 +204,7 @@ export async function movingLetters(anyPage, base) {
         await inTime(page);
         await wait(300);
         add(`${at}: a request answered on another device moves no answer under a click`, await answers(page), []);
-        await steady(page);
-        await button(page, "Negar").click();
+        await confirm(page, button(page, "Negar"));
         await wait(100);
         add(`${at}: a moment later the click counts`, (await answers(page)).length, 1);
         await page.context().close();
@@ -215,7 +212,10 @@ export async function movingLetters(anyPage, base) {
     ];
   });
   jobs.push(...shortConversations(anyPage, base, add), ...whatStays(anyPage, base, add));
-  await Promise.all(jobs.map((job) => inTheEnd(job).catch((error) => add("runs to its end", `${error.message.slice(0, 200)} ${(error.stack.match(/moving.mjs:\d+/g) ?? []).join(" ")}`, null))));
+  const work = async () => {
+    for (let job = jobs.shift(); job !== undefined; job = jobs.shift()) await inTheEnd(job).catch((error) => add("runs to its end", `${error.message.slice(0, 200)} ${(error.stack.match(/moving.mjs:\d+/g) ?? []).join(" ")}`, null));
+  };
+  await Promise.all(Array.from({ length: AT_ONCE }, work));
   return checks.sort((a, b) => a.label.localeCompare(b.label));
 }
 
@@ -248,7 +248,7 @@ function shortConversations(anyPage, base, add) {
     await page.goto(`${base}?scenario=busy`);
     await openShort(page);
     await page.evaluate(() => document.fonts.ready);
-    await opened(page);
+    await steady(page);
     return page;
   };
   const arrived = (page) => page.waitForFunction(() => document.querySelectorAll(".letter.request-card").length === 2);
@@ -321,7 +321,7 @@ function shortConversations(anyPage, base, add) {
           await steady(page);
           const shown = await page.locator(".request-card").last().evaluate((el) => el.getBoundingClientRect().bottom <= el.closest(".log").getBoundingClientRect().bottom + 1);
           add(`${at}: and it is on screen`, shown, true);
-          await button(page, "Negar").last().click();
+          await confirm(page, button(page, "Negar").last());
           await wait(200);
           add(`${at}: a moment later it does`, await answers(page), ["request-remove deny"]);
         }
@@ -331,10 +331,8 @@ function shortConversations(anyPage, base, add) {
   });
 }
 
-/** What is armed and what is not, by the word on it: the letters in order. */
-const armed = (page) => page.evaluate(() => [...document.querySelectorAll("[data-asks]")].map((el) => el.querySelector(".rearm") === null));
 /** Where each button of the letters is, in px. */
-const every = (page) => page.evaluate(() => [...document.querySelectorAll("[data-asks] .answers button:not(.rearm)")].map((el) => { const r = el.getBoundingClientRect(); return [r.left, r.top].map(Math.round); }));
+const every = (page) => page.evaluate(() => [...document.querySelectorAll("[data-asks] .answers button")].map((el) => { const r = el.getBoundingClientRect(); return [r.left, r.top].map(Math.round); }));
 
 /** What must stay as it was while something else comes, goes or moves. */
 function whatStays(anyPage, base, add) {
@@ -348,7 +346,7 @@ function whatStays(anyPage, base, add) {
     await page.evaluate(() => (location.hash = "#/c/channel-bot-kiko"));
     await page.waitForFunction((n) => document.querySelectorAll(".answer-approves").length === 2 * n, commands.length);
     await page.evaluate(() => document.fonts.ready);
-    await opened(page);
+    await steady(page);
     await drawn(page);
     await page.evaluate(() => document.activeElement.blur()); // the letter with the focus is the one that is held
     return page;
@@ -379,7 +377,7 @@ function whatStays(anyPage, base, add) {
         await wait(300);
         const at = `${width} x ${height}: ${what}`;
         add(`${at}: no button moves meanwhile`, during, before);
-        add(`${at}: nor after, and it is still armed, with no space left over`, [await every(page), await armed(page), await leftOver(page)], [before, [true], ["", ""]]);
+        add(`${at}: nor after, with no space left over`, [await every(page), await leftOver(page)], [before, ["", ""]]);
         await page.context().close();
       },
       async () => {
@@ -388,7 +386,6 @@ function whatStays(anyPage, base, add) {
         await happens(page);
         await wait(300);
         add(`${width} x ${height}: with two letters, ${what}: every button is back, with no space left over`, [await every(page), await leftOver(page)], [before, ["", ""]]);
-        add(`${width} x ${height}: with two letters, ${what}: the last is still armed`, (await armed(page)).at(-1), true);
         await page.context().close();
       },
       async () => {
@@ -399,7 +396,7 @@ function whatStays(anyPage, base, add) {
         const before = await every(page);
         const during = await happens(page);
         await wait(300);
-        add(`${width} x ${height}: after a request arrived, ${what}: no button moves, and it is still armed`, [during, await every(page), await armed(page)], [before, before, [true]]);
+        add(`${width} x ${height}: after a request arrived, ${what}: no button moves`, [during, await every(page)], [before, before]);
         await page.context().close();
       },
     ])),
@@ -413,7 +410,7 @@ function whatStays(anyPage, base, add) {
         const before = await every(page);
         await runs(page, "request-more", "rm -rf ~/projetos/lume/tiles");
         await page.locator(".news").waitFor();
-        add(`${width} x ${height}: in a long conversation, a request that arrives moves no button, and leaves the letter armed`, [await every(page), await armed(page)], [before, [true]]);
+        add(`${width} x ${height}: in a long conversation, a request that arrives moves no button`, await every(page), before);
         await page.context().close();
       },
       async () => {
@@ -466,13 +463,10 @@ function whatStays(anyPage, base, add) {
       await steady(page);
       await words.click();
       await page.keyboard.type("antes ");
-      const first = await page.locator('[data-asks="request-0"]').evaluate((el) => [el.getBoundingClientRect().top, el.querySelector(".rearm") === null]);
       await page.evaluate(() => window.mock.service.resolve("request-1", { by: "client", clientId: "client-of-the-phone", answer: "deny" }));
       await page.locator(".request-ended").waitFor({ state: "attached" });
       await page.keyboard.type("e depois");
       add(`${width} x ${height}: what is typed in a letter goes on in it when another goes`, [await words.inputValue(), await words.evaluate((el) => el === document.activeElement)], ["antes e depois", true]);
-      const now = await page.locator('[data-asks="request-0"]').evaluate((el) => [el.getBoundingClientRect().top, el.querySelector(".rearm") === null]);
-      if (Math.abs(now[0] - first[0]) < 1) add(`${width} x ${height}: and a letter that did not move keeps its buttons`, now[1], first[1]);
       await page.context().close();
     }),
     ...[[390, 844], [412, 915], [1440, 900]].map(([width, height]) => async () => {
@@ -495,7 +489,7 @@ function whatStays(anyPage, base, add) {
       await inTime(page);
       await wait(100);
       add(`${width} x ${height}: right after the sign took the owner to a letter, no click answers it`, await answers(page), []);
-      await press(page, button(page, "Negar"));
+      await confirm(page, button(page, "Negar"));
       await wait(100);
       add(`${width} x ${height}: a moment later it does, with no more to press`, await answers(page), ["request-0 deny"]);
       await page.context().close();
@@ -514,34 +508,16 @@ function whatStays(anyPage, base, add) {
       add(`${width} x ${height}: a letter opened right after a scroll is shown to its end`, await answers.evaluate((el) => el.getBoundingClientRect().bottom <= el.closest("[role=log]").getBoundingClientRect().bottom), true);
       await page.context().close();
     }),
-    async () => {
-      // The buttons go, whatever moved them, and one brings them back. It does nothing else, and a second later they work.
-      const page = await open(390, 844, ["ls -la"]);
-      const refuse = button(page, "Negar");
-      await refuse.focus();
-      await page.locator(".column").evaluate((el) => (el.style.translate = "0 -54px"));
-      await page.keyboard.press("Enter");
-      await page.getByText("Os botões saíram do lugar. Nada foi feito.").waitFor();
-      const rearm = page.locator(".rearm");
-      add("a letter that moved: the key answers nothing, one button stands for all, and has the focus", [await answers(page), await page.locator("[data-asks] .answers").getByRole("button").count(), await rearm.evaluate((el) => el === document.activeElement)], [[], 1, true]);
-      // It stands where the button was: the second half of a double press does not reach it.
-      await hurries(page);
-      await page.keyboard.press("Enter");
-      await wait(100);
-      await inTime(page);
-      add("a letter that moved: right after, not even that one does anything", await rearm.count(), 1);
-      await steady(page);
-      await page.keyboard.press("Enter");
-      await refuse.waitFor();
-      await hurries(page);
-      add("a letter that moved: with its buttons back, the letter has the focus", await page.evaluate(() => document.activeElement.dataset.asks), "request-0");
-      await page.mouse.click(...(await middle(refuse)));
-      await inTime(page);
-      add("a letter that moved: what brings the buttons back answers nothing, nor does a click right after", await answers(page), []);
-      await press(page, refuse);
-      await wait(100);
-      add("a letter that moved: a second later the button works", await answers(page), ["request-0 deny"]);
+    ...[[390, 844], [412, 915], [1440, 900]].map(([width, height]) => async () => {
+      // The note takes more room than the answers it stands for, and all of its letter stays on screen.
+      const page = await open(width, height, ["ls -la"]);
+      await page.evaluate(() => { for (let i = 0; i < 40; i++) window.mock.service.post("channel-bot-kiko", { kind: "bot", botId: "bot-kiko" }, `Mais uma nota, a ${i + 1}`); });
+      await page.getByText("Mais uma nota, a 40").waitFor({ state: "attached" });
+      await press(page, button(page, "Negar com um recado"));
+      await page.getByRole("textbox", { name: /^Recado para/ }).waitFor();
+      await drawn(page);
+      add(`${width} x ${height}: a note that opens leaves its letter whole on screen`, await page.locator("[data-asks]").evaluate((el) => el.getBoundingClientRect().bottom <= el.closest("[role=log]").getBoundingClientRect().bottom), true);
       await page.context().close();
-    },
+    }),
   ];
 }

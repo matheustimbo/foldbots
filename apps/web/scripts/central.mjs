@@ -19,7 +19,7 @@ import { CLIENT_KEY_PREFIX, CONTRACT_VERSION, ChannelId, CommandId, GIVE_UP_AFTE
 import { chromium } from "playwright-core";
 import { BUSY_FIRST_MS, BUSY_TRIES } from "../src/core/client.ts";
 import { read, stands, watch } from "./approval-lock.mjs";
-import { middle, press, rearm, steady, unfold } from "./moving.mjs";
+import { confirm, middle, press, steady, unfold } from "./moving.mjs";
 
 const [binary, lab, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
 if (!lab) throw new Error("usage: central.mjs <foldbots-central> <empty private folder> [chromium path]");
@@ -381,7 +381,6 @@ const flows = {
 
     // Each came while the conversation was open: the owner opens it to answer it.
     for (const question of ["How many tries?", "Which branch?"]) await unfold(page, question);
-    await rearm(page); // the second one opened may have moved the first
 
     // The older one is chosen, and a third arrives while the owner writes: the text stays with the older.
     await press(page, inWords("How many tries?"));
@@ -448,10 +447,14 @@ const flows = {
     await unfold(page);
     const refuse = log.getByRole("button", { name: "Negar", exact: true });
     await until(async () => assert.equal(await refuse.count(), 2));
-    await rearm(page); // the second one opened moved the other
     await refuse.last().scrollIntoViewIfNeeded();
     await steady(page);
-    await page.mouse.dblclick(...(await middle(refuse.last())), { delay: 30 });
+    const last = await middle(refuse.last());
+    await page.mouse.dblclick(...last, { delay: 30 });
+    await wait(300);
+    assert.equal((await client.state()).requests.length, 2, "a double click only asks");
+    await wait(1100);
+    await page.mouse.dblclick(...last, { delay: 30 });
     await until(async () => assert.equal((await client.state()).requests.length, 1));
     await wait(300);
     assert.equal(answersOf(page).filter((c) => c.reply.answer === "deny").length, 1);
@@ -478,10 +481,13 @@ const flows = {
     await steady(page);
     await refuse.focus();
     await page.keyboard.press("Enter");
+    await page.locator("[data-asking=ready]").waitFor();
+    assert.deepEqual(answersOf(page), [], "the first press only asks");
+    await page.keyboard.press("Enter");
     await until(async () => assert.deepEqual(answersOf(page).map((c) => c.reply.answer), ["deny"]));
   },
 
-  async "without the guard of the screen, the client still takes no refusal of another request right after an answer"({ newPage, appPort, client }) {
+  async "without the guard of the screen, the client still takes no answer to another request right after one"({ newPage, appPort, client }) {
     for (let i = 1; i <= 2; i++) {
       await client.post("ch_nino", "ask");
       await until(async () => assert.equal((await client.state()).requests.length, i));
@@ -497,12 +503,15 @@ const flows = {
     await page.goto(`http://127.0.0.1:${appPort}/#/c/ch_nino`);
     const refuse = page.getByRole("log").getByRole("button", { name: "Negar", exact: true });
     await until(async () => assert.equal(await refuse.count(), 2));
-    await refuse.evaluateAll((buttons) => buttons.forEach((button) => button.click()));
+    // What approves is one press. Both are offered once all of each was on screen.
+    const approve = page.locator(".answer-approves:enabled").filter({ hasText: /^Aprovar$/ });
+    for (const letter of await page.locator("[data-asks]").all()) await letter.scrollIntoViewIfNeeded();
+    await until(async () => assert.equal(await approve.count(), 2));
+    await approve.evaluateAll((buttons) => buttons.forEach((button) => button.click()));
     await page.getByText("Sua resposta não saiu. Tente de novo em um instante.").waitFor();
     await until(async () => assert.equal((await client.state()).requests.length, 1));
     assert.equal(answersOf(page).length, 1);
-    await rearm(page); // it may have come to where the other was
-    await press(page, refuse);
+    await confirm(page, refuse);
     await until(async () => assert.equal((await client.state()).requests.length, 0));
   },
 
@@ -571,7 +580,7 @@ const flows = {
     await page.getByText(answerTo("antes")).first().waitFor();
     await say(page, "ask");
     await unfold(page);
-    await press(page, page.getByRole("log").getByRole("button", { name: "Negar", exact: true }));
+    await confirm(page, page.getByRole("log").getByRole("button", { name: "Negar", exact: true }));
     await page.getByRole("log").getByText("You said no.").waitFor();
     await say(page, "depois");
     await page.getByRole("log").getByText(answerTo("depois")).waitFor();
@@ -641,7 +650,6 @@ const flows = {
       const { full, banner, own } = await shown(page);
       assert.deepEqual([full, banner, own.length], [false, null, 1]);
     });
-    await rearm(page); // its buttons came by themselves
     await press(page, page.getByRole("button", { name: "Tentar de novo" }));
     const after = await Client.connect(service.port);
     await until(async () => assert.equal(times((await after.messages("ch_nino")).map((m) => m.text), "ainda cabe?"), 1));

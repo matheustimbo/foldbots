@@ -6,14 +6,13 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, useContext, t
 import type { Choice } from "../core/client.ts";
 import { codePoints, offeredAnswers, type Answer, type Approving, type ClientState, type EndedHere, type Refusing, type RequestDetailRead } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
-import { Acts } from "./Acts.tsx";
 import { useClient } from "./client-context.ts";
+import { Confirm } from "./Confirm.tsx";
 import type { AnswerTo } from "./draft.ts";
 import { colorOf } from "./face.ts";
 import { useFontsFor } from "./fonts.ts";
 import { Icon, type IconName } from "./Icon.tsx";
 import { MemoryContext } from "./memory.ts";
-import { ArmsContext } from "./steady.ts";
 import { NOTE_MAX, emptyDraft, repliesOf, unanswered, type Draft } from "./Questions.tsx";
 import { RequestDetailView } from "./RequestDetail.tsx";
 import { useSeenWhole } from "./seen.ts";
@@ -87,8 +86,10 @@ export interface Filled {
   readonly drafts: readonly Draft[];
   /** They tried to send it, so what is missing says so. */
   readonly tried: boolean;
-  /** The note of a refusal, while it is written. */
-  readonly note: string | null;
+  /** The note of a refusal, sent or not. */
+  readonly note: string;
+  /** The owner writes it now, in the place of the answers. */
+  readonly noting: boolean;
 }
 
 export function Letter({
@@ -99,6 +100,7 @@ export function Letter({
   now,
   field,
   opened,
+  onNotTaken,
 }: {
   bot: Bot;
   request: RequestSummary;
@@ -108,6 +110,8 @@ export function Letter({
   field: WordsField;
   /** The owner just opened it: the button that did it is gone, and the focus comes here. */
   opened: boolean;
+  /** The client did not take an answer: another request was answered a moment ago. */
+  onNotTaken: () => void;
 }) {
   const id = useId();
   const ref = useRef<HTMLElement>(null);
@@ -116,7 +120,7 @@ export function Letter({
   const wasAnswered = useRef(answered);
   // It outlives the letter: the owner may leave the conversation and come back to it.
   const { filled: kept } = useContext(MemoryContext);
-  const [filled, setFilled] = useState<Filled>(() => kept.get(request.requestId) ?? { drafts: [], tried: false, note: null });
+  const [filled, setFilled] = useState<Filled>(() => kept.get(request.requestId) ?? { drafts: [], tried: false, note: "", noting: false });
   useEffect(() => void kept.set(request.requestId, filled), [kept, request.requestId, filled]);
   // Answering removes the buttons. When that leaves focus nowhere, it lands on the letter, which
   // now says where the answer stands.
@@ -153,7 +157,7 @@ export function Letter({
             >
               {from(bot, stopped, inChannel)}
             </Head>
-            <Ask id={id} request={request} bot={bot} state={state} field={field} filled={filled} onFill={setFilled} />
+            <Ask id={id} request={request} bot={bot} state={state} field={field} filled={filled} onFill={setFilled} onNotTaken={onNotTaken} />
           </>
         )}
       </section>
@@ -288,8 +292,9 @@ function Ask({
   bot,
   state,
   field,
-  filled: { drafts, tried, note },
+  filled: { drafts, tried, note, noting },
   onFill,
+  onNotTaken,
 }: {
   id: string;
   request: RequestSummary;
@@ -298,6 +303,7 @@ function Ask({
   field: WordsField;
   filled: Filled;
   onFill: Dispatch<SetStateAction<Filled>>;
+  onNotTaken: () => void;
 }) {
   const client = useClient();
   const { given } = useContext(MemoryContext);
@@ -318,25 +324,24 @@ function Ask({
   const question = useMemo(() => (only === undefined ? questionOf(request) : inFull(only.prompt)), [only, request]);
   const questions = read?.request.detail.kind === "questions" ? read.request.detail.questions : noQuestions;
   const waiting = waitingFor(state, requestId, questions.length > 0);
-  const { unarmed, tell } = useContext(ArmsContext);
   const send = useCallback(
     (choice: Choice): boolean => {
       const taken = client.answer(requestId, choice);
       if (!taken) {
-        tell("notTaken"); // another request was answered a moment ago
+        onNotTaken();
         return false;
       }
       const reply = client.getState().answers.get(requestId)?.reply;
       given.set(requestId, { question, words: reply === undefined ? null : replyText(reply), at: timeNow() });
       return true;
     },
-    [client, requestId, given, question, tell],
+    [client, requestId, given, question, onNotTaken],
   );
 
   const fill = useCallback((index: number, draft: Draft) => onFill((was) => ({ ...was, drafts: questions.map((_, i) => (i === index ? draft : (was.drafts[i] ?? emptyDraft))) })), [questions, onFill]);
   const pick = useCallback((label: string) => void send({ answer: "reply", replies: [{ chosen: [label] }] }), [send]);
   const fields = useMemo(() => ({ drafts, missing: tried ? unanswered(questions, drafts) : [], onChange: fill }), [questions, drafts, tried, fill]);
-  const direct = useMemo(() => (only === undefined ? undefined : { ready: seenWhole && !unarmed.has(requestId), waitingId: `${id}-waits`, onPick: pick }), [only, seenWhole, unarmed, requestId, id, pick]);
+  const direct = useMemo(() => (only === undefined ? undefined : { ready: seenWhole, waitingId: `${id}-waits`, onPick: pick }), [only, seenWhole, id, pick]);
 
   const { takes } = field;
   useEffect(
@@ -421,6 +426,7 @@ function Ask({
       {open && (
         <Answers
           read={read}
+          about={`${requestId} ${text ?? ""}`}
           botName={bot.name}
           ready={seenWhole}
           waitingId={`${id}-waits`}
@@ -428,7 +434,9 @@ function Ask({
           onWords={only?.ownWords === true ? () => field.choose(answerTo(bot, only, requestId)) : undefined}
           onChoose={choose}
           note={note}
+          noting={noting}
           onNote={(next) => onFill((was) => ({ ...was, note: next }))}
+          onNoting={(on) => onFill((was) => ({ ...was, noting: on }))}
           onSendNote={(text) => send({ answer: "denyWithNote", note: text })}
         />
       )}
@@ -439,6 +447,7 @@ function Ask({
 /** The answers the request takes, in the service's order: the approvals, then the refusals. */
 function Answers({
   read,
+  about,
   botName,
   ready,
   waitingId,
@@ -446,10 +455,14 @@ function Answers({
   onWords,
   onChoose,
   note,
+  noting,
   onNote,
+  onNoting,
   onSendNote,
 }: {
   read: RequestDetailRead;
+  /** The request and all of what it asks: a refusal that waits for its second press is of this, and of nothing else. */
+  about: string;
   botName: string;
   /** The owner had the whole request on screen. */
   ready: boolean;
@@ -460,36 +473,45 @@ function Answers({
   /** Set when the question takes the owner's words, which they write in the conversation's field. */
   onWords: (() => void) | undefined;
   onChoose: (choice: Exclude<Approving | Refusing, "denyWithNote">) => void;
-  /** The note the owner writes, or null while they do not. */
-  note: string | null;
-  onNote: (note: string | null) => void;
+  /** The note as the owner left it. */
+  note: string;
+  /** They write it now. */
+  noting: boolean;
+  onNote: (note: string) => void;
+  onNoting: (noting: boolean) => void;
   onSendNote: (note: string) => void;
 }) {
   const id = useId();
   const noteButton = useRef<HTMLButtonElement>(null);
   const { approvals, refusals } = offeredAnswers(read.request);
-  if (note !== null) {
+  if (noting) {
     return (
-      <div className="note">
+      // A key, so that all of one goes as the other comes. Button by button, the log would be shorter for a moment, and the browser would scroll it.
+      <div key="note" className="note">
         <label htmlFor={id} className="fb-text-note wraps">
           {t.request.note(isolate(botName))}
         </label>
         <textarea id={id} className="own-words fb-text-body" rows={3} maxLength={NOTE_MAX} autoFocus value={note} onChange={(e) => onNote(e.target.value)} />
-        <Acts of={read.request.requestId} className="answers">
-          <button type="button" className="answer fb-text-strong" disabled={isBlank(note)} onClick={() => onSendNote(note.trim())}>
-            {t.request.sendNote}
-          </button>
+        <div className="answers">
+          <Confirm
+            className="answer fb-text-strong"
+            of={`${about} ${note}`}
+            says={t.request.sendNote}
+            does={t.request.does.denyWithNote}
+            disabled={isBlank(note)}
+            onConfirm={() => onSendNote(note.trim())}
+          />
           <button
             type="button"
             className="answer fb-text-strong"
             onClick={() => {
-              onNote(null);
+              onNoting(false);
               requestAnimationFrame(() => noteButton.current?.focus());
             }}
           >
             {t.request.noNote}
           </button>
-        </Acts>
+        </div>
       </div>
     );
   }
@@ -499,9 +521,10 @@ function Answers({
   const asks = detail.kind === "questions";
   // With no option to press, writing is the answer.
   const wordsAlone = detail.kind === "questions" && detail.questions[0]?.options.length === 0;
+  const refuses = asks ? "answer-aside fb-text-hint" : "answer fb-text-strong";
   const sends = direct ? [] : approvals;
   return (
-    <Acts of={read.request.requestId} className="answers" label={t.request.answers}>
+    <div key="answers" className="answers" role="group" aria-label={t.request.answers}>
       {sends.map((approval) => (
         <button key={approval} type="button" className="answer answer-approves fb-text-strong" disabled={!ready} aria-describedby={waits ? waitingId : undefined} onClick={() => onChoose(approval)}>
           {t.request.approve[approval]}
@@ -512,17 +535,23 @@ function Answers({
           {t.request.inWords}
         </button>
       )}
-      {refusals.map((refusal) => (
-        <button
-          key={refusal}
-          type="button"
-          ref={refusal === "denyWithNote" ? noteButton : undefined}
-          className={asks ? "answer-aside fb-text-hint" : "answer fb-text-strong"}
-          onClick={() => (refusal === "denyWithNote" ? onNote("") : onChoose(refusal))}
-        >
-          {t.request.refuse[refusal]}
-        </button>
-      ))}
-    </Acts>
+      {/* The one that takes a note only opens it: what is sent from there asks first. */}
+      {refusals.map((refusal) =>
+        refusal === "denyWithNote" ? (
+          <button key={refusal} type="button" ref={noteButton} className={refuses} onClick={() => onNoting(true)}>
+            {t.request.refuse[refusal]}
+          </button>
+        ) : (
+          <Confirm
+            key={refusal}
+            className={refuses}
+            of={about}
+            says={t.request.refuse[refusal]}
+            does={t.request.does[refusal]}
+            onConfirm={() => onChoose(refusal)}
+          />
+        ),
+      )}
+    </div>
   );
 }

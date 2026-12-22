@@ -127,6 +127,7 @@ export const ptBR = {
     /** After the owner tried to send it all the same, beside `sendAsMessage`. */
     nothingSent: "Nada foi enviado.",
     noLongerWaits: "O pedido não espera mais resposta",
+    questionChanged: "A pergunta mudou",
     sendAsMessage: "Enviar como mensagem",
     /** What arrived under the part of the conversation on screen. It goes there. */
     news: { request: "Chegou outro pedido", message: "Chegou mensagem nova" },
@@ -229,18 +230,19 @@ export const ptBR = {
     ownWordsLabel: (question: string) => `Outra resposta para: ${question}`,
     mustAnswer: "Falta responder esta pergunta.",
   },
-  /** Buttons that are not where the owner saw them, or that came by themselves. */
-  arms: {
-    moved: "Os botões saíram do lugar.",
-    rearm: "Reativar",
-    came: "Mostrar as respostas",
-    cameUnsent: "O que fazer com ela",
+  /** What cannot be taken back asks for a second press, in the place of the first. */
+  confirm: {
+    /** What the control says then. As short as this, it leaves the buttons in the rows they were in. */
+    asks: (says: string) => `${says}?`,
+    /** Read out with it. */
+    again: (does: string) => `Confirma mais uma vez. ${does}`,
+    discardDoes: "O texto some e não volta.",
+    reloadDoes: "O que você escreveu e não enviou some.",
+    awayDoes: "Ele não volta.",
   },
   /** Why a press did nothing, over the top of the conversation. */
   refused: {
     steadying: "A conversa acabou de mudar. Os botões voltam em um segundo.",
-    moved: "Os botões saíram do lugar. Nada foi feito.",
-    fieldMoved: "O botão saiu do lugar. Nada foi enviado. Toque no campo e tente de novo.",
     notTaken: "Sua resposta não saiu. Tente de novo em um instante.",
   },
   /** The head of a letter that no longer waits. */

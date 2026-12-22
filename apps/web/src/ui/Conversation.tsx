@@ -1,22 +1,23 @@
 // One conversation: its messages as one scroll, the letters that wait at the end, and the field. A bot's
 // own conversation shows it at the top only, and wears its colours. A channel shows who says each line.
-import { memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type SubmitEvent } from "react";
+import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type SubmitEvent } from "react";
 import { isBlank, type Bot, type BotId, type ChannelId, type CommandId, type BotRequestId, type Message, type MessageId, type RequestSummary, type Timestamp } from "@foldbots/client-contract";
 import { composerEdit, emptyComposer, isLongPaste } from "@foldbots/foldies";
 import { retryable } from "../core/client.ts";
 import { botById, channelById, endedLines, outgoingTexts, shownHistory, type ClientState, type OutgoingText } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
-import { Acts } from "./Acts.tsx";
 import { Avatar, sameFace } from "./Avatar.tsx";
 import { useClient } from "./client-context.ts";
 import { ChannelFaces } from "./ChannelFaces.tsx";
 import { channelName, directBot } from "./channels.ts";
+import { Confirm } from "./Confirm.tsx";
 import { useDraft, type AnswerTo } from "./draft.ts";
 import { colorOf } from "./face.ts";
 import { Icon } from "./Icon.tsx";
 import { BotReactionsContext } from "./reactions.ts";
 import { ClosedLetter, EndedLetter, Letter, StoppedLetter, answerTo, onlyQuestion, readOf, type WordsField } from "./Letter.tsx";
-import { ArmsContext, CLOSED_LETTERS, OPEN_LETTERS, scrollTo, scrolledPerhapsByOwner, useSteady, type Steady } from "./steady.ts";
+import { CLOSED_LETTERS, OPEN_LETTERS, useLock } from "./lock.ts";
+import { scrollTo, scrolledPerhapsByOwner } from "./scroll.ts";
 import { BotName, Said, calledBy, inFull, isolate, spokenName } from "./text.tsx";
 import { clockTime, dayLabel, sameDay, since, useNow } from "./time.ts";
 import { activityText, endedText, failedText, refusalText } from "./words.ts";
@@ -78,11 +79,12 @@ export function Conversation({ state, channelId, wide, onBack, notice }: Convers
   const requests = state.requests.filter((r) => r.channelId === channelId);
   const outgoing = outgoingTexts(state, channelId);
   const logRef = useRef<HTMLDivElement>(null);
-  const { steady, handlers, arms, refused } = useSteady(logRef, [...requests.map((r) => r.requestId), ...outgoing.map((o) => o.id)]);
+  const { look, onClickCapture, tell, refused } = useLock(logRef);
+  const notTaken = useCallback(() => tell("notTaken"), [tell]);
   // What is there when the conversation opens is open. What comes later is closed until the owner opens it.
   const [opened, setOpened] = useState<ReadonlySet<BotRequestId>>(() => new Set(requests.map((r) => r.requestId)));
   const [lastOpened, setLastOpened] = useState<BotRequestId | null>(null);
-  const { onScroll, toEnd, toLetter, makeRoom, news, toNews } = useLog(logRef, steady, { messages, requests, toSee: (channel?.unread ?? 0) > 0 }, {
+  const { onScroll, toEnd, toLetter, makeRoom, news, toNews } = useLog(logRef, look, { messages, requests, toSee: (channel?.unread ?? 0) > 0 }, {
     onOlder: () => {
       if (history?.hasOlder && !state.pageRefusals.has(channelId)) client.readOlder(channelId);
     },
@@ -127,8 +129,8 @@ export function Conversation({ state, channelId, wide, onBack, notice }: Convers
   const { to } = draft;
   const pointed = to === "message" ? null : to;
   const waits = (requestId: BotRequestId) => requests.some((r) => r.requestId === requestId) && isOpen(state, requestId);
-  /** Why the request the text answers takes no answer any more. */
-  const gone = pointed === null || waits(pointed.requestId) ? null : whyGone(state, ended, pointed.requestId);
+  /** Why the text cannot answer what it was written for. */
+  const gone = pointed === null ? null : waits(pointed.requestId) ? (changed(state, requests, pointed) ? t.conversation.questionChanged : null) : whyGone(state, ended, pointed.requestId);
   const post = (text: string) => {
     // The owner's own message brings them to the end.
     toEnd();
@@ -142,8 +144,7 @@ export function Conversation({ state, channelId, wide, onBack, notice }: Convers
   };
 
   return (
-    <ArmsContext value={arms}>
-      <section className="conversation" data-talk={bot ? colorOf(bot.look) : "channel"} aria-label={t.conversation.messages(name)} onKeyDown={typeAnywhere} {...handlers}>
+      <section className="conversation" data-talk={bot ? colorOf(bot.look) : "channel"} aria-label={t.conversation.messages(name)} onKeyDown={typeAnywhere} onClickCapture={onClickCapture}>
         <header className="conversation-header">
           {!wide && (
             <button type="button" className="icon-button" onClick={onBack} aria-label={t.conversation.back}>
@@ -236,7 +237,7 @@ export function Conversation({ state, channelId, wide, onBack, notice }: Convers
               const asking = botById(state, request.botId);
               if (asking === undefined) return null;
               const letter = { bot: asking, request, inChannel: bot === undefined };
-              if (opened.has(requestId)) return <Letter key={requestId} {...letter} state={state} now={now} field={words} opened={requestId === lastOpened} />;
+              if (opened.has(requestId)) return <Letter key={requestId} {...letter} state={state} now={now} field={words} opened={requestId === lastOpened} onNotTaken={notTaken} />;
               return (
                 <ClosedLetter
                   key={requestId}
@@ -244,7 +245,6 @@ export function Conversation({ state, channelId, wide, onBack, notice }: Convers
                   onOpen={() => {
                     setOpened(new Set([...opened, requestId]));
                     setLastOpened(requestId);
-                    steady.arm(requestId);
                     toLetter(requestId);
                   }}
                 />
@@ -280,7 +280,6 @@ export function Conversation({ state, channelId, wide, onBack, notice }: Convers
           />
         </div>
       </section>
-    </ArmsContext>
   );
 }
 
@@ -296,6 +295,11 @@ function offeredAnswer(state: ClientState, request: RequestSummary | undefined):
   const question = onlyQuestion(readOf(state, request.requestId));
   const bot = botById(state, request.botId);
   return question?.ownWords === true && bot !== undefined ? answerTo(bot, question, request.requestId) : null;
+}
+
+/** The request waits, and asks another thing than when the owner's text was pointed at it. */
+function changed(state: ClientState, requests: readonly RequestSummary[], { requestId, question }: AnswerTo): boolean {
+  return readOf(state, requestId) !== undefined && offeredAnswer(state, requests.find((r) => r.requestId === requestId))?.question !== question;
 }
 
 type EndedLines = ReturnType<typeof endedLines>;
@@ -366,6 +370,8 @@ function hold(log: HTMLElement, column: HTMLElement, el: HTMLElement, place: Pla
   }
 }
 
+/** The owner has seen the answers of a letter after this long, in ms: from then on it keeps its place, though others are still on their way. */
+const SETTLES_MS = 500;
 /** Between a letter that is brought into view and the edges of the log, in px. */
 const ROOM = 14;
 
@@ -379,12 +385,12 @@ function bring(log: HTMLElement, el: HTMLElement) {
  * Where the owner is in the log. At the end, it follows what arrives, unless an open letter that waits is
  * on screen: its buttons may be under a finger, so it stays exactly where it is whatever is added above or
  * below it, and what arrived out of sight is `news`. Anywhere else, that letter, or the first message on
- * screen, keeps its place. What moves all the same loses its buttons (`steady`). And the newest whole message on
+ * screen, keeps its place. And the newest whole message on
  * screen, in a page the owner can see, is the one they read up to. `toSee`: there are unread messages.
  */
 function useLog(
   ref: RefObject<HTMLDivElement | null>,
-  steady: Steady,
+  look: () => void,
   { messages, requests, toSee }: { messages: readonly Message[]; requests: readonly RequestSummary[]; toSee: boolean },
   on: { onOlder: () => void; onSeen: (messageId: MessageId) => void },
 ) {
@@ -400,6 +406,8 @@ function useLog(
 
   /** The letter the owner just opened. It is brought into view until its answers are there. */
   const opening = useRef<BotRequestId | null>(null);
+  /** Since when each open letter shows its answers. */
+  const shown = useRef<ReadonlyMap<string, number>>(new Map());
   /** The owner changes what is under the log: what takes room from it leaves its end in view. */
   const yields = useRef(false);
 
@@ -408,11 +416,12 @@ function useLog(
     const { top, bottom } = log.getBoundingClientRect();
     const first = rows(log).find((row) => row.getBoundingClientRect().bottom > top);
     const open = openLetters(log);
+    shown.current = new Map(open.filter((el) => answerable([el])).map((el) => [requestIn(el), shown.current.get(requestIn(el)) ?? performance.now()]));
     const letters = open.flatMap((el): Place[] => {
       const box = el.getBoundingClientRect();
       if (box.height === 0 || box.bottom <= top || box.top >= bottom) return [];
       // Its answers are at its foot. With any of them in view, that is what stays, also when its last line is under something.
-      const answers = el.querySelector("[data-acts]")?.getBoundingClientRect();
+      const answers = el.querySelector(".answers")?.getBoundingClientRect();
       const edge = box.bottom <= bottom + 1 || (answers !== undefined && answers.top < bottom && answers.bottom > top) ? "bottom" : "top";
       const id = requestIn(el);
       const at = placeIn(log, el, edge);
@@ -466,7 +475,7 @@ function useLog(
     const wanted = open.find((el) => requestIn(el) === opening.current);
     const letterOf = ({ id }: Place) => open.find((el) => requestIn(el) === id);
     // While the letters are still coming, the conversation opens at its end. One whose answers the owner had time to see stays.
-    const still = was.letters.filter((p) => letterOf(p) !== undefined && (was.answerable || steady.settled(p.id)));
+    const still = was.letters.filter((p) => letterOf(p) !== undefined && (was.answerable || performance.now() - (shown.current.get(p.id) ?? Infinity) > SETTLES_MS));
     const kept = still.find((p) => letterOf(p)?.contains(document.activeElement)) ?? still.findLast((p) => p.edge === "bottom") ?? still[0];
     const letter = kept && letterOf(kept);
     const turned = was.window !== windowSize();
@@ -487,7 +496,7 @@ function useLog(
     // A letter still being read grows: its end is not here yet. Until the owner scrolls, the log is at its end.
     if (letter !== undefined || wanted !== undefined || !atEnd.current) atEnd.current = isAtEnd(log) && answerable(open);
     remember(log);
-    steady.look();
+    look();
     sayNews();
   };
 
@@ -523,8 +532,7 @@ function useLog(
       if (log === null) return;
       atEnd.current = true;
       yields.current = true; // the sign goes, and the log has its room
-      steady.doesAll();
-      scrollTo(log, log.scrollHeight, true);
+      scrollTo(log, log.scrollHeight);
       scrolledBefore.current = scrolledPerhapsByOwner(log);
       remember(log);
       sayNews();
@@ -550,9 +558,8 @@ function useLog(
       const scrolled = heedScroll(log) || toHear.current;
       toHear.current = false;
       if (scrolled) {
-        steady.scrolled();
         remember(log);
-        steady.look();
+        look();
         sayNews();
       }
       see();
@@ -702,7 +709,7 @@ function OutgoingMessage({
 }) {
   const tone = { sending: "message-sending", accepted: "", failed: "message-failed" }[outgoing.status];
   return (
-    <div className={`message message-owner ${tone}`} data-unsent={outgoing.status === "failed" ? outgoing.id : undefined}>
+    <div className={`message message-owner ${tone}`}>
       <Said as="p" className="balloon balloon-own fb-text-body message-text">
         {outgoing.text}
       </Said>
@@ -712,16 +719,18 @@ function OutgoingMessage({
           <p className="fb-text-note danger" role="status">
             {t.conversation.notSent(refusalText(outgoing.refusal))}
           </p>
-          <Acts of={outgoing.id} className="message-ways" came={t.arms.cameUnsent}>
-            {retryable(outgoing.refusal) && (
-              <button type="button" className="link fb-text-note" onClick={() => onRetry(outgoing.id)}>
-                {t.conversation.retry}
-              </button>
-            )}
-            <button type="button" className="link fb-text-note" onClick={() => onDismiss(outgoing.id)}>
-              {t.conversation.dismiss}
+          {retryable(outgoing.refusal) && (
+            <button type="button" className="link fb-text-note" onClick={() => onRetry(outgoing.id)}>
+              {t.conversation.retry}
             </button>
-          </Acts>
+          )}
+          <Confirm
+            className="link fb-text-note"
+            of={`${outgoing.id} ${outgoing.text}`}
+            says={t.conversation.dismiss}
+            does={t.confirm.discardDoes}
+            onConfirm={() => onDismiss(outgoing.id)}
+          />
         </div>
       )}
     </div>
@@ -738,7 +747,7 @@ interface ComposerProps {
   placeholder: string;
   /** The text, and where it goes. */
   draft: ReturnType<typeof useDraft>;
-  /** Why the request that the text answers takes no answer any more, or null. */
+  /** Why the text cannot answer the request it was written for any more, or null. */
   gone: string | null;
   /** A request waits in this conversation. */
   besideRequest: boolean;
@@ -824,7 +833,7 @@ function Composer({ botIds, field, label, placeholder, draft, gone, besideReques
             {gone !== null && <span className="danger">{lost ? t.conversation.answerGone(gone) : `${gone}.`}</span>}
             {publishes && <span>{t.conversation.nothingSent}</span>}
           </p>
-          <div className="going-to-ways" data-acts="">
+          <div className="going-to-ways">
             <button
               type="button"
               className="link fb-text-hint"
@@ -852,7 +861,7 @@ function Composer({ botIds, field, label, placeholder, draft, gone, besideReques
           </div>
         </div>
       )}
-      <form className="composer" data-acts="" onSubmit={submit}>
+      <form className="composer" onSubmit={submit}>
         <label htmlFor={id} className="visually-hidden">
           {label}
         </label>
@@ -870,7 +879,11 @@ function Composer({ botIds, field, label, placeholder, draft, gone, besideReques
           value={text}
           onChange={(e) => edit(e.target.value)}
           aria-describedby={`${id}-to`}
-          onBlur={() => setKeystrokes(0)}
+          onFocus={draft.enter}
+          onBlur={() => {
+            setKeystrokes(0);
+            draft.leave();
+          }}
           onPaste={(e) => {
             if (isLongPaste(e.clipboardData.getData("text"))) for (const botId of botIds) reactions.play(botId, "pastedLong");
           }}

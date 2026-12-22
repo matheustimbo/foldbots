@@ -44,7 +44,7 @@ export function DirectAnswers({
 }) {
   if (options.length === 0) return null;
   return (
-    <div className="answers" role="group" aria-label={t.request.answers} data-acts="">
+    <div className="answers" role="group" aria-label={t.request.answers}>
       {options.map(({ label, description }) => (
         <button
           key={label}

@@ -5,6 +5,7 @@ import { useCallback, useMemo, useState, useSyncExternalStore, type KeyboardEven
 import { ChannelId } from "@foldbots/client-contract";
 import { t } from "../i18n/index.ts";
 import { useClientState } from "./client-context.ts";
+import { Confirm } from "./Confirm.tsx";
 import { Conversation } from "./Conversation.tsx";
 import { EmptySide } from "./EmptySide.tsx";
 import { Home, freshHome } from "./Home.tsx";
@@ -79,17 +80,18 @@ function Splash({ text, reload = false }: { text: string; reload?: boolean }) {
         <p className="fb-text-body" role="status">
           {text}
         </p>
-        {reload && <Reload />}
+        {/* Nothing was read or written yet: there is nothing to lose. */}
+        {reload && (
+          <button type="button" className="link fb-text-hint-strong" onClick={reloadPage}>
+            {t.app.reload}
+          </button>
+        )}
       </div>
     </main>
   );
 }
 
-const Reload = () => (
-  <button type="button" className="link fb-text-hint-strong" onClick={() => window.location.reload()}>
-    {t.app.reload}
-  </button>
-);
+const reloadPage = () => window.location.reload();
 
 /** An installation that does not say where its service is. */
 export const NoAddress = () => <Splash text={t.app.noAddress} />;
@@ -115,7 +117,8 @@ export function App() {
   const banner = state.status !== "live" && (
     <div className="notice connection-banner fb-text-hint">
       <span role="status">{state.status === "outdated" ? t.app.outdated : (closed ?? t.app.reconnecting)}</span>
-      {state.status === "outdated" && <Reload />}
+      {/* What was written and not sent lives in the page. */}
+      {state.status === "outdated" && <Confirm className="link fb-text-hint-strong" of="page" says={t.app.reload} does={t.confirm.reloadDoes} onConfirm={reloadPage} />}
     </div>
   );
   const go = (channelId: ChannelId) => open(channelId, beside);
