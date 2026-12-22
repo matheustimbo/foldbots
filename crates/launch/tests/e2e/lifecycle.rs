@@ -84,7 +84,8 @@ pub fn launcher_killed() {
     assert_nothing_left(&lab);
 }
 
-/// A second launcher for the same bot refuses to start and leaves the first alone.
+/// A second launcher for the same bot waits for the first no longer than it may, then refuses to
+/// start, and leaves the first alone.
 pub fn second_start() {
     let lab = Lab::new();
     let mut child = lab.launch(&["-c", WAIT]).spawn().expect("the launcher");
@@ -105,6 +106,79 @@ pub fn second_start() {
     let out = finish(child, Duration::from_secs(60));
     assert!(out.status.success(), "{}", text(&out));
     assert_nothing_left(&lab);
+}
+
+/// Notes when it runs and when it ends, in the order the host reads.
+fn noted(name: &str) -> String {
+    format!(r#"echo "{name} in" >>"$P/.lab-order"; sleep 0.5; echo "{name} out" >>"$P/.lab-order""#)
+}
+
+/// Waits until `launcher` stands in the queue at `place`, 1 being the next to run.
+fn wait_for_place(lab: &Lab, launcher: &std::process::Child, place: usize) {
+    let place = lab.private.join(format!("waiting-{place}"));
+    let there = eventually(Duration::from_secs(20), || {
+        let open = fs::read_dir(format!("/proc/{}/fd", launcher.id()));
+        let mut open = open.into_iter().flatten().flatten();
+        open.any(|fd| fs::read_link(fd.path()).is_ok_and(|to| to == place))
+    });
+    assert!(there, "no start waits at {}", place.display());
+}
+
+/// Starts that find a session open wait for it, holding no process and making nothing, and run
+/// one at a time in the order they came. A stop signal ends one that waits.
+pub fn waiting_starts() {
+    let lab = Lab::new();
+    let mut first = lab.launch(&["-c", WAIT]).spawn().expect("the launcher");
+    wait_for_file(&lab.project.join(".lab-up"), &mut first);
+    let start = |name: &str| {
+        let script = noted(name);
+        lab.launch(&["-c", script.as_str()])
+            .spawn()
+            .expect("one that waits")
+    };
+    let second = start("second");
+    wait_for_place(&lab, &second, 1);
+    let stopped = start("stopped");
+    wait_for_place(&lab, &stopped, 2);
+    let third = start("third");
+    wait_for_place(&lab, &third, 3);
+    for waits in [&second, &third] {
+        let children = format!("/proc/{0}/task/{0}/children", waits.id());
+        assert_eq!(fs::read_to_string(children).expect("its children"), "");
+    }
+    signal(stopped.id(), Signal::TERM);
+    let stopped = finish(stopped, Duration::from_secs(5));
+    assert!(!stopped.status.success(), "{}", text(&stopped));
+    assert!(first.try_wait().expect("wait").is_none(), "the first ended");
+    let order = || fs::read_to_string(lab.project.join(".lab-order")).unwrap_or_default();
+    assert_eq!(order(), "", "beside the first");
+
+    fs::write(lab.project.join(".lab-stop"), "").expect("stop");
+    for (what, child) in [("first", first), ("second", second), ("third", third)] {
+        let out = finish(child, Duration::from_secs(60));
+        assert!(out.status.success(), "{what}: {}", text(&out));
+    }
+    assert_eq!(order(), "second in\nsecond out\nthird in\nthird out\n");
+    let refused = launch::refused::read(&lab.private.join("refused")).expect("the refusals");
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_nothing_left(&lab);
+}
+
+/// A start that waits for one that is killed runs, though the kernel takes a moment to end the
+/// killed one's mount.
+pub fn waiting_for_a_killed_start() {
+    for _ in 0..5 {
+        let lab = Lab::new();
+        let mut first = lab.launch(&["-c", WAIT]).spawn().expect("the launcher");
+        wait_for_file(&lab.project.join(".lab-up"), &mut first);
+        let second = lab.launch(&["-c", "exit 0"]).spawn().expect("a second");
+        wait_for_place(&lab, &second, 1);
+        signal(first.id(), Signal::KILL);
+        let _ = first.wait();
+        let out = finish(second, Duration::from_secs(60));
+        assert!(out.status.success(), "{}", text(&out));
+        assert_nothing_left(&lab);
+    }
 }
 
 /// A mount left at the mount point, on the host or in another namespace, stops the launcher

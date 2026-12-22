@@ -143,6 +143,11 @@ const TESTS: &[(&str, fn())] = &[
         "lifecycle_second_start_while_running",
         lifecycle::second_start,
     ),
+    ("lifecycle_waiting_starts", lifecycle::waiting_starts),
+    (
+        "lifecycle_waiting_for_a_killed_start",
+        lifecycle::waiting_for_a_killed_start,
+    ),
     ("lifecycle_leftover_mount", lifecycle::leftover_mount),
     ("lifecycle_racing_starts", lifecycle::racing_starts),
     ("lifecycle_held_start", lifecycle::held_start),

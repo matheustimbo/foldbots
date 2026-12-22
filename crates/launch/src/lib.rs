@@ -8,7 +8,8 @@
 //!    `--version` or one in another folder, goes on over an empty project of its own, without the
 //!    lock and without step 4 ([`asks`]);
 //! 2. takes a lock on `<private>/lock`, so one session of the bot runs at a time, and refuses to
-//!    start while any mount namespace of the machine still has a mount at `<private>/mnt`;
+//!    start while any mount namespace of the machine still has a mount at `<private>/mnt`. It waits
+//!    for both, [`queue::WAIT`] at most, in the order the starts came;
 //! 3. refuses to start when a `protect` path, a folder above one or anything below a protected
 //!    folder is a symbolic link, or a protected file that is not a folder has more than one hard link
 //!    ([`protected`]);
@@ -117,9 +118,13 @@
 //!   and what it can do from any folder (`a_turn_in_another_folder_is_refused`).
 //! - What an engine asks so is answered while a session of the bot is open, and the provider that
 //!   answers sees an empty project (`what_starts_no_turn_answers_beside_an_open_session`). A
-//!   provider asked in the project's own folder is taken for a session, whatever it is asked: it
-//!   waits for no one and is refused while one is open, and one that comes first refuses a session
-//!   for as long as it runs.
+//!   provider asked in the project's own folder is taken for a session, whatever it is asked: a
+//!   session that comes meanwhile waits for it to end, and it waits for an open one. Whoever waits
+//!   more than [`queue::WAIT`] is refused.
+//! - A start that finds the bot's lock held waits for it and has nothing of a session meanwhile: no
+//!   jail, no filter, no mount. Starts that wait are served one at a time, and one that is killed
+//!   as it waits is in no one's way (`lifecycle_waiting_starts`,
+//!   `lifecycle_waiting_for_a_killed_start`).
 //! - The inner half takes less than [`input::RESERVED`] with the longest line a filter takes
 //!   (`the_longest_line_takes_no_more_memory_than_is_reserved`).
 //! - No descriptor the launcher's caller left open reaches anything the launcher starts, and the
@@ -163,7 +168,8 @@
 //!   unit tests in `inner`). When the launcher is killed, the kernel
 //!   ends its namespace, and the mount with it, and the next start finds nothing in its way. A
 //!   second launcher for the same bot, two starts racing before either mounts, or a mount left
-//!   at the mount point on the host or in any namespace, stops the start (`lifecycle_*`;
+//!   at the mount point on the host or in any namespace, stops the start when it outlasts
+//!   [`queue::WAIT`] (`lifecycle_*`;
 //!   `lifecycle_held_start` holds the first start after its lock and before its mount). An
 //!   inner half that runs in any of the launcher's namespaces starts nothing
 //!   (`an_inner_half_in_the_launchers_namespaces_starts_nothing`).
@@ -355,6 +361,7 @@ pub mod mounts;
 pub mod owner;
 pub mod protected;
 pub mod pump;
+pub mod queue;
 pub mod refused;
 pub mod run;
 pub mod settings;

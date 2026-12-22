@@ -1,7 +1,7 @@
 //! The launcher's half on the host: everything it reads and makes before the bot starts, then
 //! the mount namespace, its stop, and the check that nothing is left mounted.
 
-use std::fs::{DirBuilder, File, TryLockError};
+use std::fs::DirBuilder;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -20,6 +20,7 @@ use crate::handoff::Outer;
 use crate::inner::{self, INPUT_REFUSED, Input, Plan, eventually, exit_code};
 use crate::mounts::holders;
 use crate::owner::{self, Caller, Error, Git, error};
+use crate::queue;
 use crate::refused::{self, What};
 use crate::settings::{LABEL_ENV, Settings};
 
@@ -136,7 +137,8 @@ fn plan(settings: &Settings, jail: Vec<String>, input: Input) -> Result<Plan, Er
 
 /// Runs the bot's provider with what [`args::provider`] makes of the engine's `args` and returns
 /// the status to exit with. A start that may run a turn is a session of the bot's: one at a time,
-/// by a lock in its folder. One that may not ([`crate::input::Filter::takes_turns`]) needs no lock
+/// by a lock in its folder, which it waits for ([`crate::queue`]) before it makes or starts
+/// anything. One that may not ([`crate::input::Filter::takes_turns`]) needs no lock
 /// and nothing of the project ([`crate::asks`]).
 pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
     let private = settings.private();
@@ -154,22 +156,17 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
         let prepared = make(&settings, Prepared { owner: None })?;
         return confined(&settings, &prepared, &start.args, input);
     }
-    let lock = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(private.lock())
-        .map_err(|e| error!("cannot open {}: {e}", private.lock().display()))?;
-    lock.try_lock().map_err(|e| {
-        if let TryLockError::WouldBlock = e {
-            refused::tell(&private.refused(), What::Session, SESSION_OPEN);
-        }
-        error!(
+    let until = Instant::now() + queue::WAIT;
+    let Some(lock) = queue::enter(private, until)? else {
+        refused::tell(&private.refused(), What::Session, SESSION_OPEN);
+        return Err(error!(
             "another launcher runs this bot ({})",
             private.root().display()
-        )
-    })?;
-    not_mounted(settings)?;
+        ));
+    };
+    not_mounted(settings, until)?;
+    // They were judged at load, and a session of the bot may have run since.
+    settings.check()?;
     let prepared = prepare(settings)?;
     let status = confined(settings, &prepared, &start.args, input)?;
     drop(lock);
@@ -179,9 +176,15 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
 /// Why a second session of a bot does not start.
 const SESSION_OPEN: &str = "another session of this bot is open, and it runs one at a time";
 
-fn not_mounted(settings: &Settings) -> Result<(), Error> {
+/// Fails when something is still mounted at the mount point at `until`. The kernel gives back the
+/// lock of a launcher that was killed before it ends the mount.
+fn not_mounted(settings: &Settings, until: Instant) -> Result<(), Error> {
     let mount = settings.private().mount();
-    let left = holders(&mount)?;
+    let mut left = holders(&mount)?;
+    while !left.is_empty() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+        left = holders(&mount)?;
+    }
     if left.is_empty() {
         return Ok(());
     }

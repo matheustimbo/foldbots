@@ -84,13 +84,16 @@
 //!   ([`config::Owner::check_base`]).
 //! - **One open conversation of a bot at a time.** The launcher holds a lock in the bot's folder
 //!   while a session runs, and an engine may keep a provider alive after its turn. A message to a
-//!   second conversation of the bot starts another provider, which the launcher refuses: the engine
-//!   shows that turn as failed, no provider reads the message, and the service says
+//!   second conversation of the bot starts another provider, which waits for the first to end, 10
+//!   seconds at most ([`launch::queue`]), and is then refused: the engine shows that turn as
+//!   failed, no provider reads the message, and the service says
 //!   `bot X: a session was not started just now: another session of this bot is open`. The owner
 //!   ends the open one, or waits until the engine does, and sends the message again. What an engine
 //!   asks a provider from its own folder, and `--version`, need no lock and answer meanwhile. What
-//!   it asks in the project's folder, as when the owner writes a message there, is refused as a
-//!   conversation is and told with the same line, though no message was lost.
+//!   it asks in the project's folder, as when the owner writes a message there, takes the lock like
+//!   a conversation. A message sent meanwhile waits for its answer, and runs. Asked beside an open
+//!   conversation, it is refused after the same wait and told with the same line, though no message
+//!   was lost.
 //!
 //! # What it does not guarantee
 //!
