@@ -1,8 +1,10 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import page from "../../index.html?raw";
+import early from "../../public/theme.js?raw";
 import tokens from "../../../../design/tokens.json";
 import { TOP, chooseDark, chooseTheme, darkChoice, followDevice, subscribeTheme, themeChoice, themeNow } from "./theme.ts";
 
+const HEAD = page.slice(page.indexOf("<head>") + 6, page.indexOf("</head>"));
 let light = false;
 let watching: Set<() => void>;
 const stops: (() => void)[] = [];
@@ -15,7 +17,7 @@ const turns = (to: "light" | "dark") => {
 beforeEach(() => {
   light = false;
   watching = new Set();
-  document.head.innerHTML = page.slice(page.indexOf("<head>") + 6, page.indexOf("</head>"));
+  document.head.innerHTML = HEAD;
   vi.stubGlobal("matchMedia", (query: string) => ({
     get matches() {
       return query === "(prefers-color-scheme: light)" && light;
@@ -148,4 +150,43 @@ it("takes no value it does not know", () => {
 it("colours the bar above the page as the top of each theme", () => {
   const { dark, blue, light: day } = tokens.themes;
   expect(TOP).toEqual({ dark: dark.color.top, blue: blue.color.top, light: day.color.top });
+});
+
+describe("before the app is there", () => {
+  /** The page as it is served, and then the script in its head. */
+  const paint = () => {
+    delete document.documentElement.dataset.theme;
+    document.head.innerHTML = HEAD;
+    window.eval(early);
+    return shown();
+  };
+
+  it.each(["light", "dark"] as const)("a device that is %s shows from the first paint what the app then shows, whatever was chosen", (device) => {
+    light = device === "light";
+    for (const theme of [null, "dark", "blue", "light", "device", "sepia"]) {
+      for (const dark of [null, "dark", "blue", "light"]) {
+        localStorage.clear();
+        if (theme !== null) localStorage.setItem("foldbots.theme", theme);
+        if (dark !== null) localStorage.setItem("foldbots.dark", dark);
+        const first = paint();
+        reload();
+        expect(first, `${theme} and ${dark}`).toEqual(shown());
+      }
+    }
+  });
+
+  it("follows the device in a browser that keeps nothing", () => {
+    light = true;
+    vi.stubGlobal("localStorage", {
+      getItem: () => {
+        throw new Error("denied");
+      },
+    });
+    expect(paint()).toEqual(LIGHT);
+    vi.unstubAllGlobals();
+  });
+
+  it("is a plain script in the head, over the app's own", () => {
+    expect(HEAD).toContain('<script src="/theme.js"></script>');
+  });
 });

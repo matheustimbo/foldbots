@@ -20,6 +20,7 @@ import { confirms } from "./confirms.mjs";
 import { addDevice, designed, onTheDay, pressSeen, remove } from "./designed.mjs";
 import { making } from "./making.mjs";
 import { channels } from "./channels.mjs";
+import { AGAINST, firstPaint } from "./first-paint.mjs";
 import { strayTaps } from "./stray-taps.mjs";
 
 const [out, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
@@ -550,6 +551,21 @@ async function themes() {
   await page.context().close();
 }
 
+/** A theme that is fixed is there from the first paint, before the app is. */
+async function firstPaints() {
+  const seen = await Promise.all(
+    AGAINST.map(async ([theme, device]) => {
+      const page = await newPage(390, 844);
+      await show(page, states[0]);
+      const { isAlone, first, then } = await firstPaint(page, theme, device);
+      add(`the first paint, with ${theme} fixed on a ${device} device, comes before the app and is as it stays`, [isAlone, first], [true, then]);
+      await page.context().close();
+      return first;
+    }),
+  );
+  add("the first paints are of three themes", new Set(seen).size, 3);
+}
+
 /** A picture once two in a row are the same. */
 async function atRest(page) {
   for (let last = await page.screenshot({ caret: "hide" }), tries = 0; ; tries++) {
@@ -749,7 +765,7 @@ const run = async (name, part) => {
 };
 try {
   await run("pictures", pictures);
-  await Promise.all(Object.entries({ widths, measures, keyboard, themes, forcedDark, requests, hostile, enlarged, stillness }).map(([name, part]) => run(name, part)));
+  await Promise.all(Object.entries({ widths, measures, keyboard, themes, firstPaints, forcedDark, requests, hostile, enlarged, stillness }).map(([name, part]) => run(name, part)));
   // Last, and alone: it opens several windows at once.
   await run("two taps", async () => checks.push(...(await wrongTaps(newPage, base))));
   await run("stray taps", async () => checks.push(...(await strayTaps(newPage, base))));

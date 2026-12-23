@@ -21,6 +21,7 @@ import { geometry } from "../../../packages/foldies/src/geometry.ts";
 import { BUSY_FIRST_MS, BUSY_TRIES } from "../src/core/client.ts";
 import { read, stands, watch } from "./approval-lock.mjs";
 import { end } from "./end.mjs";
+import { AGAINST, firstPaint } from "./first-paint.mjs";
 import { confirm, middle, press, steady, unfold } from "./moving.mjs";
 import { TAILNET, layTailnet } from "./tailnet.mjs";
 import { tellable } from "./tell.mjs";
@@ -386,6 +387,18 @@ const flows = {
     await showsWhatIsHeld(page, client, "ch_bento");
     assert.deepEqual(bots.map((b) => b.name), ["Bento", "Lola", "Nino"]);
     assert.deepEqual(await texts(page), ["Good morning", "Can you fix the HEIC test?"]);
+  },
+
+  async "a theme that is fixed is there from the first paint, before the app"({ open }) {
+    const page = await open();
+    const seen = new Set();
+    for (const [theme, device] of AGAINST) {
+      const { isAlone, first, then } = await firstPaint(page, theme, device);
+      assert.ok(isAlone, "the app was there already");
+      assert.equal(first, then, `${theme} on a ${device} device`);
+      seen.add(first);
+    }
+    assert.equal(seen.size, 3, "one for each theme");
   },
 
   async "a message of the owner lands once"({ open, client, service, wire }) {

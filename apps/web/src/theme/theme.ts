@@ -1,7 +1,7 @@
 // The page's theme. It follows the device between light and dark until the owner fixes one of the three, and the owner
 // chooses which dark it uses at night. Both choices stay in this browser, and its tabs share them. The stylesheet goes
 // by `data-theme`, which this writes. The browser is told the scheme with `only`: without it, it may repaint the text
-// of a page it takes for the other scheme.
+// of a page it takes for the other scheme. The first paint comes before this runs: public/theme.js shows the theme for it.
 
 export const THEMES = ["dark", "blue", "light"] as const;
 export type Theme = (typeof THEMES)[number];
