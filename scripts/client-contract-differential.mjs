@@ -208,8 +208,7 @@ const MAY_BE_ABSENT = [
   /^devicesChanged\.devices\[\]\.(addedBy|authorRemoved)$/,
   /^commandRejected\.(folderProblem|botId)$/,
   /^foldersRead\.folders\[\]\.botId$/,
-  /^(updateChanged|stateRead)\.update\.(look|offer|last|last\.problem|notice)$/,
-  /^readUpdateNotices\.after$/,
+  /^(updateChanged|stateRead)\.update\.(run|look|offer|last|left|offer\.needsComputer|last\.problem|left\.by|(run|last\.run|left\.run)\.by)$/,
 ];
 const golden = path.join(import.meta.dirname, "../crates/client-contract/golden");
 const framesOf = (version) => fs.readdirSync(path.join(golden, version)).filter((f) => /^(cmd|evt|rpl)_/.test(f));

@@ -1168,10 +1168,11 @@ async fn play(path: &Path) -> (Value, Value) {
 /// Runs of a service that removes bots, or moves one to another folder, or updates itself, which this one
 /// does not do yet: it answers those commands with `notOffered`, and those of an update with `unknownCommand`.
 /// The slices that do play them, and empty the list.
-const NOT_SERVED: [&str; 8] = [
+const NOT_SERVED: [&str; 9] = [
     "bot_removed_while_read",
     "notice_seen_late",
     "notices_of_removed_bots",
+    "update_at_the_computer",
     "update_changes_while_away",
     "update_fails_and_nothing_changed",
     "update_goes_back",

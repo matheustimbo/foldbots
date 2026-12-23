@@ -177,9 +177,8 @@ open_enum!(
     /// `notOffered` to a command, or to a value in one, whose ability it does not list.
     ///
     /// Every command from version 5 on takes one, but those that work where a state shows a notice:
-    /// `noticeBots`, `readFolderNotices`, `readRemovedBotNotices`, `dismissUpdateNotice`, and
-    /// `readUpdateNotices`. The field `to` of `postMessage` takes none either,
-    /// and works where a channel has more than one bot.
+    /// `noticeBots`, `readFolderNotices`, `readRemovedBotNotices`, and `dismissUpdateNotice`.
+    /// The field `to` of `postMessage` takes none either, and works where a channel has more than one bot.
     ///
     /// A service lists `existingFolders`, `editBots`, and `changeFolder` only together with `makeBots`:
     /// the pages that use them begin with `readFolders` and `readBotSettings`.

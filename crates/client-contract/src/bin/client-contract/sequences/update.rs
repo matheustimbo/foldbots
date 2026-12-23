@@ -15,8 +15,6 @@ pub struct Held {
     /// The version that ran when the page read its first state.
     first: Option<RunningVersionId>,
     now: Option<Update>,
-    /// The notices read, the oldest first.
-    read: Vec<UpdateNotice>,
 }
 
 impl Held {
@@ -28,45 +26,38 @@ impl Held {
         self.now = update;
     }
 
-    /// A page of notices, asked after the one named, or the first page.
-    pub fn read(&mut self, after: Option<String>, page: &[UpdateNotice]) {
-        match after {
-            None => self.read = page.to_vec(),
-            Some(after) => {
-                if self.read.last().is_some_and(|n| n.notice_id.0 == after) {
-                    self.read.extend_from_slice(page);
-                }
-            }
-        }
-    }
-
     pub fn line(&self, client: &Value) -> Value {
         let Some(update) = &self.now else {
             return Value::Null;
         };
-        let shown = |n: &&UpdateNotice| *client != n.client_id.0.as_str() || n.waiting > 0;
+        let own = |id: &ClientId| *client == id.0.as_str();
         let look = |l: &UpdateLook| if l.failed { "failed" } else { "answered" };
+        // Null is somebody at the computer.
+        let device = |by: &Option<UpdateDevice>| {
+            by.as_ref()
+                .map(|by| json!({ "name": by.device_name.as_str(), "own": own(&by.client_id) }))
+        };
+        let run =
+            |run: &UpdateRun| json!({ "runId": run.run_id.0, "by": device(&run.by), "at": run.at });
         json!({
             "version": update.running.version_id.0,
             "newPage": self.first.as_ref() != Some(&update.running.version_id),
             "phase": update.phase,
+            "since": update.since,
+            "run": update.run.as_ref().map(run),
             "look": update.look.as_ref().map(look),
             "offer": update.offer.as_ref().map(|o| json!({ "offerId": o.offer_id.0, "needsComputer": o.needs_computer })),
             "last": update.last.as_ref().map(|last| {
                 let words = [Some(wire(&last.result)), last.problem.as_ref().map(wire)];
                 let words = words.iter().flatten().filter_map(Value::as_str);
-                words.collect::<Vec<_>>().join(" ")
+                json!({ "run": run(&last.run), "ended": words.collect::<Vec<_>>().join(" ") })
             }),
-            "notice": update.notice.as_ref().filter(shown).map(|n| {
-                let current = self.read.first() == Some(n);
-                let behind = self.read.iter().skip(1).map(|n| n.device_name.as_str());
-                json!({
-                    "noticeId": n.notice_id.0,
-                    "device": n.device_name.as_str(),
-                    "waiting": n.waiting,
-                    "behind": current.then(|| behind.collect::<Vec<_>>()),
-                })
-            }),
+            "left": update.left.as_ref().map(|left| json!({ "run": run(&left.run), "by": device(&left.by) })),
+            "notice": update.notices.iter().find(|n| !own(&n.client_id)).map(|n| json!({
+                "noticeId": n.notice_id.0,
+                "device": n.device_name.as_str(),
+                "waiting": n.waiting,
+            })),
         })
     }
 }
@@ -90,12 +81,39 @@ fn offer(day: u32) -> UpdateOffer {
         made_at: Timestamp(format!("2026-12-{day}T12:00:00Z")),
         changes: list(vec![text("Os bots aceitam fotos grandes.")]),
         more_changes: 0,
-        needs_computer: false,
+        needs_computer: None,
     }
 }
 
 fn offer_id(day: u32) -> UpdateOfferId {
     UpdateOfferId(format!("offer_{day}"))
+}
+
+fn run_id(n: u32) -> UpdateRunId {
+    UpdateRunId(format!("update_run_{n}"))
+}
+
+fn device_name(client: &str) -> &'static str {
+    match client {
+        PHONE => "Chrome on Android",
+        TABLET => "Safari on iPad",
+        _ => "Chrome on Linux",
+    }
+}
+
+fn device(client: &str) -> UpdateDevice {
+    UpdateDevice {
+        client_id: ClientId(client.into()),
+        device_name: text(device_name(client)),
+    }
+}
+
+fn run_by(n: u32, client: &str, minute: u32) -> UpdateRun {
+    UpdateRun {
+        run_id: run_id(n),
+        by: Some(device(client)),
+        at: at(minute),
+    }
 }
 
 /// The version of the 23rd runs, and nobody looked for another.
@@ -104,16 +122,19 @@ fn idle() -> Update {
         running: running(23),
         phase: UpdatePhase::Idle,
         since: at(0),
+        run: None,
         look: None,
         offer: None,
         last: None,
-        notice: None,
+        left: None,
+        notices: list(vec![]),
     }
 }
 
 /// The version of the 28th was found.
 fn offered() -> Update {
     Update {
+        since: at(1),
         look: Some(UpdateLook {
             at: at(1),
             failed: false,
@@ -123,42 +144,75 @@ fn offered() -> Update {
     }
 }
 
-fn under_way(phase: UpdatePhase, notice: &UpdateNotice) -> Update {
+/// `run` in a phase that began at `minute`, with all that `before` held.
+fn under_way(before: &Update, run: &UpdateRun, phase: UpdatePhase, minute: u32) -> Update {
     Update {
         phase,
-        since: at(2),
-        notice: Some(notice.clone()),
-        ..offered()
+        since: at(minute),
+        run: Some(run.clone()),
+        ..before.clone()
     }
 }
 
-fn ended(result: UpdateResult, problem: Option<UpdateProblem>, notice: &UpdateNotice) -> Update {
+/// The run under way in `before` ended by itself.
+fn ended(
+    before: &Update,
+    result: UpdateResult,
+    problem: Option<UpdateProblem>,
+    minute: u32,
+) -> Update {
+    let run = before.run.clone().expect("a run under way");
     Update {
+        phase: UpdatePhase::Idle,
+        since: at(minute),
+        run: None,
         last: Some(EndedUpdate {
-            offer_id: offer_id(28),
+            run,
+            offer_id: before.offer.clone().expect("the offer it brings").offer_id,
             result,
             problem,
-            at: at(20),
+            at: at(minute),
         }),
-        ..under_way(UpdatePhase::Idle, notice)
+        left: None,
+        ..before.clone()
     }
 }
 
-fn notice(id: u32, by: &str, waiting: u32) -> UpdateNotice {
+/// The run under way in `before` was left. Nothing it held of an earlier one goes.
+fn left(before: &Update, by: Option<&str>, minute: u32) -> Update {
+    let run = before.run.clone().expect("a run under way");
+    Update {
+        phase: UpdatePhase::Idle,
+        since: at(minute),
+        run: None,
+        left: Some(LeftUpdate {
+            run,
+            by: by.map(device),
+            at: at(minute),
+        }),
+        ..before.clone()
+    }
+}
+
+fn with(notices: Vec<UpdateNotice>, update: Update) -> Update {
+    Update {
+        notices: list(notices),
+        ..update
+    }
+}
+
+fn notice(id: u32, by: &str, minute: u32, waiting: u32) -> UpdateNotice {
     UpdateNotice {
         notice_id: UpdateNoticeId(format!("update_notice_{id}")),
         client_id: ClientId(by.into()),
-        device_name: text(match by {
-            PHONE => "Chrome on Android",
-            TABLET => "Safari on iPad",
-            _ => "Chrome on Linux",
-        }),
-        at: at(2),
+        device_name: text(device_name(by)),
+        at: at(minute),
         waiting,
     }
 }
 
-fn changed(seq: u64, update: Update) -> Value {
+fn changed(seq: u64, update: &Update) -> Value {
+    let update = Box::new(update.clone());
     receive(seq, Event::UpdateChanged(UpdateChanged { update }))
 }
 
@@ -168,9 +222,9 @@ fn start(day: u32) -> Command {
     })
 }
 
-fn leave(day: u32) -> Command {
+fn leave(run: u32) -> Command {
     Command::LeaveUpdate(LeaveUpdate {
-        offer_id: offer_id(day),
+        run_id: run_id(run),
     })
 }
 
@@ -180,16 +234,29 @@ fn dismiss(id: u32) -> Command {
     })
 }
 
-fn read_notices(after: Option<u32>) -> Command {
-    Command::ReadUpdateNotices(ReadUpdateNotices {
-        after: after.map(|id| UpdateNoticeId(format!("update_notice_{id}"))),
-    })
+/// What a client holds that read of the offer of the 28th, with `more` in place of what it has there.
+fn line(more: Value) -> Value {
+    let mut line = json!({
+        "version": "version_23",
+        "newPage": false,
+        "phase": "idle",
+        "since": "2026-12-28T14:01:00Z",
+        "run": null,
+        "look": "answered",
+        "offer": { "offerId": "offer_28", "needsComputer": null },
+        "last": null,
+        "left": null,
+        "notice": null,
+    });
+    for (name, value) in more.as_object().expect("fields") {
+        assert!(line.get(name).is_some(), "{name} is no field of the line");
+        line[name] = value.clone();
+    }
+    line
 }
 
-fn notices_read(notices: Vec<UpdateNotice>) -> Reply {
-    Reply::UpdateNoticesRead(UpdateNoticesRead {
-        notices: list(notices),
-    })
+fn holds_update(more: Value) -> Value {
+    holds(json!({ "update": line(more) }))
 }
 
 /// A connection, up to the state it reads: a bot at `activity`, and what there is to say of an update.
@@ -251,56 +318,64 @@ fn expected(
 }
 
 /// The owner looks, finds a newer version, and says yes while a bot works. Everything goes on until the
-/// change. Then the service is gone: the client still holds that it is changing, which is what it shows
-/// in place of a lost connection. It connects again and reads that the new version runs, and that its
-/// own page came with the one before. The notice is its own, so it shows none.
+/// change. Each phase says when it began, and the run when the update did. Then the service is gone: the
+/// client still holds that it is changing, which is what it shows in place of a lost connection. It
+/// connects again and reads that the new version runs, that the update was its own, and that its own page
+/// came with the version before. The notice is its own, so it shows none.
 pub fn changes_while_away() -> Sequence {
-    let own = notice(1, THIS, 0);
-    let phase = |phase| under_way(phase, &own);
+    let mine = run_by(1, THIS, 2);
+    let offered = with(vec![notice(1, THIS, 2, 0)], offered());
+    let phase = |phase, minute| under_way(&offered, &mine, phase, minute);
+    let changing = phase(UpdatePhase::Changing, 10);
     let done = Update {
         running: running(28),
         look: None,
         offer: None,
-        ..ended(UpdateResult::Updated, None, &own)
+        ..ended(&changing, UpdateResult::Updated, None, 12)
     };
     let looking = Update {
         phase: UpdatePhase::Looking,
         ..idle()
     };
-    let offered_line = json!({ "offerId": "offer_28", "needsComputer": false });
+    let run = json!({
+        "runId": "update_run_1",
+        "by": { "name": "Chrome on Linux", "own": true },
+        "at": "2026-12-28T14:02:00Z",
+    });
     let mut steps = connection(1, 1300, BotActivity::Working, idle());
     steps.extend([
         send("look-1", Command::LookForUpdate),
-        changed(1301, looking),
+        changed(1301, &looking),
         reply("look-1", accepted(false)),
-        changed(1302, offered()),
+        changed(1302, &with(vec![], offered.clone())),
         // It ended less than a minute ago.
         send("look-2", Command::LookForUpdate),
         reply("look-2", accepted(true)),
         send("start-1", start(28)),
-        changed(1303, phase(UpdatePhase::Fetching)),
+        changed(1303, &phase(UpdatePhase::Fetching, 2)),
         reply("start-1", accepted(false)),
-        changed(1304, phase(UpdatePhase::Building)),
-        changed(1305, phase(UpdatePhase::Changing)),
+        changed(1304, &phase(UpdatePhase::Building, 5)),
+        holds_update(json!({ "phase": "building", "since": "2026-12-28T14:05:00Z", "run": run })),
+        changed(1305, &changing),
         step("disconnect"),
-        holds(json!({ "update": {
-            "version": "version_23", "newPage": false, "phase": "changing", "look": "answered",
-            "offer": offered_line, "last": null, "notice": null,
-        } })),
+        holds_update(json!({ "phase": "changing", "since": "2026-12-28T14:10:00Z", "run": run })),
     ]);
     steps.extend(connection(2, 1310, BotActivity::Idle, done));
-    let update = json!({
-        "version": "version_28", "newPage": true, "phase": "idle", "look": null, "offer": null,
-        "last": "updated", "notice": null,
-    });
     sequence(
         "update_changes_while_away",
-        "The owner brings a newer version while a bot works. The service goes away for the change, and the client still holds that it is changing. It connects again and reads that the new version runs, with a page that came with the one before.",
+        "The owner brings a newer version while a bot works. The service goes away for the change, and the client still holds that it is changing. It connects again and reads that the new version runs, brought by itself, with a page that came with the one before.",
         steps,
         Some(expected(
             "1310",
             "idle",
-            update,
+            line(json!({
+                "version": "version_28",
+                "newPage": true,
+                "since": "2026-12-28T14:12:00Z",
+                "look": null,
+                "offer": null,
+                "last": { "run": run, "ended": "updated" },
+            })),
             2,
             &[
                 ("look-1", "accepted"),
@@ -313,55 +388,86 @@ pub fn changes_while_away() -> Sequence {
 
 /// The answer to `startUpdate` is lost, and the same envelope sent again starts nothing more. The new
 /// version cannot be built: nothing changed, the page is still of the version that runs, and the offer
-/// stays. The owner tries again and leaves it. That leaves nothing of how the one before ended, and to
-/// leave it twice changes nothing.
+/// stays. The owner tries again and leaves it: how the one before ended stays, beside who left this one.
+/// To leave it twice changes nothing. The owner starts a third, and what arrives late of the ones before
+/// does not leave it.
 pub fn fails_and_nothing_changed() -> Sequence {
-    let own = notice(1, THIS, 0);
-    let failed = Some(UpdateProblem::CannotBuild);
-    let mut steps = connection(1, 1400, BotActivity::Idle, offered());
+    let offered = with(vec![notice(1, THIS, 2, 0)], offered());
+    let first = |phase, minute| under_way(&offered, &run_by(1, THIS, 2), phase, minute);
+    let building = first(UpdatePhase::Building, 5);
+    let failed = ended(
+        &building,
+        UpdateResult::Failed,
+        Some(UpdateProblem::CannotBuild),
+        20,
+    );
+    let second = |phase, minute| under_way(&failed, &run_by(2, THIS, 21), phase, minute);
+    let leaving = second(UpdatePhase::Leaving, 22);
+    let after = left(&leaving, Some(THIS), 23);
+    let this = json!({ "name": "Chrome on Linux", "own": true });
+    let run = |n: u32, minute: u32| json!({ "runId": run_id(n), "by": this, "at": at(minute) });
+    let last = json!({ "run": run(1, 2), "ended": "failed cannotBuild" });
+    let was_left = json!({ "run": run(2, 21), "by": this });
+    let mut steps = connection(1, 1400, BotActivity::Idle, offered.clone());
     steps.extend([
         send("start-1", start(28)),
-        changed(1401, under_way(UpdatePhase::Fetching, &own)),
+        changed(1401, &first(UpdatePhase::Fetching, 2)),
         step("disconnect"),
     ]);
-    let building = under_way(UpdatePhase::Building, &own);
-    steps.extend(connection(2, 1402, BotActivity::Idle, building));
+    steps.extend(connection(2, 1402, BotActivity::Idle, building.clone()));
     steps.extend([
         send("start-1", start(28)),
         reply("start-1", accepted(true)),
-        changed(1403, ended(UpdateResult::Failed, failed, &own)),
-        holds(json!({ "update": {
-            "version": "version_23", "newPage": false, "phase": "idle", "look": "answered",
-            "offer": { "offerId": "offer_28", "needsComputer": false }, "last": "failed cannotBuild",
-            "notice": null,
-        } })),
+        changed(1403, &failed),
+        holds_update(json!({ "since": "2026-12-28T14:20:00Z", "last": last })),
         send("start-2", start(28)),
-        changed(1404, under_way(UpdatePhase::Fetching, &own)),
+        changed(1404, &second(UpdatePhase::Fetching, 21)),
         reply("start-2", accepted(false)),
-        send("leave-1", leave(28)),
-        changed(1405, under_way(UpdatePhase::Idle, &own)),
+        send("leave-1", leave(2)),
+        changed(1405, &leaving),
         reply("leave-1", accepted(false)),
-        send("leave-2", leave(28)),
+        holds_update(json!({
+            "phase": "leaving", "since": "2026-12-28T14:22:00Z", "run": run(2, 21), "last": last,
+        })),
+        send("leave-2", leave(2)),
         reply("leave-2", accepted(true)),
+        changed(1406, &after),
+        holds_update(json!({ "since": "2026-12-28T14:23:00Z", "last": last, "left": was_left })),
+        send("start-3", start(28)),
+        changed(
+            1407,
+            &under_way(&after, &run_by(3, THIS, 24), UpdatePhase::Fetching, 24),
+        ),
+        reply("start-3", accepted(false)),
+        // Of the one that was left, and of the one that failed.
+        send("leave-3", leave(2)),
+        reply("leave-3", accepted(true)),
+        send("leave-4", leave(1)),
+        reply("leave-4", rejected(CommandRejection::NotFound)),
     ]);
-    let update = json!({
-        "version": "version_23", "newPage": false, "phase": "idle", "look": "answered",
-        "offer": { "offerId": "offer_28", "needsComputer": false }, "last": null, "notice": null,
-    });
     sequence(
         "update_fails_and_nothing_changed",
-        "The answer to the start is lost, and the same envelope again starts nothing more. The new version cannot be built, and the one that runs goes on. The owner starts it again and leaves it: the offer stays, with nothing said of how the one before ended.",
+        "The answer to the start is lost, and the same envelope again starts nothing more. The new version cannot be built, and the one that runs goes on. The owner starts it again and leaves it: that one says who left it, and the one before still says how it ended. A leave of either that arrives late does not touch the third.",
         steps,
         Some(expected(
-            "1405",
+            "1407",
             "idle",
-            update,
+            line(json!({
+                "phase": "fetching",
+                "since": "2026-12-28T14:24:00Z",
+                "run": run(3, 24),
+                "last": last,
+                "left": was_left,
+            })),
             2,
             &[
                 ("start-1", "alreadyApplied"),
                 ("start-2", "accepted"),
                 ("leave-1", "accepted"),
                 ("leave-2", "alreadyApplied"),
+                ("start-3", "accepted"),
+                ("leave-3", "alreadyApplied"),
+                ("leave-4", "rejected notFound"),
             ],
         )),
     )
@@ -369,21 +475,42 @@ pub fn fails_and_nothing_changed() -> Sequence {
 
 /// The owner wants to leave the update when the change began already, and cannot. The new version does
 /// not start, and the one before runs again: the page is still the right one. That was the third time,
-/// so this version is brought at the computer from now on, and to start it from here is refused.
+/// so this version is brought at the computer from now on, and to start it from here is refused. A tablet
+/// begins a newer one and leaves it, which does not hide from the owner that theirs went back.
 pub fn goes_back() -> Sequence {
-    let own = notice(1, THIS, 0);
+    let offered = with(vec![notice(1, THIS, 2, 0)], offered());
+    let phase = |phase, minute| under_way(&offered, &run_by(3, THIS, 2), phase, minute);
+    let changing = phase(UpdatePhase::Changing, 10);
     let back = Update {
         offer: Some(UpdateOffer {
-            needs_computer: true,
+            needs_computer: Some(NeedsComputer::FailedThreeTimes),
             ..offer(28)
         }),
-        ..ended(UpdateResult::WentBack, None, &own)
+        ..ended(&changing, UpdateResult::WentBack, None, 14)
     };
-    let building = under_way(UpdatePhase::Building, &own);
-    let mut steps = connection(1, 1500, BotActivity::Idle, building);
+    let newer = Update {
+        since: at(30),
+        look: Some(UpdateLook {
+            at: at(30),
+            failed: false,
+        }),
+        offer: Some(offer(29)),
+        notices: list(vec![notice(1, THIS, 2, 1), notice(2, TABLET, 31, 0)]),
+        ..back.clone()
+    };
+    let theirs = under_way(&newer, &run_by(4, TABLET, 31), UpdatePhase::Fetching, 31);
+    let last = json!({
+        "run": {
+            "runId": "update_run_3",
+            "by": { "name": "Chrome on Linux", "own": true },
+            "at": "2026-12-28T14:02:00Z",
+        },
+        "ended": "wentBack",
+    });
+    let mut steps = connection(1, 1500, BotActivity::Idle, phase(UpdatePhase::Building, 5));
     steps.extend([
-        send("leave-1", leave(28)),
-        changed(1501, under_way(UpdatePhase::Changing, &own)),
+        send("leave-1", leave(3)),
+        changed(1501, &changing),
         reply("leave-1", rejected(CommandRejection::UpdateChanging)),
         step("disconnect"),
     ]);
@@ -391,19 +518,32 @@ pub fn goes_back() -> Sequence {
     steps.extend([
         send("start-1", start(28)),
         reply("start-1", rejected(CommandRejection::NeedsComputer)),
+        holds_update(json!({
+            "since": "2026-12-28T14:14:00Z",
+            "offer": { "offerId": "offer_28", "needsComputer": "failedThreeTimes" },
+            "last": last,
+        })),
+        changed(1504, &theirs),
+        changed(1505, &left(&theirs, Some(TABLET), 32)),
     ]);
-    let update = json!({
-        "version": "version_23", "newPage": false, "phase": "idle", "look": "answered",
-        "offer": { "offerId": "offer_28", "needsComputer": true }, "last": "wentBack", "notice": null,
-    });
+    let tablet = json!({ "name": "Safari on iPad", "own": false });
     sequence(
         "update_goes_back",
-        "The owner leaves an update as the change begins, and cannot any more. The new version does not start, and the one before runs again, with the page the client has. This version now needs the computer, and to start it from here is refused.",
+        "The owner leaves an update as the change begins, and cannot any more. The new version does not start, and the one before runs again, with the page the client has. After three times this version needs the computer, and to start it from here is refused. A tablet begins a newer one and leaves it, and the client still holds that its own went back.",
         steps,
         Some(expected(
-            "1503",
+            "1505",
             "idle",
-            update,
+            line(json!({
+                "since": "2026-12-28T14:32:00Z",
+                "offer": { "offerId": "offer_29", "needsComputer": null },
+                "last": last,
+                "left": {
+                    "run": { "runId": "update_run_4", "by": tablet, "at": "2026-12-28T14:31:00Z" },
+                    "by": tablet,
+                },
+                "notice": { "noticeId": "update_notice_2", "device": "Safari on iPad", "waiting": 0 },
+            })),
             2,
             &[
                 ("leave-1", "rejected updateChanging"),
@@ -416,82 +556,120 @@ pub fn goes_back() -> Sequence {
 /// The owner says yes here as the phone did a moment before. One update runs, this device is told that
 /// another is under way, and shows who began it. It dismisses the notice, and once more changes nothing.
 /// The phone leaves the update, and this device begins it. It shows no notice of its own, and cannot
-/// dismiss it. It leaves the update, and the phone and then a tablet begin others: the notice shown is
-/// still its own, so it reads those behind, in two pages, and learns of both. When one more waits, it
-/// holds none of them until it reads again.
+/// dismiss it. A tablet leaves the update, and the phone begins another, which fails, and then the tablet.
+/// The notice of this device is the oldest, and holds back neither of theirs: this device is shown one
+/// and dismisses it, and then the other.
 pub fn two_devices() -> Sequence {
-    let by_phone = notice(1, PHONE, 0);
-    let own = |waiting| notice(2, THIS, waiting);
-    let without = |update: Update| Update {
-        notice: None,
-        ..update
+    let by_phone = under_way(
+        &with(vec![notice(1, PHONE, 2, 0)], offered()),
+        &run_by(1, PHONE, 2),
+        UpdatePhase::Fetching,
+        2,
+    );
+    let dismissed = with(vec![], by_phone.clone());
+    let left_by_phone = left(&dismissed, Some(PHONE), 4);
+    let own = |waiting| notice(2, THIS, 5, waiting);
+    let mine = under_way(
+        &with(vec![own(0)], left_by_phone.clone()),
+        &run_by(2, THIS, 5),
+        UpdatePhase::Fetching,
+        5,
+    );
+    let left_by_tablet = left(&mine, Some(TABLET), 7);
+    let phone_again = under_way(
+        &with(vec![own(1), notice(3, PHONE, 8, 0)], left_by_tablet.clone()),
+        &run_by(3, PHONE, 8),
+        UpdatePhase::Fetching,
+        8,
+    );
+    let failed = ended(
+        &phone_again,
+        UpdateResult::Failed,
+        Some(UpdateProblem::NetworkLost),
+        9,
+    );
+    let by_tablet = |notices| {
+        under_way(
+            &with(notices, failed.clone()),
+            &run_by(4, TABLET, 10),
+            UpdatePhase::Fetching,
+            10,
+        )
     };
-    let fetching = |notice: &UpdateNotice| under_way(UpdatePhase::Fetching, notice);
-    let left = |notice: &UpdateNotice| under_way(UpdatePhase::Idle, notice);
-    let held = |phase: &str, waiting: u32, behind: Value| {
-        json!({ "update": {
-            "version": "version_23", "newPage": false, "phase": phase, "look": "answered",
-            "offer": { "offerId": "offer_28", "needsComputer": false }, "last": null,
-            "notice": { "noticeId": "update_notice_2", "device": "Chrome on Linux", "waiting": waiting, "behind": behind },
-        } })
-    };
+    let phone = json!({ "name": "Chrome on Android", "own": false });
+    let tablet = json!({ "name": "Safari on iPad", "own": false });
+    let this = json!({ "name": "Chrome on Linux", "own": true });
+    let run =
+        |n: u32, by: &Value, minute: u32| json!({ "runId": run_id(n), "by": by, "at": at(minute) });
     let mut steps = connection(1, 1600, BotActivity::Idle, offered());
     steps.extend([
         send("start-1", start(28)),
-        changed(1601, fetching(&by_phone)),
+        changed(1601, &by_phone),
         reply("start-1", rejected(CommandRejection::UpdateOpen)),
         send("look-1", Command::LookForUpdate),
         reply("look-1", rejected(CommandRejection::UpdateOpen)),
-        holds(json!({ "update": {
-            "version": "version_23", "newPage": false, "phase": "fetching", "look": "answered",
-            "offer": { "offerId": "offer_28", "needsComputer": false }, "last": null,
-            "notice": { "noticeId": "update_notice_1", "device": "Chrome on Android", "waiting": 0, "behind": null },
-        } })),
+        holds_update(json!({
+            "phase": "fetching",
+            "since": "2026-12-28T14:02:00Z",
+            "run": run(1, &phone, 2),
+            "notice": { "noticeId": "update_notice_1", "device": "Chrome on Android", "waiting": 0 },
+        })),
         send("dismiss-1", dismiss(1)),
-        changed(1602, without(fetching(&by_phone))),
+        changed(1602, &dismissed),
         reply("dismiss-1", accepted(false)),
         send("dismiss-2", dismiss(1)),
         reply("dismiss-2", accepted(true)),
-        changed(1603, offered()),
+        // The notice is gone, and who began it is still there.
+        holds_update(json!({
+            "phase": "fetching", "since": "2026-12-28T14:02:00Z", "run": run(1, &phone, 2),
+        })),
+        changed(1603, &left_by_phone),
         send("start-2", start(28)),
-        changed(1604, fetching(&own(0))),
+        changed(1604, &mine),
         reply("start-2", accepted(false)),
         send("dismiss-3", dismiss(2)),
         reply("dismiss-3", rejected(CommandRejection::Invalid)),
-        send("leave-1", leave(28)),
-        changed(1605, left(&own(0))),
-        reply("leave-1", accepted(false)),
-        changed(1606, fetching(&own(1))),
-        changed(1607, left(&own(1))),
-        changed(1608, fetching(&own(2))),
-        holds(held("fetching", 2, Value::Null)),
-        send("behind-1", read_notices(None)),
-        reply(
-            "behind-1",
-            notices_read(vec![own(2), notice(3, PHONE, 1)]),
-        ),
-        // The last of the page says that one more waits.
-        send("behind-2", read_notices(Some(3))),
-        reply("behind-2", notices_read(vec![notice(4, TABLET, 0)])),
-        // The same page once more, when the notices held end in its own last one: dropped.
-        send("behind-3", read_notices(Some(3))),
-        reply("behind-3", notices_read(vec![notice(4, TABLET, 0)])),
-        // After a notice that was dismissed.
-        send("behind-4", read_notices(Some(1))),
-        reply("behind-4", rejected(CommandRejection::NotFound)),
-        holds(held("fetching", 2, json!(["Chrome on Android", "Safari on iPad"]))),
-        // One more waits, so what it read is not all of them any more.
-        changed(1609, left(&own(2))),
-        changed(1610, fetching(&own(3))),
+        changed(1605, &left_by_tablet),
+        holds_update(json!({
+            "since": "2026-12-28T14:07:00Z", "left": { "run": run(2, &this, 5), "by": tablet },
+        })),
+        changed(1606, &phone_again),
+        holds_update(json!({
+            "phase": "fetching",
+            "since": "2026-12-28T14:08:00Z",
+            "run": run(3, &phone, 8),
+            "left": { "run": run(2, &this, 5), "by": tablet },
+            "notice": { "noticeId": "update_notice_3", "device": "Chrome on Android", "waiting": 0 },
+        })),
+        changed(1607, &failed),
+        changed(1608, &by_tablet(vec![own(2), notice(3, PHONE, 8, 1)])),
+        send("dismiss-4", dismiss(3)),
+        changed(1609, &by_tablet(vec![own(1), notice(4, TABLET, 10, 0)])),
+        reply("dismiss-4", accepted(false)),
+        holds_update(json!({
+            "phase": "fetching",
+            "since": "2026-12-28T14:10:00Z",
+            "run": run(4, &tablet, 10),
+            "last": { "run": run(3, &phone, 8), "ended": "failed networkLost" },
+            "notice": { "noticeId": "update_notice_4", "device": "Safari on iPad", "waiting": 0 },
+        })),
+        send("dismiss-5", dismiss(4)),
+        changed(1610, &by_tablet(vec![own(0)])),
+        reply("dismiss-5", accepted(false)),
     ]);
     sequence(
         "update_two_devices",
-        "Two devices start the same update at once: one runs, and the other hears that it is under way, from which device. Each shows the notice of the other and cannot dismiss its own. When two more devices begin one after this one did, it reads the notices behind its own and learns of both, until one more waits and it has to read again.",
+        "Two devices start the same update at once: one runs, and the other hears that it is under way, from which device. Each shows the notices of the others, never its own, and cannot dismiss its own. The notice this device left waits for the others, and holds back none of theirs.",
         steps,
         Some(expected(
             "1610",
             "idle",
-            held("fetching", 3, Value::Null)["update"].take(),
+            line(json!({
+                "phase": "fetching",
+                "since": "2026-12-28T14:10:00Z",
+                "run": run(4, &tablet, 10),
+                "last": { "run": run(3, &phone, 8), "ended": "failed networkLost" },
+            })),
             1,
             &[
                 ("start-1", "rejected updateOpen"),
@@ -500,11 +678,8 @@ pub fn two_devices() -> Sequence {
                 ("dismiss-2", "alreadyApplied"),
                 ("start-2", "accepted"),
                 ("dismiss-3", "rejected invalid"),
-                ("leave-1", "accepted"),
-                ("behind-1", "answered"),
-                ("behind-2", "answered"),
-                ("behind-3", "answered"),
-                ("behind-4", "rejected notFound"),
+                ("dismiss-4", "accepted"),
+                ("dismiss-5", "accepted"),
             ],
         )),
     )
@@ -514,47 +689,110 @@ pub fn two_devices() -> Sequence {
 /// service brings nothing: the owner did not read of that one. The page shows it, and the owner says
 /// yes to it.
 pub fn offer_gone() -> Sequence {
-    let own = notice(1, THIS, 0);
     let newer = Update {
+        since: at(3),
         offer: Some(offer(29)),
         ..offered()
     };
-    let fetching = Update {
-        offer: Some(offer(29)),
-        ..under_way(UpdatePhase::Fetching, &own)
-    };
+    let mine = with(vec![notice(1, THIS, 4, 0)], newer.clone());
     let mut steps = connection(1, 1700, BotActivity::Idle, offered());
     steps.extend([
         send("start-1", start(28)),
-        changed(1701, newer),
+        changed(1701, &newer),
         reply("start-1", rejected(CommandRejection::OfferGone)),
-        holds(json!({ "update": {
-            "version": "version_23", "newPage": false, "phase": "idle", "look": "answered",
-            "offer": { "offerId": "offer_29", "needsComputer": false }, "last": null, "notice": null,
-        } })),
+        holds_update(json!({
+            "since": "2026-12-28T14:03:00Z", "offer": { "offerId": "offer_29", "needsComputer": null },
+        })),
         send("start-2", start(29)),
-        changed(1702, fetching),
+        changed(
+            1702,
+            &under_way(&mine, &run_by(1, THIS, 4), UpdatePhase::Fetching, 4),
+        ),
         reply("start-2", accepted(false)),
-        send("leave-1", leave(28)),
-        reply("leave-1", rejected(CommandRejection::OfferGone)),
     ]);
-    let update = json!({
-        "version": "version_23", "newPage": false, "phase": "fetching", "look": "answered",
-        "offer": { "offerId": "offer_29", "needsComputer": false }, "last": null, "notice": null,
-    });
     sequence(
         "update_offer_gone",
-        "The owner says yes to an offer as a newer one takes its place. Nothing is brought, the page shows the newer one, and the owner says yes to that. An offer that is gone cannot be left either.",
+        "The owner says yes to an offer as a newer one takes its place. Nothing is brought, the page shows the newer one, and the owner says yes to that.",
         steps,
         Some(expected(
             "1702",
             "idle",
-            update,
+            line(json!({
+                "phase": "fetching",
+                "since": "2026-12-28T14:04:00Z",
+                "run": {
+                    "runId": "update_run_1",
+                    "by": { "name": "Chrome on Linux", "own": true },
+                    "at": "2026-12-28T14:04:00Z",
+                },
+                "offer": { "offerId": "offer_29", "needsComputer": null },
+            })),
+            1,
+            &[("start-1", "rejected offerGone"), ("start-2", "accepted")],
+        )),
+    )
+}
+
+/// An update begun at the computer: no device began it, and no notice says so. The owner leaves it from
+/// here. A look finds that the versions were written again, so the offer needs the computer before
+/// anybody tried it.
+pub fn at_the_computer() -> Sequence {
+    let there = UpdateRun {
+        by: None,
+        ..run_by(1, THIS, 2)
+    };
+    let building = under_way(&offered(), &there, UpdatePhase::Building, 5);
+    let leaving = under_way(&offered(), &there, UpdatePhase::Leaving, 6);
+    let after = left(&leaving, Some(THIS), 7);
+    let looking = Update {
+        phase: UpdatePhase::Looking,
+        since: at(20),
+        ..after.clone()
+    };
+    let found = Update {
+        since: at(21),
+        look: Some(UpdateLook {
+            at: at(21),
+            failed: false,
+        }),
+        offer: Some(UpdateOffer {
+            needs_computer: Some(NeedsComputer::HistoryChanged),
+            ..offer(29)
+        }),
+        ..after.clone()
+    };
+    let run = json!({ "runId": "update_run_1", "by": null, "at": "2026-12-28T14:02:00Z" });
+    let mut steps = connection(1, 1800, BotActivity::Idle, building);
+    steps.extend([
+        holds_update(json!({ "phase": "building", "since": "2026-12-28T14:05:00Z", "run": run })),
+        send("leave-1", leave(1)),
+        changed(1801, &leaving),
+        reply("leave-1", accepted(false)),
+        changed(1802, &after),
+        send("look-1", Command::LookForUpdate),
+        changed(1803, &looking),
+        reply("look-1", accepted(false)),
+        changed(1804, &found),
+        send("start-1", start(29)),
+        reply("start-1", rejected(CommandRejection::NeedsComputer)),
+    ]);
+    sequence(
+        "update_at_the_computer",
+        "Somebody begins an update at the computer: the client holds that no device did, and shows no notice. The owner leaves it from here. A look finds a version that does not go on from the one that runs: it needs the computer, and why is known before anybody tries it.",
+        steps,
+        Some(expected(
+            "1804",
+            "idle",
+            line(json!({
+                "since": "2026-12-28T14:21:00Z",
+                "offer": { "offerId": "offer_29", "needsComputer": "historyChanged" },
+                "left": { "run": run, "by": { "name": "Chrome on Linux", "own": true } },
+            })),
             1,
             &[
-                ("start-1", "rejected offerGone"),
-                ("start-2", "accepted"),
-                ("leave-1", "rejected offerGone"),
+                ("leave-1", "accepted"),
+                ("look-1", "accepted"),
+                ("start-1", "rejected needsComputer"),
             ],
         )),
     )

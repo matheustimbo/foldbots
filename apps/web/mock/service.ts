@@ -764,7 +764,6 @@ export class MockService {
       case "startUpdate":
       case "leaveUpdate":
       case "dismissUpdateNotice":
-      case "readUpdateNotices":
       case "answerAuthorization":
       case "$unknown":
         return rejected("unknownCommand");

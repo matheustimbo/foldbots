@@ -1137,7 +1137,7 @@ async fn a_client_of_version_six_hears_that_nothing_of_it_works() {
     let abilities = state.abilities.expect("abilities");
     assert!(!abilities.contains(&Ability::Updates));
     let commands = commands_added_by(6);
-    assert_eq!(commands.len(), 5);
+    assert_eq!(commands.len(), 4);
     for command in commands {
         let shown = format!("{command:?}");
         let refused = client.ask(command).await;

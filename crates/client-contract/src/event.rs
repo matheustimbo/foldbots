@@ -452,7 +452,7 @@ pub struct ComputerChanged {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateChanged {
-    pub update: Update,
+    pub update: Box<Update>,
 }
 
 impl EventEnvelope {

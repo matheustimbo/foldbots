@@ -43,7 +43,6 @@ String describeCommand(CommandEnvelope envelope) => switch (envelope.command) {
   StartUpdate() => 'startUpdate',
   LeaveUpdate() => 'leaveUpdate',
   DismissUpdateNotice() => 'dismissUpdateNotice',
-  ReadUpdateNotices() => 'readUpdateNotices',
   MakeBot(
     :final look,
     :final folder,
@@ -170,7 +169,6 @@ String describeReply(ReplyEnvelope envelope) => switch (envelope.reply) {
   ].join(' '),
   ChannelMade() => 'channelMade',
   SpaceMade() => 'spaceMade',
-  UpdateNoticesRead() => 'updateNoticesRead',
   ReplyUnknown(:final raw) => _unknown(raw, 'type'),
 };
 
@@ -328,9 +326,17 @@ String _update(Update update) => [
     UpdatePhaseKnown.looking => 'looking',
     UpdatePhaseKnown.fetching => 'fetching',
     UpdatePhaseKnown.building => 'building',
+    UpdatePhaseKnown.leaving => 'leaving',
     UpdatePhaseKnown.changing => 'changing',
     UpdatePhaseUnknown(:final raw) => '?$raw',
   },
+  if (update.offer?.needsComputer case final why?)
+    switch (why) {
+      NeedsComputerKnown.failedThreeTimes => 'failedThreeTimes',
+      NeedsComputerKnown.needsAnswer => 'needsAnswer',
+      NeedsComputerKnown.historyChanged => 'historyChanged',
+      NeedsComputerUnknown(:final raw) => '?$raw',
+    },
   if (update.last case final last?) ...[
     switch (last.result) {
       UpdateResultKnown.updated => 'updated',

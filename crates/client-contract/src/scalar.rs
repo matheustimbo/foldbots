@@ -132,6 +132,9 @@ branded_strings!(
     /// One [newer version](crate::UpdateOffer) as it was shown to the owner. It says which offer they
     /// answer, and chooses no version: the service refuses every one but the offer it shows now.
     UpdateOfferId: ID_MAX,
+    /// One [update](crate::UpdateRun), from the yes to its end. The service gives each its own, and never the
+    /// same twice.
+    UpdateRunId: ID_MAX,
     /// One [notice of an update](crate::UpdateNotice). The service gives each its own, and never the
     /// same twice.
     UpdateNoticeId: ID_MAX,

@@ -55,12 +55,13 @@
 //!   count is another. One that this client left is there only while others wait.
 //! - `update`: what the client holds of an [`Update`], kept while the connection is lost, and null while
 //!   no service said. The `version` that runs, and `newPage`, true when it is not the first one the
-//!   client read, so that its page came with another. The `phase`. How the last `look` ended:
-//!   `answered` or `failed`. The `offer`, by its id, and whether it `needsComputer`. How the `last`
-//!   update ended, with its problem after a space. The `notice` the client shows: its id, the `device`
-//!   that began that update, how many wait behind it, and in `behind` the devices of those, as far as
-//!   the client read them, null until it does and once the notice or the count is another. One that
-//!   this client left is there only while others wait.
+//!   client read, so that its page came with another. The `phase`, and `since` when. The `run` under way:
+//!   its `runId`, `at` when it began, and `by` the device that began it, with whether that is this client's
+//!   `own`, or null for somebody at the computer. How the last `look` ended: `answered` or `failed`. The
+//!   `offer`, by its id, and why it `needsComputer`, or null. The `last` update that was not left: its run,
+//!   and how it `ended`, with its problem after a space. The last one when it was `left`: its run, and `by`
+//!   whom. The `notice` the client shows, the first that it did not leave itself: its id, the `device` that
+//!   began that update, and how many wait behind it.
 //! - `made`: what the answer to `makeBot`, `makeChannel`, or `makeSpace` says was made, by the id
 //!   of the command: the ids, with a space between them.
 //! - `commands`: the outcome of each command by its id: `answered` for a read, `accepted`,
@@ -101,6 +102,7 @@ pub fn all() -> Vec<Sequence> {
         update::goes_back(),
         update::two_devices(),
         update::offer_gone(),
+        update::at_the_computer(),
     ]
 }
 
@@ -2612,9 +2614,6 @@ pub fn replay(steps: &[Value]) -> Value {
                         );
                         notice_pages.insert(sent.command_id.0);
                     }
-                    Command::ReadUpdateNotices(read) => {
-                        reads.insert(sent.command_id.0, read.after.as_ref().map(|n| n.0.clone()));
-                    }
                     _ => {}
                 }
                 continue;
@@ -2809,10 +2808,6 @@ pub fn replay(steps: &[Value]) -> Value {
                         made.insert(id.clone(), json!(space.space_id.0));
                         "answered".into()
                     }
-                    Reply::UpdateNoticesRead(page) => {
-                        update.read(reads.get(&id).cloned().flatten(), &page.notices);
-                        "answered".into()
-                    }
                     // Nothing the state holds.
                     Reply::FoldersRead(_) | Reply::BotSettingsRead(_) => "answered".into(),
                     // `devicesChanged` says the same to every client, and this reply sets nothing.
@@ -2839,7 +2834,7 @@ pub fn replay(steps: &[Value]) -> Value {
                 position = Some(seq);
                 match &e.event {
                     Event::SpaceFullChanged(changed) => space_full = Some(changed.full),
-                    Event::UpdateChanged(changed) => update.told(Some(changed.update.clone())),
+                    Event::UpdateChanged(changed) => update.told(Some((*changed.update).clone())),
                     Event::DevicesChanged(changed) => devices = wire(&changed.devices),
                     Event::DeviceLinkEnded(over) => {
                         if let Some(how) = links.get_mut(&over.link_id.0) {

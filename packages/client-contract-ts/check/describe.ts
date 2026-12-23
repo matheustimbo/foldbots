@@ -38,6 +38,7 @@ import {
   type Message,
   type MessageState,
   type Mouth,
+  type NeedsComputer,
   type Publishes,
   type Refusal,
   type RemovedBot,
@@ -110,7 +111,6 @@ export function describeCommand(envelope: CommandEnvelope): string {
     case "startUpdate":
     case "leaveUpdate":
     case "dismissUpdateNotice":
-    case "readUpdateNotices":
       return command.type;
     case "makeBot":
       return `makeBot ${look(command.look)} ${folderChoice(command.folder)} ${settings(command)}`;
@@ -190,7 +190,6 @@ export function describeReply(envelope: ReplyEnvelope): string {
     case "botMade": // never the name of a folder
     case "channelMade":
     case "spaceMade":
-    case "updateNoticesRead":
       return reply.type;
     case "stateRead":
       return [
@@ -444,10 +443,11 @@ function ability(value: Ability): string {
   }
 }
 
-function update({ phase, last }: Update): string {
+function update({ phase, offer, last }: Update): string {
   return [
     "update",
     updatePhase(phase),
+    ...(offer?.needsComputer === undefined ? [] : [needsComputer(offer.needsComputer)]),
     ...(last === undefined ? [] : [updateResult(last.result)]),
     ...(last?.problem === undefined ? [] : [updateProblem(last.problem)]),
   ].join(" ");
@@ -460,7 +460,20 @@ function updatePhase(value: UpdatePhase): string {
     case "looking":
     case "fetching":
     case "building":
+    case "leaving":
     case "changing":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function needsComputer(value: NeedsComputer): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "failedThreeTimes":
+    case "needsAnswer":
+    case "historyChanged":
       return value;
     default:
       return exhaustive(value);

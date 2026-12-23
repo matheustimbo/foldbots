@@ -11,6 +11,7 @@ const all = import.meta.glob<Sequence>("../../../crates/client-contract/sequence
 
 /** The updates of version 6. This app shows none yet, and no service it reaches sends them. */
 export const notYetPlayed: readonly string[] = [
+  "update_at_the_computer.json",
   "update_changes_while_away.json",
   "update_fails_and_nothing_changed.json",
   "update_goes_back.json",

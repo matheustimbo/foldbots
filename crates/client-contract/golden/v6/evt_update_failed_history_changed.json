@@ -9,7 +9,7 @@
         "madeAt": "2026-12-23T18:00:00Z"
       },
       "phase": "idle",
-      "since": "2026-12-28T14:20:00Z",
+      "since": "2026-12-28T14:40:00Z",
       "look": {
         "at": "2026-12-28T14:10:00Z",
         "failed": false
@@ -20,24 +20,36 @@
         "changes": [
           "Os bots aceitam fotos grandes.",
           "A lista de canais abre mais rápido.",
-          "Um aviso novo diz quando o computador fica sem espaço."
+          "Um aviso novo diz quando o computador fica sem espaço.",
+          "O nome de um bot cabe em duas linhas.",
+          "Os anexos mostram o tamanho."
         ],
         "moreChanges": 4,
-        "needsComputer": true
+        "needsComputer": "historyChanged"
       },
       "last": {
+        "run": {
+          "runId": "update_run_1",
+          "by": {
+            "clientId": "cl_phone",
+            "deviceName": "Chrome on Android"
+          },
+          "at": "2026-12-28T14:20:00Z"
+        },
         "offerId": "offer_28",
         "result": "failed",
         "problem": "historyChanged",
         "at": "2026-12-28T14:40:00Z"
       },
-      "notice": {
-        "noticeId": "update_notice_1",
-        "clientId": "cl_phone",
-        "deviceName": "Chrome on Android",
-        "at": "2026-12-28T14:20:00Z",
-        "waiting": 0
-      }
+      "notices": [
+        {
+          "noticeId": "update_notice_1",
+          "clientId": "cl_phone",
+          "deviceName": "Chrome on Android",
+          "at": "2026-12-28T14:20:00Z",
+          "waiting": 0
+        }
+      ]
     }
   }
 }

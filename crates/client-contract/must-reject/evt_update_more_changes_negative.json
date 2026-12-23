@@ -8,8 +8,16 @@
         "versionId": "version_23",
         "madeAt": "2026-12-23T18:00:00Z"
       },
-      "phase": "idle",
+      "phase": "building",
       "since": "2026-12-28T14:20:00Z",
+      "run": {
+        "runId": "update_run_3",
+        "by": {
+          "clientId": "cl_phone",
+          "deviceName": "Chrome on Android"
+        },
+        "at": "2026-12-28T14:20:00Z"
+      },
       "look": {
         "at": "2026-12-28T14:20:00Z",
         "failed": false
@@ -21,21 +29,46 @@
           "Os bots aceitam fotos grandes."
         ],
         "moreChanges": -1,
-        "needsComputer": false
+        "needsComputer": "historyChanged"
       },
       "last": {
+        "run": {
+          "runId": "update_run_1",
+          "by": {
+            "clientId": "cl_phone",
+            "deviceName": "Chrome on Android"
+          },
+          "at": "2026-12-28T14:20:00Z"
+        },
         "offerId": "offer_28",
         "result": "failed",
         "problem": "cannotBuild",
         "at": "2026-12-28T14:20:00Z"
       },
-      "notice": {
-        "noticeId": "update_notice_1",
-        "clientId": "cl_phone",
-        "deviceName": "Chrome on Android",
-        "at": "2026-12-28T14:20:00Z",
-        "waiting": 0
-      }
+      "left": {
+        "run": {
+          "runId": "update_run_2",
+          "by": {
+            "clientId": "cl_phone",
+            "deviceName": "Chrome on Android"
+          },
+          "at": "2026-12-28T14:20:00Z"
+        },
+        "by": {
+          "clientId": "cl_phone",
+          "deviceName": "Chrome on Android"
+        },
+        "at": "2026-12-28T14:20:00Z"
+      },
+      "notices": [
+        {
+          "noticeId": "update_notice_1",
+          "clientId": "cl_phone",
+          "deviceName": "Chrome on Android",
+          "at": "2026-12-28T14:20:00Z",
+          "waiting": 0
+        }
+      ]
     }
   }
 }

@@ -2,6 +2,6 @@
   "commandId": "cmd_leave_update-0f3a9c2e7b5d",
   "command": {
     "type": "leaveUpdate",
-    "offerId": "offer_28"
+    "runId": "update_run_1"
   }
 }

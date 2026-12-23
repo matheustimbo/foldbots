@@ -1,9 +1,9 @@
 //! Fixtures for updating FoldBots from a client: every phase, the offer, how an update ends, the
 //! notice on the other devices, and the commands with their refusals.
 
-use super::bots::{at, empty_state, longest, longest_id, longest_time, longest_value, rejected};
+use super::bots::{empty_state, longest, longest_id, longest_time, longest_value, rejected};
 use super::{Case, Fixture, command, event, list, reply, text};
-use client_contract::bounds::{UPDATE_CHANGES_MAX, UPDATE_NOTICES_PAGE_MAX};
+use client_contract::bounds::{UPDATE_CHANGES_MAX, UPDATE_NOTICES_MAX};
 use client_contract::*;
 use serde_json::json;
 
@@ -28,10 +28,12 @@ fn fresh() -> Update {
         },
         phase: UpdatePhase::Idle,
         since: time(28, "14:00"),
+        run: None,
         look: None,
         offer: None,
         last: None,
-        notice: None,
+        left: None,
+        notices: list(vec![]),
     }
 }
 
@@ -50,9 +52,11 @@ fn offer() -> UpdateOffer {
             text("Os bots aceitam fotos grandes."),
             text("A lista de canais abre mais rápido."),
             text("Um aviso novo diz quando o computador fica sem espaço."),
+            text("O nome de um bot cabe em duas linhas."),
+            text("Os anexos mostram o tamanho."),
         ]),
         more_changes: 4,
-        needs_computer: false,
+        needs_computer: None,
     }
 }
 
@@ -74,18 +78,37 @@ fn notice() -> UpdateNotice {
     }
 }
 
+fn device() -> UpdateDevice {
+    UpdateDevice {
+        client_id: ClientId("cl_phone".into()),
+        device_name: text("Chrome on Android"),
+    }
+}
+
+fn run() -> UpdateRun {
+    UpdateRun {
+        run_id: UpdateRunId("update_run_1".into()),
+        by: Some(device()),
+        at: time(28, "14:20"),
+    }
+}
+
 fn under_way(phase: UpdatePhase) -> Update {
     Update {
         phase,
-        since: time(28, "14:20"),
-        notice: Some(notice()),
+        since: time(28, "14:25"),
+        run: Some(run()),
+        notices: list(vec![notice()]),
         ..offered()
     }
 }
 
 fn ended(result: UpdateResult, problem: Option<UpdateProblem>) -> Update {
     Update {
+        since: time(28, "14:40"),
+        run: None,
         last: Some(EndedUpdate {
+            run: run(),
             offer_id: offer_id(),
             result,
             problem,
@@ -105,6 +128,21 @@ fn longest_notice(n: usize, waiting: u32) -> UpdateNotice {
     }
 }
 
+fn longest_device(n: usize) -> UpdateDevice {
+    UpdateDevice {
+        client_id: ClientId(longest_id("cl", n)),
+        device_name: longest(),
+    }
+}
+
+fn longest_run(n: usize) -> UpdateRun {
+    UpdateRun {
+        run_id: UpdateRunId(longest_id("update_run", n)),
+        by: Some(longest_device(n)),
+        at: longest_time(),
+    }
+}
+
 /// Every field there, each at its bound.
 fn longest_update() -> Update {
     Update {
@@ -114,6 +152,7 @@ fn longest_update() -> Update {
         },
         phase: UpdatePhase::Unknown(longest_value()),
         since: longest_time(),
+        run: Some(longest_run(0)),
         look: Some(UpdateLook {
             at: longest_time(),
             failed: true,
@@ -123,15 +162,25 @@ fn longest_update() -> Update {
             made_at: longest_time(),
             changes: list(vec![longest(); UPDATE_CHANGES_MAX]),
             more_changes: u32::MAX,
-            needs_computer: true,
+            needs_computer: Some(NeedsComputer::Unknown(longest_value())),
         }),
         last: Some(EndedUpdate {
+            run: longest_run(1),
             offer_id: UpdateOfferId(longest_id("offer", 1)),
             result: UpdateResult::Unknown(longest_value()),
             problem: Some(UpdateProblem::Unknown(longest_value())),
             at: longest_time(),
         }),
-        notice: Some(longest_notice(0, u32::MAX)),
+        left: Some(LeftUpdate {
+            run: longest_run(2),
+            by: Some(longest_device(3)),
+            at: longest_time(),
+        }),
+        notices: list(
+            (0..UPDATE_NOTICES_MAX)
+                .map(|n| longest_notice(n, u32::MAX))
+                .collect(),
+        ),
     }
 }
 
@@ -144,9 +193,8 @@ pub fn all() -> Vec<Fixture> {
 
 fn commands() -> Vec<Fixture> {
     let start = |offer_id| Command::StartUpdate(StartUpdate { offer_id });
-    let leave = |offer_id| Command::LeaveUpdate(LeaveUpdate { offer_id });
+    let leave = |run_id| Command::LeaveUpdate(LeaveUpdate { run_id });
     let dismiss = |notice_id| Command::DismissUpdateNotice(DismissUpdateNotice { notice_id });
-    let read = |after| Command::ReadUpdateNotices(ReadUpdateNotices { after });
     let longest_offer = || UpdateOfferId(longest_id("offer", 0));
     let longest_seen = || UpdateNoticeId(longest_id("update_notice", 0));
     // One that would choose what is brought: every reader drops it.
@@ -165,11 +213,15 @@ fn commands() -> Vec<Fixture> {
             &[Case::LengthBounds],
             start(longest_offer()),
         ),
-        command("cmd_leave_update", &[], leave(offer_id())),
+        command(
+            "cmd_leave_update",
+            &[],
+            leave(UpdateRunId("update_run_1".into())),
+        ),
         command(
             "cmd_leave_update_bounds",
             &[Case::LengthBounds],
-            leave(longest_offer()),
+            leave(UpdateRunId(longest_id("update_run", 0))),
         ),
         command("cmd_dismiss_update_notice", &[], dismiss(notice_id())),
         command(
@@ -177,28 +229,19 @@ fn commands() -> Vec<Fixture> {
             &[Case::LengthBounds],
             dismiss(longest_seen()),
         ),
-        command("cmd_read_update_notices", &[Case::Absent], read(None)),
-        command(
-            "cmd_read_update_notices_after",
-            &[],
-            read(Some(notice_id())),
-        ),
-        command(
-            "cmd_read_update_notices_bounds",
-            &[Case::LengthBounds],
-            read(Some(longest_seen())),
-        ),
     ]
 }
 
 fn events() -> Vec<Fixture> {
-    use UpdateProblem::*;
+    use UpdateProblem::{CannotBuild, HistoryChanged, Interrupted, NetworkLost, NoRoom};
     let changed = |name, cases: &[Case], update| {
         event(
             name,
             cases,
             160,
-            Event::UpdateChanged(UpdateChanged { update }),
+            Event::UpdateChanged(UpdateChanged {
+                update: Box::new(update),
+            }),
         )
     };
     let failed = |name, problem| {
@@ -225,15 +268,58 @@ fn events() -> Vec<Fixture> {
         }),
         ..offered()
     };
-    let at_the_computer = |name, problem| {
+    let closed = |why| {
+        Some(UpdateOffer {
+            needs_computer: Some(why),
+            ..offer()
+        })
+    };
+    let at_the_computer = |name, problem, why| {
         let update = Update {
-            offer: Some(UpdateOffer {
-                needs_computer: true,
-                ..offer()
-            }),
+            offer: closed(why),
             ..ended(UpdateResult::Failed, Some(problem))
         };
         changed(name, &[Case::Enum], update)
+    };
+    // The look alone tells it: no update began.
+    let written_again = Update {
+        offer: closed(NeedsComputer::HistoryChanged),
+        ..offered()
+    };
+    let begun_there = Update {
+        run: Some(UpdateRun { by: None, ..run() }),
+        notices: list(vec![]),
+        ..under_way(UpdatePhase::Fetching)
+    };
+    // The one before failed, and says so still.
+    let left = |by| Update {
+        left: Some(LeftUpdate {
+            run: UpdateRun {
+                run_id: UpdateRunId("update_run_2".into()),
+                at: time(28, "14:50"),
+                ..run()
+            },
+            by,
+            at: time(28, "14:55"),
+        }),
+        ..ended(UpdateResult::Failed, Some(NetworkLost))
+    };
+    let other = UpdateNotice {
+        notice_id: UpdateNoticeId("update_notice_3".into()),
+        client_id: ClientId("cl_tablet".into()),
+        device_name: text("Safari on iPad"),
+        at: time(28, "15:00"),
+        waiting: 0,
+    };
+    let two_notices = Update {
+        notices: list(vec![
+            UpdateNotice {
+                waiting: 2,
+                ..notice()
+            },
+            other,
+        ]),
+        ..offered()
     };
     let runs = Update {
         running: RunningVersion {
@@ -270,8 +356,39 @@ fn events() -> Vec<Fixture> {
         failed("evt_update_failed_network_lost", NetworkLost),
         failed("evt_update_failed_cannot_build", CannotBuild),
         failed("evt_update_failed_interrupted", Interrupted),
-        at_the_computer("evt_update_failed_history_changed", HistoryChanged),
-        at_the_computer("evt_update_failed_needs_computer", NeedsComputer),
+        at_the_computer(
+            "evt_update_failed_history_changed",
+            HistoryChanged,
+            client_contract::NeedsComputer::HistoryChanged,
+        ),
+        at_the_computer(
+            "evt_update_failed_needs_computer",
+            UpdateProblem::NeedsComputer,
+            client_contract::NeedsComputer::NeedsAnswer,
+        ),
+        at_the_computer(
+            "evt_update_failed_three_times",
+            CannotBuild,
+            client_contract::NeedsComputer::FailedThreeTimes,
+        ),
+        changed("evt_update_offered_history_changed", &[], written_again),
+        changed(
+            "evt_update_begun_at_the_computer",
+            &[Case::Absent],
+            begun_there,
+        ),
+        changed(
+            "evt_update_leaving",
+            &[Case::Enum],
+            under_way(UpdatePhase::Leaving),
+        ),
+        changed("evt_update_left", &[], left(Some(device()))),
+        changed(
+            "evt_update_left_at_the_computer",
+            &[Case::Absent],
+            left(None),
+        ),
+        changed("evt_update_two_notices", &[], two_notices),
         changed(
             "evt_update_went_back",
             &[Case::Absent, Case::Enum],
@@ -282,6 +399,15 @@ fn events() -> Vec<Fixture> {
             &[Case::UnknownEnumValue],
             Update {
                 phase: UpdatePhase::Unknown(text("x-unknown-phase")),
+                since: time(28, "14:50"),
+                run: Some(UpdateRun {
+                    run_id: UpdateRunId("update_run_2".into()),
+                    at: time(28, "14:45"),
+                    ..run()
+                }),
+                offer: closed(client_contract::NeedsComputer::Unknown(text(
+                    "x-unknown-reason",
+                ))),
                 ..ended(
                     UpdateResult::Unknown(text("x-unknown-result")),
                     Some(UpdateProblem::Unknown(text("x-unknown-problem"))),
@@ -309,25 +435,6 @@ fn replies() -> Vec<Fixture> {
             ..empty_state()
         })
     };
-    let read = |notices| {
-        Reply::UpdateNoticesRead(UpdateNoticesRead {
-            notices: list(notices),
-        })
-    };
-    let first = UpdateNotice {
-        waiting: 1,
-        ..notice()
-    };
-    let second = UpdateNotice {
-        notice_id: UpdateNoticeId("update_notice_2".into()),
-        client_id: ClientId("cl_tablet".into()),
-        device_name: text("Safari on iPad"),
-        at: at("15:00:00"),
-        waiting: 0,
-    };
-    let most = (0..UPDATE_NOTICES_PAGE_MAX)
-        .map(|n| longest_notice(n, u32::MAX))
-        .collect();
     vec![
         reply(
             "rpl_state_read_update",
@@ -346,24 +453,6 @@ fn replies() -> Vec<Fixture> {
             &[Case::LengthBounds, Case::IntegerBounds],
             "cmd_read_state",
             state(longest_update()),
-        ),
-        reply(
-            "rpl_update_notices_read",
-            &[],
-            "cmd_read_update_notices",
-            read(vec![first, second]),
-        ),
-        reply(
-            "rpl_update_notices_read_none",
-            &[],
-            "cmd_read_update_notices",
-            read(vec![]),
-        ),
-        reply(
-            "rpl_update_notices_read_bounds",
-            &[Case::LengthBounds, Case::IntegerBounds],
-            "cmd_read_update_notices_bounds",
-            read(most),
         ),
         rejected("rpl_rejected_offer_gone", "cmd_start_update", OfferGone),
         rejected("rpl_rejected_update_open", "cmd_start_update", UpdateOpen),

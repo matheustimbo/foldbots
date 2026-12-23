@@ -1,6 +1,6 @@
 {
   "contractVersion": 6,
-  "about": "The owner brings a newer version while a bot works. The service goes away for the change, and the client still holds that it is changing. It connects again and reads that the new version runs, with a page that came with the one before.",
+  "about": "The owner brings a newer version while a bot works. The service goes away for the change, and the client still holds that it is changing. It connects again and reads that the new version runs, brought by itself, with a page that came with the one before.",
   "steps": [
     {
       "step": "connect"
@@ -106,7 +106,8 @@
               "madeAt": "2026-12-23T12:00:00Z"
             },
             "phase": "idle",
-            "since": "2026-12-28T14:00:00Z"
+            "since": "2026-12-28T14:00:00Z",
+            "notices": []
           }
         }
       }
@@ -133,7 +134,8 @@
               "madeAt": "2026-12-23T12:00:00Z"
             },
             "phase": "looking",
-            "since": "2026-12-28T14:00:00Z"
+            "since": "2026-12-28T14:00:00Z",
+            "notices": []
           }
         }
       }
@@ -162,7 +164,7 @@
               "madeAt": "2026-12-23T12:00:00Z"
             },
             "phase": "idle",
-            "since": "2026-12-28T14:00:00Z",
+            "since": "2026-12-28T14:01:00Z",
             "look": {
               "at": "2026-12-28T14:01:00Z",
               "failed": false
@@ -173,9 +175,9 @@
               "changes": [
                 "Os bots aceitam fotos grandes."
               ],
-              "moreChanges": 0,
-              "needsComputer": false
-            }
+              "moreChanges": 0
+            },
+            "notices": []
           }
         }
       }
@@ -224,6 +226,14 @@
             },
             "phase": "fetching",
             "since": "2026-12-28T14:02:00Z",
+            "run": {
+              "runId": "update_run_1",
+              "by": {
+                "clientId": "client_web_1",
+                "deviceName": "Chrome on Linux"
+              },
+              "at": "2026-12-28T14:02:00Z"
+            },
             "look": {
               "at": "2026-12-28T14:01:00Z",
               "failed": false
@@ -234,16 +244,17 @@
               "changes": [
                 "Os bots aceitam fotos grandes."
               ],
-              "moreChanges": 0,
-              "needsComputer": false
+              "moreChanges": 0
             },
-            "notice": {
-              "noticeId": "update_notice_1",
-              "clientId": "client_web_1",
-              "deviceName": "Chrome on Linux",
-              "at": "2026-12-28T14:02:00Z",
-              "waiting": 0
-            }
+            "notices": [
+              {
+                "noticeId": "update_notice_1",
+                "clientId": "client_web_1",
+                "deviceName": "Chrome on Linux",
+                "at": "2026-12-28T14:02:00Z",
+                "waiting": 0
+              }
+            ]
           }
         }
       }
@@ -272,7 +283,15 @@
               "madeAt": "2026-12-23T12:00:00Z"
             },
             "phase": "building",
-            "since": "2026-12-28T14:02:00Z",
+            "since": "2026-12-28T14:05:00Z",
+            "run": {
+              "runId": "update_run_1",
+              "by": {
+                "clientId": "client_web_1",
+                "deviceName": "Chrome on Linux"
+              },
+              "at": "2026-12-28T14:02:00Z"
+            },
             "look": {
               "at": "2026-12-28T14:01:00Z",
               "failed": false
@@ -283,17 +302,45 @@
               "changes": [
                 "Os bots aceitam fotos grandes."
               ],
-              "moreChanges": 0,
-              "needsComputer": false
+              "moreChanges": 0
             },
-            "notice": {
-              "noticeId": "update_notice_1",
-              "clientId": "client_web_1",
-              "deviceName": "Chrome on Linux",
-              "at": "2026-12-28T14:02:00Z",
-              "waiting": 0
-            }
+            "notices": [
+              {
+                "noticeId": "update_notice_1",
+                "clientId": "client_web_1",
+                "deviceName": "Chrome on Linux",
+                "at": "2026-12-28T14:02:00Z",
+                "waiting": 0
+              }
+            ]
           }
+        }
+      }
+    },
+    {
+      "step": "holds",
+      "state": {
+        "update": {
+          "version": "version_23",
+          "newPage": false,
+          "phase": "building",
+          "since": "2026-12-28T14:05:00Z",
+          "run": {
+            "runId": "update_run_1",
+            "by": {
+              "name": "Chrome on Linux",
+              "own": true
+            },
+            "at": "2026-12-28T14:02:00Z"
+          },
+          "look": "answered",
+          "offer": {
+            "offerId": "offer_28",
+            "needsComputer": null
+          },
+          "last": null,
+          "left": null,
+          "notice": null
         }
       }
     },
@@ -310,7 +357,15 @@
               "madeAt": "2026-12-23T12:00:00Z"
             },
             "phase": "changing",
-            "since": "2026-12-28T14:02:00Z",
+            "since": "2026-12-28T14:10:00Z",
+            "run": {
+              "runId": "update_run_1",
+              "by": {
+                "clientId": "client_web_1",
+                "deviceName": "Chrome on Linux"
+              },
+              "at": "2026-12-28T14:02:00Z"
+            },
             "look": {
               "at": "2026-12-28T14:01:00Z",
               "failed": false
@@ -321,16 +376,17 @@
               "changes": [
                 "Os bots aceitam fotos grandes."
               ],
-              "moreChanges": 0,
-              "needsComputer": false
+              "moreChanges": 0
             },
-            "notice": {
-              "noticeId": "update_notice_1",
-              "clientId": "client_web_1",
-              "deviceName": "Chrome on Linux",
-              "at": "2026-12-28T14:02:00Z",
-              "waiting": 0
-            }
+            "notices": [
+              {
+                "noticeId": "update_notice_1",
+                "clientId": "client_web_1",
+                "deviceName": "Chrome on Linux",
+                "at": "2026-12-28T14:02:00Z",
+                "waiting": 0
+              }
+            ]
           }
         }
       }
@@ -345,12 +401,22 @@
           "version": "version_23",
           "newPage": false,
           "phase": "changing",
+          "since": "2026-12-28T14:10:00Z",
+          "run": {
+            "runId": "update_run_1",
+            "by": {
+              "name": "Chrome on Linux",
+              "own": true
+            },
+            "at": "2026-12-28T14:02:00Z"
+          },
           "look": "answered",
           "offer": {
             "offerId": "offer_28",
-            "needsComputer": false
+            "needsComputer": null
           },
           "last": null,
+          "left": null,
           "notice": null
         }
       }
@@ -459,19 +525,29 @@
               "madeAt": "2026-12-28T12:00:00Z"
             },
             "phase": "idle",
-            "since": "2026-12-28T14:02:00Z",
+            "since": "2026-12-28T14:12:00Z",
             "last": {
+              "run": {
+                "runId": "update_run_1",
+                "by": {
+                  "clientId": "client_web_1",
+                  "deviceName": "Chrome on Linux"
+                },
+                "at": "2026-12-28T14:02:00Z"
+              },
               "offerId": "offer_28",
               "result": "updated",
-              "at": "2026-12-28T14:20:00Z"
+              "at": "2026-12-28T14:12:00Z"
             },
-            "notice": {
-              "noticeId": "update_notice_1",
-              "clientId": "client_web_1",
-              "deviceName": "Chrome on Linux",
-              "at": "2026-12-28T14:02:00Z",
-              "waiting": 0
-            }
+            "notices": [
+              {
+                "noticeId": "update_notice_1",
+                "clientId": "client_web_1",
+                "deviceName": "Chrome on Linux",
+                "at": "2026-12-28T14:02:00Z",
+                "waiting": 0
+              }
+            ]
           }
         }
       }
@@ -509,9 +585,22 @@
       "version": "version_28",
       "newPage": true,
       "phase": "idle",
+      "since": "2026-12-28T14:12:00Z",
+      "run": null,
       "look": null,
       "offer": null,
-      "last": "updated",
+      "last": {
+        "run": {
+          "runId": "update_run_1",
+          "by": {
+            "name": "Chrome on Linux",
+            "own": true
+          },
+          "at": "2026-12-28T14:02:00Z"
+        },
+        "ended": "updated"
+      },
+      "left": null,
       "notice": null
     },
     "made": {},

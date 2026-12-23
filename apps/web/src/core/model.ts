@@ -384,7 +384,6 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
     case "startUpdate":
     case "leaveUpdate":
     case "dismissUpdateNotice":
-    case "readUpdateNotices":
     case "$unknown":
       return next;
     case "removeDevice": {
@@ -411,7 +410,7 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
   }
 }
 
-const readKinds: ReadonlySet<Command["type"]> = new Set(["hello", "ping", "readState", "readMessages", "readEndedRequests", "readRequest", "readFolders", "readBotSettings", "readRemovedBots", "readFolderNotices", "readRemovedBotNotices", "readUpdateNotices"]);
+const readKinds: ReadonlySet<Command["type"]> = new Set(["hello", "ping", "readState", "readMessages", "readEndedRequests", "readRequest", "readFolders", "readBotSettings", "readRemovedBots", "readFolderNotices", "readRemovedBotNotices"]);
 /** The answer of a read, or of a ping, matters only on the connection that asked. */
 const isRead = (command: Command) => readKinds.has(command.type);
 
@@ -501,7 +500,6 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
     case "startUpdate":
     case "leaveUpdate":
     case "dismissUpdateNotice":
-    case "readUpdateNotices":
     case "$unknown":
       return next;
     case "makeBot": {
@@ -597,7 +595,6 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
     case "startUpdate":
     case "leaveUpdate":
     case "dismissUpdateNotice":
-    case "readUpdateNotices":
     case "$unknown":
       return next;
     case "endDeviceLink":
@@ -712,7 +709,6 @@ function withReply(state: ClientState, commandId: CommandId, command: Command, r
     case "deviceLinkMade":
     case "channelMade":
     case "spaceMade":
-    case "updateNoticesRead":
     case "$unknown": // answered, and not rejected
       return applied(state, commandId, command);
   }
