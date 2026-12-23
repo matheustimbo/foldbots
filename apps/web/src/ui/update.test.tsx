@@ -8,6 +8,7 @@ import { BENTO, CORAL, JADE, channelOf, scenario, type ScenarioName } from "../.
 import { MockService, type MockOptions } from "../../mock/service.ts";
 import { ELSEWHERE, HERE, NEWER, TABLET, updateOf, type UpdateName, type UpdateSeed } from "../../mock/update.ts";
 import { FoldClient, RECONNECT_MAX_MS, type ClientOptions } from "../core/client.ts";
+import { awaitsAnswer } from "../core/model.ts";
 import { CHANGE_LATE_MS, LOOK_AGAIN_MS, START_LASTS_MS } from "../core/update.ts";
 import { App } from "./App.tsx";
 import { ClientContext } from "./client-context.ts";
@@ -162,7 +163,7 @@ describe("the row in the settings", () => {
     act(() => screen.getByRole("button", { name: "Voltar aos ajustes" }).click());
     window.dispatchEvent(new PopStateEvent("popstate"));
     await pass();
-    await vi.waitFor(async () => { await pass(); expect(document.activeElement).toBe(row()); });
+    expect(document.activeElement).toBe(row());
   });
 
   it.each([
@@ -832,6 +833,52 @@ describe("the service back on another version", () => {
     expect(reloaded).toHaveBeenCalledTimes(1);
   });
 
+  it("copies the answers half filled in too, and asks again when there is more since", async () => {
+    const opened = await open("building", { at: talk(CORAL), day: "requests" });
+    await pass(1_000);
+    const [choice] = screen.getAllByRole("checkbox");
+    if (choice === undefined) throw new Error("no answer to choose");
+    fireEvent.click(choice);
+    const words = screen.getAllByRole("textbox", { name: /^Outra resposta para/ })[0];
+    if (words === undefined) throw new Error("no field for the owner's words");
+    type(words, "o rótulo antigo");
+    await change(opened);
+    await press("Copiar o texto");
+    expect(copied).toHaveBeenCalledWith("bug\no rótulo antigo");
+    type(words, "o rótulo antigo, e mais um");
+    await press("Recarregar", ARM_MS + 50);
+    expect(reloaded).not.toHaveBeenCalled();
+    expect(band()?.textContent).toContain("O texto que você escreveu vai se perder.");
+  });
+
+  it("asks also after the copy while something is filled in that no text holds", async () => {
+    // The browser keeps no bot being made here, and its face is no text.
+    const opened = await open("building", { at: "#/novo-bot" });
+    const [name] = screen.getAllByRole("textbox");
+    if (name === undefined) throw new Error("no field for the name");
+    type(name, "Revisora");
+    await change(opened);
+    await press("Copiar o texto");
+    await press("Recarregar", ARM_MS + 50);
+    expect(reloaded).not.toHaveBeenCalled();
+    await press("Confirmar: recarregar");
+    expect(reloaded).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for the answer to what the owner just asked for, which is no text", async () => {
+    const opened = await open("building", { at: "#/", devices: devicesOf("new", "cel", NOW) });
+    await pass(2_000);
+    opened.service.hold("noticeDevice");
+    await press("Fui eu");
+    await change(opened);
+    await looksPass();
+    expect(opened.client.getState().update.now?.running.versionId).not.toBe(opened.client.getState().update.first);
+    expect([reloaded.mock.calls.length, band()]).toEqual([0, null]);
+    act(() => opened.service.letGo());
+    await looksPass();
+    expect(reloaded).toHaveBeenCalledTimes(1);
+  });
+
   /** Every field where the owner writes, by its file. A field that is new goes here, or the count below fails. */
   interface Field { readonly called: string; readonly how: Opened; readonly find: () => Promise<HTMLElement> | HTMLElement }
   const box = (name: string | RegExp) => () => screen.getByRole("textbox", { name });
@@ -1069,6 +1116,20 @@ describe("the notice of an update", () => {
     await press("Não fui eu");
     expect(window.location.hash).toBe("#/ajustes/aparelhos");
     expect(service.received("dismissUpdateNotice")).toEqual([]);
+  });
+
+  it("whose answer waited is not sent to a service that came back older, which would close the connection over it", async () => {
+    const { service, client } = await open("notice", home);
+    await pass(2_000);
+    service.hold("dismissUpdateNotice");
+    await press("Entendi");
+    act(() => service.dropConnections());
+    const older = new MockService(scenario("ordinary", NOW), { schedule: () => {}, version: 5 });
+    Object.assign(service.transport, older.transport);
+    await reconnect();
+    expect(client.getState()).toMatchObject({ status: "live", serviceVersion: 5 });
+    expect(older.received("dismissUpdateNotice")).toEqual([]);
+    expect(awaitsAnswer(client.getState())).toBe(false);
   });
 
   it("goes while the version changes, and comes back after", async () => {
