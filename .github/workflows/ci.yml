@@ -439,6 +439,9 @@ jobs:
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
+      # The owner's script for a first bot, with stand-ins for what it starts. It asks of a computer
+      # what the suite below needs, so it runs here.
+      - run: mise run first-bot-check
       - run: mise run node
         env:
           CARGO_TERM_COLOR: always

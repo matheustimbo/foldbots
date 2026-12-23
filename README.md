@@ -2,7 +2,7 @@
 
 Always-on bots that work through your own [T3 Code](https://github.com/pingdotgg/t3code) servers.
 
-The project is at an early stage. Nothing here is usable yet.
+The project is at an early stage. What can be tried is one bot on your own computer, for a test: [docs/first-bot.md](docs/first-bot.md) takes you from setup to a conversation and back to nothing. It has no approvals yet.
 
 ## What it will be
 
@@ -51,9 +51,11 @@ mise run client-contract-check  # client contract checks in TypeScript and Dart
 mise run central    # the central service end to end: recorded sequences, a client in Node, and a SIGKILL at every step
 mise run gitfilter  # mount tests of the git filter (Linux, needs FUSE)
 mise run launch     # the launcher end to end: the jail over the filter's view (needs bubblewrap, user namespaces and FUSE)
+mise run first-bot-check  # scripts/first-bot.sh by itself, with stand-ins, in half a minute
+mise run first-bot        # the rehearsal of docs/first-bot.md with your installed Claude Code and a made-up model (local only)
 ```
 
-The two `client-contract-*` tasks install their own pinned Node, Dart, and TypeScript the first time they run, and `central` its Node. The other tasks need Rust alone.
+The two `client-contract-*` tasks install their own pinned Node, Dart, and TypeScript the first time they run, `central` and `first-bot-check` their Node, and `first-bot` its Node and pnpm. The other tasks need Rust alone.
 
 Contract tests start disposable T3 Code servers on loopback, with temporary profiles. They never read or change your own T3 Code profile. CI runs them against the pinned stable T3 Code on every pull request.
 

@@ -8,6 +8,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { serviceAddress } from "./core/address.ts";
 import { FoldClient } from "./core/client.ts";
+import { readRemoved, type RemovedDevice } from "./core/devices.ts";
 import { httpDoor, oneTabAtATime, takeLink, type Door, type Link } from "./core/entry.ts";
 import { browserKey, keyInBrowser, type BrowserKey } from "./core/key.ts";
 import { webSocketTransport } from "./core/socket.ts";
@@ -21,6 +22,8 @@ interface Service {
   readonly transport: Transport;
   readonly door: Door;
   readonly own: BrowserKey;
+  /** By which a browser reaches the service. */
+  readonly origin: string;
 }
 
 async function pickService(own: BrowserKey): Promise<Service | null> {
@@ -31,13 +34,38 @@ async function pickService(own: BrowserKey): Promise<Service | null> {
   }
   const served = document.querySelector<HTMLMetaElement>('meta[name="foldbots-service"]')?.content;
   const address = serviceAddress([served, import.meta.env.VITE_FOLDBOTS_SERVICE_URL], window.location.href);
-  return address === null ? null : { transport: webSocketTransport(address, own.key), door: httpDoor(address), own };
+  return address === null ? null : { transport: webSocketTransport(address, own.key), door: httpDoor(address), own, origin: new URL(address.replace(/^ws/, "http")).origin };
 }
+
+const REMOVED = "foldbots.removedDevices";
+/** What the client noted of the devices it removed. A browser that keeps nothing forgets it with the page. */
+const removed = {
+  read: (): readonly RemovedDevice[] => {
+    try {
+      return readRemoved(localStorage.getItem(REMOVED));
+    } catch {
+      return [];
+    }
+  },
+  write: (devices: readonly RemovedDevice[]) => {
+    try {
+      if (devices.length === 0) localStorage.removeItem(REMOVED);
+      else localStorage.setItem(REMOVED, JSON.stringify(devices));
+    } catch {
+      // Kept for this visit only.
+    }
+  },
+  watch: (changed: () => void) => {
+    window.addEventListener("storage", ({ key }) => {
+      if (key === REMOVED || key === null) changed();
+    });
+  },
+};
 
 /** The link goes to the client alone, which forgets it: a name for it out here would hold it as long as the page. */
 async function newClient(link: Link | null): Promise<FoldClient | null> {
   const service = await pickService(await browserKey(keyInBrowser, () => window.localStorage.getItem("foldbots.key")));
-  return service && new FoldClient(service.transport, { entry: { door: service.door, ...service.own, name: deviceName(navigator), link, inTurn: oneTabAtATime } });
+  return service && new FoldClient(service.transport, { origin: service.origin, removed, entry: { door: service.door, ...service.own, name: deviceName(navigator), link, inTurn: oneTabAtATime } });
 }
 
 // Before anything else: the code is not to stay in the address, nor in the history.

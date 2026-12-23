@@ -1,11 +1,30 @@
-// The places of the app: at the foot of the list, or down its side. Only the bots' place exists in
-// this version. The others say so when chosen.
+// The places of the app: at the foot of the list, or down its side. Those that this version does not
+// have say so when chosen.
 import type { ReactNode } from "react";
 import { t } from "../i18n/index.ts";
 import { Icon } from "./Icon.tsx";
+import { useToast } from "./toast.ts";
+
+type PlaceName = "bots" | "tasks" | "routines" | "library" | "settings";
+/** The places that exist. */
+export type OpenPlace = Extract<PlaceName, "bots" | "settings">;
+
+/** How long the notice that a place does not exist stays, in ms. */
+const NOTICE_MS = 5000;
+
+/** A wheel of eight teeth, turned by `turn` degrees. */
+function gear(turn: number): string {
+  const corners = [0, 1, 2, 3, 4, 5, 6, 7].flatMap((tooth) =>
+    ([[-0.31, 9.6], [-0.19, 13.2], [0.19, 13.2], [0.31, 9.6]] as const).map(([aside, radius]) => {
+      const angle = ((tooth * 45 + turn) * Math.PI) / 180 + aside;
+      return `${(16 + radius * Math.sin(angle)).toFixed(2)} ${(16 - radius * Math.cos(angle)).toFixed(2)}`;
+    }),
+  );
+  return `M${corners.join("L")}Z`;
+}
 
 /** Paper cut-outs on a 32 grid: `paper`, its `light` fold, its `dark` sheet behind, and what is drawn in ink. */
-const places: { name: "bots" | "tasks" | "routines" | "library"; art: ReactNode }[] = [
+const places: { name: PlaceName; art: ReactNode }[] = [
   {
     name: "bots",
     art: (
@@ -49,30 +68,63 @@ const places: { name: "bots" | "tasks" | "routines" | "library"; art: ReactNode 
       </>
     ),
   },
+  {
+    name: "settings",
+    art: (
+      <>
+        <path className="paper-dark paper-edge" d={gear(22.5)} />
+        <path className="paper paper-edge" d={gear(0)} />
+        <circle className="paper-light" cx="16" cy="16" r="6.6" />
+        <circle className="ink-fill" cx="16" cy="16" r="3.1" />
+      </>
+    ),
+  },
 ];
 
-export function Places({ waiting, onMissing, children }: { /** Rows that need the owner. */ waiting: number; onMissing: (place: string) => void; children?: ReactNode }) {
+const isOpen = (name: PlaceName): name is OpenPlace => name === "bots" || name === "settings";
+
+function useMissing(): (place: string) => void {
+  const say = useToast();
+  return (place) => say(t.places.notYet(place), NOTICE_MS);
+}
+
+/** The mark of the app: the bots' own. */
+export const Mark = ({ size }: { size: number }) => (
+  <svg data-place="bots" className="icon" width={size} height={size} viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+    {places[0]?.art}
+  </svg>
+);
+
+export function Places({ here, waiting, onGo, children }: { here: OpenPlace; /** Rows that need the owner. */ waiting: number; onGo: (place: OpenPlace) => void; children?: ReactNode }) {
+  const missing = useMissing();
   return (
     <nav className="places" aria-label={t.places.label}>
       <ul>
         {places.map(({ name, art }) => {
-          const here = name === "bots";
           const word = t.places[name];
+          const waits = name === "bots" && waiting > 0;
           return (
             <li key={name}>
-              <button type="button" className="place" data-place={name} aria-current={here ? "page" : undefined} aria-disabled={here ? undefined : true} onClick={() => !here && onMissing(word)}>
+              <button
+                type="button"
+                className="place"
+                data-place={name}
+                aria-current={name === here ? "page" : undefined}
+                aria-disabled={isOpen(name) ? undefined : true}
+                onClick={() => (isOpen(name) ? onGo(name) : missing(word))}
+              >
                 <span className="place-figure">
                   <svg className="place-icon" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
                     {art}
                   </svg>
-                  {here && waiting > 0 && (
+                  {waits && (
                     <span className="place-count fb-text-count" aria-hidden="true">
                       {waiting > 99 ? "99+" : waiting}
                     </span>
                   )}
                 </span>
-                <span className="fb-text-place">{word}</span>
-                {here && waiting > 0 && <span className="visually-hidden">, {t.places.waiting(waiting)}</span>}
+                <span className="place-name fb-text-place">{word}</span>
+                {waits && <span className="visually-hidden">, {t.places.waiting(waiting)}</span>}
               </button>
             </li>
           );
@@ -83,9 +135,10 @@ export function Places({ waiting, onMissing, children }: { /** Rows that need th
   );
 }
 
-export function NewRequest({ onMissing }: { onMissing: (place: string) => void }) {
+export function NewRequest() {
+  const missing = useMissing();
   return (
-    <button type="button" className="new-request" aria-label={t.places.newRequest} aria-disabled onClick={() => onMissing(t.places.newRequest)}>
+    <button type="button" className="new-request" aria-label={t.places.newRequest} aria-disabled onClick={() => missing(t.places.newRequest)}>
       <Icon name="plus" size={22} stroke={2.1} />
     </button>
   );

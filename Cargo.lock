@@ -184,6 +184,7 @@ dependencies = [
  "hmac",
  "hyper",
  "hyper-util",
+ "icu_normalizer",
  "private-socket",
  "qrcodegen",
  "rusqlite",

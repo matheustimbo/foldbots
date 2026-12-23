@@ -3,16 +3,11 @@ import type { AwayKind, BotActivity, CommandRejection, EntryRefusal, FailureReas
 const plural = (n: number, one: string, other: string) => (n === 1 ? one : other);
 const count = (n: number, one: string, other: string) => `${n} ${plural(n, one, other)}`;
 
-/**
- * How the owner makes a link on the computer. The service runs as one of several programs, so no name is said:
- * each takes its own command with one more word. It is a way and not the only one.
- */
-const makeLink = "Para gerar um link no computador do FoldBots, repita o comando que inicia o serviço com a palavra pair no fim.";
-
-const seeDevices = "No computador do FoldBots, repita o comando que inicia o serviço com a palavra devices no fim para ver os aparelhos, e com remove e o id para remover";
-
 /** The values of an open enum that this build knows. A new one does not compile until it has its words. */
 type Known<T> = Extract<T, string>;
+
+/** The link of the first device comes from the computer. */
+const NONE_IN = "Se nenhum entrou ainda, use o comando no computador.";
 
 /**
  * Every string the web app shows. Another language is another object of this type. A name passed
@@ -23,7 +18,6 @@ export const ptBR = {
   locale: "pt-BR",
   app: {
     connecting: "Conectando ao FoldBots…",
-    unreachable: "Não foi possível falar com o serviço. Tentando de novo… Veja se o computador do FoldBots está ligado e, se você está em outro aparelho, se o Tailscale está ativo nele.",
     reconnecting: "Sem conexão. Tentando de novo…",
     tooManyConnections: "O serviço já tem todas as conexões que aceita. Feche outra aba do FoldBots. Tentando de novo…",
     /** Before the owner tries: what stopped, what to do, and that it takes no message. */
@@ -33,28 +27,244 @@ export const ptBR = {
     reload: "Recarregar",
     noAddress: "Esta instalação não diz onde está o serviço do FoldBots.",
   },
-  /** What the page says of this device instead of the space. */
+  /** What the page says of this device instead of the space: the head of the card, its sentence, what comes under it, and before the way to a new link. */
   entry: {
-    pairing: "Autorizando este aparelho…",
-    paired: (name: string) => `Pronto. Este aparelho foi autorizado como ${name}.`,
-    alreadyIn: "Este aparelho já estava autorizado e não precisou deste link.",
+    app: "FoldBots",
+    naming: {
+      head: "Link para entrar",
+      says: "Que nome este aparelho vai ter?",
+      hint: "Com ele, você reconhece este aparelho na lista.",
+      field: "Nome deste aparelho",
+      missing: "Escreva um nome para continuar.",
+      enter: "Entrar",
+      entering: "Entrando",
+    },
+    paired: (name: string) => `Pronto. Este aparelho entrou como ${name}.`,
+    alreadyIn: { head: "Tudo certo", says: "Este aparelho já estava dentro.", goOn: "Abrir o FoldBots" },
+    noContact: {
+      head: "Sem contato",
+      trying: "Tentando",
+      says: "O computador do FoldBots não respondeu.",
+      hint: "Veja se ele está ligado e se o Tailscale está ativo neste aparelho.",
+      tryNow: "Tentar agora",
+    },
     refused: {
-      notPaired: `Este aparelho ainda não foi autorizado. Abra aqui um link de autorização. ${makeLink}`,
-      linkUnknown: "Este link não vale. Copie o link inteiro, ou gere outro e abra aqui.",
-      linkUsed:
-        `Este link já foi usado. Se não foi você, outro aparelho entrou com ele. ${seeDevices} o que você não reconhecer. Para autorizar este aparelho, gere outro link.`,
-      linkExpired: `Este link não vale mais. Ele venceu, foi cancelado ou deu lugar a um mais novo. Abra aqui um link novo. ${makeLink}`,
-      tooManyDevices: `Já há 32 aparelhos autorizados. Remova um e abra o link de novo. ${seeDevices} um.`,
-      tooManyAttempts: "Muitas tentativas. Confira se o link está inteiro, ou gere outro e abra aqui.",
-      invalid: `O serviço não entendeu o pedido deste aparelho, que segue sem autorização. Recarregue a página e abra um link novo. ${makeLink}`,
-      deviceRemoved: `Este aparelho foi removido. Para voltar, abra aqui um link novo. ${makeLink}`,
-      deviceExpired: `Este aparelho ficou 90 dias sem uso e precisa ser autorizado de novo. Abra aqui um link novo. ${makeLink}`,
-      notKept:
-        "Este navegador não guardou o que identifica este aparelho, e sem isso ele não entra. Se a janela é anônima, use uma comum. Se não é, permita que este endereço guarde dados. Depois recarregue a página, ou abra de novo o link.",
-    } satisfies Record<Known<EntryRefusal> | "notKept", string>,
+      notPaired: {
+        head: "Primeira vez aqui",
+        says: "Este aparelho ainda não entrou.",
+        hint: "Para entrar, ele precisa de um link feito em um aparelho que já está dentro.",
+        way: "No outro aparelho, abra o FoldBots e toque em",
+      },
+      /** What the page itself sees is not a whole code. */
+      linkCut: {
+        head: "Link incompleto",
+        says: "Este link não está inteiro.",
+        hint: "Copie o link de novo, do começo ao fim, e abra aqui.",
+        way: "Se não der, faça outro em um aparelho que já entrou.",
+        otherwise: NONE_IN,
+      },
+      /** The service no longer knows it: it forgets the links when it stops. */
+      linkUnknown: { head: "Link encerrado", says: "Este link não vale mais.", hint: "Cada link vale por 5 minutos.", way: "Faça outro em um aparelho que já entrou.", otherwise: NONE_IN },
+      linkUsed: {
+        head: "Link já usado",
+        says: "Outro aparelho já entrou com este link.",
+        hint: "Cada link serve para um aparelho só. Se não foi você, abra Aparelhos e remova o que não reconhecer.",
+        way: "Para este entrar, faça outro link em um aparelho que já entrou.",
+        otherwise: "Se nenhum dos seus entrou ainda, use o comando no computador.",
+      },
+      /** Its time ran out, or it was cancelled or replaced: the service does not say which. */
+      linkExpired: { head: "Link encerrado", says: "Este link não vale mais.", hint: "Cada link vale por 5 minutos.", way: "Faça outro em um aparelho que já entrou.", otherwise: NONE_IN },
+      tooManyDevices: {
+        head: "Sem lugar",
+        says: "Já são 32 aparelhos, o máximo.",
+        hint: "Em um aparelho que já entrou, abra Aparelhos e remova um que você não usa mais. Depois tente aqui.",
+        way: null,
+      },
+      tooManyAttempts: { head: "Um minuto de pausa", says: "Foram muitas tentativas seguidas.", hint: "Espere o minuto acabar e tente de novo com o mesmo link.", way: null },
+      invalid: {
+        head: "Não deu para entrar",
+        says: "O serviço não entendeu o pedido deste aparelho.",
+        hint: "Recarregue a página e abra um link novo.",
+        way: "Faça outro em um aparelho que já entrou.",
+        otherwise: NONE_IN,
+      },
+      /** While another device was in. `removed` has the other cases. */
+      deviceRemoved: {
+        head: "Aparelho removido",
+        says: "Este aparelho foi removido.",
+        hint: "As conversas saíram daqui e continuam nos outros aparelhos.",
+        way: "Para voltar, faça um link em um aparelho que já entrou",
+      },
+      deviceExpired: {
+        head: "Muito tempo sem uso",
+        says: "Este aparelho ficou 90 dias parado.",
+        hint: "Por segurança, ele precisa entrar de novo.",
+        way: "Se outro aparelho ainda está dentro, faça um link nele",
+      },
+      notKept: {
+        head: "Não deu para entrar",
+        says: "Este navegador não guardou o que identifica este aparelho.",
+        hint: "Sem isso ele não entra. Se a janela é anônima, use uma comum. Se não é, permita que este endereço guarde dados. Depois recarregue a página, ou abra de novo o link.",
+        way: null,
+      },
+    } satisfies Record<Known<EntryRefusal> | "notKept" | "linkCut", { head: string; says: string; hint: string; way: string | null; /** Under the steps of `way`: with no device in, there is another. */ otherwise?: string }>,
+    /** Of a removed device: where the conversations are, and the way back when no other device was in, or when that is not known. */
+    removed: {
+      hint: "As conversas continuam guardadas no computador do FoldBots.",
+      alone: "Para voltar, rode este comando no computador onde o FoldBots está instalado.",
+      perhaps: "Se outro aparelho ainda está dentro, faça um link nele",
+    },
     /** After one of these, when the page held something. */
-    lostText: "O que você escreveu e não enviou se perdeu.",
+    lostText: "A mensagem que você ainda não tinha enviado se perdeu.",
+    tryAgain: "Tentar de novo",
+    /** `left`: "0:42". */
+    tryAgainIn: (left: string) => `Tentar de novo em ${left}`,
+    command: {
+      nobodyIn: "Nenhum aparelho entrou ainda?",
+      nobodyNear: "Nenhum aparelho por perto?",
+      hint: "No computador onde o FoldBots está instalado, rode este comando. Ele mostra um link e um código para este aparelho.",
+      /** Where `docs/install.md` puts the program: no shell finds it by its name alone. */
+      line: "~/.foldbots/foldbots-central pair",
+      copied: "Comando copiado",
+    },
   },
+  /** A press on what had only just come, or moved, did nothing. */
+  early: "A tela acabou de mudar. Os botões voltam em um segundo.",
+  settings: {
+    title: "Ajustes",
+    devices: "Aparelhos",
+    /** What the row of the devices says under its name. */
+    canOpen: (n: number) => `${n} ${plural(n, "pode", "podem")} abrir o FoldBots`,
+    look: "Aparência",
+    light: "Claro",
+    choose: "Escolha um ajuste na lista.",
+  },
+  /** Names arrive isolated. */
+  devices: {
+    title: "Aparelhos",
+    unnamed: "Aparelho sem nome",
+    onlyThis: "Só este pode abrir o FoldBots",
+    addAnother: "Adicione outro para usar o FoldBots nele também.",
+    order: "Ordem dos aparelhos",
+    byUse: "Usados há pouco",
+    byAuthor: "Quem deixou entrar",
+    list: "Aparelhos que podem abrir o FoldBots",
+    others: "Os outros",
+    thisOne: "Este aparelho",
+    fresh: "Novo",
+    leaving: "Vai sair",
+    inUse: "em\u00a0uso\u00a0agora",
+    seen: (when: string) => `visto ${when.replace(", ", " ")}`.replaceAll(" ", "\u00a0"),
+    /** `when`: "em 5 nov" or "hoje, 10:26". */
+    cameIn: (when: string) => `Entrou ${when}`,
+    by: (author: string, day: string) => `Por ${author}, ${day}`,
+    /** Read aloud after `cameIn`, where a line on screen says it. */
+    alsoBy: (author: string) => `, por ${author}`,
+    /** In place of `by`, when its author was removed. */
+    byRemoved: (day: string) => `Entrou por um aparelho removido, ${day}`,
+    author: "Quem deixou entrar",
+    noAuthor: "Nenhum dos atuais",
+    removedAuthor: "Um aparelho removido",
+    letIn: "Deixou entrar",
+    added: "Entrou",
+    lastSeen: "Visto por último",
+    effect: {
+      thisOne: "Você sai do FoldBots neste aparelho, na hora. Para voltar, ele vai precisar de um link novo.",
+      lastOne: "É o único aparelho dentro. Se ele sair, a volta é só com o comando no computador.",
+      other: "O acesso acaba na hora.",
+      leaves: (n: number, first: string) =>
+        n === 1 ? `${first} entrou por ele e continua dentro. Em seguida, você decide se fica.` : `Os ${n} que entraram por ele continuam dentro. Em seguida, você decide um por um.`,
+      andThisOne: "Este aparelho também continua.",
+      onlyThisOne: "Este aparelho entrou por ele e continua dentro.",
+    },
+    remove: "Remover",
+    confirm: "Confirmar: remover",
+    tryAgain: "Tentar de novo: remover",
+    /** After one of these three, on the device in the owner's hand. */
+    thisToo: "este aparelho",
+    confirmShort: "Confirmar",
+    cancel: "Cancelar",
+    removing: "Removendo",
+    /** Read aloud after the first press. */
+    again: "Toque de novo no mesmo botão para confirmar.",
+    nothingRemoved: (why: string) => `Nada foi removido. ${why}`,
+    noAnswer: "O computador do FoldBots não respondeu.",
+    left: (name: string) => `${name} saiu.`,
+    leftWithNobody: (name: string) => `${name} saiu. Ninguém mais entrou por quem você removeu.`,
+    after: {
+      head: (n: number, first: string) => (n === 1 ? `${first} saiu` : `${n} aparelhos saíram`),
+      /** `author`: the one that left, or null when they are more. */
+      cameBy: (n: number, author: string | null) => `${count(n, "aparelho entrou", "aparelhos entraram")} por ${author ?? "quem você removeu"}.`,
+      hint: (n: number) => plural(n, "Ele continua dentro. Remova se você não reconhecer.", "Eles continuam dentro. Remova os que você não reconhecer."),
+      keep: (n: number) => (n === 1 ? "Manter" : `Manter os ${n}`),
+    },
+    add: "Adicionar aparelho",
+    /** Before the time left, in a box of its own. */
+    seeLink: "Ver o link aberto,",
+    back: "Voltar aos ajustes",
+  },
+  /** The link for another device. */
+  link: {
+    title: "Adicionar aparelho",
+    back: "Voltar aos aparelhos",
+    head: "Link para um aparelho",
+    /** Before the time left, in a box of its own. */
+    lasts: "Vale por",
+    lastMinute: "Falta um minuto para o link vencer.",
+    making: "Fazendo o link",
+    point: "Aponte a câmera do outro aparelho para o código.",
+    code: "Código com o link para o outro aparelho",
+    then: "Ela abre um link. Nele, dê um nome ao aparelho e toque em Entrar.",
+    network: "O outro aparelho precisa estar com o Tailscale ativo.",
+    /** The service has no address that another device reaches. */
+    hereOnly: { says: "Este endereço só abre neste computador.", hint: "Para outro aparelho entrar, o FoldBots precisa de um endereço na sua rede." },
+    or: "Ou abra o link no outro aparelho",
+    /** The link is too long for a code. */
+    noCode: "Abra o link no outro aparelho.",
+    once: "Serve para um aparelho só. Quem abrir entra, então não mande para outra pessoa.",
+    copied: "Link copiado. Abra no outro aparelho.",
+    end: "Cancelar o link",
+    ended: "Link cancelado",
+    notEnded: (why: string) => `O link não foi cancelado. ${why}`,
+    another: "Fazer outro link",
+    leave: "Deixar como está",
+    seeDevices: "Ver os aparelhos",
+    tryAgain: "Tentar de novo",
+    used: {
+      head: "Link usado",
+      now: "agora",
+      says: (name: string) => `${name} entrou.`,
+      saysAgain: (name: string) => `${name} entrou de novo.`,
+      someone: "O outro aparelho",
+      hint: "Já pode abrir o FoldBots e ver as conversas.",
+    },
+    expired: {
+      head: "Link vencido",
+      says: "O link venceu.",
+      nobody: "Ninguém entrou com ele. Faça outro quando estiver com o aparelho na mão.",
+      /** The service did not say yet whether someone did. */
+      hint: "Faça outro quando estiver com o aparelho na mão.",
+    },
+    replaced: {
+      head: "Link trocado",
+      says: "Este link não vale mais.",
+      hint: "Um link mais novo foi feito em outro lugar, e só um vale por vez. Se você fizer outro aqui, o de lá para de valer.",
+    },
+    over: { head: "Link encerrado", says: "Este link não vale mais.", hint: "Se um aparelho entrou com ele, está na lista." },
+    full: { head: "Sem lugar", says: "Já são 32 aparelhos, o máximo.", hint: "Remova um que você não usa mais para dar lugar a outro." },
+    failed: { head: "Sem contato", says: "Não deu para fazer o link.", hint: "O computador do FoldBots não respondeu. Veja se ele está ligado.", refused: "Link não feito" },
+  },
+  /** A device that came in, until the owner says that they know it. */
+  newcomer: {
+    label: "Aparelho novo",
+    says: (name: string) => `${name} entrou`,
+    oneOf: (n: number) => `1 de ${n}.`,
+    /** `when`: "Às 10:26". */
+    by: (when: string, author: string) => `${when}, por ${author}`,
+    mine: "Fui eu",
+    notMine: "Não fui eu",
+  },
+  copy: { copy: "Copiar", copied: "Copiado", failed: "Não deu para copiar. Selecione o texto e copie." },
   /** What this device calls itself in the list of devices, at most 40 characters. */
   device: {
     named: (browser: string, system: string) => `${browser} no ${system}`,
@@ -68,6 +278,11 @@ export const ptBR = {
     /** The same day, alone on its line. */
     yesterdayLabel: "Ontem",
     today: "Hoje",
+    todayWord: "hoje",
+    onDay: (day: string) => `em\u00a0${day}`,
+    onDate: (date: string) => `Em ${date}`,
+    atClock: (time: string) => `Às ${time}`,
+    hour: (hour: string) => `${Number(hour)}h`,
   },
   names: {
     two: (first: string, second: string) => `${first} e ${second}`,
@@ -79,6 +294,7 @@ export const ptBR = {
     tasks: "Tarefas",
     routines: "Rotinas",
     library: "Biblioteca",
+    settings: "Ajustes",
     newRequest: "Novo pedido",
     waiting: (n: number) => `${n} ${plural(n, "precisa", "precisam")} de você`,
     notYet: (place: string) => `${place}: ainda não existe nesta versão.`,

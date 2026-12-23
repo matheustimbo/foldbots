@@ -1,8 +1,10 @@
 //! What each command does, and the memory of the commands a client sent.
 
 use crate::devices::{self, NoLink, Removal};
-use crate::engine::{Answer, Body, Key};
+use crate::engine::{self, Body, Key};
 use crate::limits::Limits;
+use crate::making;
+use crate::notices;
 use crate::roll::Authorised;
 use crate::space::{Tx, digest, fits, json, named, new_id, parse, word};
 use client_contract::*;
@@ -13,7 +15,7 @@ type Sql<T> = rusqlite::Result<T>;
 /// The oldest contract version the service serves.
 pub const OLDEST_VERSION: u32 = 2;
 /// The contract version the service speaks, which `welcome` tells.
-pub const SERVED_VERSION: u32 = 4;
+pub const SERVED_VERSION: u32 = 5;
 /// The least characters of a command id. The contract leaves this check to the service.
 const COMMAND_ID_MIN: usize = 22;
 
@@ -26,16 +28,34 @@ pub(crate) struct Sender {
 }
 
 pub(crate) struct Answered {
-    pub reply: Reply,
+    pub reply: Answer,
     /// The command was a `hello` the service welcomed.
     pub welcomed: bool,
 }
 
-fn rejected(reason: CommandRejection) -> Reply {
+/// When the client hears the answer.
+#[derive(PartialEq)]
+pub(crate) enum Answer {
+    Now(Box<Reply>),
+    /// Once the computer answered for this bot, or its time was over.
+    WithBot(BotId),
+    /// Once the computer answered this read.
+    WithFolders(ReadFolders),
+}
+
+pub(crate) fn rejected(reason: CommandRejection) -> Reply {
+    refused(reason, None, None)
+}
+
+pub(crate) fn refused(
+    reason: CommandRejection,
+    folder_problem: Option<FolderProblem>,
+    bot_id: Option<BotId>,
+) -> Reply {
     Reply::CommandRejected(CommandRejected {
         reason,
-        folder_problem: None,
-        bot_id: None,
+        folder_problem,
+        bot_id,
     })
 }
 
@@ -58,6 +78,12 @@ pub(crate) fn answer(
     let done = |reply| {
         Ok(Answered {
             welcomed: hello && matches!(reply, Reply::Welcome(_)),
+            reply: Answer::Now(Box::new(reply)),
+        })
+    };
+    let later = |reply| {
+        Ok(Answered {
+            welcomed: false,
             reply,
         })
     };
@@ -75,12 +101,13 @@ pub(crate) fn answer(
     let client = &sender.device.client;
     devices::seen(tx, &sender.device, limits)?;
     let content = content(command)?;
-    let before: Option<([u8; 32], String)> = tx
+    let before: Option<([u8; 32], String, Option<String>)> = tx
         .sql
         .query_row(
-            "SELECT digest, outcome FROM commands WHERE client_id = ?1 AND command_id = ?2",
+            "SELECT digest, outcome, reply FROM commands LEFT JOIN answers USING (client_id, command_id)
+             WHERE client_id = ?1 AND command_id = ?2",
             [&client.0, &command_id.0],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
     // A read changes nothing, so there is nothing to remember it by: it takes no place in the
@@ -94,18 +121,48 @@ pub(crate) fn answer(
             | Command::ReadMessages(_)
             | Command::ReadRequest(_)
             | Command::ReadEndedRequests(_)
+            | Command::ReadFolders(_)
+            | Command::ReadBotSettings(_)
+            | Command::ReadRemovedBots(_)
+            | Command::ReadFolderNotices(_)
+            | Command::ReadRemovedBotNotices(_)
     );
-    let reply = match before {
+    let reply = match (before, command) {
         _ if early => rejected(CommandRejection::HelloFirst),
-        Some((digest, _)) if digest != content => rejected(CommandRejection::IdReused),
-        Some((_, outcome)) if outcome == "accepted" => accepted(true),
-        Some((_, reason)) => rejected(named(&reason)?),
-        None => apply(tx, &sender.device, limits, command_id, command)?,
+        (Some((digest, ..)), _) if digest != content => rejected(CommandRejection::IdReused),
+        (Some((.., Some(whole))), _) => parse(&whole)?,
+        (Some((_, outcome, _)), _) if outcome == ACCEPTED => accepted(true),
+        (Some((_, outcome, _)), _) if outcome == MAKING => {
+            match making::of(tx, client, command_id)? {
+                Some(bot) => return later(Answer::WithBot(bot)),
+                None => rejected(CommandRejection::ComputerUnreachable),
+            }
+        }
+        (Some((_, reason, _)), _) => rejected(named(&reason)?),
+        (None, Command::ReadFolders(read)) if tx.facts.abilities.contains(&Ability::MakeBots) => {
+            return later(Answer::WithFolders(read.clone()));
+        }
+        (None, Command::MakeBot(make)) => match making::wrong_with(tx, make)? {
+            Some(refused) => refused,
+            // Its place in the memory comes first: a bot made twice is what the memory is there against.
+            None if !remember(tx, limits, client, command_id, &content, MAKING)? => {
+                rejected(CommandRejection::Busy)
+            }
+            None => {
+                let bot = making::wish(tx, &sender.device, command_id, make)?;
+                return later(Answer::WithBot(bot));
+            }
+        },
+        (None, _) => apply(tx, &sender.device, limits, command_id, command)?,
     };
-    if read || known {
+    if read || known || reply == rejected(CommandRejection::Busy) {
         return done(reply);
     }
-    let remembered = remember(tx, limits, client, command_id, &content, &reply)?;
+    let outcome = outcome(&reply)?;
+    let remembered = remember(tx, limits, client, command_id, &content, &outcome)?;
+    if remembered {
+        keep_whole(tx, client, command_id, &reply)?;
+    }
     // Past the memory's bound, what could take effect a second time does not take it once.
     let twice = matches!(
         command,
@@ -135,12 +192,8 @@ fn remember(
     client: &ClientId,
     command: &CommandId,
     content: &[u8; 32],
-    reply: &Reply,
+    outcome: &str,
 ) -> Sql<bool> {
-    let outcome = match reply {
-        Reply::CommandRejected(r) => word(&r.reason)?,
-        _ => "accepted".to_owned(),
-    };
     let room = tx.sql.execute(
         "UPDATE clients SET remembered = remembered + 1 WHERE client_id = ?1 AND remembered < ?2",
         params![client.0, limits.commands_remembered as i64],
@@ -153,6 +206,52 @@ fn remember(
         )?;
     }
     Ok(room > 0)
+}
+
+/// How the store writes that a command was applied, and that the computer is asked for its bot. Any other
+/// outcome is the contract's word for a refusal.
+const ACCEPTED: &str = "accepted";
+const MAKING: &str = "making";
+
+fn outcome(reply: &Reply) -> Sql<String> {
+    match reply {
+        Reply::CommandRejected(r) => word(&r.reason),
+        _ => Ok(ACCEPTED.to_owned()),
+    }
+}
+
+/// Keeps an answer that its outcome does not say all of: what was made, or what was in the way.
+fn keep_whole(tx: &Tx<'_>, client: &ClientId, command: &CommandId, reply: &Reply) -> Sql<()> {
+    let says_more = match reply {
+        Reply::BotMade(_) => true,
+        Reply::CommandRejected(r) => r.folder_problem.is_some() || r.bot_id.is_some(),
+        _ => false,
+    };
+    if says_more {
+        tx.sql.execute(
+            "INSERT INTO answers (client_id, command_id, reply) VALUES (?1, ?2, ?3)",
+            params![client.0, command.0, json(reply)?],
+        )?;
+    }
+    Ok(())
+}
+
+/// Records how a command that waited for the computer was answered. One the service forgot meanwhile, with
+/// its device, stays forgotten.
+pub(crate) fn settle(
+    tx: &Tx<'_>,
+    client: &ClientId,
+    command: &CommandId,
+    reply: &Reply,
+) -> Sql<()> {
+    let known = tx.sql.execute(
+        "UPDATE commands SET outcome = ?3 WHERE client_id = ?1 AND command_id = ?2",
+        params![client.0, command.0, outcome(reply)?],
+    )?;
+    if known > 0 {
+        keep_whole(tx, client, command, reply)?;
+    }
+    Ok(())
 }
 
 /// Forgets the commands older than `limit`, by the space's age.
@@ -241,25 +340,39 @@ fn apply(
             Ok(rejected(CommandRejection::Invalid))
         }
         Command::NoticeDevice(notice) => devices::notice(tx, &notice.client_id).map(or_not_found),
-        // Version 5, which this service does not serve yet.
+        Command::ReadBotSettings(read) if tx.facts.abilities.contains(&Ability::MakeBots) => {
+            making::settings(tx, read)
+        }
+        Command::NoticeBots(seen) => Ok(match notices::dismiss(tx, client, seen)? {
+            Ok(gone) => accepted(gone == 0),
+            Err(why) => rejected(why),
+        }),
+        Command::ReadFolderNotices(read) => notices::read(tx, read),
+        // No bot of this service was ever removed.
+        Command::ReadRemovedBotNotices(ReadRemovedBotNotices { before: None }) => {
+            Ok(Reply::RemovedBotNoticesRead(RemovedBotNoticesRead {
+                position: Uint64(tx.position()?.unsigned_abs()),
+                notices: List::default(),
+                has_older: false,
+            }))
+        }
+        Command::ReadRemovedBotNotices(_) => Ok(rejected(CommandRejection::NotFound)),
+        // Each takes an ability that no state of this service lists, or not now.
         Command::ReadFolders(_)
         | Command::MakeBot(_)
         | Command::ReadBotSettings(_)
         | Command::EditBot(_)
-        | Command::NoticeBots(_)
         | Command::PauseBot(_)
         | Command::ResumeBot(_)
         | Command::RemoveBot(_)
         | Command::ReadRemovedBots(_)
-        | Command::ReadFolderNotices(_)
-        | Command::ReadRemovedBotNotices(_)
         | Command::MakeChannel(_)
         | Command::EditChannel(_)
         | Command::RemoveChannel(_)
         | Command::MakeSpace(_)
         | Command::RenameSpace(_)
-        | Command::RemoveSpace(_)
-        | Command::Unknown(_) => Ok(rejected(CommandRejection::UnknownCommand)),
+        | Command::RemoveSpace(_) => Ok(rejected(CommandRejection::NotOffered)),
+        Command::Unknown(_) => Ok(rejected(CommandRejection::UnknownCommand)),
     }
 }
 
@@ -316,11 +429,14 @@ fn post_message(
     if tx.full {
         return Ok(rejected(CommandRejection::SpaceFull));
     }
-    let bots: Vec<BotId> = tx
-        .sql
-        .prepare("SELECT bot_id FROM channel_bots WHERE channel_id = ?1 ORDER BY ord")?
-        .query_map([&post.channel_id.0], |r| Ok(BotId(r.get(0)?)))?
-        .collect::<Sql<_>>()?;
+    let mut bots = tx.bots_of(&post.channel_id)?;
+    if let Some(to) = post.to.as_deref().filter(|to| !to.is_empty()) {
+        let twice = (1..).zip(to).any(|(next, bot)| to[next..].contains(bot));
+        if twice || to.iter().any(|bot| !bots.contains(bot)) {
+            return Ok(rejected(CommandRejection::Invalid));
+        }
+        bots.retain(|bot| to.contains(bot));
+    }
     for bot in &bots {
         let waiting: i64 = tx.sql.query_row(
             "SELECT count(*) FROM deliveries WHERE bot_id = ?1",
@@ -328,7 +444,14 @@ fn post_message(
             |r| r.get(0),
         )?;
         if waiting >= limits.deliveries_waiting as i64 {
-            return Ok(rejected(CommandRejection::Busy));
+            let paused = tx
+                .bot(bot)?
+                .is_some_and(|bot| bot.activity == BotActivity::Paused);
+            return Ok(rejected(if paused {
+                CommandRejection::WaitingFull
+            } else {
+                CommandRejection::Busy
+            }));
         }
     }
     let message = Message {
@@ -403,6 +526,9 @@ fn rename_bot(tx: &mut Tx<'_>, rename: &RenameBot) -> Sql<Reply> {
         return Ok(rejected(CommandRejection::Invalid));
     }
     if bot.name != rename.name {
+        if let Some(by) = making::has_name(tx, &rename.name, Some(&rename.bot_id))? {
+            return Ok(refused(CommandRejection::NameTaken, None, Some(by)));
+        }
         tx.sql.execute(
             "UPDATE bots SET name = ?2 WHERE bot_id = ?1",
             [&rename.bot_id.0, rename.name.as_str()],
@@ -477,43 +603,43 @@ fn answer_request(tx: &mut Tx<'_>, client: &ClientId, sent: &AnswerBotRequest) -
             approves(Approval::ApproveOnce),
             Some(&a.approval_token),
             RequestAnswer::ApproveOnce,
-            Answer::ApproveOnce,
+            engine::Answer::ApproveOnce,
         ),
         RequestReply::ApproveForSession(a) => (
             approves(Approval::ApproveForSession),
             Some(&a.approval_token),
             RequestAnswer::ApproveForSession,
-            Answer::ApproveForSession,
+            engine::Answer::ApproveForSession,
         ),
         RequestReply::Reply(r) => (
             approves(Approval::Reply),
             Some(&r.approval_token),
             RequestAnswer::Reply,
-            Answer::Reply(r.replies.to_vec()),
+            engine::Answer::Reply(r.replies.to_vec()),
         ),
         RequestReply::Deny => (
             refuses(Refusal::Deny),
             None,
             RequestAnswer::Deny,
-            Answer::Deny,
+            engine::Answer::Deny,
         ),
         RequestReply::DenyWithNote(n) => (
             refuses(Refusal::DenyWithNote),
             None,
             RequestAnswer::DenyWithNote,
-            Answer::DenyWithNote(n.note.as_str().to_owned()),
+            engine::Answer::DenyWithNote(n.note.as_str().to_owned()),
         ),
         RequestReply::CancelTask => (
             refuses(Refusal::CancelTask),
             None,
             RequestAnswer::CancelTask,
-            Answer::CancelTask,
+            engine::Answer::CancelTask,
         ),
         RequestReply::Dismiss => (
             refuses(Refusal::Dismiss),
             None,
             RequestAnswer::Dismiss,
-            Answer::Dismiss,
+            engine::Answer::Dismiss,
         ),
         RequestReply::Unknown(_) => return Ok(rejected(CommandRejection::UnknownCommand)),
     };
@@ -525,7 +651,7 @@ fn answer_request(tx: &mut Tx<'_>, client: &ClientId, sent: &AnswerBotRequest) -
     {
         return Ok(rejected(CommandRejection::NotShown));
     }
-    if let Answer::Reply(replies) = &answer
+    if let engine::Answer::Reply(replies) = &answer
         && !replies_fit(&request.detail, replies)
     {
         return Ok(rejected(CommandRejection::Invalid));

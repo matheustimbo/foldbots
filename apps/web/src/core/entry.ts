@@ -23,8 +23,8 @@ export interface Link {
  */
 export type Verdict = { readonly is: "in" | "older" | "unknown" } | { readonly is: "refused"; readonly why: EntryRefusal };
 
-/** Why this device gets no further. `notKept`: the browser does not keep its key, so no link would let it in for good. */
-export type Barred = EntryRefusal | "notKept";
+/** Why this device gets no further. `notKept`: the browser does not keep its key, so no link would let it in for good. `linkCut`: the code has not the shape of one. */
+export type Barred = EntryRefusal | "notKept" | "linkCut";
 
 /**
  * Only a 401 with a reason says that the device is not authorised, a reason this build does not know too. Something

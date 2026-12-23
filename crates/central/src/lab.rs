@@ -85,7 +85,7 @@ impl Lab {
         for (bot, _) in reports.bots() {
             let idle = Report::Activity(BotActivity::Idle);
             // A service that is stopping needs no news.
-            reports.report(bot, idle).await.ok();
+            reports.report(&bot, idle).await.ok();
         }
     }
 
