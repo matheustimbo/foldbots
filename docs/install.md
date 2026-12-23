@@ -111,15 +111,18 @@ First see what this computer already shows through Tailscale:
 tailscale serve status
 ```
 
-**If any line says `Funnel on`**, this computer is open to the whole internet. Turn that off before you go on:
+**If any line says `Funnel on`**, this computer is open to the whole internet. That has to be off before you go on.
+The command below takes away all that was shown at that door, and not the opening to the internet alone: **if you
+need what is there, stop here** and do not give it.
 
 ```bash
 sudo tailscale funnel --https=443 off
 ```
 
 Put the number the line has after the name in place of `443` when it has one, and write `--tcp=` in place of `--https=`
-when the line starts with `tcp://`. This also takes away what was shown there: if you need it, stop here. Then look
-again, until no line says `Funnel on`.
+when the line has `tcp://` in it. Then look again, until no line says `Funnel on`. If it says `Funnel on` with no
+address and `No serve config` beside it, a `tailscale funnel` runs in a terminal of yours: the command above fails, and
+`Ctrl-C` in that terminal ends it.
 
 **If it says `No serve config`**, there is nothing. Give this command. The number is the one in `listen`:
 
@@ -139,7 +142,9 @@ device on your Tailscale network can now open the page. None gets further than t
 get into FoldBots as your phone.
 
 - You trust all that is there as much as FoldBots itself: leave it as it is and use another door, `8443`. The address then
-  ends in `:8443`, in the next step too.
+  ends in `:8443`, in the next step too. First look in what `tailscale serve status` showed: if a line already has
+  `:8443`, the command below can replace what is there without asking, so take a number that no line has, such as
+  `10000`, here and in the next step.
 
   ```bash
   sudo tailscale serve --bg --https=8443 4780
