@@ -1049,6 +1049,7 @@ while grep -qaz '^FOLDBOTS_UPDATE=' "/proc/$at/environ"; do
 done
 touch "$orders/build-began"
 while [ -e "$orders/build-waits" ]; do sleep 0.05; done
+mkdir -p "${CARGO_TARGET_DIR:-target}"
 [ ! -e "$orders/build-fails" ] || { echo "error: made up: it does not compile"; exit 1; }
 out="${CARGO_TARGET_DIR:-target}/release" tag="$(cat tag)"
 mkdir -p "$out" apps/web/dist
@@ -1180,7 +1181,7 @@ update_changes_the_version_and_keeps_the_conversation() {
 # A test as the script made it before there were versions: all of version 1 in the test folder itself.
 as_before_versions() {
   local part
-  rm "$test/v/1/version" "$test"/v/1/first-bot*.sh
+  rm -f "$test"/v/1/{version,ran} "$test"/v/1/first-bot*.sh
   for part in "$test"/v/1/*; do
     rm -rf "${test:?}/${part##*/}"
     mv "$part" "$test/"
@@ -1219,9 +1220,20 @@ update_takes_a_test_from_before_there_were_versions() {
   is 0
   page_says "{\"version\":\"2\",$all_of_it"
   [ "$before" = "$(whole "$test/central"; whole "$test/engine"; whole "$test/bin")" ] || die "the old version changed"
+  # Without `current` it is not taken for a test that has no other version: the old data have the old devices.
+  local now
+  now="$(number)"
+  rm "$test/current"
+  run status
+  is 0
+  says "does not say which version runs"
+  [ "$(number)" = "$now" ] || die "it does not find the version that runs"
   run back --yes
   is 0
   page_says '{"version":"1","said":["a message of the owner"],"devices":[]}'
+  run status
+  says "from before there were versions"
+  hides "does not say"
   run update --yes
   is 0
   publish 3
@@ -1257,15 +1269,19 @@ update_that_fails_leaves_the_old_version_as_it_was() {
   untouched "could not be built"
   says "it does not compile"
   rm "$at/orders/build-fails"
-  printf '#!/bin/bash\n[[ "$*" = *avail* ]] || exec /usr/bin/df "$@"\nprintf "Avail\\n10\\n"\n' >"$at/path/df"
-  chmod 755 "$at/path/df"
-  run update --yes
-  untouched "not enough room"
+  # No build ended yet, so the next one begins from nothing too. The copy of the data needs room of its own.
+  local free
+  for free in 10 3000 4500; do
+    printf '#!/bin/bash\n[[ "$*" = *avail* ]] || exec /usr/bin/df "$@"\nprintf "Avail\\n%s\\n"\n' "$free" >"$at/path/df"
+    chmod 755 "$at/path/df"
+    run update --yes
+    untouched "not enough room"
+  done
   rm "$at/path/df"
   # This one stops the old version, and starts it again. Its programs write in their own data, as at any
   # start: the stand-ins one line each, and everything else is as it was.
   touch "$at/orders/node-refuses-2"
-  whole_but_opened() { whole "$1" | grep -v -e /opened -e /engine/caches/; }
+  whole_but_opened() { whole "$1" | grep -v -e /opened -e /engine/caches/ -e ' ./ran$' -e '^./ran '; }
   before="$(whole_but_opened "$test/v/1")"
   run update --yes
   is 1
@@ -1394,6 +1410,11 @@ update_gives_the_build_nothing_of_the_owner() {
   grep -q '^FOLDBOTS_UPDATE=' "$at/orders/build-environment" || die "the case saw no process of the build"
   ! grep -qF -e MADE-UP-word -e OWNERS_OWN -e ANTHROPIC "$at/orders/build-environment" || die "the owner's environment is in the build"
   grep -qxF "HOME=$test/update/home" "$at/orders/build-environment" || die "the build has the owner's home"
+  local one
+  for one in "MISE_CONFIG_DIR=$test/update/mise/config" "MISE_STATE_DIR=$test/update/mise/state" "MISE_CACHE_DIR=$test/update/mise/cache" \
+    "MISE_CEILING_PATHS=$test/update" "GIT_CEILING_DIRECTORIES=$test/update"; do
+    grep -qxF "$one" "$at/orders/build-environment" || die "the build does not have $one"
+  done
   # The trust is given to that folder alone, and for that run alone.
   grep -qxF "MISE_TRUSTED_CONFIG_PATHS=$test/update/source" "$at/orders/build-environment" || die "mise is told to trust something else"
   [ -z "$(find "$at/home" -mindepth 1 -newer "$at/orders/session" ! -path "$at/home/.claude*")" ] || die "something was written in the owner's home"
@@ -1617,6 +1638,9 @@ https://git.example/a/b.git|https://git.example/a/b.git
 https://me:MadeUpPassword@git.example/a/b.git|https://git.example/a/b.git
 git@git.example:a/b.git|https://git.example/a/b.git
 ssh://git@git.example/a/b.git|https://git.example/a/b.git
+ssh://git@git.example:443/a/b.git|
+git@git.example:443/a/b.git|https://git.example/443/a/b.git
+https://git.example:8443/a/b.git|https://git.example:8443/a/b.git
 http://git.example/a/b.git|
 END
   run start
@@ -1835,11 +1859,15 @@ update_says_when_only_setup_has_the_answer() {
 }
 
 # git's settings are the owner's, and could send the fetch anywhere.
-update_uses_no_git_settings_of_the_owner() {
+update_uses_no_git_settings_but_its_own() {
   talked
   publish 2
-  mkdir -p "$at/home/.config/git"
-  printf '[url "/nowhere/"]\n\tinsteadOf = %s\n' "$at/published" | tee "$at/home/.gitconfig" >"$at/home/.config/git/config"
+  local where
+  # Nor those in the home of the test's T3 Code, where something else could write.
+  for where in "$at/home" "$test/engine-home"; do
+    mkdir -p "$where/.config/git"
+    printf '[url "/nowhere/"]\n\tinsteadOf = %s\n' "$at/published" | tee "$where/.gitconfig" >"$where/.config/git/config"
+  done
   run update --yes
   is 0
   says "Updated: version 2"
@@ -1881,6 +1909,192 @@ stop_ends_a_back_that_asks() {
   wait "$terminal" && die "a back that was ended says that it is well"
   grep -q "Nothing was done" "$at/shown" || die "it does not say what it did: $(cat "$at/shown")"
   [ "$(number)" = 2 ] && [ "$before" = "$(cat "$test/v/1/central/devices")" ] && [ -z "$(pieces)" ] || die "something changed"
+}
+
+# git was killed in the clone, and left its locks.
+update_goes_on_after_a_git_that_died() {
+  talked
+  publish 2
+  run update --yes
+  is 0
+  local lock
+  for lock in index HEAD config shallow packed-refs refs/remotes/new; do : >"$test/update/source/.git/$lock.lock"; done
+  publish 3
+  run update --yes
+  is 0
+  page_says "{\"version\":\"3\",$all_of_it"
+  run stop
+  is 0
+}
+
+# The script is killed while git waits for a server that says nothing. Nobody waits for that git.
+stop_ends_the_fetch_of_a_killed_update() {
+  talked
+  local one signal
+  # shellcheck disable=SC2016 # It is JavaScript.
+  "$node" -e '
+    const { writeFileSync } = require("fs");
+    const silent = require("net").createServer((asked) => { asked.on("error", () => {}); writeFileSync(process.argv[1] + ".asked", ""); });
+    silent.listen(0, "127.0.0.1", () => writeFileSync(process.argv[1], `${silent.address().port}\n`));
+    setTimeout(() => process.exit(), 900_000)' "$at/silent" &
+  local silent=$!
+  until_true test -s "$at/silent"
+  sed -i "s#^address=.*#address=https://127.0.0.1:$(cat "$at/silent")/a/b.git#" "$test/update/from"
+  # HUP is what an SSH connection that drops sends.
+  for signal in KILL HUP; do
+    rm -f "$at/silent.asked"
+    (as_owner "$script" update --yes) </dev/null >"$at/said" 2>&1 &
+    one=$!
+    until_true test -e "$at/silent.asked"
+    kill "-$signal" "$one"
+    wait "$one" 2>/dev/null || true
+    (as_owner "$script" stop) </dev/null >"$at/stopped" 2>&1 &
+    one=$!
+    over() { ! runs "$one"; }
+    patience=40
+    until_true over
+    patience=120
+    wait "$one" || die "$signal: stop failed: $(cat "$at/stopped")"
+    [ -z "$(pieces; naming "FOLDBOTS_FETCH=$test")" ] || die "$signal: something still runs"
+    run start
+    is 0
+    page_says "{\"version\":\"1\",$all_of_it"
+  done
+  kill "$silent"
+  run stop
+  is 0
+}
+
+# The power went when the new version had the name and had never listened, and what is typed is `update`.
+killed_once_renamed() {
+  talked
+  publish 2
+  hold=renamed
+  (as_owner "$script" update --yes) </dev/null >"$at/said" 2>&1 &
+  until_true test -e "$test/update/held"
+  all_gone
+  hold=
+  rm "$test/update/held"
+  [ "$(number)" = 2 ] || die "the case is another one"
+}
+update_first_ends_what_a_killed_one_began() {
+  killed_once_renamed
+  run update --yes
+  is 0
+  says "You have the newest version"
+  says "It runs"
+  all_run
+  page_says "{\"version\":\"2\",$all_of_it"
+  run stop
+  is 0
+  run update --yes
+  is 0
+  says "You have the newest version"
+  says "The test is not running"
+}
+update_never_goes_back_to_a_version_that_never_ran() {
+  killed_once_renamed
+  publish 3
+  touch "$at/orders/node-refuses-2" "$at/orders/node-refuses-3"
+  run update --yes
+  is 1
+  [ "$(number)" = 1 ] || die "the version is $(number)"
+  all_run
+  page_says "{\"version\":\"1\",$all_of_it"
+  run stop
+  is 0
+}
+
+# No byte can be written once the new version has the name, as on a disk that is full, and then that version
+# does not start. The limit is on the size of a file, which fails a write as a full disk does.
+update_leaves_a_version_when_the_disk_is_full() {
+  talked
+  publish 2
+  touch "$at/orders/node-waits-2" "$at/orders/server-dies-2"
+  rm -f "$at/orders/node-began"
+  { code=0; (as_owner /usr/bin/env --ignore-signal=XFSZ "$script" update --yes) </dev/null 2>&1 || code=$?; echo "ended with $code"; } | cat >"$at/said" &
+  local one=$!
+  until_true test -e "$at/orders/node-began"
+  prlimit --pid "$(cut -d ' ' -f 2 "$test/lock")" --fsize=0
+  rm "$at/orders/node-waits-2"
+  wait "$one"
+  cat "$at/said"
+  grep -qx "ended with 1" "$at/said" || die "it does not say that it failed"
+  ! grep -q "runs again" "$at/said" || die "it says that a version runs"
+  [ "$(number)" = 2 ] || die "\`current\` holds '$(number)'"
+  # There is room again. The new version still does not start.
+  run start
+  is 0
+  says "Going back to the version from before"
+  [ "$(number)" = 1 ] || die "the version is $(number)"
+  all_run
+  page_says "{\"version\":\"1\",$all_of_it"
+  run stop
+  is 0
+}
+
+# `current` is empty, or gone. The version that ran last is taken, and not the highest one: that is what
+# `back` left here.
+start_finds_the_version_when_current_is_lost() {
+  talked
+  publish 2
+  run update --yes
+  is 0
+  run back --yes
+  is 0
+  run stop
+  is 0
+  local how
+  for how in emptied gone; do
+    if [ "$how" = gone ]; then rm "$test/current"; else : >"$test/current"; fi
+    run status
+    is 0
+    says "does not say which version runs"
+    says "Version 1"
+    run start
+    is 0
+    [ "$(number)" = 1 ] || die "$how: the version is $(number)"
+    page_says '{"version":"1","said":["a message of the owner"],"devices":[]}'
+    run stop
+    is 0
+  done
+}
+
+# The power went while `back` had taken the devices out and started nothing.
+back_killed_once_the_devices_are_out() {
+  talked
+  publish 2
+  run update --yes
+  is 0
+  hold=closed
+  (as_owner "$script" back --yes) </dev/null >"$at/said" 2>&1 &
+  until_true test -e "$test/update/held"
+  all_gone
+  hold=
+  rm "$test/update/held"
+  [ ! -s "$test/v/1/central/devices" ] || die "the case is another one"
+  run start
+  is 0
+  all_run
+  page_says "{\"version\":\"2\",$all_of_it"
+  run back --yes
+  is 0
+  page_says '{"version":"1","said":["a message of the owner"],"devices":[]}'
+  run stop
+  is 0
+}
+
+# The promise between versions: one that cannot start says so, and starts nothing.
+start_of_one_version_by_another_looks_first() {
+  talked
+  run stop
+  is 0
+  mkdir -p "$test/engine-home/.local/bin"
+  cp "$at/path/the-program" "$test/engine-home/.local/bin/claude"
+  run version-start 1
+  is 1
+  says "There are programs in"
+  [ -z "$(pieces)" ] || die "something was started"
 }
 
 # --- All of them, at once --------------------------------------------------------------------------

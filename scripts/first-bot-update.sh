@@ -21,22 +21,27 @@ updates="$folder/update"
 source="$updates/source"
 # What an update runs carries this, and never MARK: to stop the test is not to stop its update.
 BUILD="FOLDBOTS_UPDATE=$folder"
+# And what its git carries, which can wait long for a server.
+FETCH="FOLDBOTS_FETCH=$folder"
 
 # Says which step ended, for `status` and for the tests, which kill it there.
 step() {
-  [ "$command" = update ] || [ -n "${FOLDBOTS_UPDATE-}" ] || return 0
+  [ "$command" = update ] || [ "$command" = back ] || [ -n "${FOLDBOTS_UPDATE-}" ] || return 0
   say "$1" >"$updates/step"
   [ "${FOLDBOTS_TEST_HOLD-}" = "$1" ] || return 0
   touch "$updates/held"
   while :; do sleep 1; done
 }
 
-builds() { { grep -lazxF -e "$BUILD" /proc/[0-9]*/environ 2>/dev/null || true; } | cut -d/ -f3; }
+# The processes that carry one of these marks.
+carrying() { { grep -lazxF "${@/#/--regexp=}" /proc/[0-9]*/environ 2>/dev/null || true; } | cut -d/ -f3; }
+builds() { carrying "$BUILD"; }
+# shellcheck disable=SC2046 # PIDs, one per word.
+end_softly() { kill -TERM $(carrying "$@") 2>/dev/null || true; }
 no_builds() { [ -z "$(builds)" ]; }
 end_builds() {
   no_builds && return
-  # shellcheck disable=SC2046 # PIDs, one per word.
-  kill -TERM $(builds) 2>/dev/null || true
+  end_softly "$BUILD"
   # shellcheck disable=SC2046
   within 5 no_builds || kill -KILL $(builds) 2>/dev/null || true
   within 5 no_builds || true
@@ -54,7 +59,9 @@ address_of() {
   case "$1" in
     https://*) sed -E 's#^https://[^/@]*@#https://#' <<<"$1" ;;
     /*) say "$1" ;;
-    *) sed -nE 's#^(ssh://)?git@([A-Za-z0-9.-]+)[:/]([^/].*)$#https://\2/\3#p' <<<"$1" ;;
+    # The port of an SSH address says nothing of where https is, so one with a port has no such form.
+    ssh://*) sed -nE 's#^ssh://git@([A-Za-z0-9.-]+)/([^/].*)$#https://\1/\2#p' <<<"$1" ;;
+    *) sed -nE 's#^git@([A-Za-z0-9.-]+):([^/].*)$#https://\1/\2#p' <<<"$1" ;;
   esac
 }
 
@@ -177,6 +184,7 @@ version_start() {
   # right after, and that is a start that failed.
   sleep 1
   still_up engine node server
+  it_ran
   rm -f -- "$updates/trial"
   trap - INT TERM HUP PIPE EXIT
 }
@@ -186,10 +194,10 @@ version_start() {
 # Whether the version in use is one that an update began to start, and nobody knows yet if it does.
 on_trial() { [ "$version" != 0 ] && [ "$(cat -- "$updates/trial" 2>/dev/null)" = "$version" ]; }
 
-# For a `start` after an update that was killed in its last steps: tries the new version once, and goes back
+# For what comes after an update that was killed in its last steps: tries the new version once, and goes back
 # if it does not start.
-start_on_trial() {
-  local before now
+prove() {
+  local before
   before="$(fact before)"
   trap 'let_go' INT TERM HUP PIPE
   say "The last update was cut off while it changed to version $version. Starting that version..."
@@ -198,12 +206,17 @@ start_on_trial() {
     { [ -n "$before" ] && is_whole "$before"; } ||
       fail "It did not start, and there is no other version to go back to. Why is in $folder/logs/update.log"
     say "It did not start. Going back to the version from before..."
-    set_current "$before"
+    set_current "$before" || fail "Nothing runs now. Every version is whole, with its conversations. When there is room: $ME start"
     rm -f -- "$updates/trial"
     heed of_version "$(script_of "$before")" version-start "$before" ||
       fail "That one did not start either. Its conversations are all there. Why is in $folder/logs/update.log. When it is cured: $ME start"
     say "The version from before runs again. No conversation was lost."
   fi
+}
+
+start_on_trial() {
+  local now
+  prove
   now="$(current)" || exit 1
   exec 9>&-
   exec "$BASH" "$(script_of "$now")" link
@@ -229,6 +242,7 @@ NEXT_BUILD=1500
 
 # git in the clone, by https alone, but for a repository on this computer that a test names.
 in_source() {
+  local git_has=("$FETCH")
   write_git "$source" -c core.hooksPath=/dev/null -c credential.helper= -c protocol.allow=never \
     -c protocol.https.allow=always -c protocol.file.allow=always -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 "$@"
 }
@@ -256,7 +270,8 @@ nothing_changed() { fail "$1 Nothing changed: everything goes on as it was."; }
 # The room that is missing on the disk for an update, in MB. Nothing, when there is enough.
 lacks_room() {
   local need="$FIRST_BUILD" data free
-  [ ! -d "$updates/target" ] || need="$NEXT_BUILD"
+  # Not by the build's folder: a build that failed leaves one too, with little in it.
+  [ ! -e "$updates/built" ] || need="$NEXT_BUILD"
   data="$(du -smc -- "$here/central" "$here/engine" | tail -n 1 | cut -f1)"
   free="$(df --output=avail -B1M -- "$folder" | tail -n 1 | tr -d ' ')"
   need=$((need + data))
@@ -287,6 +302,15 @@ confirm() {
 update() {
   local address branch running commit date log="$folder/logs/update.log" room code=0
   need_set_up
+  # One that was killed in its last steps comes to its end first: what never ran is no version to go back to.
+  if on_trial; then
+    heed stop_all || fail "A part of the last update still runs, and does not stop. See: $ME status"
+    prove
+    old="$(current)" || exit 1
+    trap - INT TERM HUP PIPE
+    exec 9>&-
+    exec "$BASH" "$(script_of "$old")" update ${typed[@]+"${typed[@]}"}
+  fi
   old="$version"
   mkdir -p "$updates/home" "$folder/v"
   [ -n "$(known address)" ] || note_source
@@ -296,7 +320,8 @@ update() {
   # A whole version stays until this update is done, and `change` deletes it: one that `back` left has all
   # that was said in it.
   drop_halves
-  trap called_off INT TERM
+  # An SSH connection that drops is one of these too, until the yes.
+  trap called_off INT TERM HUP PIPE
 
   say "Looking for a newer version..."
   : >"$log"
@@ -310,6 +335,8 @@ update() {
   running="$(fact commit)"
   if [ "$running" = "$commit" ]; then
     say "You have the newest version, of $(dated "$commit")."
+    # In a shell of its own, since it ends with what does not run.
+    if (need_all) 2>&1; then say "It runs."; fi
     return
   fi
   # Forward only. What runs may not even be in there: it was set up from work that was never published, or
@@ -349,6 +376,7 @@ update() {
     last_lines update 25 >&2
     nothing_changed "The new version could not be built. The last lines are above, and all of them in $log."
   fi
+  : >"$updates/built"
   step made
   change
   say "Updated: version $new, of $date (${commit:0:7}), runs. A page that is open connects by itself; load it again to get the new page."
@@ -407,7 +435,8 @@ go_back() {
   heed stop_all || true
   if [ "$(current)" = "$new" ]; then
     # Its page's service may have listened, so what is in it is kept until the next update.
-    set_current "$old"
+    set_current "$old" ||
+      fail "$1 The version from before could not take its place again. Nothing runs now. Both are whole, with their conversations. When there is room: $ME start"
     lost="no conversation from before the change was lost. What was said in the other one, if anything, is in $folder/v/$new until the next update."
   elif [ "$command" = update ]; then
     rm -rf --one-file-system -- "${folder:?}/v/${new:?}"
@@ -455,6 +484,7 @@ back() {
   change_begins
   say "Taking every device out..."
   heed close_devices "$new" || go_back "The devices could not be taken out of the version from before."
+  step closed
   say "Starting the version from before..."
   heed of_version "$(script_of "$new")" version-start "$new" || go_back "The version from before did not start."
   change_ends

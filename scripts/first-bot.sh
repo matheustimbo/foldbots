@@ -161,12 +161,40 @@ need_set_up() {
 version='' here=''
 
 current() {
-  local now
-  [ -e "$folder/current" ] || { say 0; return; }
-  now="$(cat -- "$folder/current")"
-  { [[ "$now" =~ ^[1-9][0-9]{0,2}$ ]] && is_whole "$now"; } ||
-    fail "$folder/current does not name a version that is there. Nothing was done. The versions are in $folder/v, and each keeps its own conversations."
+  local now='' why="the one that ran last"
+  [ ! -e "$folder/current" ] || now="$(cat -- "$folder/current")"
+  if [[ "$now" =~ ^[1-9][0-9]{0,2}$ ]] && is_whole "$now"; then say "$now"; return; fi
+  now="$(last_that_ran)"
+  # With no `current`, that is version 0 or a test whose first setup did not end, unless another one ran since.
+  if [ ! -e "$folder/current" ] && [ "${now:-0}" = 0 ]; then say 0; return; fi
+  [ -n "$now" ] || { now="$(highest)" why="the newest one, and none ran yet"; }
+  [ -n "$now" ] ||
+    fail "$folder/current does not say which version runs, and no whole version is in $folder/v. Nothing was done."
+  say "$folder/current does not say which version runs. Version $now is taken: $why." >&2
+  set_current "$now" || true
   say "$now"
+}
+
+# The version that ran last, by when its start ended well. Nothing, when none did.
+last_that_ran() {
+  local at one last='' newest=''
+  for at in "$folder"/ran "$folder"/v/*/ran; do
+    [ -e "$at" ] || continue
+    if [ "$at" = "$folder/ran" ]; then one=0; else one="${at%/ran}" one="${one##*/}"; fi
+    is_whole "$one" || continue
+    if [ -z "$newest" ] || [ "$at" -nt "$newest" ]; then newest="$at" last="$one"; fi
+  done
+  say "$last"
+}
+it_ran() { touch -- "$here/ran" || true; }
+
+highest() {
+  local at last=0
+  for at in "$folder"/v/*/version; do
+    at="${at%/version}" at="${at##*/}"
+    if [[ "$at" =~ ^[1-9][0-9]*$ ]] && [ "$at" -gt "$last" ]; then last="$at"; fi
+  done
+  [ "$last" = 0 ] || say "$last"
 }
 
 folder_of() { if [ "$1" = 0 ]; then say "$folder"; else say "$folder/v/$1"; fi; }
@@ -183,15 +211,18 @@ use_version() {
   engine_port="$(fact engine_port)"
 }
 
-# Makes version $1 the one that runs. It is on the disk before this returns, and so is all it names.
+# Makes version $1 the one that runs. It is on the disk before this returns, and so is all it names. On a
+# disk that is full `current` stays as it was, and this fails. `say` may not tell, so it is not used here.
 set_current() {
   [ "$(cat -- "$folder/current" 2>/dev/null || echo 0)" != "$1" ] || return 0
   if [ "$1" = 0 ]; then
     rm -f -- "$folder/current"
   else
-    say "$1" >"$folder/current.new"
-    sync -- "$folder/current.new"
-    mv -fT -- "$folder/current.new" "$folder/current"
+    { printf '%s\n' "$1" >"$folder/current.new" && sync -- "$folder/current.new" &&
+      mv -fT -- "$folder/current.new" "$folder/current"; } || {
+      printf '%s\n' "$folder/current could not be written. Is the disk full?" >&2 || true
+      return 1
+    }
   fi
   sync -- "$folder"
 }
@@ -240,7 +271,7 @@ prune() {
   done
   case " $* " in *" 0 "*) return ;; esac
   # First what says that version 0 is there.
-  for part in central.json node.json policy.json bin web engine-program engine-tools central engine; do
+  for part in central.json ran node.json policy.json bin web engine-program engine-tools central engine; do
     rm -rf --one-file-system -- "${folder:?}/${part:?}"
   done
 }
@@ -263,6 +294,22 @@ hand_over() {
 # open ends, so nothing that outlives the command may have it: see `apart`.
 holds_lock() { [[ "$1" =~ ^[0-9]+$ ]] && [ "/proc/$1/fd/9" -ef "$folder/lock" ]; }
 
+# Waits $1 seconds at most for the lock. When the command that took it was killed, something it had begun has
+# the lock now, and goes on to its end. But nobody waits for a fetch, which can wait long for a
+# server. And who types `stop` waits for nothing: a version that is being started stops what it started.
+wait_for_lock() {
+  local until=$((SECONDS + $1)) who
+  until flock -w 1 9; do
+    [ "$SECONDS" -lt "$until" ] || return 1
+    # Read each time: another command can have had its turn meanwhile.
+    read -r _ who <"$folder/lock" || true
+    holds_lock "$who" || case "$command" in
+      stop | clean) end_softly "$FETCH" "$BUILD" ;;
+      *) end_softly "$FETCH" ;;
+    esac
+  done
+}
+
 take_lock() {
   local what='' who='' patience
   while :; do
@@ -276,12 +323,12 @@ take_lock() {
           # What changes the version goes on to its end, some minutes at most.
           say "Waiting for \`${what:-another command}\` to end..."
           case "$what" in start | update | back) ! holds_lock "$who" || kill -TERM "$who" 2>/dev/null || true ;; esac
-          flock -w 1800 9 || fail "\`$what\` did not end in half an hour. Nothing was done. See: $ME status"
+          wait_for_lock 1800 || fail "\`$what\` did not end in half an hour. Nothing was done. See: $ME status"
           ;;
         *)
           # What a killed command had begun ends by itself.
           if holds_lock "$who"; then patience=5; else patience=300; fi
-          flock -w "$patience" 9 ||
+          wait_for_lock "$patience" ||
             fail "Another command is at work in this test: \`${what:-unknown}\`. Nothing was done. See: $ME status. To end it: $ME stop"
           ;;
       esac
@@ -646,19 +693,22 @@ check_project() {
   fi
 }
 
-# git with none of the owner's settings, and with no maintenance that goes on after it ends. By itself it
+# git with no settings of anybody's, and with no maintenance that goes on after it ends. By itself it
 # looks for a repository in the folders above too, and there may be one of the owner's. So what reads a
 # repository goes by `read_git`, and what writes in one by `write_git`.
 plain_git() {
-  env -i PATH=/usr/bin:/bin HOME="$folder/engine-home" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 \
-    ${ceiling:+GIT_CEILING_DIRECTORIES="$ceiling"} \
+  env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
+    GIT_OPTIONAL_LOCKS=0 "${git_has[@]}" \
     /usr/bin/git -c maintenance.auto=false -c gc.auto=0 -c user.name="First bot test" -c user.email=first-bot@example.invalid -c init.defaultBranch=main "$@"
 }
-ceiling=
+git_has=()
 
 # git in the repository of folder $1, or in none. git still finds it by itself, since only then does it look
 # whose it is, and a checkout can be a worktree, whose .git is a file.
-read_git() { ceiling="$(dirname -- "$1")" plain_git -C "$1" "${@:2}"; }
+read_git() {
+  local git_has=(GIT_CEILING_DIRECTORIES="$(dirname -- "$1")")
+  plain_git -C "$1" "${@:2}"
+}
 
 # git in the repository that this script made in folder $1, which is named to it: it looks nowhere.
 write_git() { plain_git -C "$1" --git-dir="$1/.git" --work-tree="$1" "${@:2}"; }
@@ -1205,6 +1255,7 @@ start() {
   start_pieces
   make_link || did_not_start server "It runs, and made no link."
   still_up engine node server
+  it_ran
   print_link
   trap - INT TERM HUP PIPE EXIT
 }
