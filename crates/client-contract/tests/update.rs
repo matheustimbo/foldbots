@@ -273,12 +273,16 @@ fn every_recorded_update_agrees_with_itself() {
             update.last.as_ref().map(|last| &last.at),
             update.left.as_ref().map(|left| &left.at),
         ];
-        for end in ends.into_iter().flatten() {
+        if let Some(end) = ends.into_iter().flatten().map(|end| &end.0).max() {
             let since = &update.since.0;
             assert!(
-                end.0 <= *since,
-                "{name}: a phase since {since}, before the end {}",
-                end.0
+                end <= since,
+                "{name}: a phase since {since}, before the end {end}"
+            );
+            // No record is of a service that started again by itself, which would be idle since later.
+            assert!(
+                update.phase != UpdatePhase::Idle || end == since,
+                "{name}: idle since {since}, and nothing ended after {end}"
             );
         }
         let under_way = !matches!(update.phase, UpdatePhase::Idle | UpdatePhase::Looking);
