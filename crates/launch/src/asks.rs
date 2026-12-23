@@ -80,14 +80,18 @@ impl Drop for Asks {
 
 /// Makes the folder at `at` and locks it, or gives nothing when another start locked it first.
 fn make(at: &Path) -> std::io::Result<Option<File>> {
-    let mkdir = |path: &Path| DirBuilder::new().mode(0o700).create(path);
-    mkdir(at)?;
+    DirBuilder::new().mode(0o700).create(at)?;
     let lock = File::open(at)?;
+    #[cfg(test)]
+    if let Some(then) = tests::OPENED.take() {
+        then();
+    }
     if lock.try_lock().is_err() {
         return Ok(None);
     }
-    // Not found when another start took it for a left one before the lock.
-    mkdir(&at.join("project"))?;
+    // Not found when another start took it for a left one before the lock. Made in what is locked,
+    // not by its path: a third start's folder may have the name by then.
+    rustix::fs::mkdirat(&lock, "project", Mode::RWXU)?;
     Ok(Some(lock))
 }
 
@@ -216,12 +220,18 @@ fn names(folder: &OwnedFd) -> Result<Vec<CString>, Errno> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use std::cell::Cell;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
-    use super::{Asks, Errno, PREFIX, Private, child, clear_one};
+    use super::{Asks, Errno, PREFIX, Private, child, clear, clear_one};
     use crate::handoff::SEALS;
     use crate::handoff::tests::{holder, lives, plan_of};
+
+    thread_local! {
+        /// What happens once, after this thread's next start opened its folder and before it locks it.
+        pub static OPENED: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
+    }
 
     #[test]
     fn a_folder_goes_with_its_start_and_a_left_one_with_the_next() {
@@ -260,6 +270,29 @@ mod tests {
             let there = at.join("project").is_dir();
             let lives = lives(&mut runs);
             assert_eq!((there, lives), (stays, stays), "replaced: {replaced}");
+        }
+    }
+
+    /// Another start takes the folder for a left one before it is locked, and a third with the same
+    /// process ID may make one of that name: the first works in neither, but in one that it holds.
+    #[test]
+    fn a_start_whose_folder_was_replaced_before_the_lock_takes_another() {
+        for replaced in [true, false] {
+            let private = tempfile::tempdir().unwrap();
+            let root = private.path().to_path_buf();
+            let first = root.join(format!("{PREFIX}{}-0", std::process::id()));
+            OPENED.set(Some(Box::new(move || {
+                clear(&root);
+                assert!(!first.exists(), "not locked yet, and kept");
+                if replaced {
+                    std::fs::create_dir(&first).unwrap();
+                }
+            })));
+            let asks = Asks::new(private.path()).unwrap();
+            assert!(OPENED.take().is_none(), "no folder was opened");
+            clear(private.path());
+            let there = asks.at.join("project").is_dir();
+            assert!(there, "in use, and removed; replaced: {replaced}");
         }
     }
 
