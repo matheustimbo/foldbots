@@ -2,14 +2,14 @@
 import type { Bot } from "@foldbots/client-contract";
 import { Foldie, FoldieStill, type FoldieHandle } from "@foldbots/foldies";
 import { memo, useCallback, useContext, useRef, useSyncExternalStore, type CSSProperties } from "react";
-import { faceOf, lookOf } from "./face.ts";
+import { faceOf, lookOf, smallLookOf } from "./face.ts";
 import { BotReactionsContext } from "./reactions.ts";
 
 export interface AvatarProps {
   readonly bot: Bot;
-  /** The box in px: 36 conversation, 48 list and header, 78 or 102 pinned, 150 panel. */
+  /** The box in px. */
   readonly size: number;
-  /** Painted once, with no motion and no reactions: a face among many, as in the conversation log. */
+  /** Painted once, with no mouth, no motion and no reactions: a face among many, as in a channel. */
   readonly still?: boolean;
 }
 
@@ -20,7 +20,7 @@ export const sameFace = (a: Bot, b: Bot): boolean =>
 export const Avatar = memo(
   function Avatar({ bot, size, still = false }: AvatarProps) {
     if (still) {
-      return <FoldieStill className="avatar" style={sizeStyle(size)} look={lookOf(bot.look)} state={faceOf(bot.activity)} name={bot.name} size={size} decorative />;
+      return <FoldieStill className="avatar" style={sizeStyle(size)} look={smallLookOf(bot.look)} state={faceOf(bot.activity)} name={bot.name} size={size} decorative />;
     }
     return <LiveFace bot={bot} size={size} />;
   },

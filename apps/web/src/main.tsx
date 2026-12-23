@@ -1,4 +1,6 @@
-import "@fontsource-variable/geist";
+import "@fontsource/bricolage-grotesque/800.css";
+import "@fontsource/figtree/400.css";
+import "@fontsource/figtree/600.css";
 import "@fontsource-variable/geist-mono";
 import "./theme/tokens.css";
 import "./theme/app.css";
@@ -9,6 +11,7 @@ import { FoldClient } from "./core/client.ts";
 import { clientKey } from "./core/key.ts";
 import { webSocketTransport } from "./core/socket.ts";
 import type { Transport } from "./core/transport.ts";
+import { followDevice } from "./theme/theme.ts";
 import { App, NoAddress } from "./ui/App.tsx";
 import { ClientContext } from "./ui/client-context.ts";
 
@@ -23,6 +26,7 @@ async function pickTransport(): Promise<Transport | null> {
   return address === null ? null : webSocketTransport(address, clientKey(() => window.localStorage));
 }
 
+followDevice();
 const root = document.getElementById("root");
 if (root === null) throw new Error("no #root element");
 const transport = await pickTransport();

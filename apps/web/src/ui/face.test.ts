@@ -2,7 +2,7 @@ import { decodeServiceFrame, Timestamp, type Bot, type BotActivity, type Look } 
 import { parseLook } from "@foldbots/foldies/description";
 import { describe, expect, it } from "vitest";
 import { BENTO } from "../../mock/scenario.ts";
-import { faceOf, lookOf } from "./face.ts";
+import { faceOf, lookOf, smallLookOf } from "./face.ts";
 
 const look: Look = { shape: "cat", color: "peach", eyes: "sparkle", mouth: "double", cheek: "freckles", temperament: "calm" };
 
@@ -46,8 +46,14 @@ describe("a bot's look", () => {
     expect(lookOf(arrived({ look: unknown, botId: "bot-other" }).look)).toEqual(drawn);
   });
 
+  it("is the same bot without its mouth where it is small", () => {
+    expect(smallLookOf(look)).toEqual({ ...lookOf(look), mouth: "none" });
+    expect(parseLook(smallLookOf(look))).toEqual({ ok: true, look: smallLookOf(look) });
+  });
+
   it("is the same object while the look is", () => {
     expect(lookOf(look)).toBe(lookOf(look));
+    expect(smallLookOf(look)).toBe(smallLookOf(look));
   });
 });
 

@@ -5,6 +5,7 @@
 //! |---|---|
 //! | `ask` | Asks to run a command, and says what the owner answered |
 //! | `question` | Asks two questions, and says what the owner answered |
+//! | `wonder` | Asks the rest of the message as one question, to answer in the owner's own words |
 //! | `fail` | Stops in the middle of its message |
 //! | `silent` | Stops in the middle of its message and never says so |
 //! | `long` | Writes more than one message holds |
@@ -154,6 +155,29 @@ impl Lab {
                         question: 0,
                         option: "mobile".into(),
                     }),
+                };
+                self.report(bot, Report::Asked(Box::new(asked))).await?;
+                self.activity(bot, BotActivity::Asking).await
+            }
+            "wonder" => {
+                let rest = text.trim_start().get(word.len()..).unwrap_or_default();
+                let question: String = rest.trim().chars().take(200).collect();
+                let asked = Asked {
+                    request: key(&channel_key(channel))?,
+                    channel: channel.clone(),
+                    summary: question.clone().into(),
+                    reason: None,
+                    ask: Ask::Questions(vec![AskedQuestion {
+                        header: "".into(),
+                        prompt: question.into(),
+                        options: vec![],
+                        multiple: false,
+                        own_words: true,
+                        required: true,
+                    }]),
+                    approvals: vec![Approval::Reply],
+                    refusals: vec![Refusal::Dismiss],
+                    recommended: None,
                 };
                 self.report(bot, Report::Asked(Box::new(asked))).await?;
                 self.activity(bot, BotActivity::Asking).await
