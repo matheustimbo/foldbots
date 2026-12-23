@@ -1185,21 +1185,34 @@ impl<E: Engine + Provision> Node<E> {
             .look(limit.work)
             .await
             .and_then(|()| self.knows_links());
-        let waits = looked.is_err();
-        let started = match looked {
-            Ok(()) => self.started_by(bot, room, limit).await,
-            no => no,
-        };
+        if let Err(no) = looked {
+            self.waits(bot, &no);
+            return Err(no);
+        }
+        self.bring_up_judged(bot, room, limit).await
+    }
+
+    /// [`Node::bring_up`] by what the last look found.
+    async fn bring_up_judged(&mut self, bot: &str, room: Room, limit: Limit) -> Result<(), No> {
+        let started = self.started_by(bot, room, limit).await;
         if started.is_ok() {
             self.refused.retain(|refusal| refusal.bot != bot);
         }
         if let Some(known) = self.app.as_mut().and_then(|app| app.known.get_mut(bot)) {
-            known.waits = waits;
+            known.waits = false;
             if let Err(no) = &started {
                 known.why = no.clone();
             }
         }
         started
+    }
+
+    /// Has `bot` wait for a look, since `no`.
+    fn waits(&mut self, bot: &str, no: &No) {
+        if let Some(known) = self.app.as_mut().and_then(|app| app.known.get_mut(bot)) {
+            known.waits = true;
+            known.why = no.clone();
+        }
     }
 
     /// Whether it is known where the home's hidden files lead.
@@ -1216,28 +1229,25 @@ impl<E: Engine + Provision> Node<E> {
     pub(crate) async fn start_app(&mut self, room: Room) {
         let Some(app) = &self.app else { return };
         let (all, at_start) = (app.to_start.clone(), app.app().looks.at_start);
-        if all.is_empty() {
-            return;
-        }
-        let looked = self.look(Instant::now() + at_start).await;
-        if let Err(no) = looked.and_then(|()| self.knows_links()) {
-            for bot in &all {
-                if let Some(known) = self.app.as_mut().and_then(|app| app.known.get_mut(bot)) {
-                    known.waits = true;
-                    known.why = no.clone();
-                }
-                // Nothing an earlier run left there starts meanwhile.
-                if !self.config.names(bot)
-                    && let Err(why) = bot::clear(&self.config.run.path().join(bot))
-                {
-                    let reason = format!("its files from an earlier run stay: {why}");
-                    self.refuse(bot, reason);
-                }
+        for (up, bot) in all.iter().enumerate() {
+            // A start may last longer than what a look found is good for.
+            let looked = self.look(Instant::now() + at_start).await;
+            if let Err(no) = looked.and_then(|()| self.knows_links()) {
+                all[up..].iter().for_each(|bot| self.holds_back(bot, &no));
+                return self.say_who_waits(&no);
             }
-            return self.say_who_waits(&no);
+            self.come_up(bot, room, Limit::within(AT_START)).await;
         }
-        for bot in all {
-            self.come_up(&bot, room, Limit::within(AT_START)).await;
+    }
+
+    /// Has `bot` wait for a look at a start: nothing an earlier run left there starts meanwhile.
+    fn holds_back(&mut self, bot: &str, no: &No) {
+        self.waits(bot, no);
+        if !self.config.names(bot)
+            && let Err(why) = bot::clear(&self.config.run.path().join(bot))
+        {
+            let reason = format!("its files from an earlier run stay: {why}");
+            self.refuse(bot, reason);
         }
     }
 
@@ -1254,15 +1264,12 @@ impl<E: Engine + Provision> Node<E> {
         });
     }
 
-    /// Brings `bot` up as a start does: refused, it is told, and nothing of it is left to start.
+    /// Brings `bot` up as a start does, by what the last look found: refused, it is told, and nothing of
+    /// it is left to start.
     async fn come_up(&mut self, bot: &str, room: Room, limit: Limit) {
-        let Err(no) = self.bring_up(bot, room, limit).await else {
+        let Err(no) = self.bring_up_judged(bot, room, limit).await else {
             return;
         };
-        let waits = |app: &AppBots| app.known.get(bot).is_some_and(|known| known.waits);
-        if self.app.as_ref().is_some_and(waits) {
-            return;
-        }
         let mut reason = no.to_string();
         // Under a name the file has, what is in `run` is the file's bot's.
         if !self.config.names(bot) {

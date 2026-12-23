@@ -528,7 +528,7 @@ async fn nothing_a_bot_writes_in_its_own_places_closes_a_folder() {
     }
 }
 
-/// A look for links that begins, and does not end until this is dropped.
+/// Looks for links that begin, and do not end until this is dropped.
 struct HeldLook {
     gate: Option<Gate>,
     begun: Arc<AtomicUsize>,
@@ -536,14 +536,19 @@ struct HeldLook {
 
 impl HeldLook {
     fn of(config: &mut Config) -> HeldLook {
+        HeldLook::after(0, config)
+    }
+
+    /// The first `free` looks end as they do.
+    fn after(free: usize, config: &mut Config) -> HeldLook {
         let gate = Gate(Arc::new(AtomicBool::new(false)));
         let (open, begun) = (gate.0.clone(), Arc::new(AtomicUsize::new(0)));
         let count = begun.clone();
         let looks = &mut config.app.as_mut().unwrap().looks;
         looks.at_start = Duration::from_millis(200);
         looks.begun = Steps::new(move || {
-            count.fetch_add(1, Ordering::Relaxed);
-            while !open.load(Ordering::Relaxed) {
+            let before = count.fetch_add(1, Ordering::Relaxed);
+            while before >= free && !open.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(5));
             }
         });
@@ -662,7 +667,30 @@ async fn the_files_bots_are_up_before_the_look_is_waited_for() {
     }
 }
 
-/// A look that fails says where, and is made again by itself, but not all the time.
+/// What a look found may be too old before the last bot of a start is up. The next look is waited for no
+/// longer than the first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_that_gets_old_while_the_node_starts_holds_up_no_start() {
+    let app = App::new(&["a"]);
+    app.kept("k", &app.folder("k"));
+    app.kept("m", &app.folder("m"));
+    let mut config = app.config();
+    let _look = HeldLook::after(1, &mut config);
+    config.app.as_mut().unwrap().looks.good_for = Duration::ZERO;
+    let starting = Node::start(config, LabEngine::default());
+    let node = tokio::time::timeout(Duration::from_secs(30), starting).await;
+    let node = node.expect("the start waits for the second look").unwrap();
+    assert!(answers_with_nothing(&app, "k").await);
+    assert!(
+        why(&node, "m").contains("still looks"),
+        "{}",
+        why(&node, "m")
+    );
+    assert!(!app.lab.program("m").exists());
+}
+
+/// A look that fails says where, and is made again by itself. That it is not made all the time is held by
+/// `what_a_look_found_is_good_for_a_while`, which needs no clock.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_look_that_fails_is_made_again_by_itself() {
     let app = App::new(&["a"]);
@@ -675,7 +703,7 @@ async fn a_look_that_fails_is_made_again_by_itself() {
     look.gate = None;
     let looks = &mut config.app.as_mut().unwrap().looks;
     looks.at_start = Duration::from_secs(60);
-    looks.again_in = Duration::from_secs(2);
+    looks.again_in = Duration::from_millis(1);
     let mut node = Node::start(config, LabEngine::default()).await.unwrap();
     assert!(answers(&app, "a").await && !app.socket("k").exists());
     let where_it_is = app.lab.root.join(".cache").display().to_string();
@@ -686,16 +714,10 @@ async fn a_look_that_fails_is_made_again_by_itself() {
             "{told}"
         );
     }
-    node.go_on().await;
-    assert_eq!(
-        look.begun.load(Ordering::Relaxed),
-        1,
-        "it was only just made"
-    );
     std::fs::remove_dir_all(&deep).unwrap();
     look.ends(&mut node, |node| node.list()[0].runs.is_ok())
         .await;
-    assert_eq!(look.begun.load(Ordering::Relaxed), 2);
+    assert!(look.begun.load(Ordering::Relaxed) > 1);
 }
 
 /// A sample in a project refuses it when it is taken, with where it is, and stops no bot that has it.
