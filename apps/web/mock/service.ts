@@ -55,7 +55,7 @@ import { BOTS_MAX, CONVERSATIONS_MAX, sameName } from "../src/core/bots.ts";
 import { codePoints } from "../src/core/model.ts";
 import type { Connection, Transport, TransportHandlers } from "../src/core/transport.ts";
 import { MockComputer } from "./computer.ts";
-import { MockUpdater, updateOf, type UpdatePace, type UpdateSeed } from "./update.ts";
+import { HERE, MockUpdater, updateOf, type UpdatePace, type UpdateSeed } from "./update.ts";
 
 export interface MockSeed {
   readonly space: SpaceProfile;
@@ -116,7 +116,7 @@ type Version = 2 | 3 | 4 | 5 | 6;
 
 export const OWNER = PersonId("person-owner");
 /** The client every connection of this mock belongs to. */
-export const THIS_CLIENT = ClientId("client-this-browser");
+export const THIS_CLIENT = HERE.clientId;
 /** Messages in a history page: the contract's most. */
 export const PAGE = 16;
 /** Requests in a page of those that ended: fewer than the contract's most, so a test reaches the second one. */
@@ -788,7 +788,6 @@ export class MockService {
         if (this.#version < 6) return rejected("unknownCommand");
         return this.#abilities.includes("updates") ? this.updater.answer(command) : rejected("notOffered");
       case "dismissUpdateNotice":
-      case "readUpdateNotices":
         return this.#version >= 6 ? this.updater.answer(command) : rejected("unknownCommand");
       case "answerAuthorization":
       case "$unknown":

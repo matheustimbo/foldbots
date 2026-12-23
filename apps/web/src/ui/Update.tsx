@@ -1,10 +1,10 @@
 // The page of updates: which version runs, whether there is a newer one, and how far the owner's update is. What it says
 // comes from `updateView`; what the owner can press comes from the contract, by the same state. The page never says that
 // something went by itself: each step is what the service said last.
-import type { Timestamp, UpdateOffer, UpdateProblem } from "@foldbots/client-contract";
+import type { UpdateDevice, UpdateOffer, UpdateProblem, UpdateRunId } from "@foldbots/client-contract";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { ClientState } from "../core/model.ts";
-import { atWork, runOf, updateView, type UpdateView } from "../core/update.ts";
+import { atWork, updateView, whoOf, type UpdateView } from "../core/update.ts";
 import { t } from "../i18n/index.ts";
 import { useArming } from "./arming.ts";
 import { Avatar } from "./Avatar.tsx";
@@ -47,8 +47,8 @@ export function Update({ state, beside, onBack, notice }: UpdateProps) {
   const { running, offered } = useVersionDates(state);
   const { last, offer } = state.update.now ?? {};
   /** The end of an update that the owner read and goes on from. */
-  const [passed, setPassed] = useState<Timestamp | null>(null);
-  const view = updateView(state.update, last !== undefined && passed === last.at);
+  const [passed, setPassed] = useState<UpdateRunId | null>(null);
+  const view = updateView(state.update, last !== undefined && passed === last.run.runId);
   useEffect(() => {
     title.current?.focus({ preventScroll: true });
   }, []);
@@ -74,7 +74,7 @@ export function Update({ state, beside, onBack, notice }: UpdateProps) {
   };
   const goOn = () => {
     if (offer === undefined) look();
-    else setPassed(last?.at ?? null);
+    else setPassed(last?.run.runId ?? null);
   };
   const says = saysOf(view, running, offered);
   return (
@@ -222,7 +222,8 @@ function ViewCard({ view, says, state, running, offered, scroller, onLook, onGoO
       return (
         <Card icon="check" head={words.left.head} says={says}>
           <p>{words.left.hint(running)}</p>
-          <SeeOffer />
+          <WhoLeft state={state} view={view} />
+          {offered === null ? <Act says={words.lookAgain} ready={live} onAct={onLook} /> : <SeeOffer />}
         </Card>
       );
     case "changing":
@@ -329,16 +330,28 @@ function Act({ says, ready, strong = false, onAct }: { says: string; ready: bool
 
 function SeeOffer() {
   const client = useClient();
-  return <Act says={t.update.left.see} ready onAct={() => client.forgetUpdateAsked()} />;
+  return <Act says={t.update.left.see} ready onAct={() => client.passLeft()} />;
 }
 
-/** When the update began, and the other device that began it. */
+/** Who did it, as the end of a sentence. Of this device nothing is said. */
+function whom(by: UpdateDevice | undefined, { clientId }: ClientState): string {
+  const who = whoOf(by, clientId);
+  if (who === "here") return "";
+  return who === "computer" ? t.update.whom.computer : t.update.whom.device(isolate(displayName(who.device) || t.devices.unnamed));
+}
+
+/** When the update began, and who began it when it was not this device. */
 function Began({ state }: { state: ClientState }) {
   const now = useNow();
-  const run = runOf(state);
-  if (run === null) return null;
-  const by = run.by === null ? null : isolate(displayName(run.by) || t.devices.unnamed);
-  return <p className="aside-text">{t.update.going.began(beganAt(run.at, now), by)}</p>;
+  const run = state.update.now?.run;
+  return run === undefined ? null : <p className="aside-text">{t.update.going.began(beganAt(run.at, now), whom(run.by, state))}</p>;
+}
+
+/** When it was left and by whom. Whoever left it here knows. */
+function WhoLeft({ state, view: { left } }: { state: ClientState; view: Extract<UpdateView, { is: "left" }> }) {
+  const now = useNow();
+  const by = whom(left.by, state);
+  return by !== "" && <p className="aside-text">{t.update.left.at(beganAt(left.at, now), by)}</p>;
 }
 
 /** What is done, what goes on and what comes. No bar and no percentage: nobody knows one. */
@@ -366,11 +379,12 @@ function Steps({ now }: { now: 1 | 2 | 3 }) {
 /** One press leaves the update: nothing is lost. The button comes near where the finger said yes, so an early press on it does nothing. */
 function Leave({ state }: { state: ClientState }) {
   const client = useClient();
-  const { ref, saw } = useStill(state.update.now?.offer?.offerId ?? null, ARM_MS);
+  const runId = state.update.now?.run?.runId;
+  const { ref, saw } = useStill(runId ?? null, ARM_MS);
   const ready = state.status === "live";
   return (
     <div className="answers">
-      <button ref={ref} type="button" className="answer fb-text-strong" aria-disabled={!ready || undefined} onClick={(e) => ready && saw(e) && client.leaveUpdate()}>
+      <button ref={ref} type="button" className="answer fb-text-strong" aria-disabled={!ready || undefined} onClick={(e) => ready && saw(e) && runId !== undefined && client.leaveUpdate(runId)}>
         {t.update.going.leave}
       </button>
     </div>

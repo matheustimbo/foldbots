@@ -128,8 +128,7 @@ List<Ability>? takes(Command command) {
     NoticeBots() ||
     ReadFolderNotices() ||
     ReadRemovedBotNotices() ||
-    DismissUpdateNotice() ||
-    ReadUpdateNotices() => [],
+    DismissUpdateNotice() => [],
     CommandLookForUpdate() ||
     StartUpdate() ||
     LeaveUpdate() => [AbilityKnown.updates],
@@ -143,8 +142,7 @@ int since(Command command) => switch (command) {
   CommandLookForUpdate() ||
   StartUpdate() ||
   LeaveUpdate() ||
-  DismissUpdateNotice() ||
-  ReadUpdateNotices() => 6,
+  DismissUpdateNotice() => 6,
   _ => 5,
 };
 
@@ -171,17 +169,25 @@ List<String> presses(List<Ability> abilities, Update? update) {
   return switch (update.phase) {
     UpdatePhaseKnown.idle => [
       'look',
-      if (update.offer?.needsComputer == false) 'start',
+      if (update.offer case final offer? when offer.needsComputer == null)
+        'start',
     ],
     UpdatePhaseKnown.fetching || UpdatePhaseKnown.building => ['leave'],
     UpdatePhaseKnown.looking ||
+    UpdatePhaseKnown.leaving ||
     UpdatePhaseKnown.changing ||
     UpdatePhaseUnknown() => [],
   };
 }
 
-/// Whether a bot stops in the middle when the version changes now.
+/// Whether a bot waits for the owner. It stops too when the version changes.
+bool isWaiting(BotActivity activity) =>
+    activity == BotActivityKnown.awaitingApproval ||
+    activity == BotActivityKnown.asking;
+
+/// Whether a bot is at work, and stops in the middle when the version changes now.
 bool isAtWork(BotActivity activity) => switch (activity) {
+  _ when isWaiting(activity) => false,
   BotActivityKnown.idle ||
   BotActivityKnown.done ||
   BotActivityKnown.paused ||
@@ -330,11 +336,13 @@ void main(List<String> args) {
           jsonEncode(one['then']))
         'updates: ${one['about']}',
     for (final one in botsAtWork)
-      if (ids(one['activities'])
-              .map(BotActivity.fromJson)
-              .where(isAtWork)
-              .length !=
-          one['then'])
+      if (ids(one['activities']).map(BotActivity.fromJson).toList()
+          case final activities
+          when jsonEncode({
+                'working': activities.where(isAtWork).length,
+                'waiting': activities.where(isWaiting).length,
+              }) !=
+              jsonEncode(one['then']))
         'at work: ${one['about']}',
   ];
   if (wrong.isNotEmpty) {

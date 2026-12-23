@@ -213,8 +213,8 @@ function updateRow(state: ClientState, running: string): { readonly says: string
   const { phase, offer } = now;
   if (phase === "idle" || phase === "looking") return { says: version(running), fresh: offer !== undefined };
   if (phase === "changing") return { says: row.changing, fresh: false };
-  if (phase !== "fetching" && phase !== "building") return { says: row.underWay, fresh: false };
-  return { says: updateView(state.update, false)?.is === "leaving" ? row.leaving : row.preparing, fresh: false };
+  const is = updateView(state.update, false)?.is;
+  return { says: is === "leaving" ? row.leaving : is === "preparing" ? row.preparing : row.underWay, fresh: false };
 }
 
 /** The space, and all that the page remembers of it: that goes with this when the device is shut out. */
@@ -239,7 +239,6 @@ function Space() {
   useMakingPage(state, isMaking(route), memory);
   const { running } = useVersionDates(state);
   useUpdateNews(state, route.at === "update", running);
-  useEffect(() => client.showUpdateNotices(), [client]);
   const waitsForText = useNewPage(raw, memory);
   const changing = isChanging(state);
   // On the page of updates the card says how the change goes. That the owner's text holds the new page back it does not.

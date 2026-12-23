@@ -1,5 +1,5 @@
 // The contract's recorded sequences, and what they record of a client's state. For tests.
-import { encodeBotActivity, encodeDevice, encodeFailureReason, encodeMessageState, encodeRequestKind, encodeUpdatePhase, encodeUpdateProblem, encodeUpdateResult, type ChannelId, type RequestSummary } from "@foldbots/client-contract";
+import { encodeBotActivity, encodeDevice, encodeFailureReason, encodeMessageState, encodeNeedsComputer, encodeRequestKind, encodeUpdatePhase, encodeUpdateProblem, encodeUpdateResult, type ChannelId, type ClientId, type RequestSummary, type UpdateDevice, type UpdateRun } from "@foldbots/client-contract";
 import type { ClientState } from "../src/core/model.ts";
 import { folderNotices } from "../src/core/notices.ts";
 import { hasNewPage, shownNotice } from "../src/core/update.ts";
@@ -47,19 +47,25 @@ export function recorded(state: ClientState) {
   };
 }
 
-function updateOf(state: ClientState) {
-  const { now } = state.update;
+const deviceOf = (by: UpdateDevice | undefined, me: ClientId | null) => (by === undefined ? null : { name: by.deviceName, own: by.clientId === me });
+
+function updateOf({ update, clientId }: ClientState) {
+  const { now } = update;
   if (now === null) return null;
-  const { running, phase, look, offer, last } = now;
-  const shown = shownNotice(state);
+  const { running, phase, since, run, look, offer, last, left } = now;
+  const runOf = ({ runId, by, at }: UpdateRun) => ({ runId, by: deviceOf(by, clientId), at });
+  const shown = shownNotice(update, clientId);
   return {
     version: running.versionId,
-    newPage: hasNewPage(state.update),
+    newPage: hasNewPage(update),
     phase: encodeUpdatePhase(phase),
+    since,
+    run: run === undefined ? null : runOf(run),
     look: look === undefined ? null : look.failed ? "failed" : "answered",
-    offer: offer === undefined ? null : { offerId: offer.offerId, needsComputer: offer.needsComputer },
-    last: last === undefined ? null : [encodeUpdateResult(last.result), ...(last.problem === undefined ? [] : [encodeUpdateProblem(last.problem)])].join(" "),
-    notice: shown && { noticeId: shown.notice.noticeId, device: shown.notice.deviceName, waiting: shown.notice.waiting, behind: shown.behind?.map((n) => n.deviceName) ?? null },
+    offer: offer === undefined ? null : { offerId: offer.offerId, needsComputer: offer.needsComputer === undefined ? null : encodeNeedsComputer(offer.needsComputer) },
+    last: last === undefined ? null : { run: runOf(last.run), ended: [encodeUpdateResult(last.result), ...(last.problem === undefined ? [] : [encodeUpdateProblem(last.problem)])].join(" ") },
+    left: left === undefined ? null : { run: runOf(left.run), by: deviceOf(left.by, clientId) },
+    notice: shown && { noticeId: shown.noticeId, device: shown.deviceName, waiting: shown.waiting },
   };
 }
 

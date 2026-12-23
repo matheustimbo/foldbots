@@ -39,7 +39,7 @@ function useNotice(state: ClientState): Told | null {
   const [notice] = queue;
   if (notice === undefined) return null;
   // One of an update that the service holds behind the one shown comes as that one goes.
-  const total = queue.reduce((sum, n) => sum + (n.kind === "update" ? 1 + n.waiting : 1), 0);
+  const total = queue.reduce((sum, n) => sum + (n.kind === "update" ? 1 + n.behind : 1), 0);
   const last = total === 1;
   const count = last ? "" : `${t.newcomer.oneOf(total)} `;
   if (notice.kind === "ended") {
@@ -55,7 +55,7 @@ function useNotice(state: ClientState): Told | null {
       about: noticeId,
       label: t.update.notice.label,
       says: t.update.notice.began(isolate(displayName(deviceName) || t.devices.unnamed)),
-      under: `${count}${noticedAt(at, now)}${notice.behindOwn ? `. ${t.folderNotice.onAnother}` : ""}`,
+      under: `${count}${noticedAt(at, now)}`,
       last,
     };
   }
@@ -108,7 +108,7 @@ export function Notices({ state, onUnknown, onNotMine, onUpdate }: { state: Clie
     else onNotMine();
   };
   const ofUpdate = notice.kind === "update" || notice.kind === "ended";
-  const canDismiss = notice.kind === "device" || (notice.kind === "update" && !notice.behindOwn) || (notice.kind === "folder" && !notice.own);
+  const canDismiss = notice.kind === "device" || notice.kind === "update" || (notice.kind === "folder" && !notice.own);
   const canDoubt = notice.kind === "device" || notice.kind === "update" || (notice.kind === "folder" && ofAnother(notice.held, state.clientId).length > 0);
   return (
     <section className={ofUpdate ? "strip strip-long" : "strip"} data-talk="channel" aria-label={label}>

@@ -127,7 +127,6 @@ const takes = (command) => {
     case "readFolderNotices":
     case "readRemovedBotNotices":
     case "dismissUpdateNotice":
-    case "readUpdateNotices":
       return [];
     case "lookForUpdate":
     case "startUpdate":
@@ -175,11 +174,16 @@ const stateOf = (more) =>
 assert.ok(updatePages.length > 0 && botsAtWork.length > 0);
 for (const { about, then, ...state } of updatePages) assert.deepEqual(presses(stateOf(state)), then, about);
 
-// The bots that stop in the middle when the version changes now.
+// The bots that a change now stops in the middle: those at work, and apart from them those that wait for the owner.
 const atRest = ["idle", "done", "paused", "error", "rateLimited"];
+const waits = ["awaitingApproval", "asking"];
+const stopped = (activities) => ({
+  working: activities.filter((a) => !atRest.includes(a) && !waits.includes(a)).length,
+  waiting: activities.filter((a) => waits.includes(a)).length,
+});
 const activityOf = (activity) =>
   decodeServiceFrame(JSON.stringify({ seq: "1", at, event: { type: "botActivityChanged", botId: "bot_1", activity } })).event.activity;
-for (const { about, activities, then } of botsAtWork) assert.equal(activities.map(activityOf).filter((a) => !atRest.includes(a)).length, then, about);
+for (const { about, activities, then } of botsAtWork) assert.deepEqual(stopped(activities.map(activityOf)), then, about);
 console.log(
   `   ok: ts agrees on ${blank.length} texts, ${closeReasons.known.length} close reasons, ${removals.length} removals, ${authors.length} lists of authors, ${openLinks.length} links that ended, ${linkAnswers.length} answers to makeDeviceLink, ${offers.length} commands offered or not, ${hearers.length} lists of who answers, ${folderPages.length} pages of folders, ${updatePages.length} pages of updates, and ${botsAtWork.length} counts of bots at work`,
 );

@@ -8,7 +8,7 @@ use crate::bounds::{
     ABILITIES_MAX, BOTS_MAX, CHANNELS_MAX, DEVICES_MAX, ENDED_REQUESTS_MAX, FOLDER_NOTICES_MAX,
     FOLDERS_MAX, OPEN_REQUESTS_MAX, PAGE_MAX, PAGE_REMOVED_BOTS_MAX, REMOVED_BOT_NOTICES_MAX,
     REMOVED_BOT_NOTICES_PAGE_MAX, REMOVED_BOTS_MAX, REMOVED_BOTS_PAGE_MAX, SERVICE_ADDRESS_MAX,
-    SPACES_MAX, UPDATE_NOTICES_PAGE_MAX,
+    SPACES_MAX,
 };
 use crate::device::Device;
 use crate::event::{AwayNotice, EventEnvelope};
@@ -20,7 +20,7 @@ use crate::scalar::{
     ApprovalToken, BotId, ChannelId, ClientId, CommandId, DeviceLinkCode, DeviceLinkId, FolderPath,
     PersonId, SpaceId, Timestamp, Uint64,
 };
-use crate::update::{Update, UpdateNotice};
+use crate::update::Update;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -110,7 +110,6 @@ pub enum Reply {
     RemovedBotNoticesRead(RemovedBotNoticesRead),
     ChannelMade(ChannelMade),
     SpaceMade(SpaceMade),
-    UpdateNoticesRead(UpdateNoticesRead),
     /// A kind this build does not know, sent by a newer service. Keeps every field that arrived.
     /// The command it answers is answered, and was not rejected.
     #[serde(untagged)]
@@ -414,19 +413,6 @@ pub struct SpaceMade {
     pub space_id: SpaceId,
 }
 
-/// A page of the notices of updates that wait, in answer to `readUpdateNotices`.
-///
-/// The client puts it behind the one it was asked after, or in place of all it held when it was asked
-/// after none. When what it holds does not end in that one, it leaves the page out. It drops what it
-/// holds of them once the notice in the state, or its `waiting`, is another.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateNoticesRead {
-    /// The oldest first. Each says how many wait behind it, so there are more after this page when the
-    /// last one here does not say 0.
-    pub notices: List<UpdateNotice, UPDATE_NOTICES_PAGE_MAX>,
-}
-
 /// The service applied the command, or had applied it already.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -586,7 +572,6 @@ impl<'de> Deserialize<'de> for Reply {
             "removedBotNoticesRead" => Self::RemovedBotNoticesRead(member.known()?),
             "channelMade" => Self::ChannelMade(member.known()?),
             "spaceMade" => Self::SpaceMade(member.known()?),
-            "updateNoticesRead" => Self::UpdateNoticesRead(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_REPLY)?),
         })
     }

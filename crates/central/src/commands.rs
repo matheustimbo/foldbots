@@ -126,7 +126,6 @@ pub(crate) fn answer(
             | Command::ReadRemovedBots(_)
             | Command::ReadFolderNotices(_)
             | Command::ReadRemovedBotNotices(_)
-            | Command::ReadUpdateNotices(_)
     );
     let reply = match (before, command) {
         _ if early => rejected(CommandRejection::HelloFirst),
@@ -378,7 +377,6 @@ fn apply(
         | Command::StartUpdate(_)
         | Command::LeaveUpdate(_)
         | Command::DismissUpdateNotice(_)
-        | Command::ReadUpdateNotices(_)
         | Command::Unknown(_) => Ok(rejected(CommandRejection::UnknownCommand)),
     }
 }

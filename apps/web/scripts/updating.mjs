@@ -67,11 +67,6 @@ const writes = async (page) => {
   await field(page).fill(TEXT);
 };
 const banded = (page) => page.locator(".band").waitFor();
-/** This browser began the update that ended so. */
-const began = async (page) => {
-  await page.evaluate(() => localStorage.setItem("foldbots.startedUpdate", "offer_28"));
-  await page.reload();
-};
 const goesTo = (page, hash) => page.evaluate((to) => void (window.location.hash = to), hash);
 
 const state = (name, update, title, ready, more = {}) => ({
@@ -79,15 +74,11 @@ const state = (name, update, title, ready, more = {}) => ({
   query: `scenario=busy&update=${update}`,
   hash: PAGE,
   ready: async (page) => {
-    if (title !== null) await card(page, title);
+    await card(page, title);
     await ready?.(page);
   },
   ...more,
 });
-const ended = (name, update, title, more = {}) => state(name, update, null, async (page) => {
-  await began(page);
-  await card(page, title);
-}, more);
 const row = (name, query) => ({ name, query: `scenario=busy&${query}`, hash: SETTINGS, ready: (page) => page.locator(".setting").first().waitFor() });
 const over = (name, update, hash, ready) => ({ name, query: `scenario=busy&update=${update}`, hash, ready });
 
@@ -103,7 +94,7 @@ export const updating = [
   state("igual", "current", "Você já tem a versão mais nova."),
   state("semresposta", "noAnswer", "Não deu para procurar."),
   state("oferta", "offer", OFFERED, (page) => bots(page, 2)),
-  state("oferta-cinco", "offerThree", OFFERED, (page) => bots(page, 2)),
+  state("oferta-cinco", "offerFive", OFFERED, (page) => bots(page, 2)),
   state("oferta-mais", "offerMore", OFFERED, (page) => bots(page, 2)),
   state("oferta-internas", "offerInternal", OFFERED, (page) => bots(page, 2)),
   state("oferta-nenhum", "offer", OFFERED, (page) => bots(page, 0)),
@@ -127,12 +118,13 @@ export const updating = [
   state("baixando", "fetching", "Baixando a versão nova."),
   state("montando", "building", "Montando a versão nova."),
   state("cancelando", "building", "Montando a versão nova.", async (page) => {
-    await page.evaluate(() => window.mock.service.hold("leaveUpdate"));
     await leave(page);
     await card(page, "Cancelando a atualização…");
   }),
   state("cancelada", "building", "Montando a versão nova.", async (page) => {
     await leave(page);
+    await card(page, "Cancelando a atualização…");
+    await updater(page, "next");
     await card(page, "A atualização foi cancelada.");
   }),
   state("cancelar-tarde", "building", "Montando a versão nova.", async (page) => {
@@ -176,16 +168,16 @@ export const updating = [
     await press(page, "Recarregar");
     await page.getByText("O texto que você escreveu vai se perder.").waitFor();
   }),
-  ended("falhou-espaco", "failedNoRoom", FAILED),
-  ended("falhou-internet", "failedNetworkLost", FAILED),
-  ended("falhou-montar", "failedCannotBuild", FAILED),
-  ended("falhou-desligou", "failedInterrupted", FAILED),
-  ended("falhou-historico", "historyChanged", "O histórico das versões mudou."),
-  ended("falhou-outro", "failedUnknown", FAILED),
-  ended("falhou-tres", "failedThreeTimes", "Esta versão já falhou 3 vezes."),
-  over("falhou-inicio", "failedNoRoom", "", async (page) => { await began(page); await page.getByRole("button", { name: "Ver o motivo" }).waitFor(); }),
-  ended("voltou", "wentBack", /^A versão nova não ligou/),
-  over("voltou-inicio", "wentBack", "", async (page) => { await began(page); await page.getByRole("button", { name: "Ver o motivo" }).waitFor(); }),
+  state("falhou-espaco", "failedNoRoom", FAILED),
+  state("falhou-internet", "failedNetworkLost", FAILED),
+  state("falhou-montar", "failedCannotBuild", FAILED),
+  state("falhou-desligou", "failedInterrupted", FAILED),
+  state("falhou-historico", "historyChanged", "O histórico das versões mudou."),
+  state("falhou-outro", "failedUnknown", FAILED),
+  state("falhou-tres", "failedThreeTimes", "Esta versão já falhou 3 vezes."),
+  over("falhou-inicio", "failedNoRoom", "", async (page) => { await page.getByRole("button", { name: "Ver o motivo" }).waitFor(); }),
+  state("voltou", "wentBack", /^A versão nova não ligou/),
+  over("voltou-inicio", "wentBack", "", async (page) => { await page.getByRole("button", { name: "Ver o motivo" }).waitFor(); }),
   state("computador", "computer", "Esta atualização precisa ser feita no computador."),
   over("aviso", "notice", "", (page) => page.locator(".strip").waitFor()),
   over("aviso-conversa", "notice", CORAL, (page) => page.locator(".strip").waitFor()),
@@ -220,8 +212,9 @@ export const updating = [
   }),
   state("x-sem-conexao", "offer&offline", OFFERED, (page) => page.locator(".connection-banner").waitFor()),
   state("x-outra-etapa", "unknownPhase", "O FoldBots está sendo atualizado."),
-  ended("x-terminou", "endedUnknown", "A última atualização terminou."),
-  over("x-aviso-atras", "noticeBehind", "", (page) => page.locator(".strip").waitFor()),
+  state("x-terminou", "endedUnknown", "A última atualização terminou."),
+  state("x-no-computador", "atComputer", "Montando a versão nova."),
+  state("x-cancelada-outro", "leftElsewhere", "A atualização foi cancelada."),
   over("x-aviso-fila", "notice&devices=new", "", (page) => page.locator(".strip").waitFor()),
   over("x-troca-pedido", "changingAway", BENTO, async (page) => { await banded(page); await page.getByText("Ainda não dá para responder.").first().waitFor(); }),
 ];

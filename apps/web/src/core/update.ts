@@ -1,5 +1,5 @@
 // Updating FoldBots from the app: what the client holds of it, and what the owner is to be told. Pure.
-import type { Bot, ClientId, CommandId, LeaveUpdate, RunningVersionId, StartUpdate, Timestamp, Update, UpdateNotice, UpdateNoticeId, UpdateNoticesRead, UpdateOffer, UpdateOfferId, UpdateProblem } from "@foldbots/client-contract";
+import type { Bot, ClientId, CommandId, LeaveUpdate, LeftUpdate, RunningVersionId, StartUpdate, Timestamp, Update, UpdateDevice, UpdateNotice, UpdateOffer, UpdateProblem, UpdateRunId } from "@foldbots/client-contract";
 import type { ClientState, Refusal } from "./model.ts";
 
 /** The first contract version that tells which version runs. */
@@ -32,15 +32,15 @@ export interface HeldUpdate {
   /** The change of version takes longer than it should. */
   readonly late: boolean;
   readonly asked: UpdateAsked | null;
-  /** The offer that this device last began to bring, until the owner sees how that ended. This browser keeps it. */
-  readonly started: UpdateOfferId | null;
+  /** The updates whose end, or that they were left, the owner saw here: of `last` and of `left`. This browser keeps them. */
+  readonly seen: readonly UpdateRunId[];
+  /** The update whose end the page that is open tells: a look that another device made meanwhile does not take it away. */
+  readonly tells: UpdateRunId | null;
   /** This page loaded itself again because another version runs, and the owner was not told yet. */
   readonly arrived: boolean;
-  /** The notices that wait, as they were read, the oldest first, and `updateNoticeKey` of the one shown then. */
-  readonly read: { readonly asked: string; readonly notices: readonly UpdateNotice[]; /** There is no more to ask for. */ readonly over: boolean } | null;
 }
 
-export const noUpdate: HeldUpdate = { now: null, first: null, since: 0, lookedAt: null, late: false, asked: null, started: null, arrived: false, read: null };
+export const noUpdate: HeldUpdate = { now: null, first: null, since: 0, lookedAt: null, late: false, asked: null, seen: [], tells: null, arrived: false };
 
 const milliseconds = (at: Timestamp): number => Date.parse(at) || 0;
 
@@ -59,20 +59,11 @@ export function withUpdate(held: HeldUpdate, update: Update | undefined, at: Tim
     late: update.phase === "changing" && clock - since >= CHANGE_LATE_MS,
     // The state has what came of a look.
     asked: held.asked?.command.type === "lookForUpdate" && held.asked.status === "accepted" ? null : held.asked,
-    started: update.last?.result === "updated" ? null : held.started,
   };
 }
 
 export const withAsked = (held: HeldUpdate, commandId: CommandId, change: (asked: UpdateAsked) => UpdateAsked | null): HeldUpdate =>
   held.asked?.commandId === commandId ? { ...held, asked: change(held.asked) } : held;
-
-/** A page of the notices that wait. One read after a notice goes behind it, or nowhere when that one is no longer the last. */
-export function withNoticesRead(held: HeldUpdate, { notices }: UpdateNoticesRead, after: UpdateNoticeId | undefined): HeldUpdate {
-  const { read } = held;
-  if (read === null) return held;
-  if (after === undefined) return { ...held, read: { ...read, notices, over: notices.length === 0 } };
-  return read.notices.at(-1)?.noticeId === after ? { ...held, read: { ...read, notices: [...read.notices, ...notices], over: notices.length === 0 } } : held;
-}
 
 /** Another version runs than the one this page came with. */
 export const hasNewPage = ({ now, first }: HeldUpdate): boolean => now !== null && first !== null && now.running.versionId !== first;
@@ -87,7 +78,7 @@ export function updatePresses(state: ClientState): readonly UpdatePress[] {
   if (now === null || !canUpdate(state)) return [];
   if (now.phase === "fetching" || now.phase === "building") return ["leave"];
   if (now.phase !== "idle") return [];
-  return now.offer === undefined || now.offer.needsComputer ? ["look"] : ["look", "start"];
+  return now.offer === undefined || now.offer.needsComputer !== undefined ? ["look"] : ["look", "start"];
 }
 
 /** The last thing the service said is that it was changing its version: until it is back, that is why there is no connection. */
@@ -122,54 +113,48 @@ export function atWork(bots: readonly Bot[]): { readonly working: readonly Bot[]
   return { working, waiting };
 }
 
-/** The update that this device began ended in another way than well, and the owner did not read how yet. */
-export const hasOwnEnd = ({ now, started }: HeldUpdate): boolean =>
-  now?.phase === "idle" && now.last !== undefined && started !== null && now.last.offerId === started && now.last.result !== "updated";
+/** What a look found is newer than this, and takes the place of it. */
+const isBeforeLook = ({ look }: Update, at: Timestamp): boolean => look !== undefined && milliseconds(look.at) > milliseconds(at);
+
+/** The last update ended in another way than well, and the owner did not see that here yet. */
+const hasUnseenEnd = ({ now, seen }: HeldUpdate): boolean => now?.phase === "idle" && now.last !== undefined && now.last.result !== "updated" && !seen.includes(now.last.run.runId);
+const hasOwnEnd = ({ update, clientId }: ClientState): boolean => hasUnseenEnd(update) && whoOf(update.now?.last?.run.by, clientId) === "here";
+
+/** The page of updates has to tell how the last one ended. Of another device's, whoever looked since saw it. */
+export const toTell = (state: ClientState): UpdateRunId | null => {
+  const { now } = state.update;
+  if (now?.last === undefined || !hasUnseenEnd(state.update)) return null;
+  return hasOwnEnd(state) || !isBeforeLook(now, now.last.at) ? now.last.run.runId : null;
+};
+
+/** The owner saw how this one ended, or that it was left. */
+export const withSeen = (held: HeldUpdate, runId: UpdateRunId): HeldUpdate => ({
+  ...held,
+  seen: [...held.seen.filter((id) => id !== runId && (id === held.now?.last?.run.runId || id === held.now?.left?.run.runId)), runId],
+});
 
 /** How it ended, when this build knows it. */
-export function ownEnd(held: HeldUpdate): "failed" | "wentBack" | null {
-  const result = hasOwnEnd(held) ? held.now?.last?.result : undefined;
+export function ownEnd(state: ClientState): "failed" | "wentBack" | null {
+  const result = hasOwnEnd(state) ? state.update.now?.last?.result : undefined;
   return result === "failed" || result === "wentBack" ? result : null;
 }
 
-// What version 6 of the contract does not say by itself. Each thing is read in one function here, and nowhere else.
+/** Who began an update, or left it: this device, somebody at the computer, or another device by its name. */
+export type Who = "here" | "computer" | { readonly device: string };
+export const whoOf = (by: UpdateDevice | undefined, clientId: ClientId | null): Who => (by === undefined ? "computer" : by.clientId === clientId ? "here" : { device: by.deviceName });
 
-/** When the update under way began, and the other device that began it, as far as the state tells. */
-export function runOf({ update: { now }, clientId }: ClientState): { readonly at: Timestamp; readonly by: string | null } | null {
-  if (now === null || !isUnderWay(now)) return null;
-  const { notice, look, since } = now;
-  // One left before the last look is of an older update, and this one began at the computer, which leaves none.
-  const isOfThis =
-    notice !== undefined &&
-    notice.clientId !== clientId &&
-    notice.waiting === 0 &&
-    milliseconds(notice.at) <= milliseconds(since) &&
-    (look === undefined || milliseconds(look.at) <= milliseconds(notice.at));
-  return isOfThis ? { at: notice.at, by: notice.deviceName } : { at: since, by: null };
-}
-
-/** Why the version offered is brought at the computer. Null when it can be brought from here. */
-function computerWhy({ offer, last }: Update): "historyChanged" | "failedThreeTimes" | "only" | null {
-  if (offer?.needsComputer !== true) return null;
-  if (last?.offerId !== offer.offerId || last.result !== "failed" || last.problem === "needsComputer") return "only";
-  // There is no count of the failures. One of an offer that needs the computer since, for no reason of its own, is the third.
-  return last.problem === "historyChanged" ? "historyChanged" : "failedThreeTimes";
-}
-
-/** The owner left an update here, and it ended so. One that ended by itself first has its end in `last`. */
-const wasLeft = ({ asked }: HeldUpdate, { last }: Update): boolean => asked?.command.type === "leaveUpdate" && asked.status !== "failed" && last === undefined;
-
-/** The update under way is being left from here. */
-const isBeingLeft = ({ asked }: HeldUpdate, { offer }: Update): boolean =>
-  asked?.command.type === "leaveUpdate" && asked.status !== "failed" && asked.command.offerId === offer?.offerId;
+/** The update under way is being left, or this device just asked for it. */
+const isBeingLeft = ({ asked }: HeldUpdate, { phase, run }: Update): boolean =>
+  phase === "leaving" || (asked?.command.type === "leaveUpdate" && asked.status !== "failed" && asked.command.runId === run?.runId);
 
 /** What the page of updates has to say. */
 export type UpdateView =
-  | { readonly is: "looking" | "current" | "neverLooked" | "left" | "leaving" | "underWay" | "done" | "wentBack" | "ended" | "historyChanged" | "failedThreeTimes" }
+  | { readonly is: "looking" | "current" | "neverLooked" | "leaving" | "underWay" | "done" | "wentBack" | "ended" | "historyChanged" | "failedThreeTimes" }
   /** `computer`: it is the owner's computer that did not answer, and not the place the versions come from. */
   | { readonly is: "lookFailed"; readonly computer: boolean }
   /** `lookFailed`: the offer is of before, and the last look found out nothing. */
   | { readonly is: "offer"; readonly offer: UpdateOffer; readonly lookFailed: boolean }
+  | { readonly is: "left"; readonly left: LeftUpdate }
   | { readonly is: "preparing"; readonly step: 1 | 2 }
   | { readonly is: "changing"; readonly late: boolean }
   | { readonly is: "failed"; readonly problem: UpdateProblem | null }
@@ -177,68 +162,45 @@ export type UpdateView =
 
 /** `goesOn`: the owner read how the last update ended, and wants to go on from it. */
 export function updateView(held: HeldUpdate, goesOn: boolean): UpdateView | null {
-  const { now, asked, late, arrived } = held;
+  const { now, asked, late, arrived, tells, seen } = held;
   if (now === null) return null;
-  const { phase, offer, last, look } = now;
+  const { phase, offer, last, left, look } = now;
   if (phase === "looking") return { is: "looking" };
   if (phase === "changing") return { is: "changing", late };
-  if (phase === "fetching" || phase === "building") return isBeingLeft(held, now) ? { is: "leaving" } : { is: "preparing", step: phase === "fetching" ? 1 : 2 };
+  if (phase === "leaving" || phase === "fetching" || phase === "building") return isBeingLeft(held, now) ? { is: "leaving" } : { is: "preparing", step: phase === "fetching" ? 1 : 2 };
   if (phase !== "idle") return { is: "underWay" };
 
   if (arrived && last?.result === "updated") return { is: "done" };
-  if (wasLeft(held, now)) return { is: "left" };
-  if (asked?.command.type === "lookForUpdate") {
-    if (asked.status === "sending") return { is: "looking" };
-    if (asked.status === "failed" && asked.refusal !== "updateOpen") return { is: "lookFailed", computer: true };
-  }
-  const why = computerWhy(now);
+  const asksLook = asked?.command.type === "lookForUpdate";
+  if (asksLook && asked.status === "sending") return { is: "looking" };
+  if (left !== undefined && !seen.includes(left.run.runId) && !isBeforeLook(now, left.at)) return { is: "left", left };
+  if (asksLook && asked.status === "failed" && asked.refusal !== "updateOpen") return { is: "lookFailed", computer: true };
+
+  const why = offer?.needsComputer;
   if (last !== undefined && !goesOn) {
-    const seenBefore = look !== undefined && milliseconds(look.at) > milliseconds(last.at);
+    const seenBefore = tells !== last.run.runId && isBeforeLook(now, last.at);
     const ofOffer = last.offerId === offer?.offerId;
     // After a look, how an older update ended says nothing, unless it is of the version that is still offered.
     if (last.result === "failed" && (ofOffer || !seenBefore)) {
       if (last.problem === "historyChanged") return { is: "historyChanged" };
       if (last.problem === "needsComputer") return { is: "needsComputer", offer: ofOffer ? offer : null };
-      if (why !== "failedThreeTimes") return { is: "failed", problem: last.problem ?? null };
+      if (why !== "failedThreeTimes" && why !== "historyChanged") return { is: "failed", problem: last.problem ?? null };
     }
     if (last.result === "wentBack" && !seenBefore) return { is: "wentBack" };
     if (typeof last.result !== "string" && !seenBefore) return { is: "ended" };
   }
   if (why === "historyChanged" || why === "failedThreeTimes") return { is: why };
-  if (offer !== undefined) return why === "only" ? { is: "needsComputer", offer } : { is: "offer", offer, lookFailed: look?.failed === true };
+  // Of a reason that this build does not know, only that it is brought at the computer.
+  if (offer !== undefined) return why === undefined ? { is: "offer", offer, lookFailed: look?.failed === true } : { is: "needsComputer", offer };
   if (look === undefined) return { is: "neverLooked" };
   return look.failed ? { is: "lookFailed", computer: false } : { is: "current" };
 }
 
-export interface ShownNotice {
-  /** The oldest that waits, and the only one that can be dismissed. */
-  readonly notice: UpdateNotice;
-  /** This device left it, so another one dismisses it. */
-  readonly own: boolean;
-  /** Those that wait behind it, the oldest first. Null until this client read them as they are now. */
-  readonly behind: readonly UpdateNotice[] | null;
-}
+/** Those that another device left. The device that left one is never shown it. */
+const ofOthers = ({ now }: HeldUpdate, clientId: ClientId | null): readonly UpdateNotice[] => now?.notices.filter((n) => n.clientId !== clientId) ?? [];
 
-/** Changes whenever the one shown, or how many wait behind it, does. */
-export const updateNoticeKey = ({ noticeId, waiting }: UpdateNotice): string => `${waiting} ${noticeId}`;
+/** The notice this device shows, and the only one that it can dismiss. */
+export const shownNotice = (held: HeldUpdate, clientId: ClientId | null): UpdateNotice | null => ofOthers(held, clientId)[0] ?? null;
 
-/** The notice this device shows. The device that left it shows it only while others wait behind, which another can have left. */
-export function shownNotice({ update: { now, read }, clientId }: Pick<ClientState, "update" | "clientId">): ShownNotice | null {
-  const notice = now?.notice;
-  if (notice === undefined || (notice.clientId === clientId && notice.waiting === 0)) return null;
-  const first = read?.notices[0];
-  const isCurrent = read != null && first !== undefined && updateNoticeKey(first) === updateNoticeKey(notice);
-  return { notice, own: notice.clientId === clientId, behind: isCurrent ? read.notices.slice(1) : null };
-}
-
-/** The next page of the notices to read, or null when there is none to ask for. One of another device says all there is to say now. */
-export function noticesToRead({ update: { now, read }, clientId }: ClientState): { readonly after?: UpdateNoticeId } | null {
-  const notice = now?.notice;
-  if (notice === undefined || notice.waiting === 0 || notice.clientId !== clientId) return null;
-  if (read?.asked !== updateNoticeKey(notice)) return {};
-  const last = read.notices.at(-1);
-  return read.over || last === undefined || read.notices.length > notice.waiting ? null : { after: last.noticeId };
-}
-
-/** The notice of another device that the owner is told of: the one shown, or the first behind it. Null when none is known. */
-export const ofOther = ({ notice, own, behind }: ShownNotice, clientId: ClientId | null): UpdateNotice | null => (own ? (behind?.find((n) => n.clientId !== clientId) ?? null) : notice);
+/** How many are known to come here after the one shown. Its own `waiting` can count some of this device, which never come. */
+export const noticesBehind = (held: HeldUpdate, clientId: ClientId | null): number => Math.max(0, ofOthers(held, clientId).length - 1);

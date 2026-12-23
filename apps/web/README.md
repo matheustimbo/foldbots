@@ -210,17 +210,22 @@ the service is on version 6 and says that it updates (`updates`). Without that t
 settings, and nothing is looked for. No command of version 6 goes to an older service. A notice that an update left is shown without the ability too, as the contract has it.
 
 - **The app looks when the page opens, once a minute at most**, and never by itself after. The page does not look while it has
-  to say how the owner's own update ended, or right after it came back on a new version: the answer would take that away unread.
+  to say how the last update ended, that it was left, or that a new version runs: the answer would take that away unread. This
+  browser keeps in `localStorage` (`foldbots.seenUpdates`) which of them the owner saw, so each holds the look back once.
 - **Two presses on the same button begin it**, as in a removal, the second at least half a second after the question was on
   screen. Another version that comes out between the two takes the question back. A start whose answer was lost goes again with the
   same id, for a minute. Later than that it does not: bots would stop when nobody looks any more.
+- **"Cancelar a atualização" names the update that is on screen**, on whichever device began it. The page says "Cancelando…" until the service
+  says that it is over, and then who left it, when that was another device. An answer that comes after the change says that it was too late.
+- **What a change does to a bot at work is said, and not what comes after.** The bot stops in the middle. It may go on by itself or
+  not, by how the engine is set, so no sentence promises either.
 - **While the version changes** a band is over whatever is open, in place of "Sem conexão. Tentando de novo…", and only when the
   last thing the service said was that it changes. The owner reads and writes on. What they send stays in the field. After twelve minutes the band says what to run at the computer.
 - **The page loads itself again** when the service is back on another version than the one the page came with: by itself
   when nothing is lost, and else once the owner sent it. A message counts as sent when the service took it. "Recarregar" asks first, unless all was copied.
   This tab keeps in `sessionStorage` (`foldbots.updated`) that it did, to say so once.
 - **The other devices are told who began it**, in the queue of the notices, by the hour of each. The device that began it sees no
-  notice of its own. It keeps the offer it began in `localStorage` (`foldbots.startedUpdate`), and says on any page when that update failed.
+  notice of its own, and says on any page when its update failed, until the owner reads why. "1 de 2" counts only what is known to come: `waiting` can count notices of this device.
 
 ### What changed, for the owner
 

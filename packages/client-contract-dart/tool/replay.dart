@@ -168,9 +168,6 @@ final class _HeldUpdate {
   RunningVersionId? first;
   Update? now;
 
-  /// The notices read, the oldest first.
-  List<UpdateNotice> read = const [];
-
   void told(Update? update) {
     first ??= update?.running.versionId;
     now = update;
@@ -179,10 +176,25 @@ final class _HeldUpdate {
   Map<String, Object?>? line(String? me) {
     final now = this.now;
     if (now == null) return null;
+    // Null is somebody at the computer.
+    Map<String, Object?>? deviceOf(UpdateDevice? by) => switch (by) {
+      null => null,
+      _ => {'name': by.deviceName, 'own': by.clientId.value == me},
+    };
+    Map<String, Object?>? runOf(UpdateRun? run) => switch (run) {
+      null => null,
+      _ => {
+        'runId': run.runId.value,
+        'by': deviceOf(run.by),
+        'at': run.at.value,
+      },
+    };
     return {
       'version': now.running.versionId.value,
       'newPage': now.running.versionId != first,
       'phase': now.phase.toJson(),
+      'since': now.since.value,
+      'run': runOf(now.run),
       'look': switch (now.look) {
         null => null,
         final look => look.failed ? 'failed' : 'answered',
@@ -191,27 +203,29 @@ final class _HeldUpdate {
         null => null,
         final o => {
           'offerId': o.offerId.value,
-          'needsComputer': o.needsComputer,
+          'needsComputer': o.needsComputer?.toJson(),
         },
       },
       'last': switch (now.last) {
         null => null,
-        final last => [last.result.toJson(), ?last.problem?.toJson()].join(' '),
+        final last => {
+          'run': runOf(last.run),
+          'ended': [last.result.toJson(), ?last.problem?.toJson()].join(' '),
+        },
       },
-      'notice': switch (now.notice) {
-        final n? when n.clientId.value != me || n.waiting > 0 => {
+      'left': switch (now.left) {
+        null => null,
+        final left => {'run': runOf(left.run), 'by': deviceOf(left.by)},
+      },
+      'notice': switch (now.notices
+          .where((n) => n.clientId.value != me)
+          .firstOrNull) {
+        null => null,
+        final n => {
           'noticeId': n.noticeId.value,
           'device': n.deviceName,
           'waiting': n.waiting,
-          'behind': switch (read) {
-            [final first, ...final behind]
-                when first.noticeId == n.noticeId &&
-                    first.waiting == n.waiting =>
-              [for (final b in behind) b.deviceName],
-            _ => null,
-          },
         },
-        _ => null,
       },
     };
   }
@@ -310,8 +324,6 @@ Map<String, Object?> replay(List<Object?> steps) {
             anchors[envelope.commandId.value] = before?.value;
           case ReadRemovedBots(:final before):
             anchors[envelope.commandId.value] = before?.value;
-          case ReadUpdateNotices(:final after):
-            anchors[envelope.commandId.value] = after?.value;
           case ReadRemovedBotNotices(:final before):
             if (before == null || before != noticesBefore) {
               throw StateError(
@@ -420,13 +432,6 @@ Map<String, Object?> replay(List<Object?> steps) {
             }
             if (noticePages.contains(commandId.value)) {
               noticesBefore = hasOlder ? notices.firstOrNull?.bot.botId : null;
-            }
-          case UpdateNoticesRead(:final notices):
-            final after = anchors[commandId.value];
-            if (after == null) {
-              update.read = notices;
-            } else if (update.read.lastOrNull?.noticeId.value == after) {
-              update.read = [...update.read, ...notices];
             }
           case BotMade(:final botId, :final channelId):
             made[commandId.value] = '${botId.value} ${channelId.value}';

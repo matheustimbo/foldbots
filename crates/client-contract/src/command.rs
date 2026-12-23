@@ -12,7 +12,7 @@ use crate::request::RequestReply;
 use crate::scalar::{
     AttachmentId, AuthorizationId, BotId, BotRequestId, ChannelId, ClientId, CommandId,
     DeviceLinkId, FolderName, FolderPath, MessageId, SpaceId, Timestamp, Uint64, UpdateNoticeId,
-    UpdateOfferId,
+    UpdateOfferId, UpdateRunId,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -117,7 +117,6 @@ pub enum Command {
     StartUpdate(StartUpdate),
     LeaveUpdate(LeaveUpdate),
     DismissUpdateNotice(DismissUpdateNotice),
-    ReadUpdateNotices(ReadUpdateNotices),
     /// A kind this build does not know, sent by a newer client. Keeps every field that arrived.
     #[serde(untagged)]
     Unknown(UnknownMember),
@@ -596,40 +595,29 @@ pub struct StartUpdate {
 }
 
 /// Leave an update that is being fetched or built. Nothing changed, and the offer stays. Any device may.
+/// The service answers `commandAccepted` once the phase is `leaving`, and the `idle` that follows says in
+/// `left` which device did.
 ///
-/// Once the phase is `changing` it gets `updateChanging`. An offer that is shown and that no update brings
-/// gets `commandAccepted` with `alreadyApplied`, another one `offerGone`.
+/// It names the [run](crate::UpdateRun), so one that arrives late never leaves a later try of the same
+/// offer. Once the phase is `changing` it gets `updateChanging`. A run that is being left, or that `left`
+/// names, gets `commandAccepted` with `alreadyApplied`, and every other run `notFound`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LeaveUpdate {
-    pub offer_id: UpdateOfferId,
+    pub run_id: UpdateRunId,
 }
 
 /// The owner saw this [notice](crate::UpdateNotice) of an update. The service dismisses it for every
-/// client, and `updateChanged` brings the next that waited, or none.
+/// client, and `updateChanged` brings the next that waits, or none.
 ///
-/// The service dismisses it only while it is the one shown. Any other gets `commandAccepted` with
-/// `alreadyApplied`, so one sent again late never dismisses what the owner did not see. The device that
-/// began the update gets `invalid`, and the client says to do it on another.
+/// The service dismisses it only while it is the one this device is shown: the oldest that another device
+/// left. Any other gets `commandAccepted` with `alreadyApplied`, so one sent again late never dismisses what
+/// the owner did not see. A device that names one it left gets `invalid`: a client never shows it, and so
+/// never sends it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DismissUpdateNotice {
     pub notice_id: UpdateNoticeId,
-}
-
-/// Read the [notices](crate::UpdateNotice) of updates that wait, the oldest first, at most
-/// [`UPDATE_NOTICES_PAGE_MAX`](crate::bounds::UPDATE_NOTICES_PAGE_MAX) of them. The service answers with
-/// `updateNoticesRead`. To read dismisses nothing.
-///
-/// Every device may, the one that left the notice shown too: it cannot dismiss its own, and would not
-/// learn of what another device began after it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ReadUpdateNotices {
-    /// The notice the page comes after, and absent for the first page, which begins with the one shown.
-    /// One that no longer waits gets `notFound`, and the client begins again.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub after: Option<UpdateNoticeId>,
 }
 
 impl CommandEnvelope {
@@ -699,7 +687,6 @@ impl<'de> Deserialize<'de> for Command {
             "startUpdate" => Self::StartUpdate(member.known()?),
             "leaveUpdate" => Self::LeaveUpdate(member.known()?),
             "dismissUpdateNotice" => Self::DismissUpdateNotice(member.known()?),
-            "readUpdateNotices" => Self::ReadUpdateNotices(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_COMMAND)?),
         })
     }

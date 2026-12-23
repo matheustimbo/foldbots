@@ -18,9 +18,9 @@
         "offerId": "offer_28",
         "madeAt": "2026-12-28T12:00:00Z",
         "changes": [],
-        "moreChanges": 0,
-        "needsComputer": false
-      }
+        "moreChanges": 0
+      },
+      "notices": []
     }
   }
 }

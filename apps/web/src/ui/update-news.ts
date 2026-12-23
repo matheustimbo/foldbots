@@ -14,6 +14,7 @@ export function useUpdateNews({ status, update: { asked, arrived, now } }: Clien
   const client = useClient();
   const say = useToast();
   const offerId = now?.offer?.offerId;
+  const last = now?.last;
   useEffect(() => {
     if (asked?.status !== "failed") return;
     const { command, refusal } = asked;
@@ -25,11 +26,13 @@ export function useUpdateNews({ status, update: { asked, arrived, now } }: Clien
         say(refusal === "computerUnreachable" ? words.offer.silent : words.offer.refused);
       }
     } else if (command.type === "leaveUpdate") {
-      if (refusal === "updateChanging") say(words.tooLate);
-      else if (refusal !== "offerGone") say(words.notLeft); // that one ended already, and the state says how
+      // Sent again after the change, it names an update that is over.
+      const changed = refusal === "notFound" && last?.run.runId === command.runId && (last.result === "updated" || last.result === "wentBack");
+      if (refusal === "updateChanging" || changed) say(words.tooLate);
+      else if (refusal !== "notFound") say(words.notLeft); // that one ended already, and the state says how
     } else if (here && refusal !== "updateOpen") return;
     client.forgetUpdateAsked();
-  }, [client, say, asked, offerId, here]);
+  }, [client, say, asked, offerId, last, here]);
   const isBack = arrived && status === "live";
   useEffect(() => {
     if (!isBack || here) return;

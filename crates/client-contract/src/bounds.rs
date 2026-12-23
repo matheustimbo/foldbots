@@ -146,15 +146,14 @@ pub const DEVICE_NAME_MAX: usize = 40;
 pub const SERVICE_ADDRESS_MAX: usize = 267;
 
 /// Sentences that say what a newer version changes. The offer counts the others.
-pub const UPDATE_CHANGES_MAX: usize = 3;
+pub const UPDATE_CHANGES_MAX: usize = 5;
 /// One of those sentences.
 pub const UPDATE_CHANGE_MAX: usize = 200;
 /// All that a state says of updating, in bytes at its worst, counted as [`FRAME_BYTES_MAX`] is. What a
 /// later version adds to an [`Update`](crate::Update) keeps it under this.
-pub const UPDATE_BYTES_MAX: usize = 8_000;
-/// Notices of updates in one page. As an older reader keeps a reply it does not know, a page at its
-/// worst weighs less than [`UNKNOWN_REPLY`], which leaves room for what a later version adds.
-pub const UPDATE_NOTICES_PAGE_MAX: usize = 20;
+pub const UPDATE_BYTES_MAX: usize = 16_000;
+/// Notices of updates in a state: with the oldest of two devices, each device finds the one it is shown.
+pub const UPDATE_NOTICES_MAX: usize = 2;
 
 /// Kinds counted in one notice after time away.
 pub const AWAY_COUNTS_MAX: usize = 16;

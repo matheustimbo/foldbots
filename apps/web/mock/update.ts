@@ -6,22 +6,26 @@ import {
   Timestamp,
   UpdateNoticeId,
   UpdateOfferId,
+  UpdateRunId,
   type Command,
   type CommandRejection,
   type EndedUpdate,
   type Reply,
+  type NeedsComputer,
   type RunningVersion,
   type Update,
+  type UpdateDevice,
   type UpdateLook,
   type UpdateNotice,
   type UpdateOffer,
   type UpdatePhase,
   type UpdateProblem,
+  type UpdateRun,
 } from "@foldbots/client-contract";
 
 export type SeedUpdateNotice = Omit<UpdateNotice, "waiting"> & { readonly offerId: UpdateOfferId };
 
-export interface UpdateSeed extends Omit<Update, "notice"> {
+export interface UpdateSeed extends Omit<Update, "notices"> {
   /** Those that were not dismissed, the oldest first. */
   readonly notices?: readonly SeedUpdateNotice[];
   /** What the next look finds: a version, nothing newer, or no answer. Without it, what is offered now. */
@@ -35,12 +39,20 @@ export interface UpdatePace {
   readonly looking: number;
   readonly fetching: number;
   readonly building: number;
+  readonly leaving: number;
   readonly changing: number;
 }
 
+interface MockDevice {
+  readonly clientId: ClientId;
+  readonly name: string;
+}
+/** As the contract names it. Null is somebody at the computer. */
+const by = (device: MockDevice | null): { readonly by?: UpdateDevice } => (device === null ? {} : { by: { clientId: device.clientId, deviceName: device.name } });
+
 interface Surroundings {
   /** The client on the other end of every connection. */
-  readonly me: { readonly clientId: ClientId; readonly name: string };
+  readonly me: MockDevice;
   readonly now: () => Date;
   readonly schedule: (run: () => void, ms: number) => void;
   readonly pace?: UpdatePace | undefined;
@@ -50,13 +62,11 @@ interface Surroundings {
   readonly stop: (stopped: boolean) => void;
 }
 
-/** Notices in a page: fewer than the contract's most, so a test reaches the second one. */
-export const UPDATE_NOTICES_PAGE = 2;
 const LOOK_EVERY_MS = 60_000;
 /** An offer that failed this often is brought at the computer. */
 const TRIES = 3;
 
-export type UpdateCommand = Extract<Command, { type: "lookForUpdate" | "startUpdate" | "leaveUpdate" | "dismissUpdateNotice" | "readUpdateNotices" }>;
+export type UpdateCommand = Extract<Command, { type: "lookForUpdate" | "startUpdate" | "leaveUpdate" | "dismissUpdateNotice" }>;
 
 const accepted = (alreadyApplied = false): Reply => ({ type: "commandAccepted", alreadyApplied });
 const rejected = (reason: CommandRejection): Reply => ({ type: "commandRejected", reason });
@@ -67,6 +77,8 @@ export class MockUpdater {
   #notices: readonly SeedUpdateNotice[];
   readonly #tries = new Map<UpdateOfferId, number>();
   #nextId = 1;
+  /** Who leaves the update. */
+  #leaver: MockDevice | null = null;
   /** Grows with each phase, so what an older one had scheduled does nothing. */
   #turn = 0;
 
@@ -79,13 +91,16 @@ export class MockUpdater {
 
   /** As the wire has it. */
   get update(): Update {
-    const { running, phase, since, look, offer, last } = this.#seed;
-    const [first] = this.#notices;
-    return { running, phase, since, ...(look && { look }), ...(offer && { offer }), ...(last && { last }), ...(first && { notice: this.#told(first, 0) }) };
+    const { running, phase, since, run, look, offer, last, left } = this.#seed;
+    return { running, phase, since, ...(run && { run }), ...(look && { look }), ...(offer && { offer }), ...(last && { last }), ...(left && { left }), notices: this.#told() };
   }
 
-  #told({ noticeId, clientId, deviceName, at }: SeedUpdateNotice, index: number): UpdateNotice {
-    return { noticeId, clientId, deviceName, at, waiting: this.#notices.length - 1 - index };
+  /** The oldest that waits, and the oldest of another device than that one's. */
+  #told(): UpdateNotice[] {
+    const all = this.#notices.map(({ noticeId, clientId, deviceName, at }, i) => ({ noticeId, clientId, deviceName, at, waiting: this.#notices.length - 1 - i }));
+    const [first] = all;
+    const other = all.find((n) => n.clientId !== first?.clientId);
+    return [...(first ? [first] : []), ...(other ? [other] : [])];
   }
 
   #at(): Timestamp {
@@ -126,43 +141,42 @@ export class MockUpdater {
         if (this.#underWay) return rejected("updateOpen");
         if (phase === "looking" || (look !== undefined && this.#around.now().getTime() - Date.parse(look.at) < LOOK_EVERY_MS)) return accepted(true);
         if (this.#around.computerAway()) return rejected("computerUnreachable");
-        this.#enter("looking");
+        this.look();
         return accepted();
       }
       case "startUpdate": {
         const { offer } = this.#seed;
         if (this.#underWay) return rejected("updateOpen");
         if (offer?.offerId !== command.offerId) return rejected("offerGone");
-        if (offer.needsComputer) return rejected("needsComputer");
+        if (offer.needsComputer !== undefined) return rejected("needsComputer");
         if (this.#around.computerAway()) return rejected("computerUnreachable");
         this.start(this.#around.me);
         return accepted();
       }
       case "leaveUpdate": {
-        const { offer, phase } = this.#seed;
-        if (offer?.offerId !== command.offerId) return rejected("offerGone");
+        const { run, left, phase } = this.#seed;
+        if (run?.runId !== command.runId) return left?.run.runId === command.runId ? accepted(true) : rejected("notFound");
         if (phase === "changing") return rejected("updateChanging");
-        if (!this.#underWay) return accepted(true);
-        this.leave();
+        if (phase === "leaving") return accepted(true);
+        this.leave(this.#around.me);
         return accepted();
       }
       case "dismissUpdateNotice": {
-        const [first] = this.#notices;
-        if (first?.noticeId !== command.noticeId) return accepted(true);
-        if (first.clientId === this.#around.me.clientId) return rejected("invalid");
-        this.dismiss();
+        const { clientId } = this.#around.me;
+        if (this.#notices.some((n) => n.noticeId === command.noticeId && n.clientId === clientId)) return rejected("invalid");
+        if (this.#notices.find((n) => n.clientId !== clientId)?.noticeId !== command.noticeId) return accepted(true);
+        this.dismiss(command.noticeId);
         return accepted();
-      }
-      case "readUpdateNotices": {
-        const from = command.after === undefined ? 0 : this.#notices.findIndex((n) => n.noticeId === command.after) + 1;
-        if (command.after !== undefined && from === 0) return rejected("notFound");
-        const all = this.#notices.map((n, i) => this.#told(n, i));
-        return { type: "updateNoticesRead", notices: all.slice(from, from + UPDATE_NOTICES_PAGE) };
       }
     }
   }
 
   // What happens at the computer, and on the other devices
+
+  /** A device looks for a newer version. */
+  look(): void {
+    this.#enter("looking");
+  }
 
   /** What the next look finds. */
   willFind(finds: NonNullable<UpdateSeed["finds"]>): void {
@@ -176,25 +190,25 @@ export class MockUpdater {
   }
 
   /** A device begins the update that is offered. Null is the computer's own command, which leaves no notice. */
-  start(device: { readonly clientId: ClientId; readonly name: string } | null): void {
+  start(device: MockDevice | null): void {
     const { offer } = this.#seed;
     if (offer === undefined) throw new Error("mock: there is no offer to bring");
     const { offerId } = offer;
     if (device !== null && !this.#notices.some((n) => n.clientId === device.clientId && n.offerId === offerId)) {
       this.#notices = [...this.#notices, { noticeId: UpdateNoticeId(`update_notice_${this.#nextId++}`), clientId: device.clientId, deviceName: device.name, at: this.#at(), offerId }];
     }
-    this.#drop("last");
-    this.#enter("fetching");
+    this.#enter("fetching", { run: { runId: UpdateRunId(`update_run_${this.#nextId++}`), ...by(device), at: this.#at() } });
   }
 
-  /** The update is left, on this device or another. */
-  leave(): void {
-    this.#enter("idle");
+  /** A device leaves the update, or null somebody at the computer. The computer then puts an end to it (`next`). */
+  leave(device: MockDevice | null): void {
+    this.#leaver = device;
+    this.#enter("leaving");
   }
 
-  /** The owner dismissed the notice shown, on this device or another. */
-  dismiss(): void {
-    this.#notices = this.#notices.slice(1);
+  /** The owner dismissed a notice, on a device that is shown it. */
+  dismiss(noticeId: UpdateNoticeId): void {
+    this.#notices = this.#notices.filter((n) => n.noticeId !== noticeId);
     this.#is({});
   }
 
@@ -205,7 +219,7 @@ export class MockUpdater {
 
   /** The computer goes on: the look ends, the version is fetched, then built, and the service changes to it and is back. */
   next(): void {
-    const { phase, ends, finds, offer } = this.#seed;
+    const { phase, ends, finds, offer, run } = this.#seed;
     switch (phase) {
       case "looking": {
         const found = finds ?? offer ?? "nothing";
@@ -222,6 +236,11 @@ export class MockUpdater {
         if (ends !== undefined && ends !== "wentBack") this.fail(ends);
         else this.change();
         return;
+      case "leaving":
+        if (run === undefined) return;
+        this.#drop("run");
+        this.#enter("idle", { left: { run, ...by(this.#leaver), at: this.#at() } });
+        return;
       case "changing":
         this.comeBack(ends === "wentBack" ? "wentBack" : "updated");
         return;
@@ -231,12 +250,19 @@ export class MockUpdater {
 
   /** It ends before the change, and nothing changed. */
   fail(problem: UpdateProblem): void {
-    const { offer } = this.#seed;
-    if (offer === undefined) return;
+    const { offer, run } = this.#seed;
+    if (offer === undefined || run === undefined) return;
+    this.#drop("run");
+    this.#drop("left");
+    this.#enter("idle", { offer: this.#tried(offer, problem), last: { run, offerId: offer.offerId, result: "failed", problem, at: this.#at() } });
+  }
+
+  /** The offer after one more try that did not end well. */
+  #tried(offer: UpdateOffer, problem?: UpdateProblem): UpdateOffer {
     const tries = (this.#tries.get(offer.offerId) ?? 0) + 1;
     this.#tries.set(offer.offerId, tries);
-    const needsComputer = offer.needsComputer || problem === "needsComputer" || problem === "historyChanged" || tries >= TRIES;
-    this.#enter("idle", { offer: { ...offer, needsComputer }, last: { offerId: offer.offerId, result: "failed", problem, at: this.#at() } });
+    const why = problem === "historyChanged" ? "historyChanged" : problem === "needsComputer" ? "needsAnswer" : tries >= TRIES ? "failedThreeTimes" : offer.needsComputer;
+    return { ...offer, ...(why !== undefined && { needsComputer: why }) };
   }
 
   /** The service says that it changes, and stops. */
@@ -248,15 +274,17 @@ export class MockUpdater {
 
   /** The service takes connections again, in the new version or in the one before. */
   comeBack(result: "updated" | "wentBack"): void {
-    const { offer } = this.#seed;
-    if (offer === undefined) return;
-    const last: EndedUpdate = { offerId: offer.offerId, result, at: this.#at() };
+    const { offer, run } = this.#seed;
+    if (offer === undefined || run === undefined) return;
+    const last: EndedUpdate = { run, offerId: offer.offerId, result, at: this.#at() };
     this.#turn++;
+    this.#drop("run");
+    this.#drop("left");
     if (result === "updated") {
       this.#drop("offer");
       this.#drop("look");
       this.#seed = { ...this.#seed, running: { versionId: RunningVersionId(offer.offerId.replace("offer", "version")), madeAt: offer.madeAt } };
-    } else this.#seed = { ...this.#seed, offer: { ...offer, needsComputer: true } };
+    } else this.#seed = { ...this.#seed, offer: this.#tried(offer) };
     this.#seed = { ...this.#seed, phase: "idle", since: last.at, last };
     this.#around.stop(false);
   }
@@ -266,48 +294,53 @@ export class MockUpdater {
     this.#seed = { ...this.#seed, running };
   }
 
-  #drop(what: "last" | "offer" | "look" | "ends"): void {
+  #drop(what: "run" | "left" | "offer" | "look" | "ends"): void {
     this.#seed = Object.fromEntries(Object.entries(this.#seed).filter(([key]) => key !== what)) as unknown as UpdateSeed;
   }
 }
 
 // The examples
 
+/** The device whose client is on the other end. */
+export const HERE = { clientId: ClientId("client-this-browser"), name: "Este navegador" };
 /** Another device that begins an update. */
 export const ELSEWHERE = { clientId: ClientId("client-note"), name: "Notebook" };
 export const PHONE = { clientId: ClientId("client-cel"), name: "Celular" };
 export const TABLET = { clientId: ClientId("client-kitchen"), name: "Tablet da cozinha" };
 const LONG_DEVICE = { clientId: ClientId("client-spare"), name: "Celular reserva da equipe de montagem" };
 
-const CHANGES = ["A conversa abre no ponto em que você parou de ler.", "Os avisos de aparelho novo mostram a hora em que ele entrou.", "Um bot em pausa volta mais rápido."];
+const CHANGES = ["A conversa abre no ponto em que você parou de ler.", "Os avisos de aparelho novo mostram a hora em que ele entrou.", "Um bot em pausa volta mais rápido.", "A busca encontra palavras sem acento.", "O nome do canal cabe inteiro no alto da conversa."];
 export const OFFER = UpdateOfferId("offer_28");
 export const NEWER = UpdateOfferId("offer_29");
 export const RUNNING = RunningVersionId("version_23");
 
 export const updateNames = [
-  "current", "neverLooked", "noAnswer", "looking", "lookSilent", "finds", "offer", "offerThree", "offerMore", "offerOneMore", "offerInternal", "offerSameDay", "offerOld",
-  "fetching", "building", "changing", "changingAway", "late", "lateAway", "unknownPhase",
-  "failedNoRoom", "failedNetworkLost", "failedCannotBuild", "failedInterrupted", "failedUnknown", "failedThreeTimes", "historyChanged", "wentBack", "endedUnknown", "computer",
-  "otherBuilding", "otherLong", "otherChanging", "notice", "noticeLong", "noticeBehind", "noUpdater",
+  "current", "neverLooked", "noAnswer", "looking", "lookSilent", "finds", "offer", "offerFive", "offerMore", "offerOneMore", "offerInternal", "offerSameDay", "offerOld",
+  "fetching", "building", "leaving", "left", "leftElsewhere", "changing", "changingAway", "late", "lateAway", "unknownPhase",
+  "failedNoRoom", "failedNetworkLost", "failedCannotBuild", "failedInterrupted", "failedUnknown", "failedThreeTimes", "failedElsewhere", "historyChanged", "historyFound", "wentBack", "endedUnknown", "computer", "computerUnknown",
+  "otherBuilding", "otherLong", "otherChanging", "atComputer", "notice", "noticeLong", "noticeBehind", "noUpdater",
 ] as const;
 export type UpdateName = (typeof updateNames)[number];
 export const isUpdateName = (name: string | null): name is UpdateName => updateNames.some((n) => n === name);
 
 /** A state of updates by its name, as of `now`. `other`: who began it, where it was another device. */
-export function updateOf(name: UpdateName, now: Date, other: { readonly clientId: ClientId; readonly name: string } = ELSEWHERE): UpdateSeed {
+export function updateOf(name: UpdateName, now: Date, other: MockDevice = ELSEWHERE): UpdateSeed {
   const ago = (ms: number) => Timestamp(new Date(now.getTime() - ms).toISOString());
   const day = (daysAgo: number, hour: number, minute = 0) => Timestamp(new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo, hour, minute).toISOString());
   const MINUTE = 60_000;
   const running = { versionId: RUNNING, madeAt: day(5, 9, 15) };
-  const offer = (changes = 1, over: Partial<UpdateOffer> = {}): UpdateOffer => ({ offerId: OFFER, madeAt: day(0, 11, 40), changes: CHANGES.slice(0, changes), moreChanges: 0, needsComputer: false, ...over });
+  const offer = (changes = 1, over: Partial<UpdateOffer> = {}): UpdateOffer => ({ offerId: OFFER, madeAt: day(0, 11, 40), changes: CHANGES.slice(0, changes), moreChanges: 0, ...over });
   const look = { at: ago(10 * MINUTE), failed: false };
   // One that ended is newer than the last look.
   const lookedLong = { at: ago(40 * MINUTE), failed: false };
   const idle = { running, phase: "idle", since: ago(20 * MINUTE) } as const;
   const looked = { ...idle, look: { at: ago(5_000), failed: false } };
-  const notice = (device: { clientId: ClientId; name: string }, n = 1): SeedUpdateNotice => ({ noticeId: UpdateNoticeId(`update_notice_seed_${n}`), clientId: device.clientId, deviceName: device.name, at: ago(MINUTE), offerId: OFFER });
-  const going = (phase: UpdatePhase, since = MINUTE): UpdateSeed => ({ running, phase, since: ago(since), look, offer: offer() });
-  const failed = (problem: UpdateProblem, over: Partial<UpdateOffer> = {}): UpdateSeed => ({ ...idle, look: lookedLong, offer: offer(1, over), last: { offerId: OFFER, result: "failed", problem, at: ago(MINUTE) } });
+  const notice = (device: MockDevice, n = 1): SeedUpdateNotice => ({ noticeId: UpdateNoticeId(`update_notice_seed_${n}`), clientId: device.clientId, deviceName: device.name, at: ago(MINUTE), offerId: OFFER });
+  const run = (device: MockDevice | null, since: number): UpdateRun => ({ runId: UpdateRunId("update_run_seed"), ...by(device), at: ago(since) });
+  const going = (phase: UpdatePhase, device: MockDevice | null = HERE, since = MINUTE): UpdateSeed => ({ running, phase, since: ago(since), run: run(device, since), look, offer: offer() });
+  const left = (device: MockDevice | null): UpdateSeed => ({ ...idle, look, offer: offer(), left: { run: run(HERE, 5 * MINUTE), ...by(device), at: ago(MINUTE) } });
+  const last = (over: Pick<EndedUpdate, "result" | "problem">, device: MockDevice = HERE): EndedUpdate => ({ run: run(device, 5 * MINUTE), offerId: OFFER, at: ago(MINUTE), ...over });
+  const failed = (problem: UpdateProblem, needsComputer?: NeedsComputer, device?: MockDevice): UpdateSeed => ({ ...idle, look: lookedLong, offer: offer(1, needsComputer && { needsComputer }), last: last({ result: "failed", problem }, device) });
   switch (name) {
     case "current":
       return looked;
@@ -323,12 +356,12 @@ export function updateOf(name: UpdateName, now: Date, other: { readonly clientId
       return { ...idle, look, finds: offer() };
     case "offer":
       return { ...looked, offer: offer() };
-    case "offerThree":
-      return { ...looked, offer: offer(3) };
+    case "offerFive":
+      return { ...looked, offer: offer(5) };
     case "offerMore":
-      return { ...looked, offer: offer(3, { moreChanges: 4 }) };
+      return { ...looked, offer: offer(5, { moreChanges: 4 }) };
     case "offerOneMore":
-      return { ...looked, offer: offer(3, { moreChanges: 1 }) };
+      return { ...looked, offer: offer(5, { moreChanges: 1 }) };
     case "offerInternal":
       return { ...looked, offer: offer(0) };
     case "offerSameDay":
@@ -339,12 +372,18 @@ export function updateOf(name: UpdateName, now: Date, other: { readonly clientId
       return going("fetching");
     case "building":
       return going("building");
+    case "leaving":
+      return going("leaving");
+    case "left":
+      return left(HERE);
+    case "leftElsewhere":
+      return left(other);
     case "changing":
     case "changingAway":
       return going("changing");
     case "late":
     case "lateAway":
-      return going("changing", 13 * MINUTE);
+      return going("changing", HERE, 13 * MINUTE);
     case "unknownPhase":
       return going({ raw: "x-checking" });
     case "failedNoRoom":
@@ -358,27 +397,35 @@ export function updateOf(name: UpdateName, now: Date, other: { readonly clientId
     case "failedUnknown":
       return failed({ raw: "x-heat" });
     case "failedThreeTimes":
-      return failed("cannotBuild", { needsComputer: true });
+      return failed("cannotBuild", "failedThreeTimes");
+    case "failedElsewhere":
+      return failed("noRoom", undefined, other);
     case "historyChanged":
-      return failed("historyChanged", { needsComputer: true });
+      return failed("historyChanged", "historyChanged");
+    case "historyFound":
+      return { ...looked, offer: offer(1, { needsComputer: "historyChanged" }) };
     case "wentBack":
-      return { ...idle, look: lookedLong, offer: offer(1, { needsComputer: true }), last: { offerId: OFFER, result: "wentBack", at: ago(MINUTE) } };
+      return { ...idle, look: lookedLong, offer: offer(), last: last({ result: "wentBack" }) };
     case "endedUnknown":
-      return { ...idle, look: lookedLong, last: { offerId: OFFER, result: { raw: "x-half" }, at: ago(MINUTE) } };
+      return { ...idle, look: lookedLong, last: last({ result: { raw: "x-half" } }) };
     case "computer":
-      return { ...looked, offer: offer(1, { needsComputer: true }) };
+      return { ...looked, offer: offer(1, { needsComputer: "needsAnswer" }) };
+    case "computerUnknown":
+      return { ...looked, offer: offer(1, { needsComputer: { raw: "x-license" } }) };
     case "otherBuilding":
-      return { ...going("building"), notices: [notice(other)] };
+      return { ...going("building", other), notices: [notice(other)] };
     case "otherLong":
-      return { ...going("building"), notices: [notice(LONG_DEVICE)] };
+      return { ...going("building", LONG_DEVICE), notices: [notice(LONG_DEVICE)] };
     case "otherChanging":
-      return { ...going("changing"), notices: [notice(other)] };
+      return { ...going("changing", other), notices: [notice(other)] };
+    case "atComputer":
+      return going("building", null);
     case "notice":
       return { ...looked, notices: [notice(other)] };
     case "noticeLong":
       return { ...looked, notices: [notice(LONG_DEVICE)] };
     case "noticeBehind":
-      return { ...looked, notices: [notice({ clientId: ClientId("client-this-browser"), name: "Este navegador" }, 1), notice(TABLET, 2)] };
+      return { ...looked, notices: [notice(HERE, 1), notice(TABLET, 2)] };
     case "noUpdater":
       return { ...looked, offer: offer() };
   }

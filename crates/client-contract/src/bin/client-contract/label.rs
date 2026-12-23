@@ -18,10 +18,10 @@ use client_contract::{
     BotTrouble, Channel, Cheek, Command, CommandEnvelope, CommandRejection, ComputerState,
     Decision, Device, DeviceLinkEnding, DeviceWay, EntryRefusal, EntryRefused, Event,
     EventEnvelope, Eyes, FailureReason, FolderChoice, FolderEntry, FolderProblem, FolderState,
-    Look, Message, MessageState, Mouth, Publishes, Refusal, RemovedBot, RemovedBotNotice, Reply,
-    ReplyEnvelope, RequestAnswer, RequestDetail, RequestKind, RequestReply, RequestSummary,
-    Resolution, Shape, Strength, SuspendReason, TaskState, Temperament, Update, UpdatePhase,
-    UpdateProblem, UpdateResult,
+    Look, Message, MessageState, Mouth, NeedsComputer, Publishes, Refusal, RemovedBot,
+    RemovedBotNotice, Reply, ReplyEnvelope, RequestAnswer, RequestDetail, RequestKind,
+    RequestReply, RequestSummary, Resolution, Shape, Strength, SuspendReason, TaskState,
+    Temperament, Update, UpdatePhase, UpdateProblem, UpdateResult,
 };
 use serde_json::{Map, Value};
 
@@ -87,7 +87,6 @@ pub fn command(envelope: &CommandEnvelope) -> String {
         Command::StartUpdate(_) => "startUpdate".into(),
         Command::LeaveUpdate(_) => "leaveUpdate".into(),
         Command::DismissUpdateNotice(_) => "dismissUpdateNotice".into(),
-        Command::ReadUpdateNotices(_) => "readUpdateNotices".into(),
         Command::Unknown(raw) => unknown(raw, "type"),
     }
 }
@@ -214,7 +213,6 @@ pub fn reply(envelope: &ReplyEnvelope) -> String {
         }
         Reply::ChannelMade(_) => "channelMade".into(),
         Reply::SpaceMade(_) => "spaceMade".into(),
-        Reply::UpdateNoticesRead(_) => "updateNoticesRead".into(),
         Reply::Unknown(raw) => unknown(raw, "type"),
     }
 }
@@ -391,10 +389,22 @@ fn update(update: &Update) -> String {
         UpdatePhase::Looking => "looking".into(),
         UpdatePhase::Fetching => "fetching".into(),
         UpdatePhase::Building => "building".into(),
+        UpdatePhase::Leaving => "leaving".into(),
         UpdatePhase::Changing => "changing".into(),
         UpdatePhase::Unknown(value) => format!("?{}", value.as_str()),
     };
     let mut words = vec!["update".into(), phase];
+    let offer = update.offer.as_ref();
+    words.extend(
+        offer
+            .and_then(|o| o.needs_computer.as_ref())
+            .map(|why| match why {
+                NeedsComputer::FailedThreeTimes => "failedThreeTimes".into(),
+                NeedsComputer::NeedsAnswer => "needsAnswer".into(),
+                NeedsComputer::HistoryChanged => "historyChanged".into(),
+                NeedsComputer::Unknown(value) => format!("?{}", value.as_str()),
+            }),
+    );
     if let Some(last) = &update.last {
         words.push(match &last.result {
             UpdateResult::Updated => "updated".into(),

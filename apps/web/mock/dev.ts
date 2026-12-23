@@ -129,7 +129,7 @@ export function mockService(params: URLSearchParams, { key, kept }: BrowserKey):
   const updateName = params.get("update");
   const update = updateSeed(updateName, me);
   const pace = params.has("pace") ? Number(params.get("pace")) : null;
-  const service = new MockService({ ...seed, away, devices }, { address, onRemoved: () => door.leave("deviceRemoved"), ...(version === undefined ? {} : { version }), ...(abilities === undefined ? {} : { abilities }), ...(lasts === null ? {} : { linkLastsMs: Number(lasts) * 1000 }), ...(update && { update }), ...(pace !== null && { updatePace: { looking: pace, fetching: pace, building: pace, changing: pace } }) });
+  const service = new MockService({ ...seed, away, devices }, { address, onRemoved: () => door.leave("deviceRemoved"), ...(version === undefined ? {} : { version }), ...(abilities === undefined ? {} : { abilities }), ...(lasts === null ? {} : { linkLastsMs: Number(lasts) * 1000 }), ...(update && { update }), ...(pace !== null && { updatePace: { looking: pace, fetching: pace, building: pace, leaving: pace, changing: pace } }) });
   if (update !== null) keepVersion(service, update);
   const refuse = params.get("refuse");
   // A busy service stays busy past the client's own tries.

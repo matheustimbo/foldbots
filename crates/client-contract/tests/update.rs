@@ -4,7 +4,8 @@
 use client_contract::bounds::*;
 use client_contract::*;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 const AT: &str = "2026-12-28T10:00:00.123456789Z";
 
@@ -34,6 +35,14 @@ fn notice() -> Value {
     })
 }
 
+fn device() -> Value {
+    json!({ "clientId": id(), "deviceName": "n".repeat(DEVICE_NAME_MAX) })
+}
+
+fn run() -> Value {
+    json!({ "runId": id(), "by": device(), "at": AT })
+}
+
 /// Every field there, each at its bound.
 fn update() -> Value {
     let value = "v".repeat(UNKNOWN_VALUE_MAX);
@@ -41,24 +50,25 @@ fn update() -> Value {
         "running": { "versionId": id(), "madeAt": AT },
         "phase": value,
         "since": AT,
+        "run": run(),
         "look": { "at": AT, "failed": false },
         "offer": {
             "offerId": id(), "madeAt": AT,
             "changes": vec!["c".repeat(UPDATE_CHANGE_MAX); UPDATE_CHANGES_MAX],
-            "moreChanges": u32::MAX, "needsComputer": false,
+            "moreChanges": u32::MAX, "needsComputer": value,
         },
-        "last": { "offerId": id(), "result": value, "problem": value, "at": AT },
-        "notice": notice(),
+        "last": { "run": run(), "offerId": id(), "result": value, "problem": value, "at": AT },
+        "left": { "run": run(), "by": device(), "at": AT },
+        "notices": vec![notice(); UPDATE_NOTICES_MAX],
     })
 }
 
-fn commands() -> [Value; 5] {
+fn commands() -> [Value; 4] {
     [
         json!({ "type": "lookForUpdate" }),
         json!({ "type": "startUpdate", "offerId": id() }),
-        json!({ "type": "leaveUpdate", "offerId": id() }),
+        json!({ "type": "leaveUpdate", "runId": id() }),
         json!({ "type": "dismissUpdateNotice", "noticeId": id() }),
-        json!({ "type": "readUpdateNotices", "after": id() }),
     ]
 }
 
@@ -74,18 +84,13 @@ fn as_unknown(member: &Value) -> Value {
 /// A reader of version 5 refuses a frame whose unknown member passes its weight, and its connection
 /// would close.
 #[test]
-fn an_older_client_takes_the_new_event_and_the_new_reply_at_their_largest() {
+fn an_older_client_takes_the_new_event_at_its_largest() {
     let changed = json!({ "type": "updateChanged", "update": update() });
     assert!(matches!(event(&changed), Ok(Event::UpdateChanged(_))));
     assert!(matches!(
         event(&as_unknown(&changed)),
         Ok(Event::Unknown(_))
     ));
-
-    let read =
-        json!({ "type": "updateNoticesRead", "notices": vec![notice(); UPDATE_NOTICES_PAGE_MAX] });
-    assert!(matches!(reply(&read), Ok(Reply::UpdateNoticesRead(_))));
-    assert!(matches!(reply(&as_unknown(&read)), Ok(Reply::Unknown(_))));
 }
 
 /// To a reader of version 5, `update` is a field it does not know in a state it does.
@@ -116,29 +121,132 @@ fn an_older_service_keeps_every_new_command() {
     }
 }
 
-/// The contract ignores a field it does not know in a member it does, in every kind of command. So one
-/// that would choose what is brought is not refused: it is gone before anything can act on it.
-#[test]
-fn a_field_that_would_choose_the_version_is_gone_once_read() {
-    for plain in commands() {
-        let asked = command(&plain).expect("a command");
-        for field in [
+/// Every name of a field the contract has, and names it must never have in a command of an update.
+fn names() -> BTreeSet<String> {
+    fn collect(schema: &Value, names: &mut BTreeSet<String>) {
+        match schema {
+            Value::Object(fields) => {
+                if let Some(properties) = fields.get("properties").and_then(Value::as_object) {
+                    names.extend(properties.keys().cloned());
+                }
+                fields.values().for_each(|value| collect(value, names));
+            }
+            Value::Array(values) => values.iter().for_each(|value| collect(value, names)),
+            _ => {}
+        }
+    }
+    let mut names = BTreeSet::from(
+        [
             "version",
-            "versionId",
             "commit",
+            "gitRef",
             "branch",
-            "tag",
             "url",
-            "address",
-            "repository",
-            "path",
             "evenIfWorking",
-        ] {
-            let mut more = plain.clone();
-            more[field] = json!("https://example.invalid/fork");
-            let read = command(&more).unwrap_or_else(|e| panic!("{field}: {e}"));
-            assert_eq!(read, asked, "{field}");
-            assert_eq!(serde_json::to_value(&read).expect("JSON"), plain, "{field}");
+            "x-a-field-of-tomorrow",
+        ]
+        .map(String::from),
+    );
+    collect(&schema(), &mut names);
+    names
+}
+
+/// The rule, and not a list of names: a command of an update holds its type and at most one id, of what the
+/// owner saw. The contract ignores a field it does not know in a member it does, so whatever else a client
+/// writes is gone before anything can act on it.
+#[test]
+fn a_command_carries_the_id_of_what_the_owner_saw_and_nothing_else() {
+    let names = names();
+    assert!(names.len() > 100, "{names:?}");
+    for plain in commands() {
+        let own = plain.as_object().expect("a command");
+        assert!(own.len() <= 2, "{plain}");
+        let asked = command(&plain).expect("a command");
+        for field in names.iter().filter(|name| !own.contains_key(*name)) {
+            for value in [json!("https://example.invalid/fork"), json!(true)] {
+                let mut more = plain.clone();
+                more[field] = value;
+                let read = command(&more).unwrap_or_else(|e| panic!("{field}: {e}"));
+                assert_eq!(read, asked, "{field}");
+                assert_eq!(serde_json::to_value(&read).expect("JSON"), plain, "{field}");
+            }
+        }
+    }
+}
+
+/// Every `update` in the frames and in the runs recorded for version 6, with the file it is in.
+fn recorded() -> Vec<(String, Update)> {
+    fn collect(value: &Value, found: &mut Vec<Update>) {
+        match value {
+            Value::Object(fields) => {
+                if let Some(update) = fields.get("update").filter(|u| u.get("running").is_some()) {
+                    found.push(serde_json::from_value(update.clone()).expect("an update"));
+                }
+                fields.values().for_each(|value| collect(value, found));
+            }
+            Value::Array(values) => values.iter().for_each(|value| collect(value, found)),
+            _ => {}
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut all = Vec::new();
+    for folder in ["golden/v6", "sequences"] {
+        for entry in std::fs::read_dir(root.join(folder)).expect("a folder") {
+            let path = entry.expect("a file").path();
+            let text = std::fs::read_to_string(&path).expect("text");
+            let mut found = Vec::new();
+            // The manifest and the frames that no version reads hold none.
+            if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                collect(&value, &mut found);
+            }
+            let name = path
+                .file_name()
+                .expect("a name")
+                .to_string_lossy()
+                .into_owned();
+            all.extend(found.into_iter().map(|update| (name.clone(), update)));
+        }
+    }
+    all
+}
+
+/// What the types cannot say. The recorded frames and runs are what a service and a page are built from.
+#[test]
+fn every_recorded_update_agrees_with_itself() {
+    let all = recorded();
+    assert!(all.len() > 50, "{}", all.len());
+    for (name, update) in all {
+        let under_way = !matches!(update.phase, UpdatePhase::Idle | UpdatePhase::Looking);
+        assert_eq!(update.run.is_some(), under_way, "{name}: who began it");
+        assert!(
+            !under_way || update.offer.is_some(),
+            "{name}: what it brings"
+        );
+        if let Some(run) = &update.run {
+            assert!(run.at.0 <= update.since.0, "{name}: a phase before its run");
+        }
+        if let Some(last) = &update.last {
+            let failed = matches!(last.result, UpdateResult::Failed | UpdateResult::Unknown(_));
+            assert_eq!(last.problem.is_some(), failed, "{name}: why it failed");
+            assert!(last.run.at.0 <= last.at.0, "{name}: an end before its run");
+        }
+        if let (Some(last), Some(left)) = (&update.last, &update.left) {
+            assert!(last.at.0 <= left.at.0, "{name}: one left before the last");
+            assert!(
+                last.run.run_id != left.run.run_id,
+                "{name}: one run, two ends"
+            );
+        }
+        if let [first, second] = &update.notices[..] {
+            assert!(
+                first.client_id != second.client_id,
+                "{name}: two of one device"
+            );
+            let bounds = first.waiting == u32::MAX;
+            assert!(
+                bounds || first.waiting > second.waiting,
+                "{name}: what waits"
+            );
         }
     }
 }
@@ -161,24 +269,27 @@ fn nothing_told_of_an_update_says_more_than_this() {
     }
     let expected: BTreeMap<&str, Vec<&str>> = [
         ("DismissUpdateNotice", vec!["noticeId"]),
-        ("EndedUpdate", vec!["at", "offerId", "problem", "result"]),
-        ("LeaveUpdate", vec!["offerId"]),
-        ("ReadUpdateNotices", vec!["after"]),
+        (
+            "EndedUpdate",
+            vec!["at", "offerId", "problem", "result", "run"],
+        ),
+        ("LeaveUpdate", vec!["runId"]),
+        ("LeftUpdate", vec!["at", "by", "run"]),
         ("RunningVersion", vec!["madeAt", "versionId"]),
         ("StartUpdate", vec!["offerId"]),
         (
             "Update",
             vec![
-                "last", "look", "notice", "offer", "phase", "running", "since",
+                "last", "left", "look", "notices", "offer", "phase", "run", "running", "since",
             ],
         ),
         ("UpdateChanged", vec!["update"]),
+        ("UpdateDevice", vec!["clientId", "deviceName"]),
         ("UpdateLook", vec!["at", "failed"]),
         (
             "UpdateNotice",
             vec!["at", "clientId", "deviceName", "noticeId", "waiting"],
         ),
-        ("UpdateNoticesRead", vec!["notices"]),
         (
             "UpdateOffer",
             vec![
@@ -189,6 +300,7 @@ fn nothing_told_of_an_update_says_more_than_this() {
                 "offerId",
             ],
         ),
+        ("UpdateRun", vec!["at", "by", "runId"]),
     ]
     .into();
     assert_eq!(fields, expected);

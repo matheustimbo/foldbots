@@ -1848,25 +1848,6 @@
         "lengthBounds"
       ]
     },
-    "cmd_read_update_notices": {
-      "envelope": "command",
-      "label": "readUpdateNotices",
-      "cases": [
-        "absent"
-      ]
-    },
-    "cmd_read_update_notices_after": {
-      "envelope": "command",
-      "label": "readUpdateNotices",
-      "cases": []
-    },
-    "cmd_read_update_notices_bounds": {
-      "envelope": "command",
-      "label": "readUpdateNotices",
-      "cases": [
-        "lengthBounds"
-      ]
-    },
     "evt_update_looking": {
       "envelope": "event",
       "label": "updateChanged update looking",
@@ -1956,17 +1937,60 @@
     },
     "evt_update_failed_history_changed": {
       "envelope": "event",
-      "label": "updateChanged update idle failed historyChanged",
+      "label": "updateChanged update idle historyChanged failed historyChanged",
       "cases": [
         "enum"
       ]
     },
     "evt_update_failed_needs_computer": {
       "envelope": "event",
-      "label": "updateChanged update idle failed needsComputer",
+      "label": "updateChanged update idle needsAnswer failed needsComputer",
       "cases": [
         "enum"
       ]
+    },
+    "evt_update_failed_three_times": {
+      "envelope": "event",
+      "label": "updateChanged update idle failedThreeTimes failed cannotBuild",
+      "cases": [
+        "enum"
+      ]
+    },
+    "evt_update_offered_history_changed": {
+      "envelope": "event",
+      "label": "updateChanged update idle historyChanged",
+      "cases": []
+    },
+    "evt_update_begun_at_the_computer": {
+      "envelope": "event",
+      "label": "updateChanged update fetching",
+      "cases": [
+        "absent"
+      ]
+    },
+    "evt_update_leaving": {
+      "envelope": "event",
+      "label": "updateChanged update leaving",
+      "cases": [
+        "enum"
+      ]
+    },
+    "evt_update_left": {
+      "envelope": "event",
+      "label": "updateChanged update idle failed networkLost",
+      "cases": []
+    },
+    "evt_update_left_at_the_computer": {
+      "envelope": "event",
+      "label": "updateChanged update idle failed networkLost",
+      "cases": [
+        "absent"
+      ]
+    },
+    "evt_update_two_notices": {
+      "envelope": "event",
+      "label": "updateChanged update idle",
+      "cases": []
     },
     "evt_update_went_back": {
       "envelope": "event",
@@ -1978,14 +2002,14 @@
     },
     "evt_update_unknown_values": {
       "envelope": "event",
-      "label": "updateChanged update ?x-unknown-phase ?x-unknown-result ?x-unknown-problem",
+      "label": "updateChanged update ?x-unknown-phase ?x-unknown-reason ?x-unknown-result ?x-unknown-problem",
       "cases": [
         "unknownEnumValue"
       ]
     },
     "evt_update_bounds": {
       "envelope": "event",
-      "label": "updateChanged update ?x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ?x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ?x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "label": "updateChanged update ?x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ?x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ?x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ?x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
       "cases": [
         "lengthBounds",
         "integerBounds",
@@ -2008,25 +2032,7 @@
     },
     "rpl_state_read_update_bounds": {
       "envelope": "reply",
-      "label": "stateRead away - reachable updates update ?x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ?x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ?x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-      "cases": [
-        "lengthBounds",
-        "integerBounds"
-      ]
-    },
-    "rpl_update_notices_read": {
-      "envelope": "reply",
-      "label": "updateNoticesRead",
-      "cases": []
-    },
-    "rpl_update_notices_read_none": {
-      "envelope": "reply",
-      "label": "updateNoticesRead",
-      "cases": []
-    },
-    "rpl_update_notices_read_bounds": {
-      "envelope": "reply",
-      "label": "updateNoticesRead",
+      "label": "stateRead away - reachable updates update ?x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ?x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ?x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ?x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
       "cases": [
         "lengthBounds",
         "integerBounds"

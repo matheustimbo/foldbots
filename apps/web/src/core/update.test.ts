@@ -1,14 +1,14 @@
 // Updates: what the owner is told and can ask for, and the client against the mock service of version 6.
-import { Timestamp, UpdateNoticeId, UpdateOfferId, decodeAbility, decodeBotActivity, decodeUpdate, type Bot, type UpdateNotice } from "@foldbots/client-contract";
+import { Timestamp, UpdateNoticeId, UpdateRunId, decodeAbility, decodeBotActivity, decodeUpdate, type Bot } from "@foldbots/client-contract";
 import { afterEach, describe, expect, it } from "vitest";
 import cases from "../../../../crates/client-contract/cases.json" with { type: "json" };
 import { Clock } from "../../mock/clock.ts";
 import { scenario } from "../../mock/scenario.ts";
-import { MockService, THIS_CLIENT, type MockOptions } from "../../mock/service.ts";
-import { ELSEWHERE, NEWER, OFFER, RUNNING, TABLET, updateOf, type UpdateName, type UpdateSeed } from "../../mock/update.ts";
+import { MockService, type MockOptions } from "../../mock/service.ts";
+import { ELSEWHERE, HERE, NEWER, OFFER, RUNNING, TABLET, updateOf, type UpdateName, type UpdateSeed } from "../../mock/update.ts";
 import { FoldClient, RECONNECT_MAX_MS, type ClientOptions } from "./client.ts";
 import { awaitsAnswer, initialState, type ClientState } from "./model.ts";
-import { CHANGE_LATE_MS, LOOK_AGAIN_MS, START_LASTS_MS, atWork, canUpdate, hasNewPage, isChanging, noUpdate, ofOther, ownEnd, runOf, shownNotice, updatePresses, updateView, withUpdate } from "./update.ts";
+import { CHANGE_LATE_MS, LOOK_AGAIN_MS, START_LASTS_MS, atWork, canUpdate, hasNewPage, isChanging, noUpdate, noticesBehind, ownEnd, shownNotice, updatePresses, updateView, whoOf, withUpdate } from "./update.ts";
 
 const NOW = new Date("2026-12-28T14:20:00Z");
 const running = new Set<FoldClient>();
@@ -34,11 +34,16 @@ async function open(of: UpdateName | UpdateSeed, options: MockOptions & { readon
     service.dropConnections();
     await clock.settle();
   };
+  /** Leaves the update under way, as the button does. */
+  const leaves = () => {
+    const runId = client.getState().update.now?.run?.runId;
+    if (runId !== undefined) client.leaveUpdate(runId);
+  };
   const back = async (wait = 2 * RECONNECT_MAX_MS) => {
     service.refuseConnections(false);
     await clock.advance(wait);
   };
-  return { clock, service, updater, client, view, cut, back, state: () => client.getState(), looks: () => service.received("lookForUpdate").length };
+  return { clock, service, updater, client, view, cut, back, leaves, state: () => client.getState(), looks: () => service.received("lookForUpdate").length };
 }
 
 describe("the contract's own cases", () => {
@@ -51,7 +56,7 @@ describe("the contract's own cases", () => {
 
   it.each(cases.botsAtWork)("$about", ({ activities, then }) => {
     const { working, waiting } = atWork(activities.map((a) => ({ activity: decodeBotActivity(a) }) as Bot));
-    expect(working.length + waiting.length).toBe(then);
+    expect({ working: working.length, waiting: waiting.length }).toEqual(then);
   });
 });
 
@@ -64,10 +69,9 @@ describe("a service that does not update from the app", () => {
   ])("%s gets no command of updates", async (_, options) => {
     const { client, clock, service, state } = await open("offer", options);
     client.showUpdate();
-    client.showUpdateNotices();
     client.lookForUpdate();
     client.startUpdate(OFFER);
-    client.leaveUpdate();
+    client.leaveUpdate(UpdateRunId("update_run_1"));
     client.dismissUpdateNotice(UpdateNoticeId("update_notice_1"));
     await clock.advance(LOOK_AGAIN_MS);
     expect(canUpdate(state())).toBe(false);
@@ -181,7 +185,7 @@ describe("an update", () => {
     expect(state().status).toBe("live");
     expect(isChanging(state())).toBe(false);
     expect(hasNewPage(state().update)).toBe(true);
-    expect(ownEnd(state().update)).toBeNull();
+    expect(ownEnd(state())).toBeNull();
   });
 
   it("is not said to change when the connection is lost before the service said so", async () => {
@@ -215,7 +219,7 @@ describe("an update", () => {
     service.hold("startUpdate");
     client.startUpdate(OFFER);
     await clock.settle();
-    updater.offer({ offerId: NEWER, madeAt: Timestamp("2026-12-28T14:19:00Z"), changes: [], moreChanges: 0, needsComputer: false });
+    updater.offer({ offerId: NEWER, madeAt: Timestamp("2026-12-28T14:19:00Z"), changes: [], moreChanges: 0 });
     service.letGo();
     await clock.settle();
     expect(state().update.asked).toMatchObject({ status: "failed", refusal: "offerGone" });
@@ -235,8 +239,7 @@ describe("an update", () => {
     await clock.settle();
     expect(state().update.asked).toMatchObject({ refusal: "updateOpen" });
     expect(view()).toEqual({ is: "preparing", step: 1 });
-    expect(runOf(state())?.by ?? null).toBe("Notebook");
-    expect(state().update.started).toBeNull();
+    expect(whoOf(state().update.now?.run?.by, state().clientId)).toEqual({ device: "Notebook" });
   });
 
   it("whose start lost its answer is not started twice, and goes again on the next connection", async () => {
@@ -267,9 +270,9 @@ describe("an update", () => {
   });
 
   it("is not asked for again of a service that came back older", async () => {
-    const { client, clock, service, cut, state } = await open("building");
+    const { clock, service, cut, state, leaves } = await open("building");
     service.hold("leaveUpdate");
-    client.leaveUpdate();
+    leaves();
     await clock.settle();
     await cut();
     const older = new MockService(scenario("ordinary", NOW), { schedule: () => {}, version: 5 });
@@ -281,36 +284,78 @@ describe("an update", () => {
     expect(state().update.now).toBeNull();
   });
 
-  it("is left with one press, and says so until the page closes", async () => {
-    const { client, clock, service, view } = await open("building");
+  it("is left with one press, and says so until the owner goes on or the page closes", async () => {
+    const { client, clock, service, updater, view, leaves, looks } = await open("building");
     const close = client.showUpdate();
     service.hold("leaveUpdate");
-    client.leaveUpdate();
+    leaves();
     await clock.settle();
-    expect(view()).toEqual({ is: "leaving" });
+    expect(view()).toEqual({ is: "leaving" }); // from the press on
     service.letGo();
     await clock.settle();
-    expect(view()).toEqual({ is: "left" });
-    close();
+    expect(view()).toEqual({ is: "leaving" });
+    updater.next();
+    await clock.settle();
+    expect(view()).toMatchObject({ is: "left", left: { by: { clientId: HERE.clientId } } });
+    client.passLeft();
     expect(view()).toMatchObject({ is: "offer" });
+    expect(looks()).toBe(0);
+    close();
+    client.showUpdate();
+    await clock.settle();
+    expect(looks()).toBe(1);
+  });
+
+  it("that is left on another device, or at the computer, is told of here with who left it", async () => {
+    for (const [device, who] of [[TABLET, { device: "Tablet da cozinha" }], [null, "computer"]] as const) {
+      const { client, clock, updater, view, state } = await open("building");
+      client.showUpdate();
+      updater.leave(device);
+      await clock.settle();
+      expect(view()).toEqual({ is: "leaving" });
+      updater.next();
+      await clock.settle();
+      expect(view()).toMatchObject({ is: "left" });
+      expect(whoOf(state().update.now?.left?.by, state().clientId)).toEqual(who);
+    }
+  });
+
+  it("that was left is still told of to who opens the page after, before any look", async () => {
+    let kept: readonly UpdateRunId[] = [];
+    const options = { client: { update: { arrived: false, read: () => kept, write: (seen: readonly UpdateRunId[]) => void (kept = seen) } } };
+    const { client, clock, view, looks } = await open("leftElsewhere", options);
+    const close = client.showUpdate();
+    await clock.settle();
+    expect([looks(), view()?.is]).toEqual([0, "left"]);
+    close();
+    client.showUpdate();
+    await clock.settle();
+    expect([looks(), view()?.is]).toEqual([1, "looking"]);
+    // A page loaded again knows that the owner saw it.
+    const again = await open("leftElsewhere", options);
+    again.client.showUpdate();
+    await again.clock.settle();
+    expect(again.looks()).toBe(1);
   });
 
   it("goes on being left when the connection is lost meanwhile", async () => {
-    const { client, clock, service, view, back } = await open("building");
+    const { client, clock, service, updater, view, back, leaves } = await open("building");
     client.showUpdate();
     service.loseNextReply("leaveUpdate");
-    client.leaveUpdate();
+    leaves();
     await clock.settle();
     await back(1_000);
     expect(service.received("leaveUpdate")).toHaveLength(2);
     expect(client.getState().update.asked).toMatchObject({ status: "accepted" });
-    expect(view()).toEqual({ is: "left" });
+    updater.next();
+    await clock.settle();
+    expect(view()).toMatchObject({ is: "left" });
   });
 
   it("is not left once the version changes", async () => {
-    const { client, clock, service, updater, state, view } = await open("building");
+    const { clock, service, updater, state, view, leaves } = await open("building");
     service.hold("leaveUpdate");
-    client.leaveUpdate();
+    leaves();
     await clock.settle();
     service.refuseNext("updateChanging", "leaveUpdate");
     service.letGo();
@@ -319,6 +364,42 @@ describe("an update", () => {
     updater.next();
     await clock.settle();
     expect(view()).toMatchObject({ is: "changing" });
+  });
+
+  it("is left by its run, so a press meant for one before leaves nothing", async () => {
+    const { client, clock, service, updater, state, view } = await open("building");
+    const before = state().update.now?.run?.runId ?? UpdateRunId("");
+    updater.fail("cannotBuild");
+    updater.start(HERE);
+    await clock.settle();
+    client.leaveUpdate(before);
+    await clock.settle();
+    expect(service.received("leaveUpdate")).toEqual([]);
+    expect(view()).toEqual({ is: "preparing", step: 1 });
+    // One that was on its way is no leaving of the new one either.
+    client.leaveUpdate(state().update.now?.run?.runId ?? before);
+    await clock.settle();
+    updater.next();
+    updater.start(HERE);
+    await clock.settle();
+    expect(view()).toEqual({ is: "preparing", step: 1 });
+  });
+
+  it("that was left hides neither the failure before it nor that this device did not read it", async () => {
+    const { client, clock, updater, view, state } = await open("failedNoRoom");
+    updater.start(TABLET);
+    updater.leave(TABLET);
+    updater.next();
+    await clock.settle();
+    expect(ownEnd(state())).toBe("failed");
+    client.showUpdate();
+    await clock.settle();
+    expect(view()).toMatchObject({ is: "left" });
+    expect(ownEnd(state())).toBe("failed"); // not on screen yet
+    client.passLeft();
+    await clock.settle();
+    expect(view()).toEqual({ is: "failed", problem: "noRoom" });
+    expect(ownEnd(state())).toBeNull();
   });
 
   it("that failed says why, also after a look, until the owner goes on", async () => {
@@ -338,7 +419,7 @@ describe("an update", () => {
     updater.next();
     await clock.settle();
     expect(view()).toEqual({ is: "failed", problem: "noRoom" });
-    expect(ownEnd(state().update)).toBeNull(); // the owner saw it here
+    expect(ownEnd(state())).toBeNull(); // the owner saw it here
   });
 
   it("that failed three times is brought at the computer", async () => {
@@ -353,12 +434,28 @@ describe("an update", () => {
     expect(view()).toEqual({ is: "failedThreeTimes" });
   });
 
+  it("that asks something at the computer is brought there from then on", async () => {
+    const { client, clock, updater, view, state } = await open("offer");
+    client.startUpdate(OFFER);
+    await clock.settle();
+    updater.fail("needsComputer");
+    await clock.settle();
+    expect(state().update.now?.offer?.needsComputer).toBe("needsAnswer");
+    expect(view()).toMatchObject({ is: "needsComputer", offer: { offerId: OFFER } });
+    client.startUpdate(OFFER);
+    expect(state().update.asked).toMatchObject({ status: "accepted" }); // the first one, and no other
+  });
+
   it.each<[UpdateName, object]>([
     ["failedUnknown", { is: "failed", problem: { raw: "x-heat" } }],
     ["historyChanged", { is: "historyChanged" }],
+    ["historyFound", { is: "historyChanged" }],
+    ["failedThreeTimes", { is: "failedThreeTimes" }],
+    ["leaving", { is: "leaving" }],
     ["wentBack", { is: "wentBack" }],
     ["endedUnknown", { is: "ended" }],
     ["computer", { is: "needsComputer" }],
+    ["computerUnknown", { is: "needsComputer" }],
     ["unknownPhase", { is: "underWay" }],
     ["neverLooked", { is: "neverLooked" }],
     ["noAnswer", { is: "lookFailed", computer: false }],
@@ -374,39 +471,69 @@ describe("an update", () => {
     await clock.settle();
     updater.next();
     await clock.settle();
-    expect(view()).toMatchObject({ is: "needsComputer" });
+    expect(view()).toMatchObject({ is: "offer" }); // once is not three times
   });
 });
 
 describe("how the owner's own update ended", () => {
-  const kept = (started: UpdateOfferId | null = null) => {
-    const store = { started };
-    return { store, client: { update: { arrived: false, read: () => store.started, write: (s: UpdateOfferId | null) => void (store.started = s) } } };
+  const kept = (...seen: readonly UpdateRunId[]) => {
+    const store = { seen };
+    return { store, client: { update: { arrived: false, read: () => store.seen, write: (runs: readonly UpdateRunId[]) => void (store.seen = runs) } } };
   };
+  const SEED_RUN = UpdateRunId("update_run_seed");
 
-  it("is known to the device that began it, also after its page loaded again, and to no other", async () => {
-    const mine = kept();
-    const { client, clock, updater, state } = await open("offer", { client: mine.client });
+  it("is known to the device that began it, also after its page loaded again, until it was read, and to no other", async () => {
+    const { client, clock, updater, state } = await open("offer");
     client.startUpdate(OFFER);
     await clock.settle();
     updater.fail("noRoom");
     await clock.settle();
-    expect(ownEnd(state().update)).toBe("failed");
-    expect(mine.store.started).toBe(OFFER);
-    const again = await open("failedNoRoom", { client: kept(OFFER).client });
-    expect(ownEnd(again.state().update)).toBe("failed");
-    const other = await open("failedNoRoom");
-    expect(ownEnd(other.state().update)).toBeNull();
+    expect(ownEnd(state())).toBe("failed");
+    expect(ownEnd((await open("failedNoRoom")).state())).toBe("failed");
+    expect(ownEnd((await open("failedNoRoom", { client: kept(SEED_RUN).client })).state())).toBeNull();
+    expect(ownEnd((await open("failedNoRoom", { client: kept(UpdateRunId("update_run_before")).client })).state())).toBe("failed");
+    expect(ownEnd((await open("failedElsewhere")).state())).toBeNull();
+  });
+
+  it("is not hidden either from a device that did not begin it, by the look that opening the page makes", async () => {
+    const seed = updateOf("wentBack", NOW);
+    const mine = kept();
+    const { client, clock, view, looks, state } = await open({ ...seed, ...(seed.last && { last: { ...seed.last, run: { ...seed.last.run, by: { clientId: ELSEWHERE.clientId, deviceName: "Notebook" } } } }) }, { client: mine.client });
+    expect(ownEnd(state())).toBeNull();
+    const close = client.showUpdate();
+    await clock.settle();
+    expect([looks(), view()?.is, mine.store.seen]).toEqual([0, "wentBack", [SEED_RUN]]);
+    close();
+    client.showUpdate();
+    await clock.settle();
+    expect(looks()).toBe(1);
+  });
+
+  it("is on the page that says why, also when another device looked meanwhile", async () => {
+    const { client, clock, updater, state, view } = await open("wentBack");
+    updater.look();
+    updater.next();
+    await clock.settle();
+    expect(ownEnd(state())).toBe("wentBack");
+    client.showUpdate();
+    await clock.settle();
+    expect(view()).toEqual({ is: "wentBack" });
+    await clock.advance(LOOK_AGAIN_MS);
+    client.lookForUpdate();
+    await clock.settle();
+    updater.next();
+    await clock.settle();
+    expect(view()).toMatchObject({ is: "offer" });
   });
 
   it("is not taken off the page by the look that opening makes", async () => {
-    const mine = kept(OFFER);
+    const mine = kept();
     const { client, clock, view, looks } = await open("wentBack", { client: mine.client });
     const close = client.showUpdate();
     await clock.settle();
     expect(looks()).toBe(0);
     expect(view()).toEqual({ is: "wentBack" });
-    expect(mine.store.started).toBeNull();
+    expect(mine.store.seen).toEqual([SEED_RUN]);
     close();
     client.showUpdate();
     await clock.settle();
@@ -414,20 +541,19 @@ describe("how the owner's own update ended", () => {
   });
 
   it("is not taken off the page either when this build does not know how it ended", async () => {
-    const mine = kept(OFFER);
+    const mine = kept();
     const { client, clock, view, looks, state } = await open("endedUnknown", { client: mine.client });
-    expect(ownEnd(state().update)).toBeNull(); // and the app has no sentence for a strip
+    expect(ownEnd(state())).toBeNull(); // and the app has no sentence for a strip
     client.showUpdate();
     await clock.settle();
     expect([looks(), view()]).toEqual([0, { is: "ended" }]);
-    expect(mine.store.started).toBeNull();
+    expect(mine.store.seen).toEqual([SEED_RUN]);
   });
 
   it("needs no word when it went well: the page says which version it is of", async () => {
-    const mine = kept(OFFER);
-    const seed: UpdateSeed = { running: { versionId: RUNNING, madeAt: Timestamp("2026-12-28T12:00:00Z") }, phase: "idle", since: Timestamp("2026-12-28T14:00:00Z"), last: { offerId: OFFER, result: "updated", at: Timestamp("2026-12-28T14:00:00Z") } };
+    const mine = kept();
+    const seed: UpdateSeed = { running: { versionId: RUNNING, madeAt: Timestamp("2026-12-28T12:00:00Z") }, phase: "idle", since: Timestamp("2026-12-28T14:00:00Z"), last: { run: { runId: SEED_RUN, by: { clientId: HERE.clientId, deviceName: HERE.name }, at: Timestamp("2026-12-28T13:50:00Z") }, offerId: OFFER, result: "updated", at: Timestamp("2026-12-28T14:00:00Z") } };
     const { client, clock, view, looks, state } = await open(seed, { client: { update: { ...mine.client.update, arrived: true } } });
-    expect(mine.store.started).toBeNull();
     client.showUpdate();
     await clock.settle();
     expect(looks()).toBe(0);
@@ -438,71 +564,59 @@ describe("how the owner's own update ended", () => {
 });
 
 describe("the notices of updates", () => {
-  const notice = (client: { clientId: UpdateNotice["clientId"]; name: string }, n: number, minute = n) => ({ noticeId: UpdateNoticeId(`update_notice_${n}`), clientId: client.clientId, deviceName: client.name, at: Timestamp(`2026-12-28T13:0${minute}:00Z`), offerId: OFFER });
-  const ME = { clientId: THIS_CLIENT, name: "Este navegador" };
+  const notice = (of: typeof ELSEWHERE, n: number) => ({ noticeId: UpdateNoticeId(`update_notice_${n}`), clientId: of.clientId, deviceName: of.name, at: Timestamp(`2026-12-28T13:0${n}:00Z`), offerId: OFFER });
+  const shownTo = (state: ClientState) => shownNotice(state.update, state.clientId);
 
   it("of another device is dismissed by its id", async () => {
     const { client, clock, service, state } = await open("notice");
-    const shown = shownNotice(state());
-    expect(shown).toMatchObject({ own: false, notice: { deviceName: "Notebook" } });
+    const shown = shownTo(state());
+    expect(shown?.deviceName).toBe("Notebook");
     client.dismissUpdateNotice(UpdateNoticeId("update_notice_of_before"));
-    if (shown !== null) client.dismissUpdateNotice(shown.notice.noticeId);
-    if (shown !== null) client.dismissUpdateNotice(shown.notice.noticeId);
+    if (shown !== null) client.dismissUpdateNotice(shown.noticeId);
+    if (shown !== null) client.dismissUpdateNotice(shown.noticeId);
     await clock.settle();
     expect(service.received("dismissUpdateNotice")).toHaveLength(1);
-    expect(shownNotice(state())).toBeNull();
+    expect(shownTo(state())).toBeNull();
   });
 
   it("of this device is not shown to it, and it cannot dismiss it", async () => {
     const { client, clock, service, state } = await open("offer");
     client.startUpdate(OFFER);
     await clock.settle();
-    const own = state().update.now?.notice;
-    expect(own?.clientId).toBe(THIS_CLIENT);
-    expect(shownNotice(state())).toBeNull();
+    const [own] = state().update.now?.notices ?? [];
+    expect(own?.clientId).toBe(HERE.clientId);
+    expect(shownTo(state())).toBeNull();
     client.dismissUpdateNotice(own?.noticeId ?? UpdateNoticeId(""));
     await clock.settle();
     expect(service.received("dismissUpdateNotice")).toEqual([]);
   });
 
-  it("that wait behind one of this device are read to the last, page by page, and again when another comes", async () => {
-    const seed = { ...updateOf("offer", NOW), notices: [notice(ME, 1), notice(TABLET, 2), notice(ELSEWHERE, 3)] };
-    const { client, clock, service, updater, state } = await open(seed);
-    client.showUpdateNotices();
-    await clock.settle();
-    const shown = shownNotice(state());
-    expect(shown?.own).toBe(true);
-    expect(shown?.behind?.map((n) => n.deviceName)).toEqual(["Tablet da cozinha", "Notebook"]);
-    expect(shown && ofOther(shown, THIS_CLIENT)?.deviceName).toBe("Tablet da cozinha");
-    const reads = service.received("readUpdateNotices").length;
-    expect(reads).toBe(2);
-    updater.start({ clientId: ELSEWHERE.clientId, name: "Notebook" });
-    await clock.advance(1_000);
-    expect(service.received("readUpdateNotices")).toHaveLength(reads); // the same device, the same offer: no other notice
+  it("of another device is not held back by an older one of this device, and is dismissed", async () => {
+    const { client, clock, state } = await open({ ...updateOf("offer", NOW), notices: [notice(HERE, 1), notice(TABLET, 2), notice(ELSEWHERE, 3)] });
+    for (const name of ["Tablet da cozinha", "Notebook"]) {
+      const shown = shownTo(state());
+      expect(shown?.deviceName).toBe(name);
+      if (shown !== null) client.dismissUpdateNotice(shown.noticeId);
+      await clock.settle();
+    }
+    expect(shownTo(state())).toBeNull();
+    expect(state().update.now?.notices).toHaveLength(1);
   });
 
-  it("that the service refuses to read are not asked for without end", async () => {
-    const { client, clock, service } = await open("noticeBehind");
-    for (let i = 0; i < 5; i++) service.refuseNext("notFound", "readUpdateNotices");
-    client.showUpdateNotices();
-    await clock.advance(LOOK_AGAIN_MS);
-    expect(service.received("readUpdateNotices")).toHaveLength(1);
-  });
-
-  it("say who began the update under way, and nothing of an older one", async () => {
-    const { state } = await open("otherBuilding");
-    expect(runOf(state())?.by ?? null).toBe("Notebook");
-    // Its notice is of before the last look, and the update under way began at the computer.
-    const older = await open({ ...updateOf("building", NOW), notices: [{ ...notice(ELSEWHERE, 1), at: Timestamp("2026-12-28T10:00:00Z") }] });
-    expect(runOf(older.state())?.by ?? null).toBeNull();
-    const idle = await open("notice");
-    expect(runOf(idle.state())?.by ?? null).toBeNull();
+  it("are counted only as far as they will be shown here", async () => {
+    const behind = async (...notices: ReturnType<typeof notice>[]) => {
+      const { update, clientId } = (await open({ ...updateOf("offer", NOW), notices })).state();
+      return noticesBehind(update, clientId);
+    };
+    expect(await behind(notice(ELSEWHERE, 1), notice(TABLET, 2))).toBe(1);
+    expect(await behind(notice(ELSEWHERE, 1), notice(HERE, 2))).toBe(0); // `waiting` counts it, and it never comes
+    expect(await behind(notice(HERE, 1), notice(TABLET, 2))).toBe(0);
   });
 });
 
 it("a service of an unknown phase that then ends is followed as any other", async () => {
   const { updater, clock, view } = await open("unknownPhase");
-  updater.leave();
+  updater.fail("interrupted");
   await clock.settle();
-  expect(view()).toMatchObject({ is: "offer" });
+  expect(view()).toMatchObject({ is: "failed", problem: "interrupted" });
 });

@@ -53,7 +53,7 @@ import { keptNotes, letInBy, type RemovedDevice } from "./devices.ts";
 import { madeBy, reopen, workOf, type BotDraft } from "./bots.ts";
 import type { Barred } from "./entry.ts";
 import { noticeKey, type NoticesRead } from "./notices.ts";
-import { noUpdate, updateNoticeKey, withAsked, withNoticesRead, withUpdate, type HeldUpdate } from "./update.ts";
+import { noUpdate, withAsked, withUpdate, type HeldUpdate } from "./update.ts";
 
 /** `outdated`: the service no longer serves this version of the app. Only a new version helps. */
 export type ConnectionStatus = "connecting" | "live" | "offline" | "outdated";
@@ -409,20 +409,13 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
     case "endDeviceLink":
       return withCancel(next, command.linkId, "asked");
     case "lookForUpdate":
-      return { ...next, update: { ...state.update, asked: { commandId, command, status: "sending" } } };
     case "startUpdate":
-      return { ...next, update: { ...state.update, asked: { commandId, command, status: "sending" }, started: command.offerId } };
     case "leaveUpdate":
       return { ...next, update: { ...state.update, asked: { commandId, command, status: "sending" } } };
-    case "readUpdateNotices": {
-      const shown = state.update.now?.notice;
-      if (command.after !== undefined || shown === undefined) return next;
-      return { ...next, update: { ...state.update, read: { asked: updateNoticeKey(shown), notices: [], over: false } } };
-    }
   }
 }
 
-const readKinds: ReadonlySet<Command["type"]> = new Set(["hello", "ping", "readState", "readMessages", "readEndedRequests", "readRequest", "readFolders", "readBotSettings", "readRemovedBots", "readFolderNotices", "readRemovedBotNotices", "readUpdateNotices"]);
+const readKinds: ReadonlySet<Command["type"]> = new Set(["hello", "ping", "readState", "readMessages", "readEndedRequests", "readRequest", "readFolders", "readBotSettings", "readRemovedBots", "readFolderNotices", "readRemovedBotNotices"]);
 /** The answer of a read, or of a ping, matters only on the connection that asked. */
 const isRead = (command: Command) => readKinds.has(command.type);
 
@@ -447,7 +440,7 @@ export const disconnected = (state: ClientState, closed: CloseReason | null = nu
   folderNotices: only(state.folderNotices, (_, { notices }) => notices !== null),
   removals: new Map([...state.removals].map(([id, r]) => [id, r.status === "sending" ? { status: "unsure" } : r])),
   link: state.link?.step === "making" ? { step: "failed", refusal: "noAnswer" } : state.link,
-  update: { ...state.update, asked: state.update.asked?.command.type === "lookForUpdate" ? null : state.update.asked, read: state.update.read?.over === false ? null : state.update.read },
+  update: { ...state.update, asked: state.update.asked?.command.type === "lookForUpdate" ? null : state.update.asked },
 });
 
 /** This device is not authorised: nothing of the space stays. */
@@ -535,12 +528,9 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
     case "makeDeviceLink":
       return isMaking(state, commandId) ? { ...next, link: { step: "failed", refusal } } : next;
     case "lookForUpdate":
+    case "startUpdate":
     case "leaveUpdate":
       return { ...next, update: withAsked(state.update, commandId, (asked) => ({ ...asked, status: "failed", refusal })) };
-    case "startUpdate": // this device began nothing, so it has no end of it to tell
-      return { ...next, update: { ...withAsked(state.update, commandId, (asked) => ({ ...asked, status: "failed", refusal })), started: null } };
-    case "readUpdateNotices": // asked for again when the one shown changes
-      return { ...next, update: { ...state.update, read: state.update.read && { ...state.update.read, over: true } } };
   }
 }
 
@@ -586,7 +576,6 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
     case "readFolders":
     case "readBotSettings":
     case "readRemovedBotNotices":
-    case "readUpdateNotices":
       return refused(state, commandId, "unknownReply");
     case "hello":
     case "ping":
@@ -728,8 +717,6 @@ function withReply(state: ClientState, commandId: CommandId, command: Command, r
       if (command.before !== state.noticesBefore) return next;
       return { ...next, noticesBefore: reply.hasOlder ? (reply.notices[0]?.bot.botId ?? null) : null };
     }
-    case "updateNoticesRead":
-      return command.type === "readUpdateNotices" ? { ...answered(), update: withNoticesRead(state.update, reply, command.after) } : applied(state, commandId, command);
     case "commandAccepted":
     case "devicesRemoved":
     case "deviceLinkMade":

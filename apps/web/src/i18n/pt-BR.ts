@@ -296,8 +296,9 @@ export const ptBR = {
       waiting: (n: number) => `${n} ${plural(n, "bot espera", "bots esperam")} sua resposta agora.`,
       both: (working: number, waiting: number) => `${working} ${plural(working, "bot está", "bots estão")} trabalhando agora, e ${waiting} ${plural(waiting, "espera", "esperam")} sua resposta.`,
       nobody: "Nenhum bot está trabalhando agora.",
-      stops: "O bot que estiver trabalhando na hora da troca para no meio, e você precisa pedir de novo.",
-      stopsWaiting: "O bot que estiver trabalhando ou esperando sua resposta na hora da troca para no meio, e você precisa pedir de novo.",
+      // The engine may take up again by itself what the change cut. It depends on how it is set, so neither is promised.
+      stops: "O bot que estiver trabalhando na hora da troca para no meio. Ele pode continuar sozinho quando o FoldBots voltar. Se não continuar, peça de novo.",
+      stopsWaiting: "O bot que estiver trabalhando ou esperando sua resposta na hora da troca para no meio. Ele pode continuar sozinho quando o FoldBots voltar. Se não continuar, peça de novo.",
       then: "Preparar leva alguns minutos, e tudo continua funcionando. No fim, o FoldBots para por mais alguns minutos e volta sozinho. Depois, só dá para voltar à versão de antes pelo computador.",
       start: "Atualizar",
       confirm: "Confirmar: atualizar",
@@ -313,8 +314,8 @@ export const ptBR = {
       fetching: "Baixando a versão nova.",
       building: "Montando a versão nova.",
       stillWorks: "Tudo continua funcionando, e você pode sair daqui.",
-      /** `when`: "às 14:20". */
-      began: (when: string, by: string | null) => `Começou ${when}${by === null ? "" : `, por ${by}`}.`,
+      /** `when`: "às 14:20". `whom`: one of `whom` below, or nothing of this device. */
+      began: (when: string, whom: string) => `Começou ${when}${whom}.`,
       leave: "Cancelar a atualização",
       changing: "Trocando de versão.",
       comesBack: "O FoldBots volta sozinho em alguns minutos. Você não precisa fazer nada.",
@@ -331,7 +332,9 @@ export const ptBR = {
       later: ", falta",
     },
     leaving: { head: "Cancelando", says: "Cancelando a atualização…", hint: "Tudo continua funcionando." },
-    left: { head: "Cancelada", says: "A atualização foi cancelada.", hint: (date: string) => `Nada mudou. Você continua na versão de ${date}.`, see: "Ver a versão nova" },
+    left: { head: "Cancelada", says: "A atualização foi cancelada.", hint: (date: string) => `Nada mudou. Você continua na versão de ${date}.`, see: "Ver a versão nova", at: (when: string, whom: string) => `Cancelada ${when}${whom}.` },
+    /** Who began an update, or left it. */
+    whom: { computer: ", no computador", device: (name: string) => `, por ${name}` },
     tooLate: "Não deu tempo de cancelar. A troca já tinha começado.",
     notLeft: "Não deu para cancelar. O computador do FoldBots não respondeu.",
     late: {
@@ -342,7 +345,7 @@ export const ptBR = {
     status: "scripts/first-bot.sh status",
     bring: "scripts/first-bot.sh update",
     commandCopied: "Comando copiado",
-    done: { head: "Atualizado", says: (date: string) => `O FoldBots está na versão de ${date}.`, hint: "As conversas continuam onde estavam. Se um bot parou no meio, peça de novo o que faltou." },
+    done: { head: "Atualizado", says: (date: string) => `O FoldBots está na versão de ${date}.`, hint: "As conversas continuam onde estavam. Se um bot parou no meio e não continuar sozinho, peça de novo." },
     arrived: (date: string) => `Pronto. O FoldBots está na versão de ${date}.`,
     failed: {
       head: "Não atualizou",
@@ -367,7 +370,7 @@ export const ptBR = {
       hint: (date: string) => `Nada mudou, e você continua na versão de ${date}. Para tentar outra vez, abra a pasta do FoldBots no computador e rode este comando.`,
       then: "Quando sair outra versão, o botão volta a aparecer aqui.",
     },
-    wentBack: { says: (date: string) => `A versão nova não ligou, e o FoldBots voltou para a de ${date}.`, hint: "Nenhuma conversa se perdeu. Se um bot parou no meio, peça de novo o que faltou." },
+    wentBack: { says: (date: string) => `A versão nova não ligou, e o FoldBots voltou para a de ${date}.`, hint: "Nenhuma conversa se perdeu. Se um bot parou no meio e não continuar sozinho, peça de novo." },
     /** It ended in a way that this app does not know. */
     ended: { head: "Terminou", says: "A última atualização terminou.", hint: (date: string) => `O FoldBots está na versão de ${date}.` },
     computer: {

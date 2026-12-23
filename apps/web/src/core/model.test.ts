@@ -53,6 +53,7 @@ describe("the recorded sequences", () => {
       "reconnect_mid_stream.json",
       "request_place.json",
       "silent_peer.json",
+      "update_at_the_computer.json",
       "update_changes_while_away.json",
       "update_fails_and_nothing_changed.json",
       "update_goes_back.json",

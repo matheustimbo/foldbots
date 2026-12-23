@@ -78,14 +78,16 @@ describe("the recorded sequences over a socket", () => {
     "edit-1 notice_seen_late",
     "removed-1 notices_of_removed_bots",
     "look-2 update_changes_while_away",
+    "look-1 update_at_the_computer",
+    "start-1 update_at_the_computer",
     "leave-2 update_fails_and_nothing_changed",
+    "leave-3 update_fails_and_nothing_changed",
+    "leave-4 update_fails_and_nothing_changed",
     "start-1 update_goes_back",
     "leave-1 update_offer_gone",
     "look-1 update_two_devices",
     "dismiss-2 update_two_devices",
     "dismiss-3 update_two_devices",
-    "behind-3 update_two_devices",
-    "behind-4 update_two_devices",
   ]);
 
   it.each(Object.entries(sequences))("%s: the client sends each command of it, and ends in its recorded state", async (path, { steps, expected }) => {
@@ -225,13 +227,10 @@ describe("the recorded sequences over a socket", () => {
         client.startUpdate(command.offerId);
         return;
       case "leaveUpdate":
-        client.leaveUpdate();
+        client.leaveUpdate(command.runId);
         return;
       case "dismissUpdateNotice":
         client.dismissUpdateNotice(command.noticeId);
-        return;
-      case "readUpdateNotices":
-        client.showUpdateNotices();
         return;
       default:
     }

@@ -20,11 +20,13 @@
         "changes": [
           "Os bots aceitam fotos grandes.",
           "A lista de canais abre mais rápido.",
-          "Um aviso novo diz quando o computador fica sem espaço."
+          "Um aviso novo diz quando o computador fica sem espaço.",
+          "O nome de um bot cabe em duas linhas.",
+          "Os anexos mostram o tamanho."
         ],
-        "moreChanges": 4,
-        "needsComputer": false
-      }
+        "moreChanges": 4
+      },
+      "notices": []
     }
   }
 }

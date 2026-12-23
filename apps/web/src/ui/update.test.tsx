@@ -1,12 +1,12 @@
 // Updating FoldBots, as the owner sees and does it: the row, the page in every state, the band over the app while the
 // version changes, the page that loads itself again, and the notices. The clock moves only by the test's hand.
-import { Timestamp, type Device, type UpdateOffer } from "@foldbots/client-contract";
+import { Timestamp, UpdateRunId, type Device, type UpdateOffer } from "@foldbots/client-contract";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { devicesOf } from "../../mock/devices.ts";
 import { BENTO, CORAL, JADE, channelOf, scenario, type ScenarioName } from "../../mock/scenario.ts";
 import { MockService, type MockOptions } from "../../mock/service.ts";
-import { ELSEWHERE, NEWER, OFFER, TABLET, updateOf, type UpdateName, type UpdateSeed } from "../../mock/update.ts";
+import { ELSEWHERE, HERE, NEWER, TABLET, updateOf, type UpdateName, type UpdateSeed } from "../../mock/update.ts";
 import { FoldClient, RECONNECT_MAX_MS, type ClientOptions } from "../core/client.ts";
 import { CHANGE_LATE_MS, LOOK_AGAIN_MS } from "../core/update.ts";
 import { App } from "./App.tsx";
@@ -22,7 +22,7 @@ const PAGE = "#/ajustes/atualizacao";
 const SETTINGS = "#/ajustes";
 const NOW = new Date(2026, 11, 28, 14, 21);
 /** The commands of version 6. */
-const COMMANDS = ["lookForUpdate", "startUpdate", "leaveUpdate", "dismissUpdateNotice", "readUpdateNotices"] as const;
+const COMMANDS = ["lookForUpdate", "startUpdate", "leaveUpdate", "dismissUpdateNotice"] as const;
 /** More than a reconnection can take. */
 const BACK_MS = 2 * RECONNECT_MAX_MS;
 
@@ -135,9 +135,11 @@ const send = (from: HTMLElement) => {
 const talk = (bot: Parameters<typeof channelOf>[0]) => `#/c/${channelOf(bot)}`;
 const escape = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
 /** A version that came out after the one offered. */
-const newOffer: UpdateOffer = { offerId: NEWER, madeAt: Timestamp(NOW.toISOString()), changes: ["Uma mudança de agora."], moreChanges: 0, needsComputer: false };
-/** This browser keeps that it began to bring the version offered. */
-const mine: Opened = { client: { update: { arrived: false, read: () => OFFER, write: () => {} } } };
+const newOffer: UpdateOffer = { offerId: NEWER, madeAt: Timestamp(NOW.toISOString()), changes: ["Uma mudança de agora."], moreChanges: 0 };
+/** The page after it loaded itself again. */
+const arrived: ClientOptions = { update: { arrived: true, read: () => [], write: () => {} } };
+/** The one under way, as the button leaves it. */
+const leaves = (client: FoldClient) => act(() => client.leaveUpdate(client.getState().update.now?.run?.runId ?? UpdateRunId("")));
 /** Presses "Atualizar", waits as long as it must, and confirms. */
 const start = async () => {
   await press("Atualizar", ARM_MS + 50);
@@ -166,6 +168,7 @@ describe("the row in the settings", () => {
     ["computer", "Versão de 23 de dezembroNova"],
     ["fetching", "Preparando a versão nova"],
     ["building", "Preparando a versão nova"],
+    ["leaving", "Cancelando"],
     ["changing", "Trocando de versão"],
     ["unknownPhase", "Atualizando"],
   ] as const)("says how far it is: %s", async (name, says) => {
@@ -173,9 +176,9 @@ describe("the row in the settings", () => {
     expect(plain(row()?.textContent)).toBe(`Atualização${says}`);
   });
 
-  it("says that it is being left", async () => {
+  it("says that it is being left from the press on", async () => {
     const { client } = await open("building", { at: SETTINGS, before: (service) => service.hold("leaveUpdate") });
-    act(() => client.leaveUpdate());
+    leaves(client);
     await pass();
     expect(row()?.textContent).toBe("AtualizaçãoCancelando");
   });
@@ -212,7 +215,7 @@ describe("a service that does not update from here", () => {
     expect(document.querySelector(".setting")).not.toBeNull();
     expect(row()).toBeNull();
     await goTo("#/");
-    await pass(CHANGE_LATE_MS);
+    await pass(LOOK_AGAIN_MS + 1_000);
     expect(COMMANDS.flatMap((type) => service.received(type))).toEqual([]);
   });
 
@@ -241,12 +244,16 @@ describe("the page", () => {
     ["noAnswer", "Sem resposta", "Não deu para procurar.", ["Tentar de novo"], "Veja se ele está com internet. Nada mudou."],
     ["offer", "Versão nova", "Há uma versão nova, de 28 de dezembro.", ["Atualizar"], "O que mudaA conversa abre no ponto em que você parou de ler."],
     ["offerInternal", "Versão nova", "Há uma versão nova, de 28 de dezembro.", ["Atualizar"], "Só correções internas."],
+    ["offerFive", "Versão nova", "Há uma versão nova, de 28 de dezembro.", ["Atualizar"], "Um bot em pausa volta mais rápido.A busca encontra palavras sem acento.O nome do canal cabe inteiro no alto da conversa.Nenhum"],
     ["offerMore", "Versão nova", "Há uma versão nova, de 28 de dezembro.", ["Atualizar"], "E mais 4 mudanças."],
     ["offerOneMore", "Versão nova", "Há uma versão nova, de 28 de dezembro.", ["Atualizar"], "E mais 1 mudança."],
     ["offerSameDay", "Versão nova", "Há uma versão nova, de 28 de dezembro, 11:40.", ["Atualizar"], ""],
     ["offerOld", "Versão nova", "Há uma versão nova, de 28 de dezembro.", ["Atualizar"], "Não deu para procurar outra mais nova agora."],
     ["fetching", "AtualizandoPasso 1 de 3", "Baixando a versão nova.", ["Cancelar a atualização"], "Começou às 14:20."],
     ["building", "AtualizandoPasso 2 de 3", "Montando a versão nova.", ["Cancelar a atualização"], "Tudo continua funcionando, e você pode sair daqui."],
+    ["leaving", "Cancelando", "Cancelando a atualização…", [], "Tudo continua funcionando."],
+    ["left", "Cancelada", "A atualização foi cancelada.", ["Ver a versão nova"], "Nada mudou. Você continua na versão de 23 de dezembro.Ver a versão nova"],
+    ["leftElsewhere", "Cancelada", "A atualização foi cancelada.", ["Ver a versão nova"], "Cancelada às 14:20, por Notebook."],
     ["changing", "AtualizandoPasso 3 de 3", "Trocando de versão.", [], "O FoldBots volta sozinho em alguns minutos. Você não precisa fazer nada."],
     ["late", "AtualizandoPasso 3 de 3", "Está demorando mais que o normal.", ["Copiar"], "scripts/first-bot.sh status"],
     ["unknownPhase", "Atualizando", "O FoldBots está sendo atualizado.", [], "O FoldBots está sendo atualizado.Começou às 14:20."],
@@ -257,17 +264,19 @@ describe("the page", () => {
     ["failedUnknown", "Não atualizou", "A atualização não deu certo, e nada mudou.", ["Tentar de novo"], "O computador não disse o motivo.Tente de novo."],
     ["failedThreeTimes", "No computador", "Esta versão já falhou 3 vezes.", ["Copiar"], "scripts/first-bot.sh update"],
     ["historyChanged", "Não atualizou", "O histórico das versões mudou.", ["Copiar"], "Veja no computador antes de continuar."],
+    ["historyFound", "Não atualizou", "O histórico das versões mudou.", ["Copiar"], "Se não foi você que mudou, pode ter sido outra pessoa."],
+    ["computerUnknown", "No computador", "Esta atualização precisa ser feita no computador.", ["Copiar"], "É a versão de 28 de dezembro."],
     ["computer", "No computador", "Esta atualização precisa ser feita no computador.", ["Copiar"], "É a versão de 28 de dezembro. No computador, abra a pasta do FoldBots e rode este comando."],
     ["otherBuilding", "AtualizandoPasso 2 de 3", "Montando a versão nova.", ["Cancelar a atualização"], "Começou às 14:20, por Notebook."],
+    ["atComputer", "AtualizandoPasso 2 de 3", "Montando a versão nova.", ["Cancelar a atualização"], "Começou às 14:20, no computador."],
   ] as const)("says what the service said: %s", async (name, of, is, presses, more) => {
-    // The device that began it looks for no other until its owner read how that ended.
-    await open(name, name.startsWith("failed") || name === "historyChanged" ? mine : {});
+    await open(name);
     expect([head(), title(), buttons()]).toEqual([of, is, presses]);
     expect(says()).toContain(more);
   });
 
   it("keeps on screen that the owner's own update went back, with no new look", async () => {
-    const { service } = await open("wentBack", mine);
+    const { service } = await open("wentBack");
     expect(service.received("lookForUpdate")).toEqual([]);
     expect([head(), title(), buttons()]).toEqual(["Não atualizou", "A versão nova não ligou, e o FoldBots voltou para a de 23 de dezembro.", ["Procurar de novo"]]);
   });
@@ -311,7 +320,7 @@ describe("the page", () => {
     });
     await pass();
     expect(says()).toContain("Nenhum bot está trabalhando agora.");
-    expect(says()).toContain("O bot que estiver trabalhando na hora da troca para no meio, e você precisa pedir de novo.");
+    expect(says()).toContain("O bot que estiver trabalhando na hora da troca para no meio. Ele pode continuar sozinho quando o FoldBots voltar. Se não continuar, peça de novo.");
   });
 });
 
@@ -441,7 +450,10 @@ describe("leaving the update", () => {
     service.hold("leaveUpdate");
     await press("Cancelar a atualização");
     expect([title(), buttons()]).toEqual(["Cancelando a atualização…", []]);
-    act(() => updater.leave());
+    act(() => service.letGo());
+    await pass();
+    expect([title(), buttons()]).toEqual(["Cancelando a atualização…", []]);
+    act(() => updater.next());
     await pass();
     expect([head(), title(), buttons()]).toEqual(["Cancelada", "A atualização foi cancelada.", ["Ver a versão nova"]]);
     expect(says()).toContain("Nada mudou. Você continua na versão de 23 de dezembro.");
@@ -450,11 +462,71 @@ describe("leaving the update", () => {
   });
 
   it("is offered to every device", async () => {
-    const { service } = await open("otherBuilding");
+    const { service, updater } = await open("otherBuilding");
     await pass(ARM_MS + 50);
     await press("Cancelar a atualização");
     expect(service.received("leaveUpdate")).toHaveLength(1);
+    act(() => updater.next());
+    await pass();
     expect(title()).toBe("A atualização foi cancelada.");
+  });
+
+  it("on another device takes the button away here, and says who did it, also after the page loads again", async () => {
+    const { service, updater } = await open("building");
+    act(() => updater.leave(TABLET));
+    await pass();
+    expect([title(), buttons()]).toEqual(["Cancelando a atualização…", []]);
+    act(() => updater.next());
+    await pass();
+    for (const again of [false, true]) {
+      if (again) await loadAgain(service);
+      expect(title()).toBe("A atualização foi cancelada.");
+      expect(says()).toContain("Cancelada às 14:21, por Tablet da cozinha.");
+    }
+    cleanup();
+    const other = await open("building");
+    act(() => { other.updater.leave(null); other.updater.next(); });
+    await pass();
+    expect(says()).toContain("Cancelada às 14:21, no computador.");
+  });
+
+  it.each(["updated", "wentBack"] as const)("asked for as the version changed, and answered after, was too late: %s", async (how) => {
+    const { service, updater } = await open("building");
+    await pass(ARM_MS + 50);
+    service.hold("leaveUpdate");
+    await press("Cancelar a atualização");
+    act(() => updater.change());
+    await pass();
+    service.letGo();
+    act(() => updater.comeBack(how));
+    // What is said in passing goes away before the longest wait to connect again is over.
+    for (let waited = 0; waited < BACK_MS && toast() === ""; waited += 500) await pass(500);
+    expect(service.received("leaveUpdate")).toHaveLength(2); // sent again, and that run is over
+    expect(toast()).toBe("Não deu tempo de cancelar. A troca já tinha começado.");
+  });
+
+  it("asked for as the update failed says nothing: there was no change", async () => {
+    const { service, updater } = await open("building");
+    await pass(ARM_MS + 50);
+    service.hold("leaveUpdate");
+    await press("Cancelar a atualização");
+    act(() => updater.fail("noRoom"));
+    await pass();
+    act(() => service.letGo());
+    await pass();
+    expect([title(), toast()]).toEqual(["A atualização não deu certo, e nada mudou.", ""]);
+  });
+
+  it("that the service does not know any more says nothing, for the state says how it ended", async () => {
+    const { service } = await open("building");
+    await pass(ARM_MS + 50);
+    service.refuseNext("notFound", "leaveUpdate");
+    await press("Cancelar a atualização");
+    expect(toast()).toBe("");
+    await pass(ARM_MS + 50);
+    service.refuseNext("computerUnreachable", "leaveUpdate");
+    await press("Cancelar a atualização");
+    expect(toast()).toBe("Não deu para cancelar. O computador do FoldBots não respondeu.");
   });
 
   it("too late says so, and the change goes on", async () => {
@@ -468,7 +540,7 @@ describe("leaving the update", () => {
 
 describe("how it ended", () => {
   it("leads from why it failed back to the offer", async () => {
-    await open("failedNoRoom", mine);
+    await open("failedNoRoom");
     await press("Tentar de novo");
     expect([title(), buttons()]).toEqual(["Há uma versão nova, de 28 de dezembro.", ["Atualizar"]]);
   });
@@ -583,7 +655,7 @@ describe("the service back on another version", () => {
     await change(opened);
     expect(reloaded).toHaveBeenCalledTimes(1);
     expect([...session.keys()]).toEqual(["foldbots.updated"]);
-    await loadAgain(opened.service, { at: "#/", client: { update: { arrived: true, read: () => OFFER, write: () => {} } } });
+    await loadAgain(opened.service, { at: "#/", client: arrived });
     expect(toast()).toBe("Pronto. O FoldBots está na versão de 28 de dezembro.");
     expect([band(), strip()]).toEqual([null, null]);
     await looksPass();
@@ -593,7 +665,7 @@ describe("the service back on another version", () => {
   it("the page of updates says it on its card instead", async () => {
     const { service, updater } = await open("building");
     await change({ updater });
-    await loadAgain(service, { client: { update: { arrived: true, read: () => OFFER, write: () => {} } } });
+    await loadAgain(service, { client: arrived });
     expect([head(), title(), buttons()]).toEqual(["Atualizadoagora", "O FoldBots está na versão de 28 de dezembro.", []]);
     expect(toast()).toBe("");
   });
@@ -742,7 +814,7 @@ describe("the service back on another version", () => {
       expect(title()).toBe("Trocando de versão.");
       act(() => updater.comeBack("updated")); // until then there is no page to load
     }
-    await loadAgain(service, { client: { update: { arrived: phase === "changing", read: () => OFFER, write: () => {} } } });
+    await loadAgain(service, { ...(phase === "changing" && { client: arrived }) });
     expect(title()).toBe({ fetching: "Baixando a versão nova.", building: "Montando a versão nova.", changing: "O FoldBots está na versão de 28 de dezembro." }[phase]);
   });
 });
@@ -800,7 +872,7 @@ describe("the notice of an update", () => {
     act(() => updater.start(ELSEWHERE));
     await pass();
     expect(stripSays()).toEqual(["Notebook começou uma atualização", "Hoje, 14:21"]);
-    act(() => updater.leave());
+    act(() => { updater.leave(ELSEWHERE); updater.next(); });
     await pass(5_000);
     expect(stripSays()[0]).toBe("Notebook começou uma atualização"); // also once it is over
     await press("Entendi");
@@ -833,15 +905,24 @@ describe("the notice of an update", () => {
     window.history.replaceState(null, "", "#/");
     window.dispatchEvent(new PopStateEvent("popstate"));
     await pass();
-    expect(updater.update.notice).toBeDefined();
+    expect(updater.update.notices).toHaveLength(1);
     expect(strip()).toBeNull();
     expect(service.received("dismissUpdateNotice")).toEqual([]);
   });
 
-  it("behind one of this device is shown, for another device to dismiss", async () => {
+  it("behind one of this device is shown and dismissed as any other, and counts no other", async () => {
     await open("noticeBehind", home);
-    expect(stripSays()).toEqual(["Tablet da cozinha começou uma atualização", "Hoje, 14:20. Só outro aparelho seu pode dispensar este aviso."]);
-    expect(within(screen.getByRole("region", { name: "Atualização" })).getAllByRole("button").map((b) => b.textContent)).toEqual(["Não fui eu"]);
+    expect(stripSays()).toEqual(["Tablet da cozinha começou uma atualização", "Hoje, 14:20"]);
+    await pass(2_000);
+    await press("Entendi");
+    expect(strip()).toBeNull();
+  });
+
+  it("does not count one of this device that waits behind it", async () => {
+    const { updater } = await open("notice", home);
+    act(() => { updater.offer(newOffer); updater.start(HERE); });
+    await pass();
+    expect(stripSays()).toEqual(["Notebook começou uma atualização", "Hoje, 14:20"]);
   });
 
   it("is in one queue with the new devices, from the oldest to the newest", async () => {
@@ -861,7 +942,7 @@ describe("the notice of an update", () => {
 
   it("counts those that the service holds behind it, and shows the next as one is dismissed", async () => {
     const { updater } = await open("offer", home);
-    act(() => { updater.start(ELSEWHERE); updater.leave(); updater.start(TABLET); });
+    act(() => { updater.start(ELSEWHERE); updater.fail("noRoom"); updater.start(TABLET); });
     await pass();
     expect(stripSays()).toEqual(["Notebook começou uma atualização", "1 de 2. Hoje, 14:21"]);
     await pass(2_000);
@@ -870,16 +951,16 @@ describe("the notice of an update", () => {
   });
 
   it("tells the device that began it, on another page, that it failed, and leads to why", async () => {
-    await open("failedNoRoom", { ...home, ...mine });
+    await open("failedNoRoom", home);
     expect(stripSays()).toEqual(["A atualização não deu certo", "Nada mudou."]);
     await pass(2_000);
     await press("Ver o motivo");
     expect(says()).toContain("Faltou espaço no computador.");
     cleanup();
-    await open("wentBack", { ...home, ...mine });
+    await open("wentBack", home);
     expect(stripSays()).toEqual(["A versão nova não ligou", "O FoldBots voltou para a de 23 de dezembro."]);
     cleanup();
-    await open("failedNoRoom", home); // another device
+    await open("failedElsewhere", home);
     expect(strip()).toBeNull();
   });
 });

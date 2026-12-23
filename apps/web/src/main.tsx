@@ -6,7 +6,7 @@ import "./theme/tokens.css";
 import "./theme/app.css";
 import "./theme/new-bot.css";
 import "./theme/update.css";
-import { UpdateOfferId } from "@foldbots/client-contract";
+import { UpdateRunId } from "@foldbots/client-contract";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { serviceAddress } from "./core/address.ts";
@@ -86,22 +86,21 @@ const newBot = {
   },
 };
 
-const STARTED = "foldbots.startedUpdate";
-/** The offer this device last began to bring, for it to say how that ended. A browser that keeps nothing forgets it with the page. */
+const UPDATES_SEEN = "foldbots.seenUpdates";
+/** The updates whose end the owner saw, so each is told once. A browser that keeps nothing tells it on each visit. */
 const update = {
   arrived: takeArrival(),
-  read: (): UpdateOfferId | null => {
+  read: (): readonly UpdateRunId[] => {
     try {
-      const kept = localStorage.getItem(STARTED);
-      return kept === null ? null : UpdateOfferId(kept);
+      const kept: unknown = JSON.parse(localStorage.getItem(UPDATES_SEEN) ?? "[]");
+      return Array.isArray(kept) ? kept.filter((id) => typeof id === "string").map((id) => UpdateRunId(id)) : [];
     } catch {
-      return null;
+      return [];
     }
   },
-  write: (started: UpdateOfferId | null) => {
+  write: (seen: readonly UpdateRunId[]) => {
     try {
-      if (started === null) localStorage.removeItem(STARTED);
-      else localStorage.setItem(STARTED, started);
+      localStorage.setItem(UPDATES_SEEN, JSON.stringify(seen));
     } catch {
       // Kept for this visit only.
     }

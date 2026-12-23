@@ -248,8 +248,7 @@ fn takes(command: &Command) -> Option<(u64, Vec<Ability>)> {
         Command::LookForUpdate
         | Command::StartUpdate(_)
         | Command::LeaveUpdate(_)
-        | Command::DismissUpdateNotice(_)
-        | Command::ReadUpdateNotices(_) => 6,
+        | Command::DismissUpdateNotice(_) => 6,
         _ => 5,
     };
     let taken = match command {
@@ -277,8 +276,7 @@ fn takes(command: &Command) -> Option<(u64, Vec<Ability>)> {
         Command::NoticeBots(_)
         | Command::ReadFolderNotices(_)
         | Command::ReadRemovedBotNotices(_)
-        | Command::DismissUpdateNotice(_)
-        | Command::ReadUpdateNotices(_) => vec![],
+        | Command::DismissUpdateNotice(_) => vec![],
         Command::LookForUpdate | Command::StartUpdate(_) | Command::LeaveUpdate(_) => {
             vec![Ability::Updates]
         }
@@ -379,12 +377,18 @@ fn presses(abilities: &[Ability], update: Option<&Update>) -> Vec<&'static str> 
     let Some(update) = update.filter(|_| abilities.contains(&Ability::Updates)) else {
         return vec![];
     };
-    let startable = update.offer.as_ref().is_some_and(|o| !o.needs_computer);
+    let startable = update
+        .offer
+        .as_ref()
+        .is_some_and(|o| o.needs_computer.is_none());
     match update.phase {
         UpdatePhase::Idle if startable => vec!["look", "start"],
         UpdatePhase::Idle => vec!["look"],
         UpdatePhase::Fetching | UpdatePhase::Building => vec!["leave"],
-        UpdatePhase::Looking | UpdatePhase::Changing | UpdatePhase::Unknown(_) => vec![],
+        UpdatePhase::Looking
+        | UpdatePhase::Leaving
+        | UpdatePhase::Changing
+        | UpdatePhase::Unknown(_) => vec![],
     }
 }
 
@@ -404,13 +408,18 @@ fn the_page_of_updates_offers_what_the_phase_lets() {
     }
 }
 
-/// A bot that stops in the middle when the version changes now.
-fn is_at_work(activity: &BotActivity) -> bool {
+/// How many bots a change now stops in the middle, and how many it stops that wait for the owner.
+fn stopped(activities: &[BotActivity]) -> Value {
     use BotActivity::*;
-    match activity {
-        Thinking | Working | Writing | AwaitingApproval | Asking | Unknown(_) => true,
-        Idle | Done | Paused | Error | RateLimited => false,
+    let (mut working, mut waiting) = (0, 0);
+    for activity in activities {
+        match activity {
+            Thinking | Working | Writing | Unknown(_) => working += 1,
+            AwaitingApproval | Asking => waiting += 1,
+            Idle | Done | Paused | Error | RateLimited => {}
+        }
     }
+    json!({ "working": working, "waiting": waiting })
 }
 
 #[test]
@@ -421,7 +430,6 @@ fn the_bots_at_work_are_counted_as_recorded() {
     for case in lists {
         let activities: Vec<BotActivity> =
             serde_json::from_value(case["activities"].clone()).expect("activities");
-        let count = activities.iter().filter(|a| is_at_work(a)).count();
-        assert_eq!(json!(count), case["then"], "{}", case["about"]);
+        assert_eq!(stopped(&activities), case["then"], "{}", case["about"]);
     }
 }
