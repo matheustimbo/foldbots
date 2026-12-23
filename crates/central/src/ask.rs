@@ -55,10 +55,12 @@ pub enum AskError {
         "{why}. A service that was started with this file may still run. Ask it by its store:{others}"
     )]
     Elsewhere { why: String, others: String },
-    #[error(transparent)]
+    #[error(
+        "the list of the services that run: {0}. `--store <folder>` asks one without it, by the folder of its store"
+    )]
     Unfit(#[from] Unfit),
     #[error(
-        "no running service was found. Start it first: {program} --config <absolute path>. If it runs, say which it is: {program} {order} --config <absolute path>"
+        "no running service was found. Start it first: {program} --config <absolute path>. If it runs, say which it is: {program} {order} --store <the folder of its store>"
     )]
     NoneRuns { program: String, order: String },
     /// Each has the command to run.
@@ -195,7 +197,7 @@ impl Asked {
                     config: config.to_owned(),
                 })
             });
-        let others = self.others(config, called.as_ref().ok());
+        let others = self.others(config, called.as_ref().ok())?;
         if others.is_empty() {
             return called;
         }
@@ -215,22 +217,23 @@ impl Asked {
 
     /// The choices among the services in the list that were started with the file at `config`, but for the
     /// one that was `called`.
-    fn others(&self, config: &Path, called: Option<&Reached>) -> String {
+    fn others(&self, config: &Path, called: Option<&Reached>) -> Result<String, AskError> {
         // The file may be gone, and the way to it is still there.
         let way = config.parent().and_then(|way| way.canonicalize().ok());
         let config = way
             .zip(config.file_name())
             .map(|(way, name)| way.join(name));
-        // For who has no list the file alone says which.
-        let listed = running::listed().unwrap_or_default().into_iter();
-        listed
+        // One that cannot be read may name another. Who has no home folder has no list, and the file alone
+        // says which.
+        let listed = running::listed()?.into_iter();
+        let others = listed
             .filter(|one| Some(&one.config) == config.as_ref())
             .filter(|one| called.is_none_or(|called| called.folder != one.folder))
             .filter_map(|one| match call(&one.folder) {
                 Ok(None) => None,
                 called => Some(self.choice(&one, called.err().as_ref())),
-            })
-            .collect()
+            });
+        Ok(others.collect())
     }
 
     /// Calls the one service of this user that runs, and says which it is. One that could not be asked may

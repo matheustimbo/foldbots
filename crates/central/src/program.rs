@@ -249,7 +249,8 @@ pub(crate) async fn until_told(
         // Where nobody can be told, it runs all the same.
         writeln!(
             io::stderr(),
-            "foldbots-central: `pair`, `devices` and `remove` do not find this service by themselves, so give them `--config`: {e}"
+            "foldbots-central: `pair`, `devices` and `remove` do not find this service by themselves, so give them `--store {}`: {e}",
+            control::quoted(folder)
         )
         .ok();
     }

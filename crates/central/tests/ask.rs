@@ -220,6 +220,7 @@ fn nobody_runs(output: &Output) {
         output,
         "no running service was found. Start it first: foldbots-central --config",
     );
+    complaint_is(output, "--store <the folder of its store>");
 }
 
 async fn end(mut service: Process, signal: Signal) {
@@ -382,6 +383,31 @@ async fn a_file_that_two_services_were_started_with_names_neither() {
     let gone = typed(home, &["remove", "--all", "--store", "/nowhere"]).await;
     assert_eq!(gone.status.code(), Some(1));
     complaint_is(&gone, "no service answers at /nowhere/control.sock");
+}
+
+/// Starts a service, changes the store that its file names, and starts another with the same file.
+async fn two_of_one_file(home: &Path, install: &Install) -> (Process, Process) {
+    let first = start_at(home, install).await;
+    let next = install.store().with_file_name("next/central.db");
+    install.write_config(&config_of(&next), 0o600);
+    (first, start_at(home, install).await)
+}
+
+/// The list may name the service the owner means, and this command would never know.
+#[tokio::test]
+async fn a_file_is_not_enough_beside_a_list_that_cannot_be_read() {
+    let (install, home) = (Install::new(), a_home());
+    let home = home.path();
+    let (_first, _second) = two_of_one_file(home, &install).await;
+    mode(&running(home), 0o755);
+    let named = run_at(home, &install, &["remove", "--all"]).await;
+    assert_eq!(named.status.code(), Some(1));
+    complaint_is(&named, "is open to other users");
+    complaint_is(&named, "`--store <folder>`");
+    // Which needs no list.
+    let folder = install.store().parent().expect("a folder").to_owned();
+    let by_store = ["devices", "--store", folder.to_str().expect("text")];
+    assert!(typed(home, &by_store).await.status.success());
 }
 
 /// What the owner is to run against a stranger reaches the service the stranger is in.
@@ -631,7 +657,7 @@ async fn a_home_that_is_no_absolute_path_is_not_followed_and_the_service_says_so
             started.env("HOME", home);
         }
         let told = said_by_a_service(started).await;
-        assert!(told.contains("give them `--config`: `HOME`"), "{told}");
+        assert!(told.contains("/store'`: `HOME`"), "{told}");
         assert_eq!(told.lines().count(), 1, "{told}");
         assert_eq!(std::fs::read_dir(at).expect("a folder").count(), 0);
     }
@@ -655,7 +681,7 @@ async fn a_list_that_others_could_change_is_neither_written_nor_read() {
         let mut started = install.command(&[]);
         started.env("HOME", home);
         let told = said_by_a_service(started).await;
-        assert!(told.contains("give them `--config`"), "{told}");
+        assert!(told.contains("give them `--store '"), "{told}");
         assert!(told.contains("chmod g"), "{told}");
         assert!(!told.contains("socket"), "it is no socket: {told}");
 

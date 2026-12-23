@@ -301,6 +301,14 @@
 //! commands name it so themselves, since that is where the service listens. `--config <file>` names the one
 //! whose store that file names today. When another that was started with the same file still runs, the
 //! command does nothing and names each by its store: a device the owner takes for removed could else stay in.
+//! Nor does it when the list is there and cannot be read.
+//!
+//! **Known, and not cured: a file reached by a link that leads elsewhere since.** The list keeps where the link
+//! led when the service started. With `current` leading to `v1`, a service started with `current/central.json`,
+//! `current` then turned to `v2`, whose file names another store, and a second service started with the same
+//! words, `remove --all --config current/central.json` asks the second alone. It says "There was no device."
+//! and ends with 0, while the device stays in the first. Without an option the command names both, and
+//! `--store` asks the one that is meant.
 //!
 //! The list is there whatever `XDG_STATE_HOME` says: the service and the terminal may have different ones. That
 //! folder is its user's alone, and no one else may be able to change a folder on the way to it: they could lead
