@@ -202,6 +202,7 @@ const states = [
   { name: "home", query: "scenario=busy", beside: "empty-side" },
   { name: "home-open", query: "scenario=busy", ready: (page) => openGroup(page, "Trabalhando") },
   { name: "home-closed", query: "scenario=busy", ready: async (page) => { await openGroup(page, "Precisam de você"); await openGroup(page, "Conversas"); } },
+  { name: "home-closed-open-row", query: "scenario=busy", hash: channel("bot-iris"), ready: (page) => page.locator("[data-message]").first().waitFor() },
   { name: "home-away", query: "scenario=away" },
   { name: "home-nobody", query: "scenario=ordinary" },
   { name: "home-full", query: "scenario=busy&full" },

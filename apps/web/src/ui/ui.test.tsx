@@ -11,6 +11,8 @@ import {
   Timestamp,
   decodeCommandRejection,
   decodeRequestAnswer,
+  type BotActivity,
+  type BotId,
   type BotRequest,
   type CommandRejection,
   type FailureReason,
@@ -339,6 +341,73 @@ describe("home", () => {
     expect(row(/^Precisam de você/).textContent).toBe("Precisam de você2");
     expect(row(/^Bento/).textContent).toContain("Enviando sua resposta…");
     await vi.waitFor(() => expect(row(/^Precisam de você/).textContent).toBe("Precisam de você1"), { timeout: 3000 });
+  });
+});
+
+describe("the open conversation in the list beside it", () => {
+  const head = (name: string) => within(group(name)).getByRole("button", { name: new RegExp(`^${name}`) });
+  const shown = (name: string) => [...group(name).querySelectorAll(".row-name")].map((found) => found.textContent);
+  const become = (service: MockService, client: FoldClient, botId: BotId, activity: BotActivity) => {
+    const bot = client.getState().bots.find((b) => b.botId === botId);
+    if (bot === undefined) throw new Error(`no bot ${botId}`);
+    act(() => void service.emit({ type: "botChanged", bot: { ...bot, activity } }));
+  };
+
+  it("stands alone under the head of its closed group, which still says that it is closed and who is inside", async () => {
+    const { user } = await mount("busy", { wide: true, at: channelOf(IRIS) });
+    expect(shown("Trabalhando")).toEqual(["Alertas Íris"]);
+    expect(row(/^Alertas/).getAttribute("aria-current")).toBe("true");
+    expect(head("Trabalhando").getAttribute("aria-expanded")).toBe("false");
+    expect(head("Trabalhando").textContent).toBe(`Trabalhando4${isolate("Alertas")} e mais 3`);
+    await user.click(head("Trabalhando"));
+    expect(head("Trabalhando").getAttribute("aria-expanded")).toBe("true");
+    expect(shown("Trabalhando")).toHaveLength(4);
+    await user.click(head("Trabalhando"));
+    expect(shown("Trabalhando")).toEqual(["Alertas Íris"]);
+  });
+
+  it("goes with its row to a closed group and back, and so does the focus that was on it", async () => {
+    const { service, client, user } = await mount("ordinary", { wide: true, at: channelOf(CORAL) });
+    await user.click(screen.getByRole("textbox", { name: "Mensagem para Coral" }));
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(row(/^Coral/));
+    become(service, client, CORAL, "working");
+    await vi.waitFor(() => expect(shown("Trabalhando")).toEqual(["Coral"]));
+    expect(head("Trabalhando").getAttribute("aria-expanded")).toBe("false");
+    expect(shown("Conversas")).not.toContain("Coral");
+    expect(document.activeElement).toBe(row(/^Coral/));
+    become(service, client, CORAL, "idle");
+    await vi.waitFor(() => expect(shown("Conversas")).toContain("Coral"));
+    expect(document.activeElement).toBe(row(/^Coral/));
+  });
+
+  it("leaves the focus in the field when its row changes group", async () => {
+    const { service, client, user } = await mount("ordinary", { wide: true, at: channelOf(CORAL) });
+    const field = screen.getByRole("textbox", { name: "Mensagem para Coral" });
+    await user.click(field);
+    become(service, client, CORAL, "working");
+    await vi.waitFor(() => expect(shown("Trabalhando")).toEqual(["Coral"]));
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("shows no row of a closed group when it is in another one, or when nothing is open", async () => {
+    const { user } = await mount("busy", { wide: true, at: channelOf(CORAL) });
+    expect(shown("Trabalhando")).toEqual([]);
+    await user.click(row(/^Triagem/));
+    await user.keyboard("{Escape}{Escape}");
+    await screen.findByRole("region", { name: "Nenhuma conversa aberta" });
+    await user.click(head("Conversas"));
+    expect(shown("Conversas")).toEqual([]);
+    expect(shown("Trabalhando")).toEqual([]);
+  });
+
+  it("is hidden by a search that it does not match", async () => {
+    const { user } = await mount("busy", { wide: true, at: channelOf(IRIS) });
+    await user.click(screen.getByRole("button", { name: "Buscar" }));
+    await user.type(screen.getByRole("searchbox"), "infra");
+    expect(shown("Trabalhando")).toEqual(["Infraestrutura Tomé"]);
+    await user.clear(screen.getByRole("searchbox"));
+    expect(shown("Trabalhando")).toEqual(["Alertas Íris"]);
   });
 });
 
