@@ -435,7 +435,8 @@ async fn a_body_at_its_routes_cap_goes_through() {
     let exit = lab.exit("bot-a", &upstream.origin, &tools);
 
     for (target, cap) in CAPS {
-        let (status, _) = text(send(exit.socket(), post(target, json_of_len(cap))).await).await;
+        let (status, _) =
+            text(send_large(exit.socket(), post(target, json_of_len(cap))).await).await;
         assert_eq!(status, StatusCode::OK, "{target}");
     }
     assert_eq!(upstream.seen()[0].body.len(), MAX_MODEL_BODY);

@@ -102,7 +102,7 @@ describe("a connection", () => {
   it("says hello with the version, reads the state, and only then sends the rest", async () => {
     const { client, sent, state, clock } = await setup();
     expect(sent.map(kinds)).toEqual([["hello", "readState"]]);
-    expect(JSON.parse(sent[0]?.[0] ?? "")).toMatchObject({ command: { type: "hello", contractVersion: 4 } });
+    expect(JSON.parse(sent[0]?.[0] ?? "")).toMatchObject({ command: { type: "hello", contractVersion: 5 } });
     expect(state()).toMatchObject({ status: "live", clientId: THIS_CLIENT, position: 1000n, space: { name: "Lume" } });
     client.show(DM);
     await clock.settle();

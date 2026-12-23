@@ -72,6 +72,14 @@
       "envelope": "command",
       "why": "The owner's note holds at most 4000 code points."
     },
+    "cmd_edit_bot_use_real_path": {
+      "envelope": "command",
+      "why": "A folder's path starts at the owner's home, and never at the computer's root."
+    },
+    "cmd_edit_channel_9_bots": {
+      "envelope": "command",
+      "why": "A channel holds at most 8 bots, an edited one too."
+    },
     "cmd_end_device_link_without_link": {
       "envelope": "command",
       "why": "The end of a link names the link."
@@ -79,6 +87,42 @@
     "cmd_envelope_as_array": {
       "envelope": "command",
       "why": "An envelope is an object."
+    },
+    "cmd_folder_after_256_characters": {
+      "envelope": "command",
+      "why": "A folder's name holds at most 255 characters."
+    },
+    "cmd_folder_after_nul": {
+      "envelope": "command",
+      "why": "The name of a folder holds no NUL."
+    },
+    "cmd_folder_path_1025_characters": {
+      "envelope": "command",
+      "why": "A folder's path holds at most 1,024 characters."
+    },
+    "cmd_folder_path_empty": {
+      "envelope": "command",
+      "why": "The home has no path: a client leaves it out."
+    },
+    "cmd_folder_path_empty_name": {
+      "envelope": "command",
+      "why": "No name of a path is empty."
+    },
+    "cmd_folder_path_nul": {
+      "envelope": "command",
+      "why": "The path of a folder holds no NUL."
+    },
+    "cmd_folder_path_one_dot": {
+      "envelope": "command",
+      "why": "No name of a path is a dot."
+    },
+    "cmd_folder_path_slash_at_the_end": {
+      "envelope": "command",
+      "why": "A path does not end in a slash."
+    },
+    "cmd_folder_path_two_dots": {
+      "envelope": "command",
+      "why": "No path leads up."
     },
     "cmd_hello_version_as_string": {
       "envelope": "command",
@@ -120,17 +164,109 @@
       "envelope": "command",
       "why": "A key no one reads is Unicode text too."
     },
+    "cmd_make_bot_folder_as_string": {
+      "envelope": "command",
+      "why": "A folder is chosen by a tagged object, which says whether it is made or exists."
+    },
+    "cmd_make_bot_job_25_characters": {
+      "envelope": "command",
+      "why": "A bot's job holds at most 24 characters."
+    },
+    "cmd_make_bot_make_real_path": {
+      "envelope": "command",
+      "why": "A folder's path starts at the owner's home, and never at the computer's root."
+    },
+    "cmd_make_bot_name_41_characters": {
+      "envelope": "command",
+      "why": "A bot's name holds at most 40 characters."
+    },
+    "cmd_make_bot_role_121_characters": {
+      "envelope": "command",
+      "why": "What a bot is for holds at most 120 characters."
+    },
+    "cmd_make_bot_without_folder": {
+      "envelope": "command",
+      "why": "A new bot has a folder: the owner chooses one, or a fresh one."
+    },
+    "cmd_make_channel_9_bots": {
+      "envelope": "command",
+      "why": "A channel holds at most 8 bots."
+    },
+    "cmd_make_channel_name_81_characters": {
+      "envelope": "command",
+      "why": "A channel's name holds at most 80 characters."
+    },
+    "cmd_make_folder_without_path": {
+      "envelope": "command",
+      "why": "A known kind with a missing field fails: a folder that exists is named."
+    },
+    "cmd_make_space_name_61_characters": {
+      "envelope": "command",
+      "why": "A space's name holds at most 60 characters."
+    },
     "cmd_mark_read_without_message": {
       "envelope": "command",
       "why": "A read marker names the message it moves to."
+    },
+    "cmd_new_folder_name_65_characters": {
+      "envelope": "command",
+      "why": "The name of a folder to make holds at most 64 characters."
+    },
+    "cmd_new_folder_name_empty": {
+      "envelope": "command",
+      "why": "A folder to make has a name."
+    },
+    "cmd_new_folder_name_nul": {
+      "envelope": "command",
+      "why": "The name of a new folder holds no NUL."
+    },
+    "cmd_new_folder_name_two_dots": {
+      "envelope": "command",
+      "why": "A folder to make is not the one above."
+    },
+    "cmd_new_folder_real_path": {
+      "envelope": "command",
+      "why": "A folder's name has no path before it."
+    },
+    "cmd_notice_bots_51": {
+      "envelope": "command",
+      "why": "One command dismisses at most 50 notices."
+    },
+    "cmd_notice_bots_without_bot": {
+      "envelope": "command",
+      "why": "A dismissal says which bot the notice is about."
+    },
+    "cmd_notice_bots_without_notice_id": {
+      "envelope": "command",
+      "why": "A dismissal names the notice the owner saw, and not the bot alone."
     },
     "cmd_notice_device_without_client": {
       "envelope": "command",
       "why": "A dismissed notice names the device."
     },
+    "cmd_post_message_to_9_bots": {
+      "envelope": "command",
+      "why": "A message names at most 8 bots, as many as a channel holds."
+    },
+    "cmd_read_folder_notices_without_bot": {
+      "envelope": "command",
+      "why": "The notices are read of one bot."
+    },
+    "cmd_read_folders_after_real_path": {
+      "envelope": "command",
+      "why": "A folder's name has no path before it."
+    },
+    "cmd_read_folders_real_path": {
+      "envelope": "command",
+      "why": "A folder's path starts at the owner's home, and never at the computer's root."
+    },
     "cmd_remove_device_without_client": {
       "envelope": "command",
       "why": "A removal names the device."
+    },
+    "cmd_rename_space_name_61_characters": {
+      "envelope": "command",
+      "why": "A space's name holds at most 60 characters."
     },
     "cmd_reply_without_answer": {
       "envelope": "command",
@@ -143,6 +279,10 @@
     "cmd_size_with_space": {
       "envelope": "command",
       "why": "A Uint64 has no spaces."
+    },
+    "cmd_space_id_65_characters": {
+      "envelope": "command",
+      "why": "An id holds at most 64 characters."
     },
     "cmd_tag_as_number": {
       "envelope": "command",
@@ -171,6 +311,14 @@
     "cmd_text_twice": {
       "envelope": "command",
       "why": "A key appears once in an object: a parser that kept the first text and one that kept the last would post different messages."
+    },
+    "cmd_unknown_folder_choice_depth_5": {
+      "envelope": "command",
+      "why": "A choice the reader does not know is kept up to 4 levels deep."
+    },
+    "cmd_unknown_folder_choice_weight_4097": {
+      "envelope": "command",
+      "why": "A choice the reader does not know is kept up to a weight of 4,096."
     },
     "cmd_unknown_member_33_levels": {
       "envelope": "command",
@@ -304,9 +452,21 @@
       "envelope": "event",
       "why": "A bot name holds at most 40 code points, in a new event too."
     },
+    "evt_bot_removed_without_last_message": {
+      "envelope": "event",
+      "why": "The last message is always there, null when the bot never wrote."
+    },
     "evt_bot_request_without_channel": {
       "envelope": "event",
       "why": "A known kind with a missing field fails, here a new one: a request names its channel."
+    },
+    "evt_computer_state_65_characters": {
+      "envelope": "event",
+      "why": "A value the reader does not know holds at most 64 characters."
+    },
+    "evt_device_author_removed_as_text": {
+      "envelope": "event",
+      "why": "Whether the author was removed is a boolean, not a text."
     },
     "evt_device_link_ended_without_how": {
       "envelope": "event",
@@ -351,6 +511,50 @@
     "evt_finished_without_length": {
       "envelope": "event",
       "why": "A finish carries the length of the whole text."
+    },
+    "evt_folder_notice_device_name_41_characters": {
+      "envelope": "event",
+      "why": "The device's name in a notice holds at most 40 characters."
+    },
+    "evt_folder_notice_name_256_characters": {
+      "envelope": "event",
+      "why": "The folder's name in a notice holds at most 255 characters."
+    },
+    "evt_folder_notice_name_nul": {
+      "envelope": "event",
+      "why": "The name of a folder holds no NUL."
+    },
+    "evt_folder_notice_path_from_home": {
+      "envelope": "event",
+      "why": "A notice names the folder by its last name alone, without the way to it."
+    },
+    "evt_folder_notice_real_path": {
+      "envelope": "event",
+      "why": "A notice names the folder by its last name alone."
+    },
+    "evt_folder_notice_without_client": {
+      "envelope": "event",
+      "why": "A notice says which device left it, which cannot dismiss it."
+    },
+    "evt_folder_notice_without_device_name": {
+      "envelope": "event",
+      "why": "A notice says what the device called itself: it may have left the list since."
+    },
+    "evt_folder_notice_without_folder_name": {
+      "envelope": "event",
+      "why": "A notice says which folder it is about: a removed bot has it nowhere else."
+    },
+    "evt_folder_notice_without_notice_id": {
+      "envelope": "event",
+      "why": "A notice has an id, which its dismissal names."
+    },
+    "evt_folder_notice_without_time": {
+      "envelope": "event",
+      "why": "A notice says when the bot was put there."
+    },
+    "evt_folder_notice_without_waiting": {
+      "envelope": "event",
+      "why": "A notice says how many wait behind it."
     },
     "evt_high_surrogate_at_end_of_string": {
       "envelope": "event",
@@ -483,6 +687,10 @@
     "evt_space_full_without_full": {
       "envelope": "event",
       "why": "The event says whether the space is full. Absent does not mean false."
+    },
+    "evt_spaces_21": {
+      "envelope": "event",
+      "why": "The owner has at most 20 spaces."
     },
     "evt_suspend_reason_as_tagged_object": {
       "envelope": "event",
@@ -648,6 +856,10 @@
       "envelope": "sessionRequest",
       "why": "A client's key holds at most 128 characters."
     },
+    "rpl_ability_65_characters": {
+      "envelope": "reply",
+      "why": "An ability the reader does not know holds at most 64 characters."
+    },
     "rpl_approvals_4": {
       "envelope": "reply",
       "why": "A request offers at most 3 approvals."
@@ -655,6 +867,18 @@
     "rpl_away_without_dismissed": {
       "envelope": "reply",
       "why": "The state says whether the away notice was dismissed."
+    },
+    "rpl_bot_made_real_path": {
+      "envelope": "reply",
+      "why": "A folder's path starts at the owner's home, and never at the computer's root."
+    },
+    "rpl_bot_made_without_channel": {
+      "envelope": "reply",
+      "why": "The answer names the conversation the client is to open."
+    },
+    "rpl_bot_settings_real_path": {
+      "envelope": "reply",
+      "why": "A folder's path starts at the owner's home, and never at the computer's root."
     },
     "rpl_changed_files_81": {
       "envelope": "reply",
@@ -704,9 +928,49 @@
       "envelope": "reply",
       "why": "A page holds at most 32 ended requests."
     },
+    "rpl_ended_requests_5_removed_bots": {
+      "envelope": "reply",
+      "why": "A page of ended requests names at most 4 removed bots."
+    },
     "rpl_file_path_4097_characters": {
       "envelope": "reply",
       "why": "A path holds at most 4,096 code points. The service denies a request for a longer one, and never cuts it."
+    },
+    "rpl_folder_name_256_characters": {
+      "envelope": "reply",
+      "why": "A folder's name holds at most 255 characters."
+    },
+    "rpl_folder_name_one_dot": {
+      "envelope": "reply",
+      "why": "A list of folders does not hold the folder it is of."
+    },
+    "rpl_folder_notices_21": {
+      "envelope": "reply",
+      "why": "A bot has at most 20 notices."
+    },
+    "rpl_folder_notices_real_path": {
+      "envelope": "reply",
+      "why": "A notice names the folder by its last name alone."
+    },
+    "rpl_folder_path_from_home": {
+      "envelope": "reply",
+      "why": "A folder's name has no path before it."
+    },
+    "rpl_folder_problem_65_characters": {
+      "envelope": "reply",
+      "why": "A problem the reader does not know holds at most 64 characters."
+    },
+    "rpl_folder_real_path": {
+      "envelope": "reply",
+      "why": "A folder's name has no path before it."
+    },
+    "rpl_folder_without_git": {
+      "envelope": "reply",
+      "why": "A folder says whether it is a git project."
+    },
+    "rpl_folders_97": {
+      "envelope": "reply",
+      "why": "A page holds at most 96 folders."
     },
     "rpl_ignored_field_33_levels": {
       "envelope": "reply",
@@ -719,6 +983,10 @@
     "rpl_page_17_messages": {
       "envelope": "reply",
       "why": "A page of history holds at most 16 messages."
+    },
+    "rpl_page_5_removed_bots": {
+      "envelope": "reply",
+      "why": "A page of messages names at most 4 removed bots."
     },
     "rpl_reason_1001_characters": {
       "envelope": "reply",
@@ -744,6 +1012,30 @@
       "envelope": "reply",
       "why": "A refusal is a string."
     },
+    "rpl_removed_bot_notice_without_bot": {
+      "envelope": "reply",
+      "why": "A notice that travels apart says whose it is: the client may not hold the bot."
+    },
+    "rpl_removed_bot_notice_without_notice": {
+      "envelope": "reply",
+      "why": "What travels apart from a removed bot is its notice."
+    },
+    "rpl_removed_bot_notices_21": {
+      "envelope": "reply",
+      "why": "A page holds at most 20 notices of removed bots."
+    },
+    "rpl_removed_bot_notices_without_has_older": {
+      "envelope": "reply",
+      "why": "A page says whether there are more: the client reads them all."
+    },
+    "rpl_removed_bots_21": {
+      "envelope": "reply",
+      "why": "A page holds at most 20 removed bots."
+    },
+    "rpl_removed_bots_without_has_older": {
+      "envelope": "reply",
+      "why": "A page says whether there are older ones."
+    },
     "rpl_reply_with_seq": {
       "envelope": "reply",
       "why": "A reply is not part of the history: it has no seq."
@@ -760,9 +1052,25 @@
       "envelope": "reply",
       "why": "A requestRead carries the approval token an approval of what it shows must return."
     },
+    "rpl_state_read_abilities_33": {
+      "envelope": "reply",
+      "why": "The state lists at most 32 abilities."
+    },
     "rpl_state_read_devices_33": {
       "envelope": "reply",
       "why": "The state holds at most 32 devices."
+    },
+    "rpl_state_read_removed_bot_notices_5": {
+      "envelope": "reply",
+      "why": "A state holds at most 4 notices of bots removed earlier."
+    },
+    "rpl_state_read_removed_bots_31": {
+      "envelope": "reply",
+      "why": "The state holds at most 30 removed bots."
+    },
+    "rpl_state_read_spaces_21": {
+      "envelope": "reply",
+      "why": "The state holds at most 20 spaces."
     },
     "rpl_state_read_without_owner": {
       "envelope": "reply",

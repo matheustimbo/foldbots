@@ -12,8 +12,12 @@ use support::{BOTH, Client, JSON_ONLY, Lab, strict_policy};
 
 const KEEP_ALIVE: &str = ": keep-alive\n\n";
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_slow_refusal_is_keep_alives_then_the_same_refusal() {
+#[test]
+fn a_slow_refusal_is_keep_alives_then_the_same_refusal() {
+    support::on_a_paused_clock(a_slow_refusal);
+}
+
+async fn a_slow_refusal() {
     for accept in [JSON_ONLY, BOTH] {
         let timing = Timing {
             call_deadline: Duration::from_millis(300),

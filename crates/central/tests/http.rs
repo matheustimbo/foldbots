@@ -5,12 +5,12 @@ mod support;
 
 use central::{Limits, Timing};
 use std::io::ErrorKind;
-use support::client::{Client, open, protocols};
+use support::client::{Client, protocols};
+use support::device::*;
 use support::http::*;
 use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio_tungstenite::tungstenite::Error;
 
 async fn web() -> World {
     World::with_web(Limits::default(), Timing::default()).await
@@ -188,6 +188,7 @@ async fn every_answer_carries_the_headers_that_guard_the_page() {
     let evil = "GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n";
     let large = request(addr, "GET", "/", &format!("A: {}\r\n", "a".repeat(20_000)));
     let origin = format!("{}Origin: http://evil.example\r\n", upgrade("web"));
+    let no_one = upgrade_with("Sec-WebSocket-Protocol: foldbots\r\n");
     let mut answers = vec![];
     for (asked, status) in [
         (request(addr, "GET", "/", ""), 200),
@@ -195,6 +196,7 @@ async fn every_answer_carries_the_headers_that_guard_the_page() {
         (request(addr, "POST", "/", ""), 405),
         (request(addr, "GET", "/service", ""), 426),
         (request(addr, "GET", "/service", &origin), 403),
+        (request(addr, "GET", "/service", &no_one), 401),
         (evil.to_owned(), 403),
         (large, 431),
         ("\x16\x03\x01 hello\r\n\r\n".to_owned(), 400),
@@ -242,8 +244,15 @@ async fn a_page_the_service_served_may_connect_and_no_other_of_the_machine() {
     let world = web().await;
     let port = world.addr().port();
     let other = port ^ 1;
+    let cookie = Browser::let_in(world.addr(), &world.socket(), "browser")
+        .await
+        .cookie;
+    let own = format!("Sec-WebSocket-Protocol: {}\r\n", protocols("browser"));
     let ask = async |host: &str, origin: &str| {
-        let more = format!("{}Origin: {origin}\r\n", upgrade("web"));
+        let more = format!(
+            "{}Origin: {origin}\r\nCookie: {cookie}\r\n",
+            upgrade_with(&own)
+        );
         let asked = format!("GET /service HTTP/1.1\r\nHost: {host}\r\n{more}\r\n");
         let mut stream = TcpStream::connect(world.addr()).await.expect("connected");
         stream.write_all(asked.as_bytes()).await.expect("sent");
@@ -273,16 +282,14 @@ async fn a_page_the_service_served_may_connect_and_no_other_of_the_machine() {
     assert_eq!(ask(&called, &page).await, 403);
     let evil = format!("evil.example:{port}");
     assert_eq!(ask(&evil, &format!("http://{evil}")).await, 403);
-    // Those of the configuration still may.
-    assert_eq!(ask(&format!("127.0.0.1:{port}"), ORIGIN).await, 101);
 }
 
 #[tokio::test]
 async fn a_service_that_serves_no_page_knows_none_of_its_own() {
     let world = World::new().await;
     let own = format!("http://{}", world.addr());
-    let refused = open(world.addr(), Some(&protocols("web")), Some(&own)).await;
-    assert!(matches!(refused, Err(Error::Http(r)) if r.status() == 403));
+    let refused = knock(world.addr(), "web", &format!("Origin: {own}\r\n")).await;
+    assert_eq!(refused.0, 403);
 }
 
 /// A download that is under way holds no stop up.

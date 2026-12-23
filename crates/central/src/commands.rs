@@ -12,24 +12,17 @@ type Sql<T> = rusqlite::Result<T>;
 
 /// The oldest contract version the service serves.
 pub const OLDEST_VERSION: u32 = 2;
-/// The contract version the service speaks with a client that brought no credential, which `welcome`
-/// tells. Version 4 adds the devices and their links, which are for a device alone: such a client reads
-/// here that it must not ask for them.
-pub const SERVED_VERSION: u32 = 3;
-/// The version it speaks with an authorised device.
-pub const DEVICE_VERSION: u32 = 4;
+/// The contract version the service speaks, which `welcome` tells.
+pub const SERVED_VERSION: u32 = 4;
 /// The least characters of a command id. The contract leaves this check to the service.
 const COMMAND_ID_MIN: usize = 22;
 
 /// Who sent a command, and where its connection stands.
 pub(crate) struct Sender {
-    pub key_hash: [u8; 32],
+    /// The device its connection belongs to. It is authorised still.
+    pub device: Authorised,
     /// The connection said `hello`, and was welcomed.
     pub greeted: bool,
-    /// The device its connection belongs to, when it brought a credential. It is authorised still.
-    pub device: Option<Authorised>,
-    /// How long its commands are remembered, in milliseconds.
-    pub remember: i64,
 }
 
 pub(crate) struct Answered {
@@ -39,7 +32,11 @@ pub(crate) struct Answered {
 }
 
 fn rejected(reason: CommandRejection) -> Reply {
-    Reply::CommandRejected(CommandRejected { reason })
+    Reply::CommandRejected(CommandRejected {
+        reason,
+        folder_problem: None,
+        bot_id: None,
+    })
 }
 
 fn accepted(already_applied: bool) -> Reply {
@@ -75,12 +72,8 @@ pub(crate) fn answer(
         };
         return done(rejected(reason));
     }
-    let Some(client) = client(tx, sender, limits)? else {
-        return done(rejected(CommandRejection::Busy));
-    };
-    if let Some(device) = &sender.device {
-        devices::seen(tx, device, limits)?;
-    }
+    let client = &sender.device.client;
+    devices::seen(tx, &sender.device, limits)?;
     let content = content(command)?;
     let before: Option<([u8; 32], String)> = tx
         .sql
@@ -107,27 +100,12 @@ pub(crate) fn answer(
         Some((digest, _)) if digest != content => rejected(CommandRejection::IdReused),
         Some((_, outcome)) if outcome == "accepted" => accepted(true),
         Some((_, reason)) => rejected(named(&reason)?),
-        None => match (command, &sender.device) {
-            (Command::Hello(_), Some(_)) => {
-                match apply(tx, &client, limits, command_id, command)? {
-                    Reply::Welcome(welcome) => Reply::Welcome(Welcome {
-                        contract_version: DEVICE_VERSION,
-                        ..welcome
-                    }),
-                    refused => refused,
-                }
-            }
-            (command, Some(device)) => match of_device(tx, device, limits, command)? {
-                Some(reply) => reply,
-                None => apply(tx, &client, limits, command_id, command)?,
-            },
-            (command, None) => apply(tx, &client, limits, command_id, command)?,
-        },
+        None => apply(tx, &sender.device, limits, command_id, command)?,
     };
     if read || known {
         return done(reply);
     }
-    let remembered = remember(tx, limits, &client, command_id, &content, &reply)?;
+    let remembered = remember(tx, limits, client, command_id, &content, &reply)?;
     // Past the memory's bound, what could take effect a second time does not take it once.
     let twice = matches!(
         command,
@@ -197,68 +175,14 @@ pub(crate) fn forget(tx: &Tx<'_>, limit: i64) -> Sql<()> {
     Ok(())
 }
 
-/// The id of the client with this key, a new one when the key is new. `None` when the service
-/// knows as many clients as it may and has none to forget.
-///
-/// When a client was last seen only says which one to forget, and none is until it was gone for as
-/// long as a command is remembered. So it is written down once in a 48th of that, each hour by
-/// default, and a command that changes nothing else, a ping or a read, costs the disk nothing.
-fn client(tx: &Tx<'_>, sender: &Sender, limits: &Limits) -> Sql<Option<ClientId>> {
-    let known: Option<(String, i64)> = tx
-        .sql
-        .query_row(
-            "SELECT client_id, last_seen FROM clients WHERE key_hash = ?1",
-            [sender.key_hash],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    if let Some((id, seen)) = known {
-        if tx.age.saturating_sub(seen) >= sender.remember / 48 {
-            tx.sql.execute(
-                "UPDATE clients SET last_seen = ?2 WHERE client_id = ?1",
-                params![id, tx.age],
-            )?;
-        }
-        return Ok(Some(ClientId(id)));
-    }
-    let count: i64 = tx
-        .sql
-        // The devices have a bound of their own, and strangers push none of them out.
-        .query_row(
-            "SELECT count(*) FROM clients
-             WHERE client_id NOT IN (SELECT client_id FROM devices)",
-            [],
-            |r| r.get(0),
-        )?;
-    if count >= limits.clients_known as i64 {
-        // The one seen longest ago, when that is longer than a command is remembered. It gets a
-        // new id if it comes back, and loses nothing else but its approval tokens.
-        let forgotten = tx.sql.execute(
-            "DELETE FROM clients WHERE client_id =
-               (SELECT client_id FROM clients WHERE remembered = 0 AND last_seen < ?1
-                  AND client_id NOT IN (SELECT client_id FROM devices)
-                ORDER BY last_seen LIMIT 1)",
-            [tx.age.saturating_sub(sender.remember)],
-        )?;
-        if forgotten == 0 {
-            return Ok(None);
-        }
-    }
-    let id = ClientId(new_id("client"));
-    tx.sql.execute(
-        "INSERT INTO clients (client_id, key_hash, last_seen) VALUES (?1, ?2, ?3)",
-        params![id.0, sender.key_hash, tx.age],
-    )?;
-    Ok(Some(id))
-}
-
 fn apply(
     tx: &mut Tx<'_>,
-    client: &ClientId,
+    device: &Authorised,
     limits: &Limits,
     id: &CommandId,
     command: &Command,
 ) -> Sql<Reply> {
+    let client = &device.client;
     match command {
         Command::Hello(hello) => Ok(if hello.contract_version < OLDEST_VERSION {
             rejected(CommandRejection::UnsupportedVersion)
@@ -270,7 +194,14 @@ fn apply(
             })
         }),
         Command::Ping => Ok(accepted(false)),
-        Command::ReadState => tx.state().map(Reply::StateRead),
+        Command::ReadState => {
+            let now = tx.moment();
+            Ok(Reply::StateRead(StateRead {
+                devices: Some(devices::list(tx)?),
+                open_link_id: tx.links().open_of(client, now, limits),
+                ..tx.state()?
+            }))
+        }
         Command::ReadMessages(read) => read_messages(tx, limits, read),
         Command::ReadRequest(read) => read_request(tx, client, read),
         Command::ReadEndedRequests(read) => read_ended_requests(tx, limits, read),
@@ -284,65 +215,56 @@ fn apply(
             Decision::Unknown(_) => CommandRejection::UnknownCommand,
             _ => CommandRejection::NotFound,
         })),
-        // Version 4, from a client that is no device: answered as a service of version 3 answers a kind it
-        // does not know. `of_device` answers one that is.
-        Command::RemoveDevice(_)
-        | Command::NoticeDevice(_)
-        | Command::MakeDeviceLink
-        | Command::EndDeviceLink(_)
+        Command::MakeDeviceLink => Ok(match devices::make_link(tx, Some(client), limits)? {
+            Ok(link) => Reply::DeviceLinkMade(DeviceLinkMade {
+                link_id: link.id,
+                code: link.code,
+                ends_at: link.ends_at,
+                address: tx.facts.address.as_ref().map(|a| a.text().clone()),
+            }),
+            Err(NoLink::TooManyDevices) => rejected(CommandRejection::TooManyDevices),
+            Err(NoLink::Busy) => rejected(CommandRejection::Busy),
+        }),
+        Command::EndDeviceLink(end) => {
+            devices::end_link(tx, client, &end.link_id, limits).map(or_not_found)
+        }
+        Command::RemoveDevice(remove) => {
+            Ok(match devices::remove(tx, &remove.client_id, limits)? {
+                Removal::Done => Reply::DevicesRemoved(DevicesRemoved {
+                    client_ids: fits(List::new(vec![remove.client_id.clone()]))?,
+                }),
+                Removal::Already => accepted(true),
+                Removal::NotFound => rejected(CommandRejection::NotFound),
+            })
+        }
+        Command::NoticeDevice(notice) if notice.client_id == *client => {
+            Ok(rejected(CommandRejection::Invalid))
+        }
+        Command::NoticeDevice(notice) => devices::notice(tx, &notice.client_id).map(or_not_found),
+        // Version 5, which this service does not serve yet.
+        Command::ReadFolders(_)
+        | Command::MakeBot(_)
+        | Command::ReadBotSettings(_)
+        | Command::EditBot(_)
+        | Command::NoticeBots(_)
+        | Command::PauseBot(_)
+        | Command::ResumeBot(_)
+        | Command::RemoveBot(_)
+        | Command::ReadRemovedBots(_)
+        | Command::ReadFolderNotices(_)
+        | Command::ReadRemovedBotNotices(_)
+        | Command::MakeChannel(_)
+        | Command::EditChannel(_)
+        | Command::RemoveChannel(_)
+        | Command::MakeSpace(_)
+        | Command::RenameSpace(_)
+        | Command::RemoveSpace(_)
         | Command::Unknown(_) => Ok(rejected(CommandRejection::UnknownCommand)),
     }
 }
 
-/// Answers what only an authorised device may ask, or what one is told more about. None for the rest.
-fn of_device(
-    tx: &mut Tx<'_>,
-    device: &Authorised,
-    limits: &Limits,
-    command: &Command,
-) -> Sql<Option<Reply>> {
-    let or_not_found = |already: Option<bool>| match already {
-        Some(already) => accepted(already),
-        None => rejected(CommandRejection::NotFound),
-    };
-    Ok(Some(match command {
-        Command::ReadState => {
-            let now = tx.moment();
-            Reply::StateRead(StateRead {
-                devices: Some(devices::list(tx)?),
-                open_link_id: tx.links().open_of(&device.client, now, limits),
-                ..tx.state()?
-            })
-        }
-        Command::MakeDeviceLink => {
-            match devices::make_link(tx, Some(&device.client), limits)? {
-                Ok(link) => Reply::DeviceLinkMade(DeviceLinkMade {
-                    link_id: link.id,
-                    code: link.code,
-                    ends_at: link.ends_at,
-                    // The service has no outside address yet.
-                    address: None,
-                }),
-                Err(NoLink::TooManyDevices) => rejected(CommandRejection::TooManyDevices),
-                Err(NoLink::Busy) => rejected(CommandRejection::Busy),
-            }
-        }
-        Command::EndDeviceLink(end) => {
-            or_not_found(devices::end_link(tx, &device.client, &end.link_id, limits)?)
-        }
-        Command::RemoveDevice(remove) => match devices::remove(tx, &remove.client_id, limits)? {
-            Removal::Done => Reply::DevicesRemoved(DevicesRemoved {
-                client_ids: fits(List::new(vec![remove.client_id.clone()]))?,
-            }),
-            Removal::Already => accepted(true),
-            Removal::NotFound => rejected(CommandRejection::NotFound),
-        },
-        Command::NoticeDevice(notice) if notice.client_id == device.client => {
-            rejected(CommandRejection::Invalid)
-        }
-        Command::NoticeDevice(notice) => or_not_found(devices::notice(tx, &notice.client_id)?),
-        _ => return Ok(None),
-    }))
+fn or_not_found(already: Option<bool>) -> Reply {
+    already.map_or_else(|| rejected(CommandRejection::NotFound), accepted)
 }
 
 fn read_messages(tx: &Tx<'_>, limits: &Limits, read: &ReadMessages) -> Sql<Reply> {
@@ -729,10 +651,10 @@ mod tests {
         }
     }
 
-    /// A ping every few seconds and a read cost no write, and a client that is there all along is
-    /// not taken for one that left.
+    /// A ping every few seconds and a read cost no write, and a device that is there all along is not
+    /// taken for one that left.
     #[test]
-    fn a_client_that_only_asks_costs_one_write_in_a_long_while() {
+    fn a_device_that_only_asks_costs_one_write_in_a_long_while() {
         let dir = tempfile::tempdir().expect("a folder");
         let mut store = Store::open(&dir.path().join("s/c.db"), Clock::system()).expect("a store");
         let name = |s| Text::new(s).expect("short");
@@ -742,13 +664,23 @@ mod tests {
         let facts = store.facts().expect("a space");
         let mut tx = Tx::begin(&mut store, &facts, false).expect("begun");
         const HOUR: i64 = 3_600_000;
-        let sender = Sender {
-            key_hash: [7; 32],
-            greeted: true,
-            device: None,
-            remember: 48 * HOUR,
-        };
         let start = tx.age;
+        let device = Authorised {
+            ord: 1,
+            client: ClientId("c".into()),
+            token: [7; 32],
+        };
+        tx.sql
+            .execute_batch(&format!(
+                "INSERT INTO clients (client_id, key_hash) VALUES ('c', x'01');
+                 INSERT INTO devices (ord, client_id, name, token, added_at, seen_at, seen, way, noticed)
+                 VALUES (1, 'c', 'd', x'02', '', '', {start}, 'thisComputer', 1)"
+            ))
+            .expect("a device");
+        let sender = Sender {
+            device,
+            greeted: true,
+        };
         let mut asks = |after: i64, command: Command| {
             tx.age = start + after;
             let before = tx.sql.total_changes();
@@ -759,12 +691,13 @@ mod tests {
             answer(&mut tx, &sender, &Limits::default(), &envelope).expect("answered");
             tx.sql.total_changes() - before
         };
-        assert_eq!(asks(0, Command::Ping), 1, "a new client is recorded");
         assert_eq!(asks(10_000, Command::Ping), 0);
         assert_eq!(asks(HOUR - 1, Command::ReadState), 0);
-        assert_eq!(asks(HOUR, Command::Ping), 1);
+        // When it was seen, and the news of it for the devices.
+        let once = asks(HOUR, Command::Ping);
+        assert!(once > 0);
         assert_eq!(asks(HOUR + 10_000, Command::Ping), 0);
-        assert_eq!(asks(2 * HOUR, Command::Ping), 1);
+        assert_eq!(asks(2 * HOUR, Command::Ping), once);
     }
 
     #[test]
@@ -780,7 +713,7 @@ mod tests {
         for client in 0..50 {
             tx.sql
                 .execute(
-                    "INSERT INTO clients VALUES (?1, CAST(?1 AS BLOB), 0, 3)",
+                    "INSERT INTO clients VALUES (?1, CAST(?1 AS BLOB), 3)",
                     params![format!("c{client}")],
                 )
                 .expect("a client");

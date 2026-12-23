@@ -36,7 +36,7 @@
 //! | Name | Meaning |
 //! |---|---|
 //! | Engine | What runs a bot's sessions and keeps the original conversations. The service talks to it through one adapter. A client never sees it, nor any of its names. |
-//! | Space | The privacy boundary. Every project in the engine belongs to one space. Nothing crosses spaces without the person's choice. |
+//! | Space | The privacy boundary. Every project in the engine belongs to one space. Nothing crosses spaces without the person's choice. From version 5 the owner can have several. They share one history and one state, and each bot and each channel is in one of them. |
 //! | Bot | An identity with a name, a persona, and a policy. |
 //! | Presence | A bot in one space, on one machine. Each presence has its own model access, confinement, state folder, and socket. It is the unit of isolation. |
 //! | Channel | An endless conversation between a person and one or more bots. |
@@ -48,6 +48,8 @@
 //! | Authorization | A one-time permission from a person, bound to a bot, a conversation, an operation, and a value, with an expiry. |
 //! | Request | Something a bot asks its owner and waits on: a permission or questions. It names the answers it takes. The first answer wins, from any client or from the engine's own app. |
 //! | Routine | A schedule or a trigger that creates work for the bot responsible for it. |
+//! | Computer | The machine the bots and their folders are on. The service asks it, and it can be out of reach while the service is there. |
+//! | Ability | A part of the contract the service does now. A client shows the rest closed. |
 //! | Device | A browser or an app the owner authorised, by a link that works once. The service knows it by a credential, and it is the client: its `ClientId` names both. |
 
 mod blank;
@@ -59,6 +61,7 @@ mod connection;
 mod device;
 mod entry;
 mod event;
+mod folder;
 mod frame;
 mod message;
 mod open;
@@ -74,6 +77,7 @@ pub use connection::*;
 pub use device::*;
 pub use entry::*;
 pub use event::*;
+pub use folder::*;
 pub use frame::FrameError;
 pub use message::*;
 pub use open::UnknownMember;
@@ -83,7 +87,7 @@ pub use scalar::*;
 
 /// The version of this contract. It grows by one whenever the recorded fixtures change, and
 /// every older version's fixtures must still decode. See the crate's `README.md`.
-pub const CONTRACT_VERSION: u32 = 4;
+pub const CONTRACT_VERSION: u32 = 5;
 
 /// The JSON Schema of the contract, as committed in `schema.json`. TypeScript and Dart are
 /// generated from it.
@@ -141,6 +145,7 @@ fn unknown_bound(union: &str) -> bounds::UnknownBound {
         "RequestDetail" => UNKNOWN_REQUEST_DETAIL,
         "RequestReply" => UNKNOWN_REQUEST_REPLY,
         "DeviceLinkEnding" => UNKNOWN_DEVICE_LINK_ENDING,
+        "FolderChoice" => UNKNOWN_FOLDER_CHOICE,
         other => panic!("the union {other} has no bound for its unknown member in lib.rs"),
     }
 }

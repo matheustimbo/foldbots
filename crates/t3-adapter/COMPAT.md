@@ -427,8 +427,9 @@ hold back nothing there but what is listed below. The confinement the bot runs i
     not read. (`a_plan_is_refused_unasked`)
 - `thread.runtime-mode.set` is refused while a turn runs. The mode stays with the thread for all
   later turns, and making the thread again does not change it: under the same command id T3 Code
-  answers with the first receipt, and under another it refuses. The adapter does not read a thread's
-  mode. (`a_mode_stays_through_a_running_turn_and_a_repeated_create`)
+  answers with the first receipt, and under another it refuses. `foldbots-server` reads it
+  from the thread's summary before each message, and sets it when it is another.
+  (`a_mode_stays_through_a_running_turn_and_a_repeated_create`)
 
 ### A new subscription
 
@@ -458,8 +459,10 @@ hold back nothing there but what is listed below. The confinement the bot runs i
   names the cut one, while the setting `continueThreadsAfterServerUpdate` is on. It is on by
   default. A turn the provider had not begun does not go on (read in the source).
 - A message that was queued stays `queued` with `queueHeld: true`, whatever that setting says, and
-  also once the turn that went on has ended. The owner's next message is answered first, and lets
-  the held one go after it.
+  also once the turn that went on has ended. The owner's next message lets it go. With no turn under
+  way that message is answered first, and the held one after it. While the cut turn goes on it is
+  queued behind the held one, which is then answered first.
+  (`a_conversation_goes_on_after_t3_code_was_killed`, and read in the source)
 - T3 Code resumes Claude Code's session only when it finds the session's transcript in the
   provider's home. The stand-in keeps none, so T3 Code began a new session and wrote the old
   conversation into its first prompt.
@@ -482,3 +485,107 @@ Checked against stable 0.1.17 only (`engine_contract` in `tests/contract.rs`).
   lab with no provider; the thread holds the prompt as its user message. The run it starts has
   no provider binary to run, so nothing past the stored message is checked.
   (`a_launch_creates_the_thread_and_its_first_message`)
+
+## The central service's engine
+
+What `foldbots-server` relies on, checked against stable 0.1.17 only, with a confined stand-in for
+Claude Code (`talk` in `tests/contract.rs`).
+
+- `GET /api/auth/session` with the session as a bearer token lists its `scopes`.
+- `GET /api/projects` lists every project with its folder as `workspaceRoot`. T3 Code takes one
+  project for a folder, so the bot's thread goes into the one the owner made.
+- `modelSelection` on `message.dispatch` picks the instance that answers, whatever the thread's own
+  selection is.
+- Claude Code's session ends after two idle minutes. The next message starts another process, and is
+  answered. (`a_message_after_a_long_pause_is_answered`)
+- A command T3 Code refuses for a reason that passes, such as `Active run … has no provider thread
+  for queued dispatch`, is refused under its id for ever after (read in the source). So the
+  connector sends it again under the next id of a chain, which it makes the same way each time.
+- A provider that is under way does not end with `foldbots-node`. Its turn goes on, and fails only
+  if it needs the model, whose way out the node service holds. The suite's stand-in calls none.
+  (`a_conversation_goes_on_after_the_node_service_was_killed`)
+- A thread that was deleted cannot be read, like one that never was. Both fail with
+  `ProjectionStoreThreadNotFoundError`, which is the error's own cause for a deleted thread and the
+  cause of that cause for the other. Its `thread.create` is still answered with the first receipt,
+  and makes nothing. The connector then goes on in the next thread of a chain. Deleting the project
+  deletes its threads. (`a_bot_whose_thread_was_deleted_goes_on_in_another`)
+- A command id belongs to the thread it was first used in. In that thread the same id is answered with
+  the first receipt and does nothing. For another it is refused with `Command … was already handled for
+  thread … and cannot be replayed for ….`, also once the first thread was deleted. The connector makes
+  the id of a message from the owner's message, so that answer means that T3 Code took the message in
+  a thread that is gone. Whether the bot ever got it, or it only waited there, the answer does not say.
+  The connector tells the owner so and goes on with the next message.
+  (`a_command_id_is_of_the_thread_it_was_used_in`,
+  `a_message_t3_code_took_in_a_deleted_thread_stops_no_other`)
+
+### What ends a turn
+
+(`an_interrupt_ends_one_turn_and_a_stop_holds_what_waits`)
+
+| | `run.interrupt` with the turn's id | `thread.stop` | `queued-run.cancel` with the turn's id |
+|---|---|---|---|
+| A turn that runs | ends as `interrupted` | whichever runs ends as `interrupted` | not for this |
+| A turn that waits | refused: `Run … is not interruptible.` | stays, with `queueHeld: true` | ends as `cancelled`, without a `startedAt` |
+| A turn that is over, with something in the background, and no other began since | what is in the background ends | the same (read in the source) | not for this |
+| A turn that is over, with nothing there | refused, as above | taken, and does nothing (read in the source) | not for this |
+| A turn that has no `startedAt` yet | ends as `interrupted`, still without one | not checked | not for this |
+| Messages that wait behind it | go on by themselves | are held until the owner writes another | go on |
+
+The connector ends every turn with `run.interrupt`, the bot's own too, and takes a waiting one back
+with `queued-run.cancel`. A `thread.stop` would also end a turn that began between the look and the
+command, and hold a message of the owner's. It is sent only for a turn that comes without an id, which
+0.1.17 was not seen to send. What T3 Code holds for any reason is told on the terminal.
+
+An interrupt lets what waits begin at once, so the connector takes back every turn that waits for
+another instance before it interrupts one.
+
+T3 Code writes `startedAt` with the status `running`, before it gives the turn to the provider, and
+gives it nothing when the turn is no longer `starting` by then (read in the source). A turn that ended
+without one gave its instance nothing. (`a_turn_that_never_began_gave_its_instance_nothing`)
+
+A refusal is for ever under its id, so each later try goes under the next of the chain.
+
+### Where the text of a thread goes
+
+T3 Code gives a thread's text to an instance that no command of the connector named in these cases.
+
+- **A title.** When the user messages of a thread so far were all T3 Code's own commands, such as
+  `/compact`, the next one is sent to `textGenerationModelSelection`, `codex` unless the owner
+  changed it. `titleRenamed: true` on `thread.create`, or `thread.metadata.update` with a `title`,
+  stops that. The connector does the first for a thread it makes and the second for one that lacks
+  the mark. (`what_the_owner_writes_reaches_no_instance_but_the_bots`,
+  `a_thread_of_an_earlier_connector_gets_no_title_from_another_instance`)
+- **A turn that T3 Code begins by itself.** The notice of a command or an agent in the background,
+  the end of a delegated task and the turn after a usage limit run on the thread's own selection. A
+  turn that goes on after a restart runs on the instance of the one that was cut, and does not go on
+  when the thread is on another by then. The connector keeps the thread on the bot's instance.
+  (`what_begins_without_the_owner_runs_on_the_bots_instance`)
+- **A message for another instance**, from any client with `orchestration:operate`. The provider
+  there gets the whole conversation with it, and works without the bot's confinement in the mode the
+  thread has, which is `full-access`. The thread itself moves to that instance when the turn begins.
+  The connector takes such a message back while it waits, also one that T3 Code held over a restart.
+  One that begins at once is stopped as soon as the connector sees it, and by then the conversation may
+  be out and something done. **While the connector is off, or has no connection, nothing stops it**: the
+  turn can run to its end, and others after it. Nothing in this program closes that. At the next
+  connection it tells of each on the terminal, stops what the last one left in the background, and puts
+  the thread back. **If the thread was deleted meanwhile, only the deletion is told**, and not that a
+  turn ran outside the confinement: no turn of a deleted thread can be read. The app shows none of what
+  was said there, since the contract has no author for it but the bot.
+  (`a_turn_someone_begins_on_another_instance_is_stopped`,
+  `a_turn_elsewhere_while_the_server_was_off_is_told`, `a_message_behind_a_turn_elsewhere_is_answered`)
+- **What a client asks for by name**: a new title, a commit message, a branch name, a review guide,
+  a fork. The connector asks for none, and nothing begins them by itself.
+
+T3 Code refuses `thread.runtime-mode.set`, and a `thread.model-selection.set` to another instance,
+while a turn runs and while the session has a command or an agent in the background. Once that is
+over it takes both. (`a_message_waits_out_a_mode_that_cannot_be_set`)
+
+T3 Code reads a message as a command when `/compact`, `/logout` or `/goal` begins it. `/logout` signs
+the provider out, and needs a right that the connector does not have. Any other `/word` goes to the
+provider as a command of its own. The connector puts a word joiner (U+2060) before the first
+character of such a message, so before the slash, and it is read as words. T3 Code uses the same mark in
+text it quotes, and puts it after the slash.
+
+Between the connector's look at the settings and the start of the turn, someone with `settings:write`
+can change what the bot's instance starts. For a message that waits behind another turn that time is
+as long as that turn. T3 Code has no command that sends only if the instance is still the same.

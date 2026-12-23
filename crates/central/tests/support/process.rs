@@ -50,6 +50,19 @@ impl Install {
             .expect("written");
     }
 
+    /// Puts a page where the configuration can name it as `web`.
+    pub fn lay_web(&self) -> PathBuf {
+        let web = self.0.path().join("web");
+        std::fs::create_dir(&web).expect("made");
+        let page = web.join("index.html");
+        std::fs::write(&page, "<html></html>").expect("written");
+        for (path, mode) in [(&web, 0o755), (&page, 0o644)] {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(path, mode).expect("chmod");
+        }
+        web
+    }
+
     pub fn command(&self, args: &[&str]) -> Command {
         command(&self.config(), args)
     }
@@ -57,6 +70,12 @@ impl Install {
     /// Starts it, and waits until it listens or ends.
     pub async fn start(&self, args: &[&str]) -> Process {
         Process::listening(self.command(args)).await
+    }
+
+    /// Lets a device in by a link of the running service's own command.
+    pub async fn let_in(&self, service: &Process, name: &str) -> super::device::Machine {
+        let socket = self.store().with_file_name("control.sock");
+        super::device::let_in(service.addr(), &socket, name).await
     }
 
     /// Runs it to its end: whether it succeeded, and what it said.

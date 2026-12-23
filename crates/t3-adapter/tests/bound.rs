@@ -73,7 +73,8 @@ fn projection(payload: &Value) -> Value {
     let project = thread.replacen("t-", "p-", 1);
     json!({
         "thread": { "id": thread, "projectId": project, "title": "Lab thread",
-                    "archivedAt": null, "settledAt": null, "runtimeMode": "full-access" },
+                    "archivedAt": null, "settledAt": null, "runtimeMode": "full-access",
+                    "modelSelection": { "instanceId": "i" }, "updatedAt": "2026-12-22T00:00:00Z" },
         "messages": [],
     })
 }

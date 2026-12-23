@@ -9,9 +9,10 @@ use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
-use support::client::{Client, open_with, protocols};
 use support::device::*;
+use support::http::get;
 use support::process::Install;
+use support::proxy::*;
 use support::*;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, ChildStdout};
@@ -251,7 +252,7 @@ async fn a_service_refused_its_control_socket_leaves_an_older_store_at_its_versi
     assert!(service.addr.is_some());
     service.signal(Signal::TERM);
     soon(service.child.wait()).await.expect("ended");
-    assert_eq!(version(), 4);
+    assert_eq!(version(), 5);
 }
 
 /// Every refusal that comes once the socket is there takes it away, but for one of another service.
@@ -431,8 +432,17 @@ fn bytes(text: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn no_code_and_no_token_is_in_any_output_but_the_line_of_the_link() {
+async fn no_code_and_no_token_is_in_any_output_but_the_lines_of_the_link() {
     let install = Install::new();
+    let config = json!({
+        "store": install.store(),
+        "web": install.lay_web(),
+        "listen": "127.0.0.1:0",
+        "address": ADDRESS,
+        "space": "Casa",
+        "machine": "torre",
+    });
+    install.write_config(&config.to_string(), 0o600);
     let mut service = install
         .command(&["--lab"])
         .stdout(Stdio::piped())
@@ -444,8 +454,11 @@ async fn no_code_and_no_token_is_in_any_output_but_the_line_of_the_link() {
     soon(stdout.read_line(&mut log)).await.expect("read");
     let addr = log.trim_end().strip_prefix("listening on ws://");
     let addr = addr.expect("it listens").parse().expect("an address");
+    let proxy = Proxy::before(addr, Road::Serve).await;
 
     let mut secrets: Vec<(&str, String)> = vec![];
+    let web = let_in(addr, &socket(&install), "web").await;
+    secrets.push(("the token of the one that is in", web.token.clone()));
     let pairing = Pairing::start(&install).await;
     let code = pairing.code();
     secrets.push(("the command's code", code.clone()));
@@ -462,10 +475,9 @@ async fn no_code_and_no_token_is_in_any_output_but_the_line_of_the_link() {
         assert_eq!(post(addr, &target, "", "{}").await.status, 400);
         let mut call = Call::new(&socket(&install), json!({ "order": secret })).await;
         assert_eq!(call.told().await, None);
-        let headers = [("sec-websocket-protocol", &protocols(secret)[..])];
-        let socket = open_with(addr, &headers).await.expect("connected");
-        let mut client = Client::over(socket);
-        client.hello().await;
+        assert_eq!(knock(addr, secret, &header).await.0, 401);
+        // Nor does the one that is in.
+        let mut client = web.client(addr).await;
         client
             .try_send(format!("{{\"commandId\":\"{secret}\""))
             .await
@@ -488,9 +500,36 @@ async fn no_code_and_no_token_is_in_any_output_but_the_line_of_the_link() {
     client.ask_with(&link).await;
     secrets.push(("a device's code", made.code.0.clone()));
     let page = format!("Origin: http://{addr}\r\n");
-    let refused = post(addr, "/pair", &page, &pair_body(&made.code.0, "page")).await;
-    assert_eq!(refused.status, 403, "it serves no page");
-    let phone = paired(&pair(addr, &made.code.0, "phone").await, "phone");
+    let answer = post(addr, "/pair", &page, &pair_body(&made.code.0, "page")).await;
+    let token = |cookie: &str| cookie.split_once('=').expect("a value").1.to_owned();
+    let cookie = cookie_in(&answer).expect("a cookie");
+    secrets.push(("the token in a cookie of this computer", token(&cookie)));
+
+    let mut link = async |what| {
+        let link = support::client::envelope(Command::MakeDeviceLink);
+        let Reply::DeviceLinkMade(made) = client.ask_with(&link).await else {
+            panic!("no link");
+        };
+        secrets.push((what, made.code.0.clone()));
+        made.code.0
+    };
+    let for_browser = link("the code for a browser outside").await;
+    let page = format!("Origin: {ADDRESS}\r\n");
+    let answer = pair_at(proxy.addr, NAME, &page, &for_browser, "browser").await;
+    let cookie = cookie_in(&answer).expect("a cookie");
+    assert!(cookie.starts_with("__Host-"), "another cookie");
+    let own = format!("{page}Cookie: {cookie}\r\n");
+    let renewed = session_at(proxy.addr, NAME, "browser", &own).await;
+    assert_eq!(cookie_in(&renewed), Some(cookie.clone()));
+    for (more, status) in [(own, 101), (format!("Cookie: {cookie}\r\n"), 401)] {
+        let knocked = knock_at(proxy.addr, NAME, "browser", &more).await;
+        assert_eq!(knocked.0, status);
+    }
+    let for_phone = link("the code for a phone").await;
+    let outside = token(&cookie);
+    misplaced(&outside).await;
+    secrets.push(("the token in the outside cookie", outside));
+    let phone = paired(&pair(addr, &for_phone, "phone").await, "phone");
     secrets.push(("the phone's token", phone.token.clone()));
     assert_eq!(phone.refused(addr).await, None);
 
@@ -527,15 +566,17 @@ async fn no_code_and_no_token_is_in_any_output_but_the_line_of_the_link() {
         .filter_map(|(path, _)| path.file_name())
         .collect();
     assert!(names.contains(&"central.db-wal".as_ref()), "{names:?}");
-    assert_eq!(times(printed.as_bytes(), code.as_bytes()), 1);
-    let line = printed.lines().find(|line| line.contains(&code));
-    let line = line.expect("the line").to_owned();
-    assert!(line.starts_with("On this computer:   http://127.0.0.1:"));
+    let (lines, rest): (Vec<_>, Vec<_>) = printed.lines().partition(|line| line.contains(&code));
+    let [here, there] = lines[..] else {
+        panic!("{} lines have the code", lines.len());
+    };
+    assert!(here.starts_with("On this computer:   http://127.0.0.1:"));
+    assert!(there.starts_with(&format!("On another device:  {ADDRESS}/pair#")));
 
     outputs.push(("the service's output".into(), log.into_bytes()));
     outputs.push(("the service's errors".into(), errors.into_bytes()));
     outputs.push(("the command's errors".into(), complaint.into_bytes()));
-    let rest = printed.replace(&line, "");
+    let rest = rest.join("\n");
     outputs.push(("the command's other lines".into(), rest.into_bytes()));
     outputs.extend(
         held.into_iter()
@@ -547,5 +588,88 @@ async fn no_code_and_no_token_is_in_any_output_but_the_line_of_the_link() {
             assert_eq!(times(text, &bytes(secret)), 0, "{what}, raw, is in {place}");
         }
     }
-    assert_eq!(secrets.len(), 5);
+    assert_eq!(secrets.len(), 10);
+}
+
+/// The owner's own steps: the address in the file, a start, `pair`, and the phone. The file is read by the
+/// service alone, so what `pair` prints is what the service answers to.
+#[tokio::test]
+async fn the_link_of_the_command_opens_on_a_phone_and_on_this_computer() {
+    let install = Install::new();
+    let config = json!({
+        "store": install.store(),
+        "listen": "127.0.0.1:0",
+        "address": ADDRESS,
+        "space": "Casa",
+        "machine": "torre",
+    });
+    install.write_config(&config.to_string(), 0o600);
+    let service = install.start(&[]).await;
+    let proxy = Proxy::before(service.addr(), Road::Serve).await;
+    for (name, is_phone) in [("phone", true), ("laptop", false)] {
+        let pairing = Pairing::start(&install).await;
+        let own = format!("On this computer:   {}\n", pairing.link());
+        assert!(pairing.printed.starts_with(&own), "another first line");
+        let code = pairing.code();
+        let other = format!("\nOn another device:  {ADDRESS}/pair#{code}\n");
+        assert!(pairing.printed.contains(&other), "no link for a phone");
+        let answer = match is_phone {
+            true => pair_at(proxy.addr, NAME, "", &code, name).await,
+            false => pair(service.addr(), &code, name).await,
+        };
+        paired(&answer, name);
+        assert!(pairing.ended().await.0);
+    }
+    let listed = said(&run(&install, &["devices"]).await);
+    let ways: Vec<_> = listed.lines().filter(|l| l.contains("added ")).collect();
+    assert!(ways[0].contains("over the network"), "{listed}");
+    assert!(ways[1].contains("on this computer"), "{listed}");
+}
+
+/// What `docs/install.md` tells the owner to write is what the service takes, with the line of the second part
+/// and without it. With that line in another place the service says what the page says it does.
+#[tokio::test]
+async fn the_settings_of_the_install_page_start_the_service() {
+    let page = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/install.md");
+    let page = std::fs::read_to_string(page).expect("the page");
+    let blocks: Vec<_> = page
+        .split("```json\n")
+        .skip(1)
+        .map(|after| after.split("```").next().expect("its end"))
+        .collect();
+    let [settings, line, with_line] = blocks[..] else {
+        panic!("{} blocks", blocks.len());
+    };
+    let first = settings.replacen("{\n", &format!("{{\n{line}"), 1);
+    assert_eq!(with_line, first, "the line is right below the {{");
+    let laid = |settings: &str| {
+        let install = Install::new();
+        install.lay_web();
+        let folder = install.config().parent().expect("a folder").to_owned();
+        let settings = settings
+            .replace("/home/ana/.foldbots", folder.to_str().expect("text"))
+            // Free, whatever else runs here.
+            .replace("127.0.0.1:4780", "127.0.0.1:0");
+        install.write_config(&settings, 0o600);
+        install
+    };
+    let last = settings.replace("\n}", &format!("\n{line}}}"));
+    let after = format!("{settings}{line}");
+    for (wrong, why) in [
+        (last, "expected `,` or `}`"),
+        (after, "trailing characters"),
+    ] {
+        let (ok, said) = laid(&wrong).refused(&[]).await;
+        assert!(!ok && said.contains(&format!("{why} at line ")), "{said}");
+        assert!(page.contains(&format!("`` {why} ``")) || page.contains(&format!("`{why}`")));
+    }
+    for (settings, has_address) in [(settings, false), (with_line, true)] {
+        let install = laid(settings);
+        let service = install.start(&[]).await;
+        assert_eq!(get(service.addr(), "/").await.status, 200);
+        let pairing = Pairing::start(&install).await;
+        assert!(!pairing.printed.contains("serves no page"));
+        let is_outside = pairing.printed.contains("On another device:");
+        assert_eq!(is_outside, has_address);
+    }
 }

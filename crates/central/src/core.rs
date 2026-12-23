@@ -12,6 +12,7 @@ use crate::commands::{self, Answered, Sender};
 use crate::devices::{self, Asks, NewLink, NoLink, Paired, Removal};
 use crate::engine::{Body, Delivery, Key, Refused, Report, Written};
 use crate::limits::{Limits, Timing};
+use crate::origin::Address;
 use crate::outbox::{Ending, Outbox, Total};
 use crate::queue::Queue;
 use crate::reports;
@@ -21,7 +22,7 @@ use crate::space::{Done, Facts, Tx, fits, is_full, parse};
 use crate::store::{Store, StoreError};
 use client_contract::{
     BotActivity, BotId, ChannelId, ClientId, CloseReason, CommandEnvelope, CommandId,
-    CommandRejected, CommandRejection, Device, DeviceLinkId, EntryRefusal, Event, List, Reply,
+    CommandRejected, CommandRejection, Device, DeviceLinkId, EntryRefusal, List, Reply,
     ReplyEnvelope, ServiceFrame, bounds::DEVICES_MAX,
 };
 use rusqlite::OptionalExtension;
@@ -107,8 +108,8 @@ pub(crate) enum Job {
     /// A device asks to be let in with a code the door took for a right one. No answer when the store
     /// fails.
     Pair(Box<Asks>, oneshot::Sender<Result<Paired, EntryRefusal>>),
-    /// The service heard from a device over HTTP. Answered with whether it is authorised still.
-    Seen(Authorised, oneshot::Sender<bool>),
+    /// The service heard from a device over HTTP. By the answer the roll knows of all that came before.
+    Seen(Authorised, oneshot::Sender<()>),
     Control(Control),
 }
 
@@ -121,6 +122,8 @@ pub(crate) struct Shared {
     pub waiting: Arc<Total>,
     /// Connections welcomed and not ended.
     pub welcomed: AtomicUsize,
+    /// The address other devices call the service by.
+    pub address: Option<Address>,
     /// The devices and links, for the door.
     pub roll: Arc<Roll>,
     /// The bots the engine hears of. Neither they nor their channels change while the store is open.
@@ -160,11 +163,13 @@ impl Core {
     pub fn start(
         mut store: Store,
         bots: Option<&Bots>,
+        address: Option<Address>,
         limits: Limits,
         timing: Timing,
         on_step: Option<OnStep>,
     ) -> Result<Self, StoreError> {
-        let facts = store.facts()?;
+        let mut facts = store.facts()?;
+        facts.address.clone_from(&address);
         let mut full = false;
         let started = unit(
             &mut store,
@@ -216,6 +221,7 @@ impl Core {
             limits,
             timing,
             welcomed: AtomicUsize::new(0),
+            address,
             roll: facts.roll.clone(),
             served,
         });
@@ -250,10 +256,9 @@ impl Core {
     fn serve(&mut self, job: Job) {
         match job {
             Job::Command(conn, envelope) => {
-                let device = conn.seat.device.as_ref();
-                if device.is_some_and(|device| !self.shared.roll.is_in(device)) {
-                    // It left between its upgrade and its `hello`.
-                    conn.out.cut(Ending::Closed(CloseReason::DeviceRemoved));
+                if let Some(why) = self.shared.roll.ends(&conn.seat.device) {
+                    // Its credential ended between its upgrade and its `hello`.
+                    conn.out.cut(Ending::Closed(why));
                 }
                 // The one rule for a connection that is ending, whoever ends it: what it still had
                 // queued is dropped, and nothing of it applies. Nothing it sent now could be
@@ -319,8 +324,7 @@ impl Core {
             Job::Seen(device, answer) => {
                 let seen =
                     self.run_tx(|tx, limits| Ok((devices::seen(tx, &device, limits)?, true)));
-                let is_in = seen.map(|()| self.shared.roll.is_in(&device));
-                self.answer(is_in, answer);
+                self.answer(seen, answer);
             }
             Job::Control(order) => self.control(order),
         }
@@ -388,10 +392,8 @@ impl Core {
             busy
         } else {
             let sender = Sender {
-                key_hash: conn.seat.key_hash,
-                greeted: self.conns.contains_key(&conn.id),
                 device: conn.seat.device.clone(),
-                remember: millis(self.shared.timing.remember_commands),
+                greeted: self.conns.contains_key(&conn.id),
             };
             let first = self.conns.is_empty();
             let away = millis(self.shared.timing.away);
@@ -416,6 +418,8 @@ impl Core {
         let refused = answered.reply
             == Reply::CommandRejected(CommandRejected {
                 reason: CommandRejection::UnsupportedVersion,
+                folder_problem: None,
+                bot_id: None,
             });
         conn.out.push(reply_frame(
             &self.store.clock,
@@ -466,11 +470,8 @@ impl Core {
         {
             return;
         }
-        let connected: Vec<Authorised> = self
-            .conns
-            .values()
-            .filter_map(|c| c.seat.device.clone())
-            .collect();
+        let connected: Vec<Authorised> =
+            self.conns.values().map(|c| c.seat.device.clone()).collect();
         let done = self.run_tx(|tx, limits| {
             reports::fail_silent(tx, Some(silent))?;
             commands::forget(tx, old)?;
@@ -506,17 +507,14 @@ impl Core {
         } = self;
         let (out, mut done) = unit(store, facts, &shared.limits, on_step.as_ref(), full, work)?;
         // First of all the door forgets a credential, then its connections end, then the others hear.
-        self.shared
-            .roll
-            .publish(done.links.take(), done.credentials.take());
-        for conn in self.conns.values() {
-            if conn
-                .seat
-                .device
-                .as_ref()
-                .is_some_and(|d| done.left.contains(&d.ord))
-            {
-                conn.out.cut(Ending::Closed(CloseReason::DeviceRemoved));
+        let (links, credentials) = (done.links.take(), done.credentials.take());
+        if links.is_some() || credentials.is_some() {
+            let roll = &self.shared.roll;
+            roll.publish(links, credentials);
+            for conn in self.conns.values() {
+                if let Some(why) = roll.ends(&conn.seat.device) {
+                    conn.out.cut(Ending::Closed(why));
+                }
             }
         }
         self.tell(done);
@@ -525,14 +523,8 @@ impl Core {
 
     fn tell(&self, done: Done) {
         for event in done.events {
-            // Version 4, for devices alone. The others see a `seq` skipped, which the contract allows.
-            let for_devices = matches!(
-                event.event,
-                Event::DevicesChanged(_) | Event::DeviceLinkEnded(_)
-            );
             let frame = frame(ServiceFrame::Event(event));
-            let hears = |conn: &&Arc<Conn>| !for_devices || conn.seat.device.is_some();
-            for conn in self.conns.values().filter(hears) {
+            for conn in self.conns.values() {
                 conn.out.push(frame.clone());
             }
         }
@@ -607,6 +599,8 @@ fn log(error: &rusqlite::Error) {
 pub(crate) fn busy() -> Reply {
     Reply::CommandRejected(CommandRejected {
         reason: CommandRejection::Busy,
+        folder_problem: None,
+        bot_id: None,
     })
 }
 

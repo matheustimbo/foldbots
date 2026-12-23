@@ -2,6 +2,7 @@
 
 use crate::Clock;
 use crate::bots::Bots;
+use crate::called::Called;
 use crate::control;
 use crate::core::{Conn, Core, Job, Lane, OnStep, Shared, Step, busy, reply_frame};
 use crate::courier::{Reports, carry};
@@ -10,7 +11,7 @@ use crate::engine::Engine;
 use crate::entry::{self, Refused};
 use crate::http::{self, Answer, Heard, Route, Stage};
 use crate::limits::{Bucket, Limits, Timing};
-use crate::origin::Origin;
+use crate::origin::Address;
 use crate::outbox::{Ending, Next, Outbox, PONGS_MAX};
 use crate::pace::{Pace, Paced};
 use crate::places::{Place, Places};
@@ -20,8 +21,8 @@ use crate::store::{Store, StoreError};
 use crate::web::Web;
 use client_contract::bounds::FRAME_BYTES_MAX;
 use client_contract::{
-    CLIENT_KEY_MAX, CLIENT_KEY_MIN, CLIENT_KEY_PREFIX, CloseReason, Command, CommandEnvelope,
-    DeviceWay, EntryRefusal, PairAnswer, PairRequest, SUBPROTOCOL, SessionRequest, is_blank,
+    CLIENT_KEY_PREFIX, ClientId, CloseReason, Command, CommandEnvelope, EntryRefusal, PairAnswer,
+    PairRequest, SUBPROTOCOL, SessionRequest, is_blank,
 };
 use futures_util::future::FusedFuture;
 use futures_util::stream::{SplitSink, SplitStream};
@@ -59,11 +60,11 @@ const REFUSED_READS: usize = 16 << 10;
 pub struct Options {
     /// A loopback address. Port 0 takes a free one.
     pub listen: SocketAddr,
-    /// The web origins whose pages may connect. A client that is not a browser sends none, and may
-    /// connect.
-    pub origins: Vec<Origin>,
-    /// The web app the service serves. Its page may connect too.
+    /// The web app the service serves. Its page is the only one that may connect.
     pub web: Option<Web>,
+    /// The address other devices call the service by, with Tailscale's proxy before it. Without one only
+    /// this computer's own names are answered.
+    pub address: Option<Address>,
     /// The bots the space is to have, and the only ones the engine hears of. `None` leaves the space
     /// as it is, and serves every bot it has.
     pub bots: Option<Bots>,
@@ -77,8 +78,8 @@ impl Options {
     pub fn new(listen: SocketAddr) -> Self {
         Self {
             listen,
-            origins: vec![],
             web: None,
+            address: None,
             bots: None,
             limits: Limits::default(),
             timing: Timing::default(),
@@ -89,7 +90,7 @@ impl Options {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
-    #[error("{0} is not a loopback address, and the service has no way to know its clients yet")]
+    #[error("{0} is not a loopback address, and the service listens for this computer alone")]
     NotLoopback(SocketAddr),
     #[error("cannot listen on {0}: {1}")]
     Listen(SocketAddr, io::Error),
@@ -133,8 +134,8 @@ pub(crate) async fn serve_on<E: Engine>(
 ) -> Result<Central, ServeError> {
     let Options {
         listen,
-        origins,
         web,
+        address,
         bots,
         limits,
         timing,
@@ -147,6 +148,7 @@ pub(crate) async fn serve_on<E: Engine>(
     let core = Core::start(
         store,
         bots.as_ref(),
+        address,
         limits,
         timing,
         on_step as Option<OnStep>,
@@ -194,7 +196,6 @@ pub(crate) async fn serve_on<E: Engine>(
         by_client: Mutex::new(HashMap::new()),
         next_id: AtomicU64::new(0),
         shared: shared.clone(),
-        origins,
         web,
         clock,
         stopped,
@@ -263,23 +264,20 @@ struct Door {
     refusals: Arc<Semaphore>,
     /// Requests of devices to be let in, or to have their credential renewed, that wait for the core.
     entries: Semaphore,
-    /// Open connections by the hash of the client's key.
-    by_client: Mutex<HashMap<[u8; 32], usize>>,
+    /// Open connections of each device.
+    by_client: Mutex<HashMap<ClientId, usize>>,
     next_id: AtomicU64,
     shared: Arc<Shared>,
-    origins: Vec<Origin>,
     web: Option<Web>,
     clock: Clock,
     stopped: watch::Receiver<bool>,
 }
 
-/// One client's place among the open connections, given back when it drops.
+/// One device's place among the open connections, given back when it drops.
 pub(crate) struct Seat {
     door: Arc<Door>,
-    pub key_hash: [u8; 32],
-    /// The device that proved itself at the upgrade. No client has to yet, and one that did not is
-    /// served as a client without a credential.
-    pub device: Option<Authorised>,
+    /// The device that proved itself at the upgrade.
+    pub device: Authorised,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -296,26 +294,38 @@ impl Door {
     async fn answer(
         self: &Arc<Self>,
         request: Request<Incoming>,
+        place: &Place,
         pass: &Mutex<Option<Pass>>,
     ) -> Response<Answer> {
         let (head, body) = request.into_parts();
-        let host = http::loopback_host(&head.headers);
-        let answer = match host {
-            None => Err((StatusCode::FORBIDDEN, "this host is not the service's")),
-            Some(host) => match http::route(&head, self.web.as_ref()) {
+        let called = Called::judge(&head.headers, self.shared.address.as_ref());
+        // Over a network the rest of a request may be long on its way, and so may a file. A browser asks for
+        // a file with its cookie and no `Origin`, so here the cookie is enough. It opens nothing by that.
+        if let Ok(called @ Called::Outside(_)) = called {
+            let known = |carried: Vec<_>| self.shared.roll.known(&carried);
+            let headers = &head.headers;
+            if let Some(device) = known(entry::cookies(headers, called))
+                .or_else(|| known(entry::carried(headers, called)))
+            {
+                place.keep(device);
+            }
+        }
+        let answer = match called {
+            Err(refused) => Err(refused),
+            Ok(called) => match http::route(&head, self.web.as_ref()) {
                 Route::File(file) => Ok(http::file(file)),
                 Route::Socket => {
                     let mut pass = pass.lock().unwrap_or_else(PoisonError::into_inner);
-                    self.upgrade(&Request::from_parts(head.clone(), ()), host, &mut pass)
+                    self.upgrade(&Request::from_parts(head.clone(), ()), called, &mut pass)
                 }
-                Route::Pair => self.pair(&head.headers, host, body).await,
-                Route::Session => self.session(&head.headers, host, body).await,
+                Route::Pair => self.pair(&head.headers, called, body).await,
+                Route::Session => self.session(&head.headers, called, body).await,
                 Route::NotAllowed(allowed) => Ok(http::not_allowed(allowed)),
                 Route::Unknown => Err((StatusCode::NOT_FOUND, "there is nothing here")),
             },
         };
         let mut answer = answer.unwrap_or_else(|(status, why)| http::refusal(status, why));
-        http::guard(answer.headers_mut(), host);
+        http::guard(answer.headers_mut(), called.ok());
         answer
     }
 
@@ -323,10 +333,10 @@ impl Door {
     async fn pair(
         &self,
         headers: &HeaderMap,
-        host: &str,
+        called: Called<'_>,
         body: Incoming,
     ) -> Result<Response<Answer>, Refused> {
-        let is_page = self.page(headers, host)?;
+        let is_page = self.page(headers, called)?;
         let limits = &self.shared.limits;
         let text = entry::read(body, limits.entry_body).await?;
         let asked = PairRequest::from_text(&text).ok();
@@ -337,8 +347,7 @@ impl Door {
             code: digest(asked.code.0.as_bytes()),
             key: digest(asked.key.0.as_bytes()),
             name: asked.name,
-            // Only a loopback name leads here.
-            way: DeviceWay::ThisComputer,
+            way: called.way(),
         };
         let now = self.clock.moment();
         if let Err(why) = self.shared.roll.admits(&asks.code, &asks.key, now, limits) {
@@ -356,7 +365,7 @@ impl Door {
             return Ok(http::json(StatusCode::OK, &answer(Some(token))));
         }
         let mut answer = http::json(StatusCode::OK, &answer(None));
-        entry::set_cookie(&mut answer, host, &token.0, limits.cookie_life);
+        entry::set_cookie(&mut answer, called, &token.0, limits.cookie_life);
         Ok(answer)
     }
 
@@ -364,33 +373,39 @@ impl Door {
     async fn session(
         &self,
         headers: &HeaderMap,
-        host: &str,
+        called: Called<'_>,
         body: Incoming,
     ) -> Result<Response<Answer>, Refused> {
-        let is_page = self.page(headers, host)?;
+        let is_page = self.page(headers, called)?;
         let limits = &self.shared.limits;
         let text = entry::read(body, limits.entry_body).await?;
         let Ok(SessionRequest { key }) = SessionRequest::from_text(&text) else {
             return Ok(entry::refuse(EntryRefusal::Invalid));
         };
         let key = digest(key.0.as_bytes());
-        let carried = entry::carried(headers, host);
-        let known = || self.shared.roll.best(&carried, &key);
-        let (device, found) = match known() {
-            Ok(found) => found,
+        let carried = entry::carried(headers, called);
+        let known = || self.shared.roll.best(&carried, &key, called);
+        let device = match known() {
+            Ok((device, _)) => device,
             Err(why) => return Ok(entry::refuse(why)),
         };
-        match self.ask(|answer| Job::Seen(device, answer)).await {
-            None => return Ok(entry::busy()),
-            // It left meanwhile, and the roll knows by now why.
-            Some(false) => return Ok(known().map_or_else(entry::refuse, |_| entry::busy())),
-            Some(true) => {}
+        if self.ask(|answer| Job::Seen(device, answer)).await.is_none() {
+            return Ok(entry::busy());
         }
-        let mut answer = http::done();
-        if is_page {
-            found.renew(&mut answer, host, limits.cookie_life);
+        // Judged again: much may have come before its turn.
+        match known() {
+            Ok((_, found)) => {
+                let mut answer = http::done();
+                if is_page {
+                    found.renew(&mut answer, called, limits.cookie_life);
+                }
+                Ok(answer)
+            }
+            // It was known a moment ago, so another tab of its browser got a new credential. The one it
+            // brought is not to go back over that. Asked again, the browser brings the new one.
+            Err(EntryRefusal::NotPaired) => Ok(entry::busy()),
+            Err(why) => Ok(entry::refuse(why)),
         }
-        Ok(answer)
     }
 
     /// Asks the core for a device. None when too many wait for it, and when it could not answer or is
@@ -404,94 +419,76 @@ impl Door {
     }
 
     /// Whether a page sent the request, which only one that may connect does.
-    fn page(&self, headers: &HeaderMap, host: &str) -> Result<bool, Refused> {
+    fn page(&self, headers: &HeaderMap, called: Called<'_>) -> Result<bool, Refused> {
         let mut origins = headers.get_all(header::ORIGIN).iter();
         let Some(origin) = origins.next() else {
             return Ok(false);
         };
-        let known = self
-            .origins
-            .iter()
-            .any(|o| o.as_str().as_bytes() == origin.as_bytes());
         // A page has the origin of whoever served it: the name and the port the browser called.
         // One that calls the service by those same two came from the service.
-        let own = self.web.is_some()
-            && origin.as_bytes().strip_prefix(b"http://") == Some(host.as_bytes());
-        if !(known || own) || origins.next().is_some() {
+        let own = self.web.is_some() && called.is_origin(origin.as_bytes());
+        if !own || origins.next().is_some() {
             return Err((StatusCode::FORBIDDEN, "this origin may not connect"));
         }
         Ok(true)
     }
 
+    /// Judges an upgrade request that called the service by a name of its own. **This is the door**: a
+    /// client gets no further without the credential of a device, and that device is who it is. The order
+    /// is the design's, and all of it comes before any place is taken or counted. So a strange page, and
+    /// then whoever has no credential, learns nothing of who is connected, and uses nothing up.
     fn upgrade(
         self: &Arc<Self>,
         request: &Request<()>,
-        host: &str,
+        called: Called<'_>,
         pass: &mut Option<Pass>,
     ) -> Result<Response<Answer>, Refused> {
         let not_one = (StatusCode::UPGRADE_REQUIRED, "a WebSocket is opened here");
         let mut upgraded =
             create_response_with_body(request, Answer::empty).map_err(|_| not_one)?;
-        *pass = Some(self.judge(request.headers(), host)?);
+        let headers = request.headers();
+        self.page(headers, called)?;
+        let offered = || {
+            headers
+                .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .flat_map(|value| value.split(','))
+                .map(str::trim)
+        };
+        // The second half of the credential. One that is missing fits none.
+        let key = offered().find_map(|protocol| protocol.strip_prefix(CLIENT_KEY_PREFIX));
+        let key = digest(key.unwrap_or_default().as_bytes());
+        let carried = entry::carried(headers, called);
+        let device = match self.shared.roll.best(&carried, &key, called) {
+            Ok((device, _)) => device,
+            Err(why) => return Ok(entry::refuse(why)),
+        };
+        if !offered().any(|protocol| protocol == SUBPROTOCOL) {
+            return Err((StatusCode::BAD_REQUEST, "offer the subprotocol foldbots"));
+        }
+        *pass = Some(match self.seat(device) {
+            Some(seat) => Pass::Admitted(seat),
+            None => {
+                let full = (StatusCode::SERVICE_UNAVAILABLE, "too many connections");
+                let permit = self.refusals.clone().try_acquire_owned();
+                Pass::TooMany(permit.map_err(|_| full)?)
+            }
+        });
         let spoken = HeaderValue::from_static(SUBPROTOCOL);
         let headers = upgraded.headers_mut();
         headers.insert(header::SEC_WEBSOCKET_PROTOCOL, spoken);
         Ok(upgraded)
     }
 
-    /// Judges an upgrade request that called the service by its own name, `host`. A client is known by
-    /// the key it offers, never by its address. Whoever does not speak its subprotocol, or comes from
-    /// a page that may not connect, is not upgraded at all, and is judged before any place is taken or
-    /// counted: a strange page learns nothing of who is connected, and uses nothing up.
-    ///
-    /// The door closes here, the day it asks for a credential: see "What the door still lets through" in
-    /// the crate's docs. The order is then another: the 401 comes before the 400 for the subprotocols.
-    fn judge(self: &Arc<Self>, headers: &HeaderMap, host: &str) -> Result<Pass, Refused> {
-        let offered = headers
-            .get_all(header::SEC_WEBSOCKET_PROTOCOL)
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .flat_map(|value| value.split(','))
-            .map(str::trim);
-        let (mut speaks, mut key) = (false, None);
-        for protocol in offered {
-            speaks |= protocol == SUBPROTOCOL;
-            key = key.or(protocol.strip_prefix(CLIENT_KEY_PREFIX));
-        }
-        let base64url = |k: &&str| {
-            (CLIENT_KEY_MIN..=CLIENT_KEY_MAX).contains(&k.len())
-                && k.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        };
-        let Some(key) = key.filter(base64url).filter(|_| speaks) else {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                "offer the subprotocols foldbots and foldbots.key.<22 to 128 characters of base64url>",
-            ));
-        };
-        self.page(headers, host)?;
-        let key = digest(key.as_bytes());
-        // A client that brings no credential, or one that is no good, is served all the same. The `ok`
-        // below throws away why, which is the reason the 401 is to carry.
-        let carried = entry::carried(headers, host);
-        let device = self.shared.roll.best(&carried, &key).ok();
-        if let Some(seat) = self.seat(key, device.map(|(device, _)| device)) {
-            return Ok(Pass::Admitted(seat));
-        }
-        match self.refusals.clone().try_acquire_owned() {
-            Ok(permit) => Ok(Pass::TooMany(permit)),
-            Err(_) => Err((StatusCode::SERVICE_UNAVAILABLE, "too many connections")),
-        }
-    }
-
-    /// A place for one more connection of the client with this key, when there is one.
-    fn seat(self: &Arc<Self>, key_hash: [u8; 32], device: Option<Authorised>) -> Option<Seat> {
+    /// A place for one more connection of this device, when there is one.
+    fn seat(self: &Arc<Self>, device: Authorised) -> Option<Seat> {
         let permit = self.connections.clone().try_acquire_owned().ok()?;
         let mut by_client = self
             .by_client
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let open = by_client.entry(key_hash).or_default();
+        let open = by_client.entry(device.client.clone()).or_default();
         if *open >= self.shared.limits.connections_per_client {
             return None;
         }
@@ -499,7 +496,6 @@ impl Door {
         drop(by_client);
         Some(Seat {
             door: self.clone(),
-            key_hash,
             device,
             _permit: permit,
         })
@@ -510,10 +506,10 @@ impl Drop for Seat {
     fn drop(&mut self) {
         let by_client = &self.door.by_client;
         let mut by_client = by_client.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(open) = by_client.get_mut(&self.key_hash) {
+        if let Some(open) = by_client.get_mut(&self.device.client) {
             *open -= 1;
             if *open == 0 {
-                by_client.remove(&self.key_hash);
+                by_client.remove(&self.device.client);
             }
         }
     }
@@ -552,7 +548,11 @@ fn let_kernel_take_all(stream: &TcpStream) {
 }
 
 async fn accept(listener: TcpListener, door: Arc<Door>) {
-    let places = Places::new(door.shared.limits.handshakes);
+    let places = Places::new(
+        door.shared.limits.handshakes,
+        door.shared.limits.handshakes_kept,
+        door.shared.limits.handshakes_kept_per_device,
+    );
     let mut came = 0;
     let mut stopped = door.stopped.clone();
     let mut open = JoinSet::new();
@@ -597,7 +597,7 @@ async fn asked(
     );
     let pass = Mutex::new(None);
     let answer = service_fn(async |request: Request<Incoming>| {
-        let answer = door.answer(request, &pass).await;
+        let answer = door.answer(request, &place, &pass).await;
         let is_refusal = answer.status().is_client_error() || answer.status().is_server_error();
         stage.send_replace(if is_refusal {
             Stage::Refused
@@ -621,7 +621,7 @@ async fn asked(
         biased;
         // First, so that a request that is there already is still answered by one that must go.
         served = &mut serving => Some(served),
-        () = place.asked_to_go() => None,
+        () = place.makes_way(&shared.roll) => None,
         () = too_slow(heard, pace, &shared.timing) => None,
         _ = stopped.wait_for(|stop| *stop) => return None,
     };
@@ -662,7 +662,7 @@ async fn asked(
         let timing = &shared.timing;
         tokio::select! {
             () = let_go(&mut stream, REFUSED_READS) => {}
-            () = place.asked_to_go() => {}
+            () = place.makes_way(&shared.roll) => {}
             () = sleep(if given { timing.close_within } else { timing.close_hurried }) => {}
             _ = stopped.wait_for(|stop| *stop) => {}
         }
@@ -743,6 +743,12 @@ async fn connection(stream: TcpStream, door: Arc<Door>, place: Place) {
             _ = stopped.wait_for(|stop| *stop) => Ending::Closed(CloseReason::GoingAway),
             // The core or the outbox ended it: the first reason holds.
             why = conn.out.ended() => why,
+            // Its credential is good no more. The core cuts those it welcomed itself, before it tells
+            // anyone. This is for one that did not say `hello` yet.
+            why = shared.roll.until_ends(&conn.seat.device) => {
+                conn.out.cut(Ending::Closed(why.clone()));
+                Ending::Closed(why)
+            }
             () = &mut writing => Ending::Gone,
         };
         // No one is there to answer. Otherwise the commands before what ended the connection are

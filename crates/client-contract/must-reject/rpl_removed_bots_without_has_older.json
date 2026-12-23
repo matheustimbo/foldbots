@@ -1,0 +1,26 @@
+{
+  "commandId": "cmd_must-reject-0f3a9c2e7b5d",
+  "at": "2026-12-23T10:00:00Z",
+  "reply": {
+    "type": "removedBotsRead",
+    "position": "1",
+    "removedBots": [
+      {
+        "botId": "bot_1",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      }
+    ]
+  }
+}

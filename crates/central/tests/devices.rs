@@ -1,9 +1,10 @@
-//! The owner's devices: a link lets one in, a list says who is in, and the four commands of an
-//! authorised device. What a client without a credential may do is in the other files, unchanged.
+//! The owner's devices: a link lets one in, a list says who is in, the four commands of a device, and
+//! what is left of a credential that was replaced or whose device left. Who never had one is in
+//! `kept_out.rs`.
 
 mod support;
 
-use central::{DEVICE_VERSION, Limits, SERVED_VERSION, Step, Timing};
+use central::{Limits, SERVED_VERSION, Step, Timing};
 use client_contract::bounds::DEVICES_MAX;
 use client_contract::*;
 use serde_json::json;
@@ -32,7 +33,7 @@ async fn world(change: impl FnOnce(&mut Limits)) -> World {
         tick: Duration::from_millis(5),
         ..Timing::default()
     };
-    World::with(seed(), limits, timing).await
+    World::alone(seed(), limits, timing).await
 }
 
 /// One whose service looks at nothing on its own, so what waits for a frozen core is what the test sent.
@@ -44,9 +45,13 @@ async fn still_world(change: impl FnOnce(&mut Limits)) -> World {
     change(&mut limits);
     let timing = Timing {
         tick: HOUR,
+        // No test of this world is about a client that is slow, and on a busy machine each of them is.
+        asks_within: HANG,
+        request_within: HANG,
+        close_hurried: HANG,
         ..Timing::default()
     };
-    World::with(seed(), limits, timing).await
+    World::alone(seed(), limits, timing).await
 }
 
 /// Lets a device in, and comes back once the core has nothing left to do for its link. The end of one is
@@ -64,6 +69,16 @@ async fn let_in_and_settle(world: &World, name: &str) -> Machine {
 async fn until_waiting(world: &World, behind: usize) {
     soon(async {
         while !(world.gate.holds() && world.queued().1 == behind) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+}
+
+/// Waits until the core has nothing left to do.
+async fn until_waiting_none(world: &World) {
+    soon(async {
+        while world.queued() != (0, 0) || world.connected() > 1 {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
     })
@@ -197,7 +212,7 @@ async fn a_link_lets_one_device_in_and_the_device_is_the_client() {
         panic!("not welcomed");
     };
     assert_eq!(welcome.client_id, laptop.id);
-    assert_eq!(welcome.contract_version, DEVICE_VERSION);
+    assert_eq!(welcome.contract_version, SERVED_VERSION);
     let now = timestamp(&world);
     let expected = Device {
         client_id: laptop.id.clone(),
@@ -208,6 +223,7 @@ async fn a_link_lets_one_device_in_and_the_device_is_the_client() {
         // It had no other to show a notice.
         noticed: true,
         added_by: None,
+        author_removed: None,
     };
     assert_eq!(devices(&mut client).await, [expected]);
 
@@ -314,7 +330,7 @@ async fn a_link_lives_five_minutes_by_either_clock() {
     let life = 5 * MINUTE;
     let almost = life - Duration::from_millis(1);
     // Nobody looks at the links meanwhile: the door itself must see that the time is over.
-    let world = World::new().await;
+    let world = still_world(|_| {}).await;
     let addr = world.addr();
     let expired = |answer: Answered| assert_refused(&answer, 410, EntryRefusal::LinkExpired);
 
@@ -389,9 +405,9 @@ async fn no_two_codes_and_no_two_tokens_are_the_same() {
 
 #[tokio::test]
 async fn a_page_gets_a_cookie_no_script_reads_and_never_its_token() {
-    let world = world(|_| {}).await;
+    let world = World::with_web(Limits::default(), Timing::default()).await;
     let addr = world.addr();
-    let page = format!("Origin: {ORIGIN}\r\n");
+    let page = format!("Origin: http://{addr}\r\n");
     let (_call, code) = Call::pair(&world.socket()).await;
     let answer = post(addr, "/pair", &page, &pair_body(&code, "browser")).await;
     assert_eq!(answer.status, 200);
@@ -433,27 +449,14 @@ async fn a_page_gets_a_cookie_no_script_reads_and_never_its_token() {
     let two = format!("{page}Cookie: {name}={}; {pair}\r\n", "T".repeat(43));
     assert_eq!(session(addr, "browser", &two).await.status, 204);
 
-    // The same at the upgrade.
-    let sockets = [
-        ("browser", Some(ORIGIN), DEVICE_VERSION),
-        ("other", Some(ORIGIN), SERVED_VERSION),
-        ("browser", None, SERVED_VERSION),
+    // The same at the upgrade, whose refusals are in `kept_out.rs`.
+    let own = [
+        ("sec-websocket-protocol", &protocols("browser")[..]),
+        ("origin", &format!("http://{addr}")),
+        ("cookie", pair),
     ];
-    for (key, origin, version) in sockets {
-        let protocols = protocols(key);
-        let mut headers = vec![("sec-websocket-protocol", &protocols[..]), ("cookie", pair)];
-        headers.extend(origin.map(|origin| ("origin", origin)));
-        let mut client = Client::over(open_with(addr, &headers).await.expect("connected"));
-        client.hello().await;
-        let Some(ServiceFrame::Reply(ReplyEnvelope {
-            reply: Reply::Welcome(welcome),
-            ..
-        })) = client.frames.first()
-        else {
-            panic!("not welcomed");
-        };
-        assert_eq!(welcome.contract_version, version, "{key} {origin:?}");
-    }
+    let mut client = Client::over(open_with(addr, &own).await.expect("connected"));
+    assert_eq!(client.hello().await, body.client_id);
 }
 
 #[tokio::test]
@@ -464,8 +467,8 @@ async fn the_door_refuses_in_the_contracts_order_and_words() {
     for target in ["/pair", "/session"] {
         let evil = "Origin: http://evil.example\r\n";
         assert_eq!(post(addr, target, evil, &good).await.status, 403);
-        let two = format!("Origin: {ORIGIN}\r\nOrigin: {ORIGIN}\r\n");
-        assert_eq!(post(addr, target, &two, &good).await.status, 403);
+        let own = format!("Origin: http://{addr}\r\n");
+        assert_eq!(post(addr, target, &own.repeat(2), &good).await.status, 403);
         let named = format!(
             "POST {target} HTTP/1.1\r\nHost: evil.example\r\nContent-Length: 2\r\n\r\n{{}}"
         );
@@ -589,7 +592,7 @@ async fn only_so_many_halves_of_requests_stand() {
         request_within: HOUR,
         ..Timing::default()
     };
-    let world = World::with(seed(), limits, timing).await;
+    let world = World::alone(seed(), limits, timing).await;
     let mut halves = vec![];
     for _ in 0..6 {
         halves.push(half(world.addr(), "/pair").await);
@@ -612,7 +615,7 @@ async fn a_body_that_does_not_come_whole_is_given_up() {
         request_within: Duration::from_millis(300),
         ..Timing::default()
     };
-    let world = World::with(seed(), Limits::default(), timing).await;
+    let world = World::alone(seed(), Limits::default(), timing).await;
     let mut stream = TcpStream::connect(world.addr()).await.expect("connected");
     let half = request(world.addr(), "POST", "/pair", "Content-Length: 900\r\n");
     stream.write_all(half.as_bytes()).await.expect("sent");
@@ -644,46 +647,6 @@ async fn guessing_is_bounded_and_keeps_no_right_code_out() {
     world.pass(MINUTE);
     let wrong = pair(addr, WRONG, "guess").await;
     assert_refused(&wrong, 404, EntryRefusal::LinkUnknown);
-}
-
-/// The door does not ask for a credential in this slice.
-#[tokio::test]
-async fn a_client_without_a_credential_is_served_as_before_and_hears_of_no_device() {
-    let world = world(|_| {}).await;
-    let addr = world.addr();
-    let mut plain = world.client("web").await;
-    let wrong = format!("Bearer {}", "T".repeat(43));
-    let headers = [
-        ("sec-websocket-protocol", &protocols("bad")[..]),
-        ("authorization", &wrong),
-    ];
-    let mut bad = Client::over(open_with(addr, &headers).await.expect("connected"));
-    bad.hello().await;
-
-    let laptop = world.let_in("laptop").await;
-    let mut device = laptop.client(addr).await;
-    let phone = invite(&world, &mut device, "phone").await;
-    assert_eq!(device.ask(remove(&phone.id)).await, removed(&phone.id));
-    for client in [&mut plain, &mut bad] {
-        assert_eq!(client.ask(message("ch_bento", "hi")).await, ACCEPTED);
-        let state = client.state().await;
-        assert_eq!((state.devices, state.open_link_id), (None, None));
-        let of_devices = |frame: &ServiceFrame| match frame {
-            ServiceFrame::Event(e) => {
-                matches!(
-                    e.event,
-                    Event::DevicesChanged(_) | Event::DeviceLinkEnded(_)
-                )
-            }
-            ServiceFrame::Reply(_) => false,
-        };
-        assert!(!client.frames.iter().any(of_devices));
-        for command in [Command::MakeDeviceLink, remove(&laptop.id)] {
-            let unknown = rejected(CommandRejection::UnknownCommand);
-            assert_eq!(client.ask(command).await, unknown);
-        }
-    }
-    assert_eq!(devices(&mut device).await.len(), 1);
 }
 
 // ---------- links ----------
@@ -830,11 +793,7 @@ async fn a_new_device_has_a_notice_until_another_dismisses_it() {
     let nobody = ClientId("client_none".into());
     let not_found = rejected(CommandRejection::NotFound);
     assert_eq!(client.ask(notice(&nobody)).await, not_found);
-    // A client that is no device is none of the list.
-    let mut plain = world.stranger("web").await;
-    let plain = plain.hello().await;
-    assert_eq!(client.ask(notice(&plain)).await, not_found);
-    assert_eq!(client.ask(remove(&plain)).await, not_found);
+    assert_eq!(client.ask(remove(&nobody)).await, not_found);
 
     // Let in again, it has a new credential, and so a new notice. It keeps its author.
     let again = world.let_in("phone").await;
@@ -1066,6 +1025,171 @@ async fn a_device_that_leaves_while_its_session_waits_hears_why() {
     assert_eq!(told, Some(EntryRefusal::DeviceExpired));
 }
 
+// ---------- a credential that is gone ----------
+
+fn away() -> support::client::Closed {
+    Some((1001, "goingAway".into()))
+}
+
+fn opens(token: &str) -> String {
+    format!("Authorization: Bearer {token}\r\n")
+}
+
+/// A device let in again gets a new credential. What the old one had open ends as it does at a stop of the
+/// service, so that a tab of the same browser comes back by itself with the new one.
+#[tokio::test]
+async fn a_replaced_credential_opens_nothing_and_loses_what_it_had_open() {
+    let world = world(|_| {}).await;
+    let addr = world.addr();
+    let laptop = world.let_in("laptop").await;
+    let mut client = laptop.client(addr).await;
+    let mut early = laptop.connect(addr).await;
+    let mut other = world.let_in("phone").await.client(addr).await;
+
+    let again = world.let_in("laptop").await;
+    assert_eq!(again.id, laptop.id, "it is the client it was");
+    assert_eq!(client.closed().await, away());
+    assert_eq!(early.closed().await, away());
+    let (status, why) = knock(addr, "laptop", &opens(&laptop.token)).await;
+    assert_eq!((status, why), (401, Some(EntryRefusal::NotPaired)));
+    assert_eq!(laptop.refused(addr).await, Some(EntryRefusal::NotPaired));
+
+    let mut back = again.client(addr).await;
+    assert_eq!(devices(&mut back).await.len(), 2);
+    // The other device was let be.
+    other.state().await;
+}
+
+/// Its id is that of the client it was. That alone brings nothing of the old credential back.
+#[tokio::test]
+async fn a_removed_device_let_in_again_does_not_bring_its_old_credential_back() {
+    let world = world(|_| {}).await;
+    let addr = world.addr();
+    let laptop = world.let_in("laptop").await;
+    let mut client = laptop.client(addr).await;
+    remove_by_command(&world, &laptop.id).await;
+    assert_removed(&mut client).await;
+    let knocks = async || knock(addr, "laptop", &opens(&laptop.token)).await;
+    assert_eq!(knocks().await, (401, Some(EntryRefusal::DeviceRemoved)));
+
+    let again = world.let_in("laptop").await;
+    assert_eq!(again.id, laptop.id);
+    assert_eq!(knocks().await, (401, Some(EntryRefusal::NotPaired)));
+    again.client(addr).await;
+}
+
+/// The door cuts them first and tells the others after, so none of them hears who is still in.
+#[tokio::test]
+async fn a_removed_device_is_cut_before_anyone_hears_of_it() {
+    let world = world(|limits| limits.links_per_minute = 20).await;
+    let mut leaving = vec![];
+    for name in &GUESTS[..20] {
+        leaving.push(world.let_in(name).await.client(world.addr()).await);
+    }
+    // What each was told of the others before this is read and let go.
+    for client in &mut leaving {
+        client.state().await;
+        client.frames.clear();
+    }
+    order(&world.socket(), json!({ "order": "removeAll" })).await;
+    for client in &mut leaving {
+        assert_removed(client).await;
+        assert_eq!(client.frames, []);
+    }
+}
+
+/// It does not have to say a word, nor to have said one.
+#[tokio::test]
+async fn a_removal_cuts_a_connection_that_did_not_say_hello() {
+    let world = world(|_| {}).await;
+    let laptop = world.let_in("laptop").await;
+    let mut early = laptop.connect(world.addr()).await;
+    remove_by_command(&world, &laptop.id).await;
+    assert_removed(&mut early).await;
+    assert_eq!(early.frames, []);
+}
+
+/// What it asked before the removal and the service did not come to yet is not done after it.
+#[tokio::test]
+async fn a_removal_drops_what_its_device_had_queued() {
+    let world = still_world(|_| {}).await;
+    let addr = world.addr();
+    let laptop = let_in_and_settle(&world, "laptop").await;
+    let phone = let_in_and_settle(&world, "phone").await;
+    let mut client = laptop.client(addr).await;
+    let mut phones = phone.client(addr).await;
+    let before = client.page("ch_bento", None).await.messages.len();
+    phones.state().await;
+    listed(&world).await;
+
+    world.gate.freeze();
+    let (socket, id) = (world.socket(), phone.id.clone());
+    let one = json!({ "order": "remove", "clientId": id });
+    let removal = tokio::spawn(async move { order(&socket, one).await });
+    until_waiting(&world, 0).await;
+    let greeted = phones.frames.len();
+    for n in 0..3 {
+        let post = message("ch_bento", &format!("late {n}"));
+        phones.send(&support::client::envelope(post)).await;
+    }
+    phones
+        .send(&support::client::envelope(Command::MakeDeviceLink))
+        .await;
+    until_waiting(&world, 4).await;
+    world.gate.thaw();
+    assert_eq!(removal.await.expect("answered")["told"], "removed");
+    assert_removed(&mut phones).await;
+    let answered = phones.frames[greeted..]
+        .iter()
+        .any(|frame| matches!(frame, ServiceFrame::Reply(_)));
+    assert!(!answered, "a removed device was answered");
+    assert_eq!(client.page("ch_bento", None).await.messages.len(), before);
+    assert_eq!(client.state().await.open_link_id, None);
+    until_waiting_none(&world).await;
+    assert_eq!(world.connected(), 1);
+}
+
+/// Two tabs of one browser: one asks who it is while a link in the other gives the browser a new cookie. The
+/// late answer must not put the old one back.
+#[tokio::test]
+async fn a_session_that_waited_behind_a_pairing_sets_no_old_cookie() {
+    let limits = Limits {
+        hello_within: HANG,
+        ..Limits::default()
+    };
+    let timing = Timing {
+        tick: HOUR,
+        ..Timing::default()
+    };
+    let world = World::with_web(limits, timing).await;
+    let addr = world.addr();
+    let browser = Browser::let_in(world.addr(), &world.socket(), "browser").await;
+    let (_call, code) = Call::pair(&world.socket()).await;
+    listed(&world).await;
+
+    world.gate.freeze();
+    let page = browser.headers();
+    let asks = page.clone();
+    let one =
+        tokio::spawn(async move { post(addr, "/pair", &asks, &pair_body(&code, "browser")).await });
+    until_waiting(&world, 0).await;
+    let two = tokio::spawn(async move { session(addr, "browser", &page).await });
+    until_waiting(&world, 1).await;
+    world.gate.thaw();
+    let paired = one.await.expect("answered");
+    assert_eq!(paired.status, 200);
+    let late = two.await.expect("answered");
+    assert_eq!(cookie_in(&late), None, "the old cookie comes back");
+    // It is not one that lost its access either: the page asks again, with the cookie it has by then.
+    assert_eq!(late.status, 503);
+    let new = cookie_in(&paired).expect("a cookie");
+    assert!(new != browser.cookie, "the same credential");
+    let page = format!("Origin: http://{addr}\r\nCookie: {new}\r\n");
+    let again = session(addr, "browser", &page).await;
+    assert_eq!(again.status, 204);
+    assert!(cookie_in(&again) == Some(new), "another cookie");
+}
+
 // ---------- unused devices ----------
 
 #[tokio::test]
@@ -1151,24 +1275,6 @@ async fn last_seen_is_written_once_an_hour() {
     assert_eq!(seen(changed(&mut client).await), second);
     world.pass(HOUR);
     assert_eq!(seen(devices(&mut client).await), timestamp(&world));
-}
-
-/// Strangers fill the clients the service knows. The owner's devices are none of those.
-#[tokio::test]
-async fn no_stranger_pushes_a_device_out() {
-    let world = world(|l| l.clients_known = 2).await;
-    let addr = world.addr();
-    let laptop = world.let_in("laptop").await;
-    for n in 0..5 {
-        // Past the time a command is remembered, a stranger makes room for the next.
-        world.pass(3 * DAY);
-        let mut stranger = world.client(&format!("stranger{n}")).await;
-        stranger.state().await;
-    }
-    let mut client = laptop.client(addr).await;
-    assert_eq!(devices(&mut client).await.len(), 1);
-    // Nor do they keep one from getting in.
-    invite(&world, &mut client, "phone").await;
 }
 
 // ---------- the computer's own command ----------

@@ -93,8 +93,7 @@ where
         (None, [flag, path]) if flag == "--config" => PathBuf::from(path),
         _ => return usage(&program, has_lab),
     };
-    in_runtime(async {
-        let mut told = Told::listen()?;
+    in_runtime(async |mut told: Told| {
         let config = Config::read(&path)?;
         let bots = config.bots.clone().unwrap_or_default();
         let section = config.engine.clone();
@@ -138,14 +137,15 @@ fn command(asked: &ask::Asked, program: &str) -> ExitCode {
     }
 }
 
-pub(crate) fn in_runtime(work: impl Future<Output = Result<(), Failure>>) -> ExitCode {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build();
-    match runtime
-        .map_err(Failure::from)
-        .and_then(|runtime| runtime.block_on(work))
-    {
+/// Runs `work` to its end. The signals that stop the program are heard before anything else begins.
+pub(crate) fn in_runtime(work: impl AsyncFnOnce(Told) -> Result<(), Failure>) -> ExitCode {
+    let ran = Told::listen().map_err(Failure::from).and_then(|told| {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(work(told))
+    });
+    match ran {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("foldbots-central: {e}");
@@ -161,7 +161,15 @@ pub(crate) struct Told {
 }
 
 impl Told {
-    pub fn listen() -> io::Result<Self> {
+    /// Call it before the runtime of the program is there. `signal` first takes the signal from the kernel
+    /// and then makes its listener. A signal that comes between the two waits for a runtime to announce it,
+    /// so one whose threads already run would announce it to no one, and the program would never stop.
+    /// The runtime made here runs nothing, and only lets `signal` be called.
+    fn listen() -> io::Result<Self> {
+        let idle = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()?;
+        let _inside = idle.enter();
         Ok(Self {
             terminate: signal(SignalKind::terminate())?,
             interrupt: signal(SignalKind::interrupt())?,
@@ -211,8 +219,8 @@ pub(crate) async fn start<E: Engine>(
         store.seed(&seed.unwrap_or_else(empty))?;
     }
     let mut options = Options::new(config.listen);
-    options.origins = config.origins;
     options.web = web;
+    options.address = config.address;
     options.bots = config.bots;
     options.on_step = on_step;
     if let Some(most) = config.stored_bytes {

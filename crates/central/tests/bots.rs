@@ -85,6 +85,11 @@ async fn a_bot_of_the_file_is_there_idle_with_one_empty_channel() {
         },
         pinned: false,
         activity: BotActivity::Idle,
+        space_id: None,
+        paused: None,
+        made_in_file: None,
+        trouble: None,
+        folder_notice: None,
     };
     assert_eq!(*lia, expected);
     let [channel] = &state.channels[..] else {
@@ -346,8 +351,8 @@ async fn the_program_shows_the_bots_of_its_file_and_keeps_what_is_said_to_them()
     let install = Install::new();
     write(&install, &json!([line("lia", "Lia")]));
     let mut service = install.start(&[]).await;
-    let mut client = Client::connect(service.addr(), "web").await;
-    client.hello().await;
+    let web = install.let_in(&service, "web").await;
+    let mut client = web.client(service.addr()).await;
     let state = client.state().await;
     assert_eq!(names(&state), [("lia", "Lia")]);
     assert_eq!(state.bots[0].activity, BotActivity::Idle);
@@ -383,8 +388,7 @@ async fn the_program_shows_the_bots_of_its_file_and_keeps_what_is_said_to_them()
     }
 
     let service = install.start(&[]).await;
-    let mut client = Client::connect(service.addr(), "web").await;
-    client.hello().await;
+    let mut client = web.client(service.addr()).await;
     let state = client.state().await;
     assert_eq!(names(&state), [("lia", "Lia")]);
     assert_eq!(state.bots[0].activity, BotActivity::Paused);
@@ -428,8 +432,8 @@ async fn a_store_of_the_lab_is_not_paused_by_a_start_without_the_lab() {
     without["store"] = json!(install.store());
     install.write_config(&without.to_string(), 0o600);
     let service = install.start(&lab).await;
-    let mut client = Client::connect(service.addr(), "web").await;
-    client.hello().await;
+    let web = install.let_in(&service, "web").await;
+    let mut client = web.client(service.addr()).await;
     let state = client.state().await;
     assert_eq!(state.bots.len(), 4);
     let idle = |b: &Bot| b.activity == BotActivity::Idle;
@@ -443,8 +447,8 @@ async fn killed_at(step: usize) -> i64 {
     let install = Install::new();
     write(&install, &json!([line("lia", "Lia"), line("max", "Max")]));
     let mut service = install.start(&["--lab", "--lab-kill-at", NEVER]).await;
-    let mut client = Client::connect(service.addr(), "web").await;
-    client.hello().await;
+    let web = install.let_in(&service, "web").await;
+    let mut client = web.client(service.addr()).await;
     let state = client.state().await;
     let theirs = [("lia", "Lia"), ("max", "Max")];
     assert_eq!(names(&state), theirs, "the lab brought bots of its own");
@@ -469,8 +473,7 @@ async fn killed_at(step: usize) -> i64 {
     );
 
     let service = install.start(&["--lab", "--lab-kill-at", NEVER]).await;
-    let mut client = Client::connect(service.addr(), "web").await;
-    client.hello().await;
+    let mut client = web.client(service.addr()).await;
     let state = client.state().await;
     let expected = [("lia", "Lia Maria"), ("max", "Max"), ("ana", "Ana")];
     assert_eq!(names(&state), expected, "step {step}");

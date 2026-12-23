@@ -7,11 +7,12 @@ pub mod device;
 pub mod held;
 pub mod http;
 pub mod process;
+pub mod proxy;
 
 use central::engine::{Ask, Asked, Body, Delivery, Engine, EngineError, Key, RawText, Report};
 use central::{
-    Bots, Central, Clock, Limits, Options, Reports, Seed, SeedChannel, Step, Store, Timing, Web,
-    serve,
+    Address, Bots, Central, Clock, Limits, Options, Reports, Seed, SeedChannel, Step, Store,
+    Timing, Web, serve,
 };
 use client_contract::*;
 use std::path::PathBuf;
@@ -21,8 +22,6 @@ use std::time::{Duration, UNIX_EPOCH};
 use tokio::sync::Notify;
 
 pub use client::Client;
-
-pub const ORIGIN: &str = "http://127.0.0.1:5173";
 
 /// How long a test waits for what must happen, before it fails instead of hanging. The wait ends
 /// when the thing happens, so no test that passes takes longer for it. It says nothing of how
@@ -213,6 +212,8 @@ pub struct World {
     pub gate: Arc<Gate>,
     /// The folder of the web app, read at each start.
     pub web: Option<PathBuf>,
+    /// The outside address of the configuration, read at each start.
+    pub address: Option<Address>,
     /// The bots of the configuration, read at each start.
     pub bots: Option<Bots>,
     central: Option<Central>,
@@ -222,6 +223,13 @@ pub struct World {
 pub fn big() -> Vec<u8> {
     (0..1_u32 << 20).flat_map(u32::to_le_bytes).collect()
 }
+
+/// The devices most tests need, each by its name. There are at most 32.
+pub const GUESTS: [&str; 31] = [
+    "web", "phone", "watcher", "new", "old", "third", "seated", "a", "b", "c", "d", "deaf",
+    "greedy", "healthy", "late", "other", "quiet", "stays", "steady", "writes", "next", "half",
+    "one", "owner", "reads", "slow", "rude", "dropping", "fresh", "again", "two",
+];
 
 pub const START: i64 = 1_797_839_100_000;
 
@@ -235,7 +243,16 @@ impl World {
         Self::with(seed(), limits, Timing::default()).await
     }
 
+    /// One that authorised [`GUESTS`] before it started: they are the clients of most tests.
     pub async fn with(seed: Seed, limits: Limits, timing: Timing) -> Self {
+        let mut world = Self::over(seed, limits, timing);
+        device::authorise(&world.path(), &GUESTS);
+        world.start().await;
+        world
+    }
+
+    /// One that authorised no device.
+    pub async fn alone(seed: Seed, limits: Limits, timing: Timing) -> Self {
         let mut world = Self::over(seed, limits, timing);
         world.start().await;
         world
@@ -252,6 +269,7 @@ impl World {
             set_by: Arc::default(),
             gate: Arc::default(),
             web: None,
+            address: None,
             bots: None,
             central: None,
         };
@@ -262,14 +280,16 @@ impl World {
     /// A stopped service over a space with no bots.
     pub fn empty() -> Self {
         let none = Seed::empty(text("Casa"), text("torre"));
-        Self::over(none, Limits::default(), Timing::default())
+        let world = Self::over(none, Limits::default(), Timing::default());
+        device::authorise(&world.path(), &GUESTS);
+        world
     }
 
     /// A service that serves a small build of the web app too: a page, a script, and a file of
-    /// `BIG` bytes. A file beside the folder is none of its own.
+    /// `BIG` bytes. A file beside the folder is none of its own. The guest `web` is its one device.
     pub async fn with_web(limits: Limits, timing: Timing) -> Self {
-        let mut world = Self::with(seed(), limits, timing).await;
-        world.stop().await;
+        let mut world = Self::over(seed(), limits, timing);
+        device::authorise(&world.path(), &["web"]);
         let above = std::fs::canonicalize(world.dir.path()).expect("there");
         let web = above.join("web");
         std::fs::create_dir_all(web.join("assets")).expect("made");
@@ -359,9 +379,9 @@ impl World {
 
     pub async fn start(&mut self) {
         let mut options = Options::new(([127, 0, 0, 1], 0).into());
-        options.origins = vec![ORIGIN.parse().expect("an origin")];
         let web = self.web.as_deref();
         options.web = web.map(|web| Web::read(web, &self.limits).expect("a build"));
+        options.address = self.address.clone();
         options.bots = self.bots.clone();
         options.limits = self.limits.clone();
         options.timing = self.timing.clone();
@@ -397,7 +417,7 @@ impl World {
         client
     }
 
-    /// A client that did not say `hello` yet.
+    /// A client that did not say `hello` yet. It is one of the guests.
     pub async fn stranger(&self, name: &str) -> Client {
         Client::connect(self.addr(), name).await
     }
@@ -478,6 +498,30 @@ pub fn answer_in(delivery: &Delivery) -> (String, central::engine::Answer) {
     }
 }
 
+/// A recorded command of each kind version 5 added.
+pub fn commands_of_version_five() -> Vec<Command> {
+    let kinds = |version: &str| {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../client-contract/golden")
+            .join(version);
+        let files = std::fs::read_dir(folder).expect("the fixtures");
+        let mut found = std::collections::BTreeMap::new();
+        for file in files {
+            let path = file.expect("a fixture").path();
+            let text = std::fs::read_to_string(path).expect("the fixture");
+            if let Ok(envelope) = CommandEnvelope::from_text(&text) {
+                let written = serde_json::to_value(&envelope.command).expect("json");
+                found.insert(written["type"].to_string(), envelope.command);
+            }
+        }
+        found
+    };
+    let mut new = kinds("v5");
+    new.retain(|kind, _| !kinds("v4").contains_key(kind));
+    assert_eq!(new.len(), 17, "{:?}", new.keys());
+    new.into_values().collect()
+}
+
 pub fn a_bot(id: &str, name: &str, activity: BotActivity) -> Bot {
     Bot {
         bot_id: BotId(id.into()),
@@ -494,6 +538,11 @@ pub fn a_bot(id: &str, name: &str, activity: BotActivity) -> Bot {
         },
         pinned: false,
         activity,
+        space_id: None,
+        paused: None,
+        made_in_file: None,
+        trouble: None,
+        folder_notice: None,
     }
 }
 

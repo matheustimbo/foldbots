@@ -5,6 +5,7 @@
 
 use crate::clock::{Moment, Now};
 use crate::links::Links;
+use crate::origin::Address;
 use crate::roll::{Credentials, Roll};
 use crate::store::{Store, StoreError};
 use client_contract::bounds::{
@@ -31,6 +32,8 @@ pub(crate) struct Facts {
     pub owner: PersonId,
     pub machine: String,
     pub secret: Vec<u8>,
+    /// Where another device opens a link.
+    pub address: Option<Address>,
     /// What the door knows of the devices and links. It changes, and only a commit changes it.
     pub roll: Arc<Roll>,
     /// The space's age when it was opened, and the steady clock's reading then.
@@ -66,8 +69,6 @@ pub(crate) struct Tx<'a> {
     links: Option<Links>,
     /// Every credential, when one changed.
     pub credentials: Option<Credentials>,
-    /// The devices that left, by their `ord`.
-    pub left: Vec<i64>,
 }
 
 /// What a commit lets out.
@@ -78,7 +79,6 @@ pub(crate) struct Done {
     pub full: bool,
     pub links: Option<Links>,
     pub credentials: Option<Credentials>,
-    pub left: Vec<i64>,
 }
 
 /// The part of the space's bound that must be free again before a full space has room: 1/64 of
@@ -113,7 +113,6 @@ impl<'a> Tx<'a> {
             full,
             links: None,
             credentials: None,
-            left: Vec::new(),
         })
     }
 
@@ -125,7 +124,6 @@ impl<'a> Tx<'a> {
             full: self.full,
             links: self.links,
             credentials: self.credentials,
-            left: self.left,
         })
     }
 
@@ -430,6 +428,15 @@ impl<'a> Tx<'a> {
             // For a device alone, whose connection the caller knows.
             devices: None,
             open_link_id: None,
+            // Version 5, which this service does not serve. Without `abilities` a client offers none of it.
+            spaces: None,
+            removed_bots: None,
+            older_removed_bots: None,
+            removed_bot_notices: None,
+            older_removed_bot_notices: None,
+            had_bots: None,
+            computer: None,
+            abilities: None,
         })
     }
 
@@ -453,6 +460,7 @@ impl<'a> Tx<'a> {
                     unread: r.get(1)?,
                     read_up_to: r.get::<_, Option<String>>(2)?.map(MessageId),
                     last_message,
+                    space_id: None,
                 })
             },
         )
@@ -481,6 +489,7 @@ impl<'a> Tx<'a> {
             channel_id: channel.clone(),
             messages: fits(List::new(messages))?,
             has_older,
+            removed_bots: None,
         })
     }
 
@@ -519,6 +528,7 @@ impl<'a> Tx<'a> {
             channel_id: channel.clone(),
             requests: fits(List::new(requests))?,
             has_older,
+            removed_bots: None,
         })
     }
 
@@ -655,6 +665,11 @@ fn read_bot(r: &Row<'_>) -> Sql<Bot> {
         look: parse(&r.get::<_, String>("look")?)?,
         pinned: r.get("pinned")?,
         activity: parse(&r.get::<_, String>("activity")?)?,
+        space_id: None,
+        paused: None,
+        made_in_file: None,
+        trouble: None,
+        folder_notice: None,
     })
 }
 
@@ -893,6 +908,7 @@ impl Store {
                     owner: PersonId(r.get(0)?),
                     machine: r.get(1)?,
                     secret: r.get(2)?,
+                    address: None,
                     roll: Arc::default(),
                 })
             })

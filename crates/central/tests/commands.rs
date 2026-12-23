@@ -57,7 +57,7 @@ async fn hello_serves_version_two_and_newer_and_closes_on_an_older_one() {
         let Reply::Welcome(w) = client.ask(hello(served)).await else {
             panic!("not welcomed");
         };
-        assert_eq!((w.contract_version, w.oldest_contract_version), (3, 2));
+        assert_eq!((w.contract_version, w.oldest_contract_version), (4, 2));
     }
     let mut old = world.stranger("old").await;
     let reply = old.ask(hello(1)).await;
@@ -280,30 +280,8 @@ async fn reads_take_no_place_in_a_clients_memory() {
     assert_eq!(client.ask(post("ch_bento", "one")).await, ACCEPTED);
     world.stop().await;
     assert_eq!(world.count("SELECT count(*) FROM commands"), 1);
-    assert_eq!(world.count("SELECT remembered FROM clients"), 1);
-}
-
-#[tokio::test]
-async fn a_known_client_is_forgotten_only_after_as_long_as_its_commands() {
-    let limits = Limits {
-        clients_known: 2,
-        ..Limits::default()
-    };
-    let world = World::with(seed(), limits, Timing::default()).await;
-    // Both only read, so neither has a command to remember.
-    let web = world.stranger("web").await.hello().await;
-    world.pass(HOUR);
-    world.stranger("phone").await.hello().await;
-    let mut third = world.stranger("third").await;
-    assert_eq!(third.ask(hello(2)).await, rejected(Why::Busy));
-    world.pass(HOUR);
-    assert_eq!(world.stranger("web").await.hello().await, web);
-    world.pass(47 * HOUR + Duration::from_secs(60));
-    assert!(matches!(third.ask(hello(2)).await, Reply::Welcome(_)));
-    // The one that went is the phone, which 48 hours passed for. The web came back since.
-    assert_eq!(world.stranger("web").await.hello().await, web);
-    let mut phone = world.stranger("phone").await;
-    assert_eq!(phone.ask(hello(2)).await, rejected(Why::Busy));
+    let remembered = "SELECT remembered FROM clients WHERE client_id = 'client_web'";
+    assert_eq!(world.count(remembered), 1);
 }
 
 #[tokio::test]
@@ -1112,33 +1090,46 @@ async fn a_version_two_client_is_served_as_before() {
     assert_eq!(old.ask(post("ch_bento", "hi")).await, ACCEPTED);
 }
 
-/// The contract is a version ahead of the service. A client built from it is served, hears which
-/// version it talks to, and hears so again if it asks for more.
+/// Nobody is told version 5 yet. A device whose client is built from it hears 4, reads a state that
+/// says nothing of what version 5 adds, and has an answer to every command of it, on a connection
+/// that stays.
 #[tokio::test]
-async fn a_client_of_version_four_is_served_as_version_three() {
+async fn a_client_of_version_five_hears_that_nothing_of_it_works() {
     let world = World::new().await;
     let mut client = world.stranger("new").await;
-    let Reply::Welcome(w) = client.ask(hello(4)).await else {
+    let Reply::Welcome(w) = client.ask(hello(5)).await else {
         panic!("not welcomed");
     };
-    assert_eq!(w.contract_version, central::SERVED_VERSION);
-    let state = client.state().await;
-    assert_eq!((state.devices, state.open_link_id), (None, None));
-    let itself = w.client_id;
-    for command in [
-        Command::RemoveDevice(RemoveDevice {
-            client_id: itself.clone(),
-        }),
-        Command::NoticeDevice(NoticeDevice { client_id: itself }),
-        Command::MakeDeviceLink,
-        Command::EndDeviceLink(EndDeviceLink {
-            link_id: DeviceLinkId("link_1".into()),
-        }),
+    assert_eq!(w.contract_version, 4);
+    let state = serde_json::to_value(client.state().await).expect("json");
+    for member in [
+        "spaces",
+        "removedBots",
+        "olderRemovedBots",
+        "removedBotNotices",
+        "olderRemovedBotNotices",
+        "hadBots",
+        "computer",
+        "abilities",
     ] {
-        assert_eq!(client.ask(command).await, rejected(Why::UnknownCommand));
+        assert_eq!(state.get(member), None, "{member}");
     }
-    // None of them cost it the connection, nor anything it holds.
-    assert_eq!(client.ask(post("ch_bento", "hi")).await, ACCEPTED);
+    let before = client.state().await.position;
+    for command in commands_of_version_five() {
+        let shown = format!("{command:?}");
+        let refused = client.ask(command).await;
+        assert_eq!(refused, rejected(Why::UnknownCommand), "{shown}");
+    }
+    assert_eq!(client.state().await.position, before);
+    // The name of a bot is ignored, as an older service does with a field it does not know.
+    let Command::PostMessage(message) = post("ch_bento", "hi") else {
+        panic!("not a message");
+    };
+    let named = Command::PostMessage(PostMessage {
+        to: Some(List::new(vec![BotId("bot_lola".into())]).expect("one bot")),
+        ..message
+    });
+    assert_eq!(client.ask(named).await, ACCEPTED);
 }
 
 #[tokio::test]

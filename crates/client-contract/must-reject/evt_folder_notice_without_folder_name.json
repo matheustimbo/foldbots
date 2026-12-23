@@ -1,0 +1,30 @@
+{
+  "seq": "1",
+  "at": "2026-12-23T10:00:00Z",
+  "event": {
+    "type": "botRemoved",
+    "bot": {
+      "botId": "bot_1",
+      "name": "Gota",
+      "look": {
+        "shape": "cat",
+        "color": "peach",
+        "eyes": "round",
+        "mouth": "smile",
+        "cheek": "plain",
+        "temperament": "calm"
+      },
+      "spaceId": "sp_1",
+      "channelId": "ch_1",
+      "removedAt": "2026-12-23T10:00:00Z",
+      "lastMessage": null,
+      "folderNotice": {
+        "noticeId": "notice_1",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 0
+      }
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "commandId": "cmd_must-reject-0f3a9c2e7b5d",
+  "at": "2026-12-23T10:00:00Z",
+  "reply": {
+    "type": "botSettingsRead",
+    "botId": "bot_1",
+    "settings": {
+      "folder": "/home/owner/Projetos/cartazes",
+      "acts": "directly",
+      "publishes": "asksAlways",
+      "strength": "strongest"
+    }
+  }
+}

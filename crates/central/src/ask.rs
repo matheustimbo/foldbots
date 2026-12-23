@@ -121,32 +121,12 @@ impl Asked {
         stream.write_all(&order).map_err(AskError::Socket)?;
         let mut answers = BufReader::new(stream);
         let first = hear(&mut answers)?.ok_or(AskError::Closed)?;
-        let Told::Link {
-            at,
-            page,
-            code,
-            life_seconds,
-        } = first
-        else {
+        let Some(invitation) = invitation(&first) else {
             return self.finish(first, out);
         };
-        let link = format!("{at}/pair#{}", code.0);
-        let qr = QrCode::encode_text(&link, QrCodeEcc::Medium).ok();
-        let drawn = qr.as_ref().map(draw).unwrap_or_default();
-        let minutes = life_seconds.div_ceil(60);
-        let missing = if page {
-            ""
-        } else {
-            "This service serves no page (its configuration has no `web`): a browser finds nothing at the \
-             link. Only an app can use it.\n"
-        };
-        write!(
-            out,
-            "On this computer:   {link}\n\n{drawn}\n{missing}\
-             It lets one device in, once, within {minutes} minutes. Ctrl-C ends it. Waiting...\n"
-        )
-        .and_then(|()| out.flush())
-        .map_err(AskError::Output)?;
+        out.write_all(invitation.as_bytes())
+            .and_then(|()| out.flush())
+            .map_err(AskError::Output)?;
         let last = hear(&mut answers)?.ok_or(AskError::Stopped)?;
         self.finish(last, out)
     }
@@ -190,6 +170,44 @@ impl Asked {
             .and_then(|()| out.flush())
             .map_err(AskError::Output)
     }
+}
+
+/// What the owner reads of a new link. None when this is no link. The code is drawn for another device where
+/// there can be one: this computer opens the line above it.
+fn invitation(told: &Told) -> Option<String> {
+    let Told::Link {
+        at,
+        address,
+        page,
+        code,
+        life_seconds,
+    } = told
+    else {
+        return None;
+    };
+    let link = |at: &str| format!("{at}/pair#{}", code.0);
+    let here = link(at);
+    let there = address.as_ref().map(|address| link(address.as_str()));
+    let qr = QrCode::encode_text(there.as_ref().unwrap_or(&here), QrCodeEcc::Medium).ok();
+    let drawn = qr.as_ref().map(draw).unwrap_or_default();
+    let (other, needs) = match &there {
+        Some(there) => (
+            format!("On another device:  {there}\n"),
+            "The code above is the link for another device. Tailscale must be on there.\n",
+        ),
+        None => Default::default(),
+    };
+    let minutes = life_seconds.div_ceil(60);
+    let missing = if *page {
+        ""
+    } else {
+        "This service serves no page (its configuration has no `web`): a browser finds nothing at the link. \
+         Only an app can use it.\n"
+    };
+    Some(format!(
+        "On this computer:   {here}\n{other}\n{drawn}\n{needs}{missing}\
+         It lets one device in, once, within {minutes} minutes. Ctrl-C ends it. Waiting...\n"
+    ))
 }
 
 /// The next thing the service says. None when it closed the call.
@@ -315,10 +333,44 @@ mod tests {
             way: DeviceWay::ThisComputer,
             noticed: true,
             added_by: by.map(|by| ClientId(by.into())),
+            author_removed: None,
         };
         let all = [device("phone", None), device("tablet", Some("phone"))];
         assert!(line(&all[0], &all).contains("on this computer, under no other device\n"));
         assert!(line(&all[1], &all).contains("on this computer, under phone\n"));
+    }
+
+    /// The code is what a phone's camera reads, and this computer's own link opens nothing there.
+    #[test]
+    fn a_link_is_drawn_for_the_device_that_has_no_keyboard_here() {
+        let invited = |address: Option<&str>| {
+            let told = Told::Link {
+                at: "http://127.0.0.1:4100".into(),
+                address: address.map(|a| client_contract::Text::new(a).expect("an address")),
+                page: true,
+                code: client_contract::DeviceLinkCode("C".repeat(22)),
+                life_seconds: 300,
+            };
+            invitation(&told).expect("a link")
+        };
+        let code = "C".repeat(22);
+        let here = format!("http://127.0.0.1:4100/pair#{code}");
+        let there = format!("https://machine.example-tailnet.ts.net/pair#{code}");
+        let drawn =
+            |link: &str| draw(&QrCode::encode_text(link, QrCodeEcc::Medium).expect("a code"));
+        let lasts = "It lets one device in, once, within 5 minutes. Ctrl-C ends it. Waiting...\n";
+        assert_eq!(
+            invited(None),
+            format!("On this computer:   {here}\n\n{}\n{lasts}", drawn(&here))
+        );
+        assert_eq!(
+            invited(Some("https://machine.example-tailnet.ts.net")),
+            format!(
+                "On this computer:   {here}\nOn another device:  {there}\n\n{}\n\
+                 The code above is the link for another device. Tailscale must be on there.\n{lasts}",
+                drawn(&there)
+            )
+        );
     }
 
     #[test]
