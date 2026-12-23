@@ -19,6 +19,7 @@ use http_body_util::{BodyExt, Full};
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use service::app::{Change, Make, No};
+use service::config::OwnerKind;
 use service::records::{Publishes, State};
 use service::steps::Steps;
 use service::{Node, Room, StartError};
@@ -267,6 +268,25 @@ async fn a_fault_in_the_section_refuses_the_file_and_names_the_section() {
         },
         "app.bot",
     );
+}
+
+/// Another program that reads the file for its own bots finds each as it is without the section.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_section_changes_nothing_of_the_files_bots() {
+    let mut app = App::new(&["a", "b"]);
+    app.file["bots"][0]["launch"]["env"] = json!([["HOME", "/by/hand"], ["TZ", "UTC"]]);
+    app.file["app"]["bot"]["launch"]["env"] = json!([["TZ", "CET"]]);
+    let mut without = app.file.clone();
+    without.as_object_mut().unwrap().remove("app");
+    let bots = |file: &Value| {
+        let config = app.lab.config(file);
+        assert!(config.refused.is_empty(), "{:?}", config.refused);
+        format!("{:#?}", config.bots)
+    };
+    let with = bots(&app.file);
+    assert_eq!(with, bots(&without));
+    assert_eq!(with.matches("\"HOME\"").count(), 1, "{with}");
+    assert!(with.contains("/by/hand"), "{with}");
 }
 
 /// The longest id in the last generation still has a socket.
@@ -742,6 +762,12 @@ async fn a_record_that_touches_a_bot_of_the_file_loses() {
     assert!(answers(&app, "a").await);
 }
 
+/// Whether a stop of the start says that the bot may know the credential at `path`.
+fn says_known(error: &str, path: &Path) -> bool {
+    let known = format!("{} as known to that bot", path.display());
+    error.contains(&known) && error.contains("replace the credential itself, not only the file")
+}
+
 /// What the node runs, reads as a secret or obeys, where a bot from the app writes, stops the node:
 /// the bot may have written it. Back in its place, the node starts and the bot runs.
 #[tokio::test(flavor = "multi_thread")]
@@ -826,10 +852,20 @@ async fn what_the_node_runs_reads_or_obeys_where_an_app_bot_writes_stops_the_sta
         let error = started.err().unwrap_or_else(|| panic!("{field} in {at:?}"));
         let error = error.to_string();
         let path = at.to_str().unwrap();
+        let secret = match field {
+            "upstream.credential" => Some("secret"),
+            "the Claude Code login of app.bot" => Some(".credentials.json"),
+            _ => None,
+        };
         let way_out = match field {
             "run" => "name in the configuration the place `run` had before",
+            _ if secret.is_some() => "a new credential, not the one that is there or a copy of it",
             _ => "a copy from a source you trust, not the one that is there",
         };
+        match secret {
+            Some(name) => assert!(says_known(&error, &at.join(name)), "{field}: {error}"),
+            None => assert!(!error.contains("known to that bot"), "{field}: {error}"),
+        }
         for says in [
             path,
             &format!("bot {bot}"),
@@ -878,19 +914,49 @@ async fn what_the_node_runs_reads_or_obeys_where_an_app_bot_writes_stops_the_sta
     }
     drop(node);
 
-    // The engine's folder in the bot's stops it too. Around the bot's, it is not the bot's to
-    // write, and refuses that bot alone.
-    let with_base = |base: PathBuf| {
+    // Each credential there is told, whatever it is that stops the start.
+    let mut file = app.file.clone();
+    rules(&mut file, &folder);
+    login(&mut file, &folder);
+    let error = app.lab.config(&file);
+    let error = Node::start(error, engine.clone()).await.err().unwrap();
+    let error = error.to_string();
+    assert!(error.starts_with("policy"), "{error}");
+    assert!(
+        says_known(&error, &folder.join(".credentials.json")),
+        "{error}"
+    );
+
+    // The configuration names where the credentials are, and holds none.
+    let there = folder.join("node.json");
+    app.lab.config(&app.file);
+    std::fs::copy(app.lab.root.join("node.json"), &there).unwrap();
+    let config = Config::load(&there).unwrap();
+    let error = Node::start(config, engine.clone()).await.err().unwrap();
+    let error = error.to_string();
+    assert!(error.starts_with("the configuration"), "{error}");
+    assert!(!error.contains("known to that bot"), "{error}");
+
+    // The engine's folder in the bot's stops it too, with the secrets in it, and so does its
+    // session. Around the bot's, it is not the bot's to write, and refuses that bot alone.
+    let with = |field: &str, path: &Path, kind| {
         let config = app.lab.config(&app.file);
-        let kind = service::config::OwnerKind::Folder;
-        let checked = config.owner.check("engine.base_dir", &base, kind);
-        checked.unwrap();
+        config.owner.check(field, path, kind).unwrap();
         Node::start(config, engine.clone())
     };
-    let error = with_base(folder.join("kept")).await.err();
-    let error = error.expect("it holds the engine's programs").to_string();
-    assert!(error.starts_with("engine.base_dir"), "{error}");
-    let around = with_base(app.lab.root.join("work")).await.unwrap();
+    for (field, name, kind) in [
+        ("engine.base_dir", "kept", OwnerKind::Folder),
+        ("engine.session", "secret", OwnerKind::Secret),
+    ] {
+        let path = folder.join(name);
+        let error = with(field, &path, kind).await.err().expect(field);
+        let error = error.to_string();
+        assert!(error.starts_with(field), "{error}");
+        assert!(says_known(&error, &path), "{error}");
+    }
+    let work = app.lab.root.join("work");
+    let around = with("engine.base_dir", &work, OwnerKind::Folder).await;
+    let around = around.unwrap();
     assert!(
         refusal(&around, "c").contains("engine.base_dir"),
         "{:?}",

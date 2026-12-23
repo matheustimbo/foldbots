@@ -199,14 +199,19 @@ fn may_publish(app: &App, publishes: Publishes) -> Result<(), No> {
 /// Why the node does not start with `found`, and what the owner can do. A look at a program does not
 /// show what became of it, so nothing here says to trust what is there.
 fn way_out(records: &Records, bot: &str, found: &InReach) -> String {
-    let (place, stays) = match found.run {
+    let (place, stays) = match (found.run, found.secret) {
         // The engine starts its bots by their programs in `run`.
-        true => (
+        (true, _) => (
             "name in the configuration the place `run` had before: at any other the node refuses the \
              bots the engine already has",
             "empty it",
         ),
-        false => (
+        (_, true) => (
+            "put in another folder, where no bot writes, a new credential, not the one that is there \
+             or a copy of it; and name the new place in the configuration",
+            "put the new one over it",
+        ),
+        _ => (
             "put in another folder, where no bot writes, a copy from a source you trust, not the one \
              that is there, for a look does not show all that was changed in it; and name the new \
              place in the configuration",
@@ -227,6 +232,14 @@ fn way_out(records: &Records, bot: &str, found: &InReach) -> String {
             records.app().home.path().display(),
             records.path(bot).display(),
             records.app().places(bot).display()
+        ));
+    }
+    if !found.secrets.is_empty() {
+        why.push_str(&format!(
+            ". In any case, take {} as known to that bot, for it may have read what is there: replace \
+             the credential itself, not only the file. Make a new key, or sign in again, and revoke \
+             the old one",
+            found.secrets.join(" and ")
         ));
     }
     why

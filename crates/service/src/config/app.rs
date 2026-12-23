@@ -97,6 +97,22 @@ pub(crate) struct InReach {
     pub own: bool,
     /// It is `run`, whose programs the engine starts.
     pub run: bool,
+    /// It is itself a credential.
+    pub secret: bool,
+    /// Every path of the owner's there that is or holds a credential, by its field: the bot may have
+    /// read it. This one, or another.
+    pub secrets: Vec<String>,
+}
+
+/// Whether a bot that has the path of `field` may have a credential from it.
+fn holds_a_credential(field: &str, kind: OwnerKind) -> bool {
+    match kind {
+        // The configuration is closed to others, names where each credential is, and holds none.
+        OwnerKind::Secret => field != "the configuration",
+        // The engine's own folder has its secrets in it. `run` has only what the node writes there.
+        OwnerKind::Folder => field != "run",
+        OwnerKind::Program | OwnerKind::File | OwnerKind::Home => false,
+    }
 }
 
 impl Mould {
@@ -228,25 +244,29 @@ impl App {
 
     /// The owner's paths the mould names, each by its field and where it leads. They pass or not with
     /// each bot made from it, so none is among the paths known to be the owner's before one did.
-    fn named(&self) -> Vec<(String, PathBuf)> {
+    fn named(&self) -> Vec<Known> {
         let tools = self.mould.launch.get("tools").and_then(Value::as_object);
         let tools = tools.into_iter().flatten().filter_map(|(name, path)| {
             let field = format!("app.bot.launch.tools.{name}");
-            Some((field, PathBuf::from(path.as_str()?)))
+            Some((field, PathBuf::from(path.as_str()?), OwnerKind::Program))
         });
         let mould = &self.mould;
         let logins = login_folders_of(mould.claude_config_dir.as_ref(), mould.home());
         let login = logins.first().filter(|_| self.on_login()).map(|folder| {
             let field = "the Claude Code login of app.bot".to_owned();
-            (field, folder.join(claude_login::FILE))
+            (field, folder.join(claude_login::FILE), OwnerKind::Secret)
         });
-        let home = mould
-            .home()
-            .map(|home| ("app.bot.launch.home".to_owned(), home.to_owned()));
+        let home = mould.home().map(|home| {
+            (
+                "app.bot.launch.home".to_owned(),
+                home.to_owned(),
+                OwnerKind::Home,
+            )
+        });
         tools
             .chain(login)
             .chain(home)
-            .filter_map(|(field, path)| Some((field, leads_to(&path).ok()?)))
+            .filter_map(|(field, path, kind)| Some((field, leads_to(&path).ok()?, kind)))
             .collect()
     }
 
@@ -314,21 +334,30 @@ impl Config {
         // A folder that leads nowhere holds nothing, and refuses its bot alone.
         let folder = folder.and_then(|folder| leads_to(folder).ok());
         let places = [(Some(own), true), (folder, false)];
-        let known = self.owner.known().into_iter();
-        let known = known.map(|(field, path, _)| (field, path));
-        for (field, path) in known.chain(app.named()) {
+        let mut first: Option<InReach> = None;
+        let mut secrets = Vec::new();
+        for (field, path, kind) in self.owner.known().into_iter().chain(app.named()) {
             for (place, own) in &places {
                 let Some(place) = place else { continue };
-                if !not_at_or_below(&info, &path, place)? {
-                    return Ok(Some(InReach {
-                        what: format!("{field} {} is in {}", path.display(), place.display()),
-                        own: *own,
-                        run: field == "run",
-                    }));
+                if not_at_or_below(&info, &path, place)? {
+                    continue;
                 }
+                let named = format!("{field} {}", path.display());
+                let secret = holds_a_credential(&field, kind);
+                first.get_or_insert_with(|| InReach {
+                    what: format!("{named} is in {}", place.display()),
+                    own: *own,
+                    run: field == "run",
+                    secret: secret && kind == OwnerKind::Secret,
+                    secrets: Vec::new(),
+                });
+                if secret {
+                    secrets.push(named);
+                }
+                break;
             }
         }
-        Ok(None)
+        Ok(first.map(|first| InReach { secrets, ..first }))
     }
 
     /// The bot of `claim`, its places there now, judged by every rule for a bot of the file, and
