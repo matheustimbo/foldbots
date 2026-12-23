@@ -290,6 +290,13 @@ fn canonical(path: &Path) -> Result<PathBuf, Error> {
 #[derive(Clone, Copy)]
 pub struct Private<'a>(pub(crate) &'a Path);
 
+impl<'a> Private<'a> {
+    /// The launcher's folder at `root`.
+    pub fn at(root: &'a Path) -> Private<'a> {
+        Private(root)
+    }
+}
+
 impl Private<'_> {
     /// The bot's git directory, which the filter shows as the project's `.git`.
     pub fn git(&self) -> PathBuf {

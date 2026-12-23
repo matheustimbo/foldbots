@@ -123,16 +123,21 @@ fn clear_one(at: &Path, folder: &File) {
 
 /// Removes the folder at `at` and all below it, or says why it stays.
 fn remove(at: &Path) {
-    let removed = opened(rustix::fs::CWD, at, ResolveFlags::empty())
-        .and_then(|folder| empty(&folder))
-        .map_err(std::io::Error::from)
-        .and_then(|()| std::fs::remove_dir(at));
-    match removed {
+    match remove_tree(at) {
         Err(e) if e.kind() != ErrorKind::NotFound => {
             crate::say(&format!("cannot remove {}: {e}", at.display()));
         }
         _ => {}
     }
+}
+
+/// Removes the folder at `at` and all below it, whatever a bot left there: this module's docs say
+/// how.
+pub fn remove_tree(at: &Path) -> std::io::Result<()> {
+    opened(rustix::fs::CWD, at, ResolveFlags::empty())
+        .and_then(|folder| empty(&folder))
+        .map_err(std::io::Error::from)
+        .and_then(|()| std::fs::remove_dir(at))
 }
 
 /// Opens the folder `name` of `parent`, never through a link of that name, which this user may

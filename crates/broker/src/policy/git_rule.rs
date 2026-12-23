@@ -83,6 +83,18 @@ pub(crate) enum Seen {
 }
 
 impl GitRule {
+    /// The rule for bot `bot` whose entry names `mode` and nothing else.
+    pub(super) fn of(bot: &str, mode: GitMode) -> Result<Self, PolicyError> {
+        let file = GitFile {
+            mode,
+            prefix: None,
+            remotes: None,
+            max_refs: None,
+            free_import_bytes_per_day: None,
+        };
+        Self::parse(bot, Some(file))
+    }
+
     /// The rule for bot `bot` from its policy entry, [`GitRule::Approve`] when there is none.
     pub(super) fn parse(bot: &str, file: Option<GitFile>) -> Result<Self, PolicyError> {
         let Some(file) = file else {
