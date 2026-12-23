@@ -77,6 +77,38 @@ async function inTheEnd(job, tries = 4) {
   }
 }
 
+/**
+ * Runs in the page, before it. A page that is late, made certain: a timer that is due always runs before a click is
+ * heard, as it may on a busy page. `presses` has when each press went down and its click was heard, and when the letters had last
+ * moved then, and were `shown`: the second frame after that, when the first was drawn. `jam` is how long the page then draws nothing, in ms.
+ */
+function late() {
+  const { setTimeout, clearTimeout } = window;
+  const waits = new Map();
+  window.setTimeout = (run, ms = 0, ...more) => {
+    const id = setTimeout(() => { waits.delete(id); run(...more); }, ms);
+    // One of 0 ms may be of this very input, between a key that comes up and its click. No browser runs it there.
+    if (ms > 0) waits.set(id, { due: performance.now() + ms, run: () => run(...more) });
+    return id;
+  };
+  window.clearTimeout = (id) => { waits.delete(id); clearTimeout(id); };
+  Object.assign(window, { jam: 0, presses: [], moved: 0, shown: 0 });
+  const downs = new Map();
+  for (const down of ["pointerdown", "keydown"]) window.addEventListener(down, (e) => downs.set(e.pointerId ?? -1, e.timeStamp), true);
+  window.addEventListener("click", (e) => {
+    window.presses.push({ made: downs.get(e.pointerId), heard: performance.now(), moved: window.moved, shown: window.shown });
+    for (const [id, { due, run }] of [...waits]) if (due <= performance.now()) { window.clearTimeout(id); run(); }
+  }, true);
+  new MutationObserver((all) => {
+    if (!all.some((m) => m.target.dataset.moved !== undefined)) return;
+    window.moved = performance.now();
+    while (performance.now() < window.moved + window.jam);
+    window.jam = 0;
+    requestAnimationFrame(() => requestAnimationFrame(() => (window.shown = performance.now())));
+  }).observe(document, { subtree: true, attributeFilter: ["data-moved"] });
+}
+const GUARD = 1000;
+
 /** `anyPage(width, height)` opens a page of its own context. Returns checks for the report. */
 export async function movingLetters(anyPage, base) {
   const checks = [];
@@ -161,6 +193,109 @@ export async function movingLetters(anyPage, base) {
         add(`${width} wide: answered by ${who}, request ${nth + 1} of 3 leaves no other under a later click`, (await answers(page)).filter((a) => !a.startsWith(id)), []);
         await page.context().close();
       })),
+      ...[["a pointer", (page) => [page.mouse.down(), page.mouse.up()]], ["Enter", (page) => [page.keyboard.press("Enter")]], ["Space", (page) => [page.keyboard.press("Space")]]].flatMap(([by, press]) => {
+        /** One letter, with the pointer and the focus on its approval, which one press gives. */
+        const ready = async () => {
+          const page = await anyPage(width, height);
+          await page.addInitScript(late);
+          await page.goto(`${base}?scenario=away#/c/channel-bot-bento`);
+          await page.locator(".answer-approves:enabled").first().waitFor({ state: "attached" });
+          await page.evaluate(() => document.fonts.ready);
+          await steady(page);
+          await button(page, "Aprovar").focus();
+          await page.mouse.move(...(await middle(button(page, "Aprovar"))));
+          return page;
+        };
+        /** The letter grows upwards, so its approval stays under the pointer. */
+        const grow = (page, jam) => page.evaluate((jam) => {
+          window.jam = jam;
+          window.presses.length = window.shown = 0;
+          document.querySelector(".request-detail p").style.paddingBottom = "20px";
+        }, jam);
+        return [
+          async () => {
+            const page = await ready();
+            await grow(page, 0);
+            // Busy from now until the second is long over. The press comes meanwhile.
+            await page.waitForFunction(() => window.shown > 0, null, { polling: 10 });
+            await page.evaluate(() => void setTimeout(() => { while (performance.now() < window.shown + 1300); }, 20));
+            await wait(200);
+            await Promise.all(press(page));
+            await page.waitForFunction(() => window.presses.length > 0);
+            const { made, heard } = await page.evaluate(() => { const { made, heard, shown } = window.presses[0]; return { made: made - shown, heard: heard - shown }; });
+            if (made >= GUARD - 50 || heard <= GUARD + 50) throw new Late(`made at ${made} ms, heard at ${heard} ms`);
+            await wait(200);
+            add(`${at}: a press by ${by} inside the second, heard after it, approves nothing`, await answers(page), []);
+            await steady(page);
+            await Promise.all(press(page));
+            await wait(200);
+            add(`${at}: and one by ${by} after the second approves`, (await answers(page)).length, 1);
+            await page.context().close();
+          },
+          async () => {
+            const page = await ready();
+            await grow(page, GUARD + 200);
+            await page.waitForFunction(() => window.shown > 0, null, { polling: 10 });
+            await Promise.all(press(page));
+            await page.waitForFunction(() => window.presses.length > 0);
+            const [sinceMoved, sinceShown] = await page.evaluate(() => { const { made, moved, shown } = window.presses[0]; return [made - moved, made - shown]; });
+            if (sinceMoved <= GUARD || sinceShown >= GUARD - 50) throw new Late(`${sinceMoved} ms after it moved, ${sinceShown} ms after it was shown`);
+            await wait(200);
+            add(`${at}: a press by ${by} on a letter just shown, a second after it was placed, approves nothing`, await answers(page), []);
+            await page.context().close();
+          },
+        ];
+      }),
+      ...["taps elsewhere", "scrolls"].map((then) => async () => {
+        // By touch, the page hears of the second finger before it hears of the first one's click.
+        const page = await anyPage(width, height, { hasTouch: true });
+        await page.addInitScript(late);
+        await page.goto(`${base}?scenario=away#/c/channel-bot-bento`);
+        await page.locator(".answer-approves:enabled").first().waitFor({ state: "attached" });
+        await page.evaluate(() => document.fonts.ready);
+        await steady(page);
+        const cdp = await page.context().newCDPSession(page);
+        const sent = [];
+        const touch = (type, x, y) => sent.push(cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] }));
+        const tap = async (x, y) => {
+          touch("touchStart", x, y);
+          await wait(40);
+          touch("touchEnd");
+        };
+        const approve = await middle(button(page, "Aprovar"));
+        const header = await middle(page.locator(".conversation-header"));
+        const { x, y } = await page.getByRole("log").boundingBox();
+        await page.evaluate(() => {
+          window.presses.length = window.shown = 0;
+          document.querySelector(".request-detail p").style.paddingBottom = "20px";
+        });
+        await page.waitForFunction(() => window.shown > 0, null, { polling: 10 });
+        await page.evaluate(() => void setTimeout(() => { while (performance.now() < window.shown + 2000); }, 20));
+        await wait(170);
+        await tap(...approve);
+        await wait(1100);
+        if (then === "scrolls") {
+          touch("touchStart", x + 30, y + 30);
+          for (let by = 15; by <= 120; by += 15) {
+            await wait(10);
+            touch("touchMove", x + 30, y + 30 + by);
+          }
+          touch("touchEnd");
+        } else await tap(...header);
+        await Promise.all(sent);
+        await page.waitForFunction(() => window.presses.length > 0);
+        const { made, heard, shown } = await page.evaluate(() => window.presses[0]);
+        if (made - shown >= GUARD - 50 || heard - shown <= GUARD + 50) throw new Late(`made at ${made - shown} ms, heard at ${heard - shown} ms`);
+        await wait(200);
+        add(`${at}: a tap inside the second, heard after the owner ${then}, approves nothing`, await answers(page), []);
+        await steady(page);
+        const again = button(page, "Aprovar");
+        await again.scrollIntoViewIfNeeded();
+        await tap(...(await middle(again)));
+        await wait(300);
+        add(`${at}: and a tap after the second, when the owner ${then} before, approves`, (await answers(page)).length, 1);
+        await page.context().close();
+      }),
       async () => {
         // The browser says a scroll a frame late: here, that of the log's own move, after the letter grew.
         const page = await open(width, height, "away");
