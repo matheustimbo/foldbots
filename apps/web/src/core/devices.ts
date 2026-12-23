@@ -62,8 +62,22 @@ export function byAuthor(devices: readonly Device[]): readonly Placed[] {
   return rows;
 }
 
-/** The devices that came in by `clientId`, `me` apart. */
-export const letInBy = (devices: readonly Device[], clientId: ClientId, me: ClientId | null): readonly Device[] => devices.filter((d) => d.addedBy === clientId && d.clientId !== me);
+/** Who let `device` in, as far as this app can say. The one place that says it, for every screen. */
+export type Author = Device | "removed" | null;
+
+/**
+ * The list says where a device stands, and not who let it in: once its author left it stands under the author's own.
+ * That it moved up is known here from what this browser noted as it removed the author. Null: nothing says who it was.
+ */
+export function authorOf(device: Device, devices: readonly Device[], removed: readonly RemovedDevice[]): Author {
+  const left = ({ clientId }: RemovedDevice) => !devices.some((d) => d.clientId === clientId);
+  if (removed.some((r) => r.letIn.includes(device.clientId) && left(r))) return "removed";
+  return devices.find((d) => d.clientId === device.addedBy) ?? null;
+}
+
+/** The devices that came in by `clientId`, and not those that only stand under it since their own author left. */
+export const letInBy = (devices: readonly Device[], clientId: ClientId, removed: readonly RemovedDevice[]): readonly Device[] =>
+  devices.filter((d) => d.addedBy === clientId && authorOf(d, devices, removed) !== "removed");
 
 // A removal
 
@@ -71,8 +85,10 @@ export const letInBy = (devices: readonly Device[], clientId: ClientId, me: Clie
 export interface RemovedDevice {
   readonly clientId: ClientId;
   readonly name: string;
-  /** Who had come in by it, this device apart. */
+  /** Who had come in by it, this device too. */
   readonly letIn: readonly ClientId[];
+  /** The owner looked at them. The note stays while one of them is in: only it says that their author was removed. */
+  readonly looked: boolean;
 }
 
 /** The notes as text that this browser kept. What is not one, as a page of another version may have left, is none. */
@@ -82,8 +98,8 @@ export function readRemoved(kept: string | null): readonly RemovedDevice[] {
   const isText = (value: unknown) => typeof value === "string";
   return (notes as unknown[]).filter((note): note is RemovedDevice => {
     if (typeof note !== "object" || note === null) return false;
-    const { clientId, name, letIn } = note as Record<string, unknown>;
-    return isText(clientId) && isText(name) && Array.isArray(letIn) && letIn.every(isText);
+    const { clientId, name, letIn, looked } = note as Record<string, unknown>;
+    return isText(clientId) && isText(name) && Array.isArray(letIn) && letIn.every(isText) && typeof looked === "boolean";
   });
 }
 
@@ -95,11 +111,22 @@ export interface Aftermath {
   readonly left: readonly { readonly device: Device; readonly by: string }[];
 }
 
-/** Null when nobody is left to look at. A device that is still in has not left, whatever was noted of it. */
-export function aftermath(devices: readonly Device[], removed: readonly RemovedDevice[]): Aftermath | null {
-  const gone = removed.filter((r) => !devices.some((d) => d.clientId === r.clientId));
-  const left = gone.flatMap(({ name, letIn }) => letIn.flatMap((id) => devices.find((d) => d.clientId === id) ?? []).map((device) => ({ device, by: name })));
+/** Null when nobody but `me` is left to look at. A device that is still in has not left, whatever was noted of it. */
+export function aftermath(devices: readonly Device[], removed: readonly RemovedDevice[], me: ClientId | null): Aftermath | null {
+  const gone = removed.filter((r) => !r.looked && !devices.some((d) => d.clientId === r.clientId));
+  const left = gone.flatMap(({ name, letIn }) => letIn.flatMap((id) => devices.find((d) => d.clientId === id && id !== me) ?? []).map((device) => ({ device, by: name })));
   return left.length === 0 ? null : { gone: gone.map((r) => r.name), left };
+}
+
+/** The notes once `devices` is the list: of those still in as they were, and of those that left while who they let in is in, or while the owner has some of them to look at. */
+export function keptNotes(devices: readonly Device[], removed: readonly RemovedDevice[], me: ClientId | null): readonly RemovedDevice[] {
+  const isIn = (id: ClientId) => devices.some((d) => d.clientId === id);
+  const looking = aftermath(devices, removed, me) !== null;
+  return removed.flatMap((note) => {
+    if (isIn(note.clientId)) return [note];
+    const now = { ...note, letIn: note.letIn.filter(isIn), looked: note.looked || !looking };
+    return now.letIn.length > 0 || !now.looked ? [now] : [];
+  });
 }
 
 // A link for another device

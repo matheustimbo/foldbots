@@ -37,7 +37,7 @@ export const ptBR = {
       entering: "Entrando",
     },
     paired: (name: string) => `Pronto. Este aparelho entrou como ${name}.`,
-    alreadyIn: { head: "Tudo certo", says: "Este aparelho já estava dentro.", hint: "O link não foi gasto. Ele ainda serve para outro aparelho.", goOn: "Abrir o FoldBots" },
+    alreadyIn: { head: "Tudo certo", says: "Este aparelho já estava dentro.", goOn: "Abrir o FoldBots" },
     noContact: {
       head: "Sem contato",
       trying: "Tentando",
@@ -52,12 +52,15 @@ export const ptBR = {
         hint: "Para entrar, ele precisa de um link feito em um aparelho que já está dentro.",
         way: "No outro aparelho, abra o FoldBots e toque em",
       },
-      linkUnknown: {
+      /** What the page itself sees is not a whole code. */
+      linkCut: {
         head: "Link incompleto",
         says: "Este link não está inteiro.",
         hint: "Copie o link de novo, do começo ao fim, e abra aqui.",
         way: "Se não der, faça outro em um aparelho que já entrou",
       },
+      /** The service no longer knows it: it forgets the links when it stops. */
+      linkUnknown: { head: "Link encerrado", says: "Este link não vale mais.", hint: "Cada link vale por 5 minutos.", way: "Faça outro em um aparelho que já entrou" },
       linkUsed: {
         head: "Link já usado",
         says: "Outro aparelho já entrou com este link.",
@@ -98,7 +101,7 @@ export const ptBR = {
         hint: "Sem isso ele não entra. Se a janela é anônima, use uma comum. Se não é, permita que este endereço guarde dados. Depois recarregue a página, ou abra de novo o link.",
         way: null,
       },
-    } satisfies Record<Known<EntryRefusal> | "notKept", { head: string; says: string; hint: string; way: string | null }>,
+    } satisfies Record<Known<EntryRefusal> | "notKept" | "linkCut", { head: string; says: string; hint: string; way: string | null }>,
     /** Of a removed device: where the conversations are, and the way back when no other device was in, or when that is not known. */
     removed: {
       hint: "As conversas continuam guardadas no computador do FoldBots.",
@@ -148,8 +151,11 @@ export const ptBR = {
     by: (author: string, day: string) => `Por ${author}, ${day}`,
     /** Read aloud after `cameIn`, where a line on screen says it. */
     alsoBy: (author: string) => `, por ${author}`,
+    /** In place of `by`, when its author was removed. */
+    byRemoved: (day: string) => `Entrou por um aparelho removido, ${day}`,
     author: "Quem deixou entrar",
     noAuthor: "Nenhum dos atuais",
+    removedAuthor: "Um aparelho removido",
     letIn: "Deixou entrar",
     added: "Entrou",
     lastSeen: "Visto por último",
@@ -202,12 +208,15 @@ export const ptBR = {
     then: "Ela abre um link. Nele, dê um nome ao aparelho e toque em Entrar.",
     network: "O outro aparelho precisa estar com o Tailscale ativo.",
     /** The service has no address that another device reaches. */
-    hereOnly: "Este endereço só abre neste computador. Para outro aparelho entrar, o FoldBots precisa de um endereço na sua rede.",
+    hereOnly: { says: "Este endereço só abre neste computador.", hint: "Para outro aparelho entrar, o FoldBots precisa de um endereço na sua rede." },
     or: "Ou abra o link no outro aparelho",
+    /** The link is too long for a code. */
+    noCode: "Abra o link no outro aparelho.",
     once: "Serve para um aparelho só. Quem abrir entra, então não mande para outra pessoa.",
     copied: "Link copiado. Abra no outro aparelho.",
     end: "Cancelar o link",
     ended: "Link cancelado",
+    notEnded: (why: string) => `O link não foi cancelado. ${why}`,
     another: "Fazer outro link",
     leave: "Deixar como está",
     seeDevices: "Ver os aparelhos",

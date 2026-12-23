@@ -2,7 +2,7 @@
 // leaves from there. After a removal, a card shows who had come in by the one that left.
 import type { ClientId, Device } from "@foldbots/client-contract";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
-import { aftermath, byAuthor, byLastUse, deviceKind, letInBy, type Aftermath, type Placed } from "../core/devices.ts";
+import { aftermath, authorOf, byAuthor, byLastUse, deviceKind, letInBy, type Aftermath, type Author, type Placed } from "../core/devices.ts";
 import { newcomers, type ClientState, type Removal } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
 import { Card, Dots, TimeRing, Wrong } from "./Card.tsx";
@@ -62,7 +62,7 @@ export function Devices({ state, beside, side, open, onOpen, onBack, onAdd, noti
 
   const devices = state.devices ?? NONE;
   const me = state.clientId;
-  const after = aftermath(devices, state.removed);
+  const after = aftermath(devices, state.removed, me);
   const removing = useRemoving((clientId) => {
     const name = devices.find((d) => d.clientId === clientId)?.name ?? "";
     leaving.current.push({ clientId, name, more: after !== null });
@@ -245,8 +245,8 @@ interface RowProps {
 }
 
 function DeviceRow({ row: { device, depth, more }, tree, branches, state, now, fresh, open, onToggle, removing, onDisarm }: RowProps) {
-  const { clientId, name, addedBy } = device;
-  const author = addedBy === undefined ? undefined : state.devices?.find((d) => d.clientId === addedBy);
+  const { clientId, name } = device;
+  const author = authorOf(device, state.devices ?? [], state.removed);
   const goes = removing.armed === clientId;
   const drawn = depth > 0 && depth <= DEEPEST;
   const at = Math.min(depth, DEEPEST);
@@ -260,8 +260,8 @@ function DeviceRow({ row: { device, depth, more }, tree, branches, state, now, f
         <span className="row-text">
           <Said className="fb-text-strong">{name}</Said>
           <span className="device-hint fb-text-hint wraps">
-            {author === undefined || drawn ? t.devices.cameIn(cameIn(device.addedAt, now)) : t.devices.by(isolate(author.name), dayAdded(device.addedAt, now))}
-            {author !== undefined && drawn && <span className="visually-hidden">{t.devices.alsoBy(isolate(author.name))}</span>}
+            {cameInText(device, author, drawn, now)}
+            {author !== null && author !== "removed" && drawn && <span className="visually-hidden">{t.devices.alsoBy(isolate(author.name))}</span>}
           </span>
         </span>
         <span className="row-end fb-text-note">
@@ -280,6 +280,12 @@ function DeviceRow({ row: { device, depth, more }, tree, branches, state, now, f
   );
 }
 
+/** When a device came in, and by whom. `drawn`: a line says by whom. */
+function cameInText({ addedAt: at }: Device, author: Author, drawn: boolean, now: Date): string {
+  if (author === "removed") return t.devices.byRemoved(dayAdded(at, now));
+  return author === null || drawn ? t.devices.cameIn(cameIn(at, now)) : t.devices.by(isolate(author.name), dayAdded(at, now));
+}
+
 /** From each device to those it let in. */
 function Lines({ at, drawn, more, branches }: { at: number; drawn: boolean; more: readonly boolean[]; branches: boolean }) {
   const left = (level: number) => ({ left: LINE + level * STEP });
@@ -293,11 +299,13 @@ function Lines({ at, drawn, more, branches }: { at: number; drawn: boolean; more
 }
 
 /** What one removal does, said before the first press. */
-function effectOf(device: Device, devices: readonly Device[], me: ClientId | null): string {
+function effectOf(device: Device, { devices: list, removed, clientId: me }: ClientState): string {
+  const devices = list ?? [];
   if (device.clientId === me) return devices.length > 1 ? t.devices.effect.thisOne : t.devices.effect.lastOne;
-  const others = letInBy(devices, device.clientId, me);
+  const letIn = letInBy(devices, device.clientId, removed);
+  const others = letIn.filter((d) => d.clientId !== me);
   const [first] = others;
-  const thisOneToo = devices.some((d) => d.clientId === me && d.addedBy === device.clientId);
+  const thisOneToo = others.length < letIn.length;
   return [
     t.devices.effect.other,
     first && t.devices.effect.leaves(others.length, isolate(first.name)),
@@ -307,23 +315,22 @@ function effectOf(device: Device, devices: readonly Device[], me: ClientId | nul
     .join(" ");
 }
 
-function Detail({ device, author, state, now, removing, onDisarm }: { device: Device; author: Device | undefined; state: ClientState; now: Date; removing: Removing; onDisarm: () => void }) {
-  const devices = state.devices ?? [];
+function Detail({ device, author, state, now, removing, onDisarm }: { device: Device; author: Author; state: ClientState; now: Date; removing: Removing; onDisarm: () => void }) {
   const { clientId } = device;
-  const letIn = devices.filter((d) => d.addedBy === clientId);
+  const letIn = letInBy(state.devices ?? [], clientId, state.removed);
   const removal = state.removals.get(clientId);
   const failed = removal?.status === "failed" && removing.armed !== clientId ? removal.refusal : null;
   const ofThis = clientId === state.clientId;
   return (
     <div className="device-detail fb-text-hint">
       <dl>
-        <Fact name={t.devices.author}>{author === undefined ? t.devices.noAuthor : <Said>{author.name}</Said>}</Fact>
+        <Fact name={t.devices.author}>{author === null ? t.devices.noAuthor : author === "removed" ? t.devices.removedAuthor : <Said>{author.name}</Said>}</Fact>
         {letIn.length > 0 && <Fact name={t.devices.letIn}>{letIn.map((d) => isolate(d.name)).join(", ")}</Fact>}
         <Fact name={t.devices.added}>{addedAt(device.addedAt, now)}</Fact>
         <Fact name={t.devices.lastSeen}>{lastSeen(device.lastSeenAt, now) ?? t.time.now}</Fact>
       </dl>
       <div className="device-effect">
-        <p className="wraps">{effectOf(device, devices, state.clientId)}</p>
+        <p className="wraps">{effectOf(device, state)}</p>
         {failed !== null && <Wrong>{t.devices.nothingRemoved(whyNot(failed))}</Wrong>}
         <Remove clientId={clientId} removal={removal} removing={removing} onDisarm={onDisarm} says={failed === null ? t.devices.remove : t.devices.tryAgain} asks={t.devices.confirm} of={ofThis ? ` ${t.devices.thisToo}` : ""} />
       </div>

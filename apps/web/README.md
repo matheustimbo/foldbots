@@ -29,7 +29,7 @@ the letter C after it, `link`, `linkPending`, `alreadyIn`, `linkUsed`, `linkExpi
 `tooManyDevices`, `tooManyAttempts` and `notKept`. The page has the service at `window.mock.service`, its door at `window.mock.door`, and `window.mock.request`
 to build one: `scripts/moving.mjs` makes requests arrive and end with them while it clicks. `?devices=<set>` is a list of the owner's
 devices (`one`, `four`, `twelve`, `deep`, `new`, `threeNew`), `?this=<key>` which of them this browser is (`mock/devices.ts`), and
-`?lasts=<seconds>` how long a link is open. `scripts/designed.mjs` has the address of each state of the devices' design.
+`?lasts=<seconds>` how long a link is open, `?address=<url>` where it leads. `scripts/designed.mjs` has the address of each state of the devices' design.
 
 ## Layout and themes
 
@@ -160,12 +160,19 @@ request this build does not know can only be refused.
   It says before the first what happens to the devices that came in by that one. Escape, "Cancelar" and the other order take the
   question back. It never waits for a connection: with none it fails at once and says that nothing was removed.
 - **The service passes the devices that one let in to its author, so the app notes them before it removes it**, and shows
-  them in a card afterwards. This device is never in it. The note is in `localStorage` (`foldbots.removedDevices`) until
-  the owner keeps or removes them all, so a reload does not lose the question.
+  them in a card afterwards. This device is never in the card. The note is in `localStorage` (`foldbots.removedDevices`), and
+  the tabs of the browser share it. It stays as long as one of those devices is in the list, because only the note tells that
+  a device moved up when its author left: the app then says "Entrou por um aparelho removido", and not that the one above let
+  it in. `authorOf` in `devices.ts` is the one place that says who let a device in. On every other device of the owner nothing
+  tells it, and they still read "Por" and the one above, until the contract says so itself.
 - **The code of a link is a secret.** It is in the client's memory while the link is open, and is drawn and copied from there. It is in no
   address of the app, in nothing the browser keeps, and in no log. The owner may leave the page and come back to the
   same link while it is open. It is forgotten when the link ends, is cancelled, or runs out by this client's clock. No
   link is made by an address: only by the button.
+- **"Link cancelado" is said when the service said so.** Until then the link lets a device in, so it stays on screen with its
+  time running. With no connection, or when the service does not do it, the page says that the link was not cancelled and
+  why. A cancelling is not sent later. An address that only this computer opens, or one too long for a code, has no code to
+  point a camera at.
 - **A device that came in** is said over the list, and over the conversation on a phone, until the owner says that they
   know it, on any device. "Não fui eu" opens that device in the list.
 
@@ -211,7 +218,7 @@ gone tries once, is refused, asks, and stops.
 
 An address `/pair#<code>` is a link that authorises one device, once. The page takes the code out of the address
 and of the history entry before it does anything else, and holds it in memory until the service answered. The code is sent
-in the body of one request, `POST /pair`, and again only when no answer came, or one that says nothing of the link, or when the browser was left without a good credential (below). A browser that is in already does not use the link, and says so until the owner goes on. Before a link is used, the owner names the device: the page suggests
+in the body of one request, `POST /pair`, and again only when no answer came, or one that says nothing of the link, or when the browser was left without a good credential (below). A browser that is in already does not use the link, and says so until the owner goes on. A code that is not whole is sent to no one, and the page says that the link is cut; of one the service does not know it says that the link is good no more. Before a link is used, the owner names the device: the page suggests
 the browser and the system, and nothing is sent until "Entrar". While
 the page cannot tell whether it is, it waits and keeps the link. Tabs that open links at once take turns, by the
 browser's own lock (`navigator.locks`), which a browser gives only on `https:` and on the computer itself.

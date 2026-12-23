@@ -2,7 +2,7 @@
 import { ClientId, DeviceLinkCode, Timestamp, decodeDevice, decodeReply, type Device } from "@foldbots/client-contract";
 import { describe, expect, it } from "vitest";
 import cases from "../../../../crates/client-contract/cases.json";
-import { afterLinkAsked, aftermath, byAuthor, byLastUse, deviceKind, letInBy, linkAt, readRemoved, type RemovedDevice } from "./devices.ts";
+import { afterLinkAsked, aftermath, authorOf, byAuthor, byLastUse, deviceKind, keptNotes, letInBy, linkAt, readRemoved, type RemovedDevice } from "./devices.ts";
 
 const id = (value: string) => ClientId(value);
 const device = (clientId: string, { by, added = 1, seen = 1, name = clientId }: { by?: string; added?: number; seen?: number; name?: string } = {}): Device => ({
@@ -87,26 +87,53 @@ describe("the devices by who let them in", () => {
 
 describe("what a removal leaves behind", () => {
   const chain = [device("office", { name: "Office" }), device("laptop", { by: "office", name: "Laptop" }), device("phone", { by: "laptop" }), device("me", { by: "office" }), device("other", { by: "office" })];
-  const removed = (name: string, ...letIn: string[]): RemovedDevice => ({ clientId: id(name.toLowerCase()), name, letIn: letIn.map(id) });
+  const removed = (name: string, ...letIn: string[]): RemovedDevice => ({ clientId: id(name.toLowerCase()), name, letIn: letIn.map(id), looked: false });
 
-  it("is noted before the device leaves: who had come in by it, this one apart", () => {
-    expect(letInBy(chain, id("office"), id("me")).map((d) => d.clientId)).toEqual(["laptop", "other"]);
-    expect(letInBy(chain, id("phone"), id("me"))).toEqual([]);
+  it("is noted before the device leaves: who had come in by it, this one too", () => {
+    expect(letInBy(chain, id("office"), []).map((d) => d.clientId)).toEqual(["laptop", "me", "other"]);
+    expect(letInBy(chain, id("phone"), [])).toEqual([]);
+  });
+
+  it("has a device once, whatever the chain: who moved up was let in by the one that left first", () => {
+    const [, , phone, me] = chain;
+    const moved = [device("office", { name: "Office" }), device("phone", { by: "office" }), device("me", { by: "office" })];
+    const first = [removed("Laptop", "phone")];
+    expect(letInBy(moved, id("office"), first).map((d) => d.clientId)).toEqual(["me"]);
+    const notes = [...first, removed("Office", ...letInBy(moved, id("office"), first).map((d) => d.clientId))];
+    expect(aftermath([device("phone"), device("me")], notes, id("me"))).toEqual({ gone: ["Laptop", "Office"], left: [{ device: device("phone"), by: "Laptop" }] });
+    expect([phone, me].map((d) => d && authorOf(d, chain, first))).toEqual([chain[1], chain[0]]); // while it is in, it is their author
+  });
+
+  it("says who let a device in only while that is true", () => {
+    const list = [device("office"), device("phone", { by: "office" }), device("direct", { by: "office" }), device("alone"), device("lost", { by: "nobody" })];
+    const authors = (notes: readonly RemovedDevice[]) => list.map((d) => authorOf(d, list, notes)).map((a) => (a === null || a === "removed" ? a : a.clientId));
+    expect(authors([])).toEqual([null, "office", "office", null, null]);
+    expect(authors([{ ...removed("Laptop", "phone", "alone"), looked: true }])).toEqual([null, "removed", "office", "removed", null]);
+  });
+
+  it("keeps its note while one of them is in, and shows it until the owner looked", () => {
+    const list = [device("phone"), device("me")];
+    const looked = { ...removed("Laptop", "phone", "tv"), looked: true };
+    expect(keptNotes(list, [looked], id("me"))).toEqual([{ ...looked, letIn: ["phone"] }]);
+    expect(aftermath(list, [looked], id("me"))).toBeNull();
+    expect(keptNotes([device("me")], [looked], id("me"))).toEqual([]);
+    // With this device alone left of it there is nothing to look at, and the note stays.
+    expect(keptNotes([device("me")], [removed("Laptop", "me")], id("me"))).toEqual([{ ...removed("Laptop", "me"), looked: true }]);
   });
 
   it("is shown once it left, and not while it is still in", () => {
     const notes = [removed("Office", "laptop", "other")];
-    expect(aftermath(chain, notes)).toBeNull();
-    expect(aftermath(chain.slice(1), notes)).toMatchObject({ gone: ["Office"], left: [{ device: { clientId: "laptop" }, by: "Office" }, { device: { clientId: "other" }, by: "Office" }] });
+    expect(aftermath(chain, notes, null)).toBeNull();
+    expect(aftermath(chain.slice(1), notes, null)).toMatchObject({ gone: ["Office"], left: [{ device: { clientId: "laptop" }, by: "Office" }, { device: { clientId: "other" }, by: "Office" }] });
   });
 
   it("goes on with those the next one had let in, and leaves out who left by any way", () => {
     const notes = [removed("Office", "laptop", "other"), removed("Laptop", "phone")];
-    expect(aftermath([device("phone"), device("me")], notes)).toMatchObject({ gone: ["Office", "Laptop"], left: [{ device: { clientId: "phone" }, by: "Laptop" }] });
+    expect(aftermath([device("phone"), device("me")], notes, null)).toMatchObject({ gone: ["Office", "Laptop"], left: [{ device: { clientId: "phone" }, by: "Laptop" }] });
   });
 
   it("is nothing once nobody is left to look at", () => {
-    expect(aftermath([device("me")], [removed("Office", "laptop")])).toBeNull();
+    expect(aftermath([device("me")], [removed("Office", "laptop")], null)).toBeNull();
   });
 });
 
@@ -132,9 +159,9 @@ describe("where a link is opened", () => {
 });
 
 describe("the notes of the removed devices, as this browser kept them", () => {
-  const note = { clientId: "a", name: "Celular", letIn: ["b"] };
+  const note = { clientId: "a", name: "Celular", letIn: ["b"], looked: true };
   it("are read back, and what is not one is left out", () => {
-    expect(readRemoved(JSON.stringify([note, null, 3, { ...note, letIn: "b" }, { ...note, name: 1 }]))).toEqual([note]);
+    expect(readRemoved(JSON.stringify([note, null, 3, { ...note, letIn: "b" }, { ...note, name: 1 }, { ...note, looked: undefined }]))).toEqual([note]);
   });
   it("are none when there is nothing, or something else", () => {
     expect([null, "{}", "3"].map(readRemoved)).toEqual([[], [], []]);

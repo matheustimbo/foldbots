@@ -38,7 +38,7 @@ import {
   type StateRead,
   type Timestamp,
 } from "@foldbots/client-contract";
-import { aftermath, letInBy, type RemovedDevice } from "./devices.ts";
+import { keptNotes, letInBy, type RemovedDevice } from "./devices.ts";
 import type { Barred } from "./entry.ts";
 
 /** `outdated`: the service no longer serves this version of the app. Only a new version helps. */
@@ -117,10 +117,10 @@ export type Removal =
   /** The device is still in. `noAnswer`: the service did not take it. */
   | { readonly status: "failed"; readonly refusal: Refusal | "noAnswer" };
 
-/** How a link ended. `timeOver`: its time is over by this client's clock, and the service did not say yet. `over`: no more is known. */
+/** How a link ended. `timeOver`: its time is over by this client's clock, and the service did not say yet. `over`: no more is known. `cancelledHere`: as the owner asked on this screen. */
 export type LinkEnding =
   /** `again`: the device was in the list when the link was made, and was authorised once more. */
-  { readonly how: "used"; readonly clientId: ClientId; readonly again: boolean } | { readonly how: "expired" | "cancelled" | "replaced" | "timeOver" | "over" };
+  { readonly how: "used"; readonly clientId: ClientId; readonly again: boolean } | { readonly how: "expired" | "cancelled" | "replaced" | "timeOver" | "over" | "cancelledHere" };
 
 /** The link this client made for another device. */
 export type DeviceLink =
@@ -136,9 +136,9 @@ export type DeviceLink =
       readonly endsAt: number;
       /** The devices in the list when it was made. */
       readonly known: ReadonlySet<ClientId>;
+      /** The owner cancels it: `asked` until the service says that it did, and then why it did not. It lets a device in all the while. */
+      readonly cancel: "asked" | Refusal | "noAnswer" | null;
     }
-  /** The owner ended it, and the service did not say so yet. */
-  | { readonly step: "ending"; readonly linkId: DeviceLinkId }
   | { readonly step: "ended"; readonly linkId: DeviceLinkId; readonly ending: LinkEnding; /** When, by the service. Null when it did not say. */ readonly at: Timestamp | null }
   | { readonly step: "failed"; readonly refusal: Refusal | "noAnswer" };
 
@@ -191,7 +191,7 @@ export interface ClientState {
   /** The owner's devices, the one added first first. Null when the service tells none: it is older than version 4. */
   readonly devices: readonly Device[] | null;
   readonly removals: ReadonlyMap<ClientId, Removal>;
-  /** The devices this client removed, or is removing, while someone they let in is left to look at. */
+  /** The devices this client removed, or is removing, while someone they let in is in the list. */
   readonly removed: readonly RemovedDevice[];
   readonly link: DeviceLink | null;
   /** Commands with no final answer yet, in the order they were made. */
@@ -294,7 +294,7 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
       const { clientId } = command;
       const devices = state.devices ?? [];
       const name = devices.find((d) => d.clientId === clientId)?.name ?? "";
-      const note: RemovedDevice = { clientId, name, letIn: letInBy(devices, clientId, state.clientId).map((d) => d.clientId) };
+      const note: RemovedDevice = { clientId, name, letIn: letInBy(devices, clientId, state.removed).map((d) => d.clientId), looked: false };
       return {
         ...next,
         removals: withEntry(state.removals, clientId, { status: "sending" }),
@@ -304,7 +304,7 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
     case "makeDeviceLink":
       return { ...next, link: { step: "making", commandId } };
     case "endDeviceLink":
-      return state.link?.step === "open" && state.link.linkId === command.linkId ? { ...next, link: { step: "ending", linkId: command.linkId } } : next;
+      return withCancel(next, command.linkId, "asked");
   }
 }
 
@@ -314,9 +314,9 @@ const isRead = (command: Command) => readKinds.has(command.type);
 
 /**
  * What is not sent again on the next connection. A removal that waited would happen long after the owner asked, out of
- * their sight, and the answer with a link's code comes once.
+ * their sight, and the answer with a link's code comes once. A link that is to be cancelled lets a device in while that waits.
  */
-const nowOrNever = (command: Command) => command.type === "removeDevice" || command.type === "makeDeviceLink";
+const nowOrNever = (command: Command) => command.type === "removeDevice" || command.type === "makeDeviceLink" || command.type === "endDeviceLink";
 
 /**
  * The connection ended. The owner's other commands stay pending: the next connection sends them again.
@@ -379,9 +379,10 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
     case "renameBot":
     case "answerAuthorization":
     case "noticeDevice":
-    case "endDeviceLink":
     case "$unknown":
       return next;
+    case "endDeviceLink":
+      return withCancel(next, command.linkId, refusal);
     case "removeDevice":
       return refusal === "notFound" ? applied(state, commandId, command) : removalFailed(next, command.clientId, refusal);
     case "makeDeviceLink":
@@ -395,6 +396,13 @@ export const removalFailed = (state: ClientState, clientId: ClientId, refusal: R
   removals: withEntry(state.removals, clientId, { status: "failed", refusal }),
   removed: state.removed.filter((r) => r.clientId !== clientId),
 });
+
+/** What came of cancelling the open link. The service does not find one that is over: how it ended comes by itself, or with the next state. */
+export const withCancel = (state: ClientState, linkId: DeviceLinkId, cancel: "asked" | Refusal | "noAnswer" | null): ClientState => {
+  const { link } = state;
+  if (link?.step !== "open" || link.linkId !== linkId) return state;
+  return { ...state, link: cancel === "notFound" ? { step: "ended", linkId, ending: { how: "over" }, at: null } : { ...link, cancel } };
+};
 
 /** The owner still waits for the link this command asked for. */
 export const isMaking = ({ link }: ClientState, commandId: CommandId): boolean => link?.step === "making" && link.commandId === commandId;
@@ -430,9 +438,10 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
     case "answerAuthorization":
     case "noticeDevice":
     case "makeDeviceLink": // the client asks for another: the code of this one reached no one
-    case "endDeviceLink":
     case "$unknown":
       return next;
+    case "endDeviceLink":
+      return state.link?.step === "open" && state.link.linkId === command.linkId ? { ...next, link: { step: "ended", linkId: command.linkId, ending: { how: "cancelledHere" }, at: null } } : next;
     case "removeDevice": // the list says when it left, and it may have said so already
       return state.removals.has(command.clientId) ? { ...next, removals: withEntry(state.removals, command.clientId, { status: "accepted" }) } : next;
   }
@@ -458,7 +467,7 @@ function withLink(state: ClientState, commandId: CommandId, { linkId, code, ends
   const next = { ...state, pending: without(state.pending, commandId) };
   if (!isMaking(state, commandId)) return next;
   const known = new Set(state.devices?.map((d) => d.clientId));
-  return { ...next, link: { step: "open", linkId, code, address: address ?? null, endsAt: milliseconds(endsAt) + ahead, known } };
+  return { ...next, link: { step: "open", linkId, code, address: address ?? null, endsAt: milliseconds(endsAt) + ahead, known, cancel: null } };
 }
 
 /** The time of the open link is over by the client's clock. */
@@ -474,8 +483,8 @@ function withDevices(state: ClientState, devices: readonly Device[], read: boole
     removals.set(id, removal.status === "unsure" && read ? { status: "failed", refusal: "noAnswer" } : removal);
   }
   const goesOn = (id: ClientId) => isIn(id) && removals.has(id) && removals.get(id)?.status !== "failed";
-  const left = aftermath(devices, state.removed) !== null;
-  return { ...state, devices, removals, removed: state.removed.filter(({ clientId }) => goesOn(clientId) || (left && !isIn(clientId))) };
+  const noted = state.removed.filter(({ clientId }) => goesOn(clientId) || !isIn(clientId));
+  return { ...state, devices, removals, removed: keptNotes(devices, noted, state.clientId) };
 }
 
 function withReply(state: ClientState, commandId: CommandId, command: Command, reply: Reply): ClientState {
@@ -525,10 +534,12 @@ function withStateRead(state: ClientState, read: StateRead): ClientState {
   const { link } = state;
   // What the owner's own list says of a link that ended meanwhile is not enough to say that it was used: another tab of
   // this browser is the same client, and the new device may have come in by its link.
-  const isOver = (link?.step === "open" || link?.step === "ending") && link.linkId !== read.openLinkId;
+  const isOver = link?.step === "open" && link.linkId !== read.openLinkId;
+  // Asked on a connection that ended with no answer, and the link is still open.
+  const notCancelled = link?.step === "open" && link.cancel === "asked" ? { ...link, cancel: "noAnswer" as const } : link;
   return {
     ...(read.devices === undefined ? { ...state, devices: null } : withDevices(state, read.devices, true)),
-    link: isOver ? { step: "ended", linkId: link.linkId, ending: { how: "over" }, at: null } : link,
+    link: isOver ? { step: "ended", linkId: link.linkId, ending: { how: "over" }, at: null } : notCancelled,
     status: "live",
     closed: null,
     position: read.position,
@@ -707,7 +718,9 @@ function withEvent(state: ClientState, event: Event, at: Timestamp): ClientState
     case "deviceLinkEnded": {
       const { link } = state;
       if (link === null || !("linkId" in link) || link.linkId !== event.linkId) return state;
-      return { ...state, link: { step: "ended", linkId: link.linkId, ending: endingOf(event.ending, link.step === "open" ? link.known : null), at } };
+      const asked = link.step === "open" ? link.cancel === "asked" : link.ending.how === "cancelledHere";
+      const ending = asked && event.ending.how === "cancelled" ? { how: "cancelledHere" as const } : endingOf(event.ending, link.step === "open" ? link.known : null);
+      return { ...state, link: { step: "ended", linkId: link.linkId, ending, at } };
     }
     // Version 1 kinds, which a service from version 2 on does not send, and kinds this build does not know.
     case "messageAdded":

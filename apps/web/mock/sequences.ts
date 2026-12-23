@@ -39,7 +39,10 @@ export function recorded(state: ClientState) {
 /** Notes in `links` how the link the client holds stands. It holds one at a time, and a sequence records every one it made. */
 export function noteLink(links: Record<string, string>, { link }: ClientState): void {
   if (link?.step === "open") links[link.linkId] = "open";
-  if (link?.step === "ended") links[link.linkId] = link.ending.how === "used" ? `used ${link.ending.clientId}` : link.ending.how;
+  if (link?.step !== "ended") return;
+  const { ending } = link;
+  // That it was this screen that cancelled it is the client's own to know.
+  links[link.linkId] = ending.how === "used" ? `used ${ending.clientId}` : ending.how === "cancelledHere" ? "cancelled" : ending.how;
 }
 
 function endedOf(state: ClientState, channelId: ChannelId) {

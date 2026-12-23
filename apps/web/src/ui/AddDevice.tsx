@@ -6,7 +6,7 @@ import { linkAt } from "../core/devices.ts";
 import type { ClientState, DeviceLink, LinkEnding } from "../core/model.ts";
 import { qrPath } from "../core/qr.ts";
 import { t } from "../i18n/index.ts";
-import { Card, CopyBox, Dots, TimeRing, type CardProps } from "./Card.tsx";
+import { Card, CopyBox, Dots, TimeRing, Wrong, type CardProps } from "./Card.tsx";
 import { useClient } from "./client-context.ts";
 import { Icon } from "./Icon.tsx";
 import { useSecondsLeft } from "./left.ts";
@@ -14,7 +14,7 @@ import { useStill } from "./still.ts";
 import { isolate } from "./text.tsx";
 import { clockTime, minutesLeft } from "./time.ts";
 import { useToast } from "./toast.ts";
-import { refusalText } from "./words.ts";
+import { refusalText, whyNot } from "./words.ts";
 
 export interface AddDeviceProps {
   state: ClientState;
@@ -28,6 +28,17 @@ export function AddDevice({ state, onBack, notice }: AddDeviceProps) {
   useEffect(() => {
     title.current?.focus({ preventScroll: true });
   }, []);
+  const say = useToast();
+  const cancelled = state.link?.step === "ended" && state.link.ending.how === "cancelledHere";
+  const leave = useRef(onBack);
+  useEffect(() => {
+    leave.current = onBack;
+  });
+  useEffect(() => {
+    if (!cancelled) return;
+    leave.current();
+    say(t.link.ended);
+  }, [cancelled, say]);
   return (
     <section className="page" data-talk="channel" aria-label={t.link.title}>
       <header className="conversation-header page-header">
@@ -53,27 +64,28 @@ export function AddDevice({ state, onBack, notice }: AddDeviceProps) {
 function LinkCard({ link, state, onBack }: { link: DeviceLink; state: ClientState; onBack: AddDeviceProps["onBack"] }) {
   switch (link.step) {
     case "making":
-    case "ending":
       return (
-        <Card icon="link" head={t.link.head} says={link.step === "making" ? t.link.making : t.link.ended}>
+        <Card icon="link" head={t.link.head} says={t.link.making}>
           <Dots />
         </Card>
       );
     case "open":
-      return <OpenLink key={link.linkId} link={link} onEnded={() => onBack()} />;
+      return <OpenLink key={link.linkId} link={link} />;
     case "ended":
+      // The page goes back from here at once.
+      if (link.ending.how === "cancelledHere") return <Card icon="link" head={t.link.head} says={t.link.ended} children={null} />;
       return <EndedLink link={link} state={state} onBack={onBack} />;
     case "failed":
       return <FailedLink refusal={link.refusal} onBack={() => onBack()} />;
   }
 }
 
-function OpenLink({ link, onEnded }: { link: Extract<DeviceLink, { step: "open" }>; onEnded: () => void }) {
+function OpenLink({ link }: { link: Extract<DeviceLink, { step: "open" }> }) {
   const client = useClient();
-  const say = useToast();
   const left = useSecondsLeft(link.endsAt);
   const { url, hereOnly } = linkAt(link.address, client.origin ?? window.location.origin, link.code);
-  const code = qrPath(url);
+  const code = hereOnly ? null : qrPath(url);
+  const cancelling = link.cancel === "asked";
   const { ref, saw } = useStill(link.linkId);
   const { seconds = 0, part = 0 } = left ?? {};
   return (
@@ -89,7 +101,7 @@ function OpenLink({ link, onEnded }: { link: Extract<DeviceLink, { step: "open" 
           </span>
         </span>
       }
-      says={t.link.point}
+      says={hereOnly ? t.link.hereOnly.says : code === null ? t.link.noCode : t.link.point}
       className="link-card"
     >
       {code !== null && (
@@ -99,25 +111,17 @@ function OpenLink({ link, onEnded }: { link: Extract<DeviceLink, { step: "open" 
         </svg>
       )}
       <div className="link-then">
-        <p>{t.link.then}</p>
-        <p className="aside-text fb-text-hint">{hereOnly ? t.link.hereOnly : t.link.network}</p>
+        {code !== null && <p>{t.link.then}</p>}
+        <p className="aside-text fb-text-hint">{hereOnly ? t.link.hereOnly.hint : t.link.network}</p>
       </div>
       <div className="link-or">
-        <h3 className="fb-text-hint-strong">{t.link.or}</h3>
+        {code !== null && <h3 className="fb-text-hint-strong">{t.link.or}</h3>}
         <CopyBox text={url.replace(/^https:\/\//, "")} value={url} copied={t.link.copied} />
         <p className="aside-text fb-text-hint">{t.link.once}</p>
+        {link.cancel !== null && link.cancel !== "asked" && <Wrong>{t.link.notEnded(whyNot(link.cancel))}</Wrong>}
         <div className="answers">
-          <button
-            ref={ref}
-            type="button"
-            className="answer fb-text-strong"
-            onClick={(e) => {
-              if (!saw(e)) return;
-              client.endLink();
-              onEnded();
-              say(t.link.ended);
-            }}
-          >
+          <button ref={ref} type="button" className="answer fb-text-strong" aria-disabled={cancelling || undefined} onClick={(e) => saw(e) && client.endLink()}>
+            {cancelling && <Dots />}
             {t.link.end}
           </button>
         </div>
@@ -175,6 +179,7 @@ function endedAs({ how }: NotUsed): Pick<CardProps, "icon" | "head" | "says"> {
     case "replaced":
       return { icon: "link", head: t.link.replaced.head, says: t.link.replaced.says };
     case "cancelled":
+    case "cancelledHere":
     case "over":
       return { icon: "link", head: t.link.over.head, says: t.link.over.says };
   }
@@ -189,6 +194,7 @@ function hintOf({ how }: NotUsed): string {
     case "replaced":
       return t.link.replaced.hint;
     case "cancelled":
+    case "cancelledHere":
     case "over":
       return t.link.over.hint;
   }

@@ -485,11 +485,11 @@ describe("the owner's devices", () => {
     it("notes who came in by the device before it leaves, and shows them once it left", () => {
       const { commandId, state: asked } = remove(start(), "a");
       expect(asked.removals.get(ClientId("a"))).toEqual({ status: "sending" });
-      expect(asked.removed).toEqual([{ clientId: "a", name: "A", letIn: ["b", "c"] }]);
+      expect(asked.removed).toEqual([{ clientId: "a", name: "A", letIn: ["b", "c"], looked: false }]);
       const answered = reply(asked, commandId, { type: "devicesRemoved", clientIds: [ClientId("a")] });
       expect(answered.removals.get(ClientId("a"))).toEqual({ status: "accepted" });
       const left = changed(answered, [device("me"), device("b"), device("c")]);
-      expect([left.removals.size, aftermath(left.devices ?? [], left.removed)?.left.map((l) => l.device.clientId)]).toEqual([0, ["b", "c"]]);
+      expect([left.removals.size, aftermath(left.devices ?? [], left.removed, me)?.left.map((l) => l.device.clientId)]).toEqual([0, ["b", "c"]]);
       // One leaves by another device, and the other too: nobody is left to look at.
       expect(changed(left, [device("me"), device("c")]).removed).toHaveLength(1);
       expect(changed(left, [device("me")]).removed).toEqual([]);
@@ -518,7 +518,7 @@ describe("the owner's devices", () => {
     });
 
     it("noted before the app closed is told by the first list", () => {
-      const noted = { ...initialState, clientId: me, removed: [{ clientId: ClientId("a"), name: "A", letIn: [ClientId("b")] }] };
+      const noted = { ...initialState, clientId: me, removed: [{ clientId: ClientId("a"), name: "A", letIn: [ClientId("b")], looked: false }] };
       expect(read(noted, LIST).removed).toEqual([]);
       expect(read(noted, [device("me"), device("b")]).removed).toHaveLength(1);
     });
@@ -574,10 +574,25 @@ describe("the owner's devices", () => {
       expect(read(away, [...LIST, device("new", "me")]).link).toEqual({ step: "ended", linkId: "link", ending: { how: "over" }, at: null });
     });
 
-    it("the owner ends drops its code at once", () => {
-      const { state } = order(open(), { type: "endDeviceLink", linkId: DeviceLinkId("link") });
-      expect([state.link, holdsCode(state)]).toEqual([{ step: "ending", linkId: "link" }, false]);
-      expect(disconnected(state).pending.size).toBe(1); // it is ended when the service is back
+    it("the owner cancels is open until the service says that it is not", () => {
+      const cancel = () => order(open(), { type: "endDeviceLink", linkId: DeviceLinkId("link") });
+      const { commandId, state } = cancel();
+      expect([state.link, holdsCode(state)]).toMatchObject([{ step: "open", cancel: "asked" }, true]);
+      const over = { step: "ended", linkId: "link", ending: { how: "cancelledHere" } };
+      const answered = reply(state, commandId, { type: "commandAccepted", alreadyApplied: false });
+      expect([answered.link, holdsCode(answered)]).toMatchObject([over, false]);
+      // The event comes before the answer, or after it.
+      for (const first of [state, answered]) expect(ended(first, { how: "cancelled" }).link).toEqual({ ...over, at });
+      expect(ended(state, { how: "used", clientId: ClientId("new") }).link).toMatchObject({ ending: { how: "used" } });
+      expect(refused(state, commandId, "busy").link).toMatchObject({ step: "open", code: CODE, cancel: "busy" });
+      expect(reply(state, commandId, { type: "commandRejected", reason: "notFound" }).link).toMatchObject({ step: "ended", ending: { how: "over" } });
+    });
+
+    it("whose cancelling got no answer is told by the next state, and nothing waits to be sent", () => {
+      const away = disconnected(order(open(), { type: "endDeviceLink", linkId: DeviceLinkId("link") }).state);
+      expect([away.pending.size, away.link]).toMatchObject([0, { step: "open", cancel: "asked" }]);
+      expect(read(away, LIST, "link").link).toMatchObject({ step: "open", cancel: "noAnswer" });
+      expect(read(away, LIST).link).toMatchObject({ step: "ended", ending: { how: "over" } });
     });
 
     it("that could not be made says why", () => {

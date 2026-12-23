@@ -17,7 +17,7 @@ import { approvalLock, readWhole } from "./approval-lock.mjs";
 import { arrivesInShort, movingLetters, press, steady, unfold } from "./moving.mjs";
 import { wrongTaps } from "./wrong-taps.mjs";
 import { confirms } from "./confirms.mjs";
-import { designed, onTheDay, remove } from "./designed.mjs";
+import { addDevice, designed, onTheDay, pressSeen, remove } from "./designed.mjs";
 import { strayTaps } from "./stray-taps.mjs";
 
 const [out, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
@@ -333,6 +333,24 @@ const states = [
   // What the design does not draw of a device that is out: it may have been the last one, or it was.
   { name: "out-perhaps-last", query: "entry=deviceRemoved", ready: (page) => page.getByText(/^Se outro aparelho ainda/).waitFor() },
   { name: "out-last", query: "devices=one&this=pc", hash: "#/ajustes/aparelhos", ready: async (page) => { await remove(page, "Computador"); await page.getByText(/^Para voltar, rode este comando/).waitFor(); } },
+  // Nor a link that was not cancelled, one that only this computer opens, and one too long for a code.
+  {
+    name: "link-not-cancelled",
+    query: "devices=four",
+    hash: "#/ajustes/aparelhos",
+    ready: async (page) => {
+      await addDevice(page);
+      await page.evaluate(() => {
+        window.mock.service.refuseConnections(true);
+        window.mock.service.dropConnections();
+      });
+      await page.locator(".connection-banner").waitFor();
+      await pressSeen(page, "Cancelar o link");
+      await page.getByText(/^O link não foi cancelado\./).waitFor();
+    },
+  },
+  { name: "link-here-only", query: "devices=four&address=http://localhost:4000", hash: "#/ajustes/aparelhos", ready: (page) => addDevice(page, ".link-card") },
+  { name: "link-no-code", query: `devices=four&address=https://${"lume.".repeat(40)}example`, hash: "#/ajustes/aparelhos", ready: (page) => addDevice(page, ".link-card") },
   // Seen on the day of the design's example.
   ...designed.map((state) => ({ ...state, name: `design-${state.name}`, day: true })),
 ];

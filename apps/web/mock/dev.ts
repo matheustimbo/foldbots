@@ -5,7 +5,7 @@
 // `?entry=<name>` is how this device stands at the door, one of `ENTRIES` below. Those of a link go with the
 // address of one, `/pair?entry=<name>#CCCCCCCCCCCCCCCCCCCCCC`: 22 times the letter C.
 // `?devices=<name>` is one of the sets of devices.ts, `&this=<device>` says which of them this browser is, and
-// `&lasts=<seconds>` how long a link for another one is open.
+// `&lasts=<seconds>` how long a link for another one is open. `&address=<url>` is the address the service names for it.
 // The page's console has the service as `mock`, and `request` makes a request for it:
 // `mock.service.ask(mock.request(...))`.
 import { decodeCommandRejection } from "@foldbots/client-contract";
@@ -94,8 +94,9 @@ export function mockService(params: URLSearchParams, { key, kept }: BrowserKey):
   const set = params.get("devices");
   const devices = devicesOf(isDeviceSet(set) ? set : "four", params.get("this") ?? (window.innerWidth < NOTEBOOK ? "cel" : "note"));
   const lasts = params.get("lasts");
+  const address = params.get("address") ?? ADDRESS;
   const door = new MockDoor();
-  const service = new MockService({ ...seed, away, devices }, { address: ADDRESS, onRemoved: () => door.leave("deviceRemoved"), ...(lasts === null ? {} : { linkLastsMs: Number(lasts) * 1000 }) });
+  const service = new MockService({ ...seed, away, devices }, { address, onRemoved: () => door.leave("deviceRemoved"), ...(lasts === null ? {} : { linkLastsMs: Number(lasts) * 1000 }) });
   const refuse = params.get("refuse");
   // A busy service stays busy past the client's own tries.
   if (refuse !== null) for (let i = 0; i < (refuse === "busy" ? 5 : 1); i++) service.refuseNext(decodeCommandRejection(refuse));
@@ -109,5 +110,5 @@ export function mockService(params: URLSearchParams, { key, kept }: BrowserKey):
   const entry = params.get("entry") ?? "";
   const browser = ENTRIES[entry]?.(door, key, service) ?? door.browser(key);
   Object.assign(window, { mock: { service, door, request } });
-  return { transport: service.transport, door: browser, own: { key, kept: kept && entry !== "notKept" }, origin: ADDRESS };
+  return { transport: service.transport, door: browser, own: { key, kept: kept && entry !== "notKept" }, origin: address };
 }

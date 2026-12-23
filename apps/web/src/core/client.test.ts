@@ -1050,15 +1050,42 @@ describe("the owner's devices", () => {
     const { client, state, sent, kinds, clock } = await open();
     client.removeDevice(A);
     client.removeDevice(A);
-    expect(kinds).toEqual([[{ clientId: A, name: "Celular antigo", letIn: [B] }]]); // before the service hears of it
+    expect(kinds).toEqual([[{ clientId: A, name: "Celular antigo", letIn: [B], looked: false }]]); // before the service hears of it
     await clock.settle();
     expect([sent(), state().devices?.map((d) => d.clientId), state().removals.size, state().removed.length]).toEqual([["removeDevice"], [THIS_CLIENT, B], 0, 1]);
     client.keepRest();
+    const looked = [{ clientId: A, name: "Celular antigo", letIn: [B], looked: true }];
+    expect([state().removed, kinds.at(-1)], "it goes on saying who let B in").toEqual([looked, looked]);
+    client.removeDevice(B);
+    await clock.settle();
     expect([state().removed, kinds.at(-1)]).toEqual([[], []]);
   });
 
+  it("on their way out keep their note when the owner keeps who others let in", async () => {
+    const { client, state, clock } = await open();
+    client.removeDevice(A);
+    client.keepRest();
+    expect(state().removed).toMatchObject([{ clientId: A, letIn: [B], looked: false }]);
+    await clock.settle();
+    expect(state().removed).toMatchObject([{ clientId: A, letIn: [B], looked: false }]);
+  });
+
+  it("noted by another tab of the browser are noted here, and are not written back", () => {
+    let kept: readonly RemovedDevice[] = [];
+    let changed = () => {};
+    const write = vi.fn<(removed: readonly RemovedDevice[]) => void>();
+    const service = new MockService({ ...scenario("away"), devices }, { schedule: () => {} });
+    const client = new FoldClient(service.transport, { removed: { read: () => kept, write, watch: (told) => void (changed = told) } });
+    running.add(client);
+    const heard = vi.fn();
+    client.subscribe(heard);
+    kept = [{ clientId: ClientId("client-gone"), name: "Computador", letIn: [B], looked: true }];
+    changed();
+    expect([client.getState().removed, heard.mock.calls.length, write.mock.calls.length]).toEqual([kept, 1, 0]);
+  });
+
   it("noted before the page was loaded again are still to look at", async () => {
-    const gone = { clientId: ClientId("client-gone"), name: "Computador", letIn: [B] };
+    const gone = { clientId: ClientId("client-gone"), name: "Computador", letIn: [B], looked: false };
     const { state } = await open({ kept: [gone] });
     expect(state().removed).toEqual([gone]);
     expect((await open({ kept: [{ ...gone, clientId: A }] })).state().removed).toEqual([]);
@@ -1135,13 +1162,42 @@ describe("the owner's devices", () => {
       client.leaveLink(); // they come back to it
       expect(code()).toBe("held");
       client.endLink();
-      expect([state().link?.step, code()]).toEqual(["ending", "gone"]);
+      client.endLink();
+      expect(code()).toBe("held");
       await clock.advance(100);
-      expect([sent(), state().link]).toMatchObject([["makeDeviceLink", "endDeviceLink"], { step: "ended", ending: { how: "cancelled" } }]);
+      expect([sent(), state().link, code()]).toMatchObject([["makeDeviceLink", "endDeviceLink"], { step: "ended", ending: { how: "cancelledHere" } }, "gone"]);
+      client.leaveLink();
       client.askForLink();
       await clock.settle();
       client.stop();
       expect([state().link, code()]).toEqual([null, "gone"]);
+    });
+
+    it("that is not cancelled without a connection, and not later either", async () => {
+      const { client, state, service, sent, clock } = await open();
+      client.askForLink();
+      await clock.settle();
+      service.refuseConnections(true);
+      service.dropConnections();
+      client.endLink();
+      expect(state().link).toMatchObject({ step: "open", cancel: "noAnswer" });
+      service.refuseConnections(false);
+      await clock.advance(RECONNECT_MAX_MS);
+      expect([state().status, sent(), state().link]).toMatchObject(["live", ["makeDeviceLink"], { step: "open", cancel: "noAnswer" }]);
+      client.leaveLink();
+      expect(state().link, "it is over for who comes back to it").toMatchObject({ step: "open", cancel: null });
+    });
+
+    it("that a service busy to the end does not cancel stands, and its time runs on", async () => {
+      const { client, state, service, sent, clock } = await open();
+      client.askForLink();
+      await clock.settle();
+      for (let i = 0; i < BUSY_TRIES; i++) service.refuseNext("busy", "endDeviceLink");
+      client.endLink();
+      await clock.advance(60_000);
+      expect([sent().filter((type) => type === "endDeviceLink").length, state().link]).toMatchObject([BUSY_TRIES, { step: "open", cancel: "busy" }]);
+      await clock.advance(LINK_LASTS_MS);
+      expect(state().link).toMatchObject({ step: "ended" });
     });
 
     it("that is ended when it comes to an owner who left", async () => {

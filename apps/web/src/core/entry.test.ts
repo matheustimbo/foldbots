@@ -8,7 +8,7 @@ import { BENTO, ROUNDS, channelOf, scenario } from "../../mock/scenario.ts";
 import { MockService } from "../../mock/service.ts";
 import { serveDoor, type DoorServer } from "../../mock/socket-server.mjs";
 import { CONNECT_TIMEOUT_MS, ENTRY_SAID_MS, FoldClient, RECONNECT_FIRST_MS, RECONNECT_MAX_MS } from "./client.ts";
-import { httpDoor, judgePair, judgeSession, takeLink, type Link } from "./entry.ts";
+import { httpDoor, judgePair, judgeSession, takeLink, type Barred, type Link } from "./entry.ts";
 import { initialState, type ClientState } from "./model.ts";
 
 const KEY = "k".repeat(22);
@@ -63,7 +63,7 @@ async function load({ door, browser = door.browser(), key = KEY, kept = true, li
 }
 
 const link = (code: string = MOCK_CODE): Link => ({ code });
-const refusal = (why: EntryRefusal, lostText = false, others: boolean | null = null): ClientState => ({ ...initialState, status: "offline", entry: { step: "refused", why, lostText, others } });
+const refusal = (why: Barred, lostText = false, others: boolean | null = null): ClientState => ({ ...initialState, status: "offline", entry: { step: "refused", why, lostText, others } });
 
 describe("what an answer says of this device", () => {
   it("only a 401 of /session that gives a reason says that it is not authorised", () => {
@@ -539,7 +539,7 @@ describe("a page opened by a link", () => {
     const door = new MockDoor();
     door.link();
     const page = await load({ door, link: link(code) });
-    expect([page.state(), page.paths(), page.sockets()]).toEqual([refusal("linkUnknown"), ["/session"], 0]);
+    expect([page.state(), page.paths(), page.sockets()]).toEqual([refusal("linkCut"), ["/session"], 0]);
   });
 
   it("is not used by a tab whose key the browser does not keep", async () => {

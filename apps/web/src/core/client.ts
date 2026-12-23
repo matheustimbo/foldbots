@@ -27,8 +27,8 @@ import {
   type RequestReply,
   type ServiceFrame,
 } from "@foldbots/client-contract";
-import { afterLinkAsked, type RemovedDevice } from "./devices.ts";
-import { TEXT_MAX, codePoints, disconnected, endedBefore, hasUnsentText, initialState, isMaking, linkTimeOver, offeredAnswers, received, refused, removalFailed, sent, shutOut, type Approving, type ClientState, type Entry, type Outgoing, type Refusing } from "./model.ts";
+import { afterLinkAsked, keptNotes, type RemovedDevice } from "./devices.ts";
+import { TEXT_MAX, codePoints, disconnected, endedBefore, hasUnsentText, initialState, isMaking, linkTimeOver, offeredAnswers, received, refused, removalFailed, sent, shutOut, withCancel, type Approving, type ClientState, type Entry, type Outgoing, type Refusing } from "./model.ts";
 import { judgePair, judgeSession, pairBody, sessionBody, type Barred, type Door, type DoorAnswer, type Link } from "./entry.ts";
 import type { Connection, Transport } from "./transport.ts";
 
@@ -60,8 +60,8 @@ export interface ClientOptions {
   readonly random?: () => number;
   /** By which this client reaches the service, for a link when the service names no address of its own. */
   readonly origin?: string;
-  /** Where this browser keeps what the client noted of the devices it removed, until the owner looked at who they let in. */
-  readonly removed?: { readonly read: () => readonly RemovedDevice[]; readonly write: (removed: readonly RemovedDevice[]) => void };
+  /** Where this browser keeps what the client noted of the devices it removed, while one that they let in is in the list. */
+  readonly removed?: { readonly read: () => readonly RemovedDevice[]; readonly write: (removed: readonly RemovedDevice[]) => void; /** Tells when another tab of this browser wrote. */ readonly watch?: (changed: () => void) => void };
 }
 
 /** The owner's answer to a request, before the client adds the approval token. */
@@ -195,7 +195,13 @@ export class FoldClient {
     this.#random = options.random ?? Math.random;
     this.origin = options.origin;
     this.#keepRemoved = options.removed?.write ?? (() => {});
-    this.#state = { ...initialState, removed: options.removed?.read() ?? [] };
+    const { removed } = options; // `options` has the code of a link: what is called later must not hold it
+    this.#state = { ...initialState, removed: removed?.read() ?? [] };
+    removed?.watch?.(() => {
+      // Not by `#set`, which would write it back, over what the other tab wrote since.
+      this.#state = { ...this.#state, removed: removed.read() };
+      this.#publish();
+    });
     if (options.entry !== undefined) {
       const { link, ...entry } = options.entry;
       this.#entry = entry;
@@ -410,9 +416,11 @@ export class FoldClient {
     this.#set({ ...this.#state, removals: new Map([...removals].filter(([id]) => id !== clientId)) });
   }
 
-  /** The owner looked at who the removed devices had let in, and keeps them. */
+  /** The owner looked at who the removed devices had let in, and keeps them. A device that is still in has not left, and who it let in is still to look at. */
   keepRest(): void {
-    this.#set({ ...this.#state, removed: this.#state.removed.filter((r) => this.#state.devices?.some((d) => d.clientId === r.clientId)) });
+    const { devices, removed, clientId } = this.#state;
+    const isIn = (id: ClientId) => devices?.some((d) => d.clientId === id) === true;
+    this.#set({ ...this.#state, removed: keptNotes(devices ?? [], removed.map((r) => (isIn(r.clientId) ? r : { ...r, looked: true })), clientId) });
   }
 
   /** The owner knows the device that came in. */
@@ -431,13 +439,21 @@ export class FoldClient {
 
   /** The owner leaves the place where a link stands. One that is open stays so, for them to come back to it. */
   leaveLink(): void {
-    if (this.#state.link !== null && this.#state.link.step !== "open") this.#set({ ...this.#state, link: null });
+    const { link } = this.#state;
+    if (link === null) return;
+    if (link.step !== "open") this.#set({ ...this.#state, link: null });
+    else if (link.cancel !== "asked" && link.cancel !== null) this.#set(withCancel(this.#state, link.linkId, null));
   }
 
-  /** Ends the open link. Its code is forgotten at once, and the service ends it when it hears so. */
+  /**
+   * Cancels the open link. It lets a device in until the service says that it is cancelled, so it stays. Without a
+   * connection it fails at once: one that waited would leave the owner thinking that nobody gets in.
+   */
   endLink(): void {
-    const { link } = this.#state;
-    if (link?.step === "open") this.#make({ type: "endDeviceLink", linkId: link.linkId });
+    const { link, status } = this.#state;
+    if (link?.step !== "open" || link.cancel === "asked") return;
+    if (status === "live") this.#make({ type: "endDeviceLink", linkId: link.linkId });
+    else this.#set(withCancel(this.#state, link.linkId, "noAnswer"));
   }
 
   /** The answer to a link that was asked for. Returns whether nothing else is to be done with it. */
@@ -671,7 +687,7 @@ export class FoldClient {
     const body = pairBody(link, key, link.name ?? entry.name);
     if (body === null) {
       this.#link = null;
-      return { why: "linkUnknown" };
+      return { why: "linkCut" };
     }
     // The owner takes the time they need, so another tab has its turn, and all of this is asked again after it.
     if (link.name === null) return "name";
@@ -958,7 +974,8 @@ export class FoldClient {
     const { link, removed } = this.#state;
     this.#state = state;
     if (state.removed !== removed && !(state.removed.length === 0 && removed.length === 0)) this.#keepRemoved(state.removed);
-    if (state.link !== link) {
+    const endsAt = (of: ClientState["link"]) => (of?.step === "open" ? of.endsAt : null);
+    if (endsAt(state.link) !== endsAt(link)) {
       this.#linkTimer?.();
       this.#linkTimer = state.link?.step === "open" ? this.#setTimer(() => this.#set(linkTimeOver(this.#state)), Math.max(0, state.link.endsAt - this.#now())) : null;
     }

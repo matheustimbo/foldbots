@@ -17,6 +17,7 @@ type Known = keyof typeof t.entry.refused;
 
 const icons: Readonly<Record<Known, IconName>> = {
   notPaired: "letter",
+  linkCut: "link",
   linkUnknown: "link",
   linkUsed: "stop",
   linkExpired: "link",
@@ -114,10 +115,9 @@ function Naming({ name, entering }: { name: string; entering: boolean }) {
 
 function AlreadyIn() {
   const client = useClient();
-  const { head, says, hint, goOn } = t.entry.alreadyIn;
+  const { head, says, goOn } = t.entry.alreadyIn;
   return (
     <Card focused icon="check" head={head} says={says}>
-      <p>{hint}</p>
       <div className="answers">
         <button type="button" className="answer answer-recommended fb-text-strong" onClick={() => client.goOn()}>
           {goOn}

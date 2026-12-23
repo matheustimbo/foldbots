@@ -75,7 +75,7 @@ const page = () => document.body.innerHTML + window.location.href + JSON.stringi
 interface Said {
   head: string;
   says: string;
-  hint: string;
+  hint?: string;
   /** What comes before the way to a new link. */
   way?: string;
   button?: string;
@@ -100,6 +100,8 @@ const cutShort: Said = {
   way: "Se não der, faça outro em um aparelho que já entrou",
 };
 
+const over: Said = { head: "Link encerrado", says: "Este link não vale mais.", hint: "Cada link vale por 5 minutos.", way: "Faça outro em um aparelho que já entrou" };
+
 describe("the page says", () => {
   it.each<[string, Page & { enters?: boolean }, Said]>([
     ["that the device was never let in", {}, notPaired],
@@ -113,9 +115,10 @@ describe("the page says", () => {
     [
       "that the link was not needed",
       { known: true, link: MOCK_CODE, before: (door) => door.link() },
-      { head: "Tudo certo", says: "Este aparelho já estava dentro.", hint: "O link não foi gasto. Ele ainda serve para outro aparelho.", button: "Abrir o FoldBots" },
+      { head: "Tudo certo", says: "Este aparelho já estava dentro.", button: "Abrir o FoldBots" },
     ],
-    ["that the link is not one", { link: MOCK_CODE, enters: true }, cutShort],
+    ["that the service does not know a link that is whole", { link: MOCK_CODE, enters: true }, over],
+    ["that a link with other letters is not one", { link: `${MOCK_CODE.slice(1)}!` }, cutShort],
     ["that a link cut short is not one", { link: MOCK_CODE.slice(1), before: (door) => door.link() }, cutShort],
     ["that a link without its code is not one", { link: "" }, cutShort],
     [
@@ -128,7 +131,7 @@ describe("the page says", () => {
           door.endLinks();
         },
       },
-      { head: "Link encerrado", says: "Este link não vale mais.", hint: "Cada link vale por 5 minutos.", way: "Faça outro em um aparelho que já entrou" },
+      over,
     ],
     [
       "that there are too many devices",
@@ -222,7 +225,7 @@ describe("the page says", () => {
 
   it("nothing about one way in as the only one", () => {
     const sentences = Object.values(t.entry.refused).flatMap(({ says: sentence, way }) => [sentence, way ?? ""]);
-    expect(sentences).toHaveLength(20);
+    expect(sentences).toHaveLength(22);
     for (const sentence of sentences) expect(sentence).not.toMatch(/foldbots-|\b(só|somente|apenas)\b/i);
   });
 });

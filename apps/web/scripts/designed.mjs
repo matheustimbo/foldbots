@@ -5,6 +5,8 @@
 const LINK = "C".repeat(22);
 /** The second press of a removal counts this long after the first (ui/removing.ts), in ms. */
 const ARMED = 700;
+/** An act that cannot be taken back counts this long after its button is still on screen (ui/still.ts), in ms. */
+const SEEN = 1300;
 
 const DEVICES = "#/ajustes/aparelhos";
 const ADD = "Adicionar aparelho";
@@ -30,10 +32,15 @@ export const remove = async (page, name) => {
   await press(page, /^Confirmar/);
   await page.locator(".device-detail").waitFor({ state: "detached" });
 };
-const add = async (page) => {
+/** An act that cannot be taken back, once the owner had the time to see its button. */
+export const pressSeen = async (page, name) => {
+  await page.waitForTimeout(SEEN);
+  await press(page, name);
+};
+export const addDevice = async (page, shows = ".qr") => {
   await devices(page);
   await press(page, ADD);
-  await page.locator(".qr").waitFor();
+  await page.locator(shows).waitFor();
 };
 const service = (page, does) => page.evaluate(does);
 
@@ -124,7 +131,7 @@ export const designed = [
     await page.locator(".connection-banner").waitFor({ state: "detached" });
   }),
   list("link-aberto", "four", async (page) => {
-    await add(page);
+    await addDevice(page);
     await press(page, "Voltar aos aparelhos");
     await page.getByText(/^Ver o link aberto/).waitFor();
   }, { query: "devices=four&lasts=205" }),
@@ -137,23 +144,23 @@ export const designed = [
   tree("quem-depois-meio", "twelve", (page) => remove(page, "Notebook do escritório")),
   tree("quem-ninguem", "twelve", async (page) => {
     await remove(page, "Computador");
-    await press(page, /^Manter/);
+    await pressSeen(page, /^Manter/);
     await page.locator(".after").waitFor({ state: "detached" });
   }),
   tree("quem-funda", "deep"),
 
-  list("link", "four", add, { query: "devices=four&lasts=293" }),
+  list("link", "four", addDevice, { query: "devices=four&lasts=293" }),
   list("link-usado", "four", async (page) => {
-    await add(page);
+    await addDevice(page);
     await service(page, () => window.mock.service.letIn("Celular novo"));
     await card(page, /Celular novo.? entrou\.$/);
   }),
   list("link-vencido", "four", async (page) => {
-    await add(page);
+    await addDevice(page);
     await page.getByText("Ninguém entrou com ele.", { exact: false }).waitFor();
   }, { query: "devices=four&lasts=1" }),
   list("link-trocado", "four", async (page) => {
-    await add(page);
+    await addDevice(page);
     await service(page, () => window.mock.service.linkElsewhere(window.mock.service.devices[0].clientId));
     await card(page, "Este link não vale mais.");
   }),
@@ -183,7 +190,7 @@ export const designed = [
     query: "scenario=busy&devices=new",
     ready: async (page) => {
       await strip(page);
-      await press(page, "Não fui eu");
+      await pressSeen(page, "Não fui eu");
       await page.locator(".device-detail").waitFor();
     },
   },

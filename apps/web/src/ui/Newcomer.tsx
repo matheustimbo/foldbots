@@ -2,6 +2,7 @@
 // that has the whole screen. The oldest one first. That it was answered leaves every device, and cannot be taken back.
 import type { ClientId } from "@foldbots/client-contract";
 import { useEffect, useState } from "react";
+import { authorOf } from "../core/devices.ts";
 import { newcomers, type ClientState } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
 import { useClient } from "./client-context.ts";
@@ -15,13 +16,13 @@ function useNewcomer(state: ClientState) {
   const waiting = newcomers(state);
   const [device] = waiting;
   if (device === undefined) return null;
-  const { clientId, name, addedBy, addedAt } = device;
-  const author = state.devices?.find((d) => d.clientId === addedBy);
+  const { clientId, name, addedAt } = device;
+  const author = authorOf(device, state.devices ?? [], state.removed);
   const when = cameInAt(addedAt, now);
   return {
     clientId,
     says: t.newcomer.says(isolate(name)),
-    under: `${waiting.length > 1 ? `${t.newcomer.oneOf(waiting.length)} ` : ""}${author === undefined ? when : t.newcomer.by(when, isolate(author.name))}`,
+    under: `${waiting.length > 1 ? `${t.newcomer.oneOf(waiting.length)} ` : ""}${author === null || author === "removed" ? when : t.newcomer.by(when, isolate(author.name))}`,
     last: waiting.length === 1,
   };
 }

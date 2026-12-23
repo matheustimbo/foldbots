@@ -55,6 +55,11 @@ const removed = {
       // Kept for this visit only.
     }
   },
+  watch: (changed: () => void) => {
+    window.addEventListener("storage", ({ key }) => {
+      if (key === REMOVED || key === null) changed();
+    });
+  },
 };
 
 /** The link goes to the client alone, which forgets it: a name for it out here would hold it as long as the page. */
