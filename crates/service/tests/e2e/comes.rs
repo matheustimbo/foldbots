@@ -62,8 +62,21 @@ async fn step<E: broker::Engine + Provision>(node: &mut Node<E>, line: &str) -> 
 }
 
 /// A folder removed at the end. The app's home stands apart from the lab's root, whose path would
-/// leave no room for a socket's.
+/// leave no room for a socket's, in a folder closed to others, as the node wants it.
 struct Home(PathBuf);
+
+impl Home {
+    fn new() -> Home {
+        let home = Home(format!("/tmp/fb{}", std::process::id()).into());
+        private(&home.0);
+        private(&home.path());
+        home
+    }
+
+    fn path(&self) -> PathBuf {
+        self.0.join("app")
+    }
+}
 
 impl Drop for Home {
     fn drop(&mut self) {
@@ -134,12 +147,12 @@ fn take_bots(world: &World, home: &Path, orders: &Path, tan: &Bot) {
 pub fn a_third_bot_comes_and_goes() {
     let mut world = World::new(["green", "blue"]);
     assert!(world.stop_service(Signal::TERM).success());
-    let home = Home(PathBuf::from(format!("/tmp/fb{}", std::process::id())));
-    private(&home.0);
+    let kept = Home::new();
+    let home = kept.path();
     let orders = world.root.join("orders-app");
     private(&orders);
-    let mut tan = third(&home.0, orders.clone());
-    take_bots(&world, &home.0, &orders, &tan);
+    let mut tan = third(&home, orders.clone());
+    take_bots(&world, &home, &orders, &tan);
     world.start_taking_bots();
 
     let mut children = decoys(&world);
@@ -171,7 +184,7 @@ pub fn a_third_bot_comes_and_goes() {
         kill_group(decoy.id());
         let _ = decoy.wait();
         assert_eq!(ask(&mut world, "forget tan"), "done");
-        assert!(!home.0.join("bots/tan").exists() && tan.lab.project.join("README.md").exists());
+        assert!(!home.join("bots/tan").exists() && tan.lab.project.join("README.md").exists());
         let outcomes: Vec<String> = world.bots.iter().map(next_decoy_outcome).collect();
         println!("  round {round}: tan stopped: {cut}; then: {stays}; the two: {outcomes:?}");
     }
