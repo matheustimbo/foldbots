@@ -151,3 +151,26 @@ export async function serveSilence() {
       }),
   };
 }
+
+/** Answers every request over HTTP the same, and keeps what each said. */
+export async function serveDoor(status, headers = {}, answer = "") {
+  const heard = [];
+  const server = createServer((request, response) => {
+    const parts = [];
+    request.on("data", (part) => parts.push(part));
+    request.on("end", () => {
+      heard.push({ method: request.method, path: request.url, type: request.headers["content-type"], body: Buffer.concat(parts).toString() });
+      response.writeHead(status, headers).end(answer);
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    address: `ws://127.0.0.1:${server.address().port}/service`,
+    heard,
+    close: () =>
+      new Promise((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}

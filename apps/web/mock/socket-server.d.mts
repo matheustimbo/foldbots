@@ -35,3 +35,12 @@ export interface SilentServer extends SocketServer {
 }
 
 export function serveSilence(): Promise<SilentServer>;
+
+export interface DoorServer {
+  /** Where the socket beside it would be. */
+  readonly address: string;
+  readonly heard: readonly { readonly method: string; readonly path: string; readonly type: string | undefined; readonly body: string }[];
+  close(): Promise<void>;
+}
+
+export function serveDoor(status: number, headers?: Readonly<Record<string, string>>, answer?: string): Promise<DoorServer>;

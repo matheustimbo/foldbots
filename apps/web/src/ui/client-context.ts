@@ -14,3 +14,9 @@ export function useClientState(): ClientState {
   const client = useClient();
   return useSyncExternalStore(client.subscribe, client.getState);
 }
+
+/** One part of the state, for what is not to hold the rest: React keeps what a component read the time before. */
+export function useClientPart<T>(part: (state: ClientState) => T): T {
+  const client = useClient();
+  return useSyncExternalStore(client.subscribe, () => part(client.getState()));
+}

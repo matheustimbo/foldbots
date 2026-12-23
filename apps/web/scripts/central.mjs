@@ -26,6 +26,10 @@ import { confirm, middle, press, steady, unfold } from "./moving.mjs";
 const [binary, lab, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
 if (!lab) throw new Error("usage: central.mjs <foldbots-central> <empty private folder> [chromium path]");
 const dist = new URL("../dist/", import.meta.url).pathname;
+/** The build as it is installed: a copy no one else can write. */
+const web = join(lab, "web");
+cpSync(dist, web, { recursive: true });
+for (const name of ["", ...readdirSync(web, { recursive: true })]) chmodSync(join(web, name), 0o755);
 /** For what must happen: long, because a loaded machine is slow and not wrong. */
 const WITHIN = 20_000;
 /** What a loaded machine may add to a wait whose length is the point. */
@@ -43,7 +47,7 @@ const listen = async (server) => {
   return server.address().port;
 };
 
-/** Serves the build as an installation does: the page says where the service is. */
+/** Serves the build from an origin that is not the service's: the page says where the service is. */
 async function serveApp(address) {
   const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2" };
   const server = createServer((request, response) => {
@@ -77,11 +81,8 @@ async function layWire() {
     const service = connect(wire.to, "127.0.0.1");
     const pair = [page, service];
     pairs.add(pair);
-    const end = () => {
-      pairs.delete(pair);
-      for (const socket of pair) socket.destroy();
-    };
-    for (const socket of pair) socket.on("error", end).on("close", end);
+    // What one side sent before it left still arrives: the service closes after a file.
+    for (const [socket, other] of [pair, [service, page]]) socket.on("error", () => {}).on("close", () => (pairs.delete(pair), other.end()));
     page.on("data", (bytes) => wire.loses === "toService" || service.write(bytes));
     service.on("data", (bytes) => wire.loses === "toPage" || page.write(bytes));
   });
@@ -114,7 +115,7 @@ class Service {
     this.folder = join(lab, name);
     this.config = join(this.folder, "config.json");
     this.store = join(this.folder, "store", "central.db");
-    this.settings = { store: this.store, listen: "127.0.0.1:0", origins, space: "Casa", machine: "torre" };
+    this.settings = { store: this.store, listen: "127.0.0.1:0", origins, web, space: "Casa", machine: "torre" };
     mkdirSync(this.folder, { mode: 0o700 });
     this.configure({});
   }
@@ -137,6 +138,38 @@ class Service {
 
   end(signal) {
     return end(this.child, signal, WITHIN);
+  }
+
+  /** One of the commands of the computer, as the owner gives it: what starts the service, with more words at the end. */
+  #command(...words) {
+    const child = spawn(binary, ["--config", this.config, ...words], { env: {}, stdio: ["ignore", "pipe", "inherit"] });
+    stops.push(() => child.kill("SIGKILL"));
+    return child;
+  }
+
+  /** What a command says, once it ended well. */
+  async command(...words) {
+    const child = this.#command(...words);
+    let said = "";
+    child.stdout.on("data", (part) => (said += part));
+    const [code] = await within(once(child, "close"), `${words[0]} never ended`);
+    assert.equal(code, 0, words[0]);
+    return said;
+  }
+
+  /** The code of a new link. `used` ends when a device got in with it. */
+  async link() {
+    const child = this.#command("pair");
+    const used = once(child, "exit").then(([code]) => assert.equal(code, 0, "pair"));
+    used.catch(() => {}); // a link that no one uses is no failure
+    const [line] = await within(once(createInterface({ input: child.stdout }), "line"), "pair never said its link");
+    const [, code] = /^On this computer: +http:\/\/127\.0\.0\.1:\d+\/pair#([\w-]{22})$/.exec(line) ?? assert.fail("pair said something else than a link");
+    return { code, used };
+  }
+
+  /** Each device that is authorised: its name and its id. */
+  async devices() {
+    return [...(await this.command("devices")).matchAll(/^(\S.*)\n {2}id (\S+)$/gm)].map(([, name, id]) => ({ name, id }));
   }
 
   /** Runs `use` on the store. The service locks it, so only while it is stopped. */
@@ -239,6 +272,11 @@ const framesOf = async (page) => {
   await page.evaluate(() => null);
   return traffic.get(page);
 };
+/** The pages the service may refuse at its door: only there may the browser's console say so. */
+const mayBeRefused = new WeakSet();
+const refusable = (page) => (mayBeRefused.add(page), page);
+/** The connections a page tried, as far as the browser told of them. */
+const triedBy = (page) => traffic.get(page).tried;
 const sentBy = async (page, type) => (await framesOf(page)).sent.map((f) => f.command).filter((c) => c.type === type);
 const welcomes = async (page) => (await framesOf(page)).received.flatMap(({ reply }) => (reply?.type === "welcome" ? [reply.clientId] : []));
 const texts = async (page) => (await shown(page)).messages.map(([, text]) => text);
@@ -520,7 +558,7 @@ const flows = {
     await until(async () => assert.deepEqual((await answersOf(page)).map((c) => c.reply.answer), ["deny"]));
   },
 
-  async "without the guard of the screen, the client still takes no answer to another request right after one"({ newPage, appPort, client }) {
+  async "without the guard of the screen, the client still takes no answer to another request right after one"({ newPage, letIn, origin, client }) {
     for (let i = 1; i <= 2; i++) {
       await client.post("ch_nino", "ask");
       await until(async () => assert.equal((await client.state()).requests.length, i));
@@ -533,7 +571,8 @@ const flows = {
         return selector.includes(".going-to button") ? null : closest.call(this, selector);
       };
     });
-    await page.goto(`http://127.0.0.1:${appPort}/#/c/ch_nino`);
+    await letIn(page);
+    await page.goto(`${origin}/#/c/ch_nino`);
     const refuse = page.getByRole("log").getByRole("button", { name: "Negar", exact: true });
     await until(async () => assert.equal(await refuse.count(), 2));
     // What approves is one press. Both are offered once all of each was on screen.
@@ -571,24 +610,27 @@ const flows = {
     assert.deepEqual(await second.messages("ch_nino"), []);
   },
 
-  async "a page of another origin is kept out, and sees what it would of a service that is down"({ appPort, newPage, open, wire }) {
-    await open(); // from its own origin, the same page gets in
-    const before = wire.taken;
+  async "a page of another origin is kept out, and sees what it would of a service that is down"({ appPort, newPage, wire }) {
     wire.mayFail = true; // the browser writes the refused upgrade down, for its developer
+    const allowed = await newPage();
+    await allowed.goto(`http://127.0.0.1:${appPort}/`);
+    await allowed.locator(".app").waitFor(); // from the origin the configuration names, the same page gets in
+    const before = wire.taken;
     const page = await newPage();
     await page.goto(`http://localhost:${appPort}/`);
     await page.getByText("Não foi possível falar com o serviço. Tentando de novo…").waitFor();
     assert.ok(wire.taken > before);
     const { sent, received } = await framesOf(page);
     assert.deepEqual([sent, received], [[], []], "it was never let in");
+    assert.ok(triedBy(page) > 0, "what it heard of the door is no answer, so it tried");
   },
 
-  async "a tab past the most the service takes says so, and gets in when another closes"({ appPort, newPage, open, service }) {
+  async "a tab past the most the service takes says so, and gets in when another closes"({ origin, newPage, open, service }) {
     const page = await open();
-    const key = await page.evaluate(() => localStorage.getItem("foldbots.key"));
+    const [key] = (await kept(page)).flatMap(([name, value]) => (name === "own" ? [value] : []));
     const tabs = await Promise.all(Array.from({ length: 7 }, () => Client.connect(service.port, key)));
     const ninth = await newPage(page.context());
-    await ninth.goto(`http://127.0.0.1:${appPort}/`);
+    await ninth.goto(`${origin}/`);
     await ninth.getByText("O serviço já tem todas as conexões que aceita. Feche outra aba do FoldBots.").waitFor();
     tabs[0].leave();
     await ninth.locator(".app").waitFor();
@@ -767,13 +809,10 @@ const flows = {
     assert.equal(await unread(page), null);
   },
 
-  async "the service serves the app itself, under a policy the app keeps"({ newPage, service }) {
-    // As it is installed: a copy no one else can write, and no origin in the configuration.
-    const web = join(service.folder, "web");
-    cpSync(dist, web, { recursive: true });
-    for (const name of ["", ...readdirSync(web, { recursive: true })]) chmodSync(join(web, name), 0o755);
+  async "the service serves the app itself, under a policy the app keeps"({ newPage, letIn, service }) {
+    // As it is installed: no origin in the configuration.
     await service.end("SIGTERM");
-    service.configure({ origins: [], web });
+    service.configure({ origins: [] });
     await service.start();
     const watchPolicy = () => {
       globalThis.refused = [];
@@ -785,6 +824,7 @@ const flows = {
     page.on("response", (response) => answers.push(response));
     for (const [i, [at, colorScheme, name]] of [["127.0.0.1", "dark", "/"], ["localhost", "light", "/pair"]].entries()) {
       await page.emulateMedia({ colorScheme });
+      await letIn(page, `http://${at}:${service.port}`);
       await page.goto(`http://${at}:${service.port}${name}#/c/ch_nino`);
       await page.locator(".app").waitFor();
       await say(page, `por ${at}`);
@@ -801,7 +841,7 @@ const flows = {
     assert.ok(answers.length >= 8, `${answers.length} answers`);
     for (const answer of answers) {
       const { "content-security-policy": policy, "cache-control": cache } = answer.headers();
-      assert.equal(answer.status(), 200, answer.url());
+      assert.equal(answer.status(), answer.url().endsWith("/session") ? 204 : 200, answer.url());
       assert.match(policy, /^default-src 'none'; script-src 'self'; style-src 'self';/);
       assert.match(cache, answer.url().includes("/assets/") ? /immutable/ : /^no-store$/, answer.url());
     }
@@ -879,7 +919,330 @@ const flows = {
     await page.getByText("Esta instalação não diz onde está o serviço do FoldBots.").waitFor();
     assert.deepEqual(sockets, []);
   },
+
+  async "a device gets in by the link of the computer's command, once, and its code stays nowhere"({ newPage, origin, service }) {
+    const page = refusable(await newPage());
+    const watched = await keepsWatch(page);
+    await page.goto(`${origin}/#/c/ch_nino`);
+    await page.getByText(/^Este aparelho ainda não foi autorizado\./).waitFor();
+    await wait(1500); // longer than a first try after a failure
+    assert.equal(triedBy(page), 0, "it opens no connection");
+    assert.doesNotMatch(await page.content(), /Nino|Lume|ch_/);
+
+    const { code, used } = await service.link();
+    await page.goto(`${origin}/pair#${code}`);
+    await page.getByText("Pronto. Este aparelho foi autorizado como Chrome no Linux.").waitFor();
+    await used;
+    assert.deepEqual((await inMemory(page, [code])).said, [false], "the page forgot the code as soon as it was of no more use");
+    await page.locator(".app").waitFor();
+    assert.equal(page.url(), `${origin}/`);
+    // The address the page was loaded by stays in the browser's own log of times until the next load. No page can erase it.
+    const timed = () => page.evaluate((code) => performance.getEntries().flatMap((entry) => (JSON.stringify(entry).includes(code) ? [entry.entryType] : [])), code);
+    assert.deepEqual(await timed(), ["navigation"]);
+    const cookies = await page.context().cookies();
+    assert.deepEqual(cookies.map(({ name, httpOnly, sameSite }) => [name, httpOnly, sameSite]), [[`foldbots-${new URL(origin).port}`, true, "Strict"]]);
+    const token = cookies[0].value;
+    await page.reload();
+    await page.locator(".app").waitFor();
+    assert.deepEqual(await timed(), []);
+    // Only where it has to be, and once.
+    assert.deepEqual(await watched.placesOf(code), ["POST /pair"]);
+    assert.deepEqual(await watched.placesOf(token), []);
+    assert.deepEqual((await service.devices()).map((d) => d.name), ["Chrome no Linux"]);
+
+    // The same link, opened by who saw it on the way.
+    const late = refusable(await newPage());
+    await late.goto(`${origin}/pair#${code}`);
+    await late.getByText(/^Este link já foi usado\. Se não foi você/).waitFor();
+    assert.deepEqual([triedBy(late), late.url()], [0, `${origin}/`]);
+    assert.deepEqual((await inMemory(late, [code])).said, [false]);
+    // Opened again where it was used, once the page forgot that it did.
+    await page.goto(`${origin}/pair#${code}`);
+    await page.getByText("Este aparelho já estava autorizado e não precisou deste link.").waitFor();
+    assert.deepEqual((await inMemory(page, [code])).said, [false]);
+    await page.locator(".app").waitFor();
+    assert.equal((await service.devices()).length, 1);
+
+    // The search does find what is there.
+    const planted = "P".repeat(22);
+    await page.evaluate(async (planted) => {
+      localStorage.setItem("planted", planted);
+      sessionStorage.setItem("planted", planted);
+      const opening = indexedDB.open("planted", 1);
+      opening.onupgradeneeded = () => opening.result.createObjectStore("planted").put(planted, "planted");
+      await new Promise((resolve) => (opening.onsuccess = resolve));
+      document.body.append(planted);
+      console.log(planted);
+      await fetch("/session", { method: "POST", body: JSON.stringify({ key: planted }) });
+      history.pushState(null, "", `/#${planted}`);
+      history.pushState(null, "", `/?at=${planted}`);
+    }, planted);
+    assert.deepEqual(await watched.placesOf(planted), ["address", "console", "history", "history", "indexedDB", "localStorage", "page", "POST /session", "sessionStorage"].sort());
+  },
+
+  async "a link cut short, or with no code, lets no one in and is not spent"({ newPage, origin, service }) {
+    const { code } = await service.link();
+    const page = refusable(await newPage());
+    for (const wrong of [code.slice(0, -1), "", `${code}x`]) {
+      await page.goto("about:blank");
+      await page.goto(`${origin}/pair#${wrong}`);
+      await page.getByText("Este link não vale. Copie o link inteiro, ou gere outro e abra aqui.").waitFor();
+      assert.deepEqual([triedBy(page), page.url()], [0, `${origin}/`]);
+    }
+    // Pasted over the address of a conversation on the same path.
+    await page.goto(`${origin}/pair#/c/ch_nino`);
+    await page.getByText(/^Este aparelho ainda não foi autorizado\./).waitFor();
+    await page.goto(`${origin}/pair#${code}`);
+    await page.locator(".app").waitFor();
+  },
+
+  async "a link opened in two tabs at once lets one device in, and both go on"({ newPage, origin, service }) {
+    const { code } = await service.link();
+    const first = refusable(await newPage());
+    const second = refusable(await newPage(first.context()));
+    const tabs = [first, second];
+    await Promise.all(tabs.map((tab) => tab.goto(`${origin}/pair#${code}`)));
+    await Promise.all(tabs.map((tab) => tab.locator(".app").waitFor()));
+    assert.equal((await service.devices()).length, 1);
+    await Promise.all(tabs.map((tab) => tab.reload()));
+    await Promise.all(tabs.map((tab) => tab.locator(".app").waitFor()));
+  },
+
+  async "a page opened by a link waits its turn, and asks nothing before it"({ newPage, origin, service }) {
+    const { code } = await service.link();
+    const other = refusable(await newPage());
+    await other.goto(`${origin}/`);
+    await other.evaluate(() => new Promise((held) => void navigator.locks.request("foldbots.entry", () => (held(), new Promise((end) => (window.endTurn = end))))));
+    const page = refusable(await newPage(other.context()));
+    const asked = [];
+    page.on("request", (request) => request.method() === "POST" && asked.push(new URL(request.url()).pathname));
+    await page.goto(`${origin}/pair#${code}`);
+    await until(async () => assert.equal((await other.evaluate(() => navigator.locks.query())).pending.length, 1));
+    assert.deepEqual(asked, []);
+    await other.evaluate(() => window.endTurn());
+    await page.locator(".app").waitFor();
+    assert.deepEqual(asked, ["/session", "/pair", "/session"]);
+  },
+
+  async "a tab that never ends its turn does not keep another out"({ newPage, origin, service }) {
+    const { code } = await service.link();
+    const stuck = refusable(await newPage());
+    await stuck.goto(`${origin}/`);
+    await stuck.evaluate(() => new Promise((held) => void navigator.locks.request("foldbots.entry", () => (held(), new Promise(() => {})))));
+    const page = refusable(await newPage(stuck.context()));
+    await page.addInitScript(() => {
+      const { timeout } = AbortSignal;
+      AbortSignal.timeout = (ms) => timeout.call(AbortSignal, ms / 60); // the wait is long, and its length is not the point
+    });
+    await page.goto(`${origin}/pair#${code}`);
+    await page.locator(".app").waitFor();
+  },
+
+  async "two first tabs of a browser use one key, whichever keeps its own last: by one link both get in, and stay in"({ newPage, origin, service }) {
+    const { code } = await service.link();
+    const tabs = await firstTabsAtOnce(newPage, `${origin}/pair#${code}`);
+    await Promise.all(tabs.map((tab) => tab.locator(".app").waitFor()));
+    for (const tab of tabs) {
+      await tab.reload();
+      await tab.locator(".app").waitFor();
+    }
+    assert.equal(new Set((await Promise.all(tabs.map(welcomes))).flat()).size, 1, "they are one client");
+    assert.equal((await service.devices()).length, 1);
+  },
+
+  async "two first tabs of a browser with no link offer the service one key"({ newPage, origin }) {
+    const keys = new Set();
+    const tabs = await firstTabsAtOnce(newPage, `${origin}/`, (request) => request.url().endsWith("/session") && keys.add(request.postDataJSON().key));
+    await Promise.all(tabs.map((tab) => tab.getByText(/^Este aparelho ainda não foi autorizado\./).waitFor()));
+    assert.equal(keys.size, 1);
+  },
+
+  async "a browser that keeps nothing says so, and leaves the link to another"({ newPage, origin, service }) {
+    const { code } = await service.link();
+    const page = refusable(await newPage());
+    await page.addInitScript(() => {
+      indexedDB.open = () => {
+        throw new DOMException("denied", "SecurityError");
+      };
+    });
+    await page.goto(`${origin}/pair#${code}`);
+    await page.getByText(/^Este navegador não guardou o que identifica este aparelho, .* abra de novo o link\.$/).waitFor();
+    assert.deepEqual([triedBy(page), await service.devices()], [0, []]);
+    const other = refusable(await newPage());
+    await other.goto(`${origin}/pair#${code}`);
+    await other.locator(".app").waitFor();
+  },
+
+  async "a browser that never answers for its key keeps the page waiting in words, and then says so"({ newPage, origin, service }) {
+    const { code } = await service.link();
+    const page = refusable(await newPage());
+    await page.addInitScript(() => {
+      indexedDB.open = () => new EventTarget();
+    });
+    await page.goto(`${origin}/pair#${code}`);
+    await page.getByText("Conectando ao FoldBots…").waitFor();
+    await page.getByText(/^Este navegador não guardou o que identifica este aparelho, /).waitFor({ timeout: 2 * WITHIN });
+    assert.deepEqual([triedBy(page), await service.devices()], [0, []]);
+  },
+
+  async "a browser that lost its key and not its cookie is not authorised, and comes back by a new link"({ open, letIn, service }) {
+    const page = refusable(await open());
+    await page.evaluate(async () => {
+      for (const { name } of await indexedDB.databases()) await new Promise((resolve) => (indexedDB.deleteDatabase(name).onsuccess = resolve));
+    });
+    await page.reload();
+    await page.getByText(/^Este aparelho ainda não foi autorizado\./).waitFor();
+    await letIn(page);
+    await page.reload();
+    await page.locator(".app").waitFor();
+    assert.equal((await service.devices()).length, 2, "the service cannot tell that it is the one it knew");
+  },
+
+  async "a device removed on the computer drops the space at once, and comes back by a new link"({ newPage, open, letIn, origin, client, service, wire }) {
+    const secret = "um segredo do bot Nino";
+    await client.post("ch_nino", secret);
+    const other = await open("ch_nino");
+    const [{ id: others }] = await service.devices();
+    const page = refusable(await open("ch_nino"));
+    const { id } = (await service.devices()).find((d) => d.id !== others);
+    await page.getByText(answerTo(secret)).first().waitFor();
+    wire.loses = "toService";
+    await say(page, "uma mensagem que não chegou");
+    await page.getByRole("textbox", { name: /^Mensagem para/ }).fill("um rascunho que ninguém recebeu");
+    const written = [secret, "uma mensagem que não chegou", "um rascunho que ninguém recebeu"];
+    assert.deepEqual((await inMemory(page, written)).said, [true, true, true]);
+
+    await service.command("remove", id);
+    await page.getByText(/^Este aparelho foi removido\. .* O que você escreveu e não enviou se perdeu\.$/).waitFor();
+    wire.loses = null;
+    const tried = triedBy(page);
+    assert.doesNotMatch(await page.content(), /Nino|Lume|ch_|segredo|rascunho|não chegou/);
+    assert.equal(page.url(), `${origin}/#/`);
+    assert.deepEqual(await inMemory(page, written), { said: [false, false, false], detached: 0 });
+    await wait(3000); // longer than the first tries after a failure
+    assert.equal(triedBy(page), tried, "it connects no more");
+    // Only the device that was named.
+    assert.equal((await shown(other)).banner, null);
+    await say(other, "ainda aqui");
+    await other.getByText(answerTo("ainda aqui")).first().waitFor();
+
+    await page.reload();
+    await page.getByText(/^Este aparelho foi removido\. (?!.*se perdeu)/).waitFor();
+    assert.equal(triedBy(page), tried);
+    await letIn(page);
+    await page.reload();
+    await page.locator(".app").waitFor();
+    const fresh = await newPage(page.context());
+    await fresh.goto(`${origin}/#/c/ch_nino`);
+    assert.equal(await fresh.getByRole("textbox", { name: /^Mensagem para/ }).inputValue(), "");
+  },
 };
+
+/**
+ * Two tabs of a browser that never opened the app, at the worst moment: the first just read that there is no key,
+ * and stays there until the second went as far as it goes.
+ */
+async function firstTabsAtOnce(newPage, address, onRequest = () => {}) {
+  const first = refusable(await newPage());
+  const second = refusable(await newPage(first.context()));
+  for (const tab of [first, second]) tab.on("request", onRequest);
+  const release = Promise.withResolvers();
+  const held = Promise.withResolvers();
+  await first.route("**/held", async (route) => {
+    held.resolve();
+    await release.promise;
+    await route.fulfill({ status: 204 });
+  });
+  await first.addInitScript(() => {
+    const hold = () => {
+      const waits = new XMLHttpRequest();
+      waits.open("GET", "/held", false); // the page stands still, as one the system gives no time
+      waits.send();
+    };
+    // As it hears what is kept, before the page does.
+    const { get } = IDBObjectStore.prototype;
+    IDBObjectStore.prototype.get = function (...args) {
+      const reading = get.apply(this, args);
+      reading.addEventListener("success", hold);
+      return reading;
+    };
+    const { setItem } = Storage.prototype;
+    Storage.prototype.setItem = function (...args) {
+      hold();
+      setItem.apply(this, args);
+    };
+  });
+  const opened = first.goto(address);
+  await within(held.promise, "the first tab never came to keep a key");
+  await second.goto(address);
+  await Promise.race([second.locator(".app").waitFor().catch(() => {}), wait(3000)]);
+  release.resolve();
+  await opened;
+  return [first, second];
+}
+
+/** All that the page keeps in its databases, each with its name. */
+const kept = (page) =>
+  page.evaluate(async () => {
+    const done = (request) => new Promise((resolve, reject) => Object.assign(request, { onsuccess: () => resolve(request.result), onerror: () => reject(request.error) }));
+    const all = [];
+    for (const { name } of await indexedDB.databases()) {
+      const db = await done(indexedDB.open(name));
+      for (const store of db.objectStoreNames) {
+        const read = db.transaction(store).objectStore(store);
+        const [names, values] = await Promise.all([done(read.getAllKeys()), done(read.getAll())]);
+        all.push(...names.map((name, i) => [name, values[i]]));
+      }
+      db.close();
+    }
+    return all;
+  });
+
+/** Follows a page from before its first load, to say where a text of it can be found. A text itself is never printed. */
+async function keepsWatch(page) {
+  const [requests, said] = [[], []];
+  page.on("request", (request) => requests.push(request));
+  page.on("console", (message) => said.push(message.text() + message.location().url));
+  const devtools = await page.context().newCDPSession(page);
+  return {
+    async placesOf(text) {
+      const { entries } = await devtools.send("Page.getNavigationHistory");
+      const inPage = await page.evaluate((text) => {
+        const has = (value) => JSON.stringify(value).includes(text);
+        return [...(has({ ...localStorage }) ? ["localStorage"] : []), ...(has({ ...sessionStorage }) ? ["sessionStorage"] : []), ...(has(document.cookie) ? ["cookie"] : []), ...(has(document.documentElement.outerHTML) ? ["page"] : [])];
+      }, text);
+      const inDatabase = JSON.stringify(await kept(page)).includes(text) ? ["indexedDB"] : [];
+      const { sent, received } = await framesOf(page);
+      const inRequest = (request) => [request.url().split("#")[0], request.postData(), JSON.stringify(request.headers())].some((part) => part?.includes(text));
+      return [
+        ...(page.url().includes(text) ? ["address"] : []),
+        ...entries.filter((entry) => entry.url.includes(text)).map(() => "history"),
+        ...inPage,
+        ...inDatabase,
+        ...(said.some((line) => line.includes(text)) ? ["console"] : []),
+        ...([...sent, ...received].some((frame) => JSON.stringify(frame).includes(text)) ? ["socket"] : []),
+        ...requests.filter(inRequest).map((request) => `${request.method()} ${new URL(request.url()).pathname}`),
+      ].sort();
+    },
+  };
+}
+
+/** For each text, whether the page's memory still says it, and how many elements are held that are on no page, once what no one holds is gone. */
+async function inMemory(page, texts) {
+  // The browser keeps the last text a regular expression matched, for `RegExp.input`, until another matches.
+  await page.evaluate(() => /^/.test(""));
+  const devtools = await page.context().newCDPSession(page);
+  let heap = "";
+  devtools.on("HeapProfiler.addHeapSnapshotChunk", ({ chunk }) => (heap += chunk));
+  await devtools.send("HeapProfiler.collectGarbage");
+  await devtools.send("HeapProfiler.takeHeapSnapshot", { reportProgress: false });
+  await devtools.detach();
+  const { snapshot, nodes, strings } = JSON.parse(heap);
+  const fields = snapshot.meta.node_fields;
+  const DETACHED = 2;
+  const detached = nodes.filter((value, i) => i % fields.length === fields.indexOf("detachedness") && value === DETACHED).length;
+  return { said: texts.map((text) => strings.some((string) => string.includes(text))), detached };
+}
 
 /** The page that lived through it and one that just opened say the same, and the service agrees. */
 async function endsAsAFreshLoad(page, { open, client }) {
@@ -913,38 +1276,53 @@ async function run(browser, name, flow, folder) {
     context.setDefaultTimeout(WITHIN);
     const page = await context.newPage();
     pages.push(page);
-    const frames = { sent: [], received: [] };
+    const frames = { tried: 0, sent: [], received: [] };
     traffic.set(page, frames);
     page.on("websocket", (socket) => {
+      frames.tried++;
       socket.on("framesent", ({ payload }) => frames.sent.push(JSON.parse(payload)));
       socket.on("framereceived", ({ payload }) => frames.received.push(JSON.parse(payload)));
     });
     page.on("pageerror", (error) => errors.push(`the page threw: ${error.stack}`));
     page.on("console", (message) => {
       // The browser itself logs a connection that fails. Only a flow that breaks one may see that.
-      const failed = wire.mayFail && /^WebSocket connection to '[^']+' failed/.test(message.text());
+      const failed = wire.mayFail && /^WebSocket connection to '[^']+' failed|^Failed to load resource: net::|^Access to fetch at '[^']+\/session' .* blocked by CORS policy/.test(message.text());
+      // It logs as well what the service answers a device that is not in, or a link that lets no one in.
+      const refused = mayBeRefused.has(page) && /\/(session|pair)$/.test(message.location().url) && /the server responded with a status of 4(01|04|10) /.test(message.text());
       // The app names no icon, and a browser asks its server for one all the same.
       const icon = message.location().url.endsWith("/favicon.ico");
-      if (message.type() === "error" && !failed && !icon) errors.push(`the console says: ${message.text()} (${message.location().url})`);
+      if (message.type() === "error" && !failed && !refused && !icon) errors.push(`the console says: ${message.text()} (${message.location().url})`);
     });
     return page;
   };
-  /** The app in a browser of its own, once it holds the space. */
+  const origin = `http://127.0.0.1:${wire.port}`;
+  /** Authorises the browser of `page`, as the owner does: the computer's command, and its link in another tab. */
+  const letIn = async (page, at = origin) => {
+    const { code, used } = await service.link();
+    const tab = refusable(await newPage(page.context()));
+    await tab.goto(`${at}/pair#${code}`);
+    await tab.getByText(/^Pronto\. Este aparelho foi autorizado como /).waitFor();
+    await within(used, "pair never heard that the link was used");
+    await tab.close();
+  };
+  /** The app in a browser of its own that is authorised, once it holds the space. */
   const open = async (channel) => {
     const page = await newPage();
-    await page.goto(`http://127.0.0.1:${appPort}/${channel ? `#/c/${channel}` : ""}`);
+    await letIn(page);
+    await page.goto(`${origin}/${channel ? `#/c/${channel}` : ""}`);
     await page.locator(".app").waitFor();
     return page;
   };
   try {
     await service.start();
     wire.to = service.port;
-    await flow({ service, wire, appPort, newPage, open, client: await Client.connect(service.port) });
+    await flow({ service, wire, appPort, origin, newPage, letIn, open, client: await Client.connect(service.port) });
     if (errors.length > 0) throw new Error("the page had an error of its own");
     console.log(`ok   ${name}`);
     return true;
   } catch (error) {
-    console.log([`FAIL ${name}`, error.stack, ...errors].join("\n"));
+    // What failed may quote an address, and with it the code of a link.
+    console.log([`FAIL ${name}`, error.stack, ...errors].join("\n").replace(/pair#[\w-]+/g, "pair#…"));
     for (const page of pages) console.log(`the page showed: ${await page.evaluate(() => document.body.innerText).catch(String)}`);
     return false;
   } finally {
