@@ -1,0 +1,10 @@
+{
+  "commandId": "cmd_answer_bot_request_dismiss-0f3a9c2e7b5d",
+  "command": {
+    "type": "answerBotRequest",
+    "requestId": "req_run",
+    "reply": {
+      "answer": "dismiss"
+    }
+  }
+}

@@ -30,7 +30,7 @@ import {
   type StateRead,
 } from "@foldbots/client-contract";
 import { describe, expect, it } from "vitest";
-import { noteLink, recorded, sequences } from "../../mock/sequences.ts";
+import { noteLink, notYetPlayed, recorded, recordedNames, sequences } from "../../mock/sequences.ts";
 import { aftermath } from "./devices.ts";
 import { ENDED_HELD, MESSAGES_HELD, disconnected, endedBefore, endedLines, initialState, linkTimeOver, newcomers, received, refused, sent, shownHistory, shutOut, type ClientState, type LinkEnding } from "./model.ts";
 
@@ -39,17 +39,22 @@ const outcome = (reply: Reply): string =>
 
 describe("the recorded sequences", () => {
   it("are all here", () => {
-    expect(Object.keys(sequences).map((path) => path.split("/").at(-1)).sort()).toEqual([
+    expect(recordedNames).toEqual([
       "approve_with_token.json",
+      "bot_made_again.json",
+      "bot_removed_while_read.json",
       "device_chain.json",
       "ended_older_than_page.json",
       "failed_message.json",
       "lost_piece.json",
+      "notice_seen_late.json",
+      "notices_of_removed_bots.json",
       "older_page_after_state.json",
       "reconnect_mid_stream.json",
       "request_place.json",
       "silent_peer.json",
     ]);
+    expect(Object.keys(sequences)).toHaveLength(recordedNames.length - notYetPlayed.length);
   });
 
   it.each(Object.entries(sequences))("%s ends in its recorded state", (_, { steps, expected }) => {
@@ -70,8 +75,9 @@ describe("the recorded sequences", () => {
       noteLink(links, state);
     }
     // The time that passes with nothing said is the client's, not the state's: socket.test.ts plays it.
-    const { liveness } = expected;
-    expect({ ...recorded(state), ignored, commands, liveness, links }).toEqual(expected);
+    // The removed bots, the notices, and what a command made are of version 5, and this app holds none of them yet.
+    const { liveness, removedBots, notices, made } = expected;
+    expect({ ...recorded(state), ignored, commands, liveness, links, removedBots, notices, made }).toEqual(expected);
     // Every command had its final answer, so nothing is left waiting for one.
     expect([...state.pending.keys()]).toEqual([]);
   });

@@ -133,8 +133,8 @@ describe("the recorded sequences over a socket", () => {
       noteLink(links, client.getState());
     }
     // What the server saw is checked above; what the client ignored shows in its state.
-    const { commands, ignored } = expected;
-    expect({ ...recorded(client.getState()), liveness, commands, ignored, links }).toEqual(expected);
+    const { commands, ignored, removedBots, notices, made } = expected;
+    expect({ ...recorded(client.getState()), liveness, commands, ignored, links, removedBots, notices, made }).toEqual(expected);
   });
 
   /** What the owner or the screen does for the client to make `command`. Hello, the state and what is already shown need nothing. */

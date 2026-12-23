@@ -1,19 +1,24 @@
 //! What the service answers to one command, on the connection that sent it.
 
-use crate::bot::{Bot, SpaceProfile};
+use crate::bot::{
+    Ability, Bot, BotFace, BotSettings, ComputerState, RemovedBot, Space, SpaceProfile,
+};
 use crate::bounded::{List, Text};
 use crate::bounds::{
-    BOTS_MAX, CHANNELS_MAX, DEVICES_MAX, ENDED_REQUESTS_MAX, OPEN_REQUESTS_MAX, PAGE_MAX,
-    SERVICE_ADDRESS_MAX,
+    ABILITIES_MAX, BOTS_MAX, CHANNELS_MAX, DEVICES_MAX, ENDED_REQUESTS_MAX, FOLDER_NOTICES_MAX,
+    FOLDERS_MAX, OPEN_REQUESTS_MAX, PAGE_MAX, PAGE_REMOVED_BOTS_MAX, REMOVED_BOT_NOTICES_MAX,
+    REMOVED_BOT_NOTICES_PAGE_MAX, REMOVED_BOTS_MAX, REMOVED_BOTS_PAGE_MAX, SERVICE_ADDRESS_MAX,
+    SPACES_MAX,
 };
 use crate::device::Device;
 use crate::event::{AwayNotice, EventEnvelope};
+use crate::folder::{FolderEntry, FolderNotice, FolderProblem, RemovedBotNotice};
 use crate::message::{Channel, Message};
 use crate::open::{Member, UnknownMember, open_enum};
 use crate::request::{BotRequest, EndedRequest, RequestSummary};
 use crate::scalar::{
-    ApprovalToken, ChannelId, ClientId, CommandId, DeviceLinkCode, DeviceLinkId, PersonId,
-    Timestamp, Uint64,
+    ApprovalToken, BotId, ChannelId, ClientId, CommandId, DeviceLinkCode, DeviceLinkId, FolderPath,
+    PersonId, SpaceId, Timestamp, Uint64,
 };
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::Error;
@@ -96,6 +101,14 @@ pub enum Reply {
     EndedRequestsRead(EndedRequestsRead),
     DevicesRemoved(DevicesRemoved),
     DeviceLinkMade(DeviceLinkMade),
+    FoldersRead(FoldersRead),
+    BotMade(BotMade),
+    BotSettingsRead(BotSettingsRead),
+    FolderNoticesRead(FolderNoticesRead),
+    RemovedBotsRead(RemovedBotsRead),
+    RemovedBotNoticesRead(RemovedBotNoticesRead),
+    ChannelMade(ChannelMade),
+    SpaceMade(SpaceMade),
     /// A kind this build does not know, sent by a newer service. Keeps every field that arrived.
     /// The command it answers is answered, and was not rejected.
     #[serde(untagged)]
@@ -169,6 +182,41 @@ pub struct StateRead {
     /// device the list had all along may have used it to be authorised again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_link_id: Option<DeviceLinkId>,
+    /// The owner's spaces, the one made first first. `space` is the first of them. Absent from a
+    /// service older than version 5, which has that one alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spaces: Option<List<Space, SPACES_MAX>>,
+    /// The bots removed last, the one removed first first. `readRemovedBots` reads the ones before.
+    /// Absent from a service older than version 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_bots: Option<List<RemovedBot, REMOVED_BOTS_MAX>>,
+    /// Others were removed before the first of `removedBots`. Absent from a service older than
+    /// version 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older_removed_bots: Option<bool>,
+    /// The notices that were not dismissed of bots removed before the first of `removedBots`: the last
+    /// of those, the one removed first first. A client shows them beside the ones its `bots` and
+    /// `removedBots` have. Absent from a service older than version 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_bot_notices: Option<List<RemovedBotNotice, REMOVED_BOT_NOTICES_MAX>>,
+    /// There are more, of bots removed earlier, and `removedBotNotices` is then not empty. The client
+    /// reads them all at once, with `readRemovedBotNotices`, so that the owner sees each. Absent from a service older than version 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older_removed_bot_notices: Option<bool>,
+    /// The owner had a bot once, one written by hand included. Once true it stays true. A client
+    /// guides the owner through the first bot while it is false. Absent from a service older than
+    /// version 5, which does not tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub had_bots: Option<bool>,
+    /// Whether the service reaches the computer the bots run on. Absent from a service older than
+    /// version 5, which does not tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<ComputerState>,
+    /// The parts of version 5 that the service does, each once. Absent from an older service, which
+    /// does none: a client offers what takes an [`Ability`] only when it is here. No event changes
+    /// it: a service that comes to do more starts again, and the client reads the state again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abilities: Option<List<Ability, ABILITIES_MAX>>,
 }
 
 /// A page of a channel's history, in answer to `readMessages`. It holds the messages as they are
@@ -191,6 +239,12 @@ pub struct MessagesRead {
     pub messages: List<Message, PAGE_MAX>,
     /// Older messages exist before the first one here.
     pub has_older: bool,
+    /// Each removed bot that wrote a message of this page, once, so that the message keeps a name and
+    /// a face. A page has messages of no more of them than this holds: the service ends it sooner, with
+    /// fewer messages and `hasOlder`. Absent when there is none, and from a service older than
+    /// version 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_bots: Option<List<BotFace, PAGE_REMOVED_BOTS_MAX>>,
 }
 
 /// A page of a channel's requests that no longer wait, in answer to `readEndedRequests`. It holds
@@ -212,6 +266,10 @@ pub struct EndedRequestsRead {
     pub requests: List<EndedRequest, ENDED_REQUESTS_MAX>,
     /// Requests opened before the first one here ended too.
     pub has_older: bool,
+    /// Each removed bot that asked one of these, once, as in [`MessagesRead`]. The page of messages
+    /// around a request need not name its bot: it can have asked and written nothing there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_bots: Option<List<BotFace, PAGE_REMOVED_BOTS_MAX>>,
 }
 
 /// An open request, whole, in answer to `readRequest`. A request never changes, so it needs no
@@ -261,6 +319,94 @@ pub struct DeviceLinkMade {
     pub address: Option<Text<SERVICE_ADDRESS_MAX>>,
 }
 
+/// A page of the folders inside one, in answer to `readFolders`, by name. It is what the computer
+/// had when it looked: no event says that a folder came or went, so a client reads again when the
+/// owner comes back to the list. A client shows the folders in the order they come, `FoldBots` first in
+/// the home.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FoldersRead {
+    pub folders: List<FolderEntry, FOLDERS_MAX>,
+    /// There are more, after the last one here: the client sends its name as `after`.
+    pub more: bool,
+}
+
+/// The bot that `makeBot` made. Its `botChanged` and the `channelChanged` of its conversation came
+/// before. A resend of the command gets this again, as it was.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BotMade {
+    pub bot_id: BotId,
+    /// Its own conversation, for the client to open.
+    pub channel_id: ChannelId,
+    /// The folder it has. For a `fresh` one, the name can differ from the one asked: see
+    /// [`FreshFolder`](crate::FreshFolder).
+    pub folder: FolderPath,
+}
+
+/// How a bot works, in answer to `readBotSettings`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BotSettingsRead {
+    pub bot_id: BotId,
+    pub settings: BotSettings,
+}
+
+/// A page of the bots that were removed, in answer to `readRemovedBots`. It holds them as they are at
+/// `position`, and `botRemoved` applies on top. The newest page replaces the removed bots the client
+/// holds. An older page goes in front of the one it was read with, and is dropped when the client no
+/// longer holds that one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovedBotsRead {
+    /// As in [`MessagesRead`]: it does not set the last `seq` applied.
+    pub position: Uint64,
+    /// The one removed first comes first.
+    pub removed_bots: List<RemovedBot, REMOVED_BOTS_PAGE_MAX>,
+    /// Others were removed before the first one here.
+    pub has_older: bool,
+}
+
+/// Every notice of one bot that was not dismissed, in answer to `readFolderNotices`. A client may show
+/// them while the notice the bot carries is the first one here, with the same `waiting`. After that
+/// one was dismissed, or one more came, it reads them again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderNoticesRead {
+    pub bot_id: BotId,
+    /// The oldest first, which is the one shown. Each says how many wait behind it, so the last says 0.
+    /// Empty when the bot has none.
+    pub notices: List<FolderNotice, FOLDER_NOTICES_MAX>,
+}
+
+/// A page of the notices of removed bots, in answer to `readRemovedBotNotices`. It holds them as they are
+/// at `position`, and `botRemoved` applies on top. A client adds them to those it holds, one for each
+/// bot.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovedBotNoticesRead {
+    /// As in [`MessagesRead`]: it does not set the last `seq` applied.
+    pub position: Uint64,
+    /// The one of the bot removed first comes first.
+    pub notices: List<RemovedBotNotice, REMOVED_BOT_NOTICES_PAGE_MAX>,
+    /// There are more, of bots removed before the first one here. A page that says so is not empty.
+    pub has_older: bool,
+}
+
+/// The channel that `makeChannel` made. Its `channelChanged` came before. A resend gets this again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelMade {
+    pub channel_id: ChannelId,
+}
+
+/// The space that `makeSpace` made. Its `spacesChanged` came before. A resend gets this again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceMade {
+    pub space_id: SpaceId,
+}
+
 /// The service applied the command, or had applied it already.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -276,6 +422,13 @@ pub struct CommandAccepted {
 #[serde(rename_all = "camelCase")]
 pub struct CommandRejected {
     pub reason: CommandRejection,
+    /// Why the computer does not take the folder. There with `folderRefused`, and absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_problem: Option<FolderProblem>,
+    /// The bot in the way: the one that has the folder, with the problem `takenByBot`, or the name,
+    /// with `nameTaken`. Absent otherwise, and when no bot has the name but a channel or a space.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<BotId>,
 }
 
 open_enum!(
@@ -291,7 +444,8 @@ open_enum!(
         HelloFirst = "helloFirst",
         /// It names something that does not exist, or that this client cannot see.
         NotFound = "notFound",
-        /// An answer the request does not offer, to a request that still waits.
+        /// An answer the request does not offer, to a request that still waits. From version 5 also a
+        /// command, or a value in one, whose [`Ability`](crate::Ability) the service does not list.
         NotOffered = "notOffered",
         /// The request no longer waits: another client, the engine's app, or time ended it. The
         /// service says this first: an answer to an ended request gets `requestEnded`, whether
@@ -317,6 +471,37 @@ open_enum!(
         /// The space has as many devices as it takes, and the command would let one more in. The
         /// owner removes one first.
         TooManyDevices = "tooManyDevices",
+        /// A bot has the name, among all the owner's; or a channel has it, in the same space; or a
+        /// space has it. Capitals, accents, and extra spaces make no other name. The name of a
+        /// removed bot is free.
+        NameTaken = "nameTaken",
+        /// The computer does not take the folder for a bot. `folderProblem` says why.
+        FolderRefused = "folderRefused",
+        /// The computer did not answer. Nothing changed. To try again is a new command.
+        ComputerUnreachable = "computerUnreachable",
+        /// The computer has no memory, or no open files, for one bot more.
+        ComputerFull = "computerFull",
+        /// The bot is working, and what the command changes waits until it stops.
+        BotWorking = "botWorking",
+        /// A bot on the owner's own login may not send things out by itself: it could read that login
+        /// and write it into what it sends.
+        LoginMayNotPublish = "loginMayNotPublish",
+        /// The owner wrote the bot in a file on the computer, and only there is it changed.
+        MadeInFile = "madeInFile",
+        /// There are as many bots ([`BOTS_MAX`](crate::bounds::BOTS_MAX)), channels
+        /// ([`CHANNELS_MAX`](crate::bounds::CHANNELS_MAX)), or spaces
+        /// ([`SPACES_MAX`](crate::bounds::SPACES_MAX)) as the owner may have. A bot's own
+        /// conversation is one of the channels. Removed bots do not count.
+        TooMany = "tooMany",
+        /// A bot that is paused or out of reach has as many messages waiting as the service keeps. The
+        /// same id stays refused. The text goes again, as a new command, once the bot is back.
+        WaitingFull = "waitingFull",
+        /// The bot has as many [notices](crate::FolderNotice) that wait as the service keeps
+        /// ([`FOLDER_NOTICES_MAX`](crate::bounds::FOLDER_NOTICES_MAX)). Another device dismisses some
+        /// first.
+        NoticesFull = "noticesFull",
+        /// The space has a bot or a channel, or is the last one.
+        SpaceNotEmpty = "spaceNotEmpty",
         /// The service cannot take it now, and recorded nothing. Send the same envelope again
         /// later, with the same `commandId`. The only reason to retry.
         Busy = "busy",
@@ -365,6 +550,14 @@ impl<'de> Deserialize<'de> for Reply {
             "endedRequestsRead" => Self::EndedRequestsRead(member.known()?),
             "devicesRemoved" => Self::DevicesRemoved(member.known()?),
             "deviceLinkMade" => Self::DeviceLinkMade(member.known()?),
+            "foldersRead" => Self::FoldersRead(member.known()?),
+            "botMade" => Self::BotMade(member.known()?),
+            "botSettingsRead" => Self::BotSettingsRead(member.known()?),
+            "folderNoticesRead" => Self::FolderNoticesRead(member.known()?),
+            "removedBotsRead" => Self::RemovedBotsRead(member.known()?),
+            "removedBotNoticesRead" => Self::RemovedBotNoticesRead(member.known()?),
+            "channelMade" => Self::ChannelMade(member.known()?),
+            "spaceMade" => Self::SpaceMade(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_REPLY)?),
         })
     }

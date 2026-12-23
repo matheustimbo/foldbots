@@ -24,6 +24,42 @@ String describeCommand(CommandEnvelope envelope) => switch (envelope.command) {
   NoticeDevice() => 'noticeDevice',
   CommandMakeDeviceLink() => 'makeDeviceLink',
   EndDeviceLink() => 'endDeviceLink',
+  ReadFolders() => 'readFolders',
+  ReadBotSettings() => 'readBotSettings',
+  NoticeBots() => 'noticeBots',
+  ReadFolderNotices() => 'readFolderNotices',
+  PauseBot() => 'pauseBot',
+  ResumeBot() => 'resumeBot',
+  RemoveBot() => 'removeBot',
+  ReadRemovedBots() => 'readRemovedBots',
+  ReadRemovedBotNotices() => 'readRemovedBotNotices',
+  MakeChannel() => 'makeChannel',
+  EditChannel() => 'editChannel',
+  RemoveChannel() => 'removeChannel',
+  MakeSpace() => 'makeSpace',
+  RenameSpace() => 'renameSpace',
+  RemoveSpace() => 'removeSpace',
+  MakeBot(
+    :final look,
+    :final folder,
+    :final acts,
+    :final publishes,
+    :final strength,
+  ) =>
+    'makeBot ${_look(look)} ${_folderChoice(folder)} ${_settings(acts, publishes, strength)}',
+  EditBot(
+    :final look,
+    :final folder,
+    :final acts,
+    :final publishes,
+    :final strength,
+  ) =>
+    [
+      'editBot',
+      if (look case final look?) _look(look),
+      if (folder case final folder?) _folderChoice(folder),
+      _settings(acts, publishes, strength),
+    ].join(' '),
   CommandUnknown(:final raw) => _unknown(raw, 'type'),
 };
 
@@ -51,6 +87,12 @@ String describeEvent(EventEnvelope envelope) => switch (envelope.event) {
     'devicesChanged',
     ...devices.map(_device),
   ].join(' '),
+  ChannelChanged(:final channel) => 'channelChanged ${_channel(channel)}',
+  ChannelRemoved() => 'channelRemoved',
+  BotRemoved(:final bot) => 'botRemoved ${_removedBot(bot)}',
+  SpacesChanged() => 'spacesChanged',
+  ComputerChanged(:final computer) =>
+    'computerChanged ${_computer(computer)}',
   DeviceLinkEnded(:final ending) => 'deviceLinkEnded ${_ending(ending)}',
   EventUnknown(:final raw) => _unknown(raw, 'type'),
 };
@@ -63,6 +105,10 @@ String describeReply(ReplyEnvelope envelope) => switch (envelope.reply) {
     :final requests,
     :final away,
     :final devices,
+    :final removedBots,
+    :final removedBotNotices,
+    :final computer,
+    :final abilities,
   ) =>
     [
     'stateRead',
@@ -71,23 +117,51 @@ String describeReply(ReplyEnvelope envelope) => switch (envelope.reply) {
     ...requests.map((r) => _withKind('request', r)),
     _away(away),
     ...?devices?.map(_device),
+    ...?removedBots?.map(_removedBot),
+    ...?removedBotNotices?.map(_removedBotNotice),
+    if (computer case final computer?) _computer(computer),
+    ...?abilities?.map(_ability),
   ].join(' '),
-  MessagesRead(:final messages) => [
+  MessagesRead(:final messages, :final removedBots) => [
     'messagesRead',
     ...messages.map(_message),
+    ...?removedBots?.map((b) => 'by ${_look(b.look)}'),
   ].join(' '),
-  EndedRequestsRead(:final requests) => [
+  EndedRequestsRead(:final requests, :final removedBots) => [
     'endedRequestsRead',
     ...requests.map(
       (r) => '${_withKind('request', r.request)} ${_resolution(r.resolution)}',
     ),
+    ...?removedBots?.map((b) => 'by ${_look(b.look)}'),
   ].join(' '),
   RequestRead(:final approvalToken, :final request) =>
     'requestRead ${approvalToken.value} ${_request(request)}',
   DevicesRemoved() => 'devicesRemoved',
   DeviceLinkMade() => 'deviceLinkMade', // never the code
   CommandAccepted() => 'commandAccepted',
-  CommandRejected(:final reason) => 'commandRejected ${_rejection(reason)}',
+  CommandRejected(:final reason, :final folderProblem) => [
+    'commandRejected',
+    _rejection(reason),
+    if (folderProblem case final problem?) _folderProblem(problem),
+  ].join(' '),
+  FoldersRead(:final folders) => [
+    'foldersRead',
+    ...folders.map(_folder),
+  ].join(' '),
+  BotMade() => 'botMade', // never the name of a folder
+  BotSettingsRead(:final settings) =>
+    'botSettingsRead ${_settings(settings.acts, settings.publishes, settings.strength)}',
+  RemovedBotsRead(:final removedBots) => [
+    'removedBotsRead',
+    ...removedBots.map(_removedBot),
+  ].join(' '),
+  FolderNoticesRead() => 'folderNoticesRead', // never the name of a folder
+  RemovedBotNoticesRead(:final notices) => [
+    'removedBotNoticesRead',
+    ...notices.map(_removedBotNotice),
+  ].join(' '),
+  ChannelMade() => 'channelMade',
+  SpaceMade() => 'spaceMade',
   ReplyUnknown(:final raw) => _unknown(raw, 'type'),
 };
 
@@ -147,7 +221,95 @@ String _withKind(String words, RequestSummary request) =>
 String _bot(Bot bot) => [
   'bot ${_look(bot.look)} ${_activity(bot.activity)}',
   if (bot.job case final job?) 'for $job',
+  if (bot.trouble case final trouble?) _trouble(trouble),
 ].join(' ');
+
+String _removedBot(RemovedBot bot) =>
+    'removed ${_look(bot.look)} ${switch (bot.lastMessage) {
+      null => '-',
+      final last => _author(last.author),
+    }}';
+
+String _removedBotNotice(RemovedBotNotice of) => 'notice ${_look(of.bot.look)}';
+
+String _folderChoice(FolderChoice choice) => switch (choice) {
+  FreshFolder() => 'fresh',
+  MakeFolder() => 'make',
+  UseFolder() => 'use',
+  FolderChoiceUnknown(:final raw) => _unknown(raw, 'kind'),
+};
+
+// How a bot works, `-` for what an edit leaves as it is.
+String _settings(Acts? acts, Publishes? publishes, Strength? strength) => [
+  switch (acts) {
+    null => '-',
+    ActsKnown.directly => 'directly',
+    ActsKnown.asksFirst => 'asksFirst',
+    ActsUnknown(:final raw) => '?$raw',
+  },
+  switch (publishes) {
+    null => '-',
+    PublishesKnown.asksAlways => 'asksAlways',
+    PublishesKnown.asksToSend => 'asksToSend',
+    PublishesKnown.onItsOwn => 'onItsOwn',
+    PublishesUnknown(:final raw) => '?$raw',
+  },
+  switch (strength) {
+    null => '-',
+    StrengthKnown.strongest => 'strongest',
+    StrengthKnown.fastest => 'fastest',
+    StrengthUnknown(:final raw) => '?$raw',
+  },
+].join(' ');
+
+// Its state, with `+git` after it for a git project.
+String _folder(FolderEntry folder) => [
+  switch (folder.state) {
+    FolderStateKnown.free => 'free',
+    FolderStateKnown.holdsBot => 'holdsBot',
+    FolderStateKnown.openOnly => 'openOnly',
+    FolderStateKnown.takenByBot => 'takenByBot',
+    FolderStateUnknown(:final raw) => '?$raw',
+  },
+  if (folder.git) '+git',
+].join();
+
+String _trouble(BotTrouble value) => switch (value) {
+  BotTroubleKnown.folderGone => 'folderGone',
+  BotTroubleKnown.cannotStart => 'cannotStart',
+  BotTroubleUnknown(:final raw) => '?$raw',
+};
+
+String _folderProblem(FolderProblem value) => switch (value) {
+  FolderProblemKnown.missing => 'missing',
+  FolderProblemKnown.exists => 'exists',
+  FolderProblemKnown.topFolder => 'topFolder',
+  FolderProblemKnown.takenByBot => 'takenByBot',
+  FolderProblemKnown.notAllowed => 'notAllowed',
+  FolderProblemKnown.othersCanWrite => 'othersCanWrite',
+  FolderProblemKnown.cannotWork => 'cannotWork',
+  FolderProblemUnknown(:final raw) => '?$raw',
+};
+
+String _computer(ComputerState value) => switch (value) {
+  ComputerStateKnown.reachable => 'reachable',
+  ComputerStateKnown.unreachable => 'unreachable',
+  ComputerStateUnknown(:final raw) => '?$raw',
+};
+
+String _ability(Ability value) => switch (value) {
+  AbilityKnown.makeBots => 'makeBots',
+  AbilityKnown.existingFolders => 'existingFolders',
+  AbilityKnown.editBots => 'editBots',
+  AbilityKnown.changeFolder => 'changeFolder',
+  AbilityKnown.pauseBots => 'pauseBots',
+  AbilityKnown.removeBots => 'removeBots',
+  AbilityKnown.channels => 'channels',
+  AbilityKnown.spaces => 'spaces',
+  AbilityKnown.asksFirst => 'asksFirst',
+  AbilityKnown.publishOnItsOwn => 'publishOnItsOwn',
+  AbilityUnknown(:final raw) => '?$raw',
+};
 
 String _look(Look look) => [
   switch (look.shape) {
@@ -345,6 +507,17 @@ String _rejection(CommandRejection reason) => switch (reason) {
   CommandRejectionKnown.tooManyDevices => 'tooManyDevices',
   CommandRejectionKnown.spaceFull => 'spaceFull',
   CommandRejectionKnown.busy => 'busy',
+  CommandRejectionKnown.nameTaken => 'nameTaken',
+  CommandRejectionKnown.folderRefused => 'folderRefused',
+  CommandRejectionKnown.computerUnreachable => 'computerUnreachable',
+  CommandRejectionKnown.computerFull => 'computerFull',
+  CommandRejectionKnown.botWorking => 'botWorking',
+  CommandRejectionKnown.loginMayNotPublish => 'loginMayNotPublish',
+  CommandRejectionKnown.madeInFile => 'madeInFile',
+  CommandRejectionKnown.tooMany => 'tooMany',
+  CommandRejectionKnown.waitingFull => 'waitingFull',
+  CommandRejectionKnown.noticesFull => 'noticesFull',
+  CommandRejectionKnown.spaceNotEmpty => 'spaceNotEmpty',
   CommandRejectionUnknown(:final raw) => '?$raw',
 };
 

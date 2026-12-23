@@ -1,0 +1,33 @@
+{
+  "seq": "1",
+  "at": "2026-12-23T10:00:00Z",
+  "event": {
+    "type": "botChanged",
+    "bot": {
+      "botId": "bot_1",
+      "name": "Pipa",
+      "role": "Invitations",
+      "look": {
+        "shape": "cat",
+        "color": "peach",
+        "eyes": "round",
+        "mouth": "smile",
+        "cheek": "plain",
+        "temperament": "calm"
+      },
+      "pinned": false,
+      "activity": "idle",
+      "spaceId": "sp_1",
+      "paused": false,
+      "madeInFile": false,
+      "folderNotice": {
+        "noticeId": "notice_1",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "Projetos/cartazes",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 0
+      }
+    }
+  }
+}

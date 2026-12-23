@@ -288,6 +288,23 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
     case "renameBot":
     case "answerAuthorization":
     case "noticeDevice":
+    case "readFolders":
+    case "makeBot":
+    case "readBotSettings":
+    case "editBot":
+    case "noticeBots":
+    case "pauseBot":
+    case "resumeBot":
+    case "removeBot":
+    case "readRemovedBots":
+    case "readFolderNotices":
+    case "readRemovedBotNotices":
+    case "makeChannel":
+    case "editChannel":
+    case "removeChannel":
+    case "makeSpace":
+    case "renameSpace":
+    case "removeSpace":
     case "$unknown":
       return next;
     case "removeDevice": {
@@ -379,6 +396,23 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
     case "renameBot":
     case "answerAuthorization":
     case "noticeDevice":
+    case "readFolders":
+    case "makeBot":
+    case "readBotSettings":
+    case "editBot":
+    case "noticeBots":
+    case "pauseBot":
+    case "resumeBot":
+    case "removeBot":
+    case "readRemovedBots":
+    case "readFolderNotices":
+    case "readRemovedBotNotices":
+    case "makeChannel":
+    case "editChannel":
+    case "removeChannel":
+    case "makeSpace":
+    case "renameSpace":
+    case "removeSpace":
     case "$unknown":
       return next;
     case "endDeviceLink":
@@ -438,6 +472,23 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
     case "answerAuthorization":
     case "noticeDevice":
     case "makeDeviceLink": // the client asks for another: the code of this one reached no one
+    case "readFolders":
+    case "makeBot":
+    case "readBotSettings":
+    case "editBot":
+    case "noticeBots":
+    case "pauseBot":
+    case "resumeBot":
+    case "removeBot":
+    case "readRemovedBots":
+    case "readFolderNotices":
+    case "readRemovedBotNotices":
+    case "makeChannel":
+    case "editChannel":
+    case "removeChannel":
+    case "makeSpace":
+    case "renameSpace":
+    case "removeSpace":
     case "$unknown":
       return next;
     case "endDeviceLink":
@@ -519,6 +570,14 @@ function withReply(state: ClientState, commandId: CommandId, command: Command, r
     case "commandAccepted":
     case "devicesRemoved":
     case "deviceLinkMade":
+    case "foldersRead":
+    case "botMade":
+    case "botSettingsRead":
+    case "removedBotsRead":
+    case "folderNoticesRead":
+    case "removedBotNoticesRead":
+    case "channelMade":
+    case "spaceMade":
     case "$unknown": // answered, and not rejected
       return applied(state, commandId, command);
   }
@@ -724,11 +783,17 @@ function withEvent(state: ClientState, event: Event, at: Timestamp): ClientState
       const ending = asked && event.ending.how === "cancelled" ? { how: "cancelledHere" as const } : endingOf(event.ending, link.step === "open" ? link.known : null);
       return { ...state, link: { step: "ended", linkId: link.linkId, ending, at } };
     }
-    // Version 1 kinds, which a service from version 2 on does not send, and kinds this build does not know.
+    // Version 1 kinds, which a service from version 2 on does not send, version 5 kinds, which this app
+    // does not show yet, and kinds this build does not know.
     case "messageAdded":
     case "messageDelta":
     case "taskStateChanged":
     case "authorizationPending":
+    case "channelChanged":
+    case "channelRemoved":
+    case "botRemoved":
+    case "spacesChanged":
+    case "computerChanged":
     case "$unknown":
       return state;
   }

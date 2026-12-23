@@ -1,0 +1,160 @@
+{
+  "commandId": "cmd_read_state-0f3a9c2e7b5d",
+  "at": "2026-12-19T10:00:00Z",
+  "reply": {
+    "type": "stateRead",
+    "position": "150",
+    "space": {
+      "name": "Lume"
+    },
+    "owner": "p_owner",
+    "bots": [
+      {
+        "botId": "bot_pipa",
+        "name": "Pipa",
+        "role": "Invitations",
+        "job": "Invitations",
+        "look": {
+          "shape": "sprout",
+          "color": "iris",
+          "eyes": "sparkle",
+          "mouth": "smile",
+          "cheek": "dashes",
+          "temperament": "calm"
+        },
+        "pinned": false,
+        "activity": "idle",
+        "spaceId": "sp_lume",
+        "paused": false,
+        "madeInFile": false,
+        "folderNotice": {
+          "noticeId": "notice_1",
+          "clientId": "cl_phone",
+          "deviceName": "Safari on iPhone",
+          "folderName": "cartazes",
+          "at": "2026-12-23T09:30:00Z",
+          "waiting": 0
+        }
+      }
+    ],
+    "channels": [
+      {
+        "channelId": "ch_team",
+        "name": "Equipe",
+        "botIds": [
+          "bot_bento",
+          "bot_pipa"
+        ],
+        "unread": 0,
+        "readUpTo": null,
+        "lastMessage": null,
+        "spaceId": "sp_lume"
+      }
+    ],
+    "requests": [],
+    "away": null,
+    "spaceFull": false,
+    "spaces": [
+      {
+        "spaceId": "sp_lume",
+        "name": "Lume"
+      },
+      {
+        "spaceId": "sp_casa",
+        "name": "Casa"
+      }
+    ],
+    "removedBots": [
+      {
+        "botId": "bot_fofa",
+        "name": "Fofa",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_lume",
+        "channelId": "ch_fofa",
+        "removedAt": "2026-12-23T09:45:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_gota",
+        "name": "Gota",
+        "job": "Release",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_lume",
+        "channelId": "ch_gota",
+        "removedAt": "2026-12-23T09:45:00Z",
+        "lastMessage": {
+          "messageId": "m_gota_9",
+          "author": {
+            "kind": "bot",
+            "botId": "bot_gota"
+          },
+          "sentAt": "2026-12-21T07:44:00Z",
+          "text": "The HEIC test failed on Linux with a 64-bit ARM processor."
+        },
+        "folderNotice": {
+          "noticeId": "notice_1",
+          "clientId": "cl_phone",
+          "deviceName": "Safari on iPhone",
+          "folderName": "cartazes",
+          "at": "2026-12-23T09:30:00Z",
+          "waiting": 0
+        }
+      }
+    ],
+    "olderRemovedBots": true,
+    "removedBotNotices": [
+      {
+        "bot": {
+          "botId": "bot_vela",
+          "name": "Vela",
+          "job": "Release",
+          "look": {
+            "shape": "cat",
+            "color": "peach",
+            "eyes": "sparkle",
+            "mouth": "double",
+            "cheek": "freckles",
+            "temperament": "calm"
+          }
+        },
+        "notice": {
+          "noticeId": "notice_2",
+          "clientId": "cl_phone",
+          "deviceName": "Safari on iPhone",
+          "folderName": "cartazes",
+          "at": "2026-12-23T09:30:00Z",
+          "waiting": 3
+        }
+      }
+    ],
+    "olderRemovedBotNotices": true,
+    "hadBots": true,
+    "computer": "unreachable",
+    "abilities": [
+      "makeBots",
+      "existingFolders",
+      "editBots",
+      "changeFolder",
+      "pauseBots",
+      "removeBots",
+      "channels",
+      "spaces",
+      "asksFirst",
+      "publishOnItsOwn"
+    ]
+  }
+}

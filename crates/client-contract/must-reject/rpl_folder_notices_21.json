@@ -1,0 +1,178 @@
+{
+  "commandId": "cmd_must-reject-0f3a9c2e7b5d",
+  "at": "2026-12-23T10:00:00Z",
+  "reply": {
+    "type": "folderNoticesRead",
+    "botId": "bot_1",
+    "notices": [
+      {
+        "noticeId": "notice_1",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "cartazes",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 20
+      },
+      {
+        "noticeId": "notice_2",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "cartazes",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 19
+      },
+      {
+        "noticeId": "notice_3",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "cartazes",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 18
+      },
+      {
+        "noticeId": "notice_4",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "cartazes",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 17
+      },
+      {
+        "noticeId": "notice_5",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "cartazes",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 16
+      },
+      {
+        "noticeId": "notice_6",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "cartazes",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 15
+      },
+      {
+        "noticeId": "notice_7",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "cartazes",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 14
+      },
+      {
+        "noticeId": "notice_8",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "cartazes",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 13
+      },
+      {
+        "noticeId": "notice_9",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "cartazes",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 12
+      },
+      {
+        "noticeId": "notice_10",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "cartazes",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 11
+      },
+      {
+        "noticeId": "notice_11",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "cartazes",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 10
+      },
+      {
+        "noticeId": "notice_12",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "cartazes",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 9
+      },
+      {
+        "noticeId": "notice_13",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "cartazes",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 8
+      },
+      {
+        "noticeId": "notice_14",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "cartazes",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 7
+      },
+      {
+        "noticeId": "notice_15",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "cartazes",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 6
+      },
+      {
+        "noticeId": "notice_16",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "cartazes",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 5
+      },
+      {
+        "noticeId": "notice_17",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "cartazes",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 4
+      },
+      {
+        "noticeId": "notice_18",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "cartazes",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 3
+      },
+      {
+        "noticeId": "notice_19",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "cartazes",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 2
+      },
+      {
+        "noticeId": "notice_20",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "cartazes",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 1
+      },
+      {
+        "noticeId": "notice_21",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "cartazes",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 0
+      }
+    ]
+  }
+}
