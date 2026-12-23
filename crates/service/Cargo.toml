@@ -55,4 +55,4 @@ http = "1.6.0"
 http-body-util = "0.1.5"
 hyper = { version = "1.13.1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
-tokio = { version = "1.54.2", features = ["net", "io-util"] }
+tokio = { version = "1.54.2", features = ["net", "io-util", "test-util"] }

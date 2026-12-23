@@ -508,4 +508,28 @@ pub fn a_mount_is_in_no_list_and_is_no_bots() {
         real > 0 && closed > 0,
         "{real} and {closed}: the two never met"
     );
+
+    // The same while bots are asked for: one in a folder that only the mount has is never judged fit.
+    // What passes the folder's rule is `notStarted` in this namespace.
+    let nothing = Question::Forbid { places: Vec::new() };
+    let asked = [nothing, using("work/m/real"), using("work/m/behind")];
+    let answers = lab.ask(script, 100, &asked);
+    let (mut real, mut closed) = (0, 0);
+    for answer in answers.chunks(3) {
+        match answer[1]["why"]["no"].as_str() {
+            Some("notStarted") => real += 1,
+            _ => {
+                assert_eq!(answer[1]["why"]["problem"], "notAllowed", "{}", answer[1]);
+                closed += 1;
+            }
+        }
+        let behind = answer[2]["why"]["problem"].as_str();
+        assert!(
+            matches!(behind, Some("missing" | "notAllowed")),
+            "{}",
+            answer[2]
+        );
+    }
+    println!("  bots asked for meanwhile: {real} times the folder, {closed} refused");
+    assert!(real > 0 && closed > 0, "{real} and {closed}");
 }

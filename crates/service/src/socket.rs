@@ -30,7 +30,7 @@ use broker::{Engine, Provision};
 
 use crate::Node;
 use crate::app::{Change, Limit, Listed, Make, No};
-use crate::folders::{Ground, Plan};
+use crate::folders::{Ground, Links, Plan};
 use crate::records::State;
 
 /// How many folders are listed at a time. A disk that does not answer holds one of them each.
@@ -75,7 +75,11 @@ impl Door {
         let (ask, asked) = mpsc::channel(CONNECTIONS_MAX);
         Ok(Door {
             entry: bound.entry,
-            accepting: tokio::spawn(accept(bound.listener, ask)),
+            accepting: tokio::spawn(accept(
+                rustix::process::geteuid().as_raw(),
+                bound.listener,
+                ask,
+            )),
             asked,
             listings: Arc::new(Semaphore::new(LISTINGS)),
         })
@@ -110,7 +114,8 @@ impl Door {
     }
 }
 
-async fn accept(listener: UnixListener, ask: mpsc::Sender<Asked>) {
+/// Hears the callers of the user `owner` alone.
+async fn accept(owner: u32, listener: UnixListener, ask: mpsc::Sender<Asked>) {
     let room = Arc::new(Semaphore::new(CONNECTIONS_MAX));
     loop {
         let Ok((stream, _)) = listener.accept().await else {
@@ -118,7 +123,7 @@ async fn accept(listener: UnixListener, ask: mpsc::Sender<Asked>) {
             tokio::time::sleep(Duration::from_millis(100)).await;
             continue;
         };
-        if !of(rustix::process::geteuid().as_raw(), &stream) {
+        if !of(owner, &stream) {
             continue;
         }
         let Ok(turn) = room.clone().try_acquire_owned() else {
@@ -152,14 +157,17 @@ async fn converse(stream: UnixStream, ask: mpsc::Sender<Asked>) {
                     limit,
                     reply,
                 };
-                if ask.send(asked).await.is_err() {
-                    return;
-                }
-                match timeout_at(limit.end.into(), answer).await {
-                    Ok(Ok(answer)) => answer,
-                    // The node goes, or did not come to it.
-                    Ok(Err(_)) | Err(_) => no(node_protocol::No::TooLong),
-                }
+                // The queue may be full of questions the node did not come to.
+                let answered = async {
+                    ask.send(asked).await.ok()?;
+                    answer.await.ok()
+                };
+                let answer = timeout_at(limit.end.into(), answered).await;
+                // The node goes, or did not come to it.
+                answer
+                    .ok()
+                    .flatten()
+                    .unwrap_or(no(node_protocol::No::TooLong))
             }
         };
         let until = Instant::now() + READ_WITHIN;
@@ -286,6 +294,7 @@ fn state_of(state: &State) -> node_protocol::State {
 /// A list of folders to be made, away from the node.
 pub(crate) struct Listing {
     plan: Plan,
+    links: Links,
     path: Option<String>,
     after: Option<String>,
 }
@@ -293,7 +302,10 @@ pub(crate) struct Listing {
 impl Listing {
     /// The answer, and why on the terminal when it is a refusal.
     fn run(self, limit: Limit) -> (Answer, Option<No>) {
-        let listed = Ground::new(self.plan)
+        let Some(linked) = self.links.by(limit.work) else {
+            return (no(node_protocol::No::TooLong), None);
+        };
+        let listed = Ground::new(self.plan, &linked)
             .map_err(No::Refused)
             .and_then(|ground| {
                 ground
@@ -398,8 +410,10 @@ impl<E: Engine + Provision> Node<E> {
         after: Option<String>,
     ) -> Result<Listing, No> {
         self.forbidden()?;
+        let (plan, links) = self.plan()?;
         Ok(Listing {
-            plan: self.plan()?,
+            plan,
+            links,
             path,
             after,
         })

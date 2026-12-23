@@ -34,6 +34,7 @@ use std::collections::BTreeMap;
 use std::fs::{File, TryLockError};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use node_protocol::{Choice, FORBIDDEN_MAX, FolderProblem, Placed};
@@ -44,7 +45,7 @@ use broker::{BotId, Engine, ProviderStart, Provision};
 use launch::settings::Private;
 
 use crate::config::{App, BotConfig, Claim, Config, InReach, Refusal, check_app_id};
-use crate::folders::{Fit, Ground, Plan, Unfit};
+use crate::folders::{Fit, Found, Ground, Links, Plan, Unfit};
 use crate::records::{self, Publishes, Record, Records, Setting, State};
 use crate::{MOST_SHOWN, Node, Room, another_program, bot, fds, one_line};
 
@@ -56,6 +57,9 @@ const ENGINE_SETTLES: Duration = Duration::from_secs(25);
 
 /// How long the node goes on with a removal before it lets something else be asked.
 const GO_ON_FOR: Duration = Duration::from_secs(5);
+
+/// How long a start with bots from the app waits to know where the home's hidden files lead.
+const LOOK_AT_START: Duration = Duration::from_secs(60);
 
 /// The most places the service that asks for bots may say are its own, all its questions together.
 const TOLD_MAX: usize = 4 * FORBIDDEN_MAX;
@@ -234,6 +238,9 @@ pub(crate) struct AppBots {
     told: Option<Vec<PathBuf>>,
     /// The bot [`Node::go_on`] tried last.
     went_on_with: String,
+    links: Links,
+    /// Where the home's hidden files lead, as the step now open knows it ([`Node::look`]).
+    linked: Arc<Found>,
 }
 
 /// What a removal ends with, and the lock that let no session start meanwhile.
@@ -364,7 +371,7 @@ impl AppBots {
     /// one that was not, and those that are being undone come last. Only what the node runs, reads as
     /// a secret or obeys, where one that may have run writes, is an error: refusing that bot would not
     /// undo what it may have written.
-    pub(crate) fn open(
+    pub(crate) async fn open(
         app: App,
         config: &Config,
         refused: &mut Vec<Refusal>,
@@ -399,7 +406,18 @@ impl AppBots {
             };
             all.insert(bot, known);
         }
+        let app = records.app();
+        let links = Links::of(app.owners_home(), app.links_good_for);
+        let linked = match all.is_empty() {
+            true => Err("nobody looked yet".into()),
+            false => look(&links, Instant::now() + LOOK_AT_START)
+                .await?
+                .ok_or("the look for links did not end in time")
+                .map_or_else(|why| Err(why.to_owned()), |found| (*found).clone()),
+        };
         let mut bots = AppBots {
+            links,
+            linked: Arc::new(linked),
             records,
             known: all,
             told: None,
@@ -486,7 +504,7 @@ impl AppBots {
     /// The home as `bot` may have it: a claim, not a record, is what keeps a folder from it, so that
     /// of two records of one folder the one judged first has it.
     fn ground(&self, config: &Config, bot: &str) -> Result<Ground, No> {
-        Ground::new(self.plan(config, Some(bot))).map_err(No::Refused)
+        Ground::new(self.plan(config, Some(bot)), &self.linked).map_err(No::Refused)
     }
 
     /// What [`Ground`] is made from for `bot`, or for one that is not there yet: then what a record
@@ -504,7 +522,7 @@ impl AppBots {
 
     /// The setting of a new bot asked for with `ask`, and the ground it was judged on.
     fn settle_on(&self, config: &Config, ask: &Make) -> Result<(Setting, String), No> {
-        let ground = Ground::new(self.plan(config, None)).map_err(No::Refused)?;
+        let ground = Ground::new(self.plan(config, None), &self.linked).map_err(No::Refused)?;
         let (path, folder) = match &ask.folder {
             Choice::Use { path } => {
                 let fit = ground.fit(path).map_err(no_folder(path))?;
@@ -533,7 +551,8 @@ impl AppBots {
         Ok((setting, path))
     }
 
-    /// Writes the record of the new bot `ask` is for, and makes its folder if it gets a new one.
+    /// Writes the record of the new bot `ask` is for, and makes its folder if it gets a new one. An
+    /// error may leave the record: then the folder may be there, and [`Node::undo`] removes both.
     fn begin(&mut self, config: &Config, ask: &Make) -> Result<(), No> {
         loop {
             let (setting, path) = self.settle_on(config, ask)?;
@@ -560,15 +579,15 @@ impl AppBots {
                     self.app().steps.done();
                     return Ok(());
                 }
-                Err(no) => {
+                Err(no) if no.problem == FolderProblem::Exists => {
                     // The folder there now is someone else's, and the record must not say it is not.
                     self.records.remove(&ask.bot).map_err(No::Stays)?;
                     self.known.remove(&ask.bot);
-                    let fresh = matches!(ask.folder, Choice::Fresh { .. });
-                    if !(fresh && no.problem == FolderProblem::Exists) {
+                    if !matches!(ask.folder, Choice::Fresh { .. }) {
                         return Err(no_folder(&path)(no));
                     }
                 }
+                Err(no) => return Err(no_folder(&path)(no)),
             }
         }
     }
@@ -682,11 +701,17 @@ impl<E: Engine + Provision> Node<E> {
             return Err(No::InFile);
         }
         let bot = &ask.bot;
+        let mut begun = Ok(());
         let mut kept = None;
         match app.known.get(bot).map(|known| known.record.clone()) {
             None => {
                 app.records.free(bot).map_err(No::Refused)?;
-                app.begin(&self.config, &ask)?;
+                self.look(limit.work).await?;
+                let app = self.app.as_mut().ok_or(No::NoApp)?;
+                begun = app.begin(&self.config, &ask);
+                if begun.is_err() && !app.known.contains_key(bot) {
+                    return begun.and_then(|()| self.placed(bot));
+                }
             }
             Some(Err(why)) => return Err(No::Unreadable(why)),
             Some(Ok(record)) => {
@@ -711,10 +736,11 @@ impl<E: Engine + Provision> Node<E> {
         if let Some(why) = kept {
             return Err(No::DoesNotRun(why));
         }
-        let up = match self.bring_up(bot, room, limit).await {
-            Ok(()) => self.stands(bot),
-            Err(no) => Err(no),
+        let up = match begun {
+            Ok(()) => self.bring_up(bot, room, limit).await,
+            no => no,
         };
+        let up = up.and_then(|()| self.stands(bot));
         match up {
             Ok(()) => self.placed(bot),
             Err(no) => match self.undo(bot, ask.generation, limit).await {
@@ -762,8 +788,18 @@ impl<E: Engine + Provision> Node<E> {
         })
     }
 
+    /// Learns where the hidden files of the home lead, for what this step judges. It ends by `until`.
+    async fn look(&mut self, until: Instant) -> Result<(), No> {
+        let app = self.app.as_mut().ok_or(No::NoApp)?;
+        let found = look(&app.links, until).await.map_err(No::Refused)?;
+        app.linked = found.ok_or_else(|| {
+            No::TooLong("the look at where the home's hidden files lead still goes on".into())
+        })?;
+        Ok(())
+    }
+
     /// Takes `places` for the asking service's own: no bot gets one, and one that works there stops
-    /// running. They join those told before.
+    /// running, also when something of another stays. They join those told before.
     pub async fn forbid(&mut self, places: Vec<String>, limit: Limit) -> Result<(), No> {
         let app = self.app.as_mut().ok_or(No::NoApp)?;
         let many = places.len() > FORBIDDEN_MAX;
@@ -782,17 +818,18 @@ impl<E: Engine + Provision> Node<E> {
             return Err(No::Invalid("too many places are named".into()));
         }
         app.told = Some(all.clone());
+        let mut first = Ok(());
         let mut there = Vec::new();
         for (bot, known) in &app.known {
             let Some(claim) = &known.claim else { continue };
             for place in &all {
-                if self
-                    .config
-                    .touches(place, claim.folder())
-                    .map_err(No::Refused)?
-                {
-                    there.push((bot.clone(), claim.folder().to_owned()));
-                    break;
+                match self.config.touches(place, claim.folder()) {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        there.push((bot.clone(), claim.folder().to_owned()));
+                        break;
+                    }
+                    Err(why) => first = first.and(Err(No::Stays(why))),
                 }
             }
         }
@@ -805,6 +842,7 @@ impl<E: Engine + Provision> Node<E> {
                 "the folder it works in, {}, is, holds or is in one of the service that asks for bots",
                 folder.display()
             );
+            // Its exit closes and its program goes before the engine is asked, so with no time left too.
             let done = by(limit.end, self.take_down(&bot)).await;
             let no = No::Folder(Unfit {
                 problem: FolderProblem::NotAllowed,
@@ -816,9 +854,9 @@ impl<E: Engine + Provision> Node<E> {
             if let Some(known) = self.app.as_mut().and_then(|app| app.known.get_mut(&bot)) {
                 known.why = before.filter(|_| !ran).unwrap_or(no);
             }
-            done?;
+            first = first.and(done);
         }
-        Ok(())
+        first
     }
 
     /// Whether the asking service said which places are its own.
@@ -828,9 +866,9 @@ impl<E: Engine + Provision> Node<E> {
     }
 
     /// What a list of folders is made from.
-    pub(crate) fn plan(&self) -> Result<Plan, No> {
+    pub(crate) fn plan(&self) -> Result<(Plan, Links), No> {
         let app = self.app.as_ref().ok_or(No::NoApp)?;
-        Ok(app.plan(&self.config, None))
+        Ok((app.plan(&self.config, None), app.links.clone()))
     }
 
     /// `folder` of a record as it is named from the home on.
@@ -1099,6 +1137,23 @@ impl<E: Engine + Provision> Node<E> {
 
     /// Starts `bot` as its record says, and remembers why when it does not start.
     async fn bring_up(&mut self, bot: &str, room: Room, limit: Limit) -> Result<(), No> {
+        let started = match self.look(limit.work).await {
+            Ok(()) => self.started_by(bot, room, limit).await,
+            no => no,
+        };
+        match &started {
+            Ok(()) => self.refused.retain(|refusal| refusal.bot != bot),
+            Err(no) => {
+                if let Some(known) = self.app.as_mut().and_then(|app| app.known.get_mut(bot)) {
+                    known.why = no.clone();
+                }
+            }
+        }
+        started
+    }
+
+    /// [`Node::started`] by `limit`.
+    async fn started_by(&mut self, bot: &str, room: Room, limit: Limit) -> Result<(), No> {
         let started = by(limit.work, self.started(bot, room)).await;
         if matches!(started, Err(No::TooLong(_))) {
             // Its exit closed with the step. Without its program the engine has nothing to start, and
@@ -1107,14 +1162,6 @@ impl<E: Engine + Provision> Node<E> {
                 known.unsettled = Some(Instant::now() + ENGINE_SETTLES);
             }
             let _ = by(limit.end, self.take_down(bot)).await;
-        }
-        match &started {
-            Ok(()) => self.refused.retain(|refusal| refusal.bot != bot),
-            Err(no) => {
-                if let Some(known) = self.app.as_mut().and_then(|app| app.known.get_mut(bot)) {
-                    known.why = no.clone();
-                }
-            }
         }
         started
     }
@@ -1281,6 +1328,13 @@ impl<E: Engine + Provision> Node<E> {
         }
         Ok(())
     }
+}
+
+/// What `links` knows by `until`.
+async fn look(links: &Links, until: Instant) -> Result<Option<Arc<Found>>, String> {
+    let links = links.clone();
+    let looked = tokio::task::spawn_blocking(move || links.by(until)).await;
+    looked.map_err(|e| e.to_string())
 }
 
 /// The lock of the bot whose launcher's folder is `private`, once no session of it runs. It is made

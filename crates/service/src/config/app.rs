@@ -33,6 +33,7 @@
 //!   with its secrets, its state and programs it runs.
 
 use serde_json::json;
+use std::time::Duration;
 
 use super::*;
 use crate::folders::{Plan, holds_programs};
@@ -94,6 +95,8 @@ pub struct App {
     pub models: Models,
     /// Told after each thing the node does for a bot from the app.
     pub steps: Steps,
+    /// How long it is taken as known where the hidden files of the owner's home lead.
+    pub links_good_for: Duration,
     /// The owner's home.
     owner: PathBuf,
     never: Vec<PathBuf>,
@@ -251,6 +254,7 @@ impl App {
             home,
             models: file.models,
             steps: Steps::default(),
+            links_good_for: crate::folders::GOOD_FOR,
             owner: read.launch.home.canonicalize().unwrap_or(read.launch.home),
             never: file.never,
             mould,
@@ -306,6 +310,11 @@ impl App {
             .chain(home)
             .filter_map(|(field, path, kind)| Some((field, leads_to(&path).ok()?, kind)))
             .collect()
+    }
+
+    /// The owner's home, as it resolves.
+    pub(crate) fn owners_home(&self) -> &Path {
+        &self.owner
     }
 
     /// `folder` as it is named from the owner's home on.

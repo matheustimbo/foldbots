@@ -171,6 +171,12 @@
 //! - **Which thread ids exist.** A bot can make the service ask the engine to locate any thread
 //!   id. The answer is the same refusal for a thread missing and one out of reach; their timing
 //!   may differ, bounded by the bot's engine call slots.
+//! - **That a folder given to a bot from the app holds nothing the owner would not give.** What the rules
+//!   for folders cannot see is in [`folders`]: among it a copy of a home deep inside, the settings of a
+//!   project in a folder of several, and what changes in a folder while its bot runs.
+//! - **The places of the app's service, before it names them.** They are told to the node by the
+//!   service at each start, and not kept. A bot from the app that was for good and works in one runs from
+//!   the node's start until then, and is stopped ([`Node::forbid`]).
 //! - **A mount made after the check.** Places and owner's paths are judged on disk once, at
 //!   load.
 //! - **What is judged again when it is used.** Every file below sits in folders only this user and
@@ -198,7 +204,7 @@ pub mod steps;
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use broker::{
     BotId, Broker, Engine, EngineError, EngineVersion, Launch, Policy, PolicyError, ProjectId,
@@ -410,7 +416,9 @@ impl<E: Engine + Provision> Node<E> {
         let mut strays = Vec::new();
         if let Some(section) = config.app.take() {
             let mut refused = Vec::new();
-            let (bots, pass) = AppBots::open(section, &config, &mut refused).map_err(StartError)?;
+            let (bots, pass) = AppBots::open(section, &config, &mut refused)
+                .await
+                .map_err(StartError)?;
             config.refused.extend(refused);
             from_app = pass;
             strays = bots.strays().map_err(StartError)?;
@@ -957,13 +965,12 @@ where
         look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut go_on = tokio::time::interval(GO_ON_EVERY);
         go_on.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut last = String::new();
+        let mut told = Told::default();
         loop {
             // A caller that asks again and again is told once.
             for line in node.said() {
-                if line != last {
+                if told.is_new(&line, Instant::now()) {
                     say(&line);
-                    last = line;
                 }
             }
             tokio::select! {
@@ -1018,6 +1025,32 @@ where
     code
 }
 
+/// How long a line about a bot from the app is not said again.
+const SAID_ONCE_IN: Duration = Duration::from_secs(600);
+
+/// The most lines [`Told`] remembers.
+const TOLD_MAX: usize = 64;
+
+/// What was said of late, the oldest first.
+#[derive(Default)]
+struct Told(VecDeque<(Instant, String)>);
+
+impl Told {
+    /// Whether `line` is to be said `now`: not when it was a little while ago.
+    fn is_new(&mut self, line: &str, now: Instant) -> bool {
+        self.0
+            .retain(|(at, _)| now.duration_since(*at) < SAID_ONCE_IN);
+        if self.0.iter().any(|(_, told)| told == line) {
+            return false;
+        }
+        if self.0.len() == TOLD_MAX {
+            self.0.pop_front();
+        }
+        self.0.push_back((now, line.to_owned()));
+        true
+    }
+}
+
 /// The next question at `door`, if there is one.
 async fn next(door: &mut Option<Door>) -> Asked {
     let asked = match door {
@@ -1044,4 +1077,23 @@ async fn answered<E: Engine + Provision>(
     }
     let answer = node.answer(asked.question.clone(), asked.limit).await;
     asked.answer(answer);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two callers whose questions fail in turn do not fill the terminal.
+    #[test]
+    fn a_line_is_said_once_in_a_while() {
+        let (mut told, now) = (Told::default(), Instant::now());
+        for (line, new) in [("a", true), ("b", true), ("a", false), ("b", false)] {
+            assert_eq!(told.is_new(line, now), new, "{line}");
+        }
+        assert!(told.is_new("a", now + SAID_ONCE_IN));
+        for number in 0..2 * TOLD_MAX {
+            assert!(told.is_new(&number.to_string(), now + SAID_ONCE_IN));
+        }
+        assert_eq!(told.0.len(), TOLD_MAX);
+    }
 }

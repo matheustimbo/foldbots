@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use node_protocol::{Answer, Choice, FolderIs, FolderProblem, Placed, Question};
+use node_protocol::{Answer, BotAt, Choice, FolderIs, FolderProblem, Placed, Publishes, Question};
 use serde_json::{Value, json};
 use service::Node;
 use service::app::{Limit, Make, No};
@@ -391,7 +391,214 @@ async fn a_bot_where_nobody_may_work_stops_running_and_stays() {
     assert!(why(&node, "c").contains("service that asks"));
 }
 
+/// One bot whose program cannot be removed, or whose engine does not answer in the time there is, does
+/// not leave the others working there.
+#[tokio::test(flavor = "multi_thread")]
+async fn forbid_ends_the_work_of_every_bot_there_whatever_one_leaves() {
+    for silent in [false, true] {
+        let app = App::new(&["a"]);
+        let store = app.folder("store");
+        for bot in ["c", "d", "e"] {
+            app.kept(bot, &app.folder(&format!("store/{bot}")));
+        }
+        let engine = LabEngine {
+            // The one of the first bot that is taken down.
+            hang_listing: silent.then_some(2),
+            ..LabEngine::default()
+        };
+        let mut node = app.start(&engine).await;
+        for bot in ["c", "d", "e"] {
+            assert!(answers_with_nothing(&app, bot).await, "the control: {bot}");
+        }
+        let run = app.lab.root.join("run/c");
+        let mode = |mode| std::fs::set_permissions(&run, PermissionsExt::from_mode(mode)).unwrap();
+        mode(if silent { 0o700 } else { 0o500 });
+        let places = vec![store.to_str().unwrap().to_owned()];
+        let question = Question::Forbid { places };
+        let answer = node.answer(question.clone(), soon_over(200, 400)).await;
+        let why = match silent {
+            true => node_protocol::No::TooLong,
+            false => node_protocol::No::Unfinished,
+        };
+        assert_eq!(answer, Answer::No { why });
+        for bot in ["c", "d", "e"] {
+            assert!(!app.socket(bot).exists(), "silent {silent}: {bot} works on");
+            assert_eq!(
+                app.lab.program(bot).exists(),
+                !silent && bot == "c",
+                "{bot}"
+            );
+        }
+        assert!(answers(&app, "a").await);
+        mode(0o700);
+        assert_eq!(node.answer(question, Limit::start()).await, Answer::Done);
+        for bot in ["c", "d", "e"] {
+            assert!(!engine.registered().contains_key(bot), "{bot}");
+            assert_eq!(state(&node, bot), State::Kept);
+        }
+    }
+}
+
+/// A `~/.claude/settings.json` that is a link into a folder of the home: who writes there says what
+/// runs when the owner opens Claude Code.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_the_owners_settings_are_linked_from_is_no_bots() {
+    let app = App::new(&["a"]);
+    let dots = app.lab.root.join("dotfiles/claude");
+    std::fs::create_dir_all(&dots).unwrap();
+    std::fs::create_dir_all(app.lab.root.join(".claude")).unwrap();
+    let kept = app.folder("kept");
+    app.kept("k", &kept);
+    std::fs::write(dots.join("settings.json"), "{}").unwrap();
+    let links = [("settings.json", &dots), ("rules", &kept)];
+    for (name, to) in links {
+        symlink(to.join(name), app.lab.root.join(".claude").join(name)).unwrap();
+    }
+    let mut node = app.start(&LabEngine::default()).await;
+    // One that was a bot's before the link was made does not start.
+    assert!(
+        refusal(&node, "k").contains("a hidden file"),
+        "{:?}",
+        node.refused()
+    );
+    assert_eq!(forbid(&mut node, &[]).await, Answer::Done);
+    assert_eq!(shown(&mut node, "dotfiles/claude").await, None);
+    let taken = node.make(app.ask_in("c", &dots)).await;
+    assert_eq!(problem(&taken), FolderProblem::NotAllowed);
+}
+
+/// Where the links lead is asked again for each bot that is made or comes back, and before anything of
+/// a new one is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_made_while_the_node_runs_is_seen() {
+    let app = App::new(&["a"]);
+    let (kept, new) = (app.folder("kept"), app.folder("new"));
+    app.kept("k", &kept);
+    let mut config = app.lab.config(&app.file);
+    let section = config.app.as_mut().unwrap();
+    section.links_good_for = Duration::ZERO;
+    let (record, written) = (app.record("c"), Arc::new(AtomicBool::new(false)));
+    let seen = written.clone();
+    section.steps = Steps::new(move || {
+        seen.fetch_or(record.exists(), Ordering::Relaxed);
+    });
+    let mut node = Node::start(config, LabEngine::default()).await.unwrap();
+    assert!(node.list()[0].runs.is_ok(), "the control");
+    node.stop("k", 1).await.unwrap();
+    let hidden = app.lab.root.join(".config/editor");
+    std::fs::create_dir_all(&hidden).unwrap();
+    for (name, to) in [("one", &kept), ("two", &new)] {
+        symlink(to, hidden.join(name)).unwrap();
+    }
+    node.take_back("k", 1).await.unwrap();
+    // It is for good again, and does not run.
+    assert!(
+        why(&node, "k").contains("a hidden file"),
+        "{}",
+        why(&node, "k")
+    );
+    let taken = node.make(app.ask_in("c", &new)).await;
+    assert_eq!(problem(&taken), FolderProblem::NotAllowed);
+    assert!(!written.load(Ordering::Relaxed), "its record was there");
+}
+
+/// A question whose turn comes when its time is over does nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_that_comes_late_is_not_begun() {
+    let app = App::new(&["a"]);
+    let mut node = app.start(&LabEngine::default()).await;
+    assert_eq!(forbid(&mut node, &[]).await, Answer::Done);
+    let store = app.folder("store");
+    let places = vec![store.to_str().unwrap().to_owned()];
+    let make = Question::Make {
+        at: BotAt {
+            bot: "c".into(),
+            generation: 1,
+        },
+        folder: Choice::Fresh { name: "tan".into() },
+        publishes: Publishes::AsksToSend,
+    };
+    let late = Answer::No {
+        why: node_protocol::No::TooLong,
+    };
+    for question in [make, Question::Forbid { places }] {
+        assert_eq!(node.answer(question, soon_over(0, 5000)).await, late);
+    }
+    assert!(!app.record("c").exists() && !app.lab.root.join("FoldBots").exists());
+    let is = shown(&mut node, "work/store").await;
+    assert_eq!(is, Some(FolderIs::Free));
+}
+
 // The new folder.
+
+/// The disk took the folder and did not say it kept it. It goes with the bot's record.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_folder_the_disk_did_not_keep_goes_too() {
+    let app = App::new(&["a"]);
+    let engine = LabEngine::default();
+    let mut node = app.start(&engine).await;
+    let holder = app.folder("cego");
+    let mode = |mode| std::fs::set_permissions(&holder, PermissionsExt::from_mode(mode)).unwrap();
+    // It can be written in and not read, and so not flushed.
+    mode(0o300);
+    let ask = Make {
+        folder: Choice::Make {
+            path: "work/cego/novo".into(),
+        },
+        ..app.ask("c")
+    };
+    let refused = node.make(ask).await;
+    mode(0o700);
+    assert!(unfit(&refused).contains("cannot write it to the disk"));
+    assert!(!holder.join("novo").exists());
+    app.gone("c", &engine);
+    assert_eq!(node.said(), Vec::<String>::new());
+}
+
+/// Somebody makes a folder of that name between the node's look and its own: that one is theirs, and
+/// no record says otherwise.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_somebody_makes_meanwhile_is_not_the_nodes() {
+    for fresh in [false, true] {
+        let app = App::new(&["a"]);
+        let engine = LabEngine::default();
+        app.folder("x");
+        std::fs::create_dir(app.lab.root.join("FoldBots")).unwrap();
+        let path = match fresh {
+            true => "FoldBots/tan",
+            false => "work/tan",
+        };
+        let (theirs, record) = (app.lab.root.join(path), app.record("c"));
+        let at = theirs.clone();
+        let mut node = swaps(
+            &app,
+            &engine,
+            move || record.exists(),
+            move || std::fs::create_dir(&at).unwrap(),
+        )
+        .await;
+        let folder = match fresh {
+            true => Choice::Fresh { name: "tan".into() },
+            false => Choice::Make { path: path.into() },
+        };
+        let made = node
+            .make(Make {
+                folder,
+                ..app.ask("c")
+            })
+            .await;
+        if fresh {
+            assert_eq!(made.unwrap().folder, "FoldBots/tan-2");
+            node.take_back("c", 1).await.unwrap();
+        } else {
+            assert_eq!(problem(&made), FolderProblem::Exists);
+        }
+        app.gone("c", &engine);
+        assert!(theirs.exists(), "it was not the node's to remove");
+        assert_eq!(node.take_back("c", 1).await, Ok(()));
+        assert!(theirs.exists());
+    }
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_folder_comes_and_goes_with_its_bot() {
@@ -632,8 +839,17 @@ async fn the_folder_of_a_record_nobody_reads_goes_to_no_new_bot() {
         serde_json::from_str(&app.text("c", &work, "asksToSend", &json!("kept"))).unwrap();
     let whole = record.to_string();
     record["format"] = json!(2);
-    // One of another node's format, and one that others may have written.
-    for (text, mode) in [(record.to_string(), 0o600), (whole, 0o666)] {
+    let elsewhere = json!({"changing": {"before": record["now"]}});
+    let mut moved = record.clone();
+    moved["state"] = elsewhere;
+    moved["now"]["folder"] = json!(app.folder("other"));
+    // One of another node's format, one that others may have written, and one that was on its way to
+    // another folder.
+    for (text, mode) in [
+        (record.to_string(), 0o600),
+        (whole, 0o666),
+        (moved.to_string(), 0o600),
+    ] {
         app.write("c", &text);
         std::fs::set_permissions(app.record("c"), PermissionsExt::from_mode(mode)).unwrap();
         let mut node = app.start(&LabEngine::default()).await;
@@ -732,6 +948,25 @@ async fn a_make_the_engine_does_not_answer_ends_in_time() {
     assert_eq!(node.list(), []);
     app.gone("c", &engine);
     assert!(!app.lab.root.join("FoldBots/tan").exists());
+}
+
+/// So does a bot that was stopped and comes back: it is there, and has no program.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_whose_coming_back_is_cut_leaves_no_program() {
+    let app = App::new(&[]);
+    app.kept("c", &app.folder("c"));
+    let left = json!({"leaving": {"forgetting": false}});
+    app.write("c", &app.text("c", &app.folder("c"), "asksToSend", &left));
+    let engine = LabEngine {
+        hang_register: true,
+        ..LabEngine::default()
+    };
+    let mut node = app.start(&engine).await;
+    let back = node.take_back_within("c", 1, soon_over(500, 3000)).await;
+    back.unwrap();
+    assert_eq!(state(&node, "c"), State::Kept);
+    assert!(why(&node, "c").contains("cut short"), "{}", why(&node, "c"));
+    assert!(!app.lab.program("c").exists() && !app.socket("c").exists());
 }
 
 /// A stop whose engine does not answer has ended the bot's work all the same, and says it is not done.

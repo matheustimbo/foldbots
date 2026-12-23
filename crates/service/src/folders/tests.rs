@@ -84,12 +84,16 @@ impl Home {
     }
 
     fn ground(&self) -> Ground {
-        Ground::new(Plan {
+        self.ground_within(BOUND)
+    }
+
+    fn ground_within(&self, bound: links::Bound) -> Ground {
+        let plan = Plan {
             home: self.home(),
             never: self.never.clone(),
             taken: self.taken.clone(),
-        })
-        .unwrap()
+        };
+        Ground::new(plan, &links::look(&self.home(), bound)).unwrap()
     }
 
     /// How a list of the folder that holds `path` shows it.
@@ -323,6 +327,20 @@ fn never_a_folder_a_hidden_file_of_the_home_links_to() {
         ".local/bin/tool",
         "bin",
         "bin/tool",
+        // Inside a hidden folder, however deep.
+        ".claude/settings.json",
+        ".claude/hooks",
+        ".ssh/config",
+        ".gnupg/gpg-agent.conf",
+        ".vim/vimrc",
+        ".cargo/config.toml",
+        ".bashrc.d/aliases",
+        ".oh-my-zsh/custom/x.zsh",
+        ".config/a/b/c.conf",
+        ".config/fish/conf.d/x.fish",
+        ".config/hypr/conf/x.conf",
+        ".local/share/applications/x.desktop",
+        ".nvm/versions/node/v22/lib/node_modules/tool",
     ] {
         let home = Home::new();
         home.dir("Projetos/dotfiles/zsh");
@@ -351,6 +369,78 @@ fn never_a_folder_on_the_way_of_such_a_link() {
     home.free("Projetos/cartazes");
 }
 
+/// A hidden link to a folder that has a link: what that one leads to is read as well.
+#[test]
+fn never_a_folder_that_a_link_leads_to_through_another_folder() {
+    for between in ["Projetos/dotfiles/claude", "../disk/claude"] {
+        let home = Home::new();
+        home.file("Projetos/outro/pacote/settings.json", "x");
+        let file = home.at("Projetos/outro/pacote/settings.json");
+        home.link(&format!("{between}/deep/settings.json"), &file);
+        home.free("Projetos/outro/pacote");
+        home.link(".claude", &home.at(between));
+        home.never_and_its_holder_opens("Projetos/outro/pacote");
+        home.free("Projetos/cartazes");
+    }
+}
+
+#[test]
+fn links_that_go_round_or_hold_every_folder_close_none() {
+    let home = Home::new();
+    home.link(".a/self", Path::new("../.a"));
+    home.link(".a/loop", Path::new("loop"));
+    home.link(".a/home", &home.home());
+    home.link(".a/disk", Path::new("/"));
+    home.free("Projetos/cartazes");
+    // One to a folder of the first level closes all in it, and it is shown no more.
+    home.link(".wine/Documents", &home.at("Projetos"));
+    home.never("Projetos", NotAllowed);
+    home.closed("Projetos/cartazes", NotAllowed);
+}
+
+/// What the look does not reach is refused: a home with more than it goes through gives no bot a
+/// folder, and shows none.
+#[test]
+fn never_any_folder_while_where_the_links_lead_is_not_known() {
+    let home = Home::new();
+    home.dir(".a/b/c");
+    home.file(".a/b/c/file", "x");
+    let (entries, depth) = (5, 3);
+    let all = home.ground_within(links::Bound { entries, depth });
+    all.fit("Projetos/cartazes").unwrap();
+    for (entries, depth, why) in [(4, 3, "more than 4 files"), (5, 2, "more than 2 deep")] {
+        let ground = home.ground_within(links::Bound { entries, depth });
+        let until = Instant::now() + Duration::from_secs(60);
+        for no in [
+            ground.fit("Projetos/cartazes").unwrap_err(),
+            ground.room_at("Projetos/novo").unwrap_err(),
+            ground.fresh("novo").unwrap_err(),
+            ground.list(None, None, until).unwrap_err(),
+            ground.list(Some("Projetos"), None, until).unwrap_err(),
+        ] {
+            assert_eq!(no.problem, CannotWork);
+            assert!(no.why.contains(why), "{}", no.why);
+        }
+    }
+    assert!(!home.at("FoldBots").exists());
+}
+
+/// Who asks does not wait longer than it says, and the look it began serves who asks next.
+#[test]
+fn a_look_for_links_goes_on_when_nobody_waits() {
+    let home = Home::new();
+    let links = Links::of(&home.home(), GOOD_FOR);
+    assert!(
+        links
+            .by(Instant::now() - Duration::from_millis(1))
+            .is_none()
+    );
+    let until = || Instant::now() + Duration::from_secs(60);
+    let first = links.by(until()).unwrap();
+    assert_eq!(*first, Ok(BTreeSet::new()));
+    assert!(std::sync::Arc::ptr_eq(&first, &links.by(until()).unwrap()));
+}
+
 #[test]
 fn never_a_copy_of_a_home() {
     for key in [
@@ -363,6 +453,12 @@ fn never_a_copy_of_a_home() {
         ".bashrc",
         ".zshrc",
         ".profile",
+        ".bash_profile",
+        ".zprofile",
+        ".netrc",
+        ".git-credentials",
+        ".password-store",
+        ".docker/config.json",
         ".claude/.credentials.json",
     ] {
         for folder in [true, false] {
@@ -372,11 +468,33 @@ fn never_a_copy_of_a_home() {
                 true => _ = home.dir(&format!("Projetos/copias/casa/{key}")),
                 false => home.file(&format!("Projetos/copias/casa/{key}"), "x"),
             }
-            home.never("Projetos/copias/casa", NotAllowed);
-            // Around it nothing says what is inside.
-            home.free("Projetos/copias");
+            home.never_and_its_holder_opens("Projetos/copias/casa");
         }
     }
+}
+
+/// How far inside a folder a copy of a home is looked for, and what is beyond that.
+#[test]
+fn a_copy_of_a_home_is_looked_for_three_folders_down() {
+    let home = Home::new();
+    home.dir("Dados/Backups/2025/maio/casa/.ssh");
+    home.only_opens("Dados/Backups");
+    home.only_opens("Dados/Backups/2025");
+    home.dir("Dados/Longe/a/b/c/casa/.ssh");
+    home.free("Dados/Longe");
+    home.only_opens("Dados/Longe/a");
+    // The nearer first: many files deeper in do not hide one that is near.
+    home.dir("Dados/Cheia/z/.ssh");
+    for number in 0..COPY_FOLDERS {
+        home.dir(&format!("Dados/Cheia/a/{number}/x"));
+    }
+    home.only_opens("Dados/Cheia");
+    // Two that a project has, and are no home's.
+    home.dir("Projetos/site/.claude");
+    home.dir("Projetos/site/.docker");
+    home.repository("Projetos/site");
+    home.dir("Projetos/site/.git/x/.ssh");
+    home.free("Projetos/site");
 }
 
 #[test]
@@ -399,11 +517,12 @@ fn never_a_folder_others_can_write_nor_anothers() {
     stat.st_uid += 1;
     assert_eq!(closed_to_others(&stat).unwrap_err().problem, OthersCanWrite);
     // Every folder of `/` is root's.
-    let roots = Ground::new(Plan {
+    let plan = Plan {
         home: "/".into(),
         never: vec![],
         taken: vec![],
-    });
+    };
+    let roots = Ground::new(plan, &Ok(BTreeSet::new()));
     let roots = roots.unwrap();
     assert_eq!(roots.fit("usr/share").unwrap_err().problem, OthersCanWrite);
 }
@@ -474,6 +593,30 @@ fn never_a_folder_whose_repository_is_not_an_ordinary_folders() {
         home.never("Projetos/outra", NotAllowed);
         std::fs::remove_dir_all(&tree).unwrap();
     }
+}
+
+/// Git follows a link where it reads the name of the common folder, and reads the index of the folder
+/// the `.git` file names, whatever common folder that one says.
+#[test]
+fn never_a_folder_whose_repository_leads_out_by_its_own_files() {
+    let home = Home::new();
+    home.repository("Projetos/site");
+    home.repository("../fora/site");
+    let out = home.root.join("fora/site/.git");
+    home.free("Projetos/site");
+    home.file("../fora/names", out.to_str().unwrap());
+    home.link(
+        "Projetos/site/.git/commondir",
+        &home.root.join("fora/names"),
+    );
+    home.never("Projetos/site", NotAllowed);
+    std::fs::remove_file(home.at("Projetos/site/.git/commondir")).unwrap();
+    home.free("Projetos/site");
+    let own = home.at("Projetos/site/.git").display().to_string();
+    home.file("../fora/tree/commondir", &own);
+    let tree = home.root.join("fora/tree").display().to_string();
+    home.file("Projetos/x/.git", &format!("gitdir: {tree}\n"));
+    home.never("Projetos/x", NotAllowed);
 }
 
 #[test]
@@ -552,6 +695,27 @@ fn never_a_name_that_hides_what_it_says() {
     home.free("Projetos/nomes");
 }
 
+/// `é` as one letter and as two: the owner would see one name twice.
+#[test]
+fn never_the_one_of_two_names_that_reads_the_same() {
+    let home = Home::new();
+    home.dir("Projetos/n/e\u{301}");
+    home.free("Projetos/n/e\u{301}");
+    home.dir("Projetos/n/\u{e9}");
+    home.free("Projetos/n/\u{e9}");
+    home.never("Projetos/n/e\u{301}", NotAllowed);
+}
+
+/// On a disk that takes `GO` for `go`, one folder has both names. Here it changes its name.
+#[test]
+fn never_the_homes_folders_of_programs_by_another_name() {
+    let home = Home::new();
+    home.dir("go/src");
+    let ground = home.ground();
+    std::fs::rename(home.at("go"), home.at("GO")).unwrap();
+    assert_eq!(ground.fit("GO/src").unwrap_err().problem, NotAllowed);
+}
+
 #[test]
 fn never_files_nor_how_many() {
     let home = Home::new();
@@ -560,6 +724,12 @@ fn never_files_nor_how_many() {
     let names: Vec<_> = folders.into_iter().map(|folder| folder.name).collect();
     assert_eq!((names, more), (vec!["fontes".to_owned()], false));
     home.closed("Projetos/cartazes/a.txt", Missing);
+    // Asked for a new folder where a file or a link is, it does not say that something is there.
+    home.link("Projetos/cartazes/elo", Path::new("fontes"));
+    for name in ["a.txt", "elo"] {
+        let no = home.ground().room_at(&format!("Projetos/cartazes/{name}"));
+        assert_eq!(no.unwrap_err().problem, NotAllowed, "{name}");
+    }
 }
 
 /// The table's rows in one home, and the lists a phone gets of it.
@@ -824,7 +994,7 @@ fn a_new_folder_where_there_is_one_is_refused() {
     home.file("Projetos/lista", "x");
     for (path, problem) in [
         ("Projetos/cartazes", Exists),
-        ("Projetos/lista", Exists),
+        ("Projetos/lista", NotAllowed),
         ("Projetos/nada/nova", Missing),
         ("Projetos/.nova", NotAllowed),
         ("Nova", TopFolder),
