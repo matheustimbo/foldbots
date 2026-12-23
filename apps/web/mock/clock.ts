@@ -5,6 +5,9 @@ export class Clock {
   /** Every wait asked for, in ms, in order. */
   readonly waits: number[] = [];
 
+  /** The time, in ms since it was made. */
+  readonly now = (): number => this.#now;
+
   readonly setTimer = (run: () => void, ms: number): (() => void) => {
     const timer = { at: this.#now + ms, run };
     this.#timers.push(timer);
