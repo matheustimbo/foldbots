@@ -12,10 +12,10 @@ mise run web-capture /abs/out/dir # the visual check in headless Chromium (defau
 
 | Path | What it holds |
 |---|---|
-| `src/core/` | The client core, free of React, on version 5 of the client contract. It also works with a service on version 3 or 4, and with one on version 2, which says less (below). `model.ts` is the pure state: it takes each command sent and each frame received, and replays `crates/client-contract/sequences/` to their recorded ends. `client.ts` connects, sends, and reads again: hello, the state, then the events, with a bounded number of reads after a loss. It gives up a service that says nothing within the contract's bound. `entry.ts` is how this device gets in: it reads the link out of the address, asks the service's door, and judges what it answers. `bots.ts` is the draft of a bot, what is wrong with it and the command it becomes, `folders.ts` the folders of the service's computer, `edit-bot.ts` what the owner changes of a bot, what of it waits while the bot works and the command it becomes, `offers.ts` which commands the service does, and `notices.ts` those that tell of a bot in a folder of the owner's. `devices.ts` orders the owner's devices, notes one before it leaves, and says what kind of device a name names. `qr.ts` draws the code of a link. `transport.ts` is the seam: the text of one frame at a time. `socket.ts` is the transport to a real service, `address.ts` where that service is, `key.ts` who this client is to it |
-| `src/ui/` | The screens. `App.tsx` is the shell and the layout of each width, `Home.tsx` the list in its groups (`groups.ts`), `Conversation.tsx` the log and the field, `Letter.tsx` what a bot needs of the owner, `Panel.tsx` the third column, `EmptySide.tsx` what stands beside the list with nothing open. `Settings.tsx`, `Devices.tsx` and `AddDevice.tsx` are the fifth place, and `EntryPage.tsx` the door of a device that is not in: all but the first are made of the cards in `Card.tsx`. `NewBot.tsx` makes a bot, with `GuidedBot.tsx` for the first and `QuickBot.tsx` for the next, and `BotFace.tsx` and `BotFolder.tsx` are the pages that both open, as does `EditBot.tsx`, the page that changes, pauses and removes a bot: `editing.ts` is what the shell keeps of it. `RowMenu.tsx` is the menu of a row of the home, over `Menu.tsx`, and `BotStands.tsx` what stands in the conversation of a bot that does nothing: in a pause, with no folder, or with no sign of it. `FirstBot.tsx` is the home with no bot and a conversation with nothing in it, `CreateMenu.tsx` what the plus button opens, `Notices.tsx` the strip over the list, for a device that came in or a bot in a folder, and `NotMine.tsx` what to do when it was not the owner. `route.ts` is where the page is, in the address. `second-press.ts` is the rule for what asks for a second press, `removing.ts` the removal of a device by it, and `left.ts` counts a time down. `memory.ts` is what the page remembers while it is open. `draft.ts` is the text in the field and where it goes. `seen.ts` knows whether the whole of a request was on screen, `device.ts` is the name this device gives itself, `fonts.ts` holds its text back until its fonts are here, `confirming.ts` is the rule for what cannot be taken back, and `Confirm.tsx` the button that follows it. `still.ts` is the rule for one tap that cannot be taken back. `lock.ts` is the second in which no letter answers, and `scroll.ts` tells the owner's scroll from the app's. A bot's face is a Foldie from `packages/foldies`: `face.ts` turns the contract's look and activity into it, `reactions.ts` holds what its faces react to. `RequestDetail.tsx` and `Questions.tsx` show the whole of a request, by kind. `words.ts` has a sentence for each activity, refusal, way a request ends and reason a message stopped, and the question of each kind of request. `text.tsx` holds what makes chosen text safe to show: cleaned names, bidi isolation, wrapping, and characters written out |
+| `src/core/` | The client core, free of React, on version 5 of the client contract. It also works with a service on version 3 or 4, and with one on version 2, which says less (below). `model.ts` is the pure state: it takes each command sent and each frame received, and replays `crates/client-contract/sequences/` to their recorded ends. `client.ts` connects, sends, and reads again: hello, the state, then the events, with a bounded number of reads after a loss. It gives up a service that says nothing within the contract's bound. `entry.ts` is how this device gets in: it reads the link out of the address, asks the service's door, and judges what it answers. `bots.ts` is the draft of a bot, what is wrong with it and the command it becomes, `folders.ts` the folders of the service's computer, `edit-bot.ts` what the owner changes of a bot, what of it waits while the bot works and the command it becomes, `offers.ts` which commands the service does, and `notices.ts` those that tell of a bot in a folder of the owner's. `devices.ts` orders the owner's devices, notes one before it leaves, and says what kind of device a name names. `qr.ts` draws the code of a link. `transport.ts` is the seam: the text of one frame at a time. `socket.ts` is the transport to a real service, `address.ts` where that service is, `key.ts` who this client is to it. `channels.ts` is the draft of a channel, what it still misses and the command it becomes |
+| `src/ui/` | The screens. `App.tsx` is the shell and the layout of each width, `Home.tsx` the list in its groups (`groups.ts`), `Conversation.tsx` the log and the field, `Letter.tsx` what a bot needs of the owner, `Panel.tsx` the third column, `EmptySide.tsx` what stands beside the list with nothing open. `Settings.tsx`, `Devices.tsx` and `AddDevice.tsx` are the fifth place, and `EntryPage.tsx` the door of a device that is not in: all but the first are made of the cards in `Card.tsx`. `NewBot.tsx` makes a bot, with `GuidedBot.tsx` for the first and `QuickBot.tsx` for the next, and `BotFace.tsx` and `BotFolder.tsx` are the pages that both open, as does `EditBot.tsx`, the page that changes, pauses and removes a bot: `editing.ts` is what the shell keeps of it. `RowMenu.tsx` is the menu of a row of the home, over `Menu.tsx`, and `BotStands.tsx` what stands in the conversation of a bot that does nothing: in a pause, with no folder, or with no sign of it. `FirstBot.tsx` is the home with no bot and a conversation with nothing in it, `CreateMenu.tsx` what the plus button opens, `Notices.tsx` the strip over the list, for a device that came in or a bot in a folder, and `NotMine.tsx` what to do when it was not the owner. `route.ts` is where the page is, in the address. `second-press.ts` is the rule for what asks for a second press, `removing.ts` the removal of a device by it, and `left.ts` counts a time down. `memory.ts` is what the page remembers while it is open. `draft.ts` is the text in the field and where it goes. `seen.ts` knows whether the whole of a request was on screen, `device.ts` is the name this device gives itself, `fonts.ts` holds its text back until its fonts are here, `confirming.ts` is the rule for what cannot be taken back, and `Confirm.tsx` the button that follows it. `still.ts` is the rule for one tap that cannot be taken back. `lock.ts` is the second in which no letter answers, and `scroll.ts` tells the owner's scroll from the app's. A bot's face is a Foldie from `packages/foldies`: `face.ts` turns the contract's look and activity into it, `reactions.ts` holds what its faces react to. `RequestDetail.tsx` and `Questions.tsx` show the whole of a request, by kind. `words.ts` has a sentence for each activity, refusal, way a request ends and reason a message stopped, and the question of each kind of request. `text.tsx` holds what makes chosen text safe to show: cleaned names, bidi isolation, wrapping, and characters written out. `ChannelPage.tsx` makes, changes and removes a channel, and `channel-page.ts` is what the app does around it |
 | `src/i18n/` | Every string, in one catalogue per language |
-| `src/theme/` | `tokens.css` is generated from `design/tokens.json` by `design/tokens2css.mjs`, with the bots' colours from `packages/foldies/data/geometry.json`: do not edit it. `app.css` is the layout. `theme.ts` follows the device and keeps which dark the owner chose |
+| `src/theme/` | `tokens.css` is generated from `design/tokens.json` by `design/tokens2css.mjs`, with the bots' colours from `packages/foldies/data/geometry.json`: do not edit it. `app.css` is the layout. `look.css` is the page "Aparência" and `channel.css` that of a channel. `theme.ts` follows the device or keeps the theme the owner fixed, and `public/theme.js` shows it before the first paint |
 | `mock/` | The in-memory service, its door (`door.ts`) and its scenarios, behind the same seams and the same decoders as the socket, and a WebSocket server in Node (`socket-server.mjs`) for the tests that need a real one. Tests and `--mode mock` only: a production build fails when a module of it ships (`vite.config.ts`), and `scripts/check-bundle.mjs` fails on any of its strings in the build |
 
 On the mock, `?scenario=ordinary` shows the ordinary return, `?scenario=requests` one request of
@@ -33,7 +33,8 @@ devices (`one`, `four`, `twelve`, `deep`, `new`, `threeNew`), `?this=<key>` whic
 `?scenario=empty` is a space where no bot was ever made. `?version=<n>` is the contract version of the service, and
 `?abilities=<one>,<another>` what it does of version 5. `?placed=<1 to 3>` has bots that another device put in folders of the owner's,
 `?moved=<1 or 2>` the first of them in as many more, `?filled=<bots|conversations>` as many as there can be, and `?long`
-the longest names. `scripts/making.mjs` has the address of each state of the design of making a bot.
+the longest names. `scripts/making.mjs` has the address of each state of the design of making a bot,
+and `scripts/channels.mjs` those of a channel's pages.
 `?paused=<bots>`, `?removed=<bots>`, `?folderGone=<bots>`, `?inFile=<bots>`, `?idle=<bots>` and `?waiting=<bots>` have bots so, by the
 names of their ids (`vega,iris`): the last with as many messages waiting as there can be. `?computerAway` has the computer off, and
 `?asked=<minutes>` a bot that gave no sign since the owner wrote. `scripts/editing.mjs` has the address of each state of the design of
@@ -48,13 +49,16 @@ editing a bot.
 | 840 to 1199 px | the places at the side, the list, and the conversation |
 | from 1200 px | the same, and a third column on who the owner talks to |
 
+The conversation open beside the list always has its row there, also under the name of a closed group.
 A window that changes size keeps the open conversation and the text in its field. Where the log is
 under 360 px high, as at 200% zoom, a letter scrolls with the conversation and has no scroll of its own.
 
-There are three themes: dark, blue and light. The app is light or dark as the device is, and changes with it at
-once. The owner chooses which of the two darks, in "Ajustes", under "Aparência"; the choice is kept in
-`localStorage` (`foldbots.dark`). The page says `color-scheme: only light` or `only dark`, in a `meta` and in the
-stylesheet, so a browser that darkens pages by itself leaves it alone.
+There are three themes: dark, blue and light. In "Ajustes", under "Aparência", the owner fixes one of them, or lets
+the app follow the device: then it is light or dark as the device is, changes with it at once, and the owner chooses
+which of the two darks. Both choices are of this browser alone, in `localStorage` (`foldbots.theme`,
+`foldbots.dark`), and its open tabs change together. The page says its theme in `data-theme`, which the stylesheet
+goes by, and `color-scheme: only light` or `only dark`, in a `meta` and in the stylesheet, so a browser that darkens
+pages by itself leaves it alone.
 
 Figtree, Bricolage Grotesque and Geist Mono come with the build, from the `@fontsource` packages. All three are
 under the SIL Open Font License 1.1. Its text for each is in `public/licenses/`, and goes into the build.
@@ -171,10 +175,12 @@ request this build does not know can only be refused.
   question back. It never waits for a connection: with none it fails at once and says that nothing was removed.
 - **The service passes the devices that one let in to its author, so the app notes them before it removes it**, and shows
   them in a card afterwards. This device is never in the card. The note is in `localStorage` (`foldbots.removedDevices`), and
-  the tabs of the browser share it. It stays as long as one of those devices is in the list, because only the note tells that
-  a device moved up when its author left: the app then says "Entrou por um aparelho removido", and not that the one above let
-  it in. `authorOf` in `devices.ts` is the one place that says who let a device in. On every other device of the owner nothing
-  tells it, and they still read "Por" and the one above, until the contract says so itself.
+  the tabs of the browser share it. It goes once the owner looked at them.
+- **"Entrou por um aparelho removido" is said on every device**, of one whose author left the list, by whoever's hand or for 90
+  days without use. The service says it (`authorRemoved`, version 5), and what this browser noted counts only for a device of
+  which it says nothing: every one of an older service, and one that was in the list before the service kept it, until the
+  one above it leaves. For such a device the note stays as long as it is in the list, and with no note the app still reads
+  "Por" and the one above, which may have inherited it. `authorOf` in `devices.ts` is the one place that says who let a device in.
 - **The code of a link is a secret.** It is in the client's memory while the link is open, and is drawn and copied from there. It is in no
   address of the app, in nothing the browser keeps, and in no log. The owner may leave the page and come back to the
   same link while it is open. It is forgotten when the link ends, is cancelled, or runs out by this client's clock. No
@@ -220,6 +226,23 @@ that in one command, all or nothing, and leaving without it loses the changes an
 
 Each part is there only where the service says it does it: `editBots`, `changeFolder`, `pauseBots`, `removeBots`. With none, and with
 a service on version 4, there is no pencil and no menu, and an address of these pages leads to the list.
+
+## Making a channel
+
+"Novo canal" in the plus button opens `#/novo-canal`, and a channel is changed or removed at `#/c/<channel>/editar`, when the
+service is on version 5 and lists the `channels` ability. A channel has a name of its own in the space and two to eight bots.
+
+- **The request asked for is kept** in `localStorage` (`foldbots.newChannel`) until its answer comes. One whose answer was lost
+  goes again with the same id, and is one channel. When the service no longer knows the id and finds the name taken, the channel
+  of that name with those bots is the one it made. What was only filled in is kept nowhere: leaving the page loses it, and the app says so.
+- **An edit says only what changed**, and the rest follows other devices while the page is open. A channel that was left with
+  one bot, or none, can still get another name.
+- **A removal takes two presses on the same button**, under the rule of a device's (`still.ts`). It never waits for a connection.
+  When the connection ends before the answer, the next list of channels says whether it happened.
+- **Bots and channels are at most a hundred together**, in all the spaces. The page says so before the form.
+- **A change or a new channel that waits for its answer is sent again** to a version 5 service that lists no `channels` any more,
+  on purpose, as a new bot is: the service answers `notOffered`, or what it had answered before. One of version 4 is sent nothing.
+- **Without the ability** the menu stays as it was, those addresses lead home, and an empty channel reads as it did.
 
 ## The service's address
 

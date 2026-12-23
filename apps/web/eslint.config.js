@@ -25,8 +25,13 @@ export default tseslint.config(
     languageOptions: { globals: globals.node },
   },
   {
+    // It runs in the page, as it is.
+    files: ["public/**/*.js"],
+    languageOptions: { sourceType: "script", globals: globals.browser },
+  },
+  {
     // Their page.evaluate callbacks run in the browser.
-    files: ["scripts/approval-lock.mjs", "scripts/capture.mjs", "scripts/central.mjs", "scripts/designed.mjs", "scripts/first-bot.mjs", "scripts/moving.mjs", "scripts/stray-taps.mjs", "scripts/wrong-taps.mjs", "scripts/confirms.mjs"],
+    files: ["scripts/approval-lock.mjs", "scripts/capture.mjs", "scripts/central.mjs", "scripts/channels.mjs", "scripts/designed.mjs", "scripts/first-bot.mjs", "scripts/first-paint.mjs", "scripts/moving.mjs", "scripts/stray-taps.mjs", "scripts/wrong-taps.mjs", "scripts/confirms.mjs"],
     languageOptions: { globals: { ...globals.node, ...globals.browser } },
   },
 );

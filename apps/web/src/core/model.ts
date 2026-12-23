@@ -24,6 +24,7 @@ import {
   type DeviceLinkEnding,
   type DeviceLinkId,
   type DeviceLinkMade,
+  type EditChannel,
   type EndedRequest as EndedAsRead,
   type EndedRequestsRead,
   type Event,
@@ -33,6 +34,7 @@ import {
   type FolderProblem,
   type FoldersRead,
   type MakeBot,
+  type MakeChannel,
   type Message,
   type MessageId,
   type MessagesRead,
@@ -41,6 +43,7 @@ import {
   type RemovedBot,
   type RemovedBotNotice,
   type RemovedBotsRead,
+  type RemoveChannel,
   type Reply,
   type RequestReply,
   type RequestSummary,
@@ -54,6 +57,7 @@ import {
 import { keptNotes, letInBy, type RemovedDevice } from "./devices.ts";
 import { madeBy, reopen, workOf, type BotDraft } from "./bots.ts";
 import { isAsAsked, settingsAfter, type BotEdit, type Pausing, type Saving, type SettingsRead } from "./edit-bot.ts";
+import { channelMadeBy, followed, type ChannelDraft } from "./channels.ts";
 import type { Barred } from "./entry.ts";
 import { noticeKey, type NoticesRead } from "./notices.ts";
 
@@ -172,6 +176,16 @@ export type Making = { readonly commandId: CommandId; readonly command: MakeBot 
   | ({ readonly status: "failed" } & Refused)
 );
 
+/**
+ * What the owner asked of a channel last: to make it, to change it or to remove it. While it is `sending`, whether it
+ * happened is not known. `name`: what the channel was called when they asked.
+ */
+export type ChannelAct = { readonly commandId: CommandId | null; readonly command: MakeChannel | EditChannel | RemoveChannel; readonly name: string } & (
+  | { readonly status: "sending" }
+  | { readonly status: "done"; readonly channelId: ChannelId }
+  | { readonly status: "failed"; readonly refusal: Refusal | "noAnswer" }
+);
+
 /** A folder of the computer the bots run on, by its path from the owner's home. The empty one is the home itself. */
 export type FolderKey = FolderPath | "";
 
@@ -256,7 +270,7 @@ export interface ClientState {
   /** The owner's devices, the one added first first. Null when the service tells none: it is older than version 4. */
   readonly devices: readonly Device[] | null;
   readonly removals: ReadonlyMap<ClientId, Removal>;
-  /** The devices this client removed, or is removing, while someone they let in is in the list. */
+  /** The devices this client removed, or is removing, while someone they let in is to be looked at, or in the list with no word of the service on its author. */
   readonly removed: readonly RemovedDevice[];
   readonly link: DeviceLink | null;
   /** Commands with no final answer yet, in the order they were made. */
@@ -282,6 +296,10 @@ export interface ClientState {
   readonly waitingFull: ReadonlySet<ChannelId>;
   /** When each bot last gave a sign of work, by the service's clock, in ms. */
   readonly signs: ReadonlyMap<BotId, number>;
+  /** The channel the owner is filling in, on the page that is open. */
+  readonly channelDraft: ChannelDraft | null;
+  /** By the channel each is about. Null: one that is being made. */
+  readonly channelActs: ReadonlyMap<ChannelId | null, ChannelAct>;
 }
 
 /** The messages a channel's history grows to on its own. Only the owner reading older ones passes it. */
@@ -343,6 +361,8 @@ export const initialState: ClientState = {
   botRemovals: new Map(),
   waitingFull: new Set(),
   signs: new Map(),
+  channelDraft: null,
+  channelActs: new Map(),
 };
 
 /** The length of `text` in Unicode code points, as the contract counts. */
@@ -404,9 +424,6 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
     case "readBotSettings":
     case "readRemovedBots":
     case "readRemovedBotNotices":
-    case "makeChannel":
-    case "editChannel":
-    case "removeChannel":
     case "makeSpace":
     case "renameSpace":
     case "removeSpace":
@@ -432,6 +449,11 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
     }
     case "makeBot":
       return { ...next, making: { commandId, command, status: "sending" } };
+    case "makeChannel":
+      return withAct(next, null, { commandId, command, name: command.name, status: "sending" });
+    case "editChannel":
+    case "removeChannel":
+      return withAct(next, command.channelId, { commandId, command, name: channelById(state, command.channelId)?.name ?? "", status: "sending" });
     case "readFolderNotices": {
       const shown = noticeOf(state, command.botId);
       return shown === undefined ? next : { ...next, folderNotices: withEntry(state.folderNotices, command.botId, { asked: noticeKey(shown), notices: null }) };
@@ -453,7 +475,7 @@ const isRead = (command: Command) => readKinds.has(command.type);
  * link's code comes once. A link that is to be cancelled lets a device in while that waits.
  */
 const nowOrNever = (command: Command) => nowKinds.has(command.type);
-const nowKinds: ReadonlySet<Command["type"]> = new Set(["removeDevice", "makeDeviceLink", "endDeviceLink", "editBot", "pauseBot", "resumeBot", "removeBot"]);
+const nowKinds: ReadonlySet<Command["type"]> = new Set(["removeDevice", "removeChannel", "makeDeviceLink", "endDeviceLink", "editBot", "pauseBot", "resumeBot", "removeBot"]);
 /** The answer of one that was on its way is lost. */
 const unsure = <K, T extends { readonly status: string }>(asked: ReadonlyMap<K, T>): ReadonlyMap<K, T> => new Map([...asked].map(([id, a]) => [id, a.status === "sending" ? { ...a, status: "unsure" } : a]));
 
@@ -526,9 +548,6 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
     case "answerAuthorization":
     case "noticeDevice":
     case "readFolderNotices":
-    case "makeChannel":
-    case "editChannel":
-    case "removeChannel":
     case "makeSpace":
     case "renameSpace":
     case "removeSpace":
@@ -543,6 +562,14 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
       const draft = about !== null && state.draft?.page === "guided" ? reopen(state.draft, about) : state.draft;
       return { ...next, draft, making: { commandId, command, status: "failed", refusal, ...why } };
     }
+    case "makeChannel": {
+      const made = channelMadeBy(state, command);
+      return actEnds(next, commandId, null, made === null ? { status: "failed", refusal } : { status: "done", channelId: made });
+    }
+    case "editChannel":
+      return actEnds(next, commandId, command.channelId, { status: "failed", refusal });
+    case "removeChannel": // one that is not there is gone
+      return refusal === "notFound" ? applied(state, commandId, command) : actEnds(next, commandId, command.channelId, { status: "failed", refusal });
     case "readFolders":
       return isForgotten(state, command) ? next : onFolder(next, command.path, (list) => ({ ...list, refused: { refusal, ...why } }));
     case "readBotSettings": {
@@ -568,6 +595,19 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
       return isMaking(state, commandId) ? { ...next, link: { step: "failed", refusal } } : next;
   }
 }
+
+const withAct = (state: ClientState, of: ChannelId | null, act: ChannelAct): ClientState => ({ ...state, channelActs: withEntry(state.channelActs, of, act) });
+
+type Over = { readonly status: "done"; readonly channelId: ChannelId } | { readonly status: "failed"; readonly refusal: Refusal | "noAnswer" };
+/** What came of the command, when it is still the last one about that channel. */
+function actEnds(state: ClientState, commandId: CommandId, of: ChannelId | null, over: Over): ClientState {
+  const act = state.channelActs.get(of);
+  return act?.commandId !== commandId ? state : withAct(state, of, { commandId, command: act.command, name: act.name, ...over });
+}
+
+/** The channel was not removed: nothing waits for a connection to do it. */
+export const channelStays = (state: ClientState, command: RemoveChannel): ClientState =>
+  withAct(state, command.channelId, { commandId: null, command, name: channelById(state, command.channelId)?.name ?? "", status: "failed", refusal: "noAnswer" });
 
 /** The device is still in: what was noted of it is of no use. */
 export const removalFailed = (state: ClientState, clientId: ClientId, refusal: Refusal | "noAnswer"): ClientState => ({
@@ -608,6 +648,7 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
     case "readEndedRequests":
     case "readRequest":
     case "makeBot":
+    case "makeChannel":
     case "readFolders":
     case "readBotSettings":
     case "readRemovedBots":
@@ -624,9 +665,6 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
     case "makeDeviceLink": // the client asks for another: the code of this one reached no one
     case "noticeBots":
     case "readFolderNotices":
-    case "makeChannel":
-    case "editChannel":
-    case "removeChannel":
     case "makeSpace":
     case "renameSpace":
     case "removeSpace":
@@ -643,6 +681,9 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
       return state.pauses.has(command.botId) ? { ...next, pauses: withEntry(state.pauses, command.botId, { paused: command.type === "pauseBot", status: "done" }) } : next;
     case "removeBot":
       return state.botRemovals.has(command.botId) ? { ...next, botRemovals: withEntry(state.botRemovals, command.botId, { status: "accepted" }) } : next;
+    case "editChannel":
+    case "removeChannel":
+      return actEnds(next, commandId, command.channelId, { status: "done", channelId: command.channelId });
     case "endDeviceLink":
       return state.link?.step === "open" && state.link.linkId === command.linkId ? { ...next, link: { step: "ended", linkId: command.linkId, ending: { how: "cancelledHere" }, at: null } } : next;
     case "removeDevice": // the list says when it left, and it may have said so already
@@ -654,6 +695,12 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
 
 /** Applies one frame from the service. An ignored frame returns the same `state`. `clock`: the client's, as the frame arrived. */
 export function received(state: ClientState, frame: ServiceFrame, clock = 0): ClientState {
+  const next = receivedFrame(state, frame, clock);
+  if (next.channelDraft === null || (next.channels === state.channels && next.bots === state.bots)) return next;
+  return { ...next, channelDraft: followed(next, next.channelDraft) };
+}
+
+function receivedFrame(state: ClientState, frame: ServiceFrame, clock: number): ClientState {
   if ("commandId" in frame) {
     const { commandId, at, reply } = frame;
     const command = state.pending.get(commandId);
@@ -729,6 +776,13 @@ function withReply(state: ClientState, commandId: CommandId, command: Command, r
       const { botId, channelId, folder } = reply;
       return withMade(answered(), commandId, command, { botId, channelId, folder });
     }
+    case "channelMade": {
+      if (command.type !== "makeChannel") return applied(state, commandId, command);
+      const { channelId } = reply;
+      const next = actEnds(answered(), commandId, null, { status: "done", channelId });
+      // The service said before that it is there. Another device removed it since, or the news was lost: the state says which.
+      return state.channels.some((c) => c.channelId === channelId) ? next : owingState(next);
+    }
     case "foldersRead":
       if (command.type !== "readFolders") return applied(state, commandId, command);
       return isForgotten(state, command) ? answered() : withFolders(answered(), command.path, reply, command.after !== undefined);
@@ -754,7 +808,6 @@ function withReply(state: ClientState, commandId: CommandId, command: Command, r
     case "commandAccepted":
     case "devicesRemoved":
     case "deviceLinkMade":
-    case "channelMade":
     case "spaceMade":
     case "$unknown": // answered, and not rejected
       return applied(state, commandId, command);
@@ -884,7 +937,17 @@ function withStateRead(state: ClientState, read: StateRead): ClientState {
     edit: state.edit !== null && read.bots.some((b) => b.botId === state.edit?.botId) ? state.edit : null,
     settings: new Map([...state.settings].map(([id, s]) => [id, { ...s, stale: true, refusal: null }])),
     waitingFull: new Set([...state.waitingFull].filter(isHeldBack)),
+    channelActs: new Map([...state.channelActs].map(([of, act]) => [of, foundOut(state, read.channels, act)])),
   });
+}
+
+/** A removal that was asked for on a connection that ended with no answer: the list of channels says what came of it. */
+function foundOut({ pending }: ClientState, channels: readonly Channel[], act: ChannelAct): ChannelAct {
+  if (act.status !== "sending" || act.command.type !== "removeChannel" || (act.commandId !== null && pending.has(act.commandId))) return act;
+  const { commandId, command, name } = act;
+  const { channelId } = command;
+  const over: Over = channels.some((c) => c.channelId === channelId) ? { status: "failed", refusal: "noAnswer" } : { status: "done", channelId };
+  return { commandId, command, name, ...over };
 }
 
 function withPage(was: ClientState, { channelId, messages, hasOlder, removedBots = [] }: MessagesRead, before: MessageId | undefined): ClientState {
@@ -1063,8 +1126,17 @@ function withEvent(state: ClientState, event: Event, at: Timestamp): ClientState
       const recent = channel.lastMessage === null ? [...state.recent, channel.channelId] : [channel.channelId, ...state.recent];
       return { ...state, channels: [...state.channels, channel], recent };
     }
-    case "channelRemoved":
-      return withoutChannel(state, event.channelId);
+    case "channelRemoved": {
+      const { channelId } = event;
+      return {
+        ...withoutChannel(state, channelId),
+        histories: without(state.histories, channelId),
+        faded: without(state.faded, channelId),
+        endedPages: without(state.endedPages, channelId),
+        pageRefusals: without(state.pageRefusals, channelId),
+        outgoing: state.outgoing.filter((o) => o.channelId !== channelId),
+      };
+    }
     case "botRemoved":
       return withBotRemoved(state, event.bot);
     case "spacesChanged":

@@ -1316,9 +1316,7 @@ li:has(> .fold) {
     background: none;
   }
 
-  @media (prefers-color-scheme: light) {
-    :is(.small-buttons button, .name-folder button, .ideas button, .first-requests button, .held > button, .fold-actions button):hover {
-      filter: brightness(0.95);
-    }
+  :root[data-theme="light"] :is(.small-buttons button, .name-folder button, .ideas button, .first-requests button, .held > button, .fold-actions button):hover {
+    filter: brightness(0.95);
   }
 }

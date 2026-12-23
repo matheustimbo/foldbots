@@ -13,7 +13,7 @@ export function CreateButton({ menu, onOpen }: { menu: boolean; onOpen: (from: H
   );
 }
 
-export function CreateMenu({ from, beside, up, onClose, onBot }: { /** What opened it. */ from: HTMLElement; beside: boolean; /** The button is at the foot. */ up: boolean; onClose: () => void; onBot: () => void }) {
+export function CreateMenu({ from, beside, up, onClose, onBot, onChannel }: { /** What opened it. */ from: HTMLElement; beside: boolean; /** The button is at the foot. */ up: boolean; onClose: () => void; /** Null: the service makes none. */ onBot: (() => void) | null; onChannel: (() => void) | null }) {
   const missing = useMissing();
   return (
     <Menu opener={() => from} beside={beside} over={up} label={t.create.label} onClose={onClose}>
@@ -25,8 +25,8 @@ export function CreateMenu({ from, beside, up, onClose, onBot }: { /** What open
         return (
           <>
             <MenuRow icon="letter" {...t.create.request} off onPress={later(t.create.request.name)} />
-            <MenuRow icon="bot" {...t.create.bot} onPress={onBot} />
-            <MenuRow icon="talk" {...t.create.channel} off onPress={later(t.create.channel.name)} />
+            <MenuRow icon="bot" {...t.create.bot} off={onBot === null} onPress={onBot ?? later(t.create.bot.name)} />
+            <MenuRow icon="talk" {...t.create.channel} off={onChannel === null} onPress={onChannel ?? later(t.create.channel.name)} />
           </>
         );
       }}

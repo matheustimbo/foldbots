@@ -8,7 +8,7 @@ use central::{Limits, SERVED_VERSION, Step, Timing};
 use client_contract::bounds::DEVICES_MAX;
 use client_contract::*;
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use support::client::{ACCEPTED, ALREADY, Client, open_with, post as message, protocols, rejected};
 use support::device::*;
@@ -131,6 +131,14 @@ fn authors(devices: &[Device]) -> Vec<(&str, Option<&str>)> {
         .collect()
 }
 
+/// Whether the device that let each in has left since.
+fn orphans(devices: &[Device]) -> Vec<(&str, Option<bool>)> {
+    devices
+        .iter()
+        .map(|d| (d.name.as_str(), d.author_removed))
+        .collect()
+}
+
 /// `maker` lets a device in from its own connection.
 async fn invite(world: &World, maker: &mut Client, name: &str) -> Machine {
     let link = make(maker).await;
@@ -223,7 +231,7 @@ async fn a_link_lets_one_device_in_and_the_device_is_the_client() {
         // It had no other to show a notice.
         noticed: true,
         added_by: None,
-        author_removed: None,
+        author_removed: Some(false),
     };
     assert_eq!(devices(&mut client).await, [expected]);
 
@@ -925,6 +933,198 @@ async fn a_removal_takes_one_device_and_what_it_let_in_passes_to_its_author() {
     assert_eq!(authors(&devices(&mut last).await), [("watch", None)]);
 }
 
+/// The list alone would say that the device it passed to had let it in.
+#[tokio::test]
+async fn every_device_hears_that_the_one_that_let_a_device_in_left() {
+    let mut world = world(|_| {}).await;
+    let addr = world.addr();
+    let laptop = world.let_in("laptop").await;
+    let mut client = laptop.client(addr).await;
+    let phone = invite(&world, &mut client, "phone").await;
+    let mut phones = phone.client(addr).await;
+    let tablet = invite(&world, &mut phones, "tablet").await;
+    let mut tablets = tablet.client(addr).await;
+    let watch = invite(&world, &mut tablets, "watch").await;
+    let nobody_left = [
+        ("laptop", Some(false)),
+        ("phone", Some(false)),
+        ("tablet", Some(false)),
+        ("watch", Some(false)),
+    ];
+    assert_eq!(orphans(&devices(&mut client).await), nobody_left);
+
+    // By the app. The one that removed it and the others are told the same, by the event and by the state, and
+    // so is one that speaks the version before.
+    let mut older = watch.connect(addr).await;
+    let hello = Command::Hello(Hello {
+        contract_version: 4,
+    });
+    assert!(matches!(older.ask(hello).await, Reply::Welcome(_)));
+    assert_eq!(client.ask(remove(&phone.id)).await, removed(&phone.id));
+    let moved = [
+        ("laptop", Some(false)),
+        ("tablet", Some(true)),
+        ("watch", Some(false)),
+    ];
+    for other in [&mut tablets, &mut older] {
+        let mut told = soon(changed(other)).await;
+        while told.len() != 3 {
+            told = soon(changed(other)).await;
+        }
+        assert_eq!(orphans(&told), moved);
+        assert_eq!(orphans(&devices(other).await), moved);
+    }
+    assert_eq!(orphans(&devices(&mut client).await), moved);
+
+    // It is written down.
+    world.stop().await;
+    world.start().await;
+    let addr = world.addr();
+    let mut tablets = tablet.client(addr).await;
+    assert_eq!(orphans(&devices(&mut tablets).await), moved);
+
+    // By the computer's command, and the author's author: the tablet has none left.
+    remove_by_command(&world, &laptop.id).await;
+    let after = devices(&mut tablets).await;
+    assert_eq!(
+        authors(&after),
+        [("tablet", None), ("watch", Some("tablet"))]
+    );
+    assert_eq!(
+        orphans(&after),
+        [("tablet", Some(true)), ("watch", Some(false))]
+    );
+
+    // The one that left comes back, let in by the watch. That does not make it the tablet's author again.
+    let mut watches = watch.client(addr).await;
+    let back = invite(&world, &mut watches, "phone").await;
+    assert_eq!(back.id, phone.id);
+    // And the tablet, let in again while the list has it, stays where it stood.
+    invite(&world, &mut watches, "tablet").await;
+    let after = devices(&mut watches).await;
+    let line = [
+        ("tablet", None),
+        ("watch", Some("tablet")),
+        ("phone", Some("watch")),
+    ];
+    assert_eq!(authors(&after), line);
+    let line = [
+        ("tablet", Some(true)),
+        ("watch", Some(false)),
+        ("phone", Some(false)),
+    ];
+    assert_eq!(orphans(&after), line);
+
+    // One whose author had left is removed and let in by the command: its past is not said of it.
+    assert_eq!(watches.ask(remove(&tablet.id)).await, removed(&tablet.id));
+    world.let_in("tablet").await;
+    let line = [
+        ("watch", Some(true)),
+        ("phone", Some(false)),
+        ("tablet", Some(false)),
+    ];
+    assert_eq!(orphans(&devices(&mut watches).await), line);
+}
+
+/// Both are in the core's queue before it does either.
+#[tokio::test]
+async fn two_removals_at_once_leave_what_one_after_the_other_would() {
+    let world = still_world(|_| {}).await;
+    let addr = world.addr();
+    let laptop = let_in_and_settle(&world, "laptop").await;
+    let mut laptops = laptop.client(addr).await;
+    let phone = invite(&world, &mut laptops, "phone").await;
+    let mut phones = phone.client(addr).await;
+    let tablet = invite(&world, &mut phones, "tablet").await;
+    let mut tablets = tablet.client(addr).await;
+    let watch = invite(&world, &mut tablets, "watch").await;
+    let mut watches = watch.client(addr).await;
+    listed(&world).await;
+
+    // The two in the middle of the line. Whichever goes first, the watch ends under the laptop.
+    world.gate.freeze();
+    let (one, other, ()) = tokio::join!(
+        laptops.ask(remove(&phone.id)),
+        watches.ask(remove(&tablet.id)),
+        async {
+            until_waiting(&world, 1).await;
+            world.gate.thaw();
+        }
+    );
+    assert_eq!((one, other), (removed(&phone.id), removed(&tablet.id)));
+    let after = devices(&mut watches).await;
+    assert_eq!(
+        authors(&after),
+        [("laptop", None), ("watch", Some("laptop"))]
+    );
+    assert_eq!(
+        orphans(&after),
+        [("laptop", Some(false)), ("watch", Some(true))]
+    );
+
+    // Each the other. The first one does it, and what the other had asked goes with it.
+    world.gate.freeze();
+    laptops
+        .send(&support::client::envelope(remove(&watch.id)))
+        .await;
+    until_waiting(&world, 0).await;
+    watches
+        .send(&support::client::envelope(remove(&laptop.id)))
+        .await;
+    until_waiting(&world, 1).await;
+    world.gate.thaw();
+    assert_removed(&mut watches).await;
+    assert_eq!(
+        orphans(&devices(&mut laptops).await),
+        [("laptop", Some(false))]
+    );
+}
+
+/// The device that made the link is removed while another comes in by it.
+#[tokio::test]
+async fn a_removal_beside_an_entry_by_the_link_of_that_device_goes_before_it_or_after_it() {
+    for removal_first in [true, false] {
+        let world = still_world(|_| {}).await;
+        let (addr, socket) = (world.addr(), world.socket());
+        let_in_and_settle(&world, "laptop").await;
+        let phone = let_in_and_settle(&world, "phone").await;
+        let mut phones = phone.client(addr).await;
+        let code = make(&mut phones).await.code.0;
+        listed(&world).await;
+
+        let one = json!({ "order": "remove", "clientId": phone.id });
+        world.gate.freeze();
+        let (told, entered, ()) = tokio::join!(
+            async {
+                if !removal_first {
+                    until_waiting(&world, 0).await;
+                }
+                order(&socket, one).await
+            },
+            async {
+                if removal_first {
+                    until_waiting(&world, 0).await;
+                }
+                pair(addr, &code, "guest").await
+            },
+            async {
+                until_waiting(&world, 1).await;
+                world.gate.thaw();
+            }
+        );
+        assert_eq!(told["told"], "removed");
+        let after = listed(&world).await;
+        if removal_first {
+            assert_refused(&entered, 410, EntryRefusal::LinkExpired);
+            assert_eq!(orphans(&after), [("laptop", Some(false))]);
+        } else {
+            assert_eq!(entered.status, 200);
+            let line = [("laptop", Some(false)), ("guest", Some(true))];
+            assert_eq!(orphans(&after), line);
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_device_removed_between_its_upgrade_and_its_hello_gets_nothing() {
     let world = world(|_| {}).await;
@@ -977,11 +1177,17 @@ async fn no_order_of_links_and_removals_makes_a_loop_or_names_a_device_that_left
     };
     let names = ["ana", "bia", "caio", "davi", "eva", "fabio", "gil"];
     let mut inside: Vec<Machine> = vec![];
+    // Who let each in, until that one leaves.
+    let mut let_in_by: BTreeMap<ClientId, Option<ClientId>> = BTreeMap::new();
+    let mut left_alone: BTreeSet<ClientId> = BTreeSet::new();
     let (mut removals, mut returns, mut depth) = (0, 0, 0);
     for step in 0..250 {
         let name = names[below(names.len())];
         if inside.is_empty() {
-            inside.push(world.let_in(name).await);
+            let first = world.let_in(name).await;
+            left_alone.remove(&first.id);
+            let_in_by.insert(first.id.clone(), None);
+            inside.push(first);
         }
         let by = inside[below(inside.len())].clone();
         let mut maker = by.client(addr).await;
@@ -995,10 +1201,22 @@ async fn no_order_of_links_and_removals_makes_a_loop_or_names_a_device_that_left
             } else {
                 assert_eq!(maker.ask(remove(&gone.id)).await, removed(&gone.id));
             }
+            let_in_by.remove(&gone.id);
+            for (device, by) in &mut let_in_by {
+                if by.as_ref() == Some(&gone.id) {
+                    *by = None;
+                    left_alone.insert(device.clone());
+                }
+            }
             removals += 1;
         } else {
             let device = invite(&world, &mut maker, name).await;
-            returns += usize::from(inside.iter().any(|d| d.id == device.id));
+            let again = inside.iter().any(|d| d.id == device.id);
+            returns += usize::from(again);
+            if !again {
+                left_alone.remove(&device.id);
+                let_in_by.insert(device.id.clone(), Some(by.id.clone()));
+            }
             inside.retain(|d| d.id != device.id);
             inside.push(device);
         }
@@ -1007,6 +1225,12 @@ async fn no_order_of_links_and_removals_makes_a_loop_or_names_a_device_that_left
         let expected: BTreeSet<&str> = inside.iter().map(|d| d.id.0.as_str()).collect();
         assert_eq!(there, expected, "step {step}");
         for device in &devices {
+            let id = &device.client_id;
+            let left = left_alone.contains(id);
+            assert_eq!(device.author_removed, Some(left), "step {step}");
+            if let Some(by) = &let_in_by[id] {
+                assert_eq!(device.added_by.as_ref(), Some(by), "step {step}");
+            }
             let (mut at, mut steps) = (device, 0);
             while let Some(by) = &at.added_by {
                 let author = devices.iter().find(|d| d.client_id == *by);
@@ -1366,6 +1590,8 @@ async fn a_device_unused_for_ninety_days_is_forgotten_and_what_it_let_in_stays()
         authors(&after),
         [("laptop", None), ("reader", Some("laptop"))]
     );
+    let line = [("laptop", Some(false)), ("reader", Some(true))];
+    assert_eq!(orphans(&after), line);
     assert_eq!(client.ask(remove(&desktop.id)).await, ALREADY);
 
     // It says so for a while, and then it is a stranger.

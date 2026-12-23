@@ -419,8 +419,13 @@ fn line(device: &Device, all: &[Device]) -> String {
             shown(d.name.as_str())
         })
     });
+    let moved = match device.author_removed {
+        Some(true) => ", let in by a device that left",
+        // Not known, for a device of an older store.
+        Some(false) | None => "",
+    };
     format!(
-        "{}\n  id {}\n  added {} {way}, under {}\n  last seen {}\n",
+        "{}\n  id {}\n  added {} {way}, under {}{moved}\n  last seen {}\n",
         shown(device.name.as_str()),
         shown(&device.client_id.0),
         device.added_at.0,
@@ -525,6 +530,26 @@ mod tests {
         let all = [device("phone", None), device("tablet", Some("phone"))];
         assert!(line(&all[0], &all).contains("on this computer, under no other device\n"));
         assert!(line(&all[1], &all).contains("on this computer, under phone\n"));
+        // The service says when it has: then the one it stands under did not let it in.
+        let moved = |by| Device {
+            author_removed: Some(true),
+            ..device("watch", by)
+        };
+        for (by, says) in [
+            (Some("phone"), "under phone, let in by a device that left\n"),
+            (
+                None,
+                "under no other device, let in by a device that left\n",
+            ),
+        ] {
+            let said = line(&moved(by), &all);
+            assert!(said.contains(says), "{said}");
+        }
+        let stayed = Device {
+            author_removed: Some(false),
+            ..device("watch", Some("phone"))
+        };
+        assert!(line(&stayed, &all).contains("under phone\n"));
     }
 
     /// The code is what a phone's camera reads, and this computer's own link opens nothing there.
