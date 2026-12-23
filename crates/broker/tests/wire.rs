@@ -12,7 +12,7 @@ use bytes::Bytes;
 use http::Request;
 use http_body_util::{BodyExt, Full};
 use serde_json::{Value, json};
-use support::{BOTH, Client, JSON_ONLY, Lab, LaunchMode, strict_policy};
+use support::{BOTH, Client, HeldLaunches, JSON_ONLY, Lab, LaunchMode, strict_policy};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
@@ -160,8 +160,12 @@ async fn everything_else_gets_one_refusal() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_slow_call_streams_keep_alives_then_its_result() {
+#[test]
+fn a_slow_call_streams_keep_alives_then_its_result() {
+    support::on_a_paused_clock(a_slow_call);
+}
+
+async fn a_slow_call() {
     let timing = Timing {
         call_deadline: Duration::from_secs(5),
         keep_alive: Duration::from_millis(20),
@@ -277,12 +281,11 @@ async fn a_bot_that_hangs_up_on_a_stream_drops_its_call_at_the_next_keep_alive()
     );
 }
 
-/// Sends a launch that waits 300 ms in the engine, answered as JSON, and hangs up 50 ms later,
-/// with `trailing` written after the request. Returns the launch's verdict once it is logged.
-async fn hang_up_on_json(trailing: &str) -> (Verdict, Lab) {
+/// Sends a launch that the engine holds, answered as JSON, and hangs up once it runs there, with
+/// `trailing` written after the request.
+async fn hang_up_on_json(trailing: &str) -> (HeldLaunches, Lab) {
     let mut lab = Lab::new(&strict_policy(1, 2));
-    lab.engine
-        .set_launch(LaunchMode::Slow(Duration::from_millis(300)));
+    let held = lab.engine.hold_launches();
     let socket = lab.exit_socket("green");
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
                        "params": { "name": "thread_launch",
@@ -295,9 +298,20 @@ async fn hang_up_on_json(trailing: &str) -> (Verdict, Lab) {
         body.len()
     );
     stream.write_all(request.as_bytes()).await.expect("write");
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Sooner, the exit may see the hang-up before it reads the call, and then nothing is launched.
+    support::within("the launch runs", async {
+        while lab.engine.launching.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
     drop(stream);
-    let verdict = support::within("the launch is logged", async {
+    (held, lab)
+}
+
+/// The launch's verdict, once it is logged.
+async fn launch_verdict(lab: &Lab) -> Verdict {
+    support::within("the launch is logged", async {
         loop {
             let logged = lab
                 .broker
@@ -311,16 +325,19 @@ async fn hang_up_on_json(trailing: &str) -> (Verdict, Lab) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await;
-    (verdict, lab)
+    .await
 }
 
 /// A bot that hangs up cleanly on a JSON answer: the exit sees the end of its input and drops
 /// the call, so the launch is logged as one that may have happened, and never finishes.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_clean_hang_up_on_a_json_answer_drops_the_launch() {
-    let (verdict, lab) = hang_up_on_json("").await;
-    assert_eq!(verdict, Verdict::Unknown(Reason::Dropped));
+    // Held to the end: only the hang-up ends the launch.
+    let (_held, lab) = hang_up_on_json("").await;
+    assert_eq!(
+        launch_verdict(&lab).await,
+        Verdict::Unknown(Reason::Dropped)
+    );
     assert_eq!(lab.engine.abandoned.load(Ordering::SeqCst), 1);
     assert!(lab.engine.launches().is_empty());
 }
@@ -329,8 +346,12 @@ async fn a_clean_hang_up_on_a_json_answer_drops_the_launch() {
 /// it writes, so the launch runs to its end and is logged as allowed.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hang_up_with_unread_bytes_on_a_json_answer_lets_the_launch_finish() {
-    let (verdict, lab) = hang_up_on_json("X").await;
-    assert_eq!(verdict, Verdict::Allowed);
+    let (held, lab) = hang_up_on_json("X").await;
+    // Time for an exit that does see the hang-up to drop the launch. The wait can only miss that
+    // fault, never fail on a slow machine.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    drop(held);
+    assert_eq!(launch_verdict(&lab).await, Verdict::Allowed);
     assert_eq!(lab.engine.launches().len(), 1);
 }
 
@@ -422,8 +443,12 @@ fn authorized(lab: &Lab, bot: &str, project: &str, prompt: &str) -> Value {
 /// Every refused tool call gets the same status, headers and bytes, whatever the reason, in the
 /// framing the client asked for. A launch the engine failed or did not confirm in time reads as
 /// a refusal too.
-#[tokio::test(flavor = "multi_thread")]
-async fn every_refusal_reads_the_same_in_each_framing() {
+#[test]
+fn every_refusal_reads_the_same_in_each_framing() {
+    support::on_a_paused_clock(every_refusal);
+}
+
+async fn every_refusal() {
     for accept in [JSON_ONLY, BOTH] {
         let timing = Timing {
             call_deadline: Duration::from_millis(300),

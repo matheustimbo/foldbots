@@ -166,18 +166,24 @@ async fn a_stop_early_in_the_start_is_heard_and_leaves_no_socket() {
     println!("{heard} of 60 heard it");
 }
 
-/// The locks this process holds on a file through SQLite, as the kernel lists them.
+/// The locks this process holds on a file through SQLite, as the kernel lists them for each open
+/// descriptor of it. `/proc/locks` lists the whole machine's in several reads, and a lock that comes
+/// or goes elsewhere between two of them hides a line of this file's or shows it twice.
 fn own_locks(path: &std::path::Path) -> usize {
     use std::os::unix::fs::MetadataExt;
-    let inode = std::fs::metadata(path).expect("the file").ino();
-    let (own, file) = (std::process::id().to_string(), format!(":{inode}"));
-    let locks = std::fs::read_to_string("/proc/locks").expect("the kernel's list");
-    locks
-        .lines()
-        .map(|line| line.split_whitespace().collect::<Vec<_>>())
-        .filter(|l| l.get(1) == Some(&"POSIX") && l.get(4) == Some(&&*own))
-        .filter(|l| l.get(5).is_some_and(|on| on.ends_with(&file)))
-        .count()
+    let is = |meta: std::fs::Metadata| (meta.dev(), meta.ino());
+    let file = is(std::fs::metadata(path).expect("the file"));
+    let open = std::fs::read_dir("/proc/self/fd").expect("the kernel's list");
+    open.map(|entry| entry.expect("a descriptor"))
+        // One that another test closed meanwhile is not this file's, which stays open.
+        .filter(|entry| std::fs::metadata(entry.path()).is_ok_and(|meta| is(meta) == file))
+        .map(|entry| {
+            let info = std::path::Path::new("/proc/self/fdinfo").join(entry.file_name());
+            let info = std::fs::read_to_string(info).expect("the descriptor's locks");
+            let locks = info.lines().filter(|line| line.starts_with("lock:"));
+            locks.filter(|line| line.contains(" POSIX ")).count()
+        })
+        .sum()
 }
 
 #[tokio::test]

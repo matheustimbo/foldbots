@@ -2,6 +2,7 @@
 
 use crate::Clock;
 use crate::bots::Bots;
+use crate::called::Called;
 use crate::control;
 use crate::core::{Conn, Core, Job, Lane, OnStep, Shared, Step, busy, reply_frame};
 use crate::courier::{Reports, carry};
@@ -10,6 +11,7 @@ use crate::engine::Engine;
 use crate::entry::{self, Refused};
 use crate::http::{self, Answer, Heard, Route, Stage};
 use crate::limits::{Bucket, Limits, Timing};
+use crate::origin::Address;
 use crate::outbox::{Ending, Next, Outbox, PONGS_MAX};
 use crate::pace::{Pace, Paced};
 use crate::places::{Place, Places};
@@ -19,8 +21,8 @@ use crate::store::{Store, StoreError};
 use crate::web::Web;
 use client_contract::bounds::FRAME_BYTES_MAX;
 use client_contract::{
-    CLIENT_KEY_PREFIX, ClientId, CloseReason, Command, CommandEnvelope, DeviceWay, EntryRefusal,
-    PairAnswer, PairRequest, SUBPROTOCOL, SessionRequest, is_blank,
+    CLIENT_KEY_PREFIX, ClientId, CloseReason, Command, CommandEnvelope, EntryRefusal, PairAnswer,
+    PairRequest, SUBPROTOCOL, SessionRequest, is_blank,
 };
 use futures_util::future::FusedFuture;
 use futures_util::stream::{SplitSink, SplitStream};
@@ -60,6 +62,9 @@ pub struct Options {
     pub listen: SocketAddr,
     /// The web app the service serves. Its page is the only one that may connect.
     pub web: Option<Web>,
+    /// The address other devices call the service by, with Tailscale's proxy before it. Without one only
+    /// this computer's own names are answered.
+    pub address: Option<Address>,
     /// The bots the space is to have, and the only ones the engine hears of. `None` leaves the space
     /// as it is, and serves every bot it has.
     pub bots: Option<Bots>,
@@ -74,6 +79,7 @@ impl Options {
         Self {
             listen,
             web: None,
+            address: None,
             bots: None,
             limits: Limits::default(),
             timing: Timing::default(),
@@ -129,6 +135,7 @@ pub(crate) async fn serve_on<E: Engine>(
     let Options {
         listen,
         web,
+        address,
         bots,
         limits,
         timing,
@@ -141,6 +148,7 @@ pub(crate) async fn serve_on<E: Engine>(
     let core = Core::start(
         store,
         bots.as_ref(),
+        address,
         limits,
         timing,
         on_step as Option<OnStep>,
@@ -287,27 +295,39 @@ impl Door {
     async fn answer(
         self: &Arc<Self>,
         request: Request<Incoming>,
+        place: &Place,
         pass: &Mutex<Option<Pass>>,
         stage: &watch::Sender<Stage>,
     ) -> Response<Answer> {
         let (head, body) = request.into_parts();
-        let host = http::loopback_host(&head.headers);
-        let answer = match host {
-            None => Err((StatusCode::FORBIDDEN, "this host is not the service's")),
-            Some(host) => match http::route(&head, self.web.as_ref()) {
+        let called = Called::judge(&head.headers, self.shared.address.as_ref());
+        // Over a network the rest of a request may be long on its way, and so may a file. A browser asks for
+        // a file with its cookie and no `Origin`, so here the cookie is enough. It opens nothing by that.
+        if let Ok(called @ Called::Outside(_)) = called {
+            let known = |carried: Vec<_>| self.shared.roll.known(&carried);
+            let headers = &head.headers;
+            if let Some(device) = known(entry::cookies(headers, called))
+                .or_else(|| known(entry::carried(headers, called)))
+            {
+                place.keep(device);
+            }
+        }
+        let answer = match called {
+            Err(refused) => Err(refused),
+            Ok(called) => match http::route(&head, self.web.as_ref()) {
                 Route::File(file) => Ok(http::file(file)),
                 Route::Socket => {
                     let mut pass = pass.lock().unwrap_or_else(PoisonError::into_inner);
-                    self.upgrade(&Request::from_parts(head.clone(), ()), host, &mut pass)
+                    self.upgrade(&Request::from_parts(head.clone(), ()), called, &mut pass)
                 }
-                Route::Pair => self.pair(&head.headers, host, body, stage).await,
-                Route::Session => self.session(&head.headers, host, body, stage).await,
+                Route::Pair => self.pair(&head.headers, called, body, stage).await,
+                Route::Session => self.session(&head.headers, called, body, stage).await,
                 Route::NotAllowed(allowed) => Ok(http::not_allowed(allowed)),
                 Route::Unknown => Err((StatusCode::NOT_FOUND, "there is nothing here")),
             },
         };
         let mut answer = answer.unwrap_or_else(|(status, why)| http::refusal(status, why));
-        http::guard(answer.headers_mut(), host);
+        http::guard(answer.headers_mut(), called.ok());
         answer
     }
 
@@ -315,11 +335,11 @@ impl Door {
     async fn pair(
         &self,
         headers: &HeaderMap,
-        host: &str,
+        called: Called<'_>,
         body: Incoming,
         stage: &watch::Sender<Stage>,
     ) -> Result<Response<Answer>, Refused> {
-        let is_page = self.page(headers, host)?;
+        let is_page = self.page(headers, called)?;
         let limits = &self.shared.limits;
         let text = entry::read(body, limits.entry_body).await?;
         stage.send_replace(Stage::Arrived);
@@ -331,8 +351,7 @@ impl Door {
             code: digest(asked.code.0.as_bytes()),
             key: digest(asked.key.0.as_bytes()),
             name: asked.name,
-            // Only a loopback name leads here.
-            way: DeviceWay::ThisComputer,
+            way: called.way(),
         };
         let now = self.clock.moment();
         if let Err(why) = self.shared.roll.admits(&asks.code, &asks.key, now, limits) {
@@ -350,7 +369,7 @@ impl Door {
             return Ok(http::json(StatusCode::OK, &answer(Some(token))));
         }
         let mut answer = http::json(StatusCode::OK, &answer(None));
-        entry::set_cookie(&mut answer, host, &token.0, limits.cookie_life);
+        entry::set_cookie(&mut answer, called, &token.0, limits.cookie_life);
         Ok(answer)
     }
 
@@ -358,11 +377,11 @@ impl Door {
     async fn session(
         &self,
         headers: &HeaderMap,
-        host: &str,
+        called: Called<'_>,
         body: Incoming,
         stage: &watch::Sender<Stage>,
     ) -> Result<Response<Answer>, Refused> {
-        let is_page = self.page(headers, host)?;
+        let is_page = self.page(headers, called)?;
         let limits = &self.shared.limits;
         let text = entry::read(body, limits.entry_body).await?;
         stage.send_replace(Stage::Arrived);
@@ -370,14 +389,14 @@ impl Door {
             return Ok(entry::refuse(EntryRefusal::Invalid));
         };
         let key = digest(key.0.as_bytes());
-        let carried = entry::carried(headers, host);
-        let known = || self.shared.roll.best(&carried, &key);
+        let carried = entry::carried(headers, called);
+        let known = || self.shared.roll.best(&carried, &key, called);
         let device = match known() {
             Ok((device, _)) => device,
             // Another tab of its browser got a new credential since this one left. "Never authorised" would
             // have the page stop. Asked again, the browser brings the new one.
             Err(EntryRefusal::NotPaired)
-                if (self.shared.roll).was_replaced(&carried, &key, self.clock.steady()) =>
+                if (self.shared.roll).was_replaced(&carried, &key, called, self.clock.steady()) =>
             {
                 return Ok(entry::busy());
             }
@@ -391,7 +410,7 @@ impl Door {
             Ok((_, found)) => {
                 let mut answer = http::done();
                 if is_page {
-                    found.renew(&mut answer, host, limits.cookie_life);
+                    found.renew(&mut answer, called, limits.cookie_life);
                 }
                 Ok(answer)
             }
@@ -413,36 +432,35 @@ impl Door {
     }
 
     /// Whether a page sent the request, which only one that may connect does.
-    fn page(&self, headers: &HeaderMap, host: &str) -> Result<bool, Refused> {
+    fn page(&self, headers: &HeaderMap, called: Called<'_>) -> Result<bool, Refused> {
         let mut origins = headers.get_all(header::ORIGIN).iter();
         let Some(origin) = origins.next() else {
             return Ok(false);
         };
         // A page has the origin of whoever served it: the name and the port the browser called.
         // One that calls the service by those same two came from the service.
-        let own = self.web.is_some()
-            && origin.as_bytes().strip_prefix(b"http://") == Some(host.as_bytes());
+        let own = self.web.is_some() && called.is_origin(origin.as_bytes());
         if !own || origins.next().is_some() {
             return Err((StatusCode::FORBIDDEN, "this origin may not connect"));
         }
         Ok(true)
     }
 
-    /// Judges an upgrade request that called the service by its own name, `host`. **This is the door**: a
+    /// Judges an upgrade request that called the service by a name of its own. **This is the door**: a
     /// client gets no further without the credential of a device, and that device is who it is. The order
     /// is the design's, and all of it comes before any place is taken or counted. So a strange page, and
     /// then whoever has no credential, learns nothing of who is connected, and uses nothing up.
     fn upgrade(
         self: &Arc<Self>,
         request: &Request<()>,
-        host: &str,
+        called: Called<'_>,
         pass: &mut Option<Pass>,
     ) -> Result<Response<Answer>, Refused> {
         let not_one = (StatusCode::UPGRADE_REQUIRED, "a WebSocket is opened here");
         let mut upgraded =
             create_response_with_body(request, Answer::empty).map_err(|_| not_one)?;
         let headers = request.headers();
-        self.page(headers, host)?;
+        self.page(headers, called)?;
         let offered = || {
             headers
                 .get_all(header::SEC_WEBSOCKET_PROTOCOL)
@@ -454,7 +472,8 @@ impl Door {
         // The second half of the credential. One that is missing fits none.
         let key = offered().find_map(|protocol| protocol.strip_prefix(CLIENT_KEY_PREFIX));
         let key = digest(key.unwrap_or_default().as_bytes());
-        let device = match self.shared.roll.best(&entry::carried(headers, host), &key) {
+        let carried = entry::carried(headers, called);
+        let device = match self.shared.roll.best(&carried, &key, called) {
             Ok((device, _)) => device,
             Err(why) => return Ok(entry::refuse(why)),
         };
@@ -542,7 +561,11 @@ fn let_kernel_take_all(stream: &TcpStream) {
 }
 
 async fn accept(listener: TcpListener, door: Arc<Door>) {
-    let places = Places::new(door.shared.limits.handshakes);
+    let places = Places::new(
+        door.shared.limits.handshakes,
+        door.shared.limits.handshakes_kept,
+        door.shared.limits.handshakes_kept_per_device,
+    );
     let mut came = 0;
     let mut stopped = door.stopped.clone();
     let mut open = JoinSet::new();
@@ -587,7 +610,7 @@ async fn asked(
     );
     let pass = Mutex::new(None);
     let answer = service_fn(async |request: Request<Incoming>| {
-        let answer = door.answer(request, &pass, &stage).await;
+        let answer = door.answer(request, &place, &pass, &stage).await;
         let is_refusal = answer.status().is_client_error() || answer.status().is_server_error();
         stage.send_replace(if is_refusal {
             Stage::Refused
@@ -611,7 +634,7 @@ async fn asked(
         biased;
         // First, so that a request that is there already is still answered by one that must go.
         served = &mut serving => Some(served),
-        () = place.asked_to_go() => None,
+        () = place.makes_way(&shared.roll) => None,
         () = too_slow(heard, pace, &shared.timing) => None,
         _ = stopped.wait_for(|stop| *stop) => return None,
     };
@@ -652,7 +675,7 @@ async fn asked(
         let timing = &shared.timing;
         tokio::select! {
             () = let_go(&mut stream, REFUSED_READS) => {}
-            () = place.asked_to_go() => {}
+            () = place.makes_way(&shared.roll) => {}
             () = sleep(if given { timing.close_within } else { timing.close_hurried }) => {}
             _ = stopped.wait_for(|stop| *stop) => {}
         }

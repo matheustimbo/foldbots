@@ -45,6 +45,10 @@ async fn still_world(change: impl FnOnce(&mut Limits)) -> World {
     change(&mut limits);
     let timing = Timing {
         tick: HOUR,
+        // No test of this world is about a client that is slow, and on a busy machine each of them is.
+        asks_within: HANG,
+        request_within: HANG,
+        close_hurried: HANG,
         ..Timing::default()
     };
     World::alone(seed(), limits, timing).await
@@ -1266,7 +1270,7 @@ async fn a_session_that_waited_behind_a_pairing_sets_no_old_cookie() {
     };
     let world = World::with_web(limits, timing).await;
     let addr = world.addr();
-    let browser = Browser::let_in(&world, "browser").await;
+    let browser = Browser::let_in(world.addr(), &world.socket(), "browser").await;
     let (_call, code) = Call::pair(&world.socket()).await;
     listed(&world).await;
 
@@ -1299,7 +1303,7 @@ async fn a_session_that_waited_behind_a_pairing_sets_no_old_cookie() {
 async fn a_session_that_comes_with_the_cookie_just_replaced_is_to_be_asked_again() {
     let world = World::with_web(Limits::default(), Timing::default()).await;
     let addr = world.addr();
-    let browser = Browser::let_in(&world, "browser").await;
+    let browser = Browser::let_in(addr, &world.socket(), "browser").await;
     let old = browser.headers();
     let asks = async |key: &str| {
         let answer = session(addr, key, &old).await;

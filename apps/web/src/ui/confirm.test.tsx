@@ -1,4 +1,4 @@
-import { act, cleanup, createEvent, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ANSWER_GUARD_MS } from "../core/client.ts";
@@ -10,13 +10,15 @@ afterEach(() => {
   cleanup();
   fireEvent.blur(window); // a key that is held does not go on into the next test
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 /** The least time between the two presses, in these tests. */
 const LEAST = 150;
 const wait = (ms: number) => act(() => new Promise((done) => setTimeout(done, ms)));
-const later = () => wait(LEAST + 40);
+/** Until a press counts: how long the screen takes to draw is the machine's to say. A test has five seconds: the first wait of one ends before that, and says what did not come. */
+const later = () => waitFor(() => { expect(button().dataset.asking).toBe("ready"); }, { timeout: 4000 });
 
 const done = vi.fn();
 const place = { low: 0 };
@@ -36,6 +38,15 @@ const tree = (of: string, { ms = LEAST, key = "", outer = () => {} } = {}) => (
   </GuardContext>
 );
 const mount = (how?: Parameters<typeof tree>[1]) => ({ user: userEvent.setup(), ...render(tree("a request", how)) });
+/** On a clock that only the test moves: what is about presses too close to each other cannot have a machine that comes between them. */
+const still = () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"] });
+  const advanceTimers = (ms: number) => void vi.advanceTimersByTime(ms);
+  vi.stubGlobal("jest", { advanceTimersByTime: advanceTimers }); // Testing Library waits on a fake clock only when it finds this
+  vi.spyOn(Event.prototype, "timeStamp", "get").mockImplementation(() => performance.now());
+  mount();
+  return { user: userEvent.setup({ advanceTimers }), pass: (ms: number) => act(() => { advanceTimers(ms); }) };
+};
 /** As WebKit does: a button that is pressed gets no focus, and what is around it does, or nothing. */
 const safari = (e: MouseEvent) => {
   const pressed = e.target instanceof Element && e.target.closest("button");
@@ -70,19 +81,22 @@ describe.each(ways)("what cannot be taken back, by %s", (_, press) => {
     await press(user);
     expect(done).toHaveBeenCalledTimes(1);
     expect(asks()).toBe(false);
-    await later();
+    await wait(LEAST + 40);
     await press(user);
     expect(done).toHaveBeenCalledTimes(1);
   });
 
   it("is not done by presses that come one right after another, however many", async () => {
-    const { user } = mount();
+    const { user, pass } = still();
     for (let i = 0; i < 6; i++) {
       await press(user);
-      await wait(LEAST / 3);
+      pass(LEAST / 3);
     }
     expect(done).not.toHaveBeenCalled();
     expect(asks()).toBe(true);
+    pass(LEAST);
+    await press(user);
+    expect(done).toHaveBeenCalledTimes(1);
   });
 
   it("is not done once the control moved, whether or not a frame was drawn since", async () => {
@@ -141,10 +155,11 @@ describe("a press that is not a new one", () => {
     ["a finger", (user: ReturnType<typeof userEvent.setup>) => user.pointer({ keys: "[MouseLeft>]", target: button() }), (user: ReturnType<typeof userEvent.setup>) => user.pointer({ keys: "[/MouseLeft]", target: button() })],
     ["Space", (user: ReturnType<typeof userEvent.setup>) => user.keyboard("[Space>]"), (user: ReturnType<typeof userEvent.setup>) => user.keyboard("[/Space]")],
   ])("%s that went down too soon and came up later does not confirm", async (_, down, up) => {
-    const { user } = mount();
+    const { user, pass } = still();
     await user.click(button());
     await down(user);
-    await later();
+    pass(LEAST * 2);
+    expect(button().dataset.asking).toBe("ready");
     await up(user);
     expect(done).not.toHaveBeenCalled();
   });

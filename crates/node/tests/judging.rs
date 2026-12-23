@@ -55,12 +55,7 @@ async fn judging_holds_no_thread_that_serves_connections() {
         }
     });
     let start = Instant::now();
-    let answer = within_for(
-        "a large body judged",
-        Duration::from_secs(60),
-        send(exit.socket(), post("/v1/messages", heavy(8 << 20))),
-    )
-    .await;
+    let answer = send_large(exit.socket(), post("/v1/messages", heavy(8 << 20))).await;
     let call = start.elapsed();
     ticking.store(false, std::sync::atomic::Ordering::Relaxed);
     let longest = ticker.await.expect("ticker");

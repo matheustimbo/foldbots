@@ -1,6 +1,7 @@
 //! Contract tests: what real T3 Code servers answer, once per binary in `T3_BINS`.
 //! Run them with `mise run contract`.
 
+mod owner;
 mod support;
 
 use std::collections::BTreeMap;
@@ -1835,3 +1836,6 @@ mod login;
 
 #[path = "contract/turn.rs"]
 mod turn;
+
+#[path = "contract/talk.rs"]
+mod talk;

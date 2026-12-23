@@ -50,6 +50,19 @@ impl Install {
             .expect("written");
     }
 
+    /// Puts a page where the configuration can name it as `web`.
+    pub fn lay_web(&self) -> PathBuf {
+        let web = self.0.path().join("web");
+        std::fs::create_dir(&web).expect("made");
+        let page = web.join("index.html");
+        std::fs::write(&page, "<html></html>").expect("written");
+        for (path, mode) in [(&web, 0o755), (&page, 0o644)] {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(path, mode).expect("chmod");
+        }
+        web
+    }
+
     pub fn command(&self, args: &[&str]) -> Command {
         command(&self.config(), args)
     }

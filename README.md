@@ -23,7 +23,7 @@ T3 Code runs the agents and keeps the original conversations. This project does 
 
 | Path | What it holds |
 |---|---|
-| `crates/t3-adapter` | Client for the T3 Code orchestration API, with contract tests against real T3 Code binaries |
+| `crates/t3-adapter` | Client for the T3 Code orchestration API, with contract tests against real T3 Code binaries. It holds the two programs that name T3 Code: `foldbots-node`, the node service, and `foldbots-server`, the central service whose bots answer through T3 Code |
 | `crates/jail` | The sandbox on Linux: bubblewrap's command line for a bot's provider, the entry program inside it, and a hostile probe that tests both |
 | `crates/broker` | The broker: checks each tool call a bot makes against the node's policy before the engine sees it |
 | `crates/client-contract` | The wire contract between the service and its clients, in Rust. See its [README](crates/client-contract/README.md) |
