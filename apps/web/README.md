@@ -12,8 +12,8 @@ mise run web-capture /abs/out/dir # the visual check in headless Chromium (defau
 
 | Path | What it holds |
 |---|---|
-| `src/core/` | The client core, free of React, on version 6 of the client contract, and shows nothing of what version 6 adds yet. It also works with a service on version 3, 4 or 5, and with one on version 2, which says less (below). `model.ts` is the pure state: it takes each command sent and each frame received, and replays `crates/client-contract/sequences/`, but for those of an update, to their recorded ends. `client.ts` connects, sends, and reads again: hello, the state, then the events, with a bounded number of reads after a loss. It gives up a service that says nothing within the contract's bound. `entry.ts` is how this device gets in: it reads the link out of the address, asks the service's door, and judges what it answers. `bots.ts` is the draft of a bot, what is wrong with it and the command it becomes, `folders.ts` the folders of the service's computer, and `notices.ts` those that tell of a bot in a folder of the owner's. `devices.ts` orders the owner's devices, notes one before it leaves, and says what kind of device a name names. `qr.ts` draws the code of a link. `transport.ts` is the seam: the text of one frame at a time. `socket.ts` is the transport to a real service, `address.ts` where that service is, `key.ts` who this client is to it |
-| `src/ui/` | The screens. `App.tsx` is the shell and the layout of each width, `Home.tsx` the list in its groups (`groups.ts`), `Conversation.tsx` the log and the field, `Letter.tsx` what a bot needs of the owner, `Panel.tsx` the third column, `EmptySide.tsx` what stands beside the list with nothing open. `Settings.tsx`, `Devices.tsx` and `AddDevice.tsx` are the fifth place, and `EntryPage.tsx` the door of a device that is not in: all but the first are made of the cards in `Card.tsx`. `NewBot.tsx` makes a bot, with `GuidedBot.tsx` for the first and `QuickBot.tsx` for the next, and `BotFace.tsx` and `BotFolder.tsx` are the pages that both open. `FirstBot.tsx` is the home with no bot and a conversation with nothing in it, `CreateMenu.tsx` what the plus button opens, `Notices.tsx` the strip over the list, for a device that came in or a bot in a folder, and `NotMine.tsx` what to do when it was not the owner. `route.ts` is where the page is, in the address. `removing.ts` is the removal of a device in two presses, and `left.ts` counts a time down. `memory.ts` is what the page remembers while it is open. `draft.ts` is the text in the field and where it goes. `seen.ts` knows whether the whole of a request was on screen, `device.ts` is the name this device gives itself, `fonts.ts` holds its text back until its fonts are here, `confirming.ts` is the rule for what cannot be taken back, and `Confirm.tsx` the button that follows it. `still.ts` is the rule for one tap that cannot be taken back. `lock.ts` is the second in which no letter answers, and `scroll.ts` tells the owner's scroll from the app's. A bot's face is a Foldie from `packages/foldies`: `face.ts` turns the contract's look and activity into it, `reactions.ts` holds what its faces react to. `RequestDetail.tsx` and `Questions.tsx` show the whole of a request, by kind. `words.ts` has a sentence for each activity, refusal, way a request ends and reason a message stopped, and the question of each kind of request. `text.tsx` holds what makes chosen text safe to show: cleaned names, bidi isolation, wrapping, and characters written out |
+| `src/core/` | The client core, free of React, on version 6 of the client contract. It also works with a service on version 3, 4 or 5, and with one on version 2, which says less (below). `model.ts` is the pure state: it takes each command sent and each frame received, and replays `crates/client-contract/sequences/` to their recorded ends. `client.ts` connects, sends, and reads again: hello, the state, then the events, with a bounded number of reads after a loss. It gives up a service that says nothing within the contract's bound. `entry.ts` is how this device gets in: it reads the link out of the address, asks the service's door, and judges what it answers. `bots.ts` is the draft of a bot, what is wrong with it and the command it becomes, `folders.ts` the folders of the service's computer, and `notices.ts` those that tell of a bot in a folder of the owner's. `devices.ts` orders the owner's devices, notes one before it leaves, and says what kind of device a name names. `update.ts` is what is known of an update, and the one place that reads what the contract says of it. `qr.ts` draws the code of a link. `transport.ts` is the seam: the text of one frame at a time. `socket.ts` is the transport to a real service, `address.ts` where that service is, `key.ts` who this client is to it |
+| `src/ui/` | The screens. `App.tsx` is the shell and the layout of each width, `Home.tsx` the list in its groups (`groups.ts`), `Conversation.tsx` the log and the field, `Letter.tsx` what a bot needs of the owner, `Panel.tsx` the third column, `EmptySide.tsx` what stands beside the list with nothing open. `Settings.tsx`, `Devices.tsx` and `AddDevice.tsx` are the fifth place, and `EntryPage.tsx` the door of a device that is not in: all but the first are made of the cards in `Card.tsx`. `Update.tsx` is the page of updates, `Band.tsx` what is over everything while the version changes, `new-page.ts` how the page loads itself again after, and `update-news.ts` what is said in passing. `NewBot.tsx` makes a bot, with `GuidedBot.tsx` for the first and `QuickBot.tsx` for the next, and `BotFace.tsx` and `BotFolder.tsx` are the pages that both open. `FirstBot.tsx` is the home with no bot and a conversation with nothing in it, `CreateMenu.tsx` what the plus button opens, `Notices.tsx` the strip over the list, for a device that came in or a bot in a folder, and `NotMine.tsx` what to do when it was not the owner. `route.ts` is where the page is, in the address. `removing.ts` is the removal of a device in two presses, `arming.ts` the same rule for a button that is there once, and `left.ts` counts a time down. `memory.ts` is what the page remembers while it is open. `draft.ts` is the text in the field and where it goes. `seen.ts` knows whether the whole of a request was on screen, `device.ts` is the name this device gives itself, `fonts.ts` holds its text back until its fonts are here, `confirming.ts` is the rule for what cannot be taken back, and `Confirm.tsx` the button that follows it. `still.ts` is the rule for one tap that cannot be taken back. `lock.ts` is the second in which no letter answers, and `scroll.ts` tells the owner's scroll from the app's. A bot's face is a Foldie from `packages/foldies`: `face.ts` turns the contract's look and activity into it, `reactions.ts` holds what its faces react to. `RequestDetail.tsx` and `Questions.tsx` show the whole of a request, by kind. `words.ts` has a sentence for each activity, refusal, way a request ends and reason a message stopped, and the question of each kind of request. `text.tsx` holds what makes chosen text safe to show: cleaned names, bidi isolation, wrapping, and characters written out |
 | `src/i18n/` | Every string, in one catalogue per language |
 | `src/theme/` | `tokens.css` is generated from `design/tokens.json` by `design/tokens2css.mjs`, with the bots' colours from `packages/foldies/data/geometry.json`: do not edit it. `app.css` is the layout. `theme.ts` follows the device and keeps which dark the owner chose |
 | `mock/` | The in-memory service, its door (`door.ts`) and its scenarios, behind the same seams and the same decoders as the socket, and a WebSocket server in Node (`socket-server.mjs`) for the tests that need a real one. Tests and `--mode mock` only: a production build fails when a module of it ships (`vite.config.ts`), and `scripts/check-bundle.mjs` fails on any of its strings in the build |
@@ -34,6 +34,9 @@ devices (`one`, `four`, `twelve`, `deep`, `new`, `threeNew`), `?this=<key>` whic
 `?abilities=<one>,<another>` what it does of version 5. `?placed=<1 to 3>` has bots that another device put in folders of the owner's,
 `?moved=<1 or 2>` the first of them in as many more, `?filled=<bots|conversations>` as many as there can be, and `?long`
 the longest names. `scripts/making.mjs` has the address of each state of the design of making a bot.
+`?update=<name>` is what a service on version 6 says of updates (`updateNames` in `mock/update.ts`), and `&pace=<ms>` how long
+each part of one takes: `?update=offer&pace=4000` is a whole update, in which the page does load itself again. Without a pace,
+`window.mock.service.updater` moves it on. `scripts/updating.mjs` has the address of each state of its design.
 
 ## Layout and themes
 
@@ -197,8 +200,40 @@ of all is made one question at a time. From the second on one page has every fie
 - **A bot in a folder of the owner's is told on every other device**, one bot at a time or all those of one device together, until
   the owner dismisses it on a device that did not put it there. "Não fui eu" opens what to do. A bot that was put in more
   than one folder offers to show the others. These notices and those of devices that came in are one queue:
-  the devices first, then the folders, and last what this device cannot dismiss.
+  the devices first, with those of an update by the hour of each, then the folders, and last what this device cannot dismiss.
 - **A service older than version 5** makes no bot: the plus button stays as it was, the addresses of these pages lead home, and an empty space reads as it did.
+
+## Updating FoldBots
+
+"Atualização" is a row of the settings, between "Aparelhos" and "Aparência", and a page at `#/ajustes/atualizacao`. It is there when
+the service is on version 6 and says that it updates (`updates`). Without that there is no row, the address leads to the
+settings, and nothing is looked for. No command of version 6 goes to an older service. A notice that an update left is shown without the ability too, as the contract has it.
+
+- **The app looks when the page opens, once a minute at most**, and never by itself after. The page does not look while it has
+  to say how the owner's own update ended, or right after it came back on a new version: the answer would take that away unread.
+- **Two presses on the same button begin it**, as in a removal, the second at least half a second after the question was on
+  screen. Another version that comes out between the two takes the question back. A start whose answer was lost goes again with the
+  same id, for a minute. Later than that it does not: bots would stop when nobody looks any more.
+- **While the version changes** a band is over whatever is open, in place of "Sem conexão. Tentando de novo…", and only when the
+  last thing the service said was that it changes. The owner reads and writes on. What they send stays in the field. After twelve minutes the band says what to run at the computer.
+- **The page loads itself again** when the service is back on another version than the one the page came with: by itself
+  when nothing is lost, and else once the owner sent it. A message counts as sent when the service took it. "Recarregar" asks first, unless all was copied.
+  This tab keeps in `sessionStorage` (`foldbots.updated`) that it did, to say so once.
+- **The other devices are told who began it**, in the queue of the notices, by the hour of each. The device that began it sees no
+  notice of its own. It keeps the offer it began in `localStorage` (`foldbots.startedUpdate`), and says on any page when that update failed.
+
+### What changed, for the owner
+
+`changes.pt-BR.json` holds what the owner notices from one version to the next. Whoever changes something that the owner sees adds
+one sentence at the end, in the same change. Nothing in the app reads it: the updater takes from the new version the entries whose `id` the
+running version does not have.
+
+```json
+[{ "id": "aparelhos", "text": "Em Ajustes, Aparelhos mostra quem pode abrir o FoldBots." }]
+```
+
+The oldest comes first. An `id` is of small letters, digits and hyphens, belongs to one entry, and never changes. A `text` is one or two plain sentences in the owner's
+language, of 200 characters at most, with no markup. An entry is never taken out. `src/core/changes.test.ts` checks the format. A change the owner does not notice adds nothing.
 
 ## The service's address
 

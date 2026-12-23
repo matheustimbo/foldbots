@@ -1,0 +1,7 @@
+[
+  { "id": "temas", "text": "O FoldBots segue o claro ou o escuro do aparelho. Em Ajustes, Aparência deixa trocar o escuro por um azul." },
+  { "id": "celular-pelo-nome", "text": "O celular abre o FoldBots pelo nome do computador, de qualquer lugar da sua rede." },
+  { "id": "bot-de-verdade", "text": "O FoldBots funciona com um bot de verdade, que trabalha em uma pasta do seu computador." },
+  { "id": "aparelhos", "text": "Em Ajustes, Aparelhos mostra quem pode abrir o FoldBots. Ali você adiciona um aparelho com um código e remove o que não usa mais." },
+  { "id": "aviso-de-aparelho", "text": "Quando um aparelho novo entra, os outros avisam, e você diz se foi você." }
+]
