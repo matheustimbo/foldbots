@@ -41,7 +41,8 @@ fn worked() -> Duration {
 /// While an exit judges a large body, a task on the same single-threaded runtime still runs:
 /// the judge works on the blocking pool, not on the thread that serves connections. How long the
 /// task was kept from running is counted in the work the process did meanwhile, so a judge that
-/// holds the thread shows, on it or on another it waits for, and a busy machine does not.
+/// holds the thread shows, on it or on another it waits for, and a busy machine shows far less.
+/// What it does not see: a thread held by something that takes no CPU time, such as a sleep.
 #[tokio::test]
 async fn judging_holds_no_thread_that_serves_connections() {
     let lab = Lab::new();

@@ -247,6 +247,8 @@ fn a_pack_another_import_is_moving_in_is_waited_for() {
     let (_dir, objects) = objects();
     let pack = objects.join("pack");
     let mut staging = Staging::new(&objects, Shared::Umask).expect("staging");
+    // What an import waits when no test says otherwise: the rest of this test writes over it.
+    assert_eq!(staging.another_import, Duration::from_secs(2));
     // Another import of the same objects moved its `.pack` and `.rev` in; its `.idx` follows.
     for ext in ["pack", "rev"] {
         std::fs::write(pack.join(format!("pack-ee.{ext}")), "theirs").expect("write");
