@@ -10,7 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::T3Error;
-use crate::ids::{QuestionId, RuntimeRequestId, ThreadId};
+use crate::ids::{QuestionId, RunId, RuntimeRequestId, ThreadId};
 use crate::model::open_enum;
 use crate::rpc::{DismissRequest, Reply, RespondToRequest};
 use crate::turn::NativeRef;
@@ -181,6 +181,7 @@ pub struct PendingRequest {
     created_at: CreatedAt,
     response_capability: ResponseCapability,
     native_id: Option<String>,
+    run_id: Option<RunId>,
     ask: Ask,
 }
 
@@ -189,6 +190,12 @@ pub struct PendingRequest {
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
 pub(crate) struct CreatedAt(String);
+
+impl CreatedAt {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 impl std::fmt::Debug for CreatedAt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -252,6 +259,12 @@ impl PendingRequest {
 
     pub fn ask(&self) -> &Ask {
         &self.ask
+    }
+
+    /// The run that asks, as the request's own item names it. `None` while the request is
+    /// [`Ask::Unread`].
+    pub fn run_id(&self) -> Option<&RunId> {
+        self.run_id.as_ref()
     }
 
     /// The provider's own id for what it asks about: its use of a tool, for one.
@@ -582,6 +595,35 @@ impl PendingRequest {
     ) -> Result<RespondToRequest, AnswerError> {
         self.answerable()?;
         self.offered(&ApprovalDecision::Decline)?;
+        let feedback = feedback.into();
+        if feedback.trim().is_empty() {
+            return Err(AnswerError::BlankFeedback);
+        }
+        Ok(RespondToRequest::new(
+            self,
+            Reply::Decision {
+                decision: ApprovalDecision::Decline,
+                feedback: Some(FreeText(feedback)),
+            },
+        ))
+    }
+
+    /// Declines a request the adapter does not read ([`Ask::Unread`]), with a message for the agent:
+    /// the one answer that needs no knowledge of what is asked. T3 Code takes it from a provider that
+    /// supports feedback, and the adapter refuses the rest first. A question takes no decision.
+    pub fn decline_unread(
+        &self,
+        feedback: impl Into<String>,
+    ) -> Result<RespondToRequest, AnswerError> {
+        let takes_feedback = ResponseCapability::Live {
+            supports_feedback: true,
+        };
+        if self.ask != Ask::Unread
+            || self.kind == RequestKind::UserInput
+            || self.response_capability != takes_feedback
+        {
+            return Err(AnswerError::WrongAsk);
+        }
         let feedback = feedback.into();
         if feedback.trim().is_empty() {
             return Err(AnswerError::BlankFeedback);
@@ -933,7 +975,27 @@ pub enum GivenAnswer {
     Answers(BTreeMap<QuestionId, Vec<FreeText>>),
 }
 
+/// A request that no longer waits.
+#[derive(Clone, Debug)]
+pub(crate) struct EndedRequest {
+    pub id: RuntimeRequestId,
+    pub kind: RequestKind,
+    pub status: RequestStatus,
+    pub created_at: CreatedAt,
+    pub answer: Option<GivenAnswer>,
+}
+
 impl RequestRecord {
+    pub(crate) fn ended(&self) -> Option<EndedRequest> {
+        (self.status != RequestStatus::Pending).then(|| EndedRequest {
+            id: self.id.clone(),
+            kind: self.kind.clone(),
+            status: self.status.clone(),
+            created_at: self.created_at.clone(),
+            answer: self.given(),
+        })
+    }
+
     /// The answer that resolved the request. `None` for one that ended without an answer, or
     /// where T3 Code does not say which.
     pub(crate) fn given(&self) -> Option<GivenAnswer> {
@@ -960,6 +1022,8 @@ pub(crate) enum TurnItem {
         id: String,
         thread_id: ThreadId,
         #[serde(default)]
+        run_id: Option<RunId>,
+        #[serde(default)]
         node_id: Option<String>,
         #[serde(default)]
         status: ItemStatus,
@@ -981,6 +1045,8 @@ pub(crate) enum TurnItem {
     Questions {
         id: String,
         thread_id: ThreadId,
+        #[serde(default)]
+        run_id: Option<RunId>,
         #[serde(default)]
         node_id: Option<String>,
         #[serde(default)]
@@ -1032,22 +1098,26 @@ pub(crate) fn pending(
     one_per_id(records)
         .iter()
         .filter(|record| record.status == RequestStatus::Pending)
-        .map(|record| PendingRequest {
-            id: record.id.clone(),
-            thread_id: thread_id.clone(),
-            kind: record.kind.clone(),
-            created_at: record.created_at.clone(),
-            response_capability: record.response_capability.clone(),
-            native_id: record
-                .native_request_ref
-                .as_ref()
-                .and_then(|native| native.native_id.clone()),
-            ask: items
+        .map(|record| {
+            let asked = items
                 .iter()
                 .rev()
                 .filter(|item| item.thread_id() == Some(thread_id))
-                .find_map(|item| item.ask_for(record))
-                .unwrap_or(Ask::Unread),
+                .find_map(|item| Some((item.ask_for(record)?, item.run_id())));
+            let (ask, run_id) = asked.unwrap_or((Ask::Unread, None));
+            PendingRequest {
+                id: record.id.clone(),
+                thread_id: thread_id.clone(),
+                kind: record.kind.clone(),
+                created_at: record.created_at.clone(),
+                response_capability: record.response_capability.clone(),
+                native_id: record
+                    .native_request_ref
+                    .as_ref()
+                    .and_then(|native| native.native_id.clone()),
+                run_id: run_id.cloned(),
+                ask,
+            }
         })
         .collect()
 }
@@ -1057,6 +1127,24 @@ impl TurnItem {
     pub(crate) fn thread_id(&self) -> Option<&ThreadId> {
         match self {
             Self::Approval { thread_id, .. } | Self::Questions { thread_id, .. } => Some(thread_id),
+            Self::Other => None,
+        }
+    }
+
+    /// The run the item names, if it asks for a request.
+    fn run_id(&self) -> Option<&RunId> {
+        match self {
+            Self::Approval { run_id, .. } | Self::Questions { run_id, .. } => run_id.as_ref(),
+            Self::Other => None,
+        }
+    }
+
+    /// The request the item asks for, and the turn that asks.
+    pub(crate) fn asked_in(&self) -> Option<(&RuntimeRequestId, &RunId)> {
+        match self {
+            Self::Approval { request_id, .. } | Self::Questions { request_id, .. } => {
+                Some((request_id, self.run_id()?))
+            }
             Self::Other => None,
         }
     }
@@ -1189,6 +1277,7 @@ mod tests {
             "type": "approval_request",
             "id": format!("turn-item:approval:{request}"),
             "threadId": THREAD,
+            "runId": "run-1",
             "requestId": request,
             "requestKind": "command",
             "prompt": "printf lab\ncwd /tmp/lab",
@@ -1271,6 +1360,7 @@ mod tests {
                     supports_feedback: false
                 },
                 native_id: Some("lab-item-1".into()),
+                run_id: Some(RunId::new("run-1")),
                 ask: Ask::Approval(Approval {
                     prompt: Some("printf lab\ncwd /tmp/lab".into()),
                     reason: Some("The lab asks to run a command.".into()),
@@ -1510,6 +1600,37 @@ mod tests {
             vec![record(REQUEST, "command", "pending")],
             vec![approval_item(REQUEST)],
         ))
+    }
+
+    /// It says nothing of what is asked, so it is the one answer to a request that does not read.
+    #[test]
+    fn only_a_request_that_does_not_read_is_declined_unread() {
+        let live = |kind: &str, feedback: bool| {
+            let mut record = record(REQUEST, kind, "pending");
+            record["responseCapability"]["supportsFeedback"] = json!(feedback);
+            record
+        };
+        for kind in ["command", "a_new_kind"] {
+            let unread = one(projection(vec![live(kind, true)], vec![]));
+            assert_eq!(unread.run_id(), None);
+            let sent = unread.decline_unread("why").expect("declined");
+            let sent = serde_json::to_value(sent).expect("json");
+            assert_eq!(sent["decision"], "decline");
+            assert_eq!(sent["feedback"], "why");
+            let blank = unread.decline_unread(" ").err();
+            assert_eq!(blank, Some(AnswerError::BlankFeedback));
+        }
+        let read = one(projection(
+            vec![live("command", true)],
+            vec![approval_item(REQUEST)],
+        ));
+        assert_eq!(read.run_id(), Some(&RunId::new("run-1")));
+        let no_feedback = one(projection(vec![live("command", false)], vec![]));
+        let question = one(projection(vec![live("user_input", true)], vec![]));
+        for other in [read, no_feedback, question] {
+            let refused = other.decline_unread("why").err();
+            assert_eq!(refused, Some(AnswerError::WrongAsk));
+        }
     }
 
     fn questions(multi_select: bool, allow_custom_answer: bool) -> PendingRequest {
