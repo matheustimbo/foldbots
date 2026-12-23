@@ -63,7 +63,7 @@ note_source() {
   mkdir -p "$updates"
   address="$(known address)" branch="$(known branch)"
   [ -n "$address" ] ||
-    address="$(address_of "${FOLDBOTS_TEST_SOURCE:-$(plain_git -C "$root" config --get remote.origin.url || true)}")"
+    address="$(address_of "${FOLDBOTS_TEST_SOURCE:-$(read_git "$root" config --get remote.origin.url || true)}")"
   write "$updates/from" <<END
 address=$address
 branch=${branch:-main}
@@ -77,6 +77,20 @@ END
   else
     say "\`update\` has no address to get newer versions from. Write one that begins with https:// after \"address=\" in $updates/from"
   fi
+}
+
+# Whether $1 is a mise that runs. It is asked with nothing of the owner's.
+is_mise() {
+  [ -x "$1" ] && env -i PATH=/usr/bin:/bin HOME="$updates/home" timeout 60 "$1" --version </dev/null >/dev/null 2>&1
+}
+
+# The mise that was written down may have moved since, or was a wrong one. Then the one on PATH takes its place.
+find_mise() {
+  local now rest
+  ! is_mise "$(known mise)" || return 0
+  now="$(type -P mise)" && is_mise "$now" || return 0
+  rest="$(grep -v '^mise=' "$updates/from")"
+  printf '%s\nmise=%s\n' "$rest" "$now" | write "$updates/from"
 }
 
 dated() { say "$(fact date)${1:+ (${1:0:7})}"; }
@@ -123,16 +137,17 @@ of_version() {
   local script="$1" mise tools
   shift
   mise="$(known mise)" tools="$(known tools)"
-  # HOME is an empty folder of this test, so no settings of the owner's reach a build. The tools are the
-  # owner's: they are what `setup` builds with. mise trusts the settings of this one folder, for this one
-  # run, and what it writes down it writes here.
+  # HOME is an empty folder of this test, so a build finds no settings of the owner's there, and mise has a
+  # settings folder of its own. The tools are the owner's: they are what `setup` builds with. With them comes
+  # what is in the owner's Cargo folder, its `config.toml` too: that one does count in a build. mise trusts
+  # the settings of this one folder, for this one run, and what it writes down it writes here.
   exec env -i "$BUILD" FOLDBOTS_TEST="$folder" FOLDBOTS_TEST_HOME="$(known home)" FOLDBOTS_TEST_UPSTREAM="$(known upstream)" \
     ${FOLDBOTS_TEST_HOLD:+FOLDBOTS_TEST_HOLD="$FOLDBOTS_TEST_HOLD"} \
     HOME="$updates/home" PATH="${mise:+$(dirname -- "$mise"):}/usr/bin:/bin" LANG=C.UTF-8 \
     CARGO_HOME="$tools/.cargo" RUSTUP_HOME="$tools/.rustup" CARGO_TARGET_DIR="$updates/target" \
     GIT_CONFIG_NOSYSTEM=1 MISE_DATA_DIR="$tools/.local/share/mise" MISE_CONFIG_DIR="$updates/mise/config" \
     MISE_STATE_DIR="$updates/mise/state" MISE_CACHE_DIR="$updates/mise/cache" \
-    MISE_CEILING_PATHS="$updates" MISE_TRUSTED_CONFIG_PATHS="$source" \
+    GIT_CEILING_DIRECTORIES="$updates" MISE_CEILING_PATHS="$updates" MISE_TRUSTED_CONFIG_PATHS="$source" \
     "$BASH" "$script" "$@"
 }
 
@@ -158,6 +173,10 @@ version_start() {
   trap 'cut_short 130' INT TERM HUP PIPE
   trap 'cut_short "$?"' EXIT
   start_pieces
+  # Its page's service said that it listens. One that cannot go on, such as over data it does not take, ends
+  # right after, and that is a start that failed.
+  sleep 1
+  still_up engine node server
   rm -f -- "$updates/trial"
   trap - INT TERM HUP PIPE EXIT
 }
@@ -210,7 +229,7 @@ NEXT_BUILD=1500
 
 # git in the clone, by https alone, but for a repository on this computer that a test names.
 in_source() {
-  plain_git -C "$source" -c core.hooksPath=/dev/null -c credential.helper= -c protocol.allow=never \
+  write_git "$source" -c core.hooksPath=/dev/null -c credential.helper= -c protocol.allow=never \
     -c protocol.https.allow=always -c protocol.file.allow=always -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 "$@"
 }
 
@@ -219,11 +238,17 @@ fetch() {
   # A git that was killed leaves its locks, and none is at work: this script has the test's lock.
   [ ! -d "$source/.git" ] || find "$source/.git" -name '*.lock' -type f -delete
   if ! in_source rev-parse --git-dir >/dev/null 2>&1; then
-    rm -rf -- "${updates:?}/source"
-    mkdir "$source"
-    in_source init -q
+    drop_source
+    plain_git init -q -- "$source"
   fi
   in_source fetch -q --no-tags --no-write-fetch-head -- "$address" "+refs/heads/$branch:refs/remotes/new"
+}
+
+# In one step, so that what a death in the middle leaves is not taken for a clone.
+drop_source() {
+  rm -rf -- "${updates:?}/source.old"
+  [ ! -e "$source" ] || mv -T -- "$source" "$updates/source.old"
+  rm -rf -- "${updates:?}/source.old"
 }
 
 nothing_changed() { fail "$1 Nothing changed: everything goes on as it was."; }
@@ -243,18 +268,9 @@ called_off() {
   trap '' INT TERM HUP PIPE
   [ -z "$child" ] || kill -TERM -- "-$child" 2>/dev/null || true
   end_builds
-  # shellcheck disable=SC2046 # Numbers.
-  prune $(kept)
+  drop_halves
   say "The update was ended before it changed anything. Everything goes on as it was."
   exit 130
-}
-
-# The version that runs and the one from before it, if that is still there.
-kept() {
-  local before
-  before="$(fact before)"
-  say "$version"
-  if [ -n "$before" ] && is_whole "$before"; then say "$before"; fi
 }
 
 at_work() { grep -qazxF -e "HOME=$folder/bots/$BOT/state" /proc/[0-9]*/environ 2>/dev/null; }
@@ -277,9 +293,9 @@ update() {
   address="$(known address)" branch="$(known branch)"
   [[ "$address" =~ ^(https:/)?/[^[:cntrl:]]+$ ]] ||
     fail "There is no address to get a newer version from. Write one that begins with https:// after \"address=\" in $updates/from. Nothing changed."
-  # What an update that was killed left.
-  # shellcheck disable=SC2046 # Numbers.
-  prune $(kept)
+  # A whole version stays until this update is done, and `change` deletes it: one that `back` left has all
+  # that was said in it.
+  drop_halves
   trap called_off INT TERM
 
   say "Looking for a newer version..."
@@ -299,7 +315,7 @@ update() {
   # Forward only. What runs may not even be in there: it was set up from work that was never published, or
   # the history was written again.
   [ -z "$running" ] || in_source merge-base --is-ancestor "$running" "$commit" 2>>"$log" ||
-    nothing_changed "The version at $address, of $date (${commit:0:7}), does not come after the one that runs, ${running:0:7}. Either this test was set up from work that is not there, or the history there was written again. If you do not know why, look before you go on. To take what is in this folder instead: $ME stop, then setup and start."
+    nothing_changed "The version at $address, of $date (${commit:0:7}), does not come after the one that runs, ${running:0:7}. Either this test was set up from work that is not there, or the history there was written again. If you do not know why, look before you go on."
   in_source cat-file -e "$commit:scripts/first-bot-update.sh" 2>>"$log" ||
     nothing_changed "The version at $address, of $date (${commit:0:7}), is from before \`update\` was there."
   room="$(lacks_room)"
@@ -321,14 +337,14 @@ update() {
   say "Preparing the new version. If you close this, it goes on. To end it: Ctrl-C, or $ME stop"
   heed check_out "$commit" || {
     # A clone that a power cut broke would fail for ever.
-    rm -rf -- "${updates:?}/source"
+    drop_source
     nothing_changed "The files of the new version could not be written. Run it once more: $ME update. Why is in $log."
   }
   new="$(next_version)" || exit 1
+  find_mise
   heed prepare "$new" || code=$?
   if [ "$code" != 0 ] || ! is_whole "$new"; then
-    # shellcheck disable=SC2046 # Numbers.
-    prune $(kept)
+    drop_halves
     [ "$code" != 3 ] || nothing_changed "The new version needs an answer that only setup asks. Take it by hand: git pull, and then $ME stop, setup and start."
     last_lines update 25 >&2
     nothing_changed "The new version could not be built. The last lines are above, and all of them in $log."
@@ -386,11 +402,13 @@ change() {
 
 # Brings the version that ran back, as it was, and says why.
 go_back() {
+  local lost="no conversation was lost."
   trap - EXIT
   heed stop_all || true
   if [ "$(current)" = "$new" ]; then
     # Its page's service may have listened, so what is in it is kept until the next update.
     set_current "$old"
+    lost="no conversation from before the change was lost. What was said in the other one, if anything, is in $folder/v/$new until the next update."
   elif [ "$command" = update ]; then
     rm -rf --one-file-system -- "${folder:?}/v/${new:?}"
   fi
@@ -398,7 +416,7 @@ go_back() {
   last_lines update 15 >&2 2>/dev/null || true
   heed of_version "$(script_of "$old")" version-start "$old" ||
     fail "$1 The version that ran before did not start again either. It is whole, with every conversation. Why is in $folder/logs/update.log. When it is cured: $ME start"
-  fail "$1 So the version from before runs again, and no conversation was lost. Why is above, and in $folder/logs/update.log"
+  fail "$1 So the version from before runs again, and $lost Why is above, and in $folder/logs/update.log"
 }
 
 # --- back -------------------------------------------------------------------------------------------
@@ -430,6 +448,7 @@ back() {
   say "This loses every message, answer and notice since then, and every bot made or changed in the app since then."
   say "What the bots did in their folders stays, so the files can be ahead of the conversation."
   say "Every device goes out, and needs a new link."
+  trap 'fail "Nothing was done."' INT TERM
   confirm "Go back?"
   say() { printf '%s\n' "$*" 2>/dev/null || true; }
   : >"$folder/logs/update.log"

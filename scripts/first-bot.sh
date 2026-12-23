@@ -226,6 +226,12 @@ copy_data() {
   sync -- "$to"
 }
 
+# Deletes what a setup or an update that did not end left of a version.
+drop_halves() {
+  local at
+  for at in "$folder"/v/*; do is_whole "${at##*/}" || rm -rf --one-file-system -- "${at:?}"; done
+}
+
 # Deletes every version but those named, half ones too.
 prune() {
   local at part
@@ -266,10 +272,10 @@ take_lock() {
       read -r what who <"$folder/lock" || true
       case "$command" in
         stop | clean)
-          # A `start` ends when it is told to, and so does an update that only prepares. One that changes
-          # the version goes on to its end, some minutes at most.
+          # A `start` ends when it is told to, and so do an update that only prepares and a `back` that asks.
+          # What changes the version goes on to its end, some minutes at most.
           say "Waiting for \`${what:-another command}\` to end..."
-          case "$what" in start | update) ! holds_lock "$who" || kill -TERM "$who" 2>/dev/null || true ;; esac
+          case "$what" in start | update | back) ! holds_lock "$who" || kill -TERM "$who" 2>/dev/null || true ;; esac
           flock -w 1800 9 || fail "\`$what\` did not end in half an hour. Nothing was done. See: $ME status"
           ;;
         *)
@@ -632,7 +638,7 @@ check_project() {
   # Said now, and not after the build. git's own words, if it has any, come before these.
   if at="$(repository_of "$project")"; then
     # Its files, without the submodules (160000): of those a repository has only the name.
-    [ -n "$(plain_git -C "$at" ls-tree -r "HEAD:$(path_in "$project" "$at")" | grep -av '^160000 ' | head -n 1)" ] ||
+    [ -n "$(read_git "$at" ls-tree -r "HEAD:$(path_in "$project" "$at")" | grep -av '^160000 ' | head -n 1)" ] ||
       fail "Nothing in $project is in the last commit of the git repository at $at, and this script copies only what is. What git does not have can be private, such as a .env file. Commit what the bot may have, or name another folder."
   else
     at="$(repository_below "$project")"
@@ -640,17 +646,28 @@ check_project() {
   fi
 }
 
-# git with none of the owner's settings, and with no maintenance that goes on after it ends.
+# git with none of the owner's settings, and with no maintenance that goes on after it ends. By itself it
+# looks for a repository in the folders above too, and there may be one of the owner's. So what reads a
+# repository goes by `read_git`, and what writes in one by `write_git`.
 plain_git() {
   env -i PATH=/usr/bin:/bin HOME="$folder/engine-home" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 \
+    ${ceiling:+GIT_CEILING_DIRECTORIES="$ceiling"} \
     /usr/bin/git -c maintenance.auto=false -c gc.auto=0 -c user.name="First bot test" -c user.email=first-bot@example.invalid -c init.defaultBranch=main "$@"
 }
+ceiling=
+
+# git in the repository of folder $1, or in none. git still finds it by itself, since only then does it look
+# whose it is, and a checkout can be a worktree, whose .git is a file.
+read_git() { ceiling="$(dirname -- "$1")" plain_git -C "$1" "${@:2}"; }
+
+# git in the repository that this script made in folder $1, which is named to it: it looks nowhere.
+write_git() { plain_git -C "$1" --git-dir="$1/.git" --work-tree="$1" "${@:2}"; }
 
 # Makes folder $1 a repository with one commit. The rest goes to `git add`.
 commit_all() {
-  plain_git -C "$1" init -q
-  plain_git -C "$1" add -A "${@:2}"
-  plain_git -C "$1" commit -q --allow-empty -m "The project as the bot got it"
+  plain_git init -q -- "$1"
+  write_git "$1" add -A "${@:2}"
+  write_git "$1" commit -q --allow-empty -m "The project as the bot got it"
 }
 
 make_project() {
@@ -673,7 +690,7 @@ make_project() {
     # A repository keeps what was taken out of it: deleted files, stashes, commits that were amended,
     # other branches. So the bot gets the files of the last commit, in a repository that begins there.
     if ! plain_git clone -q --no-local --depth 1 --no-tags --no-checkout -- "$top" "$whole" ||
-      ! plain_git -C "$whole" checkout -q HEAD -- ":(top,literal)$inside"; then
+      ! write_git "$whole" checkout -q HEAD -- ":(top,literal)$inside"; then
       fail "git could not copy $project. Its own words are above."
     fi
     rm -rf -- "$whole/.git"
@@ -872,9 +889,9 @@ make_version() {
   version="$1" here="$(folder_of "$1")"
   rm -rf -- "${here:?}"
   mkdir -p "$here"/{bin,central,engine}
-  if [ -e "$root/.git" ] && commit="$(plain_git -C "$root" rev-parse -q --verify HEAD)"; then
-    date="$(plain_git -C "$root" show -s --format=%cs HEAD)"
-    [ -z "$(plain_git -C "$root" -c core.fsmonitor=false status --porcelain --untracked-files=no | head -n 1)" ] || changed=yes
+  if [ -e "$root/.git" ] && commit="$(read_git "$root" rev-parse -q --verify HEAD)"; then
+    date="$(read_git "$root" show -s --format=%cs HEAD)"
+    [ -z "$(read_git "$root" -c core.fsmonitor=false status --porcelain --untracked-files=no | head -n 1)" ] || changed=yes
   fi
   build
   wrap_engine
@@ -892,6 +909,28 @@ page_port=$page_port
 engine_port=$engine_port
 END
   sync -- "$here/version" "$here" "$folder/v"
+}
+
+# Refuses a setup that would put older programs over newer conversations: after an `update`, a checkout that
+# nobody touched is older than what runs. Version 0 is from before this script was.
+refuse_older() {
+  local running mine='' what
+  [ "$version" != 0 ] || return 0
+  running="$(fact commit)"
+  [ ! -e "$root/.git" ] || mine="$(read_git "$root" rev-parse -q --verify HEAD 2>/dev/null || true)"
+  if [ -n "$running" ] && [ "$running" = "$mine" ]; then return; fi
+  if [ -z "$running" ]; then
+    what="This script cannot tell whether what is in $root comes after version $version, the one in use: that was set up from a folder with no git, and nobody wrote down what it is of."
+  elif [ -z "$mine" ]; then
+    what="This script cannot tell whether what is in $root comes after version $version, the one in use, of $(dated "$running"): there is no git repository there that says what it is of."
+  elif ! read_git "$root" cat-file -e "$running^{commit}" 2>/dev/null; then
+    what="This script cannot tell whether what is in $root (${mine:0:7}) comes after version $version, the one in use, of $(dated "$running"): the git repository there does not know that one."
+  elif ! read_git "$root" merge-base --is-ancestor "$running" "$mine"; then
+    what="What is in $root (${mine:0:7}) does not come after version $version, the one in use, of $(dated "$running")."
+  else
+    return 0
+  fi
+  fail "$what A setup from there could put older programs over newer conversations, so it was refused. Nothing was changed. Get the newest in that folder, with: git pull. Then run setup again. Or let the test get it by itself: $ME update"
 }
 
 write_answers() {
@@ -928,7 +967,12 @@ setup() {
       fail "This test already has a project, with the bot's work in it. To begin with another one, delete the test first: $ME clean"
     fi
     before="$(current)" || exit 1
-    is_whole "$before" || before=
+    if is_whole "$before"; then
+      version="$before" here="$(folder_of "$before")"
+      refuse_older
+    else
+      before=
+    fi
     project="${project:-$(remembered project)}"
     [ -n "$name_given" ] || name="$(remembered name)" name_given=yes
     model="${model:-$(remembered model)}"
@@ -977,7 +1021,7 @@ setup() {
   say "The bot is called $name and runs $model."
   place_claude "$found"
   # What a setup that did not end left.
-  for next in "$folder"/v/*; do is_whole "${next##*/}" || rm -rf --one-file-system -- "${next:?}"; done
+  drop_halves
   next="$(next_version)" || exit 1
   make_version "$next" "$before"
   say "The bot will use the Claude login in $login. This script did not open it."
@@ -1036,6 +1080,14 @@ told_or_ended() { grep -qE -- "$2" "$folder/logs/$1.log" || ended "$1"; }
 began() {
   within 60 told_or_ended "$1" "$2" || did_not_start "$1" "It said nothing for a minute."
   grep -qE -- "$2" "$folder/logs/$1.log" || did_not_start "$1" "It ended by itself."
+}
+
+# Ends the start if one of these pieces, that were all ready, is no more.
+still_up() {
+  local piece
+  for piece in "$@"; do
+    ! ended "$piece" || did_not_start "$piece" "It ended right after it was ready."
+  done
 }
 
 start_engine() {
@@ -1123,7 +1175,6 @@ may_start() {
 # Starts the three pieces of the version in use. No device can reach the first two, so until the page's
 # service listens nobody can write anything, and until just before that `current` can name another version.
 start_pieces() {
-  local piece
   say "Starting T3 Code..."
   start_engine
   session engine-node orchestration:read orchestration:operate settings:write providers:manage
@@ -1131,9 +1182,7 @@ start_pieces() {
   say "Starting the node service..."
   launch node "$here/bin/foldbots-node" "$here/node.json"
   began node '^foldbots-node: ready$'
-  for piece in engine node; do
-    ! ended "$piece" || did_not_start "$piece" "It ended right after it was ready."
-  done
+  still_up engine node
   step started
   set_current "$version"
   step renamed
@@ -1143,7 +1192,6 @@ start_pieces() {
 }
 
 start() {
-  local piece
   need_set_up
   if [ -n "$(marked)" ]; then
     need_all
@@ -1156,9 +1204,7 @@ start() {
   trap 'cut_short "$?"' EXIT
   start_pieces
   make_link || did_not_start server "It runs, and made no link."
-  for piece in $PIECES; do
-    ! ended "$piece" || did_not_start "$piece" "It ended right after it was ready."
-  done
+  still_up engine node server
   print_link
   trap - INT TERM HUP PIPE EXIT
 }

@@ -1039,6 +1039,7 @@ versions() {
 node=$(printf %q "$node") stand_in=$(printf %q "$root/scripts/first-bot-stand-in.mjs") orders=$(printf %q "$at/orders")
 MISE
   cat >>"$at/path/mise" <<'MISE'
+[ "$*" != --version ] || { echo "9.9.9 made up"; exit; }
 [ "$*" = "run first-bot-build" ] || exit 1
 # What each process of an update's build has in its environment, from this one up.
 at=$$
@@ -1108,9 +1109,29 @@ all_gone() {
   done
 }
 
+# The script as a person at a terminal runs it. What it shows goes to $at/shown, and what goes to descriptor 4
+# is typed. `answered` waits for its question, types $1, and gives what it said and how it ended.
+at_a_terminal() {
+  rm -f "$at/keys" "$at/shown"
+  mkfifo "$at/keys"
+  exec 4<>"$at/keys"
+  (as_owner script -qefc "$script $*" /dev/null) <&4 >"$at/shown" 2>&1 &
+  terminal=$!
+  until_true grep -q "Type yes:" "$at/shown"
+}
+answered() {
+  echo "$1" >&4
+  code=0
+  wait "$terminal" || code=$?
+  said="$(cat "$at/shown")"
+  printf '(typed %s: %s)\n%s\n' "$1" "$code" "$said"
+}
+
 update_changes_the_version_and_keeps_the_conversation() {
   talked
   local before after
+  # Where the page's service says that it runs. The new one is not at that place.
+  mkdir "$test/v/1/central/.local"
   before="$(whole "$test/v/1")"
   run update --yes
   is 0
@@ -1130,6 +1151,7 @@ update_changes_the_version_and_keeps_the_conversation() {
   page_says "{\"version\":\"2\",$all_of_it"
   [ "$(cat "$test/v/2/web/index.html")" = "the page of 2" ] || die "the page is not the new one"
   [ "$(cat "$test/v/2/engine/thread")" = "a thread" ] || die "the engine's data did not come"
+  [ ! -e "$test/v/2/central/.local" ] || die "the new version says that it runs where the old one did"
   [ "$(cat "$test/v/2/central/closed")" = 1 ] || die "the data were copied before the old service had ended"
   [ "$(cat "$test/bots/lia/project/hello.txt")" = mine ] || die "the bot's work is not there"
   # The new programs opened their own data and never the old: the old is as it was, to the byte and the time.
@@ -1142,8 +1164,11 @@ update_changes_the_version_and_keeps_the_conversation() {
   (exec setsid env -i HOME="$test/bots/lia/state" "$node" "$root/scripts/first-bot-stand-in.mjs" session "$at/orders") &
   local bot=$!
   until_true grep -qx session "$at/orders/session"
+  # What an earlier build left in the clone is in no later one.
+  touch "$test/update/source/left"
   run update --yes
   is 0
+  [ ! -e "$test/update/source/left" ] || die "it built with a file that is in no commit"
   says "The bot is at work"
   ! runs "$bot" || die "the bot of the old version still works"
   [ "$(cd "$test/v" && echo *)" = "2 3" ] || die "these versions are there: $(ls "$test/v")"
@@ -1257,9 +1282,10 @@ update_that_fails_leaves_the_old_version_as_it_was() {
 
 update_goes_only_forward() {
   talked
-  local before first
+  local before first second
   first="$(own_git -C "$at/tree" rev-parse HEAD)"
   publish 2
+  second="$(own_git -C "$at/tree" rev-parse HEAD)"
   run update --yes
   is 0
   before="$(whole "$test/v/2")"
@@ -1278,6 +1304,15 @@ update_goes_only_forward() {
   own_git -C "$at/tree" reset -q --hard "$first"
   publish other
   refused "another line"
+  # One that goes forward, and has no `update` to go on from.
+  own_git -C "$at/tree" reset -q --hard "$second"
+  own_git -C "$at/tree" rm -q scripts/first-bot-update.sh
+  own_git -C "$at/tree" commit -q -m "without update"
+  own_git -C "$at/tree" push -q -f "$at/published" HEAD:main
+  run update --yes
+  is 1
+  says "from before \`update\` was there"
+  [ "$(number)" = 2 ] && [ "$before" = "$(whole "$test/v/2")" ] || die "one without update was installed"
   run stop
   is 0
 }
@@ -1334,6 +1369,7 @@ start_goes_back_from_a_version_that_never_ran() {
   says "Going back to the version from before"
   says "ready: http"
   [ "$(number)" = 1 ] || die "the version is $(number)"
+  [ ! -e "$test/update/trial" ] || die "it still says that a version was never proven"
   page_says "{\"version\":\"1\",$all_of_it"
   run stop
   is 0
@@ -1591,6 +1627,260 @@ END
   says "There is no address"
   run stop
   is 0
+}
+
+# A test folder inside a repository of the owner's, as in a home whose settings are kept in git, and a clone
+# that a death in the middle left as $1 makes it. git looks for a repository in the folders above, so without
+# care the update would fetch into the owner's, and write over the files there.
+below_a_repository() {
+  local up="$at/up" before
+  test="$up/test"
+  above() { (cd "$up" && find . -path ./test -prune -o -printf '%p %y %m %s %T@\n' | sort && find . -path ./test -prune -o -type f -exec sha256sum {} + | sort); }
+  mkdir "$up"
+  own_git -C "$up" init -q
+  echo committed >"$up/tag"
+  echo /test >"$up/.gitignore"
+  own_git -C "$up" add -A
+  own_git -C "$up" commit -q -m "the owner's"
+  echo "changed, and in no commit" >"$up/tag"
+  echo "in no commit" >"$up/notes"
+  talked
+  publish 2
+  own_git clone -q "$at/published" "$test/update/source"
+  "$1" "$test/update/source"
+  before="$(above)"
+  run update --yes
+  [ "$before" = "$(above)" ] || die "the repository above changed: $(diff <(echo "$before") <(above))"
+  is 0
+  page_says "{\"version\":\"2\",$all_of_it"
+  [ "$(own_git -C "$test/update/source" rev-parse --show-toplevel)" = "$test/update/source" ] || die "the clone is not there"
+  run stop
+  is 0
+}
+is_empty() { find "$1" -mindepth 1 -delete; }
+has_an_empty_head() { : >"$1/.git/HEAD"; }
+has_no_git() { rm -rf "$1/.git"; }
+update_with_an_empty_clone_stays_out_of_the_repository_above() { below_a_repository is_empty; }
+update_with_a_clone_with_no_head_stays_out_of_the_repository_above() { below_a_repository has_an_empty_head; }
+update_with_a_clone_with_no_git_stays_out_of_the_repository_above() { below_a_repository has_no_git; }
+
+# A checkout with no git of its own, in such a repository: the address and the commit of that one are not
+# the checkout's.
+setup_takes_nothing_from_a_repository_above() {
+  versions
+  own_git -C "$at" init -q
+  own_git -C "$at" commit -q --allow-empty -m "the owner's"
+  own_git -C "$at" remote add origin https://git.example/settings.git
+  rm -rf "$at/checkout/.git"
+  code=0
+  said="$(as_owner FOLDBOTS_TEST_SOURCE= "$script" setup 2>&1 </dev/null)" || code=$?
+  is 0
+  [ -z "$(sed -n 's/^address=//p' "$test/update/from")" ] || die "it took the address of the repository above"
+  [ -z "$(sed -n 's/^commit=//p' "$test/v/1/version")" ] || die "it took the commit of the repository above"
+  run start
+  is 0
+  # Here it is the script of the version that looks, from the test folder.
+  code=0
+  said="$(as_owner FOLDBOTS_TEST_SOURCE= "$script" update --yes 2>&1 </dev/null)" || code=$?
+  is 1
+  says "There is no address"
+  run stop
+  is 0
+}
+
+# After an update, the checkout is older than what runs.
+setup_from_an_older_checkout_is_refused() {
+  talked
+  publish 2
+  run update --yes
+  is 0
+  run stop
+  is 0
+  local before
+  all_there() { whole "$test/v"; whole "$test/claude"; whole "$test/bots"; cat "$test/made-by-first-bot" "$test/current" "$test/update/from"; }
+  before="$(all_there)"
+  refused() {
+    run setup --name Nina
+    is 1
+    says "$1"
+    says "git pull"
+    says "Nothing was changed"
+    [ "$before" = "$(all_there)" ] || die "$1: something changed: $(diff <(echo "$before") <(all_there))"
+  }
+  refused "cannot tell"
+  # Now it knows the newer commit, and its files are still the old ones.
+  own_git -C "$at/checkout" fetch -q
+  refused "does not come after"
+  # With no git of its own, whatever is above it.
+  own_git -C "$at" init -q
+  own_git -C "$at" commit -q --allow-empty -m "the owner's"
+  mv "$at/checkout/.git" "$at/away"
+  refused "cannot tell"
+  mv "$at/away" "$at/checkout/.git"
+  own_git -C "$at/checkout" pull -q
+  run setup --name Nina
+  is 0
+  [ "$(number)" = 3 ] || die "the version is $(number)"
+  run start
+  is 0
+  page_says "{\"version\":\"2\",$all_of_it"
+  run stop
+  is 0
+}
+
+# What `back` left has the messages since the update. Only an update that is done takes them away.
+update_that_is_not_done_keeps_what_back_left() {
+  talked
+  publish 2
+  run update --yes
+  is 0
+  echo "a later message" >>"$test/v/2/central/said"
+  run back --yes
+  is 0
+  local left running answer
+  left="$(whole "$test/v/2")" running="$(pids)"
+  kept() {
+    [ "$(cd "$test/v" && echo *)" = "1 2" ] || die "$1: these versions are there: $(ls "$test/v")"
+    [ "$left" = "$(whole "$test/v/2")" ] || die "$1: what back left changed"
+    [ "$(number)" = 1 ] && [ "$running" = "$(pids)" ] || die "$1: something was started again"
+  }
+  # Only the whole word is a yes. A half version goes at any time.
+  for answer in no y maybe ""; do
+    mkdir -p "$test/v/7/bin"
+    at_a_terminal update
+    answered "$answer"
+    is 1
+    says "Nothing was done"
+    kept "answered '$answer'"
+  done
+  # One that is ended at its question.
+  at_a_terminal update
+  kill -TERM "$(cut -d ' ' -f 2 "$test/lock")"
+  wait "$terminal" && die "an update that was ended says that it is well"
+  grep -q "ended before it changed anything" "$at/shown" || die "it does not say what it did: $(cat "$at/shown")"
+  kept "ended at its question"
+  mv "$at/published" "$at/away"
+  run update --yes
+  is 1
+  says "could not be fetched"
+  kept "no network"
+  mv "$at/away" "$at/published"
+  touch "$at/orders/build-fails"
+  run update --yes
+  is 1
+  kept "a build that fails"
+  rm "$at/orders/build-fails"
+  at_a_terminal update
+  answered yes
+  is 0
+  [ "$(cd "$test/v" && echo *)" = "1 3" ] || die "these versions are there: $(ls "$test/v")"
+  page_says '{"version":"2","said":["a message of the owner"],"devices":[]}'
+  run stop
+  is 0
+}
+
+# The page's service says that it listens, and dies a moment later.
+update_goes_back_when_the_page_dies_at_once() {
+  talked
+  publish 2
+  touch "$at/orders/server-dies-2"
+  run update --yes
+  is 1
+  says "The new version did not start"
+  hides "Updated"
+  [ "$(number)" = 1 ] || die "the version is $(number)"
+  all_run
+  page_says "{\"version\":\"1\",$all_of_it"
+  run stop
+  is 0
+}
+
+# The start of the new version is killed, so it stops nothing of what it began.
+update_goes_back_when_the_new_start_is_killed() {
+  talked
+  publish 2
+  touch "$at/orders/node-waits-2"
+  rm -f "$at/orders/node-began"
+  (as_owner "$script" update --yes) </dev/null >"$at/said" 2>&1 &
+  local one=$!
+  until_true test -e "$at/orders/node-began"
+  # shellcheck disable=SC2046 # PIDs, one per word.
+  kill -KILL $(naming "FOLDBOTS_UPDATE=$test")
+  code=0
+  wait "$one" || code=$?
+  said="$(cat "$at/said")"
+  is 1
+  says "the version from before runs again"
+  all_run
+  page_says "{\"version\":\"1\",$all_of_it"
+  run stop
+  is 0
+}
+
+update_says_when_only_setup_has_the_answer() {
+  talked
+  publish 2
+  local running
+  running="$(pids)"
+  # As if the new version asked for something that no earlier setup did.
+  sed -i '/^model=/d' "$test/made-by-first-bot"
+  run update --yes
+  is 1
+  says "needs an answer that only setup asks"
+  says "Nothing changed"
+  hides "could not be built"
+  [ "$(number) $(cd "$test/v" && echo *)" = "1 1" ] && [ "$running" = "$(pids)" ] || die "something changed"
+  run stop
+  is 0
+}
+
+# git's settings are the owner's, and could send the fetch anywhere.
+update_uses_no_git_settings_of_the_owner() {
+  talked
+  publish 2
+  mkdir -p "$at/home/.config/git"
+  printf '[url "/nowhere/"]\n\tinsteadOf = %s\n' "$at/published" | tee "$at/home/.gitconfig" >"$at/home/.config/git/config"
+  run update --yes
+  is 0
+  says "Updated: version 2"
+  run stop
+  is 0
+}
+
+# The path of mise is written down, and a mise can move, or be a wrong one.
+update_finds_mise_again() {
+  talked
+  publish 2
+  mkdir "$at/wrong"
+  printf '#!/bin/bash\nexit 1\n' >"$at/wrong/mise"
+  chmod 755 "$at/wrong/mise"
+  sed -i "s#^mise=.*#mise=$at/wrong/mise#" "$test/update/from"
+  run update --yes
+  is 0
+  grep -qxF "mise=$at/path/mise" "$test/update/from" || die "it did not write it down: $(cat "$test/update/from")"
+  [ "$(grep -c = "$test/update/from")" = 6 ] || die "something else is written: $(cat "$test/update/from")"
+  run stop
+  is 0
+}
+
+# At its question `back` did nothing yet, so it holds nobody up.
+stop_ends_a_back_that_asks() {
+  talked
+  publish 2
+  run update --yes
+  is 0
+  local before one
+  before="$(cat "$test/v/1/central/devices")"
+  at_a_terminal back
+  (as_owner "$script" stop) </dev/null >"$at/stopped" 2>&1 &
+  one=$!
+  over() { ! runs "$one"; }
+  patience=40
+  until_true over
+  wait "$one" || die "stop failed: $(cat "$at/stopped")"
+  wait "$terminal" && die "a back that was ended says that it is well"
+  grep -q "Nothing was done" "$at/shown" || die "it does not say what it did: $(cat "$at/shown")"
+  [ "$(number)" = 2 ] && [ "$before" = "$(cat "$test/v/1/central/devices")" ] && [ -z "$(pieces)" ] || die "something changed"
 }
 
 # --- All of them, at once --------------------------------------------------------------------------
