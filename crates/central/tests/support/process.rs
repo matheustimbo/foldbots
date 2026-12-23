@@ -59,6 +59,12 @@ impl Install {
         Process::listening(self.command(args)).await
     }
 
+    /// Lets a device in by a link of the running service's own command.
+    pub async fn let_in(&self, service: &Process, name: &str) -> super::device::Machine {
+        let socket = self.store().with_file_name("control.sock");
+        super::device::let_in(service.addr(), &socket, name).await
+    }
+
     /// Runs it to its end: whether it succeeded, and what it said.
     pub async fn refused(&self, args: &[&str]) -> (bool, String) {
         let mut child = self

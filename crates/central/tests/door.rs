@@ -5,7 +5,7 @@ mod support;
 
 use central::{Limits, Timing};
 use std::time::{Duration, Instant};
-use support::client::{open, protocols};
+use support::client::open;
 use support::http::*;
 use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -40,7 +40,7 @@ fn is_held(stream: &TcpStream) -> bool {
 async fn sixty_four_connections_that_say_nothing_do_not_keep_the_owner_out() {
     let world = World::with(seed(), Limits::default(), Timing::default()).await;
     let _silent = silent(&world, 64).await;
-    let owner = open(world.addr(), Some(&protocols("owner")), None).await;
+    let owner = open(world.addr(), "owner").await;
     assert!(owner.is_ok(), "kept out: {:?}", owner.err());
 }
 
@@ -55,7 +55,7 @@ async fn when_all_256_places_are_taken_the_longest_there_goes() {
     // place back.
     assert!(all.iter().all(is_held));
     for gone in 0..3 {
-        let owner = open(world.addr(), Some(&protocols("owner")), None).await;
+        let owner = open(world.addr(), "owner").await;
         assert!(owner.is_ok(), "kept out: {:?}", owner.err());
         assert_eq!(ended(&mut all[gone]).await, b"");
         assert!(all[gone + 1..].iter().all(is_held), "another went");
