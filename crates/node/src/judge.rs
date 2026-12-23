@@ -86,6 +86,9 @@ pub const BETAS: &[&str] = &[
     "computer-use-2025-11-24",
 ];
 
+/// The `anthropic-beta` value a call with a Claude account's access token carries.
+pub(crate) const LOGIN_BETA: &str = "oauth-2025-04-20";
+
 /// `anthropic-beta` values the exit knows and refuses like any unknown value; a refusal names
 /// them in the log.
 const REFUSED_BETAS: &[&str] = &[
@@ -130,10 +133,12 @@ const REFUSED_BETAS: &[&str] = &[
     "google-managed-data-controls-2026-09-01",
     // Its field, `cache_control.scope`, is in neither the reference nor what Claude Code sends.
     "prompt-caching-scope-2026-01-05",
+    // Goes with the access token of a Claude account, so it passes only on an exit whose bot
+    // holds one (`UpstreamAuth::ClaudeLogin`): Claude Code 2.1.354 sends it with every such call.
+    LOGIN_BETA,
     // Only Claude Code 2.1.347's binary names these, and no captured call sends them; no
     // reference says what they do on the API's side. Refused until a real session shows the
     // provider needs them.
-    "oauth-2025-04-20",
     "extended-cache-ttl-2025-04-11",
     "redact-thinking-2026-02-12",
     "structured-outputs-2025-12-15",
@@ -294,6 +299,44 @@ pub enum Refusal {
     Version,
     /// A query other than none or exactly [`QUERY`].
     Query,
+    /// The call does not carry the owner's current Claude login, with
+    /// [`UpstreamAuth::ClaudeLogin`](crate::UpstreamAuth::ClaudeLogin).
+    Login(LoginRefusal),
+}
+
+/// Why a model call of a bot that uses the owner's own Claude login was refused. The bot's provider
+/// shows [`LoginRefusal::sentence`] in the conversation, so it says what the owner can do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginRefusal {
+    /// The call's `authorization` is not the token the login holds now: none, another one, or the
+    /// one the bot started with, which the owner's Claude Code has renewed since.
+    NotCurrent,
+    /// The login itself says its token no longer works. The owner's Claude Code renews it when it
+    /// is used.
+    Expired,
+    /// There is no login to compare with: the owner signed out, or its file is refused.
+    Unreadable,
+}
+
+impl LoginRefusal {
+    pub fn sentence(self) -> &'static str {
+        match self {
+            Self::NotCurrent => {
+                "This session no longer has the current Claude login of this computer. Stop the \
+                 session and send your message again: a new session takes the current login."
+            }
+            Self::Expired => {
+                "The Claude login of this computer has expired. Open Claude Code on this computer, \
+                 outside this bot, and send it any message: that renews the login. Then stop this \
+                 session and send your message again."
+            }
+            Self::Unreadable => {
+                "The Claude login of this computer cannot be read. Open Claude Code on this \
+                 computer, outside this bot, and sign in. Then stop this session and send your \
+                 message again."
+            }
+        }
+    }
 }
 
 /// The only query a model call may carry, as the provider's SDK sends it on its beta calls.
@@ -322,8 +365,12 @@ impl From<Broken> for Refusal {
 
 /// Judges a model call's headers. Returns the `anthropic-beta` header to send upstream: one
 /// value, the allowed items in the order sent, or none.
+///
+/// `credential` holds the values that go with how the call is paid for, beside the policy's
+/// ([`Upstream::betas`](crate::Upstream)).
 pub(crate) fn headers(
     policy: &ModelPolicy,
+    credential: &[&str],
     headers: &HeaderMap,
 ) -> Result<Option<HeaderValue>, Refusal> {
     if headers.contains_key(CONTENT_ENCODING) {
@@ -344,7 +391,7 @@ pub(crate) fn headers(
             .map_err(|_| Refusal::Beta { name: "unknown" })?;
         for item in text.split(',') {
             let item = item.trim_matches([' ', '\t']);
-            if !policy.allows_beta(item) {
+            if !policy.allows_beta(item) && !credential.contains(&item) {
                 return Err(Refusal::Beta { name: known(item) });
             }
             kept.push(item);

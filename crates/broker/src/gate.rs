@@ -188,16 +188,16 @@ impl<E: Engine> Broker<E> {
         Self::open_with_git(path, engine, NoGit, timing)
     }
 
-    /// [`Broker::open`] with the policy file opened by `open`, now and on each reload: the caller
-    /// judges the file by its descriptor, and the broker reads and parses that same descriptor
-    /// ([`crate::policy::Policy::read_open`]). An error of `open` is a failed load.
+    /// [`Broker::open`] with the policy read by `read`, now and on each reload: the caller judges
+    /// the file by its descriptor, hands that same descriptor to
+    /// [`crate::policy::Policy::read_open`], and may refuse the policy it gives. An error of `read`
+    /// is a failed load.
     pub fn open_reading(
-        open: impl Fn() -> Result<std::fs::File, PolicyError> + Send + Sync + 'static,
+        read: impl Fn() -> Result<Policy, PolicyError> + Send + Sync + 'static,
         engine: E,
         timing: Timing,
     ) -> Result<(Self, Result<u64, PolicyError>), InvalidTiming> {
-        let source: Source = Box::new(move || open().and_then(Policy::read_open));
-        Self::open_source(source, engine, NoGit, timing)
+        Self::open_source(Box::new(read), engine, NoGit, timing)
     }
 }
 

@@ -42,6 +42,13 @@ pub struct Settings {
     /// listens on. Nothing of the caller's environment goes in.
     #[serde(default)]
     pub env: Vec<(String, String)>,
+    /// The owner's own Claude Code login, the file on the host. When named, a session's provider
+    /// gets the access token it holds then, as [`claude_login::TOKEN_VARIABLE`]: the bot can read
+    /// it there and send it wherever it can send text. Nothing else of the file goes in, and a
+    /// start that can run no turn gets no token. The jail shows the file nowhere, or the settings are
+    /// refused.
+    #[serde(default)]
+    pub claude_login: Option<PathBuf>,
     /// The provider's program, as the jail sees it.
     pub provider: PathBuf,
     /// Project paths the bot may not change, relative to the project: an engine's own settings.
@@ -166,6 +173,7 @@ impl Settings {
         .into_iter()
         .chain(&self.read_only)
         .chain([&self.provider])
+        .chain(self.claude_login.as_ref())
         .chain(self.inside.as_ref())
         .chain(tools);
         for path in named {
@@ -225,12 +233,36 @@ impl Settings {
             places.push(path);
         }
         check_path(&self.path)?;
+        if let Some(login) = &self.claude_login {
+            self.check_login(login, &places)?;
+        }
         let bot = crate::tools::Writes {
             places: self.bot_places()?,
             project: canonical(&self.project)?,
             own: private.join("mnt"),
         };
         self.tools.check(&self.path, &places, &bot)
+    }
+}
+
+impl Settings {
+    /// The owner's Claude login is a file the jail shows nowhere, apart from `places` and held to
+    /// the rules of [`crate::tools`], as a tool is. One that is not a file, or not there, is left
+    /// for the session to refuse ([`crate::run`]), which tells the owner: a start that runs no
+    /// turn needs no login.
+    fn check_login(&self, login: &Path, places: &[PathBuf]) -> Result<(), Error> {
+        claude_login::supported().map_err(|why| error!("{why}"))?;
+        let token = claude_login::TOKEN_VARIABLE;
+        if self.env.iter().any(|(name, _)| name == token) {
+            return Err(error!(
+                "env names {token}, which the launcher sets from the Claude login"
+            ));
+        }
+        match std::fs::symlink_metadata(login) {
+            Ok(meta) if meta.is_file() => crate::tools::trusted("claude_login", login, places)
+                .map_err(|e| error!("the Claude login: {e}")),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -431,6 +463,52 @@ mod tests {
                 "{field}: {error}"
             );
         }
+    }
+
+    /// A Claude login the jail would show, one anyone else could swap, and a token already in the
+    /// settings are refused at load. One that is not there loads: the session says so.
+    #[test]
+    fn a_claude_login_the_bot_could_see_or_change_is_refused() {
+        let (_lab, root) = lab();
+        let file = write(&root, &root.join("private"), &root.join("state"));
+        let load = |login: &Path, more: serde_json::Value| {
+            let mut json: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            json["claude_login"] = serde_json::json!(login);
+            for (name, value) in more.as_object().unwrap() {
+                json[name] = value.clone();
+            }
+            let at = root.join("login.json");
+            std::fs::write(&at, json.to_string()).unwrap();
+            Settings::load(&at).map(drop).map_err(|e| e.0)
+        };
+        let none = serde_json::json!({});
+        let put = |folder: &str| {
+            let folder = root.join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            let login = folder.join(claude_login::FILE);
+            std::fs::write(&login, "{}").unwrap();
+            std::fs::set_permissions(&login, PermissionsExt::from_mode(0o600)).unwrap();
+            login
+        };
+        let good = put("home/.claude");
+        load(&good, none.clone()).expect("the control");
+        load(&root.join("home/none"), none.clone()).expect("one that is not there");
+        for folder in ["project/x", "state/x", "private/x", "exit/x"] {
+            let error = load(&put(folder), none.clone()).unwrap_err();
+            assert!(error.contains("the Claude login"), "{folder}: {error}");
+        }
+        let shown = serde_json::json!({"read_only": [root.join("home/.claude")]});
+        let error = load(&good, shown).unwrap_err();
+        assert!(error.contains("the Claude login"), "{error}");
+        let error = load(Path::new("home/x"), none.clone()).unwrap_err();
+        assert!(error.contains("not an absolute path"), "{error}");
+        let named = serde_json::json!({"env": [[claude_login::TOKEN_VARIABLE, "x"]]});
+        let error = load(&good, named).unwrap_err();
+        assert!(error.contains(claude_login::TOKEN_VARIABLE), "{error}");
+        std::fs::set_permissions(good.parent().unwrap(), PermissionsExt::from_mode(0o777)).unwrap();
+        let error = load(&good, none).unwrap_err();
+        assert!(error.contains("the Claude login"), "{error}");
     }
 
     /// Each `protect` path is a plain path relative to the project, as the filter takes it.

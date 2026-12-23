@@ -224,6 +224,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "claude-login"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "client-contract"
 version = "0.0.0"
 dependencies = [
@@ -878,6 +888,7 @@ name = "launch"
 version = "0.0.0"
 dependencies = [
  "aho-corasick",
+ "claude-login",
  "close_fds",
  "command-fds",
  "gitfilter",
@@ -995,6 +1006,7 @@ name = "node"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "claude-login",
  "http",
  "http-body-util",
  "hyper",
@@ -1617,6 +1629,7 @@ version = "0.0.0"
 dependencies = [
  "broker",
  "bytes",
+ "claude-login",
  "http",
  "http-body-util",
  "hyper",

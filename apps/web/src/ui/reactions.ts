@@ -37,14 +37,19 @@ export function botReactions(): BotReactions {
     hold(botId, modifier, on) {
       const was = holds.get(botId) ?? nothingHeld;
       if (was.includes(modifier) === on) return;
-      holds.set(botId, on ? [...was, modifier] : was.filter((m) => m !== modifier));
+      const now = on ? [...was, modifier] : was.filter((m) => m !== modifier);
+      if (now.length > 0) holds.set(botId, now);
+      else holds.delete(botId);
       each(botId, (l) => l.changed());
     },
     held: (botId) => holds.get(botId) ?? nothingHeld,
     subscribe(botId, listener) {
       const set = listeners.get(botId) ?? new Set();
       listeners.set(botId, set.add(listener));
-      return () => set.delete(listener);
+      return () => {
+        set.delete(listener);
+        if (set.size === 0 && listeners.get(botId) === set) listeners.delete(botId);
+      };
     },
   };
 }

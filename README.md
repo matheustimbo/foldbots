@@ -32,6 +32,7 @@ T3 Code runs the agents and keeps the original conversations. This project does 
 | `packages/client-contract-ts` | TypeScript types for the client contract, generated from the Rust types |
 | `packages/client-contract-dart` | Dart types for the client contract, generated from the Rust types |
 | `crates/gitfilter` | `foldbots-gitfilter`, a FUSE filter over a bot's project that gives the bot its own git directory and refuses the writes it knows can make the host's git run a program; its crate docs say what stays open (owner config that runs code from the work tree) |
+| `crates/claude-login` | Reads the login of the Claude Code installed on this computer, on Linux, for a bot whose owner chose `claude-login-in-jail`: the access token and when it expires, never the refresh token, and it never writes the file. Such a bot can read that token and send it out in anything it writes |
 | `crates/launch` | `foldbots-launch`, which starts a bot's provider in the jail over the git filter's view, in a mount namespace of its own, and keeps the paths its settings name in `protect` read-only to the bot. Known gap in the MVP: a bot can edit the project's work tree, so if the owner's git is configured to run a file from it (a hooks folder inside the project, an alias, a filter), the owner's own git command runs what the bot wrote, and the launcher does not detect or warn about it. The planned unit is the git config list, after the MVP. Its crate docs list what it guarantees, what it does not, and the caller's duties |
 
 ## Development

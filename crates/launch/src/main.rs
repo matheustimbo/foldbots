@@ -11,6 +11,11 @@ const USAGE: &str = "usage: foldbots-launch run SETTINGS [--] [ARGS...]";
 fn main() {
     // What the caller left open stays with this process: nothing it starts inherits it.
     close_fds::set_fds_cloexec(3, &[]);
+    // Before any credential is read, and for every process this one starts. Whether it is enough
+    // here for a login is asked where the settings say there is one.
+    if let Err(e) = jail::lower_core_limit() {
+        fail(&e.to_string());
+    }
     let args: Vec<String> = match std::env::args_os()
         .skip(1)
         .map(|a| a.into_string())

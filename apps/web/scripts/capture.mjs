@@ -75,7 +75,7 @@ async function newPage(width, height, { theme = "dark", from = browser, ...optio
 }
 
 const channel = (name) => `#/c/channel-${name}`;
-const go = (page, query, hash = "") => page.goto(`${base}?${query}${hash}`);
+const go = (page, query, hash = "", path = "") => page.goto(`${base}${path}?${query}${hash}`);
 const shot = async (page, name) => {
   await page.evaluate(() => document.fonts.ready);
   await page.screenshot({ path: join(out, `${name}.png`) });
@@ -84,7 +84,7 @@ const box = (page, selector) => page.locator(selector).first().boundingBox();
 const answer = (page, name) => page.getByRole("log").getByRole("button", { name, exact: true });
 const FONTS = ['400 16px "Figtree"', '600 16px "Figtree"', '800 20px "Bricolage Grotesque"', '400 14px "Geist Mono Variable"'];
 const settled = async (page) => {
-  await page.locator("h1").first().waitFor();
+  await page.locator("h1, .splash").first().waitFor();
   await page.evaluate((fonts) => Promise.all(fonts.map((font) => document.fonts.load(font))), FONTS);
   await page.waitForTimeout(150);
 };
@@ -321,12 +321,28 @@ const states = [
   },
   { name: "home-offline", query: "scenario=away&offline", ready: (page) => page.locator(".connection-banner").waitFor() },
   { name: "offline", query: "scenario=away&offline", hash: channel("bot-bento"), ready: (page) => page.getByText(/^Sem conexão\. Para aprovar/).waitFor() },
+  // The longest of what the page says of the device instead of the space.
+  { name: "entry-used", path: "pair", query: "entry=linkUsed", link: "C".repeat(22), ready: (page) => page.getByText(/^Este link já foi usado\./).waitFor() },
+  { name: "entry-unreachable", query: "entry=unreachable", ready: (page) => page.getByText(/^Não foi possível falar com o serviço\./).waitFor() },
+  {
+    name: "entry-removed",
+    query: "scenario=busy",
+    hash: channel("bot-musgo"),
+    ready: async (page) => {
+      await field(page).fill("Um texto que não saiu");
+      await page.evaluate(() => {
+        window.mock.door.leave("deviceRemoved");
+        window.mock.service.dropConnections("deviceRemoved");
+      });
+      await page.getByText(/^Este aparelho foi removido\. .* se perdeu\.$/).waitFor();
+    },
+  },
 ];
-const show = async (page, { query, hash, ready }) => {
-  await go(page, query, hash);
+const show = async (page, { path, query, hash, link, ready }) => {
+  await go(page, query, link === undefined ? hash : `#${link}`, path);
   await settled(page);
   await ready?.(page);
-  if (hash !== undefined) await steady(page);
+  if (await page.getByRole("log").count()) await steady(page);
   await page.waitForTimeout(150);
 };
 
@@ -350,7 +366,7 @@ async function pictures() {
 
 /** One page per state, through every width: what a window that is resized, or a device that opens, does. */
 async function widths() {
-  const chosen = states.filter(({ name }) => ["home-open", "question", "question-gone", "two-questions", "approval", "questions", "channel", "full"].includes(name));
+  const chosen = states.filter(({ name }) => ["home-open", "question", "question-gone", "two-questions", "approval", "questions", "channel", "full", "entry-used", "entry-removed"].includes(name));
   await all(chosen, async (state) => {
     const page = await newPage(1920, 900, { theme: "light" });
     await show(page, state);

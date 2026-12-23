@@ -19,6 +19,8 @@ use std::time::Duration;
 use rustix::process::{self, DumpableBehavior, WaitOptions, WaitStatus};
 use rustix::termios::isatty;
 
+use crate::core_limit::lower_core_limit;
+
 /// The most connections relayed at once. Further ones wait in the kernel's backlog, unaccepted.
 pub const MAX_CONNECTIONS: usize = 32;
 
@@ -62,8 +64,9 @@ impl Entry {
     ///
     /// Before anything else it marks every descriptor above 2 close-on-exec, so nothing the
     /// launcher left open reaches the provider; refuses a terminal on stdio, which the provider
-    /// could write escape sequences to; and makes itself non-dumpable, so the provider can
-    /// neither trace it nor read its memory or `/proc` files whatever the host's ptrace rules.
+    /// could write escape sequences to; lowers its core limit to 1 byte ([`lower_core_limit`]); and
+    /// makes itself non-dumpable, so the provider can neither trace it nor read its memory or
+    /// `/proc` files whatever the host's ptrace rules.
     /// It adopts every process the provider orphans and reaps it, as the jail's first process
     /// must.
     pub fn run(self) -> io::Result<i32> {
@@ -77,6 +80,7 @@ impl Entry {
                 "the standard {name} is a terminal; give the jail pipes, files or /dev/null"
             )));
         }
+        lower_core_limit()?;
         process::set_dumpable_behavior(DumpableBehavior::NotDumpable)?;
         process::set_child_subreaper(Some(process::getpid()))?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, self.port))?;

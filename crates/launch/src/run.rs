@@ -90,7 +90,8 @@ pub fn check(settings: &Settings, caller: Caller) -> Result<(), Error> {
     let args = ["--input-format=stream-json", "--output-format=stream-json"].map(str::to_owned);
     let input = input(settings, &args, false);
     let start = args::provider(&args, &input.own).map_err(|e| error!("mcp_servers: {e}"))?;
-    let spec = spec(settings, &prepared, &start.args)?;
+    login(settings).map_err(|why| error!("{why}"))?;
+    let spec = spec(settings, &prepared, &start.args, NO_TOKEN)?;
     Jail::before_view(spec, &settings.home).map_err(|e| error!("{e}"))?;
     plan(settings, Vec::new(), input).map(drop)
 }
@@ -157,7 +158,14 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
         let asks = Asks::new(private.root())?;
         let settings = asks.settings(settings);
         let prepared = make(&settings, Prepared { owner: None })?;
-        return confined(&settings, &prepared, &start.args, input, asks.lock());
+        return confined(
+            &settings,
+            &prepared,
+            &start.args,
+            NO_TOKEN,
+            input,
+            asks.lock(),
+        );
     }
     let until = Instant::now() + Duration::from_secs(settings.wait_seconds.into());
     let Some(lock) = queue::enter(private, until, &engine_left)? else {
@@ -171,8 +179,39 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
     not_mounted(settings, until.max(Instant::now() + MOUNT_GOES))?;
     // They were judged at load, and a session of the bot may have run since.
     settings.check()?;
+    let token = token(settings)?;
     let prepared = prepare(settings)?;
-    confined(settings, &prepared, &start.args, input, &lock)
+    confined(settings, &prepared, &start.args, &token, input, &lock)
+}
+
+/// What a start that can run no turn has in place of the owner's access token. The provider then
+/// answers what it is asked as one that is signed in does, and the exit takes no call with it.
+const NO_TOKEN: &str = "foldbots-gives-the-login-to-a-session-only";
+
+/// The owner's Claude login as it is now, for a bot that has one, or why the bot may not have it.
+/// The file is only read. Where a crash of the bot's would leave the token outside its jail, the
+/// file is not opened. Any other bot has no credential of the owner's to lose, so it starts there
+/// too.
+fn login(settings: &Settings) -> Result<Option<claude_login::Login>, String> {
+    let Some(file) = &settings.claude_login else {
+        return Ok(None);
+    };
+    jail::crashes_leave_nothing()?;
+    claude_login::read(file)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+/// The access token for a session, read at each. Why there is none is told to the owner.
+fn token(settings: &Settings) -> Result<String, Error> {
+    match login(settings) {
+        Ok(None) => Ok(NO_TOKEN.into()),
+        Ok(Some(login)) => Ok(login.token.expose().to_owned()),
+        Err(why) => {
+            refused::tell(&settings.private().refused(), What::Session, &why);
+            Err(error!("{why}"))
+        }
+    }
 }
 
 /// Why a second session of a bot does not start.
@@ -229,10 +268,11 @@ fn confined(
     settings: &Settings,
     prepared: &Prepared,
     args: &[String],
+    token: &str,
     input: Input,
     lock: &File,
 ) -> Result<i32, Error> {
-    let spec = spec(settings, prepared, args)?;
+    let spec = spec(settings, prepared, args, token)?;
     let jail = Jail::new(spec, &settings.home).map_err(|e| error!("{e}"))?;
     let plan = plan(settings, text(jail.args())?, input)?;
     let plan_json = serde_json::to_vec(&plan).map_err(|e| error!("the plan: {e}"))?;
@@ -275,8 +315,14 @@ fn daemon_args(settings: &Settings) -> Result<Vec<String>, Error> {
 }
 
 /// The jail over the filter's view, with the owner's objects read-only at [`OBJECTS_INSIDE`].
-/// Every path in it is UTF-8: the settings' are, and the objects folder is checked here.
-fn spec(settings: &Settings, prepared: &Prepared, args: &[String]) -> Result<Spec, Error> {
+/// Every path in it is UTF-8: the settings' are, and the objects folder is checked here. `token`
+/// goes in its environment when the bot uses the owner's Claude login, and nowhere otherwise.
+fn spec(
+    settings: &Settings,
+    prepared: &Prepared,
+    args: &[String],
+    token: &str,
+) -> Result<Spec, Error> {
     let entry = &settings.tools.entry;
     let mut read_only: Vec<ReadOnlyAt> = settings
         .read_only
@@ -326,6 +372,12 @@ fn spec(settings: &Settings, prepared: &Prepared, args: &[String]) -> Result<Spe
             .env
             .iter()
             .map(|(k, v)| (k.clone(), v.into()))
+            .chain(
+                settings
+                    .claude_login
+                    .iter()
+                    .map(|_| (claude_login::TOKEN_VARIABLE.to_owned(), token.into())),
+            )
             .collect(),
         program: entry.clone(),
         args: entry_args,
@@ -614,7 +666,10 @@ mod tests {
         let prepared = Prepared { owner: None };
         let system = settings(&root, Path::new("/usr/bin/true"));
         let jail = |settings: &Settings| {
-            Jail::new(spec(settings, &prepared, &[]).unwrap(), &settings.home)
+            Jail::new(
+                spec(settings, &prepared, &[], super::NO_TOKEN).unwrap(),
+                &settings.home,
+            )
         };
         jail(&system).expect("a jail with the system's entry");
         let tool = root.join("tools/entry");
