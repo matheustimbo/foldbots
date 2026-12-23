@@ -24,7 +24,7 @@ const IDLE = 125_000;
 
 const began = Date.now();
 const tell = (what) => console.log(`${String(Math.round((Date.now() - began) / 1000)).padStart(4)} s  ${what}`);
-const command = async (name) => (await promisify(execFile)(script, [name], { env: process.env })).stdout;
+const command = async (...typed) => (await promisify(execFile)(script, typed, { env: process.env })).stdout;
 
 /** The processes of the bot's session, as the host sees them: those whose home is the bot's. */
 const session = () =>
@@ -170,6 +170,35 @@ try {
   assert.equal(all.filter(({ cut }) => cut !== null).length, 1, "another message was cut");
   await page.screenshot({ path: join(lab, "page.png") });
   tell("all of it is as the page for the owner says");
+
+  // Section 10 of the page: a newer version, with this conversation in it, and then back.
+  const answers = async (at, word) => (await messages(at)).filter(({ text, cut }) => cut === null && text.includes(word));
+  const isNew = async (at) => (await at.locator('meta[name="rehearsal"]').count()) === 1;
+  assert.ok(!(await isNew(page)), "the page is the new one before the update");
+  const updating = Date.now();
+  await command("update", "--yes");
+  tell(`10   updated, in ${Math.round((Date.now() - updating) / 1000)} s`);
+  await page.reload();
+  assert.ok(await isNew(page), "the page is not the new version's");
+  if (!(await page.getByRole("textbox", { name: /^Mensagem para/ }).isVisible())) await page.locator(".row").first().click();
+  await answer(page, "REHEARSAL-6");
+  await say(page, "Are you still there, after the update?");
+  const remembers = await until("the answer after the update", async () => (await answers(page, "REHEARSAL-7"))[1]);
+  assert.doesNotMatch(remembers.text, /I do not know/, "the bot forgot the conversation at the update");
+  tell(`     the same device is in, the conversation is there, and the bot remembers: "${remembers.text}"`);
+
+  const link2 = (await command("back", "--yes")).trim().split("\n").at(-1).replace(/^ready: /, "");
+  for (const out of [page, phone]) {
+    await out.goto(new URL(link2).origin);
+    await out.getByText("Este aparelho foi removido.").waitFor();
+  }
+  const again2 = await device({ width: 1280, height: 860 });
+  await enter(again2, link2);
+  if (!(await again2.getByRole("textbox", { name: /^Mensagem para/ }).isVisible())) await again2.locator(".row").first().click();
+  await answer(again2, "REHEARSAL-7");
+  assert.equal((await answers(again2, "REHEARSAL-7")).length, 1, "what was said after the update came back too");
+  assert.ok(!(await isNew(again2)), "the page is still the new version's");
+  tell("     back: both devices are out, a new link let one in, and the conversation is as it was at the update");
 } catch (error) {
   // What failed may quote the link, and with it its code.
   console.log(`FAIL ${error.stack}`.replace(/pair#[\w-]+/g, "pair#(cut)"));

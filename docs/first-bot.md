@@ -236,6 +236,43 @@ It does not end your Claude login, and the token the bot had stays valid until i
 
 These steps are from [Anthropic's help page](https://support.claude.com/en/articles/10310342-how-do-i-log-out-of-all-active-sessions), read in December 2026. It does not say how soon a token that someone copied stops working, and it was not tried here. `/logout` in Claude Code signs you out too, but its documentation does not say that a copied token stops working, so do not rely on it alone.
 
+## 10. Get a newer version
+
+With the test running:
+
+```sh
+scripts/first-bot.sh update
+```
+
+It looks for a newer version, says of which day it is, and asks. Type `yes`. Then:
+
+1. **It prepares the new version, and everything goes on working.** The first time takes as long as the first `setup`, and later times less. You can close the terminal: it goes on. To end it, press Ctrl-C or run `stop` (which also stops the test). Nothing changed then.
+2. **It changes to it.** Everything stops, the conversations are copied, and the new version starts. A bot that is at work stops in the middle, and you have to ask it again. The page connects by itself. Load it again to get the new page.
+
+At the end you see `Updated: version 2, of ...`. No device needs a new link.
+
+If something fails while it prepares, it says what, and nothing changed. If the new version does not start, the one from before starts again by itself, with every conversation. If the computer goes off in the middle, run `start`: it starts a whole version, and says which when it had to go back.
+
+**If your test is from before `update` was there,** run `git pull` in this folder once, and then `scripts/first-bot.sh update`. There is no need to stop it or to set it up again.
+
+`update` never touches this folder. It has a copy of the source of its own, in `~/foldbots-test/update`, and takes what is on the branch `main` of the address that `setup` printed. Both are in `~/foldbots-test/update/from`. It only goes forward: a version that does not come after yours is refused. What it keeps to build with takes some 1.6 GB on the disk, and each version some 600 MB. It asks for 4.5 GB the first time, and says so if there is less. It does not change your copy of Claude Code: `setup` does.
+
+The other commands act on the version that runs, whatever is in this folder.
+
+## 11. Go back
+
+```sh
+scripts/first-bot.sh back
+```
+
+This brings back the version from before the last update, with the conversations as they were then. It says what you lose, and asks:
+
+- Every message, answer and notice since the update is gone, and so is every bot made or changed in the app since.
+- What the bots did in their folders stays, so the files can be ahead of the conversation.
+- Every device goes out, and needs a new link. A phone that you removed after the update would otherwise be back in. The last line is the first new link.
+
+Only the last version is kept, so you can go back once. What you left stays on the disk until the next `update`, which brings the newest version again.
+
 ## What is not proven
 
 - **Your real login and a real model.** The rehearsal of this page (`mise run first-bot`) uses the real T3 Code, the real services and the real Claude Code program, with a made-up login and a made-up model. Your first test is the first time that the real ones answer.
