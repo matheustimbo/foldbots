@@ -13,6 +13,7 @@ import { colorOf } from "./face.ts";
 import { useFontsFor } from "./fonts.ts";
 import { Icon, type IconName } from "./Icon.tsx";
 import { MemoryContext } from "./memory.ts";
+import { pressedAt } from "./press.ts";
 import { NOTE_MAX, emptyDraft, repliesOf, unanswered, type Draft } from "./Questions.tsx";
 import { RequestDetailView } from "./RequestDetail.tsx";
 import { useSeenWhole } from "./seen.ts";
@@ -326,7 +327,7 @@ function Ask({
   const waiting = waitingFor(state, requestId, questions.length > 0);
   const send = useCallback(
     (choice: Choice): boolean => {
-      const taken = client.answer(requestId, choice);
+      const taken = client.answer(requestId, choice, pressedAt());
       if (!taken) {
         onNotTaken();
         return false;

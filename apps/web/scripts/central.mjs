@@ -18,7 +18,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { CLIENT_KEY_PREFIX, CONTRACT_VERSION, ChannelId, CommandId, GIVE_UP_AFTER_MS, PING_AFTER_MS, SUBPROTOCOL, decodeServiceFrame, encodeCommandEnvelope } from "@foldbots/client-contract";
 import { chromium } from "playwright-core";
 import { geometry } from "../../../packages/foldies/src/geometry.ts";
-import { ANSWER_GUARD_MS, BUSY_FIRST_MS, BUSY_TRIES } from "../src/core/client.ts";
+import { BUSY_FIRST_MS, BUSY_TRIES } from "../src/core/client.ts";
 import { read, stands, watch } from "./approval-lock.mjs";
 import { end } from "./end.mjs";
 import { confirm, middle, press, steady, unfold } from "./moving.mjs";
@@ -264,20 +264,22 @@ const say = async (page, text) => {
 /** The answers to requests that the page sent. */
 const answersOf = (page) => sentBy(page, "answerBotRequest");
 /**
- * The second in which no letter answers does not end before `release`. A loaded machine takes longer than that from one
+ * The second in which no letter answers does not begin before `release`: it counts from when the page draws, and until
+ * then this page is given no frame. A loaded machine takes longer than that from one
  * press to the next, and what is pressed after it says nothing of it. How long it is, moving.mjs checks.
  */
 const holdTheLock = async (page) => {
-  await page.evaluate((guard) => {
-    const { setTimeout } = window;
-    let over = [];
-    window.setTimeout = (run, ms, ...more) => setTimeout(ms === guard ? () => (over ? over.push(run) : run()) : run, ms, ...more);
+  await page.evaluate(() => {
+    const { requestAnimationFrame, cancelAnimationFrame } = window;
+    const held = new Map();
+    let last = 0;
+    window.requestAnimationFrame = (run) => (held.set(--last, run), last);
+    window.cancelAnimationFrame = (id) => void (held.delete(id) || cancelAnimationFrame.call(window, id));
     window.releaseTheLock = () => {
-      const due = over;
-      over = null;
-      for (const run of due) run();
+      Object.assign(window, { requestAnimationFrame, cancelAnimationFrame });
+      for (const run of held.values()) requestAnimationFrame.call(window, run);
     };
-  }, ANSWER_GUARD_MS);
+  });
   return () => page.evaluate(() => window.releaseTheLock());
 };
 /** The bots of the lab answer in pieces: this is the end of one answer. */

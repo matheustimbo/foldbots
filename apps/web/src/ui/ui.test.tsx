@@ -1221,6 +1221,35 @@ describe("buttons that move", () => {
     expect(option.checked).toBe(true);
   });
 
+  it("an answer pressed too soon after another is not sent, though the page hears of it later", async () => {
+    // With no lock on the screen, what refuses it is the client: it must be told when the press was made.
+    const { service } = await mount("away", { at: channelOf(BENTO), seed: (s) => ({ ...s, requests: [...s.requests, force] }) });
+    const answered = () => service.received("answerBotRequest").map((c) => c.requestId);
+    const [first, second] = await vi.waitFor(() => {
+      const letters = [...document.querySelectorAll<HTMLElement>("[data-asks]")];
+      expect(letters).toHaveLength(2);
+      return letters as [HTMLElement, HTMLElement];
+    });
+    await offered(second);
+    await approveIn(first);
+    await endedLetter();
+    const from = performance.now();
+    await act(() => new Promise((resolve) => setTimeout(resolve, ANSWER_GUARD_MS + 100)));
+    const approve = within(second).getByRole("button", { name: "Aprovar" });
+    const tap = (at: number) => {
+      for (const type of ["pointerdown", "click"]) {
+        const event = new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 2, detail: type === "click" ? 1 : 0 });
+        Object.defineProperty(event, "timeStamp", { value: at });
+        fireEvent(approve, event);
+      }
+    };
+    tap(from + ANSWER_GUARD_MS / 2);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    expect(answered()).toHaveLength(1);
+    tap(performance.now());
+    await vi.waitFor(() => expect(answered()).toHaveLength(2));
+  });
+
   it("an answer the client does not take yet is said at the top, and no longer than it is true", async () => {
     const { service, user } = await mount("away", { at: channelOf(BENTO), steady: 1, seed: (s) => ({ ...s, requests: [...s.requests, force] }) });
     await vi.waitFor(() => expect(screen.getAllByRole("button", { name: "Negar" })).toHaveLength(2));

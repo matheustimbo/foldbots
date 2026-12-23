@@ -1,10 +1,11 @@
 // The one rule that keeps the owner from doing by accident what cannot be taken back: the control asks first, in its
 // own place, and does it only at a second press. That press counts when it began `ANSWER_GUARD_MS` or more after the
-// first, on the same control, which has not moved on screen since and is still about the same thing. A press, a key or
-// a Tab to anything else withdraws the question, and the next press is a first one again. Where the focus is says
-// nothing: Safari takes it from a button at each press of it.
-import { useContext, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type RefObject } from "react";
+// question was on screen, on the same control, which has not moved since and is still about the same thing. A press, a
+// key or a Tab to anything else withdraws the question, and the next press is a first one again. Where the focus is
+// says nothing: Safari takes it from a button at each press of it.
+import { useContext, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
 import { GuardContext } from "./lock.ts";
+import { madeAt, onceShown, pressedAt } from "./press.ts";
 
 /** How long the question stays with no answer, in ms. */
 export const ASKS_MS = 6000;
@@ -25,8 +26,6 @@ const same = (a: Box, b: Box) => a.every((edge, i) => Math.abs(edge - (b[i] ?? 0
 
 interface Asked {
   readonly of: string;
-  /** When the press was made, and not when a busy page heard of it. */
-  readonly at: number;
   readonly place: Box;
 }
 
@@ -40,7 +39,6 @@ export interface Confirming {
     readonly ref: RefObject<HTMLButtonElement | null>;
     readonly "data-asking": "early" | "ready" | undefined;
     readonly onClick: (e: MouseEvent<HTMLButtonElement>) => void;
-    readonly onPointerDown: (e: PointerEvent) => void;
     readonly onMouseDown: (e: MouseEvent) => void;
     readonly onKeyDown: (e: KeyboardEvent) => void;
   };
@@ -54,11 +52,9 @@ export function useConfirm(of: string, onConfirm: () => void, loses: () => boole
   const least = useContext(GuardContext);
   const ref = useRef<HTMLButtonElement>(null);
   const [asked, setAsked] = useState<Asked | null>(null);
-  /** What was asked long enough ago. */
-  const [ready, setReady] = useState<Asked | null>(null);
+  /** What was asked long enough ago, and since when a press on it counts: when it was made, and not when a busy page heard of it. */
+  const [ready, setReady] = useState<{ readonly asked: Asked; readonly from: number } | null>(null);
   const [withdrawn, setWithdrawn] = useState(false);
-  /** When the press that is being made went down. */
-  const down = useRef<number | null>(null);
   if (asked !== null && asked.of !== of) {
     setAsked(null);
     setWithdrawn(true);
@@ -95,48 +91,48 @@ export function useConfirm(of: string, onConfirm: () => void, loses: () => boole
       else withdraw();
     };
     let frame = requestAnimationFrame(look);
-    const timers = [setTimeout(() => setReady(asked), least), setTimeout(withdraw, ASKS_MS)];
+    const over = setTimeout(withdraw, ASKS_MS);
+    let cancel = onceShown((at) => {
+      const enough = setTimeout(() => setReady({ asked, from: at + least }), least);
+      cancel = () => clearTimeout(enough);
+    });
     document.addEventListener("pointerdown", elsewhere, true);
     document.addEventListener("keydown", key, true);
     return () => {
       cancelAnimationFrame(frame);
-      timers.forEach(clearTimeout);
+      clearTimeout(over);
+      cancel();
       document.removeEventListener("pointerdown", elsewhere, true);
       document.removeEventListener("keydown", key, true);
     };
   }, [asked, least]);
 
-  const asking = asked === null ? null : ready === asked ? "ready" : "early";
+  const asking = asked === null ? null : ready?.asked === asked ? "ready" : "early";
   return {
     asking,
     withdrawn,
     control: {
       ref,
       "data-asking": asking ?? undefined,
-      onPointerDown: (e) => {
-        down.current = e.timeStamp;
-      },
       // Writing goes on: on a phone, the keyboard that closes would move the control.
       onMouseDown: (e) => {
         if (document.activeElement?.matches("input, textarea")) e.preventDefault();
       },
       onKeyDown: (e) => {
         if (e.repeat) e.preventDefault(); // a held key presses once
-        else down.current = e.timeStamp;
       },
       onClick: (e) => {
         const el = e.currentTarget;
-        const began = down.current ?? e.timeStamp;
-        down.current = null;
+        const began = pressedAt() ?? madeAt(e);
         const place = placeOf(el);
-        if (!loses() || (asked !== null && ready === asked && began - asked.at >= least && same(place, asked.place))) {
+        if (!loses() || (asked !== null && ready?.asked === asked && began >= ready.from && same(place, asked.place))) {
           setAsked(null);
           onConfirm();
           return;
         }
         // Not every browser gives the focus to a button that is pressed: with it, Enter is the second press.
         if (!document.activeElement?.matches("input, textarea")) el.focus({ preventScroll: true });
-        setAsked({ of, at: e.timeStamp, place });
+        setAsked({ of, place });
         setWithdrawn(false);
       },
     },
